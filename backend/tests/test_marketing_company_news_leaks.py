@@ -66,13 +66,16 @@ EXPECTED_FIELDS = {
     # every change, which decides whether the list may state its counts as the filing's).
     R.InsiderSpotlight: ("series", "window_start", "window_end", "companies"),
     R.InsiderSpotlightCompany: ("lead", "others"),
+    # `filer_in_trillion_club` (news-v25, owner 2026-11-28 — "TRILLION CLUB: INSIDE ALPHABET'S PORTFOLIO"): a bool, the
+    # filer's club membership read from the club's own members (no identity, no figure) — it picks the 13F title.
     R.ThirteenFSpotlight: ("series", "filer_name", "filer_cik", "filer_symbol", "period", "period_end", "filed_on",
-                           "amended_on", "moves", "eligible_moves", "filing_moves"),
+                           "amended_on", "moves", "eligible_moves", "filing_moves", "filer_in_trillion_club"),
     # `prev_value_usd` (review round 8, the shared adapter/templates contract): an exit's value on
     # the previous quarter's 13F book — a filed figure, never drawn, used to rank the exit.
     R.ThirteenFMove: ("company", "move", "shares", "prev_shares", "value_usd", "listed_on", "prev_value_usd"),
     R.ThirteenFFiling: ("series", "filer_name", "filer_cik", "filer_symbol", "period", "period_end",
-                        "filed_on", "amended_on", "total_value_usd", "position_count", "moves", "counts"),
+                        "filed_on", "amended_on", "total_value_usd", "position_count", "moves", "counts",
+                        "filer_in_trillion_club"),
     R.CongressCount: ("series", "company", "month", "members", "fetched_on"),
     # news-v23 (owner 2026-11-19): ONE post of 2-3 companies — the month, its read and the counts (no identity field)
     R.CongressMonth: ("series", "month", "fetched_on", "counts"),
@@ -530,10 +533,15 @@ async def test_a_club_13f_leaks_nothing_but_its_fields(monkeypatch):
     for ch in detail.changes:
         ch.name = "ZQXCHANGENAME"
         ch.weight = 0.123456789
+    # news-v25 fix round (2026-11-28): the group CARD's dated market cap is read to vouch the club title
+    # (`_club_cap_problem`) — the canary figure decides a bool, and never reaches the record
+    (card,) = club.group.companies
+    card.market_cap = 9191919191919.0
     got = await _run("thirteen_f", T.FakeFMP(profiles=_thirteen_f_profiles()), club=club, sb=sb)
     for sheet in _sheets(got):
         _assert_clean(sheet)
     assert len(got.records[0].moves) == 3
+    assert got.records[0].filer_in_trillion_club is True                    # anti-vacuity: the cap WAS read
 
 
 @pytest.mark.asyncio

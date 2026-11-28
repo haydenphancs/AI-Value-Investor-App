@@ -1,6 +1,6 @@
 {
   "_about": "Company Weekly news templates, pinned verbatim (contract D7). Every sentence a news post can say. Changing ANY entry requires the same edit in app/services/marketing/news_templates.py LEXICON and a TEMPLATE_VERSION bump; tests/test_marketing_news_templates.py fails otherwise.",
-  "version": "news-v24",
+  "version": "news-v25",
   "entries": {
     "list.1": "{a}",
     "list.2": "{a} and {b}",
@@ -669,6 +669,12 @@
     "isp.yt": "Insiders at {n} companies disclosed buying their own company's stock",
     "isp.yt.min": "Insiders at {n} companies disclosed buying stock",
     "f13s.kicker": "13F FILING",
+    "f13s.title.club.poss": "Trillion Club: inside {filer_s} portfolio",
+    "f13s.title.club.of": "Trillion Club: inside the portfolio of {filer}",
+    "f13s.title.club.poss.short": "Trillion Club: {filer_s} portfolio",
+    "f13s.title.club.of.short": "Trillion Club: the portfolio of {filer}",
+    "f13s.title.poss": "Inside {filer_s} portfolio",
+    "f13s.title.of": "Inside the portfolio of {filer}",
     "f13s.p.period": "The filing covers the quarter that ended {period_cap} and was filed on {filed_cap}.",
     "f13s.p.period.amended": "The filing covers the quarter that ended {period_cap}; it was filed on {filed_cap} and amended on {amended_cap}.",
     "f13s.p.question": "What do you look at first in a 13F: new holdings, or changes in share counts?",

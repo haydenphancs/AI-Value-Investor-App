@@ -200,7 +200,9 @@ def berkshire(**kw):
                move("LEN", "Lennar", "newly_reported", shares=1_797_000.0, prev_shares=0.0, value_usd=250_100_000.0),
                move("C", "Citigroup", "no_longer_reported", shares=0.0, prev_shares=14_639_502.0),
                move("NU", "Nu Holdings", "no_longer_reported", shares=0.0, prev_shares=40_180_168.0)),
-        counts=(("newly_reported", 3), ("increased", 2), ("decreased", 4), ("no_longer_reported", 2)))
+        counts=(("newly_reported", 3), ("increased", 2), ("decreased", 4), ("no_longer_reported", 2)),
+        # news-v25: Berkshire Hathaway is a Trillion Club member — the adapter reads its CIK on the club's berkshire row
+        filer_in_trillion_club=True)
     base.update(kw)
     return R.ThirteenFFiling(**base)
 
@@ -731,14 +733,16 @@ def isp_named():
 
 
 def f13_list(moves, *, filer="Fabrikam Capital", amended_on=None, filed=date(2026, 11, 13), eligible=None,
-             changes=None, filer_symbol=None):
+             changes=None, filer_symbol=None, club=False):
     """A 13F spotlight of `moves` (put in the record's order, `R.thirteen_f_spotlight_order`): ``eligible`` the filing's
-    eligible holdings (default: the ones given), ``changes`` every change its counts report (None: a count withheld)."""
+    eligible holdings (default: the ones given), ``changes`` every change its counts report (None: a count withheld),
+    ``club`` whether the filer is a Trillion Club member (news-v25: the "Trillion Club: …" title)."""
     ordered = tuple(sorted(moves, key=R.thirteen_f_spotlight_order))
     return R.ThirteenFSpotlight(series="thirteen_f_spotlight", filer_name=filer, filer_cik="0009999902",
                                 filer_symbol=filer_symbol, period="2026-Q3", period_end=date(2026, 9, 30),
                                 filed_on=filed, amended_on=amended_on, moves=ordered,
-                                eligible_moves=len(ordered) if eligible is None else eligible, filing_moves=changes)
+                                eligible_moves=len(ordered) if eligible is None else eligible, filing_moves=changes,
+                                filer_in_trillion_club=club)
 
 
 #: The 13F spotlight LIST's holdings (owner feedback 2026-11-19: "show a list of what Fabrikam Capital did, increase or
@@ -814,9 +818,20 @@ def f13s_list8():
 
 def f13s_list_listed():
     """news-v23: a filer with its OWN listing (a Trillion Club company's 13F): its plate — its logo and ticker chip —
-    sits beside the title on the picture and the cover."""
+    sits beside the title on the picture and the cover; news-v25: a club member, titled "Trillion Club: inside …"."""
     return f13_list([_m(F13L_FEWER), _m(F13L_NEW), _m(F13L_GONE)], filer="Fabrikam Holdings", filer_symbol="FBKM",
-                    changes=3)
+                    changes=3, club=True)
+
+
+def f13s_list_club():
+    """news-v25 (owner decision 2026-11-28, reviewing Alphabet's "ALPHABET'S / LATEST 13F": "TRILLION CLUB: INSIDE
+    ALPHABET'S PORTFOLIO (Recommended)"): a Trillion Club member's 13F list. The picture's title is the club title
+    (white "TRILLION CLUB:", gold "INSIDE ALPHABET'S" / "PORTFOLIO": three lines beside the plate at the mock's 72 px);
+    the cover's 80 px headline would take four lines beside the plate and drop under it (the page down the ramp, the
+    rows halved — fix round 2026-11-28), so the cover takes the SHORT club title "Trillion Club: Alphabet's
+    portfolio" (owner decision 2026-11-28 on these renders, "Short title on the cover (Recommended)")."""
+    return f13_list([_m(F13L_FEWER), _m(F13L_NEW), _m(F13L_GONE)], filer="Alphabet", filer_symbol="GOOGL",
+                    changes=3, club=True)
 
 
 #: The layouts as shipped in THIS checkout (pair and grid stay refused until their series ship).
@@ -896,6 +911,7 @@ SAMPLES = [
     ("f13s_list_amended", f13s_list_amended, SPOT_THU),
     ("f13s_list_rounded", f13s_list_rounded, SPOT_SAT),
     ("f13s_list_listed", f13s_list_listed, SPOT_SAT),
+    ("f13s_list_club", f13s_list_club, SPOT_SAT),
 ]
 
 
@@ -3482,6 +3498,10 @@ GOLDEN_2B = {
 #: "Captions + picture": the cost is in the caption paragraphs and on the picture's facts only); every caption field
 #: is pinned for those two. The filing's cost per share never reaches `hook`, `video_script`, `cards`,
 #: `opening_card` or `image_post` (pinned by `test_news_v22_the_cost_per_share_is_caption_and_picture_only`).
+#: news-v25 fix round 2 (2026-11-28, unreleased): the four Fabrikam Capital list COVERS keep "Fabrikam Capital's latest
+#: 13F" — with no plate, "INSIDE FABRIKAM CAPITAL'S PORTFOLIO" sets three lines at 80 px where the old title sets two,
+#: and the rows would pay for the line (`news_templates._f13_titles`' plate-less parity); their pictures keep the new
+#: title (two lines at 72 px, as the old).
 GOLDEN_SPOTLIGHT = {
     'isp_cluster': {'hook': "Insiders at 3 companies disclosed buying their own company's stock.",
      'video_script': ['The largest total is at Contoso: $2.7 million, by its chief executive and at least 2 other '
@@ -4017,7 +4037,7 @@ GOLDEN_SPOTLIGHT = {
       'image_spec': {'layout': 'rows',
                      'version': 1,
                      'kicker': '13F FILING',
-                     'title': "Fabrikam Capital's latest 13F",
+                     'title': "Inside Fabrikam Capital's portfolio",
                      'sections': [{'heading': 'Change in shares',
                                    'rows': [{'logo': 'NWT',
                                              'chip': 'NWT',
@@ -4026,7 +4046,7 @@ GOLDEN_SPOTLIGHT = {
                                              'chip': 'LTW',
                                              'cells': ['Litware', 'Increased to 12.5M shares', '+4.5M']}]}],
                      'footer': 'Not investment advice · Source: SEC Form 13F · filed Nov 13, 2026'},
-      'image_post': {'title': "Fabrikam Capital's latest 13F",
+      'image_post': {'title': "Inside Fabrikam Capital's portfolio",
                      'paragraphs': ["It lists the filing's 2 holding changes from the quarter before: 1 reduced, 1 "
                                     'increased.',
                                     'Northwind, reduced to 41.9M shares from 60M; Litware, increased to 12.5M shares '
@@ -4123,7 +4143,7 @@ GOLDEN_SPOTLIGHT = {
       'image_spec': {'layout': 'rows',
                      'version': 1,
                      'kicker': '13F FILING',
-                     'title': "Fabrikam Capital's latest 13F",
+                     'title': "Inside Fabrikam Capital's portfolio",
                      'sections': [{'heading': 'Change in shares',
                                    'rows': [{'logo': 'NWT',
                                              'chip': 'NWT',
@@ -4141,7 +4161,7 @@ GOLDEN_SPOTLIGHT = {
                                              'chip': 'CTSO',
                                              'cells': ['Contoso', 'Reduced to 2M shares', '−1M']}]}],
                      'footer': 'Not investment advice · Source: SEC Form 13F · filed Nov 13, 2026'},
-      'image_post': {'title': "Fabrikam Capital's latest 13F",
+      'image_post': {'title': "Inside Fabrikam Capital's portfolio",
                      'paragraphs': ["It lists 5 of the filing's holding changes from the quarter before: 2 reduced, 1 "
                                     'new, 1 increased, 1 closed out.',
                                     'Northwind, reduced to 41.9M shares from 60M; Adventure Works, a new holding of '
@@ -4284,7 +4304,7 @@ GOLDEN_SPOTLIGHT = {
       'image_spec': {'layout': 'rows',
                      'version': 1,
                      'kicker': '13F FILING',
-                     'title': "Fabrikam Capital's latest 13F",
+                     'title': "Inside Fabrikam Capital's portfolio",
                      'sections': [{'heading': 'Change in shares',
                                    'rows': [{'logo': 'NWT',
                                              'chip': 'NWT',
@@ -4302,7 +4322,7 @@ GOLDEN_SPOTLIGHT = {
                                              'chip': 'WWI',
                                              'cells': ['Wide World Importers', 'Reduced to 2M shares', '−1M']}]}],
                      'footer': 'Not investment advice · Source: SEC Form 13F · filed Nov 13, 2026'},
-      'image_post': {'title': "Fabrikam Capital's latest 13F",
+      'image_post': {'title': "Inside Fabrikam Capital's portfolio",
                      'paragraphs': ["It lists 5 of the filing's holding changes from the quarter before: 3 reduced, 1 "
                                     'new, 1 increased.',
                                     'Northwind, reduced to 41.9M shares from 60M; Adventure Works, a new holding of '
@@ -4438,7 +4458,7 @@ GOLDEN_SPOTLIGHT = {
       'image_spec': {'layout': 'rows',
                      'version': 1,
                      'kicker': '13F FILING',
-                     'title': "Fabrikam Capital's latest 13F",
+                     'title': "Inside Fabrikam Capital's portfolio",
                      'sections': [{'heading': 'Change in shares',
                                    'rows': [{'logo': 'ADVW',
                                              'chip': 'ADVW',
@@ -4450,7 +4470,7 @@ GOLDEN_SPOTLIGHT = {
                                              'chip': 'FRCO',
                                              'cells': ['Fourth Coffee', 'Closed out', '−1.3M']}]}],
                      'footer': 'Not investment advice · Source: SEC Form 13F · amended Nov 18, 2026'},
-      'image_post': {'title': "Fabrikam Capital's latest 13F",
+      'image_post': {'title': "Inside Fabrikam Capital's portfolio",
                      'paragraphs': ["It lists the filing's 3 holding changes from the quarter before: 1 new, 2 closed "
                                     'out. Share counts are rounded.',
                                     'Adventure Works, a new holding of 5.6M shares; Woodgrove Bank, closed out, from '
@@ -4553,7 +4573,7 @@ GOLDEN_SPOTLIGHT = {
                 {'title': 'About 13F filings', 'body': 'U.S. stock holdings, due about 45 days after the quarter'}],
       'opening_card': {'kicker': '13F FILING',
                        'logos': ['13F-FILER'],
-                       'headline': "Proseware Advisors' latest 13F",
+                       'headline': "Inside Proseware Advisors' portfolio",
                        'list': {'heading': 'Change in shares',
                                 'rows': [{'logo': 'NWT',
                                           'chip': 'NWT',
@@ -4567,7 +4587,7 @@ GOLDEN_SPOTLIGHT = {
       'image_spec': {'layout': 'rows',
                      'version': 1,
                      'kicker': '13F FILING',
-                     'title': "Proseware Advisors' latest 13F",
+                     'title': "Inside Proseware Advisors' portfolio",
                      'sections': [{'heading': 'Change in shares',
                                    'rows': [{'logo': 'NWT',
                                              'chip': 'NWT',
@@ -4579,7 +4599,7 @@ GOLDEN_SPOTLIGHT = {
                                              'chip': 'WGB',
                                              'cells': ['Woodgrove Bank', 'Closed out', '−4.3M']}]}],
                      'footer': 'Not investment advice · Source: SEC Form 13F · filed Nov 13, 2026'},
-      'image_post': {'title': "Proseware Advisors' latest 13F",
+      'image_post': {'title': "Inside Proseware Advisors' portfolio",
                      'paragraphs': ["It lists 3 of the filing's holding changes from the quarter before: 1 reduced, 1 "
                                     'increased, 1 closed out. Share counts are rounded.',
                                     'Northwind, reduced to about 41.9M shares from about 60.1M; Litware, increased to '
@@ -4792,7 +4812,149 @@ GOLDEN_SPOTLIGHT = {
                              "A 13F lists U.S. stock holdings at a quarter's end and is due about 45 days later; it "
                              'does not show when shares changed hands.\n'
                              '\n'
-                             'What do you look at first in a 13F: new holdings, or changes in share counts?'}
+                             'What do you look at first in a 13F: new holdings, or changes in share counts?'},
+    # news-v25 (owner decision 2026-11-28): a Trillion Club member — the club title on the PICTURE; the cover's full
+    # title would drop under the plate (fix round 2026-11-28), so it takes the SHORT club title (owner decision
+    # 2026-11-28, "Short title on the cover (Recommended)")
+    'f13s_list_club': {'hook': "Alphabet's 13F: it reduced 1 holding, reported 1 new one, and closed out 1.",
+      'video_script': ['Compared with the quarter before, it reduced its Northwind holding.',
+                       'Compared with the quarter before, it also reported a new Adventure Works '
+                       'holding.',
+                       'Compared with the quarter before, it also closed out its Woodgrove Bank holding.',
+                       "A 13F lists U.S. stock holdings at a quarter's end and is due about 45 days "
+                       'later.'],
+      'cards': [{'title': 'Reduced', 'body': 'Northwind'},
+                {'title': 'New holding', 'body': 'Adventure Works'},
+                {'title': 'Closed out', 'body': 'Woodgrove Bank'},
+                {'title': 'About 13F filings',
+                 'body': 'U.S. stock holdings, due about 45 days after the quarter'}],
+      'opening_card': {'kicker': '13F FILING',
+                       'logos': ['GOOGL'],
+                       'headline': "Trillion Club: Alphabet's portfolio",
+                       'list': {'heading': 'Change in shares',
+                                'rows': [{'logo': 'NWT',
+                                          'chip': 'NWT',
+                                          'cells': ['Northwind', 'Reduced to 41.9M shares', '−18.1M']},
+                                         {'logo': 'ADVW',
+                                          'chip': 'ADVW',
+                                          'cells': ['Adventure Works', 'New holding', '+5.6M']},
+                                         {'logo': 'WGB',
+                                          'chip': 'WGB',
+                                          'cells': ['Woodgrove Bank', 'Closed out', '−4.3M']}]},
+                       'chip': 'GOOGL'},
+      'image_spec': {'layout': 'rows',
+                     'version': 1,
+                     'kicker': '13F FILING',
+                     'title': "Trillion Club: inside Alphabet's portfolio",
+                     'sections': [{'heading': 'Change in shares',
+                                   'rows': [{'logo': 'NWT',
+                                             'chip': 'NWT',
+                                             'cells': ['Northwind', 'Reduced to 41.9M shares', '−18.1M']},
+                                            {'logo': 'ADVW',
+                                             'chip': 'ADVW',
+                                             'cells': ['Adventure Works', 'New holding', '+5.6M']},
+                                            {'logo': 'WGB',
+                                             'chip': 'WGB',
+                                             'cells': ['Woodgrove Bank', 'Closed out', '−4.3M']}]}],
+                     'header': {'logo': 'GOOGL', 'name': 'Alphabet', 'chip': 'GOOGL'},
+                     'footer': 'Not investment advice · Source: SEC Form 13F · filed Nov 13, 2026'},
+      'image_post': {'title': "Trillion Club: inside Alphabet's portfolio",
+                     'paragraphs': ["It lists the filing's 3 holding changes from the quarter before: 1 "
+                                    'reduced, 1 new, 1 closed out.',
+                                    'Northwind, reduced to 41.9M shares from 60M; Adventure Works, a new '
+                                    'holding of 5.6M shares; Woodgrove Bank, closed out, from 4.3M '
+                                    'shares.',
+                                    'Source: SEC Form 13F. Quarter ended Sep 30, 2026 · filed Nov 13, '
+                                    '2026.']},
+      'persons': [],
+      'image_footer': 'Not investment advice · Source: SEC Form 13F · filed Nov 13, 2026',
+      'logo_refs': [{'key': 'GOOGL', 'name': 'Alphabet'},
+                    {'key': 'NWT', 'name': 'Northwind'},
+                    {'key': 'ADVW', 'name': 'Adventure Works'},
+                    {'key': 'WGB', 'name': 'Woodgrove Bank'}],
+      'source_ref': 'news:thirteen_f_spotlight:0009999902:2026-Q3:NWT',
+      'x': "Alphabet's latest 13F: 1 holding reduced, 1 new, 1 closed out.",
+      'bluesky': "Alphabet's latest 13F: 1 holding reduced, 1 new, 1 closed out.",
+      'threads': "Alphabet's latest 13F: 3 holding changes.\n"
+                 '\n'
+                 'Northwind (NWT): reduced to 41.9 million shares, from 60 million the quarter before.\n'
+                 '\n'
+                 'Adventure Works (ADVW): a new holding of 5.6 million shares.\n'
+                 '\n'
+                 'Woodgrove Bank (WGB): closed out, from 4.3 million shares the quarter before.',
+      'facebook': "Alphabet's latest 13F: 1 holding reduced, 1 new, 1 closed out.\n"
+                  '\n'
+                  'Northwind (NWT): reduced to 41.9 million shares, from 60 million the quarter before.\n'
+                  '\n'
+                  'Adventure Works (ADVW): a new holding of 5.6 million shares.\n'
+                  '\n'
+                  'Woodgrove Bank (WGB): closed out, from 4.3 million shares the quarter before.\n'
+                  '\n'
+                  'Adventure Works first appears in this filing; it was listed in August 2026.\n'
+                  '\n'
+                  'The filing covers the quarter that ended Sep 30 and was filed on Nov 13.\n'
+                  '\n'
+                  "A 13F lists U.S. stock holdings at a quarter's end and is due about 45 days later; it "
+                  'does not show when shares changed hands.\n'
+                  '\n'
+                  'What do you look at first in a 13F: new holdings, or changes in share counts?',
+      'linkedin': "Alphabet's latest 13F: 1 holding reduced, 1 new, 1 closed out.\n"
+                  '\n'
+                  'Northwind (NWT): reduced to 41.9 million shares, from 60 million the quarter before.\n'
+                  '\n'
+                  'Adventure Works (ADVW): a new holding of 5.6 million shares.\n'
+                  '\n'
+                  'Woodgrove Bank (WGB): closed out, from 4.3 million shares the quarter before.\n'
+                  '\n'
+                  'Adventure Works first appears in this filing; it was listed in August 2026.\n'
+                  '\n'
+                  'The filing covers the quarter that ended Sep 30 and was filed on Nov 13.\n'
+                  '\n'
+                  "A 13F lists U.S. stock holdings at a quarter's end and is due about 45 days later; it "
+                  'does not show when shares changed hands.\n'
+                  '\n'
+                  'What do you look at first in a 13F: new holdings, or changes in share counts?',
+      'instagram': "Alphabet's latest 13F: 1 holding reduced, 1 new, 1 closed out.\n"
+                   '\n'
+                   'Northwind (NWT): reduced to 41.9 million shares, from 60 million the quarter '
+                   'before.\n'
+                   '\n'
+                   'Adventure Works (ADVW): a new holding of 5.6 million shares.\n'
+                   '\n'
+                   'Woodgrove Bank (WGB): closed out, from 4.3 million shares the quarter before.\n'
+                   '\n'
+                   'Adventure Works first appears in this filing; it was listed in August 2026.\n'
+                   '\n'
+                   'The filing covers the quarter that ended Sep 30 and was filed on Nov 13.\n'
+                   '\n'
+                   "A 13F lists U.S. stock holdings at a quarter's end and is due about 45 days later; "
+                   'it does not show when shares changed hands.\n'
+                   '\n'
+                   'What do you look at first in a 13F: new holdings, or changes in share counts?',
+      'tiktok': "Alphabet's latest 13F: 1 holding reduced, 1 new, 1 closed out.\n"
+                '\n'
+                'Northwind (NWT): reduced to 41.9 million shares, from 60 million the quarter before.',
+      'youtube_title': "Alphabet's latest 13F: 3 holding changes",
+      'youtube_description': "Alphabet's latest 13F: 1 holding reduced, 1 new, 1 closed out.\n"
+                             '\n'
+                             'Northwind (NWT): reduced to 41.9 million shares, from 60 million the '
+                             'quarter before.\n'
+                             '\n'
+                             'Adventure Works (ADVW): a new holding of 5.6 million shares.\n'
+                             '\n'
+                             'Woodgrove Bank (WGB): closed out, from 4.3 million shares the quarter '
+                             'before.\n'
+                             '\n'
+                             'Adventure Works first appears in this filing; it was listed in August '
+                             '2026.\n'
+                             '\n'
+                             'The filing covers the quarter that ended Sep 30 and was filed on Nov 13.\n'
+                             '\n'
+                             "A 13F lists U.S. stock holdings at a quarter's end and is due about 45 "
+                             'days later; it does not show when shares changed hands.\n'
+                             '\n'
+                             'What do you look at first in a 13F: new holdings, or changes in share '
+                             'counts?'}
 }
 
 
@@ -4837,7 +4999,7 @@ def test_every_sample_composes_a_valid_deterministic_json_package(name, factory,
                                         "detail": "BREAKING needs its record: its freshness cannot be shown"}]
                                       if breaking else [])
     assert a["authorship"] == "template" and a["video_layout"] == "per_line"
-    assert a["template_version"] == T.TEMPLATE_VERSION == "news-v24"
+    assert a["template_version"] == T.TEMPLATE_VERSION == "news-v25"
     assert a["content_class"] == R.SERIES_CLASS[a["series"]] == selection.SERIES_BY_ID[a["series"]].content_class
     assert a["source_ref"] == R.ledger_key(factory())
     assert a["carousel_slides"] == [] and a["dropped_outlets"] == {}
@@ -4853,7 +5015,7 @@ def test_the_lexicon_is_pinned_verbatim_and_versioned():
     # news-v22: the closed first-line prefixes are pinned beside the lexicon, under their own key (kept out of
     # LEXICON, so the lexicon's word scan needs no exemption for "BREAKING" / "alert" / an emoji)
     assert set(doc) == {"_about", "version", "entries", "first_line_prefixes"}
-    assert doc["version"] == T.TEMPLATE_VERSION == "news-v24"
+    assert doc["version"] == T.TEMPLATE_VERSION == "news-v25"
     assert doc["entries"] == T.LEXICON
     assert list(doc["entries"]) == list(T.LEXICON)
     assert doc["first_line_prefixes"] == T.FIRST_LINE_PREFIXES
@@ -5454,21 +5616,35 @@ def test_spoken_company(display, spoken):
     assert T.spoken_company(display) == spoken
 
 
-def test_the_of_twins_replace_every_possessive():
+def test_the_of_twins_replace_every_possessive(monkeypatch):
     out = compose(week(LOW), MON)
     assert out["hook"].startswith("The chief executive of Lowe's ")
     # owner decisions 2026-11-20: the cover is the roundup's list; the lead row's ".of" subject leads its video captions
     assert out["captions"]["tiktok"].startswith("The CEO of Lowe's disclosed buying $2.3 million of the company's stock")
     assert "Lowe's's" not in json.dumps(out) and "Lowe's'" not in json.dumps(out)
-    # news-v23: the 13F list's ".of" twins — the title, the cover's headline, the hook and the captions
-    f13 = compose(berkshire(filer_name="Moody's"), TUE)
+    # news-v23: the 13F list's ".of" twins — the title, the cover's headline, the hook and the captions (news-v25: the
+    # title and the headline "… inside the portfolio of Moody's")
+    # news-v25 fix round (2026-11-28): listed, the full ".of" club title does not sit beside the plate on either
+    # surface — owner decision 2026-11-28 ("Short title on the cover (Recommended)"): both take the SHORT club title's
+    # ".of" twin
+    f13 = compose(berkshire(filer_name="Moody's", filer_symbol="MCO"), TUE)
     assert f13["hook"] == "5 of the holding changes by Moody's: 3 new, 2 closed out."
-    assert f13["image_spec"]["title"] == f13["opening_card"]["headline"] == "The latest 13F of Moody's"
+    assert f13["image_spec"]["title"] == f13["opening_card"]["headline"] == "Trillion Club: the portfolio of Moody's"
     assert f13["captions"]["x"].startswith("5 of the holding changes in the latest 13F of Moody's")
     assert f13["captions"]["youtube_title"] == "The latest 13F of Moody's: 5 of its holding changes"
-    fisher = compose(berkshire(filer_name="Fisher Investments"), TUE)
-    assert fisher["image_spec"]["title"] == "Fisher Investments' latest 13F"
+    # fix round 2 (2026-11-28): unlisted (no plate), a title must set the old title's two lines at the start size —
+    # the fund's ".of" title does on the picture ("INSIDE THE PORTFOLIO" / "OF MOODY'S"), not on the cover (three)
+    fund = compose(berkshire(filer_name="Moody's", filer_symbol=None, filer_in_trillion_club=False), TUE)
+    assert fund["image_spec"]["title"] == "Inside the portfolio of Moody's"
+    assert fund["opening_card"]["headline"] == "The latest 13F of Moody's"
+    fisher = compose(berkshire(filer_name="Fisher Investments", filer_in_trillion_club=False), TUE)
+    assert fisher["image_spec"]["title"] == "Inside Fisher Investments' portfolio"
     assert fisher["hook"].startswith("5 of the holding changes in Fisher Investments' ")
+    # the OLD title's ".of" twin, where no new title sits on either surface (the step-0 bound at zero lines)
+    monkeypatch.setattr(T, "F13_TITLE_START_MAX_LINES", 0)
+    kept = compose(berkshire(filer_name="Moody's", filer_symbol=None), TUE)
+    assert kept["image_spec"]["title"] == kept["opening_card"]["headline"] == "The latest 13F of Moody's"
+    assert "Moody's's" not in json.dumps(kept) and "Moody's'" not in json.dumps(kept)
 
 
 def test_narration_reads_well_for_kokoro():
@@ -11618,6 +11794,30 @@ def berkshire8():
 _F13_ALL.append(("berkshire8_13f", berkshire8, TUE))
 
 
+def _f13_expected_titles(rec):
+    """(the picture's title, the cover's headline) news-v25 gives `rec`: the new title ("Trillion Club: inside …'s
+    portfolio" for a club member, "Inside …'s portfolio" otherwise, the ".of" twins for a possessive name) on each
+    surface where it sits as the mock's step-0 title (fix round 2026-11-28: at most three lines at the start size,
+    beside the plate for a listed filer — `T.f13_title_start_lines`); else, for a club member only, the SHORT title
+    "Trillion Club: …'s portfolio" / "Trillion Club: the portfolio of …" where THAT sits (owner decision 2026-11-28,
+    "Short title on the cover (Recommended)"); else the old "{filer}'s latest 13F". Fix round 2 (2026-11-28): with no
+    plate (an unlisted filer), a new title also sets EXACTLY the old title's line count at the start size."""
+    poss = T.possessive(rec.filer_name)
+    new = f"Inside {poss} portfolio" if poss else f"Inside the portfolio of {rec.filer_name}"
+    candidates = [new]
+    if rec.filer_in_trillion_club is True:
+        candidates = ["Trillion Club: " + new[0].lower() + new[1:],
+                      f"Trillion Club: {poss} portfolio" if poss else f"Trillion Club: the portfolio of {rec.filer_name}"]
+    old = f"{poss} latest 13F" if poss else f"The latest 13F of {rec.filer_name}"
+    listed = rec.filer_symbol is not None
+
+    def sits(t: str, s: str) -> bool:
+        lines = T.f13_title_start_lines(t, s, listed=listed)
+        return lines <= T.F13_TITLE_START_MAX_LINES and (
+            listed or lines == T.f13_title_start_lines(old, s, listed=False))
+    return tuple(next((t for t in candidates if sits(t, s)), old) for s in ("picture", "cover"))
+
+
 def _f13_ranked(rec):
     """The order the list must draw: a spotlight record's own (`R.thirteen_f_spotlight_order`), a roundup's moves by
     dollar size (`R.thirteen_f_move_flow`), unknown sizes last in the record's order."""
@@ -11642,9 +11842,11 @@ def _f13_expected_row(mv):
 
 @pytest.mark.parametrize("name, factory, run_date", _F13_ALL, ids=[s[0] for s in _F13_ALL])
 def test_restyle_13f_both_series_draw_the_one_list(name, factory, run_date):
-    """The picture of either 13F series is the mock's list: the `rows` layout, kicker "13F FILING", the title "{filer}'s
-    latest 13F", the filer's plate (its logo and ticker chip) ONLY when it is listed, ONE section headed "Change in
-    shares", 2-6 rows by dollar size — each the logo, the ticker chip, the name, the status ("New holding", "Closed
+    """The picture of either 13F series is the mock's list: the `rows` layout, kicker "13F FILING", the title (news-v25,
+    owner 2026-11-28: "Trillion Club: inside {filer}'s portfolio" for a club member, else "Inside {filer}'s
+    portfolio"; the cover's headline the same), the filer's plate (its logo and ticker chip) ONLY when it is listed,
+    ONE section headed "Change in shares", 2-6 rows by dollar size — each the logo, the ticker chip, the name, the
+    status ("New holding", "Closed
     out", "Increased to 40M shares", "Reduced to 20M shares") and the signed change ("+5.6M", "−14.6M": U+2212) — and
     "+N more changes in the caption" only when the record holds more; no subtitle, no fact rows, no notes, no
     quarter."""
@@ -11653,8 +11855,9 @@ def test_restyle_13f_both_series_draw_the_one_list(name, factory, run_date):
     assert T.validate_package(out, record=rec) == [] and T.validate_package(out) == []
     spec = out["image_spec"]
     assert spec["layout"] == "rows" and spec["kicker"] == "13F FILING" == T.SERIES_SPECS[rec.series].kicker
-    assert spec["title"] == (f"{T.possessive(rec.filer_name)} latest 13F" if T.possessive(rec.filer_name)
-                             else f"The latest 13F of {rec.filer_name}")
+    # news-v25 fix round (2026-11-28): each surface keeps the old title where the new one would not sit as the mock's
+    pic, cov = _f13_expected_titles(rec)
+    assert spec["title"] == out["image_post"]["title"] == pic and out["opening_card"]["headline"] == cov
     assert set(spec) == {"layout", "version", "kicker", "title", "sections", "footer"} | (
         {"header"} if rec.filer_symbol else set())
     if rec.filer_symbol:
@@ -11744,7 +11947,10 @@ def test_restyle_13f_the_cover_is_the_lists_first_rows(name, factory, run_date):
     card, spec = out["opening_card"], out["image_spec"]
     n, k = len(rec.moves), T.F13_COVER_ROWS
     assert k == R.THIRTEEN_F_COVER_ROWS == 3
-    assert card["kicker"] == spec["kicker"] and card["headline"] == spec["title"] and "figure" not in card
+    # news-v25 fix round (2026-11-28): the cover's headline is the picture's title, or the old one where the new would
+    # not sit as the mock's step-0 headline (`_f13_expected_titles`)
+    assert card["kicker"] == spec["kicker"] and "figure" not in card
+    assert (spec["title"], card["headline"]) == _f13_expected_titles(rec)
     assert card["list"]["heading"] == spec["sections"][0]["heading"]
     assert card["list"]["rows"] == spec["sections"][0]["rows"][:k]
     if n > k:
@@ -12064,13 +12270,14 @@ def test_restyle_13f_counts_read_as_the_filings_only_when_they_are(name, factory
 
 def test_restyle_13f_a_listed_filers_plate_and_an_of_filer():
     """A filer with its own listing heads the picture and the cover with its OWN logo and ticker (the plate); a filer
-    name already ending in a possessive takes the ".of" twin everywhere ("The latest 13F of Litware's")."""
+    name already ending in a possessive takes the ".of" twin everywhere ("Inside the portfolio of Litware's" — news-v25
+    — on the picture and the cover; "the 13F of Litware's" in the hook)."""
     rec = f13_list([_m(F13L_FEWER), _m(F13L_MORE)], filer="Litware's", filer_symbol="LWSC", changes=4)
     out = compose(rec, SPOT_SAT)
     assert T.validate_package(out, record=rec) == []
     assert out["image_spec"]["header"] == {"logo": "LWSC", "name": "Litware's", "chip": "LWSC"}
     assert out["opening_card"]["logos"] == ["LWSC"] and out["opening_card"]["chip"] == "LWSC"
-    assert out["image_spec"]["title"] == out["opening_card"]["headline"] == "The latest 13F of Litware's"
+    assert out["image_spec"]["title"] == out["opening_card"]["headline"] == "Inside the portfolio of Litware's"
     assert "Litware's's" not in json.dumps(out) and "Litware's'" not in json.dumps(out)
     assert out["hook"] == "2 of the holding changes in the 13F of Litware's: 1 reduced, 1 increased."
 
@@ -13224,7 +13431,7 @@ def test_v24_a_profit_year_never_says_costs_after_other_items():
 
 
 def test_v24_the_lexicon_carries_the_new_label_and_its_alt_twins_and_the_version_moved():
-    assert T.TEMPLATE_VERSION == "news-v24"
+    assert T.TEMPLATE_VERSION == "news-v25"                     # news-v25 (2026-11-28) moved it again: the 13F title
     assert T.LEXICON["mm.cost.total"] == "Costs and expenses"                      # unchanged: still the default
     assert T.LEXICON["mm.cost.total.after"] == "Costs, after other items"
     assert T.LEXICON["mm.alt.costs.after"].replace("costs after other items", "costs and expenses") == T.LEXICON[
@@ -13294,3 +13501,501 @@ def test_loss_the_words_agree_with_the_picture():
         alt = " ".join(out["image_post"]["paragraphs"])
         assert not re.search(r"(?i)\b(gross|operating) loss\b", alt)
         assert c["net"]["value"] in alt and c["total"]["value"] in alt
+
+
+# ══ news-v25 (owner decision 2026-11-28, reviewing Alphabet's "ALPHABET'S / LATEST 13F": "the title doesn't catchy at
+# all. can you add like Trillion CLub bet or something, instead of Latest 13F?" — "bet" is banned, so his choice
+# "TRILLION CLUB: INSIDE ALPHABET'S PORTFOLIO (Recommended)"): ONLY the 13F picture's title, the cover's headline and
+# the alt text's title (which states the picture's) change ═══════════════════════════════════════════════════════════
+
+_V25_TITLE_FIELDS = {".image_spec.title", ".opening_card.headline", ".image_post.title", ".image_post_pre_v23.title"}
+
+
+def _v25_diff(a, b, path=""):
+    """Every path where `a` and `b` differ (dicts / lists walked)."""
+    if type(a) is not type(b):
+        return [path]
+    if isinstance(a, dict):
+        return [p for k in sorted(set(a) | set(b))
+                for p in ([f"{path}.{k}"] if k not in a or k not in b else _v25_diff(a[k], b[k], f"{path}.{k}"))]
+    if isinstance(a, list):
+        return [path] if len(a) != len(b) else [p for i, (x, y) in enumerate(zip(a, b))
+                                                 for p in _v25_diff(x, y, f"{path}[{i}]")]
+    return [] if a == b else [path]
+
+
+@pytest.mark.parametrize("name, factory, run_date", _F13_ALL, ids=[s[0] for s in _F13_ALL])
+@pytest.mark.parametrize("prefix", [False, True])
+def test_v25_the_club_flag_changes_only_the_title_and_the_headline(name, factory, run_date, prefix):
+    """The flag moves the picture's title, the cover's headline and the alt text's title ("Trillion Club: inside …" vs
+    "Inside …") and NOTHING else: the hook, narration, cards, captions, posts, kicker and YouTube title are byte for
+    byte the same — and still say "latest 13F" where they did."""
+    rec = factory()
+    club, fund = (T.compose(replace(rec, filer_in_trillion_club=f), run_date=run_date, store_state="live",
+                            allow_x_url=False, first_line_prefix=prefix) for f in (True, False))
+    # fix round 2026-11-28: each surface carries its own fit (`_f13_expected_titles`) — the diff is exactly the title
+    # fields whose expected strings differ between the two flags
+    want = {True: _f13_expected_titles(replace(rec, filer_in_trillion_club=True)),
+            False: _f13_expected_titles(replace(rec, filer_in_trillion_club=False))}
+    moved = set()
+    if want[True][0] != want[False][0]:
+        moved |= {".image_spec.title", ".image_post.title"} | (
+            {".image_post_pre_v23.title"} if "image_post_pre_v23" in club else set())
+    if want[True][1] != want[False][1]:
+        moved |= {".opening_card.headline"}
+    assert set(_v25_diff(club, fund)) == moved <= _V25_TITLE_FIELDS
+    for out, flag in ((club, True), (fund, False)):
+        r = replace(rec, filer_in_trillion_club=flag)
+        assert (out["image_spec"]["title"], out["opening_card"]["headline"]) == want[flag]
+        assert out["image_post"]["title"] == out["image_spec"]["title"]
+        assert T.validate_package(out, record=r) == []
+        assert out["image_spec"]["kicker"] == out["opening_card"]["kicker"] == "13F FILING"
+        assert "portfolio" not in json.dumps({k: v for k, v in out.items()
+                                              if k not in ("image_spec", "opening_card", "image_post",
+                                                           "image_post_pre_v23")})
+
+
+@pytest.mark.parametrize("filer, club, title", [
+    ("Alphabet", True, "Trillion Club: inside Alphabet's portfolio"),                    # the owner's example
+    ("Pershing Square", False, "Inside Pershing Square's portfolio"),                   # and his fund example
+    ("Berkshire Hathaway", True, "Trillion Club: inside Berkshire Hathaway's portfolio"),
+    ("Fisher Investments", False, "Inside Fisher Investments' portfolio"),              # a name ending in s
+    ("Fisher Investments", True, "Trillion Club: inside Fisher Investments' portfolio"),
+    ("Moody's", True, "Trillion Club: inside the portfolio of Moody's"),                # already possessive: ".of"
+    ("Moody's", False, "Inside the portfolio of Moody's"),
+    ("Lowe's", False, "Inside the portfolio of Lowe's"),
+    ("H&H International Investment", False, "Inside H&H International Investment's portfolio"),
+    ("Foo Holdings Inc.", True, "Trillion Club: inside Foo Holdings Inc.'s portfolio"),   # a final "." splits nothing
+    ("Pershing Square Capital Management", True,
+     "Trillion Club: inside Pershing Square Capital Management's portfolio"),          # the longest real filer
+])
+def test_v25_the_title_forms(monkeypatch, filer, club, title):
+    """The WORDING of every form (the step-0 fit lifted here: which surfaces keep the old title is pinned per real filer
+    by `test_v25_fix_the_real_filers_titles_per_surface`)."""
+    monkeypatch.setattr(T, "F13_TITLE_START_MAX_LINES", 99)
+    rec = berkshire(filer_name=filer, filer_in_trillion_club=club)
+    out = compose(rec, TUE)
+    assert out["image_spec"]["title"] == out["opening_card"]["headline"] == out["image_post"]["title"] == title
+    assert T.validate_package(out, record=rec) == []
+    assert "'s's" not in json.dumps(out) and "s''" not in json.dumps(out)
+
+
+@pytest.mark.parametrize("filer", ["Foo, Bar Capital", "Foo Inc. Holdings", "Alpha - Beta Partners"])
+@pytest.mark.parametrize("club", [True, False])
+def test_v25_a_filer_name_that_would_split_the_title_mid_name_keeps_the_old_title(filer, club):
+    """A comma, a lone dash or a mid-name word ending in "." is a two-tone boundary the worker could split at (the white
+    / gold change inside the name, or a club title whose white line is not "Trillion Club:"): both surfaces keep the old
+    title, whose gold tail "latest 13F" decides its split. Never a refused post."""
+    rec = berkshire(filer_name=filer, filer_in_trillion_club=club)
+    out = compose(rec, TUE)
+    old = f"{T.possessive(filer)} latest 13F"
+    assert out["image_spec"]["title"] == out["opening_card"]["headline"] == out["image_post"]["title"] == old
+    assert T.validate_package(out, record=rec) == []
+
+
+def test_v25_the_split_guard_reads_only_the_boundaries_the_worker_splits_at():
+    ok = T._f13_title_splits_cleanly
+    assert ok("Alphabet's") and ok("Moody's") and ok("Foo Holdings Inc.") and ok("H&H International's")
+    assert ok("Sherwin-Williams'") and ok("J.P. Morgan's") is False                      # "J.P." mid-name: conservative
+    assert not ok("Foo, Inc.'s") and not ok("Alpha - Beta's") and not ok("Foo Inc. Holdings'") and not ok("A; B")
+    assert not ok("Alpha -- Beta") and not ok("Alpha – Beta")
+
+
+#: news-v25 fix round (2026-11-28, review: Alphabet's, Berkshire's, Walmart's and JPMorgan's 13F COVERS stepped down the
+#: ramp under the new title, the title dropped under the plate and the rows halved; Berkshire's picture too): the titles
+#: the real 13F filers get, per surface — the club's own 13F filers (NVIDIA, AMD, Alphabet, Amazon: listed, members),
+#: the other club members (Walmart, Microsoft, Broadcom, Meta Platforms, Apple, Tesla, JPMorgan Chase, Taiwan
+#: Semiconductor Manufacturing), Berkshire (the main lane's lead: listed; a member, and the fund form it gets when
+#: membership cannot be vouched), the registry's listed funds (Icahn, Markel) and unlisted ones, and the owner's own
+#: fund example. A surface takes the FULL new title where it sits as the mock's step-0 title (`f13_title_start_lines`);
+#: else, for a club member only, the SHORT club title where THAT sits (owner decision 2026-11-28 on Alphabet's renders,
+#: "Short title on the cover (Recommended)"); else the old "{filer}'s latest 13F".
+_V25_REAL_TITLES = [
+    ("NVIDIA", "NVDA", True, "Trillion Club: inside NVIDIA's portfolio", "Trillion Club: inside NVIDIA's portfolio"),
+    ("AMD", "AMD", True, "Trillion Club: inside AMD's portfolio", "Trillion Club: inside AMD's portfolio"),
+    ("Alphabet", "GOOGL", True, "Trillion Club: inside Alphabet's portfolio", "Trillion Club: Alphabet's portfolio"),
+    ("Amazon", "AMZN", True, "Trillion Club: inside Amazon's portfolio", "Trillion Club: Amazon's portfolio"),
+    ("Walmart", "WMT", True, "Trillion Club: inside Walmart's portfolio", "Trillion Club: Walmart's portfolio"),
+    ("Microsoft", "MSFT", True, "Trillion Club: Microsoft's portfolio", "Trillion Club: Microsoft's portfolio"),
+    ("Broadcom", "AVGO", True, "Trillion Club: Broadcom's portfolio", "Trillion Club: Broadcom's portfolio"),
+    ("Meta Platforms", "META", True, "Trillion Club: Meta Platforms' portfolio", "Meta Platforms' latest 13F"),
+    ("Apple", "AAPL", True, "Trillion Club: inside Apple's portfolio", "Trillion Club: inside Apple's portfolio"),
+    ("Tesla", "TSLA", True, "Trillion Club: inside Tesla's portfolio", "Trillion Club: inside Tesla's portfolio"),
+    ("JPMorgan Chase", "JPM", True, "JPMorgan Chase's latest 13F", "JPMorgan Chase's latest 13F"),
+    ("Taiwan Semiconductor Manufacturing", "TSM", True, "Taiwan Semiconductor Manufacturing's latest 13F",
+     "Taiwan Semiconductor Manufacturing's latest 13F"),
+    ("Alphabet", "GOOGL", False, "Inside Alphabet's portfolio", "Inside Alphabet's portfolio"),
+    ("Berkshire Hathaway", "BRK-B", True, "Berkshire Hathaway's latest 13F", "Berkshire Hathaway's latest 13F"),
+    ("Berkshire Hathaway", "BRK-B", False, "Inside Berkshire Hathaway's portfolio", "Berkshire Hathaway's latest 13F"),
+    ("Icahn Enterprises", "IEP", False, "Inside Icahn Enterprises' portfolio", "Inside Icahn Enterprises' portfolio"),
+    ("Markel Group", "MKL", False, "Inside Markel Group's portfolio", "Inside Markel Group's portfolio"),
+    ("Pershing Square", None, False, "Inside Pershing Square's portfolio", "Inside Pershing Square's portfolio"),
+    ("Pershing Square Capital Management", None, False, "Inside Pershing Square Capital Management's portfolio",
+     "Pershing Square Capital Management's latest 13F"),
+    ("Soros Fund Management", None, False, "Inside Soros Fund Management's portfolio",
+     "Inside Soros Fund Management's portfolio"),
+    ("Elliott Investment Management", None, False, "Elliott Investment Management's latest 13F",
+     "Elliott Investment Management's latest 13F"),
+]
+
+
+@pytest.mark.parametrize("filer, symbol, club, picture, cover", _V25_REAL_TITLES,
+                         ids=[f"{r[0]}-{'club' if r[2] else 'fund'}" for r in _V25_REAL_TITLES])
+def test_v25_fix_the_real_filers_titles_per_surface(caplog, filer, symbol, club, picture, cover):
+    """Mutation-checked by hand (2026-11-28): with the start bound removed from `_f13_titles`, Alphabet's, Amazon's and
+    Berkshire's covers and Berkshire's picture carried the new title (the review's measured regressions) and this went
+    red; with the short step removed, Alphabet's, Amazon's and Walmart's covers kept "…'s latest 13F" and this went red.
+    A full title passed over is logged (INFO, "the mock's step-0 title") on each surface that does not draw it; the old
+    title only where neither a full nor (a club member's) short title sits ("no new title fits")."""
+    caplog.set_level(logging.INFO, logger=T.logger.name)
+    full = ("Trillion Club: inside " if club else "Inside ") + T.possessive(filer) + " portfolio"
+    for rec, day in ((berkshire(filer_name=filer, filer_symbol=symbol, filer_in_trillion_club=club), TUE),
+                     (replace(f13s_list_listed(), filer_name=filer, filer_symbol=symbol, filer_in_trillion_club=club),
+                      SPOT_SAT)):
+        out = compose(rec, day)
+        assert (out["image_spec"]["title"], out["opening_card"]["headline"]) == (picture, cover), rec.series
+        assert out["image_post"]["title"] == picture                       # the alt text states the PICTURE's title
+        assert T.validate_package(out, record=rec) == []
+    passed_over = [r.getMessage() for r in caplog.records
+                   if "the mock's step-0 title" in r.getMessage() and repr(full) in r.getMessage()]
+    assert bool(passed_over) == ((picture, cover) != (full, full)), passed_over
+    kept = [r.getMessage() for r in caplog.records if "no new title fits" in r.getMessage()]
+    assert bool(kept) == ("latest 13F" in picture + cover), kept
+    assert all(r.levelno == logging.INFO for r in caplog.records
+               if "the mock's step-0 title" in r.getMessage() or "no new title fits" in r.getMessage())
+
+
+def test_v25_fix_the_start_bound_reads_the_plate_column_only_for_a_listed_filer():
+    """The same title, listed (the plate beside it: a narrower column) and not: "Trillion Club: inside Alphabet's
+    portfolio" takes three lines beside the plate on the picture but four on the cover (80 px in 686), and three in the
+    cover's full column; the bound is the worker's own three."""
+    t = "Trillion Club: inside Alphabet's portfolio"
+    assert T.F13_TITLE_START_MAX_LINES == 3
+    assert T.f13_title_start_lines(t, "picture", listed=True) == 3
+    assert T.f13_title_start_lines(t, "cover", listed=True) == 4
+    assert T.f13_title_start_lines(t, "cover", listed=False) == 3
+    assert T.f13_title_start_lines("Inside Pershing Square's portfolio", "cover", listed=False) == 2
+    # an undrawable word is never a fit
+    assert T.f13_title_start_lines("Inside " + "W" * 20 + "'s portfolio", "cover", listed=True) >= 10 ** 6
+
+
+@pytest.mark.parametrize("surface", ["picture", "cover"])
+def test_v25_a_surface_where_the_new_title_cannot_fit_keeps_the_old_one(monkeypatch, caplog, surface):
+    """The OVERFLOW bound is per SURFACE too: a floor column the new title would need more than
+    F13_TITLE_MAX_FLOOR_LINES lines in keeps the old "{filer}'s latest 13F" there, the other surface keeps the new
+    title; the package still validates. Mutation-checked by hand (2026-11-28): with the fit check removed, the narrow
+    surface drew the new title. Fix round 2026-11-28: NVIDIA's club title (which sits beside the plate at the start
+    size on both surfaces) in a floor column narrower than "PORTFOLIO" (an undrawable word). Short step (owner decision
+    2026-11-28, "Short title on the cover (Recommended)"): a club member's SHORT title ends on the same word, so it
+    overflows too — each title passed over is a WARNING naming the surface (the full one, then the short one), and the
+    old title kept there an INFO ("no new title fits the <surface>")."""
+    widths = dict(T.F13_TITLE_COLUMN_W)
+    widths[surface] = 185             # "PORTFOLIO" is 188.4 px at the floor: never drawn whole
+    monkeypatch.setattr(T, "F13_TITLE_COLUMN_W", widths)
+    caplog.set_level(logging.INFO, logger=T.logger.name)
+    rec = berkshire(filer_name="NVIDIA", filer_symbol="NVDA")
+    out = compose(rec, TUE)
+    new = "Trillion Club: inside NVIDIA's portfolio"
+    short = "Trillion Club: NVIDIA's portfolio"
+    old = "NVIDIA's latest 13F"
+    assert T.f13_title_floor_lines(new, surface) > T.F13_TITLE_MAX_FLOOR_LINES
+    assert T.f13_title_floor_lines(short, surface) > T.F13_TITLE_MAX_FLOOR_LINES
+    got = {"picture": out["image_spec"]["title"], "cover": out["opening_card"]["headline"]}
+    other = "cover" if surface == "picture" else "picture"
+    assert got[surface] == old and got[other] == new
+    assert out["image_post"]["title"] == got["picture"]                      # the alt text states the PICTURE's title
+    assert T.validate_package(out, record=rec) == []
+    warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert [t for m in warned for t in (new, short) if repr(t) in m and f"at the floor on the {surface}" in m] == [
+        new, short]                                                         # in the order tried: the full one first
+    assert not any(f"on the {other}" in m for m in warned)
+    assert any(r.levelno == logging.INFO and f"no new title fits the {surface}; it keeps {old!r}" in r.getMessage()
+               for r in caplog.records)
+
+
+def test_v25_an_undrawable_word_keeps_the_old_title_on_both_surfaces(monkeypatch):
+    """A word wider than the column (`text_metrics.line_count` → 10**6) can never be the new title."""
+    monkeypatch.setattr(T, "F13_TITLE_COLUMN_W", {"picture": 120, "cover": 120})
+    out = compose(berkshire(), TUE)
+    assert out["image_spec"]["title"] == out["opening_card"]["headline"] == "Berkshire Hathaway's latest 13F"
+    assert T.f13_title_floor_lines("Trillion Club: inside Berkshire Hathaway's portfolio", "picture") >= 10 ** 6
+
+
+def test_v25_the_floor_line_count_follows_the_workers_two_parts():
+    """One line when the whole fits; a club title's white "TRILLION CLUB:" and its gold rest each start a line; any
+    other title one block."""
+    assert T.f13_title_floor_lines("Inside Apple's portfolio", "picture") == 1
+    assert T.f13_title_floor_lines("Trillion Club: inside Apple's portfolio", "picture") == 1
+    long_gold = "Trillion Club: inside " + " ".join(["Wwwwwwwwww"] * 4) + "'s portfolio"
+    gold = T.text_metrics.line_count(long_gold[len("Trillion Club: "):].upper(), T.F13_TITLE_FLOOR_PX,
+                                     T.F13_TITLE_COLUMN_W["picture"])
+    assert gold >= 2 and T.f13_title_floor_lines(long_gold, "picture") == 1 + gold
+    block = "Inside " + " ".join(["Wwwwwwwwww"] * 4) + "'s portfolio"
+    assert T.f13_title_floor_lines(block, "picture") == T.text_metrics.line_count(
+        block.upper(), T.F13_TITLE_FLOOR_PX, T.F13_TITLE_COLUMN_W["picture"])
+
+
+def test_v25_an_older_fact_sheet_reads_as_no_member_and_recomposes_the_fund_title():
+    """A fact sheet stored before news-v25 has no `filer_in_trillion_club`: it reads False — "Inside …", never a guessed
+    "Trillion Club" — and `revalidate` reproduces exactly that."""
+    rec = berkshire()
+    sheet = json.loads(json.dumps(R.fact_sheet(rec, rejections={}, selection={})))
+    del sheet["record"]["filer_in_trillion_club"]
+    back = R.record_from_fact_sheet(sheet)
+    assert back.filer_in_trillion_club is False
+    out = compose(back, TUE)
+    assert out["image_spec"]["title"] == "Inside Berkshire Hathaway's portfolio"
+    assert T.revalidate(out, fact_sheet=sheet, run_date=TUE) == []
+    # a stored output whose title claims the club for a record that is not a member is refused at revalidate
+    forged = copy.deepcopy(out)
+    claim = "Trillion Club: inside Berkshire Hathaway's portfolio"
+    forged["image_spec"]["title"] = forged["image_post"]["title"] = claim
+    assert T.revalidate(forged, fact_sheet=sheet, run_date=TUE) != []
+
+
+def test_v25_the_title_is_still_scanned_whole_no_exemption_for_the_phrase():
+    """"Trillion Club" passes every guard as plain words (no exemption was added): the title stays inside the word
+    scan — the owner's "Trillion Club bet" would be refused (`bet`: copy_rules.BANNED_COPY), which is why the title says
+    "inside … portfolio"."""
+    rec = berkshire(filer_name="NVIDIA", filer_symbol="NVDA")
+    out = compose(rec, TUE)
+    assert out["image_spec"]["title"].startswith(T.F13_CLUB_TITLE_HEAD + " ")
+    bet = copy.deepcopy(out)
+    bet["image_spec"]["title"] = "Trillion Club bet: inside NVIDIA's portfolio"
+    assert "banned_word" in {v["code"] for v in T.validate_package(bet, record=rec)}
+    assert all(T.LEXICON[k].startswith(T.F13_CLUB_TITLE_HEAD + " ") for k in ("f13s.title.club.poss",
+                                                                              "f13s.title.club.of",
+                                                                              "f13s.title.club.poss.short",
+                                                                              "f13s.title.club.of.short"))
+    # the club head is the titles' ONLY clause mark (the worker's two-tone boundary) — the short twins' too
+    for k in ("f13s.title.club.poss", "f13s.title.club.of", "f13s.title.poss", "f13s.title.of",
+              "f13s.title.club.poss.short", "f13s.title.club.of.short"):
+        body = T.LEXICON[k].replace(T.F13_CLUB_TITLE_HEAD, "")
+        assert not set(body) & T._F13_TITLE_BREAK_CHARS and "." not in body, k
+
+
+# ══ news-v25 short step (owner decision 2026-11-28, on Alphabet's renders — the full club title fit the picture but
+# not the cover: "Short title on the cover (Recommended)"): a Trillion Club member's surface where the full title
+# cannot sit as the mock's step-0 title tries "Trillion Club: {filer}'s portfolio" (".of": "Trillion Club: the
+# portfolio of {filer}") before the old "{filer}'s latest 13F"; any other filer goes straight to the old title ═════════
+
+
+def test_v25_short_the_lexicon_holds_the_short_twins_and_nothing_else():
+    """The two short twins are the full club titles with "inside " dropped — the same words otherwise, the same ONE
+    clause mark — pinned in the lexicon fixture; there is NO short form of a non-member's title."""
+    assert T.LEXICON["f13s.title.club.poss.short"] == "Trillion Club: {filer_s} portfolio"
+    assert T.LEXICON["f13s.title.club.of.short"] == "Trillion Club: the portfolio of {filer}"
+    for form in ("poss", "of"):
+        assert T.LEXICON[f"f13s.title.club.{form}"].replace(" inside ", " ") == T.LEXICON[f"f13s.title.club.{form}.short"]
+    assert sorted(k for k in T.LEXICON if k.startswith("f13s.title.")) == [
+        "f13s.title.club.of", "f13s.title.club.of.short", "f13s.title.club.poss", "f13s.title.club.poss.short",
+        "f13s.title.of", "f13s.title.poss"]
+    entries = json.loads(LEXICON_PATH.read_text(encoding="utf-8"))["entries"]
+    assert {k: entries[k] for k in ("f13s.title.club.poss.short", "f13s.title.club.of.short")} == {
+        "f13s.title.club.poss.short": "Trillion Club: {filer_s} portfolio",
+        "f13s.title.club.of.short": "Trillion Club: the portfolio of {filer}"}
+
+
+def _v25_title_calls(monkeypatch):
+    """Spy on the two fit measures `_f13_titles` reads: the (title, surface) pairs, in the order measured."""
+    calls = []
+    start, floor = T.f13_title_start_lines, T.f13_title_floor_lines
+
+    def start_spy(title, surface, *, listed):
+        calls.append(("start", title, surface))
+        return start(title, surface, listed=listed)
+
+    def floor_spy(title, surface):
+        calls.append(("floor", title, surface))
+        return floor(title, surface)
+    monkeypatch.setattr(T, "f13_title_start_lines", start_spy)
+    monkeypatch.setattr(T, "f13_title_floor_lines", floor_spy)
+    return calls
+
+
+def test_v25_short_is_tried_only_after_the_full_title_fails_on_that_surface(monkeypatch):
+    """NVIDIA: the full club title sits on both surfaces, so the short one is never even measured. Alphabet: the full
+    title sits on the picture (the short never measured there) and not on the cover, where the short one is measured
+    NEXT and taken. Mutation-checked by hand (2026-11-28): with the candidates reversed, NVIDIA's picture and cover drew
+    the short title and this went red."""
+    calls = _v25_title_calls(monkeypatch)
+    out = compose(berkshire(filer_name="NVIDIA", filer_symbol="NVDA"), TUE)
+    full = "Trillion Club: inside NVIDIA's portfolio"
+    assert out["image_spec"]["title"] == out["opening_card"]["headline"] == full
+    assert {t for _m, t, _s in calls} == {full}
+    calls.clear()
+    out = compose(berkshire(filer_name="Alphabet", filer_symbol="GOOGL"), TUE)
+    full, short = "Trillion Club: inside Alphabet's portfolio", "Trillion Club: Alphabet's portfolio"
+    assert (out["image_spec"]["title"], out["opening_card"]["headline"]) == (full, short)
+    assert [(t, s) for m, t, s in calls if m == "start"] == [(full, "picture"), (full, "cover"), (short, "cover")]
+    assert T.f13_title_start_lines(full, "cover", listed=True) > T.F13_TITLE_START_MAX_LINES
+    assert T.f13_title_start_lines(short, "cover", listed=True) <= T.F13_TITLE_START_MAX_LINES
+
+
+@pytest.mark.parametrize("filer, symbol", [("Alphabet", "GOOGL"), ("Microsoft", "MSFT"), ("Meta Platforms", "META"),
+                                           ("Berkshire Hathaway", "BRK-B"),
+                                           ("Pershing Square Capital Management", None), ("Moody's", None)])
+def test_v25_short_a_non_member_goes_straight_from_its_full_title_to_the_old_one(monkeypatch, filer, symbol):
+    """A filer that is not a member never gets the short (or any "Trillion Club") title: a surface where its own full
+    title cannot sit keeps the old one, and nothing but its full title is ever measured (and, with no plate, the old
+    title's own start-size lines: fix round 2's parity). Mutation-checked by hand (2026-11-28): with the `if club`
+    dropped from the short candidate, Berkshire's and Pershing's covers drew "Trillion Club: …'s portfolio" and this
+    went red."""
+    calls = _v25_title_calls(monkeypatch)
+    rec = berkshire(filer_name=filer, filer_symbol=symbol, filer_in_trillion_club=False)
+    out = compose(rec, TUE)
+    poss = T.possessive(filer)
+    full = f"Inside {poss} portfolio" if poss else f"Inside the portfolio of {filer}"
+    old = f"{poss} latest 13F" if poss else f"The latest 13F of {filer}"
+    assert {t for _m, t, _s in calls} == ({full} if symbol is not None else {full, old})
+    assert {(m, s) for m, t, s in calls if t == old} == (set() if symbol is not None else {("start", "picture"),
+                                                                                         ("start", "cover")})
+    assert {out["image_spec"]["title"], out["opening_card"]["headline"]} <= {full, old}
+    assert "Trillion Club" not in json.dumps(out)
+    assert T.validate_package(out, record=rec) == []
+    if filer in ("Berkshire Hathaway", "Pershing Square Capital Management", "Moody's"):   # its full title off the cover
+        assert out["opening_card"]["headline"] == old
+
+
+@pytest.mark.parametrize("filer, symbol", [("Berkshire Hathaway", "BRK-B"), ("JPMorgan Chase", "JPM"),
+                                           ("Taiwan Semiconductor Manufacturing", "TSM"), ("Meta Platforms", "META")])
+def test_v25_short_a_member_whose_short_title_cannot_sit_either_keeps_the_old_one(monkeypatch, caplog, filer, symbol):
+    """A club member whose full AND short titles both fail a surface keeps the old "{filer}'s latest 13F" there (INFO,
+    "no new title fits"); Meta Platforms' short title sits on the picture but not the cover. Never a refused post.
+    Mutation-checked by hand (2026-11-28): with the start bound skipped for the short title, Berkshire's, JPMorgan's
+    and TSMC's surfaces and Meta's cover drew the short title and this went red."""
+    caplog.set_level(logging.INFO, logger=T.logger.name)
+    calls = _v25_title_calls(monkeypatch)
+    rec = berkshire(filer_name=filer, filer_symbol=symbol)
+    assert rec.filer_in_trillion_club is True
+    out = compose(rec, TUE)
+    measured = list(calls)                                  # before this test's own measures below join the spy
+    poss = T.possessive(filer)
+    full, short = f"Trillion Club: inside {poss} portfolio", f"Trillion Club: {poss} portfolio"
+    old = f"{poss} latest 13F"
+    got = {"picture": out["image_spec"]["title"], "cover": out["opening_card"]["headline"]}
+    for surface in ("picture", "cover"):
+        fits = [t for t in (full, short)
+                if T.f13_title_start_lines(t, surface, listed=True) <= T.F13_TITLE_START_MAX_LINES]
+        assert got[surface] == (fits[0] if fits else old), surface
+        if got[surface] == old:
+            assert [t for m, t, s in measured if m == "start" and s == surface] == [full, short], surface
+            assert any(f"no new title fits the {surface}; it keeps {old!r}" in r.getMessage() for r in caplog.records)
+    assert got["cover"] == old and (got["picture"] == short) == (filer == "Meta Platforms")
+    assert out["image_post"]["title"] == got["picture"]
+    assert T.validate_package(out, record=rec) == []
+
+
+def test_v25_short_the_of_twin(monkeypatch):
+    """A member whose name is already possessive takes the short title's ".of" twin, "Trillion Club: the portfolio of
+    Moody's" — on both surfaces when listed (the full ".of" title does not sit beside the plate) — and never
+    "Moody's's"; the hook, captions and YouTube title keep "latest 13F". Unlisted (fix round 2, 2026-11-28: no plate),
+    both club titles set three lines at the start size where the old ".of" title sets two, so both surfaces keep "The
+    latest 13F of Moody's". Mutation-checked by hand (2026-11-28): with the ".of" short key swapped for the possessive
+    one, the headline read "Trillion Club: None portfolio" and this went red."""
+    short, old = "Trillion Club: the portfolio of Moody's", "The latest 13F of Moody's"
+    for symbol, picture, cover in (("MCO", short, short), (None, old, old)):
+        rec = berkshire(filer_name="Moody's", filer_symbol=symbol)
+        out = compose(rec, TUE)
+        assert (out["image_spec"]["title"], out["opening_card"]["headline"]) == (picture, cover), symbol
+        assert out["image_post"]["title"] == picture
+        assert "Moody's's" not in json.dumps(out) and "None" not in json.dumps(out)
+        assert out["captions"]["youtube_title"] == "The latest 13F of Moody's: 5 of its holding changes"
+        assert T.validate_package(out, record=rec) == []
+        sheet = json.loads(json.dumps(R.fact_sheet(rec, rejections={}, selection={})))
+        assert T.revalidate(out, fact_sheet=sheet, run_date=TUE) == []
+
+
+@pytest.mark.parametrize("filer, picture_new, cover_new", [
+    ("Fundsmith", False, True),                  # old one line at 72 px, new two; both two at 80 px
+    ("Coatue Management", False, True),          # old two lines at 72 px, new three
+    ("Bridgewater Associates", False, True),     # old THREE lines at 72 px ("…ASSOCIATES'" / "LATEST 13F"), new two
+    ("Viking Global Investors", False, True),    # the same: a shorter new title is refused too
+    ("Lone Pine Capital", True, False),          # two lines each at 72 px; at 80 px old two, new three
+    ("Pershing Square", True, True),             # two lines each on both surfaces
+])
+def test_v25_fix2_a_plateless_surface_takes_a_new_title_only_at_the_old_titles_line_count(
+        caplog, filer, picture_new, cover_new):
+    """Fix round 2 (review 2026-11-28: an unlisted fund's taller title pushed Fundsmith's picture from step 0 to step 3
+    / 4 under long holding names): with NO plate, a new title is drawn only where it sets EXACTLY the old title's line
+    count at the start size — never more (the rows pay for the line) and never fewer (the worker's rows are not
+    monotonic in room: Bridgewater's shorter title stepped its page) — else the old title, with an INFO naming both
+    counts. Listed, the rule is unchanged (`test_v25_short_*`). Mutation-checked by hand (2026-11-28): with the parity
+    removed, every False here drew the new title and this went red; with it loosened to "no more lines", Bridgewater's
+    and Viking's pictures did."""
+    caplog.set_level(logging.INFO, logger=T.logger.name)
+    rec = berkshire(filer_name=filer, filer_symbol=None, filer_in_trillion_club=False)
+    out = compose(rec, TUE)
+    poss = T.possessive(filer)
+    new, old = f"Inside {poss} portfolio", f"{poss} latest 13F"
+    assert out["image_spec"]["title"] == (new if picture_new else old)
+    assert out["opening_card"]["headline"] == (new if cover_new else old)
+    assert out["image_post"]["title"] == out["image_spec"]["title"]
+    for surface, kept in (("picture", not picture_new), ("cover", not cover_new)):
+        lines = (T.f13_title_start_lines(new, surface, listed=False), T.f13_title_start_lines(old, surface, listed=False))
+        assert (lines[0] != lines[1]) == kept, (surface, lines)
+        assert any(f"on the {surface} with no plate, the old title" in r.getMessage()
+                   for r in caplog.records) == kept, surface
+    assert T.validate_package(out, record=rec) == []
+
+
+def test_v25_short_the_title_splits_at_the_colon_under_the_workers_two_tone():
+    """The worker draws a short club title as the owner chose the full one: "Trillion Club:" WHITE (its ONLY boundary),
+    the rest GOLD — `marketing.look.two_tone`, unchanged — and the server's step-0 line count reads the same two parts
+    (each starting a line): "Trillion Club: Meta Platforms' portfolio" is three lines in the picture's full column, not
+    the two one block would take. Mutation-checked by hand (2026-11-28): with the club branch dropped from
+    `_f13_title_lines`, Meta's and Moody's counts read 2 and this went red."""
+    pytest.importorskip("PIL")
+    from marketing import look
+
+    px = T.F13_TITLE_START_PX
+    for title in ("Trillion Club: Alphabet's portfolio", "Trillion Club: Amazon's portfolio",
+                  "Trillion Club: Walmart's portfolio", "Trillion Club: Microsoft's portfolio",
+                  "Trillion Club: Broadcom's portfolio", "Trillion Club: Meta Platforms' portfolio",
+                  "Trillion Club: the portfolio of Moody's"):
+        rest = title[len("Trillion Club: "):]
+        assert look._two_tone_parts(title) == (T.F13_CLUB_TITLE_HEAD, rest, False), title
+        assert look.two_tone(title) == ("Trillion Club:", rest), title
+        assert look._two_tone_parts(rest)[2] is True, title                    # no second boundary in the gold part
+        for surface in ("picture", "cover"):
+            for listed in (True, False):
+                width = T.F13_TITLE_START_W[surface]["beside" if listed else "full"]
+                whole = T.text_metrics.line_count(title.upper(), px[surface], width)
+                parts = (T.text_metrics.line_count("TRILLION CLUB:", px[surface], width)
+                         + T.text_metrics.line_count(rest.upper(), px[surface], width))
+                assert T.f13_title_start_lines(title, surface, listed=listed) == (1 if whole == 1 else parts), (
+                    title, surface, listed)
+    assert T.f13_title_start_lines("Trillion Club: Meta Platforms' portfolio", "picture", listed=False) == 3
+    assert T.text_metrics.line_count("TRILLION CLUB: META PLATFORMS' PORTFOLIO", px["picture"],
+                                     T.F13_TITLE_START_W["picture"]["full"]) == 2
+    # the composed short title is exactly one of those
+    out = compose(berkshire(filer_name="Alphabet", filer_symbol="GOOGL"), TUE)
+    assert look.two_tone(out["opening_card"]["headline"]) == ("Trillion Club:", "Alphabet's portfolio")
+
+
+@pytest.mark.parametrize("junk", [1, "true", "True", None, 1.0, [True]], ids=repr)
+def test_v25_short_a_junk_or_absent_flag_never_yields_trillion_club(monkeypatch, junk):
+    """Only `filer_in_trillion_club is True` is a member. A junk flag is refused where a record is built (the record and
+    a stored fact sheet: `expected bool`); one that got past them anyway reads as no member — never "Trillion Club",
+    the short title included — and so does an ABSENT flag (a fact sheet stored before news-v25), on filers whose full
+    title fits everywhere and filers whose cover falls back. Mutation-checked by hand (2026-11-28): with `is True`
+    loosened to truthiness, every truthy junk value drew a "Trillion Club" title and this went red."""
+    for filer, symbol in (("Alphabet", "GOOGL"), ("Microsoft", "MSFT"), ("Berkshire Hathaway", "BRK-B"),
+                          ("Pershing Square Capital Management", None)):
+        rec = berkshire(filer_name=filer, filer_symbol=symbol, filer_in_trillion_club=False)
+        with pytest.raises(ValueError, match="filer_in_trillion_club: expected bool"):
+            replace(rec, filer_in_trillion_club=junk)
+        sheet = json.loads(json.dumps(R.fact_sheet(rec, rejections={}, selection={})))
+        if not isinstance(junk, list):
+            bad = copy.deepcopy(sheet)
+            bad["record"]["filer_in_trillion_club"] = junk
+            with pytest.raises(ValueError, match="filer_in_trillion_club"):
+                R.record_from_fact_sheet(bad)
+        fund = compose(rec, TUE)
+        forged = replace(rec)
+        object.__setattr__(forged, "filer_in_trillion_club", junk)
+        assert compose(forged, TUE) == fund, filer
+        absent = copy.deepcopy(sheet)
+        del absent["record"]["filer_in_trillion_club"]
+        assert compose(R.record_from_fact_sheet(absent), TUE) == fund, filer
+        assert "Trillion Club" not in json.dumps(fund), filer

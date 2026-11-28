@@ -9382,14 +9382,16 @@ async def test_restyle_a_template_output_whose_stored_footer_is_not_a_short_one_
 
 def test_final_stale_template_problem_names_any_version_but_this_codes():
     assert mrs.stale_template_problem({"template_version": _TPL_VERSION}) is None
-    # news-v24 (2026-11-27): the shipped news-v23 is now another version too; "news-v25" stands for a later one
-    for out in ({"template_version": "news-v21"}, {"template_version": "news-v23"}, {"template_version": "news-v25"},
-                {}, {"template_version": None}, {"template_version": 23}, None, "news-v24"):
+    # news-v24 (2026-11-27): the shipped news-v23 is now another version too; news-v25 (2026-11-28): so is news-v24,
+    # and "news-v26" stands for a later one
+    for out in ({"template_version": "news-v21"}, {"template_version": "news-v23"}, {"template_version": "news-v24"},
+                {"template_version": "news-v26"}, {}, {"template_version": None}, {"template_version": 23}, None,
+                "news-v25"):
         problem = mrs.stale_template_problem(out)
         assert problem is not None and _TPL_VERSION in problem, out
 
 
-@pytest.mark.parametrize("version", ["news-v21", "news-v22", "news-v23", None])   # news-v23: shipped, before v24
+@pytest.mark.parametrize("version", ["news-v21", "news-v22", "news-v23", "news-v24", None])   # each before v25
 @pytest.mark.parametrize("kind", ["card", "video"])
 @pytest.mark.asyncio
 async def test_final_a_template_another_version_composed_registers_no_media_and_is_the_409_skip(svc, caplog, kind,

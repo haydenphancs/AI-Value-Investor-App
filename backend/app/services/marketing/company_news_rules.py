@@ -3203,11 +3203,19 @@ class ThirteenFFiling:
     position_count: int
     moves: Tuple[ThirteenFMove, ...]  # THIRTEEN_F_LIST_MIN_MOVES..8, unique symbols
     counts: Tuple[Tuple[str, int], ...]
+    # news-v25 (owner decision 2026-11-28, "TRILLION CLUB: INSIDE ALPHABET'S PORTFOLIO (Recommended)"): whether the
+    # FILER is a Trillion Club member at build time (`company_news_adapter._club_member_ciks`, fail closed: False when
+    # membership cannot be read or the club is switched off, and — fix round 2026-11-28 — when the member's card does
+    # not show a market cap of $1T or more dated within a week: `_club_cap_problem`). Only the picture's title and the
+    # cover's headline read it. Additive and defaulted: a fact sheet stored before it existed reads False
+    # (`_decode_dataclass`).
+    filer_in_trillion_club: bool = False
 
     def __post_init__(self) -> None:
         c = _Check(self)
         c.choice("series", ("thirteen_f",))
         _check_13f_filer(c, self)
+        c.flag("filer_in_trillion_club")
         c.number("total_value_usd", gt=0)
         c.integer("position_count", ge=1)
         # news-v23 (owner 2026-11-19, "the range from 2 to 6 are okay"): no single-holding 13F post anywhere
@@ -3361,11 +3369,15 @@ class ThirteenFSpotlight:
     moves: Tuple[ThirteenFMove, ...]  # THIRTEEN_F_LIST_MIN_MOVES..THIRTEEN_F_SPOTLIGHT_MAX_MOVES, spotlight order
     eligible_moves: int
     filing_moves: Optional[int]
+    # news-v25 (owner decision 2026-11-28): the filer is a Trillion Club member — `ThirteenFFiling`'s field, copied by
+    # the adapter's `_spotlight_holding`; additive and defaulted (an older fact sheet reads False).
+    filer_in_trillion_club: bool = False
 
     def __post_init__(self) -> None:
         c = _Check(self)
         c.choice("series", ("thirteen_f_spotlight",))
         _check_13f_filer(c, self)
+        c.flag("filer_in_trillion_club")
         # news-v23 (owner 2026-11-19): a list of at least two holdings — the single-holding post is gone
         moves = c.items("moves", ThirteenFMove, THIRTEEN_F_LIST_MIN_MOVES, THIRTEEN_F_SPOTLIGHT_MAX_MOVES)
         _check_13f_listing(c, "moves", self.period, self.period_end, moves)

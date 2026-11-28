@@ -2644,7 +2644,7 @@ async def test_news_v22_each_spotlight_series_builds_draws_and_records_end_to_en
     row = _script(sb, rid)
     out = row["output"]
     assert row["lane"] == "spotlight" and row["fact_sheet"]["selection"]["chain"][0] == series
-    assert out["template_version"] == news_templates.TEMPLATE_VERSION == "news-v24"
+    assert out["template_version"] == news_templates.TEMPLATE_VERSION == "news-v25"
     # owner decisions 2026-11-20 ("3 - 5 companies at once"): the insider LIST — a `rows` picture of three companies
     assert out["series"] == series and out["content_class"] == "C" and out["image_spec"]["layout"] == "rows"
     assert len(out["image_spec"]["sections"][0]["rows"]) == len(rec.companies) >= 3

@@ -393,7 +393,21 @@ logger = logging.getLogger(__name__)
 #: spec (no worker change); READBACK_LOOK stays news-v23 (it moves only with the look's own strings). A run accepted
 #: under news-v23 and not yet through create_posts when this web deploys is skipped `template_changed` — deploy the
 #: web outside a lane's build-to-posts window.
-TEMPLATE_VERSION = "news-v24"
+#: news-v25 (owner decision 2026-11-28, reviewing Alphabet's 13F spotlight picture "ALPHABET'S / LATEST 13F": "the title
+#: doesn't catchy at all. can you add like Trillion CLub bet or something, instead of Latest 13F?" — "bet" is banned in
+#: public posts, so his choice "TRILLION CLUB: INSIDE ALPHABET'S PORTFOLIO (Recommended)"; a fund "INSIDE PERSHING
+#: SQUARE'S PORTFOLIO"): both 13F series' PICTURE title and video COVER headline (`_f13_titles`, `f13s.title.*`) read
+#: "Trillion Club: inside {filer}'s portfolio" for a Trillion Club member (the record's `filer_in_trillion_club`,
+#: set by the adapter from the club's own members, fail closed) and "Inside {filer}'s portfolio" for any other filer —
+#: and the alt text's title with them; a surface where the new title would split mid-name, or would not sit where the
+#: mock sets a 13F title at step 0 (fix round 2026-11-28: at most three lines at the start size, beside the plate for
+#: a listed filer — `f13_title_start_lines`; Alphabet's and Berkshire's covers, Berkshire's picture), keeps
+#: "{filer}'s latest 13F". The hook, captions, narration, cards, kicker and YouTube title are unchanged, and every
+#: other series byte for byte; lexicon re-pinned with the four entries added. The worker draws the white / gold split
+#: from its existing rule (`look.two_tone`: after "Trillion Club:"; a fund's title one block) — no worker change;
+#: READBACK_LOOK stays news-v23. Deploy the web outside a lane's build-to-posts window (a news-v24 day not yet through
+#: create_posts is skipped `template_changed`).
+TEMPLATE_VERSION = "news-v25"
 AUTHORSHIP = post_copy.AUTHORSHIP_TEMPLATE
 NEWS_SCRIPT_LINES = 4
 HOOK_WORDS: Tuple[int, int] = (5, 14)
@@ -1605,6 +1619,21 @@ LEXICON: Dict[str, str] = {
     # says "{n} of the holding changes" — never a count that reads as the whole filing, and never "largest" (the rows
     # are ranked by dollar size and drawn in shares). The subject is the filing ENTITY.
     "f13s.kicker": "13F FILING",
+    # news-v25 (owner decision 2026-11-28, reviewing Alphabet's "ALPHABET'S / LATEST 13F": "the title doesn't catchy at
+    # all. can you add like Trillion CLub bet or something, instead of Latest 13F?" — "bet" is banned, so his choice
+    # "TRILLION CLUB: INSIDE ALPHABET'S PORTFOLIO (Recommended)"; a fund: "INSIDE PERSHING SQUARE'S PORTFOLIO"): the
+    # PICTURE's title and the video COVER's headline only (`_f13_titles`) — a Trillion Club member's
+    # (`filer_in_trillion_club`) white "TRILLION CLUB:" over gold "INSIDE …'S PORTFOLIO", any other filer's one
+    # block. A 13F is the filer's reported stock holdings: its portfolio. The hook, captions, narration and YouTube
+    # title keep "latest 13F"
+    "f13s.title.club.poss": "Trillion Club: inside {filer_s} portfolio",
+    "f13s.title.club.of": "Trillion Club: inside the portfolio of {filer}",
+    # owner decision 2026-11-28 ("Short title on the cover (Recommended)", on the Alphabet renders): a club member's
+    # surface where the full title cannot sit as the mock's step-0 title tries this short one before the old title
+    "f13s.title.club.poss.short": "Trillion Club: {filer_s} portfolio",
+    "f13s.title.club.of.short": "Trillion Club: the portfolio of {filer}",
+    "f13s.title.poss": "Inside {filer_s} portfolio",
+    "f13s.title.of": "Inside the portfolio of {filer}",
     "f13s.p.period": "The filing covers the quarter that ended {period_cap} and was filed on {filed_cap}.",
     "f13s.p.period.amended": "The filing covers the quarter that ended {period_cap}; it was filed on {filed_cap} and "
                              "amended on {amended_cap}.",
@@ -3143,6 +3172,67 @@ F13_MAX_WORD_CHARS = 20
 #: (`_f13_list_parts`). The record's own minimum is two (`rules.THIRTEEN_F_LIST_MIN_MOVES`): no single-holding post.
 F13_PICTURE_ROWS = rules.THIRTEEN_F_LIST_ROWS
 F13_COVER_ROWS = rules.THIRTEEN_F_COVER_ROWS
+#: news-v25 (owner decision 2026-11-28, "TRILLION CLUB: INSIDE ALPHABET'S PORTFOLIO (Recommended)"): the title's WHITE
+#: line on a Trillion Club member's 13F — the only clause boundary of `f13s.title.club.*`, so the worker's two-tone rule
+#: (`marketing.look.two_tone`: a sentence, then a clause boundary) draws it white and the rest gold.
+F13_CLUB_TITLE_HEAD = "Trillion Club:"
+#: news-v25 fix round (2026-11-28, review: "the new title must FIT wherever the old one fit" — the approved mocks'
+#: shape, not only "no overflow"): the new title (`_f13_titles`) is drawn on a surface only when the worker sets it
+#: where the mocks set a 13F title at ramp STEP 0 — at the surface's START size (F13_TITLE_START_PX: the picture's own
+#: head ladder top, `news_layouts.F13_PICTURE_HEAD_PX[0]` 72 px, f13_list_berkshire.jpg; the 9:16 cover's ramp size,
+#: `HEADLINE_STYLE` at step 0, 80 px, cover_13f_berkshire.jpg) in at most F13_TITLE_START_MAX_LINES lines (the worker's
+#: `_f13_title` cap) in the column the worker gives it (F13_TITLE_START_W: BESIDE the filer's plate for a listed filer
+#: — the title column less the plate's ring twice and 28 px, `_f13_title`, whatever its chip — else the full title
+#: column), measured with `text_metrics` (an UPPER bound on both layout engines: the worker never needs more lines). A
+#: title that cannot sit there would push the worker's layout off the mock — the title under the plate, the page down
+#: the ramp, the rows and their type shrunk (measured 2026-11-28: Alphabet's and Berkshire's covers, Berkshire's
+#: picture) — so that surface keeps the old "{filer}'s latest 13F" (INFO).
+#: Fix round 2 (review 2026-11-28: "An unlisted fund's new title pushes the picture down the size ramp when its holdings
+#: have long names"): beside a plate the title's lines sit next to the plate's own height, but with NO plate (an
+#: unlisted filer) every extra title line is page height taken from the rows — Fundsmith's picture, its old title one
+#: line at 72 px and its new one two, went from step 0 to step 3 / 4 with six / eight 25-30-character holdings (and
+#: Lone Pine Capital's cover kept step 0 but its rows lost 180 → 151 px, its names 40 → 30 px). So a PLATE-LESS
+#: surface takes a new title only when it sets EXACTLY as many lines at the start size as the old title does
+#: (`f13_title_start_lines` of both: the old title's gold tail "latest 13F" starts its own line, F13_OLD_TITLE_TAIL) —
+#: not fewer either: the worker's row layout is not monotonic in room (a shorter title made Bridgewater Associates'
+#: rows tall enough to lift their chips off the name line, and the page stepped 0 → 1). Then every page the old title
+#: sets at the start size — the picture's steps 0-2 (its head ladder tops out at 72 px there), the cover's step 0, the
+#: mocks' shape — lays out IDENTICALLY with the new title, whatever its rows. A page whose OWN rows already pushed the
+#: old title below the start size (every row a nine-digit share change beside a 25-30-character name: the picture at
+#: step 3 / 4) is off the mocks; there the two titles may set different line counts and the page may move one step
+#: either way (measured: Appaloosa, Third Point, TCI Fund Management, Duquesne Family Office — never with seven- or
+#: eight-digit changes, never a listed filer) — an open owner call, not a fit failure (the floor bound below holds).
+#: Proved over every real filer, old title against new, with short and long holding names
+#: (tests/test_marketing_news_layouts.py).
+F13_TITLE_START_PX: Mapping[str, int] = {"picture": 72, "cover": 80}
+F13_TITLE_START_W: Mapping[str, Mapping[str, int]] = {"picture": {"beside": 734, "full": 952},
+                                                     "cover": {"beside": 686, "full": 904}}
+F13_TITLE_START_MAX_LINES = 3
+#: The OLD title's gold tail ("{filer}'s latest 13F": `f13.subj.poss`): the worker's `look.GOLD_TAILS` phrase, so the
+#: worker draws "{FILER}'S" white and "LATEST 13F" gold, each part starting a line, unless the whole fits one line
+#: (`_f13_title_lines`; pinned to the worker by tests/test_marketing_news_layouts.py).
+F13_OLD_TITLE_TAIL = "latest 13F"
+#: news-v25: the OVERFLOW bound beneath it (any title the start bound lets through is far inside it: at most three
+#: lines at a larger size in a no wider column): at most F13_TITLE_MAX_FLOOR_LINES headline lines at the worker's FLOOR
+#: size (F13_TITLE_FLOOR_PX: the 13F title's `HEADLINE_STYLE` floor) in that surface's full title column
+#: (F13_TITLE_COLUMN_W, at most the worker's own: the picture's 952 px, the 9:16 cover's 904 px), its white and gold
+#: parts each starting a line. Three lines: the widest record the templates compose (a 60-character filer of "W" words,
+#: eight holdings, an amended footer, listed or not) lays out at the floor with a title of three such lines on the
+#: picture and the cover, beside the plate or under it, on BOTH text engines (tests/test_marketing_news_layouts.py) — so
+#: no title this module draws can make a record overflow, whatever the start bound becomes. Measured 2026-11-28 in the
+#: production worker's image (Debian bookworm, Pillow with raqm): six lines held on the basic engine only (four already
+#: failed the widest listed roundup's picture under raqm), so the bound is three. It never binds a title the start bound
+#: lets through (at most F13_TITLE_START_MAX_LINES lines at a LARGER size, in a column no wider than the floor's); it
+#: sends back only an unlisted fund's very long title, which the old title then replaces.
+F13_TITLE_FLOOR_PX = 32
+F13_TITLE_COLUMN_W: Mapping[str, int] = {"picture": 950, "cover": 900}
+F13_TITLE_MAX_FLOOR_LINES = 3
+#: news-v25: a filer name that holds a clause or sentence boundary of the worker's two-tone rule (a comma, a lone dash,
+#: a word ending in "." before its last word: "Foo, Inc.'s", "Foo Inc. Holdings") would split the new title
+#: mid-name — the white / gold change inside the filer's name, or the club title's white line not "Trillion Club:".
+#: Such a filer keeps the old title, whose gold tail "latest 13F" decides its split (`look.GOLD_TAILS`).
+_F13_TITLE_BREAK_CHARS = frozenset(",;:!?…—–")
+_F13_LONE_DASHES = frozenset({"-", "--", "—", "–"})
 
 
 def _holdings(n: int) -> str:
@@ -3265,6 +3355,114 @@ def _f13_more_line(k: int) -> str:
     return _t("f13s.list.more.one") if k == 1 else _t("f13s.list.more.many", k=k)
 
 
+def _f13_title_splits_cleanly(drawn: str) -> bool:
+    """Is `drawn` (the filer's name as the new title writes it: its possessive, or the name itself when it ends the
+    title) free of every two-tone boundary the worker could split at — no comma or other clause mark, no lone dash, no
+    word before its last one ending in "." (`_F13_TITLE_BREAK_CHARS`)? Conservative: an "Inc." mid-name, which the
+    worker would not split at, also keeps the old title. Pure."""
+    if any(ch in _F13_TITLE_BREAK_CHARS for ch in drawn):
+        return False
+    words = drawn.split()
+    return not any(w in _F13_LONE_DASHES or w.endswith(".") for w in words[:-1])
+
+
+def _f13_title_lines(title: str, px: int, width: int) -> int:
+    """The headline lines `title` takes at `px` in a `width` column, as the worker draws it (`look.headline`,
+    upper-cased): one when the whole of it fits a line; else, for a club title, the white "TRILLION CLUB:" part's lines
+    plus the gold rest's (each part starts a line); for the OLD title (fix round 2), the white "{FILER}'S" part's lines
+    plus its gold tail's, "LATEST 13F" (F13_OLD_TITLE_TAIL); else the one block's lines. An UPPER bound
+    (`text_metrics`: both layout engines; the greedy wrap, whose count the worker's balanced wrap keeps); 10**6 when a
+    word cannot be drawn whole. Pure."""
+    if text_metrics.line_count(title.upper(), px, width) == 1:
+        return 1
+    head, tail = F13_CLUB_TITLE_HEAD + " ", " " + F13_OLD_TITLE_TAIL
+    if title.startswith(head):
+        return (text_metrics.line_count(F13_CLUB_TITLE_HEAD.upper(), px, width)
+                + text_metrics.line_count(title[len(head):].upper(), px, width))
+    if title.endswith(tail) and len(title) > len(tail):
+        return (text_metrics.line_count(title[:-len(tail)].upper(), px, width)
+                + text_metrics.line_count(F13_OLD_TITLE_TAIL.upper(), px, width))
+    return text_metrics.line_count(title.upper(), px, width)
+
+
+def f13_title_floor_lines(title: str, surface: str) -> int:
+    """The headline lines `title` takes at the worker's FLOOR size in `surface`'s ("picture" / "cover") full title
+    column (`_f13_title_lines`) — the overflow bound, F13_TITLE_MAX_FLOOR_LINES. Pure."""
+    return _f13_title_lines(title, F13_TITLE_FLOOR_PX, F13_TITLE_COLUMN_W[surface])
+
+
+def f13_title_start_lines(title: str, surface: str, *, listed: bool) -> int:
+    """The headline lines `title` takes at `surface`'s START size (F13_TITLE_START_PX) in the column the worker sets a
+    13F title in at ramp step 0 — beside the filer's plate when it is `listed`, else the full title column
+    (F13_TITLE_START_W) — the look's bound, F13_TITLE_START_MAX_LINES (`_f13_title_lines`: an upper bound). Pure."""
+    return _f13_title_lines(title, F13_TITLE_START_PX[surface],
+                            F13_TITLE_START_W[surface]["beside" if listed else "full"])
+
+
+def _f13_titles(rec: Any, old: str) -> Tuple[str, str]:
+    """(the picture's title, the video cover's headline) of a 13F list — news-v25 (owner decision 2026-11-28,
+    "TRILLION CLUB: INSIDE ALPHABET'S PORTFOLIO (Recommended)"): "Trillion Club: inside {filer}'s portfolio" for a
+    Trillion Club member's filing (`filer_in_trillion_club`, set by the adapter, fail closed), "Inside {filer}'s
+    portfolio" for any other filer, each with its ".of" twin for a name already possessive ("… the portfolio of
+    {filer}"). A surface keeps the `old` title ("{filer}'s latest 13F") when its new one would split mid-name
+    (`_f13_title_splits_cleanly`), would not sit where the mock sets a 13F title at step 0 (more than
+    F13_TITLE_START_MAX_LINES lines at the surface's start size in its column, beside the plate for a listed filer:
+    `f13_title_start_lines`, the fix round of 2026-11-28 — e.g. Alphabet's and Berkshire's covers, Berkshire's
+    picture), would set a different number of lines there than the old title on a PLATE-LESS surface (an unlisted
+    filer: fix round 2 — e.g. Fundsmith's picture, Lone Pine Capital's cover; then every page the old title sets at the
+    start size lays out identically), or would take more than F13_TITLE_MAX_FLOOR_LINES lines at the floor
+    (`f13_title_floor_lines`, the overflow bound) — never a clipped or refused post. A page whose own rows already push
+    the old title below the start size may still move (see F13_TITLE_START_PX)."""
+    filer = rec.filer_name
+    poss = possessive(filer)
+    club = rec.filer_in_trillion_club is True
+    if not _f13_title_splits_cleanly(filer if poss is None else poss):
+        logger.info("news template %s: cik=%s %s — the filer name holds a two-tone boundary; the picture and the "
+                    "cover keep the %r title", rec.series, rec.filer_cik, rec.period, old)
+        return old, old
+    form = "of" if poss is None else "poss"
+    new = _t(f"f13s.title.{'club.' if club else ''}{form}", filer=filer, filer_s=poss)
+    # owner decision 2026-11-28 ("Short title on the cover (Recommended)"): a club member's surface where the full
+    # title cannot sit tries "Trillion Club: {filer}'s portfolio" before the old title; any other filer goes straight
+    # to the old title
+    candidates = [new] + ([_t(f"f13s.title.club.{form}.short", filer=filer, filer_s=poss)] if club else [])
+    listed = rec.filer_symbol is not None
+    out: List[str] = []
+    for surface in ("picture", "cover"):
+        chosen = old
+        # fix round 2 (2026-11-28): with no plate, the new title must set exactly the old title's lines at the start
+        # size, or the rows pay for the difference (F13_TITLE_START_PX)
+        old_lines = None if listed else f13_title_start_lines(old, surface, listed=False)
+        for title in candidates:
+            floor = f13_title_floor_lines(title, surface)
+            if floor > F13_TITLE_MAX_FLOOR_LINES:
+                logger.warning("news template %s: cik=%s %s — the title %r would take %s lines at the floor on the %s "
+                               "(max %d)", rec.series, rec.filer_cik, rec.period, title,
+                               floor if floor < 10 ** 6 else "an undrawable word's", surface,
+                               F13_TITLE_MAX_FLOOR_LINES)
+                continue
+            lines = f13_title_start_lines(title, surface, listed=listed)
+            if lines > F13_TITLE_START_MAX_LINES:
+                logger.info("news template %s: cik=%s %s — the title %r would take %s lines at %d px %s on the %s "
+                            "(max %d: the mock's step-0 title)", rec.series, rec.filer_cik, rec.period, title,
+                            lines if lines < 10 ** 6 else "an undrawable word's", F13_TITLE_START_PX[surface],
+                            "beside the plate" if listed else "in the full column", surface,
+                            F13_TITLE_START_MAX_LINES)
+                continue
+            if old_lines is not None and lines != old_lines:
+                logger.info("news template %s: cik=%s %s — the title %r would take %d lines at %d px on the %s with no "
+                            "plate, the old title %d: the rows would pay for the difference", rec.series,
+                            rec.filer_cik, rec.period, title, lines, F13_TITLE_START_PX[surface], surface, old_lines)
+                continue
+            chosen = title
+            break
+        if chosen == old:
+            logger.info("news template %s: cik=%s %s — no new title fits the %s; it keeps %r", rec.series,
+                        rec.filer_cik, rec.period, surface, old)
+        out.append(chosen)
+    return out[0], out[1]
+
+
 def _thirteen_f_parts(rec: rules.ThirteenFFiling, run_date: date) -> _Parts:
     """The main lane's 13F roundup (a `THIRTEEN_F_LEAD_FILERS` filer first: Berkshire): the ONE 13F list design
     (`_f13_list_parts`, news-v23). Its moves are ranked by dollar size here (`_f13_by_value`); its counts are never
@@ -3291,9 +3489,11 @@ def _f13_list_parts(rec: Any, run_date: date, *, moves: Sequence[rules.ThirteenF
     the filing ENTITY.
 
     * the PICTURE (`rows`, f13_list_berkshire.jpg / f13_list_pershing.jpg): the kicker "13F FILING", the title
-      "{filer}'s latest 13F", the FILER's plate (its logo and ticker chip) only when it is listed, the column label
-      "Change in shares", at most F13_PICTURE_ROWS rows — the logo, the ticker chip, the name, the status
-      ("Increased to 40M shares", "Reduced to 20M shares", "New holding", "Closed out") and the signed change in
+      (news-v25, `_f13_titles`: "Trillion Club: inside {filer}'s portfolio" for a club member, else "Inside {filer}'s
+      portfolio"; "{filer}'s latest 13F" where the new one cannot be drawn), the FILER's plate (its logo and ticker
+      chip) only when it is listed, the column label "Change in shares", at most F13_PICTURE_ROWS rows — the logo, the
+      ticker chip, the name, the status ("Increased to 40M shares", "Reduced to 20M shares", "New holding", "Closed
+      out") and the signed change in
       shares ("+5.6M", "−14.6M") — and "+N more changes in the caption" when the record holds more. No subtitle, no
       fact rows, no quarter;
     * the COVER (cover_13f_berkshire.jpg): the same list's first F13_COVER_ROWS rows on the opening card's `list`,
@@ -3383,8 +3583,11 @@ def _f13_list_parts(rec: Any, run_date: date, *, moves: Sequence[rules.ThirteenF
     section: Dict[str, Any] = {"heading": _t("f13s.list.heading"), "rows": shown}
     if more > 0:
         section["more"] = _f13_more_line(more)
+    # news-v25 (owner 2026-11-28): the picture's title and the cover's headline — "Trillion Club: inside …'s portfolio"
+    # / "Inside …'s portfolio", each surface keeping `subj` ("…'s latest 13F") when its new title cannot be drawn there
+    title, cover_title = _f13_titles(rec, subj)
     spec: Dict[str, Any] = {"layout": "rows", "version": onscreen.SPEC_VERSION, "kicker": _t("f13s.kicker"),
-                            "title": subj, "sections": [section]}
+                            "title": title, "sections": [section]}
     names: Dict[str, str] = {mv.company.symbol: mv.company.name for mv in moves}
     if rec.filer_symbol is not None:
         # the FILER's plate (its logo, its ticker chip) beside the title — only for a listed filer (else no plate)
@@ -3393,13 +3596,15 @@ def _f13_list_parts(rec: Any, run_date: date, *, moves: Sequence[rules.ThirteenF
     if logo_key in names:                       # never: a holding that is the filer is refused first
         raise NewsTemplateRefused("record_invalid", "the filer's logo key is also a holding")
     names[logo_key] = filer
-    # the cover (cover_13f_berkshire.jpg): the same title, plate and list — its first F13_COVER_ROWS rows
+    # the cover (cover_13f_berkshire.jpg): the same title (news-v25: its own fit, `_f13_titles`), plate and list — its
+    # first F13_COVER_ROWS rows
     cover_rows = rows[:F13_COVER_ROWS]
     cover_more = n - len(cover_rows)
     cover_list: Dict[str, Any] = {"heading": _t("f13s.list.heading"), "rows": cover_rows}
     if cover_more > 0:
         cover_list["more"] = _f13_more_line(cover_more)
-    opening: Dict[str, Any] = {"kicker": _t("f13s.kicker"), "logos": [logo_key], "headline": subj, "list": cover_list}
+    opening: Dict[str, Any] = {"kicker": _t("f13s.kicker"), "logos": [logo_key], "headline": cover_title,
+                               "list": cover_list}
     if rec.filer_symbol is not None:
         opening["chip"] = rec.filer_symbol
 
@@ -3523,7 +3728,7 @@ def _f13_list_parts(rec: Any, run_date: date, *, moves: Sequence[rules.ThirteenF
             old_head = f"{old_head} {_t('f13s.list.alt.rounded')}"
         alt_pre_v23 = [old_head, _t("f13s.list.alt.rows", items="; ".join(alt_rows[:k_old]))]
     return _Parts(hook=hook, lines=[l1, l2, l3, l4], cards=[c1, c2, c3, c4], opening=opening, image_spec=spec,
-                  alt_title=_alt_title([subj, _t("f13s.list.alt.title.min")]), alt_paragraphs=alt,
+                  alt_title=_alt_title([title, _t("f13s.list.alt.title.min")]), alt_paragraphs=alt,
                   source=rules.source_label(rec), as_of=as_of,
                   image_headlines=heads, image_paragraphs=paras, video_headlines=heads, video_paragraphs=paras,
                   youtube_titles=list(dict.fromkeys(yt)), persons=[], names=names,

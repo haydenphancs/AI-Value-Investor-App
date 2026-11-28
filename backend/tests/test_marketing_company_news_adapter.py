@@ -1270,8 +1270,11 @@ async def test_an_unknown_listing_date_rejects_a_newly_reported_move():
 
 
 def club_world(*, changes=None, card_over=None, company_over=None, rows=None):
+    # news-v25 fix round (2026-11-28): a member card carries its dated market cap (`_club_cap_problem`: at or above $1T,
+    # dated within the club's staleness bound of the run day) — NVIDIA's, the Friday close before RUN
     card = dict(slug="nvidia", name="NVIDIA", card_kind="thirteen_f", period="2026-Q3",
-                comparison="quarter", detail_symbol="NVDA", filed_on="2026-11-14")
+                comparison="quarter", detail_symbol="NVDA", filed_on="2026-11-14",
+                market_cap=4.5e12, market_cap_as_of="2026-11-13")
     card.update(card_over or {})
     company = dict(card, total_value=5e9, position_count=8, amended_on=None,
                    change_counts=SimpleNamespace(newly_reported=3, increased=1, decreased=1,
@@ -9078,7 +9081,11 @@ async def test_a_lead_filer_that_fills_the_room_leaves_the_club_unread(monkeypat
                                               whale(SOROS, "Soros Fund Management")])
     got = await run("thirteen_f", fmp, club=club, sb=sb, limit=1)
     assert [r.filer_cik for r in got.records] == [BERKSHIRE]
-    assert club.calls == Counter() and fmp.dates_ciks == [BERKSHIRE]
+    # news-v25 (owner 2026-11-28): the club's MEMBERSHIP is read once for the title (`_club_member_ciks`: the group and
+    # its rows) — never a club filer's detail or stored build
+    assert club.calls == Counter({"group": 1}) and fmp.dates_ciks == [BERKSHIRE]
+    assert sb.calls["trillion_club_filings"] == 0
+    assert got.records[0].filer_in_trillion_club is False         # this club world's only member is NVIDIA
 
 
 # ══ review of 2026-10-16: 13F — every more / fewer row re-checked for a split (F1), a club filer's degraded
@@ -13704,3 +13711,218 @@ async def test_dc1126_a_member_of_congress_never_counts_toward_the_insider_list(
     got = await spot(fmp)
     (rec,) = got.records
     assert [c.company.symbol for c in rec.companies] == ["HD", "FOX", "CTSO"] and got.rejections == {}
+
+
+# ══ news-v25 (owner decision 2026-11-28, "TRILLION CLUB: INSIDE ALPHABET'S PORTFOLIO (Recommended)"): a 13F record says
+# whether its FILER is a Trillion Club member (`filer_in_trillion_club`), read from the club's own members — the group's
+# cards and its also-in-club list, each published row's CIKs (`_club_member_ciks`) — fail closed ════════════════════
+
+
+def _berkshire_is_a_member(club, sb, *, row_over=None, brief=False, card_over=None):
+    """Add Berkshire to the club world as a MEMBER — its `whale_link` card (never a club 13F filer: its 13F is read from
+    the registry, as the lead) or, with ``brief``, an also-in-club brief — and its published row with its CIK."""
+    if brief:
+        club.group.also_in_club.append(SimpleNamespace(slug="berkshire", name="Berkshire Hathaway"))
+    else:
+        # news-v25 fix round: its card's dated market cap — $1.07T at the Friday close before RUN (`_club_cap_problem`)
+        card = dict(slug="berkshire", name="Berkshire Hathaway", card_kind="whale_link", detail_symbol="BRK-B",
+                    market_cap=1.07e12, market_cap_as_of="2026-11-13")
+        card.update(card_over or {})
+        club.group.companies.append(SimpleNamespace(**card))
+    sb.tables["trillion_club_companies"].append(dict({"slug": "berkshire", "ciks": [BERKSHIRE],
+                                                      "card_kind": "whale_link", "use_13f": False,
+                                                      "detail_symbol": "BRK-B", "published": True}, **(row_over or {})))
+
+
+@pytest.mark.parametrize("brief", [False, True], ids=["card", "also_in_club"])
+@pytest.mark.asyncio
+async def test_v25_a_club_filer_and_a_member_lead_filer_say_so_and_a_fund_does_not(monkeypatch, caplog, brief):
+    """Berkshire (the lead, read live from the registry) is a member through its club row's CIK; NVIDIA (a club 13F
+    filer, read from its stored build) is one by construction; Soros (a registry fund) is not. Fix round 2026-11-28:
+    a member named only by an also-in-club BRIEF has no card, so no dated market cap — fail closed, INFO naming it."""
+    monkeypatch.setattr(A.settings, "TRILLION_CLUB_ENABLED", True)
+    club, sb, fmp = _club_and_registry_world([whale(SOROS, "Soros Fund Management"),
+                                              whale(BERKSHIRE, "Berkshire Hathaway")])
+    _berkshire_is_a_member(club, sb, brief=brief)
+    caplog.set_level(logging.INFO, logger=A.logger.name)
+    got = await run("thirteen_f", fmp, club=club, sb=sb)
+    assert [(r.filer_cik, r.filer_in_trillion_club) for r in got.records] == [
+        (BERKSHIRE, not brief), (NVIDIA_CIK, True), (SOROS, False)]
+    # the title reads it (the template): "Trillion Club: inside …" is offered to the members, "Inside …" to the fund,
+    # each drawn where it sits — news-v25 fix round 2 (2026-11-28): this world's Berkshire is UNLISTED (no plate), where
+    # its club titles set three lines at 72 px and its old title two, so a member's picture keeps "Berkshire Hathaway's
+    # latest 13F" (`news_templates._f13_titles`' plate-less parity); NVIDIA (listed) draws the club title
+    offered: List[str] = []
+    measure = NT.f13_title_start_lines
+    monkeypatch.setattr(NT, "f13_title_start_lines",
+                        lambda t, s, *, listed: offered.append(t) or measure(t, s, listed=listed))
+    titles = [NT.compose(r, run_date=RUN, store_state="live", allow_x_url=False)["image_spec"]["title"]
+              for r in got.records]
+    assert any(t.startswith("Trillion Club: ") and "Berkshire" in t for t in offered) is (not brief)
+    assert titles[0] == ("Inside Berkshire Hathaway's portfolio" if brief else "Berkshire Hathaway's latest 13F")
+    assert titles[1].startswith("Trillion Club: inside NVIDIA")
+    assert titles[2] == "Inside Soros Fund Management's portfolio"
+    assert ("an also-in-club member with no card" in caplog.text) is brief
+
+
+@pytest.mark.asyncio
+async def test_v25_the_13f_spotlight_carries_the_flag_of_its_filing(monkeypatch):
+    monkeypatch.setattr(A.settings, "TRILLION_CLUB_ENABLED", True)
+    club, sb = club_world()
+    got = await run("thirteen_f_spotlight", FakeFMP(profiles=thirteen_f_profiles()), club=club, sb=sb)
+    (rec,) = got.records
+    assert rec.filer_cik == NVIDIA_CIK and rec.filer_in_trillion_club is True
+    # a registry fund's spotlight (the club switched off: never read) is not a member
+    A.clear_memo()                                       # a fresh call: the first run memoized its empty registry
+    fmp, sb2 = _soros_world()
+    monkeypatch.setattr(A.settings, "TRILLION_CLUB_ENABLED", False)
+    (fund,) = (await run("thirteen_f_spotlight", fmp, sb=sb2)).records
+    assert fund.filer_cik == SOROS and fund.filer_in_trillion_club is False
+
+
+@pytest.mark.parametrize("club_flag", [True, False])
+def test_v25_the_spotlight_list_copies_its_filings_flag(club_flag):
+    ctx = _ctx13s(checked={(SOROS, "2026-Q3"): frozenset()})
+    filing = dataclasses.replace(_spot_filing([_EXIT, _SMALL_NEW]), filer_in_trillion_club=club_flag)
+    rec = A._spotlight_holding(ctx, filing)
+    assert rec is not None and rec.filer_in_trillion_club is club_flag
+
+
+@pytest.mark.asyncio
+async def test_v25_the_club_switched_off_reads_no_membership_and_flags_no_one(monkeypatch, caplog):
+    fmp, sb = registry_world([whale(BERKSHIRE, "Berkshire Hathaway", "BRK-A")])
+    club = FakeClub(error=RuntimeError("never called"))
+    caplog.set_level(logging.INFO, logger=A.logger.name)
+    got = await run("thirteen_f", fmp, club=club, sb=sb)
+    (rec,) = got.records
+    assert rec.filer_in_trillion_club is False and club.calls == Counter()
+    assert sb.calls["trillion_club_companies"] == 0
+    assert "TRILLION_CLUB_ENABLED is off — no filer is a Trillion Club member" in caplog.text
+
+
+@pytest.mark.parametrize("broken", ["group", "rows"])
+@pytest.mark.asyncio
+async def test_v25_unreadable_membership_flags_no_one_with_a_warning_and_keeps_the_post(monkeypatch, caplog, broken):
+    """Fail closed, never a guess and never a lost post: the lead fills the room (the club's filings are never read),
+    then the membership read fails — the record stays, NOT a member, with a WARNING; the series is not unavailable."""
+    monkeypatch.setattr(A.settings, "TRILLION_CLUB_ENABLED", True)
+    club, sb, fmp = _club_and_registry_world([whale(BERKSHIRE, "Berkshire Hathaway")])
+    _berkshire_is_a_member(club, sb)
+    if broken == "group":
+        club.error = RuntimeError("supabase down")
+    else:
+        sb.errors["trillion_club_companies"] = RuntimeError("supabase down")
+    caplog.set_level(logging.WARNING, logger=A.logger.name)
+    got = await run("thirteen_f", fmp, club=club, sb=sb, limit=1)
+    (rec,) = got.records
+    assert rec.filer_cik == BERKSHIRE and rec.filer_in_trillion_club is False
+    assert "Trillion Club membership unreadable" in caplog.text and "fail closed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_v25_an_empty_group_flags_no_one_with_a_warning(monkeypatch, caplog):
+    """The group is EMPTY when the feature is off, the data unreadable or membership stale for a week
+    (`TrillionClubGroupResponse`): no member CIK — fail closed, WARNING."""
+    monkeypatch.setattr(A.settings, "TRILLION_CLUB_ENABLED", True)
+    fmp, sb = registry_world([whale(BERKSHIRE, "Berkshire Hathaway", "BRK-A")])
+    sb.tables["trillion_club_companies"] = [{"slug": "berkshire", "ciks": [BERKSHIRE], "card_kind": "whale_link",
+                                             "use_13f": False, "detail_symbol": "BRK-B", "published": True}]
+    caplog.set_level(logging.WARNING, logger=A.logger.name)
+    got = await run("thirteen_f", fmp, club=FakeClub(), sb=sb)
+    (rec,) = got.records
+    assert rec.filer_in_trillion_club is False
+    assert "names no member CIK" in caplog.text
+
+
+@pytest.mark.parametrize("row_over, member", [
+    ({}, True),
+    ({"ciks": [1067983]}, True),                         # an int CIK reads as its 10-digit form (`R.cik10`)
+    ({"ciks": BERKSHIRE}, False),                        # a bare string, not a list: never iterated by character
+    ({"ciks": None}, False),
+    ({"ciks": [None, True, "junk", "0"]}, False),        # no usable CIK
+    ({"ciks": ["0002026053"]}, False),                   # another company's CIK
+    ({"published": False}, False),                       # an unpublished row is no member (the published filter)
+], ids=["list", "int", "bare_str", "none", "junk", "other_cik", "unpublished"])
+@pytest.mark.asyncio
+async def test_v25_a_member_is_only_a_published_row_holding_the_filers_cik(monkeypatch, row_over, member):
+    monkeypatch.setattr(A.settings, "TRILLION_CLUB_ENABLED", True)
+    club, sb, fmp = _club_and_registry_world([whale(BERKSHIRE, "Berkshire Hathaway")])
+    _berkshire_is_a_member(club, sb, row_over=row_over)
+    got = await run("thirteen_f", fmp, club=club, sb=sb, limit=1)
+    (rec,) = got.records
+    assert rec.filer_cik == BERKSHIRE and rec.filer_in_trillion_club is member
+
+
+@pytest.mark.asyncio
+async def test_v25_a_member_row_without_a_card_or_brief_is_no_member(monkeypatch):
+    """A published row the GROUP does not name (no card, no also-in-club brief) is not read as a member: membership is
+    the group's, the rows only give its CIKs."""
+    monkeypatch.setattr(A.settings, "TRILLION_CLUB_ENABLED", True)
+    club, sb, fmp = _club_and_registry_world([whale(BERKSHIRE, "Berkshire Hathaway")])
+    sb.tables["trillion_club_companies"].append({"slug": "berkshire", "ciks": [BERKSHIRE], "card_kind": "whale_link",
+                                                 "use_13f": False, "detail_symbol": "BRK-B", "published": True})
+    got = await run("thirteen_f", fmp, club=club, sb=sb, limit=1)
+    assert got.records[0].filer_in_trillion_club is False
+
+
+# ── news-v25 fix round (2026-11-28, review finding "sticky membership"): the club keeps a member until LEAVE_CLOSES
+# (20) straight closes below $1T, so a member may sit under the line for weeks — while the public title, which prints
+# no figure and no date, reads "worth $1T or more". A filer's title says "Trillion Club" only when its member CARD
+# carries a dated market cap at or above `_tc_rules.THRESHOLD_USD`, dated no later than the run day and at most
+# `_tc_rules.MAX_CLOSE_STALENESS_DAYS` before it (`_club_cap_problem`); else fail closed, INFO naming the filer.
+
+@pytest.mark.parametrize("card_over, member, why", [
+    ({}, True, None),
+    ({"market_cap": 1e12}, True, None),                                          # exactly the line
+    ({"market_cap": 9.4e11}, False, "is below $1T"),                             # inside the club's leave buffer
+    ({"market_cap": 999_999_999_999.0}, False, "is below $1T"),
+    ({"market_cap": None}, False, "no dated market cap"),
+    ({"market_cap": True}, False, "no dated market cap"),                        # a bool is no figure
+    ({"market_cap": "1.07e12"}, False, "no dated market cap"),
+    ({"market_cap": math.nan}, False, "no dated market cap"),
+    ({"market_cap": math.inf}, False, "no dated market cap"),
+    ({"market_cap_as_of": None}, False, "no readable date"),
+    ({"market_cap_as_of": "2026-13-01"}, False, "no readable date"),
+    ({"market_cap_as_of": 20261113}, False, "no readable date"),
+    ({"market_cap_as_of": "2026-11-09"}, True, None),                            # 7 days before RUN: the bound
+    ({"market_cap_as_of": "2026-11-08"}, False, "8 days before the run day"),
+    ({"market_cap_as_of": "2026-11-17"}, False, "after the run day"),
+    ({"market_cap_as_of": "2026-11-16"}, True, None),                            # the run day itself
+], ids=["fresh", "at_line", "below", "just_below", "none", "bool", "str", "nan", "inf", "no_date", "bad_date",
+        "int_date", "seven_days", "eight_days", "future", "same_day"])
+@pytest.mark.asyncio
+async def test_v25_fix_a_member_is_titled_only_while_its_dated_cap_is_1t_or_more(monkeypatch, caplog, card_over,
+                                                                                member, why):
+    monkeypatch.setattr(A.settings, "TRILLION_CLUB_ENABLED", True)
+    club, sb, fmp = _club_and_registry_world([whale(BERKSHIRE, "Berkshire Hathaway")])
+    _berkshire_is_a_member(club, sb, card_over=card_over)
+    caplog.set_level(logging.INFO, logger=A.logger.name)
+    got = await run("thirteen_f", fmp, club=club, sb=sb, limit=1)
+    (rec,) = got.records
+    assert rec.filer_cik == BERKSHIRE and rec.filer_in_trillion_club is member
+    if why is None:
+        assert "its title does not say" not in caplog.text
+    else:
+        line = [r.getMessage() for r in caplog.records if "its title does not say" in r.getMessage()]
+        assert len(line) == 1 and why in line[0] and "Berkshire Hathaway" in line[0], line
+        assert "fail closed" in line[0]
+    # the post is never lost: the club title is OFFERED only to a member, and drawn where it sits — news-v25 fix round 2
+    # (2026-11-28): this world's Berkshire is unlisted (no plate), where its club titles set a line more than its old
+    # title, so a member's picture keeps "Berkshire Hathaway's latest 13F" and a non-member's reads "Inside …"
+    offered: List[str] = []
+    measure = NT.f13_title_start_lines
+    monkeypatch.setattr(NT, "f13_title_start_lines",
+                        lambda t, s, *, listed: offered.append(t) or measure(t, s, listed=listed))
+    title = NT.compose(rec, run_date=RUN, store_state="live", allow_x_url=False)["image_spec"]["title"]
+    assert any(t.startswith("Trillion Club: ") for t in offered) is member
+    assert title == ("Berkshire Hathaway's latest 13F" if member else "Inside Berkshire Hathaway's portfolio")
+
+
+def test_v25_fix_the_cap_gate_uses_the_clubs_own_line_and_staleness_bound():
+    """The bound is the club's own (`trillion_club.rules`), never a second copy."""
+    from app.services.trillion_club import rules as tc
+    assert (tc.THRESHOLD_USD, tc.MAX_CLOSE_STALENESS_DAYS) == (1_000_000_000_000, 7)
+    card = SimpleNamespace(market_cap=float(tc.THRESHOLD_USD), market_cap_as_of="2026-11-09")
+    assert A._club_cap_problem(card, RUN) is None
+    assert A._club_cap_problem(SimpleNamespace(market_cap=tc.THRESHOLD_USD - 1, market_cap_as_of="2026-11-13"), RUN)
+    assert A._club_cap_problem(SimpleNamespace(), RUN) == "no dated market cap on its card"

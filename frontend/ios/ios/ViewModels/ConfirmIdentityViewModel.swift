@@ -113,7 +113,8 @@ final class ConfirmIdentityViewModel: ObservableObject {
     }
 }
 
-#if DEBUG
+// Not behind `#if DEBUG`: `#Preview` blocks are still type-checked in a Release build,
+// so a DEBUG-only mock breaks the Archive (2026-11-28, 1.04).
 extension ConfirmIdentityViewModel {
     /// A sheet that just failed, for previews.
     static var mockError: ConfirmIdentityViewModel {
@@ -122,4 +123,3 @@ extension ConfirmIdentityViewModel {
         return vm
     }
 }
-#endif

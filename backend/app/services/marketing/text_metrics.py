@@ -18,8 +18,9 @@ string at `px`, under either layout engine the worker may use:
   characters ("WW", "ty", "rt", "_j" …: Inter's kerning does not only narrow — the 2026-11-20 check) and positions in
   1/64 px.
 
-At the sizes the server measures at (the tile, row and name floors: 22 px), `HINTED_ADVANCES[px]` is Pillow's own
-hinted advance of every table character, and a glyph counts max(hinted, exact + 1/64) — exact for BASIC, and above
+At the sizes the server measures at (the tile, row and name floors: 22 px; the 13F title's start sizes: 72 and 80 px),
+`HINTED_ADVANCES[px]` is Pillow's own hinted advance of every table character, and a glyph counts
+max(hinted, exact + 1/64) — exact for BASIC, and above
 RAQM's (hinted or exact) advance — plus, for each adjacent pair, its widening (`POSITIVE_KERNS`, the most any `kern`
 lookup of the face can add to that pair, + 1/64). Tight: "Semiconductor Process Control" (KLA's segment, Pillow 344 px
 at 22 px) bounds at 346.6 px — one line of a 347 px tile — where the older flat allowance (half a pixel a glyph + 1)
@@ -61,8 +62,10 @@ WIDEST_ADVANCE = 5492
 
 
 #: Pillow's HINTED advance (whole pixels, BASIC layout) of every `INTER_BOLD_ADVANCES` character at the sizes the
-#: server measures at — the theme tile / ranked row / table name floors (22 px). Pinned to Pillow by
-#: tests/test_marketing_news_layouts.py.
+#: server measures at — the theme tile / ranked row / table name floors (22 px), and (news-v25 fix round, 2026-11-28)
+#: the 13F title's START sizes, the picture's 72 px and the cover's 80 px (`news_templates.F13_TITLE_START_PX`: there
+#: the flat half-pixel allowance over-measured "INSIDE PERSHING SQUARE" by 11 px and sent a 3-line title to 4 lines).
+#: Pinned to Pillow by tests/test_marketing_news_layouts.py.
 HINTED_ADVANCES: Dict[int, Dict[str, int]] = {22: {
     ' ': 5, '!': 7, '"': 12, '#': 14, '$': 14, '%': 22, '&': 15, "'": 7, '(': 8, ')': 8, '*': 12, '+': 15, ',': 7,
     '-': 10, '.': 7, '/': 9, '0': 15, '1': 9, '2': 14, '3': 14, '4': 15, '5': 14, '6': 14, '7': 13, '8': 14, '9': 14,
@@ -73,6 +76,26 @@ HINTED_ADVANCES: Dict[int, Dict[str, int]] = {22: {
     'k': 13, 'l': 6, 'm': 20, 'n': 14, 'o': 14, 'p': 14, 'q': 14, 'r': 9, 's': 12, 't': 8, 'u': 14, 'v': 13, 'w': 19,
     'x': 13, 'y': 13, 'z': 13, '{': 10, '|': 8, '}': 10, '~': 15, '·': 7, 'é': 13, '–': 11, '—': 22, '‘': 7, '’': 7,
     '“': 12, '”': 12, '−': 15,
+}, 72: {
+    ' ': 17, '!': 24, '"': 40, '#': 47, '$': 47, '%': 73, '&': 48, "'": 24, '(': 27, ')': 27, '*': 40, '+': 49,
+    ',': 24, '-': 34, '.': 24, '/': 28, '0': 49, '1': 31, '2': 45, '3': 46, '4': 49, '5': 45, '6': 47, '7': 42,
+    '8': 47, '9': 47, ':': 24, ';': 25, '<': 49, '=': 49, '>': 49, '?': 40, '@': 73, 'A': 54, 'B': 48, 'C': 53,
+    'D': 52, 'E': 44, 'F': 42, 'G': 54, 'H': 54, 'I': 20, 'J': 42, 'K': 52, 'L': 41, 'M': 67, 'N': 55, 'O': 55,
+    'P': 47, 'Q': 56, 'R': 47, 'S': 47, 'T': 48, 'U': 53, 'V': 54, 'W': 75, 'X': 53, 'Y': 53, 'Z': 48, '[': 27,
+    '\\': 28, ']': 27, '^': 35, '_': 34, '`': 26, 'a': 42, 'b': 45, 'c': 42, 'd': 45, 'e': 43, 'f': 29, 'g': 46,
+    'h': 45, 'i': 20, 'j': 20, 'k': 42, 'l': 20, 'm': 66, 'n': 45, 'o': 44, 'p': 45, 'q': 45, 'r': 29, 's': 40,
+    't': 26, 'u': 45, 'v': 43, 'w': 61, 'x': 42, 'y': 43, 'z': 41, '{': 34, '|': 27, '}': 34, '~': 49, '·': 24,
+    'é': 43, '–': 36, '—': 72, '‘': 22, '’': 22, '“': 39, '”': 38, '−': 49,
+}, 80: {
+    ' ': 19, '!': 27, '"': 44, '#': 52, '$': 52, '%': 81, '&': 54, "'": 27, '(': 30, ')': 30, '*': 45, '+': 54,
+    ',': 27, '-': 37, '.': 27, '/': 31, '0': 54, '1': 35, '2': 50, '3': 52, '4': 54, '5': 50, '6': 52, '7': 47,
+    '8': 52, '9': 52, ':': 27, ';': 27, '<': 54, '=': 54, '>': 54, '?': 45, '@': 81, 'A': 60, 'B': 53, 'C': 59,
+    'D': 58, 'E': 49, 'F': 47, 'G': 60, 'H': 60, 'I': 22, 'J': 47, 'K': 58, 'L': 45, 'M': 75, 'N': 61, 'O': 62,
+    'P': 52, 'Q': 62, 'R': 53, 'S': 52, 'T': 53, 'U': 59, 'V': 60, 'W': 83, 'X': 59, 'Y': 58, 'Z': 53, '[': 30,
+    '\\': 31, ']': 30, '^': 39, '_': 38, '`': 29, 'a': 46, 'b': 50, 'c': 47, 'd': 50, 'e': 48, 'f': 32, 'g': 51,
+    'h': 50, 'i': 22, 'j': 22, 'k': 46, 'l': 22, 'm': 73, 'n': 50, 'o': 49, 'p': 50, 'q': 50, 'r': 33, 's': 45,
+    't': 29, 'u': 50, 'v': 48, 'w': 68, 'x': 46, 'y': 48, 'z': 46, '{': 38, '|': 30, '}': 38, '~': 54, '·': 27,
+    'é': 48, '–': 40, '—': 80, '‘': 25, '’': 25, '“': 43, '”': 43, '−': 54,
 }}
 #: The most each adjacent pair of `INTER_BOLD_ADVANCES` characters can be WIDENED by the face's GPOS `kern` feature
 #: (font units; summed over its lookups, each lookup's largest positive x-advance for the pair in any subtable — an

@@ -8367,8 +8367,8 @@ code but run only once listed in `MARKETING_NEWS_SERIES`, and only on the spotli
     key names the LEAD (largest) holding.
   - **The ONE 13F list** (news-v23, owner 2026-11-19: "the range from 2 to 6 are okay"; the approved Berkshire and
     Pershing list mocks). BOTH 13F series — the main lane's roundup
-    and the spotlight — draw one `rows` design: the kicker "13F FILING", the title "<FILER>'S" white + "LATEST 13F"
-    gold, the filer's plate (logo disc in a gold ring + ticker pill) top-right only when the filer is listed (the
+    and the spotlight — draw one `rows` design: the kicker "13F FILING", the title (news-v25, owner decision
+    2026-11-28, below; "<FILER>'S" white + "LATEST 13F" gold until then), the filer's plate (logo disc in a gold ring + ticker pill) top-right only when the filer is listed (the
     cross-lane lead stays the first row, never the plate: `script_service.lead_company`), the grey
     column label "Change in shares", and 2-6 rows ranked by the largest dollar change (unknown values last): the
     holding's logo disc, its ticker chip GREEN (increase / new) or RED (reduced / closed out), its name, the grey
@@ -8399,8 +8399,79 @@ code but run only once listed in `MARKETING_NEWS_SERIES`, and only on the spotli
     after the previous quarter's end, memoized 6 h, both series sharing it) does not list it from that day on — else
     it is dropped (`closed_out_not_trading` / `closed_out_delisted`); a list that cannot vouch drops every closed-out
     row (`closed_out_unchecked`), each with a WARNING naming the filer and the symbol. TEMPLATE_VERSION stays news-v23.
-    Measured (basic engine): real lists at picture step 0-3, cover 0-4; the 60-character W-only worst cases fit only
-    at the floor step.
+    Measured (basic engine): real lists at picture step 0-3, cover 0-4 (news-v25 keeps every page its old title sets at
+    the start size — a title that would move one stays the old one; a page its own rows already pushed below it may
+    move one step, an open owner call: "The 13F title" below); the 60-character W-only worst cases fit only at the
+    floor step.
+  - **The 13F title** (news-v25, owner decision 2026-11-28, reviewing Alphabet's "ALPHABET'S / LATEST 13F": "the title
+    doesn't catchy at all. can you add like Trillion CLub bet or something, instead of Latest 13F?" — "bet" is banned
+    in public posts, so his choice was "TRILLION CLUB: INSIDE ALPHABET'S PORTFOLIO (Recommended)"; a fund "INSIDE
+    PERSHING SQUARE'S PORTFOLIO"). Both 13F series' picture title and video cover headline (`news_templates._f13_titles`,
+    `f13s.title.*`) read "Trillion Club: inside {filer}'s portfolio" when the FILER is a Trillion Club member, else
+    "Inside {filer}'s portfolio" (each with its ".of" twin, "… the portfolio of Moody's"); the alt text's title states
+    the picture's. Membership is a record field (`filer_in_trillion_club`, a strict bool, defaulted False, so a fact
+    sheet stored before it reads False) set by the adapter (`company_news_adapter._club_member_ciks`): the club group's
+    cards and also-in-club briefs, each published row's CIKs — the same source `_club_filings` walks — so a club 13F
+    filer (Alphabet, NVIDIA) and a lead or registry filer whose CIK a member row holds (Berkshire's `whale_link` row)
+    are members; fail closed (False, WARNING) when the club is off, unreadable or names no member. Fix round
+    (2026-11-28): membership alone is not enough — the club keeps a member until 20 straight closes below $1T, while
+    an undated public "Trillion Club" title reads "worth $1T or more" — so the member's group CARD must also carry a
+    dated market cap at or above `trillion_club.rules.THRESHOLD_USD`, dated no later than the run day and at most
+    `MAX_CLOSE_STALENESS_DAYS` (7) before it (`_club_cap_problem`); an also-in-club brief (no card) or any other card
+    reads False, INFO naming the filer — the title then reads "Inside …". The figure decides a bool and never reaches
+    the record. The worker is
+    unchanged: its two-tone rule splits after "Trillion Club:" (the title's only clause boundary: WHITE, the rest GOLD)
+    and draws a fund's title as one block. A surface keeps "{filer}'s latest 13F" when the new title would split
+    mid-name (a comma, a lone dash or a mid-name word ending in "." in the filer's name), or — fix round 2026-11-28,
+    after a review measured Alphabet's, Amazon's and Berkshire's covers going down the ramp (Alphabet 0 → 2, its rows
+    162 → 80 px; Berkshire 0 → 4) and Berkshire's picture title dropping under its plate (rows 148 → 98 px, chips
+    inline) — when it would not sit where the mocks set a 13F title at ramp step 0: at most
+    `F13_TITLE_START_MAX_LINES` (3, the worker's `_f13_title` cap) lines at the surface's START size
+    (`F13_TITLE_START_PX`: the picture's 72 px head-ladder top, the cover's 80 px) in the worker's column
+    (`F13_TITLE_START_W`: beside the plate for a listed filer, 734 / 686 px; else the full 952 / 904 px), measured with
+    `text_metrics` (an upper bound on both engines; its hinted tables now include 72 and 80 px, where the flat
+    half-pixel allowance had sent Pershing Square Capital Management's three-line title to four). Beneath it stays the
+    overflow bound, at most `F13_TITLE_MAX_FLOOR_LINES` (3) lines at the floor (`f13_title_floor_lines`) — proved
+    against the worker's layout at the widest records on BOTH text engines (measured 2026-11-28 in the production
+    worker's image: six lines held on the basic engine only, four already lost the widest listed roundup's picture
+    under raqm). **Short step** (owner decision 2026-11-28, on Alphabet's renders,
+    whose full club title sat on the picture but not the cover: "Short title on the cover (Recommended)"): a club
+    member's surface where the full title fails either bound tries the SHORT club title "Trillion Club: {filer}'s
+    portfolio" (".of": "Trillion Club: the portfolio of {filer}"; `f13s.title.club.poss.short` / `.of.short`, the full
+    title without "inside" — the same one clause boundary, so the worker draws "TRILLION CLUB:" white and the rest gold,
+    no worker change) under the same two bounds BEFORE the old title; any other filer goes straight from its full title
+    to the old one (only `filer_in_trillion_club is True` is a member). Each title passed over is logged (INFO at the
+    start bound, WARNING at the floor), the old title kept as INFO. Result for the real filers: NVIDIA, AMD, Apple and
+    Tesla carry the full club title on both surfaces; Alphabet, Amazon and Walmart the full one on the picture and the
+    short one on the cover (three lines beside the plate at step 0: Alphabet's cover rows 162 → 151 px, as NVIDIA's);
+    Microsoft and Broadcom the short one on both; Meta Platforms the short one on the picture and the old on the cover;
+    Berkshire, JPMorgan Chase and Taiwan Semiconductor Manufacturing the old on both (their short titles do not sit
+    either; Berkshire's production record draws f13_list_berkshire.jpg and cover_13f_berkshire.jpg exactly as before);
+    most registry funds the new title on both, the longest (Elliott, Altimeter …) keep the old, and Pershing Square
+    Capital Management (unlisted) the new title on the picture, the old on the cover. **Plate-less parity** (fix round
+    2, 2026-11-28, after a review measured Fundsmith's picture — old title one line at 72 px, new two — going from step
+    0 to step 3 / 4 with six / eight 25-30-character holdings): beside a plate the title sits next to the plate's own
+    height, but with no plate (an unlisted filer) every extra title line is taken from the rows, so a plate-less
+    surface takes a new title only when it sets EXACTLY the old title's line count at the start size (the old title
+    counted as the worker splits it, "{FILER}'S" white and its gold tail "LATEST 13F" each starting a line,
+    `F13_OLD_TITLE_TAIL`; not fewer either — the worker's rows are not monotonic in room: a shorter title lifted
+    Bridgewater Associates' chips off the name line and stepped its page). Every page the old title sets at the start
+    size (the picture's steps 0-2, the cover's step 0: the mocks' shape) then lays out identically, whatever its rows.
+    It moved five fund surfaces back to "{filer}'s latest 13F": the pictures of Fundsmith, Coatue Management,
+    Bridgewater Associates and Viking Global Investors, Lone Pine Capital's cover. OPEN OWNER CALL — a page whose own
+    rows already pushed the OLD title below the start size (every row a nine-digit share change beside a 25-30-character
+    name, so the picture already sits at step 3 / 4) is off the mocks; there the two titles can set different line
+    counts and the page moves one step either way (measured: Appaloosa, Third Point, TCI Fund Management, Duquesne
+    Family Office — never with seven- or eight-digit changes, never a listed filer); the floor bound still holds.
+    Every real filer's list is laid out with the new title and the old and compared (tests/test_marketing_news_layouts.py
+    `test_v25_fix_every_real_filer_keeps_the_old_titles_layout`, over the fixtures' short holding names AND long ones,
+    `_v25_long_shapes`; `test_v25_fix2_a_plateless_title_keeps_every_page_the_old_title_sets_at_the_start_size`): the
+    same step, the title on the same side of the
+    plate, never smaller; the rows shrink by at most `_V25_ACCEPTED_SHRINK` (picture 31 px, cover 58 px), landing on
+    the approved Berkshire mocks' own row metrics; the club's filers pinned exactly. Measured on the basic engine only
+    (this Mac has no raqm) — re-measure in a bookworm container before deploy. The hook, narration, cards, captions,
+    kicker and YouTube title still say "latest 13F"; every other series is byte for byte the same. Web only;
+    READBACK_LOOK stays news-v23.
   - **The filing's cost per share** (`InsiderPurchase.cost_per_share_min_usd` / `_max_usd`: the Form 4 lines' own
     prices, never the profile price) appears ONLY in a caption paragraph and on the picture — today the insider list's
     grey row `detail` line, "… a share, as filed" (§12.23; the `feature` picture's fact rows that first carried it are
@@ -9187,6 +9258,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-11-27 | Marketing v2 deployed (2026-11-27 00:20 UTC, every switch off; the owner switched the spotlight, the theme, the 13F spotlight and the first-line prefixes on that evening; the 13F prefix became "🐋 13F filing:"). The first spotlight post found three faults, fixed the same night: a NEW spotlight run starts only before `MARKETING_RUN_HOUR_ET` of its date (the lane switched on at 20:00 ET of a spotlight Thursday had posted that evening; §12.19); a Storage LIST or upload that dies on a dropped connection is tried once more (its four logo calls had failed together, §12.13 storage); a Form 4 company whose lines span two share classes is refused `share_class_overlap` (Biglari's Class A and B had been summed into one range). |
 | 2026-11-27 | A Money Map loss year whose costs bar cannot be split and whose interest, tax and other items were a cost (or cannot be told) is never posted; the next company posts instead (`money_map_costs_undivided` at the read, ``costs_undivided`` in the template, one predicate). A quiet spotlight day stays quiet (owner: "no need to. just send me what i need to approve") | The owner's two remaining open calls of the release: the one undivided bar labelled "Costs and expenses" would include interest and tax the 10-K does not count there ("i don't think we need to post for these companies. so, post the other one") | Draw the bar with a third label; keep posting it with "Costs and expenses"; alert on every quiet day |
 | 2026-11-27 | "🔄 Next company" on a Money Map run's review bundles, built and not deployed, switch off (`MARKETING_REPLACE_ENABLED`, migration 215, §12.25): a confirmed tap rejects the run's waiting posts and inserts a planned replacement run of the same (ET day, lane) — replacement 1 or 2, at most 2 a day over both lanes — in ONE Postgres function under a per-day lock; the worker's next tick claims it through the existing claim (newest run by `created_at`, a gate for a never-started row), with no worker change; its build makes only a Money Map, keeping out every record its (day, lane) drew; keys and paths gain `r<n>` for n ≥ 1 only; one notice when it makes no post, with "↩ Post {SYM} after all" (a second function, the only way back to pending_review). Rollback: switch off first; never roll the web back while a replacement row is dated within 15 ET days | The owner: "when i review the post for this type of post, i can have an option to replace to the other companies (like the next one)"; his choice "Full replacement … Max 2 replacements a day. Money Map posts only. Needs migration 215, off until you switch it on." Two adversarial reviews (the ledger, the posts) added the restore, an idempotent request, reporting by state with expiry on the web's clock, and edit-only keyboards | Inserting the replacement at the claim from a recorded request; PostgREST check-then-act writes for the tap; calling it "generation" (the writer's word); counting only successful replacements; resuming a replacement the next day; the button in per-post review mode; a restore that needs the switch on |
+| 2026-11-28 | The 13F picture's title and video cover's headline read "Trillion Club: inside {filer}'s portfolio" for a Trillion Club member and "Inside {filer}'s portfolio" for any other filer (news-v25, §12.20 "The 13F title"): a record field `filer_in_trillion_club` set by the adapter from the club's own members (fail closed) whose card carries a dated market cap of $1T or more (fix round: the club's membership is sticky, the title is not), the worker unchanged, the old "{filer}'s latest 13F" kept on a surface where the new title would split mid-name or would not sit as the mock's step-0 title (fix round: three lines at 72 / 80 px, beside the plate for a listed filer); short step: a club member's surface where the full title cannot sit tries the short "Trillion Club: {filer}'s portfolio" (".of": "Trillion Club: the portfolio of {filer}") before the old one, a non-member goes straight to the old one — Alphabet's, Amazon's and Walmart's covers carry the short title, Berkshire's picture and cover keep the old one; fix round 2: a plate-less (unlisted) surface takes the new title only at the old title's exact line count at the start size, so the pictures of Fundsmith, Coatue Management, Bridgewater Associates and Viking Global Investors and Lone Pine Capital's cover keep the old one (a page its own rows already pushed below the start size may still move one step: an open owner call); the hook, captions, narration and YouTube title unchanged | The owner, reviewing Alphabet's 13F spotlight picture "ALPHABET'S / LATEST 13F": "the title doesn't catchy at all. can you add like Trillion CLub bet or something, instead of Latest 13F?"; "bet" is banned in public posts, so he chose "TRILLION CLUB: INSIDE ALPHABET'S PORTFOLIO (Recommended)" — white "TRILLION CLUB:", gold "INSIDE ALPHABET'S PORTFOLIO"; a fund "INSIDE PERSHING SQUARE'S PORTFOLIO". Then, seeing Alphabet's renders (the full title on the picture, "…'S LATEST 13F" on the cover), he chose "Short title on the cover (Recommended)" | "Trillion Club bet" (banned word); a title change in the captions and hook too; deciding membership from the filer's card kind alone (Berkshire's card is `whale_link`); a worker-side colour rule for the phrase; dropping the post when the new title cannot fit; a fit bound of "no overflow" only (the review found it let Alphabet's and Berkshire's covers and Berkshire's picture leave the approved mocks); the full title on a cover where it drops under the plate (Alphabet's cover rows 162 → 80 px) — the short form ("Trillion Club: Alphabet's portfolio"), first held back as unapproved, was adopted once the owner chose it |
 
 ---
 

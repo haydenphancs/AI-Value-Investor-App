@@ -3531,6 +3531,8 @@ def test_the_13f_list_worst_cases_compose_at_their_maxima():
     assert worst["opening_card"]["list"]["more"] == "+5 more changes in the caption"
     assert all(len(r["cells"][0]) == 32 for r in sec["rows"]) and len(_w_name(60, 20)) == 60
     assert outs["list_worst_listed"]["image_spec"]["header"]["chip"] == "WWWWB"
+    # news-v25 fix round (2026-11-28): a 58-character "W" filer's new title cannot sit as the mock's step-0 title, so
+    # the widest records keep the old title's ".of" form ("The latest 13F of …")
     assert outs["list_worst_of"]["image_spec"]["title"].startswith("The latest 13F of ")
     assert {len(o["image_spec"]["sections"][0]["rows"]) for o in outs.values()} >= {2, 3, 5, 6}
     for name, o in outs.items():
@@ -3593,14 +3595,33 @@ def _f13l_layout(name: str):
     return out, image, nl.layout_template(image, font_path=FONT, layout_engine="basic")
 
 
-def test_the_13f_list_draws_the_mocks_parts_in_their_colours():
+@pytest.mark.parametrize("club", [False, True], ids=["fund_title", "club_title"])
+def test_the_13f_list_draws_the_mocks_parts_in_their_colours(club):
     """f13_list_berkshire.jpg: the chip of each row in its direction's colour (GREEN new / increased, RED reduced /
     closed out) with WHITE ink; the signed figure in the same colour, right-aligned; the name INK, the status INK2; the
     column label GREY, right-aligned on the figure column; the filer's plate (a disc in a gold ring, the GOLD chip)
     beside the title. Mutation-checked by hand (2026-11-19): with the chip filled NAVY (the Form 4 roundup's) this
-    test went red."""
-    out, image, layout = _f13l_layout("berkshire_13f")
+    test went red.
+
+    news-v25 (owner 2026-11-28) and its fix round (2026-11-28): Berkshire is a Trillion Club member, and production
+    builds its record with the flag (`fund_title`: the record when membership cannot be vouched). Its club title would
+    take four lines beside the plate at 72 px, so the picture keeps "BERKSHIRE HATHAWAY'S LATEST 13F"
+    (`news_templates.f13_title_start_lines`); the fund form "INSIDE BERKSHIRE HATHAWAY'S PORTFOLIO" sits beside the
+    plate in three. Either way the title is BESIDE the plate and every chip above its name — the mock's shape. (Before
+    the fix the club title dropped under the plate and the chips went inline: the review's finding.)"""
+    import test_marketing_news_templates as NT
+    from dataclasses import replace as _replace
+
+    rec = _replace(NT.berkshire(), filer_in_trillion_club=club)
+    out = T.compose(rec, run_date=NT.TUE, store_state="live", allow_x_url=False)
+    assert out["image_spec"]["title"] == ("Berkshire Hathaway's latest 13F" if club
+                                          else "Inside Berkshire Hathaway's portfolio")
+    image = _composed_image(out)
+    layout = nl.layout_template(image, font_path=FONT, layout_engine="basic")
     rows = out["image_spec"]["sections"][0]["rows"]
+    plate = [d.box for d in layout.discs if d.ring]
+    title = [ln for ln in layout.lines if ln.field == "title"]
+    assert min(ln.ink[1] for ln in title) < plate[0][3]                             # beside the plate, never under
     for j, row in enumerate(rows):
         tone = look.GREEN if row["cells"][2].startswith("+") else look.RED
         fig = [ln for ln in layout.lines if ln.field == f"sections[0].rows[{j}].cells[2]"]
@@ -4978,8 +4999,26 @@ def test_fidelity_the_13f_picture_draws_one_72px_headline_and_both_filers_alike(
     """mock_f13_lists (art director round 3): ONE headline size for every 13F post — 72 px, the largest both approved
     filers fit — and Pershing's three rows drawn with Berkshire's figure / name / status / disc sizes ("the two 13F posts
     differ in style" is the mock's own assert). The worker drew 80 px, and Pershing's 4-line title stepped the whole page
-    to ramp step 3."""
-    lays = {name: _sample_layout(name)[1] for name in ("berkshire_13f", "pershing_13f")}
+    to ramp step 3.
+
+    news-v25 fix round (2026-11-28): checked on the records production BUILDS — Berkshire as the club member it is
+    (`NT.berkshire()`: its picture keeps "BERKSHIRE HATHAWAY'S LATEST 13F", the club title would not sit beside the
+    plate), the same record as the fund title it gets when membership cannot be vouched, a club member whose club title
+    does sit beside the plate (Alphabet, the owner's example: "TRILLION CLUB:" / "INSIDE ALPHABET'S" / "PORTFOLIO") and
+    Pershing's fund title — every one the mock's shape. (The review's finding: this test had been moved to a Berkshire
+    record production never builds while the production one dropped its title under the plate.)"""
+    import test_marketing_news_templates as NT
+    from dataclasses import replace as _replace
+
+    def lay(rec):
+        out = T.compose(rec, run_date=NT.TUE, store_state="live", allow_x_url=False)
+        return nl.layout_template(_composed_image(out), font_path=FONT, layout_engine="basic")
+
+    assert NT.berkshire().filer_in_trillion_club is True                       # the production record
+    lays = {"berkshire_13f": _sample_layout("berkshire_13f")[1],
+            "berkshire_fund": lay(_replace(NT.berkshire(), filer_in_trillion_club=False)),
+            "alphabet_club": lay(NT.berkshire(filer_name="Alphabet", filer_symbol="GOOGL")),
+            "pershing_13f": _sample_layout("pershing_13f")[1]}
     style = {}
     for name, lay in lays.items():
         assert lay.step == 0 and _sizes(lay, "title") == [72]
@@ -4990,7 +5029,34 @@ def test_fidelity_the_13f_picture_draws_one_72px_headline_and_both_filers_alike(
         (lab,) = [ln for ln in lay.lines if ln.field == "sections[0].heading"]
         first = min(r.box[1] for r in lay.rects if r.fill == look.CARD)
         assert first - lab.ink[1] == 24 + 16
-    assert style["berkshire_13f"] == style["pershing_13f"]
+    assert style["berkshire_13f"] == style["pershing_13f"] == style["alphabet_club"] == style["berkshire_fund"]
+
+
+def test_v25_fix_berkshires_production_record_keeps_the_mocks_picture_and_cover():
+    """news-v25 fix round (2026-11-28; review: "Berkshire's main-lane 13F picture loses the approved mock layout" and
+    its cover went to ramp step 4): the main lane's lead, built as production builds it (a club member, listed BRK-B),
+    draws f13_list_berkshire.jpg and cover_13f_berkshire.jpg exactly as before news-v25 — the old title beside the
+    plate at the mock's 72 px (the picture) / 80 px (the cover), the plate's ring, five 148-px rows (picture) and three
+    151-px rows (cover) with their chips ABOVE the names, at ramp step 0. Measured on the basic engine; the start bound
+    is an upper bound on both engines (`text_metrics`), so raqm never needs more title lines."""
+    import test_marketing_news_templates as NT
+
+    out = T.compose(NT.berkshire(), run_date=NT.TUE, store_state="live", allow_x_url=False)
+    assert out["image_spec"]["title"] == out["opening_card"]["headline"] == "Berkshire Hathaway's latest 13F"
+    layout = nl.layout_template(_composed_image(out), font_path=FONT, layout_engine="basic")
+    spec, cover = _f13l_cover(out)
+    assert spec.image is not None
+    for lay, px, rows_h, n in ((layout, 72, 148, 5), (cover, 80, 151, 3)):
+        title = [ln for ln in lay.lines if ln.field == "title"]
+        (plate,) = [d.box for d in lay.discs if d.ring]
+        assert lay.step == 0 and {ln.size for ln in title} == {px}
+        assert [(ln.text, ln.fill) for ln in title] == [("BERKSHIRE", look.WHITE), ("HATHAWAY'S", look.WHITE),
+                                                         ("LATEST 13F", look.GOLD)]
+        assert min(ln.ink[1] for ln in title) < plate[3]                       # beside the plate, never under it:
+        assert max(ln.ink[2] for ln in title) < plate[0]                       # in the column left of it
+        cards_ = [r.box for r in lay.rects if r.fill == look.CARD]
+        assert len(cards_) == n and {b[3] - b[1] for b in cards_} == {rows_h}
+        assert rows_h >= nl.F13_INLINE_CHIP_BELOW                              # the chips sit above the names
 
 
 def test_fidelity_the_money_map_picture_takes_the_mocks_card_level_and_positions():
@@ -5168,10 +5234,16 @@ def test_r5_the_width_bound_is_pinned_to_the_font_and_to_pillow():
     from app.services.marketing import text_metrics as tm
 
     chars = list(tm.INTER_BOLD_ADVANCES)
-    assert set(tm.HINTED_ADVANCES) == {22} and set(tm.HINTED_ADVANCES[22]) == set(chars)
+    # news-v25 fix round (2026-11-28): also the 13F title's start sizes (`news_templates.F13_TITLE_START_PX`)
+    assert set(tm.HINTED_ADVANCES) == {22, 72, 80}
+    for px in sorted(tm.HINTED_ADVANCES):
+        assert set(tm.HINTED_ADVANCES[px]) == set(chars), px
+        at = ImageFont.truetype(FONT, px, layout_engine=ImageFont.Layout.BASIC)
+        for ch in chars:
+            assert at.getlength(ch) == tm.HINTED_ADVANCES[px][ch], (px, ch)
+        probe = "INSIDE PERSHING SQUARE"
+        assert at.getlength(probe) == sum(tm.HINTED_ADVANCES[px][c] for c in probe)
     basic = ImageFont.truetype(FONT, 22, layout_engine=ImageFont.Layout.BASIC)
-    for ch in chars:
-        assert basic.getlength(ch) == tm.HINTED_ADVANCES[22][ch], ch
     assert basic.getlength("Semiconductor Process Control") == sum(
         tm.HINTED_ADVANCES[22][c] for c in "Semiconductor Process Control")
     assert tm.POSITIVE_KERNS == _positive_kerns_from_the_font(chars)
@@ -6309,3 +6381,596 @@ def test_final_review_a_ticker_fits_a_theme_rows_smallest_disc():
                        for y in (lines[0].ink[1], lines[0].ink[3])), (r, ticker)
     assert look.disc_ticker_lines(art, "TWO WORDS", (0, 0, 60, 60), FONT, "basic") == []
     assert look.disc_ticker_lines(art, "WWWWW", (0, 0, 52, 52), FONT, "basic") == []
+
+
+# ══ news-v25 (owner decision 2026-11-28, "TRILLION CLUB: INSIDE ALPHABET'S PORTFOLIO (Recommended)" — white line
+# "TRILLION CLUB:", gold line "INSIDE ALPHABET'S PORTFOLIO"; a fund "INSIDE PERSHING SQUARE'S PORTFOLIO"): the 13F
+# picture's title and cover's headline. The WORKER does not change: its own two-tone rule draws the owner's split, the
+# new titles of every real filer fit, and the server's fit bound (`news_templates.F13_TITLE_MAX_FLOOR_LINES` lines at
+# the floor, `f13_title_floor_lines`) is proved against the worker's own layout at the widest records ══════════════
+
+from functools import lru_cache as _v25_lru_cache  # noqa: E402
+
+from app.services.marketing import text_metrics as _tm  # noqa: E402
+
+
+def test_v25_the_current_worker_draws_the_owners_white_and_gold_split():
+    """`look.two_tone` (unchanged): a club title splits after its only clause boundary, "Trillion Club:" WHITE and the
+    rest GOLD; a fund's title has no boundary — ONE block (every line white but the last, gold)."""
+    assert look.two_tone("Trillion Club: inside Alphabet's portfolio") == (
+        "Trillion Club:", "inside Alphabet's portfolio")
+    assert look.two_tone("Trillion Club: inside the portfolio of Moody's") == (
+        "Trillion Club:", "inside the portfolio of Moody's")
+    assert look._two_tone_parts("Inside Pershing Square's portfolio") == (
+        "", "Inside Pershing Square's portfolio", True)
+    assert look._two_tone_parts("Inside the portfolio of Lowe's") == ("", "Inside the portfolio of Lowe's", True)
+    # drawn: the white run, then the gold run — upper-cased
+    image = _composed_image(T.compose(_v25_record("Alphabet", club=True, symbol="GOOGL"), run_date=_F13_RUN,
+                                      store_state="live", allow_x_url=False))
+    layout = nl.layout_template(image, font_path=FONT, layout_engine="basic")
+    title = [ln for ln in layout.lines if ln.field == "title"]
+    assert " ".join(ln.text for ln in title if ln.fill == look.WHITE) == "TRILLION CLUB:"
+    assert " ".join(ln.text for ln in title if ln.fill == look.GOLD) == "INSIDE ALPHABET'S PORTFOLIO"
+
+
+def test_v25_short_the_worker_draws_the_short_title_white_and_gold_on_the_cover():
+    """Owner decision 2026-11-28 ("Short title on the cover (Recommended)"): Alphabet's cover, where the full club title
+    cannot sit beside the plate at 80 px, draws the SHORT one with the same split — "TRILLION CLUB:" WHITE, then
+    "ALPHABET'S PORTFOLIO" GOLD, each on its own line(s), beside the plate (three lines, step 0); the picture keeps the
+    full title. No worker change: `look.two_tone` splits at the colon."""
+    out = T.compose(_v25_record("Alphabet", club=True, symbol="GOOGL"), run_date=_F13_RUN, store_state="live",
+                    allow_x_url=False)
+    assert out["opening_card"]["headline"] == "Trillion Club: Alphabet's portfolio"
+    assert out["image_spec"]["title"] == "Trillion Club: inside Alphabet's portfolio"
+    assert look.two_tone(out["opening_card"]["headline"]) == ("Trillion Club:", "Alphabet's portfolio")
+    spec, cover = _f13l_cover(out)
+    assert spec.image is not None                                  # the cover is the list, never the plain card
+    title = [ln for ln in cover.lines if ln.field == "title"]
+    assert [ln.text for ln in title if ln.fill == look.WHITE] == ["TRILLION CLUB:"]
+    assert " ".join(ln.text for ln in title if ln.fill == look.GOLD) == "ALPHABET'S PORTFOLIO"
+    assert len(title) == 3 and cover.step == 0
+    plate = [d.box for d in cover.discs if d.ring]
+    assert plate and min(ln.ink[1] for ln in title) <= plate[0][3]             # beside the plate, never under it
+
+
+def _v25_filer_names() -> List[str]:
+    """Every 13F filer name the registry and the club can produce: the EDGAR filer names (`R.THIRTEEN_F_FILERS`), the
+    whale registry's 13F firm names, and the Trillion Club's display names (data/trillion_club_seed.json) — every one
+    the rules accept as a filer."""
+    root = Path(__file__).resolve().parents[1]
+    reg = json.loads((root / "data" / "whale_registry.json").read_text(encoding="utf-8"))
+    seed = json.loads((root / "data" / "trillion_club_seed.json").read_text(encoding="utf-8"))
+    names = {n for n in R.THIRTEEN_F_FILERS.values() if n}
+    names |= {r["firm_name"] for r in reg if r.get("data_source") == "13f" and r.get("firm_name")}
+    names |= {c["display_name"] for c in seed["companies"] if c.get("display_name")}
+    return sorted(n for n in names if R.filer_name_problem(n) is None)
+
+
+def _v25_record(filer: str, *, club: bool, symbol: Optional[str] = None):
+    import test_marketing_news_templates as NT
+    return NT.berkshire(filer_name=filer, filer_symbol=symbol, filer_in_trillion_club=club)
+
+
+_V25_FILERS = _v25_filer_names()
+
+
+def test_v25_the_filer_list_is_the_real_one():
+    assert len(_V25_FILERS) >= 50
+    assert {"Berkshire Hathaway", "Pershing Square Capital Management", "Alphabet", "NVIDIA", "Samsung Electronics",
+            "SK hynix", "H&H International Investment", "Fisher Investments"} <= set(_V25_FILERS)
+
+
+# ── news-v25 fix round (2026-11-28; review: "most Trillion Club 13F video covers (and Berkshire's picture) now drop
+# down the size ramp, and no guard or test catches it" / "the real-filer fit check can never fail on layout step"): the
+# new title is drawn on a surface only where it sits as the mock's step-0 title
+# (`news_templates.f13_title_start_lines`),
+# and every REAL filer's post is laid out twice — with the title news-v25 composes and with the old "{filer}'s latest
+# 13F" on both surfaces — and compared: the same ramp step, the title on the same side of the plate, never a smaller
+# title, and the rows' shrink within ONE reviewed table (`_V25_ACCEPTED_SHRINK`). The club's own filers are pinned
+# exactly (`_V25_CLUB_LAYOUTS`). Measured on the basic engine (this Mac has no raqm); the start bound is an upper bound
+# on both engines, so raqm never needs more title lines than the bound allows.
+
+#: The record shapes a real filer's 13F list takes: the main lane's roundup (five rows; its cover three), a two-row
+#: spotlight (its cards at the cap) and an eight-holding spotlight (six rows and "+2 more"; its cover three, "+5 more").
+def _v25_shapes():
+    import dataclasses
+
+    import test_marketing_news_templates as NT
+
+    def roundup(f, s, c):
+        return NT.berkshire(filer_name=f, filer_symbol=s, filer_in_trillion_club=c), NT.TUE
+
+    def spot(factory):
+        return lambda f, s, c: (dataclasses.replace(factory(), filer_name=f, filer_symbol=s,
+                                                    filer_in_trillion_club=c), NT.SPOT_SAT)
+    return {"roundup5": roundup, "spot2": spot(NT.f13s_list2), "spot8": spot(NT.f13s_list8)}
+
+
+#: news-v25 fix round 2 (review 2026-11-28: "An unlisted fund's new title pushes the picture down the size ramp when its
+#: holdings have long names; the real-filer layout test cannot catch it"): the shapes above hold the fixtures' SHORT
+#: holding names (Northwind, Litware …), whose rows always have slack for a taller title. These hold display-valid
+#: 25-30-character names (each passes `R.company_name_problem`, as the adapter's profile names do: Fundsmith's and
+#: Pershing's real books hold "Philip Morris International", "Restaurant Brands International" …) at the fixtures' own
+#: share counts — a roundup of five, a six-holding and an eight-holding spotlight — where a row cannot shrink without
+#: wrapping its name or moving its chip inline. Measured before the fix (basic engine): Lone Pine Capital's cover took
+#: the new title one line taller than the old ("INSIDE LONE PINE" / "CAPITAL'S" / "PORTFOLIO"), its rows 180 → 151 px.
+_V25_LONG_NAMES = ("Johnson Controls International", "Mettler-Toledo International", "Canadian Pacific Kansas City",
+                   "Philip Morris International", "Automatic Data Processing", "Hilton Worldwide Holdings",
+                   "Intercontinental Exchange", "Interactive Brokers Group")
+
+
+def _v25_long(rec, n: Optional[int] = None):
+    """`rec` with its holdings renamed, in order, to `_V25_LONG_NAMES` (symbols and share counts kept), cut to its first
+    `n` holdings."""
+    import dataclasses
+
+    moves = tuple(dataclasses.replace(mv, company=R.CompanyRef(mv.company.symbol, name))
+                  for mv, name in zip(rec.moves, _V25_LONG_NAMES))[:n]
+    if isinstance(rec, R.ThirteenFSpotlight):
+        return dataclasses.replace(rec, moves=moves, eligible_moves=len(moves))
+    return dataclasses.replace(rec, moves=moves)
+
+
+def _v25_long_shapes():
+    import dataclasses
+
+    import test_marketing_news_templates as NT
+
+    def roundup(f, s, c):
+        return _v25_long(NT.berkshire(filer_name=f, filer_symbol=s, filer_in_trillion_club=c)), NT.TUE
+
+    def spot(n):
+        return lambda f, s, c: (_v25_long(dataclasses.replace(NT.f13s_list8(), filer_name=f, filer_symbol=s,
+                                                                filer_in_trillion_club=c), n), NT.SPOT_SAT)
+    return {"roundup5_long": roundup, "spot6_long": spot(6), "spot8_long": spot(8)}
+
+
+def test_v25_fix2_the_long_name_shapes_are_display_valid_and_long():
+    assert all(25 <= len(n) <= 30 and R.company_name_problem(n) is None for n in _V25_LONG_NAMES)
+    for shape, make in _v25_long_shapes().items():
+        rec, _run = make("Fundsmith", None, False)
+        assert [mv.company.name for mv in rec.moves] == list(_V25_LONG_NAMES[:len(rec.moves)]), shape
+        assert len(rec.moves) == {"roundup5_long": 5, "spot6_long": 6, "spot8_long": 8}[shape]
+
+
+def _v25_real_configs() -> List[Tuple[str, Optional[str], bool]]:
+    """(filer name, listed symbol, club member) of every 13F filer production can post: the Trillion Club's own 13F
+    filers (a `thirteen_f` card with `use_13f`, listed by their detail symbol) as members and as the fund form they get
+    when membership cannot be vouched; Berkshire (the lead: listed, a member, and not); Markel (the registry's one
+    listed fund whose ticker is its own: `associated_ticker` MKL); every other registry filer as EDGAR names it
+    (`R.THIRTEEN_F_FILERS`), unlisted (ARK's ticker is an ETF, Pershing's a London line: no plate)."""
+    root = Path(__file__).resolve().parents[1]
+    seed = json.loads((root / "data" / "trillion_club_seed.json").read_text(encoding="utf-8"))
+    out: List[Tuple[str, Optional[str], bool]] = []
+    for c in seed["companies"]:
+        if c.get("card_kind") == "thirteen_f" and c.get("use_13f") is True:
+            out += [(c["display_name"], c["detail_symbol"], True), (c["display_name"], c["detail_symbol"], False)]
+    out += [("Berkshire Hathaway", "BRK-B", True), ("Berkshire Hathaway", "BRK-B", False),
+            ("Markel Group", "MKL", False)]
+    named = {n for n, _s, _c in out}
+    out += [(n, None, False) for n in sorted({n for n in R.THIRTEEN_F_FILERS.values() if n} - named)]
+    return out
+
+
+_V25_REAL_CONFIGS = _v25_real_configs()
+
+
+def _v25_metrics(layout) -> Dict[str, Any]:
+    title = [ln for ln in layout.lines if ln.field == "title"]
+    plate = [d.box for d in layout.discs if d.ring]
+    rows = sorted({r.box[3] - r.box[1] for r in layout.rects if r.fill == look.CARD})
+
+    def px(suffix: str) -> int:
+        (size,) = {ln.size for ln in layout.lines if ln.field.startswith("sections") and ln.field.endswith(suffix)}
+        return size
+    (tpx,) = {ln.size for ln in title}
+    return {"step": layout.step, "under": bool(plate) and min(ln.ink[1] for ln in title) > plate[0][3],
+            "title_px": tpx, "row": rows[0], "name": px(".cells[0]"), "figure": px(".cells[2]")}
+
+
+def _v25_old_and_new(rec, run_date):
+    """{surface: (metrics with the old title on both surfaces, metrics as composed, the composed title)}."""
+    from unittest import mock
+
+    new = T.compose(rec, run_date=run_date, store_state="live", allow_x_url=False)
+    with mock.patch.object(T, "_f13_titles", lambda r, old: (old, old)):
+        old = T.compose(rec, run_date=run_date, store_state="live", allow_x_url=False)
+    got = {}
+    for surface in ("picture", "cover"):
+        lays = []
+        for out in (old, new):
+            if surface == "picture":
+                lays.append(nl.layout_template(_composed_image(out), font_path=FONT, layout_engine="basic"))
+            else:
+                spec, cover = _f13l_cover(out)
+                assert spec.image is not None, (rec.filer_name, "the cover is the list, never the plain card")
+                lays.append(cover)
+        title = new["image_spec"]["title"] if surface == "picture" else new["opening_card"]["headline"]
+        got[surface] = (_v25_metrics(lays[0]), _v25_metrics(lays[1]), title)
+    return got
+
+
+#: The ONE reviewed table of what the new title may cost a real filer's list (measured 2026-11-28, basic engine, every
+#: `_V25_REAL_CONFIGS` filer in every `_v25_shapes` shape): a title one or two lines taller than "{filer}'s latest 13F"
+#: (a one-line fund title becomes two; a short club member's three beside the plate) shortens the rows by at most
+#: this many px and their name / figure type by at most this many px — the step, the title's side of the plate and its
+#: size never change. Such rows land on the approved Berkshire mocks' own metrics (picture 148 px rows, name 37, figure
+#: 57; cover 151 px, 38, 59: `test_v25_fix_berkshires_production_record_keeps_the_mocks_picture_and_cover`). A new
+#: regression fails here; widening a number is an owner-visible change, never a quiet re-pin.
+_V25_ACCEPTED_SHRINK = {"picture": {"row": 31, "name": 3, "figure": 5}, "cover": {"row": 58, "name": 2, "figure": 3}}
+
+
+@pytest.mark.parametrize("filer, symbol, club", _V25_REAL_CONFIGS,
+                         ids=[f"{f}-{s or 'unlisted'}-{'club' if c else 'fund'}" for f, s, c in _V25_REAL_CONFIGS])
+def test_v25_fix_every_real_filer_keeps_the_old_titles_layout(filer, symbol, club):
+    """Every real filer, every shape, both surfaces: the composed title is the new one (split as the owner chose:
+    "Trillion Club:" white over a gold rest; a fund's title one block) or the old one, and laid out against the old
+    title it keeps the same ramp step, the same side of the plate and at least the same title size; its rows shrink
+    within `_V25_ACCEPTED_SHRINK`; the old title, where kept, lays out byte for byte as before. Fix round 2
+    (2026-11-28): also every long-name shape (`_v25_long_shapes`)."""
+    for shape, make in {**_v25_shapes(), **_v25_long_shapes()}.items():
+        rec, run_date = make(filer, symbol, club)
+        for surface, (old, new, title) in _v25_old_and_new(rec, run_date).items():
+            where = (filer, symbol, club, shape, surface, title)
+            if title.endswith("latest 13F"):
+                assert new == old, where
+                continue
+            # owner decision 2026-11-28 ("Short title on the cover (Recommended)"): a member's surface may carry the
+            # SHORT club title "Trillion Club: …'s portfolio" / "Trillion Club: the portfolio of …"; never a fund's
+            poss = T.possessive(filer)
+            short = f"Trillion Club: {poss} portfolio" if poss else f"Trillion Club: the portfolio of {filer}"
+            assert title.startswith("Trillion Club: inside ") or title == short if club else (
+                title.startswith("Inside ")), where
+            if club:
+                assert look.two_tone(title)[0] == "Trillion Club:", where
+            else:
+                assert look._two_tone_parts(title)[2] is True, where
+            assert new["step"] == old["step"] and new["under"] == old["under"], (where, old, new)
+            assert new["title_px"] >= old["title_px"], (where, old, new)
+            cap = _V25_ACCEPTED_SHRINK[surface]
+            for key in ("row", "name", "figure"):
+                assert old[key] - new[key] <= cap[key], (where, key, old, new)
+
+
+def _v25_heavy(filer: str, symbol: Optional[str], club: bool, n: int, scale: float = 1.0):
+    """The review's record: `n` holdings named `_V25_LONG_NAMES`, each at the widest rounded nine-digit share counts
+    (`_f13l_record`: "+987.7M" / "−333.3M", amended) — the most a row's figure can take from its name — or those
+    counts times `scale` (0.1: eight digits, "+98.8M")."""
+    import dataclasses
+
+    rec = _f13l_record(filer, list(_V25_LONG_NAMES), n=n, symbol=symbol)
+    moves = tuple(dataclasses.replace(mv, shares=mv.shares * scale, prev_shares=mv.prev_shares * scale)
+                  for mv in rec.moves)
+    return dataclasses.replace(rec, moves=moves, filer_in_trillion_club=club), _F13L_RUN
+
+
+_V25_UNLISTED = [(f, s, c) for f, s, c in _V25_REAL_CONFIGS if s is None]
+
+
+@pytest.mark.parametrize("filer, symbol, club", _V25_UNLISTED,
+                         ids=[f"{f}-{'club' if c else 'fund'}" for f, _s, c in _V25_UNLISTED])
+def test_v25_fix2_a_plateless_title_keeps_every_page_the_old_title_sets_at_the_start_size(filer, symbol, club):
+    """Fix round 2 (review 2026-11-28: Fundsmith's picture, the old title one line at 72 px at step 0, the new one two
+    lines — the page to step 3 with six of these holdings, to step 4 with eight, its figures 57 → 50 / 44 px). With NO
+    plate beside the title, every extra title line is page height, so a plate-less surface takes the new title only
+    when it sets as many lines as the old one at the start size (`news_templates._f13_titles`): every page the OLD title
+    sets at the start size — the picture's steps 0-2 at 72 px, the cover's step 0 at 80 px, the mocks' shape — then
+    lays out IDENTICALLY with the new title, whatever its rows — nine-digit and eight-digit share counts. Not FEWER
+    lines either: the worker's rows are not monotonic in room (a shorter new title lifted Bridgewater Associates' and
+    Viking Global Investors' chips off the name line, eight-digit counts: step 0 → 1). Mutation-checked by hand
+    (2026-11-28): with the line-count parity removed from `_f13_titles`, Fundsmith's picture (0 → 3 / 4) and Lone Pine
+    Capital's cover (rows 180 → 151 px) went red here; with it loosened to "no more lines", Bridgewater's and Viking's
+    pictures did."""
+    for scale in (1.0, 0.1):
+        for n in (6, 8):
+            got = _v25_old_and_new(*_v25_heavy(filer, symbol, club, n, scale))
+            for surface, (old, new, title) in got.items():
+                if old["title_px"] == T.F13_TITLE_START_PX[surface]:
+                    assert new == old, (filer, scale, n, surface, title, old, new)
+
+
+#: The club's own 13F filers and Berkshire, EXACTLY (basic engine, 2026-11-28): (the surface's title — the "full" club
+#: title, the "short" one or the kept "old" one —, (step, under the plate, title px, row px, name px, figure px) with the
+#: old title, the same as composed). NVIDIA's and AMD's full club titles sit beside the plate in three lines on both
+#: surfaces; Alphabet's and Amazon's only on the picture (at 80 px "INSIDE ALPHABET'S" overflows the plate's column and
+#: the full title would drop under the plate, the cover to step 2, its rows from 162 to 80 px), so their covers take the
+#: SHORT title (owner decision 2026-11-28, "Short title on the cover (Recommended)": "TRILLION CLUB:" over "ALPHABET'S" /
+#: "PORTFOLIO", three lines beside the plate at step 0 — rows 162 → 151 px, the same as NVIDIA's cover); Berkshire's on
+#: neither, full or short (the picture would set it under the plate: rows 148 → 98 px, chips inline; the cover would
+#: step to 4).
+_V25_CLUB_LAYOUTS = {
+    ("NVIDIA", "roundup5", "picture"): ("full", (0, False, 72, 150, 38, 58), (0, False, 72, 148, 37, 57)),
+    ("NVIDIA", "roundup5", "cover"): ("full", (0, False, 80, 162, 40, 62), (0, False, 80, 151, 38, 59)),
+    ("NVIDIA", "spot2", "picture"): ("full", (0, False, 72, 210, 38, 58), (0, False, 72, 210, 37, 57)),
+    ("NVIDIA", "spot2", "cover"): ("full", (0, False, 80, 210, 40, 62), (0, False, 80, 210, 40, 62)),
+    ("NVIDIA", "spot8", "picture"): ("full", (0, False, 72, 114, 36, 56), (0, False, 72, 112, 36, 56)),
+    ("NVIDIA", "spot8", "cover"): ("full", (0, False, 80, 162, 40, 62), (0, False, 80, 151, 38, 59)),
+    ("AMD", "roundup5", "picture"): ("full", (0, False, 72, 150, 38, 58), (0, False, 72, 148, 37, 57)),
+    ("AMD", "roundup5", "cover"): ("full", (0, False, 80, 162, 40, 62), (0, False, 80, 151, 38, 59)),
+    ("AMD", "spot2", "picture"): ("full", (0, False, 72, 210, 38, 58), (0, False, 72, 210, 37, 57)),
+    ("AMD", "spot2", "cover"): ("full", (0, False, 80, 210, 40, 62), (0, False, 80, 210, 40, 62)),
+    ("AMD", "spot8", "picture"): ("full", (0, False, 72, 114, 36, 56), (0, False, 72, 112, 36, 56)),
+    ("AMD", "spot8", "cover"): ("full", (0, False, 80, 162, 40, 62), (0, False, 80, 151, 38, 59)),
+    ("Alphabet", "roundup5", "picture"): ("full", (0, False, 72, 150, 38, 58), (0, False, 72, 148, 37, 57)),
+    ("Alphabet", "roundup5", "cover"): ("short", (0, False, 80, 162, 40, 62), (0, False, 80, 151, 38, 59)),
+    ("Alphabet", "spot2", "picture"): ("full", (0, False, 72, 210, 38, 58), (0, False, 72, 210, 37, 57)),
+    ("Alphabet", "spot2", "cover"): ("short", (0, False, 80, 210, 40, 62), (0, False, 80, 210, 40, 62)),
+    ("Alphabet", "spot8", "picture"): ("full", (0, False, 72, 114, 36, 56), (0, False, 72, 112, 36, 56)),
+    ("Alphabet", "spot8", "cover"): ("short", (0, False, 80, 162, 40, 62), (0, False, 80, 151, 38, 59)),
+    ("Amazon", "roundup5", "picture"): ("full", (0, False, 72, 150, 38, 58), (0, False, 72, 148, 37, 57)),
+    ("Amazon", "roundup5", "cover"): ("short", (0, False, 80, 162, 40, 62), (0, False, 80, 151, 38, 59)),
+    ("Amazon", "spot2", "picture"): ("full", (0, False, 72, 210, 38, 58), (0, False, 72, 210, 37, 57)),
+    ("Amazon", "spot2", "cover"): ("short", (0, False, 80, 210, 40, 62), (0, False, 80, 210, 40, 62)),
+    ("Amazon", "spot8", "picture"): ("full", (0, False, 72, 114, 36, 56), (0, False, 72, 112, 36, 56)),
+    ("Amazon", "spot8", "cover"): ("short", (0, False, 80, 162, 40, 62), (0, False, 80, 151, 38, 59)),
+    ("Berkshire Hathaway", "roundup5", "picture"): ("old", (0, False, 72, 148, 37, 57), (0, False, 72, 148, 37, 57)),
+    ("Berkshire Hathaway", "roundup5", "cover"): ("old", (0, False, 80, 151, 38, 59), (0, False, 80, 151, 38, 59)),
+    ("Berkshire Hathaway", "spot2", "picture"): ("old", (0, False, 72, 210, 37, 57), (0, False, 72, 210, 37, 57)),
+    ("Berkshire Hathaway", "spot2", "cover"): ("old", (0, False, 80, 210, 40, 62), (0, False, 80, 210, 40, 62)),
+    ("Berkshire Hathaway", "spot8", "picture"): ("old", (0, False, 72, 112, 36, 56), (0, False, 72, 112, 36, 56)),
+    ("Berkshire Hathaway", "spot8", "cover"): ("old", (0, False, 80, 151, 38, 59), (0, False, 80, 151, 38, 59)),
+}
+_V25_CLUB_SYMBOLS = {"NVIDIA": "NVDA", "AMD": "AMD", "Alphabet": "GOOGL", "Amazon": "AMZN",
+                     "Berkshire Hathaway": "BRK-B"}
+
+
+@pytest.mark.parametrize("filer", sorted(_V25_CLUB_SYMBOLS))
+def test_v25_fix_the_club_filers_lists_are_pinned_exactly(filer):
+    """Mutation-checked by hand (2026-11-28): with the start bound removed from `news_templates._f13_titles`, Alphabet's
+    cover measured (2, True, 74, 80, 34, 52) — the review's regression — and this went red; with the short step removed
+    (owner decision 2026-11-28, "Short title on the cover (Recommended)"), Alphabet's and Amazon's covers read "old"
+    and this went red."""
+    assert {f for f, _s, _c in _V25_REAL_CONFIGS} >= set(_V25_CLUB_SYMBOLS)       # every pinned filer is a real one
+    for shape, make in _v25_shapes().items():
+        rec, run_date = make(filer, _V25_CLUB_SYMBOLS[filer], True)
+        for surface, (old, new, title) in _v25_old_and_new(rec, run_date).items():
+            key = ("step", "under", "title_px", "row", "name", "figure")
+            label = ("old" if title.endswith("latest 13F") else
+                     "full" if title.startswith("Trillion Club: inside ") else "short")
+            got = (label, tuple(old[k] for k in key), tuple(new[k] for k in key))
+            assert got == _V25_CLUB_LAYOUTS[(filer, shape, surface)], (filer, shape, surface, got)
+
+
+def test_v25_fix_the_start_bound_is_the_workers_step_0_title():
+    """`news_templates.F13_TITLE_START_PX` / `F13_TITLE_START_W` are the worker's own step-0 title: the picture's head
+    ladder top and the 9:16 cover's ramp size, in columns no wider than the worker's — the full title column, and the
+    one beside the plate (the title column less the plate's ring twice and 28 px, `_f13_title`) for the WIDEST chip a
+    filer symbol can be ("WWWWW-B": a chip never narrows it); three lines, the worker's cap."""
+    import inspect
+
+    assert T.F13_TITLE_START_PX == {"picture": nl.F13_PICTURE_HEAD_PX[0], "cover": nl.HEADLINE_STYLE.size(0)}
+    assert T.F13_TITLE_START_MAX_LINES == 3 and "max_lines=3" in inspect.getsource(nl._f13_title)
+    for frame, surface in ((nl.POST_IMAGE_FRAME, "picture"), (nl.DATA_CARD_FRAME, "cover")):
+        page = look.Page(frame, 0, FONT, "basic", 0)
+        _x0, _x1, tx0, tx1 = nl._columns(page)
+        ring = page.px(nl.PLATE_DISC) + look.GOLD_RING_GAP
+        cx = tx1 - ring
+        cw, _h = look.chip_size(page, "WWWWW-B", page.px(nl.CHIP_PX))
+        beside = int(min(cx - ring, min(cx - cw / 2, tx1 - cw)) - tx0 - 28)
+        assert T.F13_TITLE_START_W[surface] == {"beside": beside, "full": tx1 - tx0}, surface
+        assert R.canonical_symbol("WWWWW-B") == "WWWWW-B"                         # the widest symbol the rules allow
+    assert "- tx0 - 28" in inspect.getsource(nl._f13_title)
+
+
+@pytest.mark.parametrize("filer", _V25_FILERS)
+def test_v25_fix_the_start_bound_never_counts_fewer_lines_than_the_worker_draws(filer):
+    """`f13_title_start_lines` is an UPPER bound: for every real filer name, club and fund title (and the club's SHORT
+    title, owner decision 2026-11-28), listed and not, never fewer lines than the worker's own wrap (upper-cased, its
+    two-tone parts each starting a line) at the start size in the worker's column — so a title the bound lets through
+    sits where the mock puts it, on either engine. Mutation-checked by hand (2026-11-28): with the two-part count kept
+    only for the full club title, the short titles were under-counted and this went red."""
+    poss = T.possessive(filer)
+    fund = f"Inside {poss} portfolio" if poss else f"Inside the portfolio of {filer}"
+    # owner decision 2026-11-28 ("Short title on the cover (Recommended)"): the member's SHORT title too
+    short = f"Trillion Club: {poss} portfolio" if poss else f"Trillion Club: the portfolio of {filer}"
+    for title in (fund, "Trillion Club: i" + fund[1:], short):
+        for surface in ("picture", "cover"):
+            font = cards._font(FONT, T.F13_TITLE_START_PX[surface], "basic")
+            for listed in (True, False):
+                width = T.F13_TITLE_START_W[surface]["beside" if listed else "full"]
+                assert _headline_lines(title, font, width) <= T.f13_title_start_lines(title, surface, listed=listed), (
+                    title, surface, listed)
+
+
+@pytest.mark.parametrize("filer", _V25_FILERS)
+def test_v25_fix2_the_old_and_fund_titles_line_counts_are_the_workers_exactly(filer):
+    """Fix round 2: the plate-less parity (`news_templates._f13_titles`) compares the OLD title's start-size line count
+    with the new title's, so for every real filer name both are the worker's own count EXACTLY at both start sizes, in
+    both columns (basic engine) — the old title split as the worker splits it, "{FILER}'S" white and its gold tail
+    "LATEST 13F" (`look.GOLD_TAILS`, `news_templates.F13_OLD_TITLE_TAIL`) each starting a line; ".of" ("The latest 13F
+    of …") one block. Mutation-checked by hand (2026-11-28): with the old title's tail split removed from
+    `_f13_title_lines`, Duquesne Family Office's and Gates Foundation Trust's old titles counted 2 lines (the worker
+    draws 3) and this went red."""
+    assert T.F13_OLD_TITLE_TAIL in look.GOLD_TAILS
+    poss = T.possessive(filer)
+    old = T._t("f13.subj.poss", filer_s=poss) if poss else T._t("f13.subj.of", filer=filer)
+    if poss:
+        assert look.two_tone(old) == (poss, T.F13_OLD_TITLE_TAIL)
+    else:
+        assert look._two_tone_parts(old)[2] is True
+    fund = T._t("f13s.title.poss", filer_s=poss) if poss else T._t("f13s.title.of", filer=filer)
+    for title in (old, fund):
+        for surface in ("picture", "cover"):
+            font = cards._font(FONT, T.F13_TITLE_START_PX[surface], "basic")
+            for listed in (True, False):
+                width = T.F13_TITLE_START_W[surface]["beside" if listed else "full"]
+                assert _headline_lines(title, font, width) == T.f13_title_start_lines(title, surface, listed=listed), (
+                    title, surface, listed)
+
+
+def test_v25_the_servers_fit_constants_are_the_workers():
+    """The server measures the title at the worker's FLOOR size of the 13F title's style, in columns no wider than the
+    worker's own full title columns at the floor (the picture's and the 9:16 cover's) — an upper bound on its lines."""
+    import inspect
+
+    assert T.F13_TITLE_FLOOR_PX == nl.HEADLINE_STYLE.floor
+    assert "HEADLINE_STYLE" in inspect.getsource(nl._f13_title)
+    for frame, surface in ((nl.POST_IMAGE_FRAME, "picture"), (nl.DATA_CARD_FRAME, "cover")):
+        page = look.Page(frame, cards.RAMP_STEPS, FONT, "basic", 0)
+        assert page.px(nl.HEADLINE_STYLE) == T.F13_TITLE_FLOOR_PX
+        _x0, _x1, tx0, tx1 = nl._columns(page)
+        assert T.F13_TITLE_COLUMN_W[surface] <= tx1 - tx0, surface
+    assert set(T.F13_TITLE_COLUMN_W) == {"picture", "cover"}
+
+
+@pytest.mark.parametrize("filer", ["Berkshire Hathaway", "Pershing Square Capital Management",
+                                   _w_name(60, 20), _w_name(60, 10), _w_name(58, 16) + "'s"])
+@pytest.mark.parametrize("club", [True, False])
+def test_v25_the_servers_line_count_bounds_the_workers(filer, club):
+    """`f13_title_floor_lines` is never fewer lines than the worker draws at the floor in that surface's full column
+    (the worker's wrap, upper-cased, its own two-tone parts) — for the NEW title (fix round 2026-11-28: the composed
+    one is the old "…'s latest 13F" wherever the new would not sit as the mock's step-0 title, and the bound only ever
+    measures a new one)."""
+    poss = T.possessive(filer)
+    title = f"Inside {poss} portfolio" if poss else f"Inside the portfolio of {filer}"
+    titles = [title]
+    if club:
+        # owner decision 2026-11-28 ("Short title on the cover (Recommended)"): a member's SHORT title is measured too
+        titles = ["Trillion Club: i" + title[1:],
+                  f"Trillion Club: {poss} portfolio" if poss else f"Trillion Club: the portfolio of {filer}"]
+    font = _floor_font(_TITLE, "basic")
+    for frame, surface in ((nl.POST_IMAGE_FRAME, "picture"), (nl.DATA_CARD_FRAME, "cover")):
+        page = look.Page(frame, cards.RAMP_STEPS, FONT, "basic", 0)
+        _x0, _x1, tx0, tx1 = nl._columns(page)
+        for title in titles:
+            assert _headline_lines(title, font, tx1 - tx0) <= T.f13_title_floor_lines(title, surface), (surface, title)
+
+
+def _v25_worst_lines(width: float, *, club: bool) -> int:
+    """The MOST floor lines (`f13_title_floor_lines`' measure) a new title of a filer the rules let through can take in
+    `width`: an exact DP over every word-length sequence of a 60-character filer (`R.FILER_NAME_CHARS`) in "W" words of
+    at most `T.F13_MAX_WORD_CHARS` — the possessive form ("INSIDE <filer>'S PORTFOLIO") and the ".of" form (a filer
+    ending in "'s": "INSIDE THE PORTFOLIO OF <filer>") — plus the club's white line. Widths are additive at the floor
+    size (checked)."""
+    px, cap = T.F13_TITLE_FLOOR_PX, T.F13_MAX_WORD_CHARS
+    tw = lambda s: _tm.text_width(s, px)                                     # noqa: E731
+
+    def join(w: float, last: str, word: str) -> float:
+        return w + tw(last + " " + word) - tw(last)
+
+    rnd = random.Random(25)
+    for _ in range(200):
+        a = " ".join("W" * rnd.randint(1, cap) for _ in range(rnd.randint(1, 3)))
+        b = "W" * rnd.randint(1, cap) + rnd.choice(["", "'S"])
+        assert abs(join(tw(a), a[-1], b) - tw(a + " " + b)) < 1e-9        # the DP's additivity
+
+    def put(st, word):
+        lines, w, last = st
+        if lines == 0:
+            return 1, tw(word), word[-1]
+        t = join(w, last, word)
+        return (lines, t, word[-1]) if t <= width else (lines + 1, tw(word), word[-1])
+
+    def worst(before: str, after: str, own: bool) -> int:
+        st = (0, 0.0, " ")
+        for word in before.split():
+            st = put(st, word)
+
+        @_v25_lru_cache(maxsize=None)
+        def best(rem, lines, w, last):
+            out = -1
+            for k in range(1, cap + 1):
+                if k + (2 if own else 0) == rem:                            # the filer's last word ("…'S" counted)
+                    s = put((lines, w, last), "W" * k + "'S")
+                    for word in after.split():
+                        s = put(s, word)
+                    out = max(out, s[0])
+                elif k + 1 < rem:
+                    out = max(out, best(rem - k - 1, *put((lines, w, last), "W" * k)))
+            return out
+        return best(R.FILER_NAME_CHARS[1], *st)
+
+    gold = max(worst("INSIDE", "PORTFOLIO", own=False), worst("INSIDE THE PORTFOLIO OF", "", own=True))
+    return gold + (1 if club else 0)
+
+
+def test_v25_no_filer_name_the_rules_let_through_falls_back():
+    """The tallest new title any filer name can make is six floor lines (a club title: its white line and five gold
+    ones), five for a fund's. Since the production-engine measurement of 2026-11-28 the floor bound is THREE (six held on
+    the basic engine only), so the longest names the rules let through can be sent back to the old title by the floor
+    bound — never drawn past it."""
+    for surface, width in T.F13_TITLE_COLUMN_W.items():
+        assert _v25_worst_lines(width, club=True) == 6, surface
+        assert _v25_worst_lines(width, club=False) == 5, surface
+        assert _v25_worst_lines(width, club=False) > T.F13_TITLE_MAX_FLOOR_LINES == 3, surface
+
+
+def _v25_bound_titles(surface: str, club: bool, *, limit: int) -> List[str]:
+    """Titles of `k`-letter "W" words (k from 1 to 20) at EXACTLY `limit` server lines on `surface` — the tallest the
+    bound lets through."""
+    out = []
+    for k in (1, 2, 3, 5, 8, 10, 13, 16, 20):
+        words: List[str] = []
+        best = None
+        while len(words) < 200:
+            words.append("W" + "w" * (k - 1))
+            t = ("Trillion Club: inside " if club else "Inside ") + " ".join(words) + "'s portfolio"
+            n = T.f13_title_floor_lines(t, surface)
+            if n > limit:
+                break
+            best = (t, n)
+        if best is not None and best[1] == limit:
+            out.append(best[0])
+    assert out, (surface, club, limit)
+    return out
+
+
+def _v25_bodies():
+    """The widest 13F records the templates compose (the `_F13L_OUTPUTS` maxima): eight holdings of 32-character names,
+    an amended footer, listed (the plate beside the title) or not, and the main lane's roundup with a plate."""
+    return {
+        "n8_unlisted": (_f13l_record(_w_name(60, 20), _w_names(20), n=8), _F13L_RUN),
+        "n8_listed": (_f13l_record(_w_name(60, 16), _w_names(20), symbol="WWWWB"), _F13L_RUN),
+        "n2_listed": (_f13l_record(_w_name(60, 16), _w_names(20), n=2, symbol="WWWWB"), _F13L_RUN),
+        "roundup_listed": (_worst_13f(_w_name(60, 16), "BRK-B", _worst_names("basic")), _F13_RUN),
+    }
+
+
+def _v25_fails(limit: int, engine: str) -> List[Tuple[str, bool, str]]:
+    """(body, club, surface) of every bound title at `limit` lines that does NOT lay out at the floor."""
+    fails = []
+    for bname, (rec, run_date) in _v25_bodies().items():
+        base = T.compose(rec, run_date=run_date, store_state="live", allow_x_url=False)
+        for club in (True, False):
+            for surface in ("picture", "cover"):
+                for title in _v25_bound_titles(surface, club, limit=limit):
+                    out = copy.deepcopy(base)
+                    if surface == "picture":
+                        out["image_spec"]["title"] = title
+                        try:
+                            nl._place(_composed_image(out), cards.RAMP_STEPS, FONT, engine)
+                        except (nl._NoFit, cards.CardOverflow):
+                            fails.append((bname, club, surface))
+                    else:
+                        out["opening_card"]["headline"] = title
+                        spec = cards.cards_for_script(_f13l_script(out), font_path=FONT, layout_engine=engine)[0]
+                        if spec.image is None:                              # the plain card: the list did not fit
+                            fails.append((bname, club, surface))
+    return fails
+
+
+@pytest.mark.parametrize("engine", _F13_ENGINES)
+def test_v25_a_title_at_the_servers_bound_fits_the_widest_records_at_the_floor(engine):
+    """The proof behind F13_TITLE_MAX_FLOOR_LINES: on the widest records, a title of exactly that many server lines —
+    club and fund forms, words of 1 to 20 letters — lays out at the FLOOR on the picture and stays the LIST on the
+    cover (never the plain card), beside the plate or under it. So any title the server lets through fits wherever the
+    old one did."""
+    assert _v25_fails(T.F13_TITLE_MAX_FLOOR_LINES, engine) == []
+
+
+@pytest.mark.skipif(not cards.raqm_available(), reason="the production text engine (raqm) is not installed here")
+def test_v25_the_bound_matters_one_line_more_loses_a_picture_under_raqm():
+    """Anti-vacuity (measured 2026-11-28 in the production worker's image): under raqm a title of FOUR server lines no
+    longer fits the widest listed roundup's picture at the floor — three is the largest bound that holds on both
+    engines."""
+    fails = _v25_fails(T.F13_TITLE_MAX_FLOOR_LINES + 1, "raqm")
+    assert fails and {(b, surface) for b, _c, surface in fails} <= {("roundup_listed", "picture")}
+
+
+def test_v25_the_basic_engine_alone_would_have_allowed_six_lines():
+    """The basic engine's own limit (measured 2026-11-28): six lines still fit there and seven lose a listed cover — so
+    the three-line bound is set by raqm, the production engine, never by this Mac's basic layout."""
+    assert _v25_fails(6, "basic") == []
+    fails = _v25_fails(7, "basic")
+    assert fails and all(surface == "cover" for _b, _c, surface in fails)
+    assert {b for b, _c, _s in fails} <= {"n8_listed", "roundup_listed", "n2_listed"}

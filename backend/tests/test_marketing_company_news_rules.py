@@ -2997,10 +2997,11 @@ def test_the_worked_example_is_a_valid_13f_spotlight():
     rec = thirteen_f_spotlight()
     mv = rec.moves[0]
     assert (mv.move, mv.shares, mv.prev_shares) == ("decreased", 41_900_000.0, 60_000_000.0)
-    # owner feedback 2026-11-19: up to five holdings, the filing's eligible count and its own count of every change
+    # owner feedback 2026-11-19: up to five holdings, the filing's eligible count and its own count of every change;
+    # news-v25 (owner 2026-11-28): whether the filer is a Trillion Club member (its title)
     assert [f.name for f in fields(R.ThirteenFSpotlight)] == [
         "series", "filer_name", "filer_cik", "filer_symbol", "period", "period_end", "filed_on", "amended_on",
-        "moves", "eligible_moves", "filing_moves"]
+        "moves", "eligible_moves", "filing_moves", "filer_in_trillion_club"]
 
 
 @pytest.mark.parametrize("kind, shares, prev, ok", [
@@ -3734,3 +3735,44 @@ def test_p4_a_walked_back_fact_rides_only_the_make_money_post():
                                          top_segment_share=0.5, fiscal_year="2022", latest_fiscal_year="2025",
                                          market_value_usd=v)
                            for s, v in zip(("GEV", "NEE", "ETN", "CEG"), (171e9, 152e9, 134e9, 98e9))))
+
+
+# ── news-v25 (owner decision 2026-11-28, "TRILLION CLUB: INSIDE ALPHABET'S PORTFOLIO (Recommended)"): the 13F records'
+# `filer_in_trillion_club` — a strict bool, defaulted False, carried through the fact sheet's JSON round trip ──────────
+
+_F13_RECORD_FACTORIES = [thirteen_f, thirteen_f_spotlight]
+
+
+@pytest.mark.parametrize("factory", _F13_RECORD_FACTORIES, ids=["thirteen_f", "thirteen_f_spotlight"])
+def test_v25_the_club_flag_defaults_false_and_is_strictly_a_bool(factory):
+    assert factory().filer_in_trillion_club is False
+    assert factory(filer_in_trillion_club=True).filer_in_trillion_club is True
+    for bad in (1, 0, "true", "True", None, 1.0, "yes"):
+        with pytest.raises(ValueError, match="filer_in_trillion_club"):
+            factory(filer_in_trillion_club=bad)
+
+
+@pytest.mark.parametrize("factory", _F13_RECORD_FACTORIES, ids=["thirteen_f", "thirteen_f_spotlight"])
+@pytest.mark.parametrize("club", [True, False])
+def test_v25_the_club_flag_survives_the_fact_sheet_round_trip(factory, club):
+    rec = factory(filer_in_trillion_club=club)
+    sheet = json.loads(json.dumps(R.fact_sheet(rec, rejections={}, selection={}), allow_nan=False))
+    assert sheet["record"]["filer_in_trillion_club"] is club
+    back = R.record_from_fact_sheet(sheet)
+    assert back == rec and back.filer_in_trillion_club is club
+    # the ledger key never carries it: one 13F post per filer per quarter, whatever its title
+    assert R.ledger_key(back) == R.ledger_key(factory(filer_in_trillion_club=not club))
+
+
+@pytest.mark.parametrize("factory", _F13_RECORD_FACTORIES, ids=["thirteen_f", "thirteen_f_spotlight"])
+def test_v25_a_sheet_stored_before_the_club_flag_reads_false_and_strictness_holds(factory):
+    """A fact sheet written by news-v24 (no key) reads back as NOT a club member — the old fund title family, never a
+    guess of "Trillion Club"; a present value is still checked strictly at the decode."""
+    d = json.loads(json.dumps(R.record_to_dict(factory(filer_in_trillion_club=True))))
+    older = {k: v for k, v in d.items() if k != "filer_in_trillion_club"}
+    assert R.record_from_dict(older).filer_in_trillion_club is False
+    for bad in ("true", 1, None, [True]):
+        with pytest.raises(ValueError):
+            R.record_from_dict(dict(d, filer_in_trillion_club=bad))
+    with pytest.raises(ValueError):                                         # an unknown key is still refused
+        R.record_from_dict(dict(d, trillion_club=True))

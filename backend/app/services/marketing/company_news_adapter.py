@@ -1174,6 +1174,100 @@ async def _club_rows(ctx: _Ctx, *, reason: str) -> Dict[str, Dict[str, Any]]:
     return {r["slug"]: r for r in rows if isinstance(r.get("slug"), str)}
 
 
+def _club_cap_problem(card: Any, run_date: date) -> Optional[str]:
+    """Why a club MEMBER's card does not vouch that the company is worth $1T NOW, or None when it does — news-v25 fix
+    round (2026-11-28): membership is sticky by design (`trillion_club.rules`: a member leaves only after LEAVE_CLOSES
+    straight closes below the line, so it may sit under $1T for weeks), while a public "Trillion Club: …" title, which
+    prints no figure and no date, reads to anyone as "worth $1T or more". So the card must carry a dated market cap
+    (`market_cap`, `market_cap_as_of`: the club's own close, or the owner's cited figure) at or above
+    `_tc_rules.THRESHOLD_USD`, dated no later than the run day and no more than `_tc_rules.MAX_CLOSE_STALENESS_DAYS`
+    before it (the club's own bound on a usable close). Anything else — no card (an also-in-club brief), a missing,
+    non-numeric or non-finite figure, a missing or malformed date — is a problem: fail closed (the filer's title then
+    reads "Inside …'s portfolio"). Pure; the figure is read, never carried into a record."""
+    cap = getattr(card, "market_cap", None)
+    if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not math.isfinite(cap):
+        return "no dated market cap on its card"
+    raw = getattr(card, "market_cap_as_of", None)
+    try:
+        as_of = date.fromisoformat(raw) if isinstance(raw, str) else None
+    except ValueError:
+        as_of = None
+    if as_of is None:
+        return "its card's market cap has no readable date"
+    if as_of > run_date:
+        return f"its card's market cap is dated {as_of.isoformat()}, after the run day"
+    age = (run_date - as_of).days
+    if age > _tc_rules.MAX_CLOSE_STALENESS_DAYS:
+        return (f"its card's market cap is dated {as_of.isoformat()}, {age} days before the run day "
+                f"(more than {_tc_rules.MAX_CLOSE_STALENESS_DAYS})")
+    if cap < _tc_rules.THRESHOLD_USD:
+        return f"its market cap of {as_of.isoformat()} is below $1T (a member inside the club's leave buffer)"
+    return None
+
+
+async def _club_member_ciks(ctx: _Ctx) -> Tuple[FrozenSet[str], Dict[str, str]]:
+    """news-v25 (owner decision 2026-11-28, "TRILLION CLUB: INSIDE ALPHABET'S PORTFOLIO (Recommended)"): (the 10-digit
+    CIKs of every Trillion Club MEMBER whose card vouches it is worth $1T now, {CIK: why not} of every other member) —
+    the group's cards and its also-in-club list (`_club_symbols`' members), each published row's ``ciks``, read from the
+    SAME club source `_club_filings` walks (the group + `_club_rows`, both memoized). A 13F record says its filer is a
+    member (`filer_in_trillion_club`, the "Trillion Club: …" title) only when its filer CIK is in the first set: a
+    member's card must also carry a dated market cap at or above $1T (`_club_cap_problem`, fix round 2026-11-28 — the
+    club's membership is sticky; the title is not). Fail closed, never a guess: the club switched off → empty (no
+    read, INFO); the group or the rows unreadable, the budget spent, or no member CIK at all (an empty group: "the data
+    is unreadable, or membership has not been refreshed for over a week") → empty, with a WARNING."""
+    if not settings.TRILLION_CLUB_ENABLED:
+        logger.info("company news %s: TRILLION_CLUB_ENABLED is off — no filer is a Trillion Club member", ctx.series)
+        return frozenset(), {}
+    try:
+        group = await ctx.step("club_group", lambda: ctx.club.get_group(), reason="club_unavailable")
+        rows = await _club_rows(ctx, reason="club_unavailable")
+    except MarketingNewsUnavailable as e:
+        logger.warning("company news %s: Trillion Club membership unreadable (%s: %s) — every 13F filer is read as "
+                       "NOT a member (fail closed)", ctx.series, e.reason, _scrub(e.detail, 200))
+        return frozenset(), {}
+    # (slug, its card or None for an also-in-club brief — a member WITHOUT a card, so with no market cap)
+    named: List[Tuple[Any, Any]] = [(getattr(c, "slug", None), c) for c in (getattr(group, "companies", None) or ())]
+    named += [(getattr(b, "slug", None), None) for b in (getattr(group, "also_in_club", None) or ())]
+    members: Set[str] = set()
+    below: Dict[str, str] = {}
+    for slug, card in named:
+        row = rows.get(slug) if isinstance(slug, str) else None
+        ciks = row.get("ciks") if isinstance(row, Mapping) else None
+        if not isinstance(ciks, (list, tuple)):
+            continue
+        got = {c for c in (R.cik10(x) for x in ciks) if c}
+        problem = "an also-in-club member with no card" if card is None else _club_cap_problem(card, ctx.run_date)
+        if problem is None:
+            members.update(got)
+        else:
+            below.update({c: problem for c in got})
+    if not members and not below:
+        logger.warning("company news %s: the Trillion Club group names no member CIK (%d card(s) / brief(s) read) — "
+                       "every 13F filer is read as NOT a member (fail closed)", ctx.series, len(named))
+    return frozenset(members), {c: why for c, why in below.items() if c not in members}
+
+
+async def _flag_club_filers(ctx: _Ctx, records: Sequence[Any]) -> List[Any]:
+    """`records` (13F records) with `filer_in_trillion_club` set from `_club_member_ciks` — True only for a filer whose
+    CIK is a member's (a club filer, and a lead or registry filer such as Berkshire whose CIK a member row holds) and
+    whose card vouches a market cap of $1T or more now. No read when there is no record."""
+    if not records:
+        return list(records)
+    members, below = await _club_member_ciks(ctx)
+    out = []
+    for rec in records:
+        club = rec.filer_cik in members
+        if club:
+            logger.info("company news %s: cik=%s %s is a Trillion Club member — its title says so", ctx.series,
+                        rec.filer_cik, rec.period)
+        elif rec.filer_cik in below:
+            logger.info("company news %s: cik=%s %s (%s) is a Trillion Club member, but %s — its title does not say "
+                        "\"Trillion Club\" (fail closed)", ctx.series, rec.filer_cik, rec.period,
+                        _scrub(rec.filer_name, 80), below[rec.filer_cik])
+        out.append(replace(rec, filer_in_trillion_club=club))
+    return out
+
+
 @lru_cache(maxsize=1)
 def _registry_order() -> Dict[str, int]:
     """CIK → index of the 13F filers in `data/whale_registry.json` (the curated order). An
@@ -4100,6 +4194,9 @@ async def _collect_thirteen_f(ctx: _Ctx) -> Candidates:
         records += await _registry_filings(ctx, rows=rest_rows, room=ctx.limit - len(records),
                                            skip_ciks=club_ciks, budget=budget, **window)
     ctx.check_profiles()
+    # news-v25 (owner 2026-11-28): a filer that is a Trillion Club member — Berkshire, the lead, included — says so in
+    # its title (`_club_member_ciks`, fail closed)
+    records = await _flag_club_filers(ctx, records[: ctx.limit])
     return ctx.done(records, "thirteen_f_none_qualified")
 
 
@@ -4190,7 +4287,7 @@ def _spotlight_holding(ctx: _Ctx, rec: Any) -> Optional[Any]:
                                                              for k in R.THIRTEEN_F_MOVES) else None)
     base = dict(series="thirteen_f_spotlight", filer_name=rec.filer_name, filer_cik=rec.filer_cik,
                 filer_symbol=rec.filer_symbol, period=rec.period, period_end=rec.period_end, filed_on=rec.filed_on,
-                amended_on=rec.amended_on)
+                amended_on=rec.amended_on, filer_in_trillion_club=rec.filer_in_trillion_club)
     try:
         return R.ThirteenFSpotlight(**base, moves=shown, eligible_moves=len(picked), filing_moves=filing_moves)
     except ValueError as e:
@@ -4254,6 +4351,8 @@ async def _collect_thirteen_f_spotlight(ctx: _Ctx) -> Candidates:
         if got is not None:
             records.append(got)
     ctx.check_profiles()
+    # news-v25 (owner 2026-11-28): a Trillion Club member's list says so in its title (`_club_member_ciks`)
+    records = await _flag_club_filers(ctx, records)
     return ctx.done(records, "thirteen_f_spotlight_none_qualified")
 
 

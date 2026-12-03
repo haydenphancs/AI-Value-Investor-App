@@ -260,6 +260,74 @@ def test_the_learn_tab_gates_its_launch_hydration():
     )
 
 
+_LEARN_VM = _IOS / "ViewModels/LearnViewModel.swift"
+_LEARN_VIEW = _IOS / "Views/Screens/LearnView.swift"
+
+
+def _learn_vm_class() -> str:
+    return _decl_block(_read(_LEARN_VM), "class LearnViewModel: ObservableObject")
+
+
+def test_the_learn_view_model_fills_no_row_at_construction():
+    """Sentry CAYDEX-APPLE-IOS-T (1.04 (17), a 2-2.8 s "App Hang Non Fully Blocked" at a cold
+    launch from a tapped push). `ContentView` mounts all five tabs at launch, and
+    `LearnViewModel.init` called `loadMockData()`, which filled the Money Moves and Books rows
+    of the HIDDEN Wiser tab — their `AsyncImage` covers went to the network in the launch
+    window, around the `.task(id: isActiveTab)` gate pinned above. The rows now load on the
+    tab's first activation."""
+    init = _decl_block(_learn_vm_class(), "init() {")
+    for call in ("loadMockData(", "loadContentIfNeeded(", "loadBooks(", "loadMoneyMoves(",
+                 "loadDiscussions("):
+        assert call not in init, (
+            f"LearnViewModel.init calls `{call}` again — the hidden Wiser tab fills its rows at "
+            "cold launch and their cover images load in the launch window (CAYDEX-APPLE-IOS-T)."
+        )
+    for state in ("books", "moneyMoves", "discussions"):
+        assert not re.search(rf"\b{state}\s*=(?!=)", init), (
+            f"LearnViewModel.init assigns `{state}` — an image-bearing row filled at construction."
+        )
+
+
+def test_the_learn_rows_load_once_on_first_activation():
+    cls = _learn_vm_class()
+    gate = _decl_block(cls, "func loadContentIfNeeded()")
+    latch = gate.find("guard !hasStartedContentLoad else { return }")
+    stamp = gate.find("hasStartedContentLoad = true")
+    load = gate.find("loadMockData()")
+    assert 0 <= latch < stamp < load, (
+        "loadContentIfNeeded() no longer latches before loading — every tab switch would "
+        "rebuild the rows (or the first activation would load nothing)."
+    )
+    # The only callers of the loader: the first-activation gate and pull-to-refresh. A third
+    # call site (init, a new observer) re-opens the launch-time load.
+    assert cls.count("loadMockData()") == 3, (
+        "loadMockData() has a call site besides loadContentIfNeeded() and refresh()."
+    )
+    assert "loadMockData()" in _decl_block(cls, "func refresh() async")
+    assert cls.count("loadBooks()") == 2 and "loadBooks()" in _decl_block(cls, "func loadMockData()"), (
+        "loadBooks() is called from somewhere other than loadMockData()."
+    )
+
+    view = _decl_block(_read(_LEARN_VIEW), "struct LearnContentView")
+    task = _decl_block(view, ".task(id: isActiveTab)")
+    guard = task.find("guard isActiveTab else { return }")
+    call = task.find("viewModel.loadContentIfNeeded()")
+    assert 0 <= guard < call, (
+        "LearnContentView no longer calls viewModel.loadContentIfNeeded() behind its "
+        "`guard isActiveTab` — the Wiser rows would never load, or would load for a hidden tab."
+    )
+    # That gated call is the ONLY one. A second door (an `.onAppear`, which fires for the
+    # hidden tab ContentView mounts at launch, or a call inside the view model) re-opens the
+    # launch-time load while the gated one stays green (found by mutation, review 2026-12-03).
+    assert _strip_comments(_read(_LEARN_VIEW)).count("loadContentIfNeeded(") == 1, (
+        "LearnView.swift calls loadContentIfNeeded() outside the `.task(id: isActiveTab)` gate."
+    )
+    assert cls.count("loadContentIfNeeded(") == 1, (
+        "LearnViewModel calls loadContentIfNeeded() on itself — the load no longer waits for "
+        "the tab's activation."
+    )
+
+
 def test_the_localhost_probe_is_single_flight():
     """`resolve()` is called from the root `.task` AND from `didBecomeActive`, which also fires
     on a cold launch — two identical 1-second `health/live` probes every launch, visible in the

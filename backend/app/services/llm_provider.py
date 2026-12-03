@@ -51,10 +51,13 @@ Claude's list prices (`CLAUDE_MICROS_PER_MILLION_TOKENS`, `claude_rates`) live h
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
+from datetime import datetime
 from typing import Any, Dict, Optional, Sequence, Tuple
+from zoneinfo import ZoneInfo
 
 from app.config import settings
 from app.integrations import anthropic_client as ac
@@ -137,6 +140,13 @@ def claude_rates(model: str) -> Optional[Tuple[Optional[int], ...]]:
         if len(suffix) == 8 and suffix.isascii() and suffix.isdigit():
             rates = CLAUDE_MICROS_PER_MILLION_TOKENS.get(base)
     return rates
+
+
+def account_failure(e: BaseException) -> bool:
+    """A failure of the ACCOUNT, not of one call: used-up credits, or the key refused (a 401, or a
+    403 on the Messages API — every role behind it would be refused alike). Never a 429, an
+    overload, a timeout or a missing key (that one never reaches Claude: `route_for`)."""
+    return isinstance(e, (ac.ClaudeCreditsExhaustedException, ac.ClaudeAuthException))
 
 
 def search_opens_account_breaker(e: BaseException) -> bool:
@@ -275,20 +285,120 @@ def breaker_open(now: Optional[float] = None) -> bool:
     return (time.monotonic() if now is None else now) < _breaker_until
 
 
-def _open_breaker(reason: str) -> None:
+def _open_breaker(reason: str, exc: Optional[BaseException] = None) -> None:
+    """Open the shared breaker. `exc` is the failure that opened it; when it is an ACCOUNT failure
+    (`account_failure`: used-up credits, or the key refused with a 401 or 403) the owner also hears
+    by Telegram, once per ET day, in the web process only (`_alert_owner_once`). The web search
+    never gets here on a 403: it opens the breaker only on `search_opens_account_breaker`."""
     global _breaker_until, _breaker_reason
     seconds = max(float(settings.CAYDEX_CLAUDE_BREAKER_SECONDS), 0.0)
     _breaker_until = time.monotonic() + seconds
     _breaker_reason = reason
     logger.error("CLAUDE_BREAKER open for %.0fs (%s) — every Claude role uses Gemini until then",
                  seconds, reason)
+    if exc is not None and account_failure(exc):
+        _alert_owner_once(reason, exc, seconds)
+
+
+# ── The owner's alert for a dead account (2026-12-03) ─────────────────────────
+# The shared key was refused with a 401 on 2026-12-01, 12-02 and 12-03 and the owner heard only
+# through Sentry; the marketing and Learn roles would have gone on quietly on Gemini. So an
+# ACCOUNT failure (a refused key, used-up credits — never a 429, an overload or a timeout) sends ONE
+# Telegram message per ET day. Only the web process on Railway turns this on
+# (`enable_account_alerts`, from `main.py`'s lifespan): a measurement script, a preview or a test
+# that opens the breaker sends nothing.
+_ET = ZoneInfo("America/New_York")
+ACCOUNT_ALERT_WHAT = "CLAUDE_ACCOUNT_ALERT"
+_ACCOUNT_DETAIL_MAX_CHARS = 300
+_account_alerts_enabled: bool = False
+_account_alerted_days: set = set()
+#: Strong references: `create_task` keeps only a weak one (the documented CPython caveat).
+_alert_tasks: set = set()
+
+
+def enable_account_alerts(on: bool = True) -> None:
+    """Web process only (`main.py`'s lifespan, outside local dev)."""
+    global _account_alerts_enabled
+    _account_alerts_enabled = bool(on)
+
+
+def account_alert_text(reason: str, exc: BaseException, breaker_seconds: float) -> str:
+    """The owner's message: what failed, what runs instead, what to do. The detail is the typed
+    exception's text, already scrubbed of secrets by `anthropic_client._translate_typed`."""
+    from app.log_redaction import redact_secrets
+
+    if isinstance(exc, ac.ClaudeCreditsExhaustedException):
+        what = "the Claude account's credits are used up"
+        fix = "Add credits in the Anthropic Console (Billing)."
+    else:
+        status = getattr(exc, "status_code", None)
+        what = (f"Claude refused the API key ({status})" if status in (401, 403)
+                else "Claude refused the API key")
+        fix = ("In the Anthropic Console, check the key behind CAYDEX_ANTHROPIC_API_KEY (disabled, "
+               "deleted, or its workspace archived), then set a working key on the Railway web "
+               "service (it redeploys: avoid 10:00 and 16:00 ET) and in backend/.env.")
+    detail = " ".join(redact_secrets(str(exc)).split())
+    if len(detail) > _ACCOUNT_DETAIL_MAX_CHARS:
+        detail = detail[: _ACCOUNT_DETAIL_MAX_CHARS - 1].rstrip() + "…"
+    minutes = max(int(round(breaker_seconds / 60)), 1)
+    return (
+        f"⚠️ Claude account problem: {what}.\n"
+        "Until it is fixed, the marketing writer and judge and the Learn weekly roles run on "
+        "Gemini, and the Updates fallback lookup and the post art make no calls.\n"
+        f"{fix}\n"
+        f"Where: {reason}. Detail: {detail or '-'}\n"
+        f"One message a day; Claude is tried again about every {minutes} min."
+    )
+
+
+def _alert_owner_once(reason: str, exc: BaseException, breaker_seconds: float) -> None:
+    """Schedule ONE owner alert for today's ET day. Never raises; never blocks the caller."""
+    if not _account_alerts_enabled:
+        return
+    try:
+        day = datetime.now(_ET).date().isoformat()
+        if day in _account_alerted_days:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            logger.warning("%s not sent: no running event loop (%s)", ACCOUNT_ALERT_WHAT, reason)
+            return
+        from app.services.owner_alert import send_owner_alert   # lazy: pulls in the review bot
+
+        text = account_alert_text(reason, exc, breaker_seconds)
+        _account_alerted_days.add(day)
+        task = loop.create_task(send_owner_alert(text, what=ACCOUNT_ALERT_WHAT),
+                                name=f"claude_account_alert_{day}")
+        task.add_done_callback(lambda t, d=day: _on_alert_done(t, d))
+        _alert_tasks.add(task)
+    except Exception as e:  # noqa: BLE001 — an alert never breaks the call that opened the breaker
+        logger.error("%s could not be scheduled (%s: %s) for %s", ACCOUNT_ALERT_WHAT,
+                     type(e).__name__, e, reason, exc_info=True)
+
+
+def _on_alert_done(task: "asyncio.Task", day: str) -> None:
+    """An undelivered alert (`send_owner_alert` already logged it, with its text, at ERROR) frees
+    the day, so the next account failure — at least a breaker period later — tries again."""
+    _alert_tasks.discard(task)
+    if task.cancelled():
+        _account_alerted_days.discard(day)
+        return
+    error = task.exception()
+    if error is not None:
+        _account_alerted_days.discard(day)
+        logger.error("%s task failed: %s: %s", ACCOUNT_ALERT_WHAT, type(error).__name__, error)
+    elif task.result() is not True:
+        _account_alerted_days.discard(day)
 
 
 def reset_breaker() -> None:
-    """Tests only."""
-    global _breaker_until, _breaker_reason
+    """Tests only (the owner-alert state too)."""
+    global _breaker_until, _breaker_reason, _account_alerts_enabled
     _breaker_until = 0.0
     _breaker_reason = ""
+    _account_alerts_enabled = False
+    _account_alerted_days.clear()
 
 
 def effective_effort() -> str:
@@ -456,7 +566,7 @@ class ClaudeOnly:
                 continue
             except ac.ClaudeException as e:
                 if self.breaker == BREAKER_ACCOUNT and isinstance(e, ac.ACCOUNT_BREAKER_EXCEPTIONS):
-                    _open_breaker(f"{type(e).__name__} (tag={tag})")
+                    _open_breaker(f"{type(e).__name__} (tag={tag})", e)
                 e.tokens_used = int(getattr(e, "tokens_used", 0) or 0) + spent
                 e.billing_unknown = billing_unknown or bool(getattr(e, "billing_unknown", False))
                 usage = merge_claude_usage(spent_usage, _exception_usage(e))
@@ -504,7 +614,7 @@ class ClaudeOnly:
                 deadline_seconds=deadline_seconds)
         except ac.ClaudeException as e:
             if self.breaker == BREAKER_ACCOUNT and search_opens_account_breaker(e):
-                _open_breaker(f"{type(e).__name__} (tag={tag})")
+                _open_breaker(f"{type(e).__name__} (tag={tag})", e)
             usage = _exception_usage(e)
             if usage:
                 setattr(e, CLAUDE_USAGE_KEY, usage)
@@ -552,7 +662,7 @@ class ProviderRouter:
             # Gemini call (the owner's "fall back" promise), but with the stack (ERROR).
             reason = type(e).__name__
             if isinstance(e, ac.BREAKER_EXCEPTIONS):
-                _open_breaker(reason)
+                _open_breaker(f"{reason} (tag={usage_tag})", e)
             if isinstance(e, ac.ClaudeException):
                 logger.warning("CLAUDE_FALLBACK tag=%s model=%s reason=%s (%s) — the same call on "
                                "Gemini", usage_tag, model, reason, e)

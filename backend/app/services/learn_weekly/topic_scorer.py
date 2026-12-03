@@ -362,6 +362,46 @@ def _last_covered_order(slug: str, value: Any) -> Tuple[int, str, str]:
     return (2, "", slug)
 
 
+def _fallback_pool(themes: Iterable[ThemeInput], recent_themes: Iterable[str]
+                   ) -> List[Tuple[str, ThemeInput]]:
+    """Eligible themes outside `recent_themes`, deduped, least-recently-covered first."""
+    recent = _window(recent_themes, _norm_slug, "recent_themes")
+    pool = [(slug, th) for slug, th in _dedupe_themes(themes)
+            if th.eligible is True and slug.lower() not in recent]
+    if not pool:
+        logger.warning("learn_weekly topic_scorer: quiet week and no eligible theme outside the "
+                       "%d recent ones — nothing to offer", len(recent))
+    pool.sort(key=lambda p: _last_covered_order(p[0], p[1].last_covered))
+    return pool
+
+
+def _fallback_candidate(slug: str, theme: ThemeInput,
+                        scores: Optional[Mapping[str, Tuple[float, Dict[str, float]]]]) -> TopicCandidate:
+    ranked = _ranked_members(_theme_members(theme), scores or {})[:THEME_TOP_K]
+    return TopicCandidate(kind=KIND_THEME, key=slug, title=_title(slug, theme), score=0.0,
+                          tickers=tuple(t for t, _ in ranked),
+                          components={"members_scored": float(len(ranked))},
+                          reason=REASON_QUIET_WEEK)
+
+
+def quiet_week_fallbacks(themes: Iterable[ThemeInput], *, recent_themes: Iterable[str],
+                         scores: Optional[Mapping[str, Tuple[float, Dict[str, float]]]] = None,
+                         ) -> List[TopicCandidate]:
+    """EVERY eligible theme outside `recent_themes`, least-recently-covered first
+    (`_last_covered_order`), each as one score-0 quiet-week candidate — each slug once.
+
+    The topic step walks them in this order when the first fallback theme yields no verifiable peg
+    fact (W48 2026-11-26: the one fallback theme had no 8-K and the week was skipped while another
+    eligible theme was never tried). Each candidate's `tickers` are its theme's top scored members
+    when `scores` is given, else empty. No eligible theme left → [].
+    """
+    out = [_fallback_candidate(slug, th, scores) for slug, th in _fallback_pool(themes, recent_themes)]
+    if out:
+        logger.info("learn_weekly topic_scorer: quiet-week fallback order → %s",
+                    ", ".join(c.key for c in out))
+    return out
+
+
 def quiet_week_fallback(themes: Iterable[ThemeInput], *, recent_themes: Iterable[str],
                         scores: Optional[Mapping[str, Tuple[float, Dict[str, float]]]] = None,
                         ) -> List[TopicCandidate]:
@@ -369,23 +409,16 @@ def quiet_week_fallback(themes: Iterable[ThemeInput], *, recent_themes: Iterable
 
     Used when nothing qualifies (and by the caller after `ScoringAborted`, without `scores`). Its
     `tickers` are the theme's top scored members when `scores` is given, else empty: nothing carried
-    a score, so none is claimed. No eligible theme left → [] and the caller skips the week.
+    a score, so none is claimed. No eligible theme left → [] and the caller skips the week. It is
+    the first of `quiet_week_fallbacks`; the topic step walks the rest when this one has no peg fact.
     """
-    recent = _window(recent_themes, _norm_slug, "recent_themes")
-    pool = [(slug, th) for slug, th in _dedupe_themes(themes)
-            if th.eligible is True and slug.lower() not in recent]
+    pool = _fallback_pool(themes, recent_themes)
     if not pool:
-        logger.warning("learn_weekly topic_scorer: quiet week and no eligible theme outside the "
-                       "%d recent ones — nothing to offer", len(recent))
         return []
-    slug, theme = min(pool, key=lambda p: _last_covered_order(p[0], p[1].last_covered))
-    ranked = _ranked_members(_theme_members(theme), scores or {})[:THEME_TOP_K]
+    slug, theme = pool[0]
     logger.info("learn_weekly topic_scorer: quiet-week fallback → theme %s (last covered %r)",
                 slug, theme.last_covered)
-    return [TopicCandidate(kind=KIND_THEME, key=slug, title=_title(slug, theme), score=0.0,
-                           tickers=tuple(t for t, _ in ranked),
-                           components={"members_scored": float(len(ranked))},
-                           reason=REASON_QUIET_WEEK)]
+    return [_fallback_candidate(slug, theme, scores)]
 
 
 def unprimed_breakouts(scores: Mapping[str, Tuple[float, Mapping[str, float]]],
@@ -477,9 +510,11 @@ def rank_topics(signals: Iterable[TickerSignal], themes: Iterable[ThemeInput], *
                                          reason=REASON_RANKED))
     unprimed = unprimed_breakouts(scores, primed_set, recent_company_set)
     if unprimed:
+        # The FULL list (W48 logged 10 of 27): the log is where the owner reads which company
+        # entries would be worth adding. The Telegram alert's copy is capped by `alerts.scrub`.
         logger.info("learn_weekly topic_scorer: %d ticker(s) scored >= %.1f but have no verified "
                     "company primer — not offered alone: %s", len(unprimed), TICKER_MIN_SCORE,
-                    ", ".join(unprimed[:10]))
+                    ", ".join(unprimed))
     candidates.sort(key=lambda c: (-c.score, c.key, c.kind))
 
     selected: List[TopicCandidate] = []

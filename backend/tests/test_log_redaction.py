@@ -1242,3 +1242,44 @@ def test_the_apns_patterns_are_linear():
     redact_secrets("Key (" + "a" * 199 + " " + "Key (" * 20_000)
     redact_secrets("Key (push_token)=(" + ("a" * 25 + " ") * 2_000 + ")")
     assert time.perf_counter() - start < 1.0
+
+
+# ── the user's typed name (2026-12-03, Sentry PYTHON-FASTAPI-5D) ──────────────────────────────
+_NAME = "Zelda Quixotewright"
+
+
+def test_a_display_name_never_reaches_sentry_from_a_gotrue_or_fastapi_frame():
+    """A sign-up GoTrue refused carried the typed name in eight frames: the gotrue `sign_up`
+    `options.data`, its `_request` `body.data`, FastAPI's `body` / `json_body`, and the request
+    model's repr in `run_endpoint_function`'s `values`. Each layer catches it ALONE."""
+    from sentry_sdk.scrubber import EventScrubber
+
+    from app.log_redaction import sentry_pii_denylist
+    from app.schemas.auth import SignUpRequest
+
+    request = SignUpRequest(email="someone@example.com", password="Str0ng!Passw0rd#", display_name=_NAME)
+    frames = [
+        ("gotrue._sync.gotrue_client", {"options": {"data": {"display_name": _NAME}},
+                                        "data": {"display_name": _NAME}}),
+        ("gotrue._sync.gotrue_base_api", {"body": {"data": {"display_name": _NAME}}, "method": "POST"}),
+        ("fastapi.routing", {"body": {"display_name": _NAME}, "json_body": {"display_name": _NAME}}),
+    ]
+    for module, local_vars in frames:
+        sdk_only = _through_sentry(
+            module, local_vars,
+            sdk_scrubber=EventScrubber(recursive=True, pii_denylist=sentry_pii_denylist()), ours=False)
+        assert _NAME not in str(sdk_only), (module, "SDK layer")
+        assert _NAME not in str(_through_sentry(module, local_vars)), (module, "our layer")
+    # The model's repr is a STRING no key rule can see into: the field is repr=False.
+    values = _through_sentry("fastapi.routing", {"values": {"request": request}})
+    assert _NAME not in str(values) and _NAME not in repr(request)
+    # Not vacuous: the bare SDK default list keeps the name.
+    assert _NAME in str(_through_sentry(*frames[0], ours=False))
+
+
+def test_every_request_model_a_user_types_a_name_into_hides_it_from_repr():
+    from app.schemas.auth import OAuthSignInRequest, SignUpRequest
+    from app.schemas.user import UpdateProfileRequest
+
+    for model in (SignUpRequest, OAuthSignInRequest, UpdateProfileRequest):
+        assert model.model_fields["display_name"].repr is False, model.__name__

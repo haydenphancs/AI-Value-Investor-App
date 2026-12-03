@@ -118,7 +118,7 @@ class UpdateProfileRequest(BaseModel):
     """
 
     display_name: Optional[str] = Field(
-        default=None, min_length=1, max_length=DISPLAY_NAME_MAX_LENGTH
+        default=None, min_length=1, max_length=DISPLAY_NAME_MAX_LENGTH, repr=False
     )
 
 

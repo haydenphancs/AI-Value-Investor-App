@@ -612,6 +612,53 @@ def test_quiet_week_fallback_without_scores_after_an_abort():
         ts.quiet_week_fallback([], recent_themes=None)
 
 
+def test_quiet_week_fallbacks_lists_every_eligible_theme_once_in_coverage_order(fixed_scores):
+    """W48 (2026-11-26): the one fallback theme had no 8-K and the week ended while another eligible
+    theme was never tried. `quiet_week_fallbacks` is the whole walk order; `quiet_week_fallback`
+    stays its first entry."""
+    s = fixed(fixed_scores, {"A": 0.9, "B": 0.5})
+    themes = [theme("old", ["A"], last_covered="2025-01-01"),
+              theme("recent", ["A"], last_covered="2026-10-16"),
+              theme("never-b", ["B", "A"]),
+              theme("never-a", []),                                 # empty basket: still a theme
+              theme("ineligible", ["A"], eligible=False),
+              theme("garbage", ["A"], last_covered="last friday"),
+              theme("old", ["B"]),                                  # duplicate slug: first kept
+              theme("ties-z", ["A"], last_covered="2025-01-01")]
+    scores = ts.score_tickers(s)
+    out = ts.quiet_week_fallbacks(themes, recent_themes=["RECENT"], scores=scores)
+    assert [c.key for c in out] == ["never-a", "never-b", "old", "ties-z", "garbage"]
+    assert len({c.key for c in out}) == len(out)
+    assert all(c.reason == ts.REASON_QUIET_WEEK and c.score == 0.0 and c.kind == "theme" for c in out)
+    assert out[0].tickers == () and out[1].tickers == ("A", "B")
+    assert ts.quiet_week_fallback(themes, recent_themes=["recent"], scores=scores) == out[:1]
+    # A generator is read once, and a lone string window is still a caller bug.
+    assert [c.key for c in ts.quiet_week_fallbacks(iter(themes), recent_themes=[])][:2] == \
+        ["never-a", "never-b"]
+    with pytest.raises(TypeError):
+        ts.quiet_week_fallbacks(themes, recent_themes="old")
+
+
+def test_quiet_week_fallbacks_with_nothing_eligible_is_empty(caplog):
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert ts.quiet_week_fallbacks([], recent_themes=[]) == []
+        assert ts.quiet_week_fallbacks([theme("a", ["A"], eligible=False)], recent_themes=[]) == []
+        assert ts.quiet_week_fallbacks([theme("a", ["A"])], recent_themes=["a"]) == []
+    assert "no eligible theme" in caplog.text
+
+
+def test_the_passed_over_log_names_every_company_not_just_ten(fixed_scores, caplog):
+    """W48 logged 10 of 27 passed-over companies; the log is where the owner reads them all (the
+    Telegram copy is capped separately by `alerts.scrub`)."""
+    names = [f"T{i:02d}" for i in range(27)]
+    s = fixed(fixed_scores, {t: 9.0 - i * 0.1 for i, t in enumerate(names)})
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        rank(s, [], primed=[])
+    line = next(r.getMessage() for r in caplog.records if "no verified company primer" in r.getMessage())
+    assert line.startswith("learn_weekly topic_scorer: 27 ticker(s)")
+    assert line.endswith(", ".join(names))
+
+
 # ── order independence and determinism ────────────────────────────────────────────────────────
 
 

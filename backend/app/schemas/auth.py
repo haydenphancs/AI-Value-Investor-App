@@ -196,7 +196,9 @@ class SignUpRequest(BaseModel):
     # Same bound as `UpdateProfileRequest.display_name`, and imported from there so the two
     # cannot drift: this is the SAME column, reached by an UNAUTHENTICATED route, so leaving it
     # open here would make the bound on the authenticated one pointless.
-    display_name: str = Field(min_length=1, max_length=DISPLAY_NAME_MAX_LENGTH)
+    # repr=False: the model's repr reaches Sentry frame locals (`run_endpoint_function`'s
+    # `values`), where the key rule in `log_redaction` cannot see inside a string.
+    display_name: str = Field(min_length=1, max_length=DISPLAY_NAME_MAX_LENGTH, repr=False)
 
     @field_validator("password")
     @classmethod
@@ -443,7 +445,8 @@ class OAuthSignInRequest(BaseModel):
     # TRUNCATED to it, not refused: a provider name over 64 characters used to 422 the whole
     # sign-in, and the retry carried no name (Apple sends it once), so the user could neither get
     # in on that tap nor keep their name. The raw bound only stops a payload.
-    display_name: Optional[str] = Field(default=None, max_length=OAUTH_DISPLAY_NAME_RAW_MAX_LENGTH)
+    display_name: Optional[str] = Field(default=None, max_length=OAUTH_DISPLAY_NAME_RAW_MAX_LENGTH,
+                                        repr=False)
     # Sign in with Apple's single-use authorization code (~5 minutes), OPTIONAL: builds 1.0–1.03
     # never send it and must keep decoding. Exchanged inside the same request for a refresh token
     # that account deletion can revoke (SOC-04, `services/apple_sign_in_service.py`). Ignored for

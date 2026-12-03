@@ -3,7 +3,8 @@
 Why a module of its own: the build step, the narrator API, the review bot and the publisher each end a
 piece in a terminal status somewhere — `failed`, `skipped`, `expired`, `owner_rejected` — and a piece that
 dies quietly is indistinguishable from "the owner simply got no Deep Dive this week". So every such
-transition calls `notify_terminal`, which (1) logs at ERROR with every identifier (greppable from the logs
+transition calls `notify_terminal`, which (1) logs at ERROR (WARNING for a content skip —
+`CONTENT_SKIP_REASONS`, a quiet week rather than a fault) with every identifier (greppable from the logs
 alone, CLAUDE.md "fail loudly and legibly") and (2) sends ONE loud plain-text line to the review chat:
 kind, period, status, the last completed stage and a reason code.
 
@@ -19,7 +20,8 @@ path:
   * it never puts a URL, a token or a signed link in a line: callers pass reason CODES.
 
 `deadman_check` is the Friday 15:00 ET guard (plan §1.4/§1.9): no Deep Dive in review by then → a loud
-"No Deep Dive in review yet" line. It FAILS CLOSED: a ledger row it cannot read is reported as such, and
+"No Deep Dive in review yet" line, logged at ERROR — WARNING only for a quiet week (a content skip,
+`is_content_skip`, which the owner already heard about when the topic step skipped). It FAILS CLOSED: a ledger row it cannot read is reported as such, and
 a line it could not deliver returns "unsent" so the day-claimed caller leaves the day open and retries.
 """
 
@@ -46,6 +48,14 @@ FIELD_CAP = 160
 #: Statuses that mean the week's Deep Dive reached the owner (or went past them) by the deadman hour.
 DEADMAN_OK_STATUSES = frozenset({c.IN_REVIEW, c.APPROVED, c.PUBLISHING, c.PUBLISHED, c.REHEARSED})
 
+#: Skip reasons that describe the week's CONTENT (nothing verifiable to write about), not a fault:
+#: their log line is a WARNING (here and in the Friday deadman); the Telegram line is the same loud
+#: alert. Every other terminal transition — `failed`, `expired`, `sec_user_agent_unset`,
+#: `catch_up_cutoff_passed` — logs ERROR.
+#: Mirrors `topic.CONTENT_SKIP_REASONS` (pinned equal by test_learn_weekly_alerts.py; this module
+#: does not import the topic step).
+CONTENT_SKIP_REASONS = frozenset({"no_peg_fact", "no_eligible_theme"})
+
 _CONTROL = re.compile(r"[\x00-\x1f\x7f\u0085  ]")
 _KIND_LABEL = {c.KIND_DEEP_DIVE: "Deep Dive", c.KIND_SLOT: "category piece"}
 
@@ -65,6 +75,15 @@ def scrub(value: Any, cap: int = FIELD_CAP) -> str:
 
 def kind_label(kind: Any) -> str:
     return _KIND_LABEL.get(kind, scrub(kind or "piece", 20))
+
+
+def is_content_skip(status: Any, reason: Any) -> bool:
+    """A `skipped` piece whose reason CODE (the text before the first ":") is a content outcome
+    (`CONTENT_SKIP_REASONS`). Anything else — another status, another code, a non-string — is not.
+    Never raises."""
+    if status != c.SKIPPED or not isinstance(reason, str):
+        return False
+    return reason.split(":", 1)[0].strip() in CONTENT_SKIP_REASONS
 
 
 async def notify(text: str, *, loud: bool = True) -> bool:
@@ -108,7 +127,8 @@ async def notify(text: str, *, loud: bool = True) -> bool:
 async def notify_terminal(piece: Mapping[str, Any], *, status: str, reason: str,
                           stage: Optional[str] = None) -> None:
     """Report a piece that just ENDED in `status` (failed / skipped / expired / owner_rejected): one ERROR
-    log line with every identifier, then one loud Telegram line. Never raises (except CancelledError).
+    log line with every identifier (a WARNING for a content skip, `is_content_skip`), then one loud
+    Telegram line. Never raises (except CancelledError).
 
     `reason` is a short CODE ("hold_ended", "catch_up_cutoff_passed", "narration_missing"); `stage` is the
     last stage that COMPLETED (defaults to the piece's `last_stage`). Called with a status outside
@@ -123,10 +143,11 @@ async def notify_terminal(piece: Mapping[str, Any], *, status: str, reason: str,
                            status, sorted(c.ALERT_STATUSES))
         last = stage if stage else (p.get("last_stage") or "none")
         title = p.get("title")
-        logger.error("learn weekly: piece %s (%s %s, round %s) → %s after stage %s: %s%s",
-                     p.get("id"), p.get("kind"), p.get("period_key"), p.get("review_round"), status,
-                     scrub(last, 100), scrub(reason),
-                     f" (last_error: {scrub(p.get('last_error'))})" if p.get("last_error") else "")
+        level = logging.WARNING if is_content_skip(status, reason) else logging.ERROR
+        logger.log(level, "learn weekly: piece %s (%s %s, round %s) → %s after stage %s: %s%s",
+                   p.get("id"), p.get("kind"), p.get("period_key"), p.get("review_round"), status,
+                   scrub(last, 100), scrub(reason),
+                   f" (last_error: {scrub(p.get('last_error'))})" if p.get("last_error") else "")
         text = (f"🔴 Learn {kind_label(p.get('kind'))} {scrub(p.get('period_key') or '?', 40)}: "
                 f"{scrub(status, 32)} — after stage {scrub(last, 60)} — reason: {scrub(reason)}")
         if isinstance(title, str) and title.strip():
@@ -176,7 +197,12 @@ async def deadman_check(now: Any, dd: DeepDiveTimes) -> str:
         text = (f"⏰ No Deep Dive in review yet ({scrub(dd.period_key, 40)}): status {scrub(status, 32)} / "
                 f"last_error {scrub(piece.get('last_error') or 'none')} / last stage "
                 f"{scrub(piece.get('last_stage') or 'none', 60)}")
-        logger.error("learn weekly deadman: %s is %s at %s (piece %s, last_error=%r)", dd.period_key, status,
-                     now, piece.get("id"), piece.get("last_error"))
+        # A quiet week (`skipped` for a content reason, already alerted when the topic step skipped)
+        # is a WARNING; every other piece short of review — stuck upstream, failed, expired, skipped
+        # for a fault — is the silent failure this guard exists for: ERROR. The Telegram line is
+        # the same either way (the owner's Friday reminder that nothing publishes this week).
+        level = logging.WARNING if is_content_skip(status, piece.get("last_error")) else logging.ERROR
+        logger.log(level, "learn weekly deadman: %s is %s at %s (piece %s, last_error=%r)", dd.period_key,
+                   status, now, piece.get("id"), piece.get("last_error"))
     sent = await notify(text, loud=True)
     return "alerted" if sent else "unsent"

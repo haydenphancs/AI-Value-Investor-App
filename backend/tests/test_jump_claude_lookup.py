@@ -859,3 +859,29 @@ def test_add_tokens_strict_refuses_a_bad_amount_before_any_rpc(svc, n):
     with pytest.raises(ValueError):
         svc.add_tokens_strict("b", n, "2026-11-30")
     assert not svc.supabase.rpc.called
+
+
+# ── a refusal says why (2026-12-03) ───────────────────────────────────────────
+# Sentry PYTHON-FASTAPI-5E: three days of "refused the key (401)" with only http= and request_id=,
+# so nobody could tell a revoked key from an archived workspace without asking support.
+@pytest.mark.asyncio
+async def test_the_off_for_the_day_error_carries_the_api_type_and_its_own_words(monkeypatch, caplog):
+    text = ("AuthenticationError: status=401 type=authentication_error request_id=req_t9 "
+            "Anthropic says: invalid x-api-key for Claude")
+    _wire(monkeypatch, claude=FakeSearchClaude(error=_http_error(ac.ClaudeAuthException, 401, text)))
+    with caplog.at_level("ERROR", logger="app.services.jump_claude_lookup_service"):
+        out = await _lookup()
+    assert out.status == jcl.STATUS_AUTH
+    [line] = [r.getMessage() for r in caplog.records
+              if r.name == "app.services.jump_claude_lookup_service" and r.levelname == "ERROR"]
+    assert "request_id=req_t9" in line and "api_type=authentication_error" in line
+    assert "invalid x-api-key" in line
+    assert not _VENDOR.search(line), "vendor words in the API's text are replaced"
+
+
+def test_the_refusal_detail_is_one_capped_line_and_dash_when_empty():
+    long = "AuthenticationError: status=401 request_id=req_1 " + "word\n" * 100
+    detail = jcl._refusal_detail(ac.ClaudeAuthException(long))
+    assert "\n" not in detail and len(detail) <= jcl._DETAIL_MAX_CHARS and detail.endswith("…")
+    assert jcl._refusal_detail(ac.ClaudeAuthException("x request_id=req_1")) == "-"
+    assert jcl._api_type(ac.ClaudeAuthException("no type here")) == "-"

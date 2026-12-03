@@ -46,10 +46,12 @@ final class MoneyMovesContentStore {
     private var bundledLoad: Task<Void, Never>?
 
     private init() {
-        // The file work is DETACHED. This store is first touched by `LearnViewModel` right after
-        // ContentView mounts all five tabs at cold launch, and reading + decoding the 431 KB
-        // bundle inline sat on the main thread in front of Home's first content frame (Sentry
-        // CAYDEX-APPLE-IOS-S follow-up, 2026-11-01). Only the cheap mapping comes back to main.
+        // The file work is DETACHED. Reading + decoding the 431 KB bundle inline once sat on the
+        // main thread in front of Home's first content frame, when `LearnViewModel.init` touched
+        // this store at cold launch (Sentry CAYDEX-APPLE-IOS-S follow-up, 2026-11-01). Its usual
+        // first touch is now the Wiser tab's first activation (`loadContentIfNeeded`, Sentry
+        // CAYDEX-APPLE-IOS-T, 2026-12-03), but an audio-entitlement refresh can still reach it
+        // earlier — so the decode stays off main regardless. Only the cheap mapping comes back.
         bundledLoad = Task {
             let file = await Task.detached(priority: .utility) { Self.decodeBundledFile() }.value
             self.applyBundled(file)

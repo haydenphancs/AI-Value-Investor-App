@@ -941,3 +941,193 @@ def test_the_price_table_moved_here_and_marketing_re_exports_the_same_objects():
 def test_the_docstring_names_the_one_app_feature_use():
     doc = lp.__doc__ or ""
     assert "cited_web_search" in doc and "jump_claude_lookup_service" in doc
+
+
+# ── the owner's alert for a dead account (2026-12-03) ───────────────────────────────────────
+# Sentry PYTHON-FASTAPI-5E/5F: the shared key answered 401 on 2026-12-01, 12-02 and 12-03 and the
+# owner heard only through Sentry. An ACCOUNT failure now sends ONE Telegram message per ET day, in
+# the web process only.
+def _auth_401(text: str = "AuthenticationError: status=401 type=authentication_error "
+                          "request_id=req_t1 invalid x-api-key"):
+    e = ac.ClaudeAuthException(text)
+    e.status_code = 401
+    return e
+
+
+class _Sent:
+    def __init__(self, delivered: bool = True) -> None:
+        self.texts: List[str] = []
+        self.delivered = delivered
+
+    async def __call__(self, text: str, *, what: str, loud: bool = True) -> bool:
+        assert what == lp.ACCOUNT_ALERT_WHAT and loud is True
+        self.texts.append(text)
+        return self.delivered
+
+
+async def _drain() -> None:
+    import asyncio as _asyncio
+
+    for _ in range(5):
+        await _asyncio.sleep(0)
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    from app.services import owner_alert
+
+    s = _Sent()
+    monkeypatch.setattr(owner_alert, "send_owner_alert", s)
+    lp.enable_account_alerts(True)
+    return s
+
+
+@pytest.mark.asyncio
+async def test_a_refused_key_on_a_role_alerts_the_owner_once_a_day(monkeypatch, sent):
+    monkeypatch.setattr(settings, "MARKETING_WRITER_PROVIDER", "claude")
+    monkeypatch.setattr(settings, "CAYDEX_CLAUDE_BREAKER_SECONDS", 0.0)
+    router, gemini, _claude = _router(FakeClaude(_auth_401()))
+    await router.generate_json("P", **GEMINI_KW)
+    await router.generate_json("P", **GEMINI_KW)   # the breaker closed (0 s): a second 401
+    await _drain()
+    assert len(gemini.calls) == 2, "the Gemini fallback is unchanged"
+    assert len(sent.texts) == 1, "one message per ET day"
+    text = sent.texts[0]
+    assert "refused the API key (401)" in text and "CAYDEX_ANTHROPIC_API_KEY" in text
+    assert "invalid x-api-key" in text and "tag=marketing_writer" in text
+    assert "sk-ant" not in text
+
+
+@pytest.mark.asyncio
+async def test_used_up_credits_on_the_search_alert_with_the_billing_fix(sent):
+    claude = FakeSearchClaude(ac.ClaudeCreditsExhaustedException("credit balance is too low"))
+    with pytest.raises(ac.ClaudeCreditsExhaustedException):
+        await lp.ClaudeOnly("claude-sonnet-5-5", claude=claude, breaker=lp.BREAKER_ACCOUNT
+                            ).cited_web_search("FIND", **_SEARCH_KW)
+    await _drain()
+    assert len(sent.texts) == 1 and "credits are used up" in sent.texts[0]
+    assert "Billing" in sent.texts[0]
+
+
+@pytest.mark.asyncio
+async def test_a_403_on_a_role_alerts_too(monkeypatch, sent):
+    """A 403 on the Messages API refuses every role behind the key as surely as a 401: the breaker
+    reopens every hour, so the owner must hear (review 2026-12-03)."""
+    e = ac.ClaudeAuthException("PermissionDeniedError: status=403 type=permission_error "
+                               "request_id=req_t2 not allowed")
+    e.status_code = 403
+    monkeypatch.setattr(settings, "MARKETING_WRITER_PROVIDER", "claude")
+    router, gemini, _claude = _router(FakeClaude(e))
+    await router.generate_json("P", **GEMINI_KW)
+    await _drain()
+    assert len(gemini.calls) == 1 and lp.breaker_open() is True
+    assert len(sent.texts) == 1 and "refused the API key (403)" in sent.texts[0]
+
+
+@pytest.mark.asyncio
+async def test_a_403_on_the_web_search_neither_opens_the_breaker_nor_alerts(sent):
+    """On the search path a 403 is the web tool refused for the organisation, not the key."""
+    e = ac.ClaudeAuthException("PermissionDeniedError: status=403 web search not enabled")
+    e.status_code = 403
+    with pytest.raises(ac.ClaudeAuthException):
+        await lp.ClaudeOnly("claude-sonnet-5-5", claude=FakeSearchClaude(e),
+                            breaker=lp.BREAKER_ACCOUNT).cited_web_search("FIND", **_SEARCH_KW)
+    await _drain()
+    assert lp.breaker_open() is False and sent.texts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [
+    ac.ClaudeRateLimitException("429"),
+    ac.ClaudeConfigException("no key"),
+])
+async def test_a_breaker_opened_for_anything_but_the_account_sends_nothing(monkeypatch, sent, error):
+    monkeypatch.setattr(settings, "MARKETING_WRITER_PROVIDER", "claude")
+    router, _gemini, _claude = _router(FakeClaude(error))
+    await router.generate_json("P", **GEMINI_KW)
+    await _drain()
+    assert lp.breaker_open() is True and sent.texts == []
+
+
+@pytest.mark.asyncio
+async def test_no_alert_outside_the_web_process(monkeypatch):
+    from app.services import owner_alert
+
+    s = _Sent()
+    monkeypatch.setattr(owner_alert, "send_owner_alert", s)
+    # enable_account_alerts never called: a script, a preview, a laptop
+    monkeypatch.setattr(settings, "MARKETING_WRITER_PROVIDER", "claude")
+    router, _gemini, _claude = _router(FakeClaude(_auth_401()))
+    await router.generate_json("P", **GEMINI_KW)
+    await _drain()
+    assert lp.breaker_open() is True and s.texts == []
+
+
+@pytest.mark.asyncio
+async def test_an_undelivered_alert_frees_the_day_for_the_next_failure(monkeypatch, sent):
+    sent.delivered = False
+    monkeypatch.setattr(settings, "MARKETING_WRITER_PROVIDER", "claude")
+    monkeypatch.setattr(settings, "CAYDEX_CLAUDE_BREAKER_SECONDS", 0.0)
+    router, _gemini, _claude = _router(FakeClaude(_auth_401()))
+    await router.generate_json("P", **GEMINI_KW)
+    await _drain()
+    await router.generate_json("P", **GEMINI_KW)
+    await _drain()
+    assert len(sent.texts) == 2, "an undelivered alert is tried again on the next account failure"
+    assert not lp._alert_tasks, "finished tasks are released"
+
+
+def test_without_a_running_loop_the_breaker_still_opens_and_nothing_raises(sent, caplog):
+    with caplog.at_level("WARNING", logger="app.services.llm_provider"):
+        lp._open_breaker("ClaudeAuthException (tag=x)", _auth_401())
+    assert lp.breaker_open() is True and sent.texts == []
+    assert any("no running event loop" in r.getMessage() for r in caplog.records)
+
+
+def test_the_alert_text_never_carries_a_key():
+    e = _auth_401("AuthenticationError: status=401 request_id=req_1 key sk-ant-api03-" + "A" * 60)
+    text = lp.account_alert_text("ClaudeAuthException (tag=t)", e, 3600)
+    assert "AAAAAAAAAAAAAAAAAAAA" not in text and "every 60 min" in text
+
+
+def _strip_py_comments(src: str) -> str:
+    import io
+    import tokenize
+
+    out = []
+    for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+        if tok.type not in (tokenize.COMMENT,):
+            out.append(tok)
+    return tokenize.untokenize(out)
+
+
+def test_only_the_web_process_on_railway_turns_the_alert_on():
+    """`enable_account_alerts(True)` is called exactly once, INSIDE the `else:` branch of the
+    lifespan's `if is_local_dev:` (AST-bound, so moving it after the if/else fails), and nowhere
+    else under `app/`."""
+    import ast
+    from pathlib import Path
+
+    def _enables(node: ast.AST) -> list:
+        return [c for c in ast.walk(node)
+                if isinstance(c, ast.Call)
+                and isinstance(c.func, ast.Attribute) and c.func.attr == "enable_account_alerts"
+                and c.args and isinstance(c.args[0], ast.Constant) and c.args[0].value is True]
+
+    app_dir = Path(lp.__file__).resolve().parents[1]
+    tree = ast.parse((app_dir / "main.py").read_text())
+    lifespans = [n for n in ast.walk(tree)
+                 if isinstance(n, ast.AsyncFunctionDef) and n.name == "lifespan"]
+    assert len(lifespans) == 1
+    gates = [n for n in ast.walk(lifespans[0])
+             if isinstance(n, ast.If) and isinstance(n.test, ast.Name) and n.test.id == "is_local_dev"]
+    assert len(gates) == 1, "one `if is_local_dev:` gate in the lifespan"
+    gate = gates[0]
+    in_else = [c for stmt in gate.orelse for c in _enables(stmt)]
+    in_body = [c for stmt in gate.body for c in _enables(stmt)]
+    assert len(in_else) == 1 and not in_body, "the alert is turned on only outside local dev"
+    assert len(_enables(tree)) == 1, "and nowhere else in main.py"
+    callers = [p for p in app_dir.rglob("*.py")
+               if "enable_account_alerts(" in _strip_py_comments(p.read_text())
+               and p.name not in ("llm_provider.py",)]
+    assert [p.name for p in callers] == ["main.py"]

@@ -107,6 +107,10 @@ struct LearnContentView: View {
         // were each fetched twice on every launch.
         .task(id: isActiveTab) {
             guard isActiveTab else { return }
+            // First activation only: fill the Money Moves / Books rows. Not in the view model's
+            // init, which runs at cold launch for this hidden tab and sent the rows' cover images
+            // to the network in the launch window (Sentry CAYDEX-APPLE-IOS-T).
+            viewModel.loadContentIfNeeded()
             // Upgrade the Wiser-screen Money Moves row to fresh backend content so it matches
             // the See-All screen. Bundled content already painted synchronously from the store.
             await viewModel.prefetchMoneyMoves()

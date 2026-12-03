@@ -775,7 +775,9 @@ async def test_people_only_and_old_8ks_are_never_read(monkeypatch):
     world = World(monkeypatch, themes=[one_theme(("MSFT",))], sigs=[sig("MSFT", MSFT)])
     sec = default_sec()
     row = await run(world, sec=sec)
-    assert row["status"] == "skipped" and "no_8k_this_week" in row["last_error"]
+    # MSFT's one in-window 8-K is a 5.02/9.01: a DISTINCT code from "no 8-K at all" (W48: NVDA).
+    assert row["status"] == "skipped" and "ai-cloud=only_non_peg_8k" in row["last_error"]
+    assert "no_8k_this_week" not in row["last_error"]
     assert [c for c in sec.calls if c[0] == "document"] == []
 
 
@@ -797,12 +799,14 @@ async def test_the_model_call_budget_is_respected(monkeypatch):
 async def test_no_eligible_theme_skips_with_a_loud_alert(monkeypatch, caplog):
     themes = [ThemeInput("ai-cloud", "AI Cloud Builders", ("CRWV",), eligible=False)]
     world = World(monkeypatch, themes=themes, sigs=[sig("CRWV", CRWV, news=QUIET)])
-    with caplog.at_level(logging.ERROR, logger=LOGGER):
+    with caplog.at_level(logging.INFO, logger=LOGGER):
         row = await run(world)
     assert row["status"] == "skipped" and row["last_stage"] == "topic"
     assert row["last_error"].startswith("no_eligible_theme")
     assert world.alerts == [dict(row=row, status="skipped", reason=row["last_error"], stage="topic")]
-    assert any("SKIPPED" in r.getMessage() for r in caplog.records)
+    # A content skip is a WARNING (Sentry PYTHON-FASTAPI-5C), never an ERROR; the alert still goes.
+    skipped = [r for r in caplog.records if "SKIPPED" in r.getMessage()]
+    assert [r.levelno for r in skipped] == [logging.WARNING]
     assert world.transitions[-1]["fence"] == {"topic": None}
 
 
@@ -942,6 +946,189 @@ async def test_a_failing_alert_is_logged_never_raised(monkeypatch, caplog):
         row = await run(world)
     assert row["status"] == "skipped"
     assert any("skip alert could not be sent" in r.getMessage() for r in caplog.records)
+
+
+# ── W48 (2026-11-26, Sentry PYTHON-FASTAPI-5C): the quiet-week walk and the skip codes ────────
+#
+# The Deep Dive was skipped with no_peg_fact: NVDA's only in-window 8-K was a 5.02 (reported as
+# no_8k_this_week), and the ONE quiet-week fallback theme's 3 chosen subjects had no 8-K, so the
+# walk ended without trying another eligible theme or the theme's members that DID file.
+
+NOPE = "0000000777"
+QUIET_NO_8K = dict(news=QUIET, f8=(0, (0,) * 8))
+
+
+def w48_sec():
+    sec = default_sec()
+    sec.subs[NOPE] = submissions("Nope Holdings Inc.", [], sic="4911")
+    return sec
+
+
+def two_fallback_themes():
+    """Both eligible, neither qualifies: `powering-machine` (never covered) is tried first and
+    has no 8-K; `grid` (covered in August) has Vistra's 2.01."""
+    return [ThemeInput("powering-machine", "Powering the Machine", ("CEG",), eligible=True),
+            ThemeInput("grid", "Grid Builders", ("VST",), eligible=True, last_covered="2026-08-01")]
+
+
+def two_fallback_sigs(**ceg):
+    return [sig("CEG", CEG, **({**QUIET_NO_8K, **ceg})),
+            sig("VST", VST, news=QUIET, items=("2.01", "9.01"))]
+
+
+@pytest.mark.asyncio
+async def test_a_fallback_theme_with_no_peg_fact_walks_on_to_the_next_eligible_theme(monkeypatch, caplog):
+    world = World(monkeypatch, themes=two_fallback_themes(), sigs=two_fallback_sigs())
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        row = await run(world, sec=w48_sec())
+    assert row["status"] == "topic_pending" and world.alerts == []
+    cands = row["topic"]["candidates"]
+    assert [(c["key"], c["reason"]) for c in cands] == [("grid", topic_scorer.REASON_QUIET_WEEK)]
+    assert [f["text"] for f in cands[0]["peg_facts"]] == [VST_SPAN]
+    msgs = [r.getMessage() for r in caplog.records]
+    assert any("theme:powering-machine: dropped — no_8k_this_week" in m for m in msgs)
+    assert any("trying the quiet-week theme grid" in m for m in msgs)
+
+
+@pytest.mark.asyncio
+async def test_the_walk_after_failed_ranked_candidates_reaches_the_second_fallback_theme(monkeypatch):
+    world = World(monkeypatch, themes=two_fallback_themes(),
+                  sigs=two_fallback_sigs() + [sig("MSFT", MSFT, news=QUIET, items=("5.02", "9.01"))])
+    force_rank(monkeypatch, TopicCandidate("ticker", "MSFT", "MSFT", 4.0, ("MSFT",)))
+    row = await run(world, sec=w48_sec())
+    assert row["status"] == "topic_pending"
+    assert [c["key"] for c in row["topic"]["candidates"]] == ["grid"]
+
+
+@pytest.mark.asyncio
+async def test_an_aborted_ranking_walks_the_fallback_themes_too(monkeypatch):
+    world = World(monkeypatch, themes=two_fallback_themes(), sigs=two_fallback_sigs(news=(None, ())))
+    row = await run(world, sec=w48_sec())
+    assert row["status"] == "topic_pending"
+    assert [c["key"] for c in row["topic"]["candidates"]] == ["grid"]
+
+
+@pytest.mark.asyncio
+async def test_the_walk_never_tries_a_theme_inside_the_4_week_window(monkeypatch, caplog):
+    recent = ledger.RecentSubjects(themes=frozenset({"grid"}), tickers=frozenset(), ciks=frozenset(),
+                                   period_keys=())
+    world = World(monkeypatch, themes=two_fallback_themes(), sigs=two_fallback_sigs(), recent=recent)
+    llm = FakeLLM()
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        row = await run(world, sec=w48_sec(), llm=llm)
+    assert row["status"] == "skipped"
+    assert row["last_error"] == ("no_peg_fact: no candidate had a verifiable peg fact from this week's "
+                                 "8-K filings (theme:powering-machine=no_8k_this_week)")
+    assert llm.calls == [] and len(world.alerts) == 1
+    skipped = [r for r in caplog.records if "SKIPPED" in r.getMessage()]
+    assert [r.levelno for r in skipped] == [logging.WARNING]         # a content skip, not a fault
+
+
+@pytest.mark.asyncio
+async def test_every_eligible_theme_exhausted_is_still_one_clean_skip(monkeypatch):
+    """An empty basket, a theme with no filings at all, a people-only theme, ties on "never
+    covered" (slug order) and an ineligible theme: each eligible one tried ONCE, then one skip."""
+    themes = [ThemeInput("c-people", "People", ("MSFT",), eligible=True),
+              ThemeInput("a-empty", "Empty", (), eligible=True),
+              ThemeInput("b-quiet", "Quiet", ("CEG",), eligible=True),
+              ThemeInput("d-ineligible", "Ineligible", ("VST",), eligible=False)]
+    sigs = [sig("CEG", CEG, **QUIET_NO_8K), sig("MSFT", MSFT, news=QUIET, items=("5.02", "9.01")),
+            sig("VST", VST, news=QUIET, items=("2.01", "9.01"))]
+    world = World(monkeypatch, themes=themes, sigs=sigs)
+    sec, llm = w48_sec(), FakeLLM()
+    row = await run(world, sec=sec, llm=llm)
+    assert row["status"] == "skipped"
+    assert row["last_error"] == ("no_peg_fact: no candidate had a verifiable peg fact from this week's "
+                                 "8-K filings (theme:a-empty=no_subject, theme:b-quiet=no_8k_this_week, "
+                                 "theme:c-people=only_non_peg_8k)")
+    assert llm.calls == [] and len(world.alerts) == 1
+    subs = [c[1] for c in sec.calls if c[0] == "submissions"]
+    assert sorted(subs) == sorted({CEG, MSFT})                       # each subject read once
+
+
+@pytest.mark.asyncio
+async def test_the_model_call_budget_still_bounds_the_fallback_walk(monkeypatch):
+    monkeypatch.setattr(topic, "TOPIC_MAX_LLM_CALLS", 1)
+    themes = [ThemeInput("a", "A", ("CRWV",), eligible=True), ThemeInput("b", "B", ("ORCL",), eligible=True),
+              ThemeInput("c", "C", ("VST",), eligible=True)]
+    sigs = [sig("CRWV", CRWV, news=QUIET, items=("1.01", "9.01")),
+            sig("ORCL", ORCL, news=QUIET, items=("2.02", "9.01")),
+            sig("VST", VST, news=QUIET, items=("2.01", "9.01"))]
+    world = World(monkeypatch, themes=themes, sigs=sigs)
+    llm = FakeLLM(spans={})
+    row = await run(world, llm=llm)
+    assert len(llm.calls) == 1
+    assert row["status"] == "skipped" and "model-call budget of 1 ran out" in row["last_error"]
+
+
+@pytest.mark.asyncio
+async def test_a_quiet_week_theme_reads_the_member_that_filed_ahead_of_its_top_scorers(monkeypatch):
+    """W48: the fallback's 3 top-scoring members had no peg-able 8-K while a lower one did. For a
+    quiet-week theme the members whose signal shows a peg-able 8-K go first."""
+    theme = ThemeInput("powering-machine", "Powering the Machine", ("CEG", "NOPE", "MSFT", "VST"),
+                       eligible=True)
+    sigs = [sig("CEG", CEG, news=(7, (5,) * 8), f8=(0, (0,) * 8)),       # ~0.81, no 8-K
+            sig("NOPE", NOPE, news=(7, (5,) * 8), f8=(0, (0,) * 8)),     # ~0.81, no 8-K
+            sig("MSFT", MSFT, news=(6, (5,) * 8), items=("5.02", "9.01")),  # ~0.67, people only
+            sig("VST", VST, news=QUIET, items=("2.01", "9.01"))]         # ~0.27, a 2.01: the peg
+    world = World(monkeypatch, themes=[theme], sigs=sigs)
+    row = await run(world, sec=w48_sec())
+    assert row["status"] == "topic_pending"
+    cand = row["topic"]["candidates"][0]
+    assert cand["reason"] == topic_scorer.REASON_QUIET_WEEK
+    assert [s["ticker"] for s in cand["subjects"]] == ["VST", "CEG", "NOPE"]
+    assert [f["text"] for f in cand["peg_facts"]] == [VST_SPAN]
+
+
+def test_quiet_week_subjects_put_a_peg_able_8k_first_and_ranked_ones_keep_score_order():
+    by = {s.ticker: s for s in [
+        sig("A", "0000000001", f8=(0, (0,) * 8)),                        # no 8-K
+        sig("B", "0000000002", items=("5.02",)),                         # people only
+        sig("C", "0000000003", items=("2.02", "9.01")),                  # peg-able
+        sig("D", "0000000004", f8=(2, (0,) * 8)),                        # 8-Ks with no item codes
+        sig("E", "0000000005", items=("1.01",), foreign=True),           # peg-able but not a subject
+    ]}
+    scores = {"A": (0.9, {}), "B": (0.8, {}), "C": (0.7, {}), "D": (0.6, {}), "E": (0.95, {})}
+    theme = ThemeInput("t", "T", ("A", "B", "C", "D", "E"), eligible=True)
+    quiet = TopicCandidate("theme", "t", "T", 0.0, ("E", "A", "B"), reason=topic_scorer.REASON_QUIET_WEEK)
+    assert topic.pick_subject_tickers(quiet, by, scores, {"t": theme}, recent_tickers=[],
+                                      recent_ciks=[]) == ["C", "D", "A"]
+    ranked = TopicCandidate("theme", "t", "T", 3.0, ("E", "A", "B"))
+    assert topic.pick_subject_tickers(ranked, by, scores, {"t": theme}, recent_tickers=[],
+                                      recent_ciks=[]) == ["A", "B", "C"]
+    # A single member and an empty basket.
+    one = ThemeInput("t", "T", ("D",), eligible=True)
+    assert topic.pick_subject_tickers(TopicCandidate("theme", "t", "T", 0.0, (), reason=quiet.reason),
+                                      by, {}, {"t": one}, recent_tickers=[], recent_ciks=[]) == ["D"]
+    empty = ThemeInput("t", "T", (), eligible=True)
+    assert topic.pick_subject_tickers(TopicCandidate("theme", "t", "T", 0.0, (), reason=quiet.reason),
+                                      by, {}, {"t": empty}, recent_tickers=[], recent_ciks=[]) == []
+
+
+@pytest.mark.parametrize("signal, pegable", [
+    (None, False),
+    (sig("X", None, items=("2.02",)), True),
+    (sig("X", None, items=(" 1.01 ", "9.01")), True),
+    (sig("X", None, items=("5.02", "9.01", "5.07")), False),
+    (sig("X", None, f8=(0, ()), items=()), False),
+    (sig("X", None, f8=(3, ()), items=()), True),                        # item-less 8-Ks are read
+    (sig("X", None, f8=(None, ()), items=()), False),
+    (sig("X", None, f8=(True, ()), items=()), False),                    # a bool is not a count
+    (sig("X", None, f8=(2, ()), items="2.02"), False),                   # a bare string is malformed
+    (sig("X", None, f8=(2, ()), items=(None, 7)), False),                # junk codes: not item-less
+])
+def test_peg_8k_signal(signal, pegable):
+    assert topic.peg_8k_signal(signal) is pegable
+
+
+@pytest.mark.asyncio
+async def test_an_unset_sec_user_agent_skip_stays_an_error(monkeypatch, caplog):
+    monkeypatch.setattr(settings, "SEC_EDGAR_USER_AGENT", "")
+    world = World(monkeypatch)
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        await run(world)
+    skipped = [r for r in caplog.records if "SKIPPED" in r.getMessage()]
+    assert [r.levelno for r in skipped] == [logging.ERROR]
 
 
 # ── the missing-data fallback and the windows ─────────────────────────────────────────────────

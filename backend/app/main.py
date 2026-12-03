@@ -449,6 +449,13 @@ async def lifespan(app: FastAPI):
                 "loops locally (PUSH_DRY_RUN=%s)", settings.PUSH_DRY_RUN,
             )
     else:
+        # A refused Claude key or used-up credits reaches the owner by Telegram, once per ET day
+        # (llm_provider._alert_owner_once). Web process on Railway only: a script, a preview or
+        # a laptop run that opens the breaker sends nothing.
+        from app.services import llm_provider as _llm_provider
+
+        _llm_provider.enable_account_alerts(True)
+
         # Home first-paint warm, FIRST so it starts at t=0: the movers close map plus every
         # shared Home section, built before the first user asks. While it runs (at most
         # HOME_BOOT_WARM_MAX_WAIT_SECONDS) `/health/pdf` answers 503 "warming", so Railway

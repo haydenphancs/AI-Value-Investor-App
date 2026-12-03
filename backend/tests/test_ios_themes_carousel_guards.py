@@ -409,6 +409,55 @@ def test_every_copy_shares_one_decoded_hero():
     assert 'return complete ? base : base + "#" + (themes.first.map { $0.id.uuidString } ?? "")' in key
 
 
+def test_heroes_are_published_in_batches_not_per_arrival():
+    """Sentry CAYDEX-APPLE-IOS-T (1.04 (17), a 2-2.8 s non-fully-blocked hang at cold launch):
+    `loadHeroes` wrote `heroes[key]` once per arrival, and every write re-renders the whole
+    ~40-tile strip — 8 heroes, 8 full passes. Arrivals are now batched: published on a short
+    tick and once when the last load ends, so a slow or failed hero holds the others back by
+    at most one tick."""
+    code = _code(SECTION)
+    load = _block_after(code, "private func loadHeroes() async")
+    assert not re.search(r"\bheroes\s*\[[^\]]*\]\s*=(?!=)", load), (
+        "loadHeroes writes `heroes[key]` per arrival again — one full carousel pass per image")
+    assert not re.search(r"\bheroes\s*=(?!=)", load) and "heroes.merge" not in load, (
+        "loadHeroes writes `heroes` directly instead of through publishHeroes")
+
+    publish = _block_after(code, "private func publishHeroes(_ arrived: inout [String: UIImage])")
+    assert "guard !arrived.isEmpty else { return }" in publish, (
+        "an empty tick would still write `heroes` and re-render the strip")
+    assert "heroes.merge(arrived)" in publish and "arrived.removeAll()" in publish
+
+    loop_at = load.find("for await event in group")
+    loop = _block_after(load, "for await event in group")
+    after_loop = load[loop_at + load[loop_at:].find(loop) + len(loop):]
+    assert "publishHeroes(&arrived)" in loop, (
+        "nothing is published until EVERY load ends — one slow hero would hold back the rest")
+    assert "publishHeroes(&arrived)" in after_loop, (
+        "the last batch is never published after the loop")
+    # Inside the loop, ONLY the tick publishes. A `publishHeroes` in the load branch is the
+    # per-arrival write again, merely routed through the helper (found by mutation, review
+    # 2026-12-03: every other assertion here stayed green with it).
+    arrival = _block_after(loop, "if let loaded = event")
+    assert "publishHeroes" not in arrival, (
+        "a load's arrival publishes `heroes` itself — one full carousel pass per image again")
+    assert loop.count("publishHeroes(") == 1, (
+        "the loop publishes from more than the tick branch")
+    cancel, stop = loop.find("group.cancelAll()"), loop.find("break")
+    assert "if outstanding == 0" in loop and 0 <= cancel < stop, (
+        "the group no longer cancels its pending tick when the last load ends — the final "
+        "batch would wait out the tick")
+    rearm = "group.addTask { await Self.flushTick(after: flushInterval) }"
+    assert load.count(rearm) == 2, "the flush tick is not armed once and re-armed on each tick"
+    assert 0 <= loop.find("if !Task.isCancelled") < loop.find(rearm), (
+        "a cancelled load re-arms a tick that returns at once — a busy loop")
+
+    tick = _block_after(code, "nonisolated private static func flushTick(after interval: Duration)")
+    assert "Task.sleep(for: interval)" in tick and "return nil" in tick
+    interval = re.search(r"heroFlushInterval: Duration = \.milliseconds\((\d+)\)", code)
+    assert interval and 0 < int(interval.group(1)) <= 150, (
+        "the coalescing window is gone or longer than 150 ms — arrived heroes would wait visibly")
+
+
 def test_the_tile_draws_a_shared_hero_without_its_own_loader():
     tile = _code(TILE)
     image = _block_after(tile, "@ViewBuilder private var themeImage: some View")

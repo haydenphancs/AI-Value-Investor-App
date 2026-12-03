@@ -514,8 +514,12 @@ def _is_credential_key(key: Any) -> bool:
 # headers as `Sb-Forwarded-For`; the SDK's `_request` frame copies that dict into its own
 # `headers` local, so every GoTrue failure logged with exc_info carried the caller's IP.
 # Mirrored in `SENTRY_PII_DENYLIST_EXTRA` for the SDK's own scrubber (main.py).
-_PII_KEYS = frozenset({"sb-forwarded-for", "client_ip"})
-SENTRY_PII_DENYLIST_EXTRA = ("sb-forwarded-for", "client_ip")
+# `display_name` (2026-12-03, Sentry PYTHON-FASTAPI-5D): a sign-up that GoTrue refused carried the
+# user's typed name in clear through eight frames — the gotrue `sign_up` `options.data`, the
+# request `body` / `json_body` — while the email and password were already scrubbed. Blanked by
+# KEY, so a storefront label of the same name is blanked too (a harmless loss in a frame).
+_PII_KEYS = frozenset({"sb-forwarded-for", "client_ip", "display_name"})
+SENTRY_PII_DENYLIST_EXTRA = ("sb-forwarded-for", "client_ip", "display_name")
 
 
 def sentry_pii_denylist() -> list:

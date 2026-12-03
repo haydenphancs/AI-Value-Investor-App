@@ -122,6 +122,105 @@ def test_notify_terminal_never_raises_even_if_notify_itself_breaks(tg, configure
     assert "notify_terminal itself failed" in caplog.text
 
 
+# ── a content skip is a WARNING, everything else stays ERROR (Sentry PYTHON-FASTAPI-5C) ──────
+
+
+def test_the_content_skip_codes_match_the_topic_steps():
+    """Two copies (this module never imports the topic step): pinned equal."""
+    from app.services.learn_weekly import topic
+    assert alerts.CONTENT_SKIP_REASONS == topic.CONTENT_SKIP_REASONS == {"no_peg_fact", "no_eligible_theme"}
+
+
+@pytest.mark.parametrize("status, reason, content", [
+    (c.SKIPPED, "no_peg_fact: no candidate had a verifiable peg fact (theme:x=no_8k_this_week)", True),
+    (c.SKIPPED, "no_eligible_theme: passed over, no verified company entry: ZS; no theme", True),
+    (c.SKIPPED, " no_peg_fact ", True),
+    (c.SKIPPED, "sec_user_agent_unset: SEC_EDGAR_USER_AGENT is blank", False),
+    (c.SKIPPED, "catch_up_cutoff_passed", False),
+    (c.SKIPPED, "not_no_peg_fact: x", False),
+    (c.SKIPPED, "no_peg_factual: x", False),
+    (c.SKIPPED, None, False),
+    (c.SKIPPED, 7, False),
+    (c.FAILED, "no_peg_fact: x", False),             # only a SKIP can be a content outcome
+    (c.EXPIRED, "no_eligible_theme", False),
+])
+def test_is_content_skip(status, reason, content):
+    assert alerts.is_content_skip(status, reason) is content
+
+
+def test_a_content_skip_logs_a_warning_and_sends_the_same_loud_line(tg, configured, caplog):
+    reason = "no_peg_fact: no candidate had a verifiable peg fact from this week's 8-K filings (x)"
+    caplog.set_level(logging.INFO)
+    run(alerts.notify_terminal(_piece(status="skipped", last_stage="topic", title=None, last_error=reason),
+                               status=c.SKIPPED, reason=reason, stage="topic"))
+    terminal = [r for r in caplog.records if r.name == alerts.logger.name and "→ skipped" in r.getMessage()]
+    assert [r.levelno for r in terminal] == [logging.WARNING]
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    sent = tg.of("sendMessage")
+    assert len(sent) == 1 and "disable_notification" not in sent[0]           # still LOUD
+    assert sent[0]["text"] == (f"🔴 Learn Deep Dive {KEY}: skipped — after stage topic — reason: "
+                               f"{alerts.scrub(reason)}")
+
+
+@pytest.mark.parametrize("status, reason", [
+    (c.SKIPPED, "sec_user_agent_unset: SEC_EDGAR_USER_AGENT is blank"),
+    (c.SKIPPED, "catch_up_cutoff_passed"),
+    (c.FAILED, "no_peg_fact"),
+    (c.EXPIRED, "hold_ended_in_media_pending"),
+])
+def test_every_other_terminal_transition_stays_an_error(tg, configured, caplog, status, reason):
+    caplog.set_level(logging.INFO)
+    run(alerts.notify_terminal(_piece(), status=status, reason=reason))
+    terminal = [r for r in caplog.records if r.name == alerts.logger.name and f"→ {status}" in r.getMessage()]
+    assert [r.levelno for r in terminal] == [logging.ERROR]
+    assert len(tg.of("sendMessage")) == 1
+
+
+def _deadman_levels(caplog) -> list:
+    return [r.levelno for r in caplog.records
+            if r.name == alerts.logger.name and "learn weekly deadman" in r.getMessage()]
+
+
+@pytest.mark.parametrize("last_error", ["no_peg_fact: nothing this week", "no_eligible_theme",
+                                        " no_peg_fact "])
+def test_the_friday_deadman_logs_a_quiet_week_as_a_warning(fake, tg, configured, caplog, last_error):
+    """A content skip is a quiet week the owner already heard about: no Sentry ERROR on Friday, but
+    the Telegram reminder still goes out (owner 2026-12-03: "it's not an error right?")."""
+    caplog.set_level(logging.INFO)
+    make_piece(fake, c.SKIPPED, last_error=last_error)
+    assert run(alerts.deadman_check(DD.deadman_at, DD)) == "alerted"
+    assert _deadman_levels(caplog) == [logging.WARNING]
+    line = tg.of("sendMessage")[0]["text"]
+    assert line.startswith("⏰ No Deep Dive in review yet") and "status skipped" in line
+
+
+@pytest.mark.parametrize("status,last_error", [
+    (c.SKIPPED, "sec_user_agent_unset"),                     # skipped for a fault
+    (c.SKIPPED, "catch_up_cutoff_passed after no_peg_fact"),  # a fault, even naming a content code
+    (c.SKIPPED, "no_peg_factory"),                           # a lookalike code
+    (c.SKIPPED, None),
+    (c.FAILED, "no_peg_fact"),                               # a content code on another status
+    (c.EXPIRED, "hold_ended"),
+    (c.PLANNED, None),
+    (c.TOPIC_PENDING, None),
+    (c.BUILDING, "writer_failures_exhausted"),
+    (c.MEDIA_PENDING, None),
+    (c.READY_FOR_REVIEW, None),
+])
+def test_the_friday_deadman_stays_an_error_for_everything_else(fake, tg, configured, caplog, status,
+                                                               last_error):
+    caplog.set_level(logging.INFO)
+    make_piece(fake, status, last_error=last_error)
+    assert run(alerts.deadman_check(DD.deadman_at, DD)) == "alerted"
+    assert _deadman_levels(caplog) == [logging.ERROR]
+
+
+def test_the_friday_deadman_stays_an_error_for_a_missing_piece(fake, tg, configured, caplog):
+    caplog.set_level(logging.INFO)
+    assert run(alerts.deadman_check(DD.deadman_at, DD)) == "alerted"
+    assert _deadman_levels(caplog) == [logging.ERROR]
+
+
 # ── the shared flood gate ─────────────────────────────────────────────────────────────────────
 
 

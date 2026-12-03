@@ -27,10 +27,17 @@ class LearnViewModel: ObservableObject {
     @Published var searchText: String = ""
 
     private var cancellables = Set<AnyCancellable>()
+    /// Latched by the tab's first activation (`loadContentIfNeeded`), so the rows load once.
+    private var hasStartedContentLoad = false
 
     // MARK: - Initialization
     init() {
-        loadMockData()
+        // NO `loadMockData()` here. `ContentView` mounts all five tabs at cold launch, so a load
+        // in `init` filled the Money Moves and Books rows of a HIDDEN Wiser tab, and their
+        // `AsyncImage` covers went to the network in the launch window, around the tab's
+        // `.task(id: isActiveTab)` gate (Sentry CAYDEX-APPLE-IOS-T, 1.04 (17): a 2-2.8 s
+        // "App Hang Non Fully Blocked" at a cold launch from a tapped push). The rows now load
+        // on the tab's first activation — `LearnContentView` calls `loadContentIfNeeded()`.
 
         // The journey card is derived from the shared completion store and rebuilt whenever a
         // lesson is finished anywhere (e.g. inside the full-screen journey), so the two surfaces
@@ -57,13 +64,25 @@ class LearnViewModel: ObservableObject {
     }
 
     // MARK: - Data Loading
-    func loadMockData() {
-        isLoading = true
 
-        // Simulate network delay. Journey progress is NOT loaded here — it's derived live from
-        // the shared completion store via rebuildJourney() (see init).
+    /// Load the Money Moves / Books / Discussions rows the FIRST time the tab is shown, and never
+    /// again on a later activation (a pull-to-refresh still reloads through `refresh()`). Called
+    /// from `LearnContentView`'s `.task(id: isActiveTab)` after its `guard isActiveTab`, which
+    /// also covers Wiser being the first tab shown at launch.
+    func loadContentIfNeeded() {
+        guard !hasStartedContentLoad else { return }
+        hasStartedContentLoad = true
+        loadMockData()
+    }
+
+    func loadMockData() {
+        // No artificial delay and no loading scrim. The old 300 ms "simulated network delay"
+        // ran on a hidden tab at launch; now that this runs on the tab's first activation it
+        // would flash `LoadingOverlay` over a screen the user just opened. `refresh()` still
+        // raises `isLoading` itself, and the task below lowers it.
+        // Journey progress is NOT loaded here — it's derived live from the shared completion
+        // store via rebuildJourney() (see init).
         Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 300_000_000)
             // The store decodes its bundled catalog off the main thread; wait for it so the row's
             // first paint is the authored cards, not only the sample placeholders.
             await MoneyMovesContentStore.shared.bundledContentLoaded()

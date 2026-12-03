@@ -480,6 +480,28 @@ async def test_an_8k_list_at_the_summary_cap_baselines_only_the_weeks_it_covers(
     assert sigs["CRWV"].filings_8k_week == 1 and sigs["CRWV"].filings_8k_baseline == (1,)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("days,covered,warned", [
+    ((0, 8, 16, 30, 40), 2, True),          # the cut SHORTENED the baseline: a real warning
+    ((0, 30, 70), 9, False),                # the summary still reaches past all 9 weeks: no warning
+    ((0, 30, 62), 8, True),                 # oldest exactly on week 8's first day: cut mid-day → 8
+])
+async def test_the_8k_cut_warns_only_when_it_shortens_the_baseline(monkeypatch, caplog, days, covered,
+                                                                   warned):
+    """W48 (2026-11-26) logged ~30 `[learn-signals-8k-cut]` WARNINGs, every one "covers 9 weeks" —
+    a full summary that lost nothing. The WARNING is kept only for a SHORTENED baseline."""
+    monkeypatch.setattr(sec_facts, "RECENT_8K_MAX", 3)
+    filings = [("8-K", (TODAY - timedelta(days=d)).isoformat(), "8.01", f"0001769628-26-{d:06d}", "x.htm")
+               for d in days][:3]
+    sec = FakeSEC(tickers=cik_table(CRWV=1769628), subs={"0001769628": submissions("CoreWeave", filings)})
+    with caplog.at_level(logging.DEBUG, logger=LOGGER):
+        sigs, _, _ = await collect(["CRWV"], sec=sec)
+    cut = [r for r in caplog.records if "[learn-signals-8k-cut]" in r.getMessage()]
+    assert len(cut) == 1 and f"covers {covered} weeks" in cut[0].getMessage()
+    assert cut[0].levelno == (logging.WARNING if warned else logging.DEBUG)
+    assert len(sigs["CRWV"].filings_8k_baseline) == covered - 1
+
+
 # ── earnings ──────────────────────────────────────────────────────────────────────────────────
 
 

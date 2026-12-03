@@ -667,8 +667,12 @@ async def _sec_counts(cik: Optional[str], today: date, sec: Optional[SECEdgarCli
         # The summary keeps only the newest RECENT_8K_MAX 8-Ks: weeks older than its oldest are
         # not "no 8-Ks", they are unread.
         baseline_weeks = _covered_weeks(today, oldest)
-        logger.warning("[learn-signals-8k-cut] CIK%s: %d 8-Ks in the summary — the 8-K baseline "
-                       "covers %d weeks", cik, len(summary.recent_8k), baseline_weeks)
+        # A WARNING only when the cut actually SHORTENED the baseline: a full summary that still
+        # reaches back all WEEKS weeks loses nothing (W48 logged ~30 such lines, every one "covers
+        # 9 weeks" — noise that buried the real ones).
+        logger.log(logging.WARNING if baseline_weeks < WEEKS else logging.DEBUG,
+                   "[learn-signals-8k-cut] CIK%s: %d 8-Ks in the summary — the 8-K baseline "
+                   "covers %d weeks", cik, len(summary.recent_8k), baseline_weeks)
     baseline = tuple(counts[k] for k in range(min(baseline_weeks, WEEKS) - 1, 0, -1))
     return _Sec(week=counts[0], baseline=baseline, items=tuple(sorted(items)),
                 foreign=bool(summary.foreign_filer))

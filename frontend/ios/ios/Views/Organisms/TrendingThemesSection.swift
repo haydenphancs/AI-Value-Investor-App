@@ -41,6 +41,8 @@ struct TrendingThemesSection: View {
     private static let columnSpacing: CGFloat = 12
     /// ~2× a tile's widest band at 3× scale, so the cover-crop never upsamples.
     private static let heroMaxPixelSize: CGFloat = 720
+    /// The longest an arrived hero waits for the rest of its batch (see `loadHeroes`).
+    private static let heroFlushInterval: Duration = .milliseconds(150)
 
     var body: some View {
         let layout = ThemeCarouselLoop.layout(themeCount: themes.count,
@@ -201,22 +203,62 @@ struct TrendingThemesSection: View {
         return heroes[s]
     }
 
+    /// Fetch every missing hero in parallel and publish them in BATCHES. Each `heroes` write
+    /// re-renders the whole ~40-tile strip, and writing once per arrival did that 8 times in a
+    /// row at cold launch (Sentry CAYDEX-APPLE-IOS-T, a 2-2.8 s non-fully-blocked hang). Now
+    /// what has arrived is published at most every `heroFlushInterval`, and once when the last
+    /// load ends — so a fast set lands in ONE write, and a slow or failed hero holds the others
+    /// back by at most one interval.
     private func loadHeroes() async {
         let missing = heroURLs.filter { heroes[$0.absoluteString] == nil }
         guard !missing.isEmpty else { return }
         let maxPixelSize = Self.heroMaxPixelSize
-        await withTaskGroup(of: (String, UIImage?).self) { group in
+        let flushInterval = Self.heroFlushInterval
+        // A `nil` child result is the flush tick; anything else is one finished load.
+        await withTaskGroup(of: (key: String, image: UIImage?)?.self) { group in
             for url in missing {
                 group.addTask {
-                    (url.absoluteString,
-                     await DownsampledImageLoader.shared.image(at: url, maxPixelSize: maxPixelSize))
+                    (key: url.absoluteString,
+                     image: await DownsampledImageLoader.shared.image(at: url, maxPixelSize: maxPixelSize))
                 }
             }
-            for await (key, image) in group {
-                // A failure leaves the accent gradient; the loader already logged it.
-                if let image { heroes[key] = image }
+            group.addTask { await Self.flushTick(after: flushInterval) }
+            var outstanding = missing.count
+            var arrived: [String: UIImage] = [:]
+            for await event in group {
+                if let loaded = event {
+                    outstanding -= 1
+                    // A failure leaves the accent gradient; the loader already logged it.
+                    if let image = loaded.image { arrived[loaded.key] = image }
+                    if outstanding == 0 {
+                        // Every load is done: stop the pending tick instead of waiting it out.
+                        group.cancelAll()
+                        break
+                    }
+                } else {
+                    publishHeroes(&arrived)
+                    // Once cancelled (a new `heroKey`), a tick would return at once and spin;
+                    // the rest is published when the group ends.
+                    if !Task.isCancelled {
+                        group.addTask { await Self.flushTick(after: flushInterval) }
+                    }
+                }
             }
+            publishHeroes(&arrived)
         }
+    }
+
+    /// The coalescing window's tick. Returns early (still `nil`) when the group is cancelled.
+    nonisolated private static func flushTick(after interval: Duration) async -> (key: String, image: UIImage?)? {
+        try? await Task.sleep(for: interval)
+        return nil
+    }
+
+    /// ONE `heroes` write for everything that has arrived since the last one; none when nothing has.
+    private func publishHeroes(_ arrived: inout [String: UIImage]) {
+        guard !arrived.isEmpty else { return }
+        heroes.merge(arrived) { _, new in new }
+        arrived.removeAll()
     }
 }
 

@@ -120,6 +120,11 @@ _QUERY_NAME_RE = re.compile(r"[^\W_](?:[^\W_]|[ .&'\-]){0,79}")
 _SCOPE_RE = re.compile(r"[A-Z0-9.\-^=_]{1,24}")
 _TRIGGER_RE = re.compile(r"[A-Za-z0-9_]{1,16}")
 _REQUEST_ID_RE = re.compile(r"request_id=([A-Za-z0-9_\-]{1,80})")
+#: The API's error type in the typed exception's text (`anthropic_client._translate_typed`).
+_API_TYPE_RE = re.compile(r"\btype=([a-z_]{1,40})\b")
+#: Vendor and model words, replaced in a refusal's detail: nothing logged here names one.
+_VENDOR_WORD_RE = re.compile(r"(?i)claude|anthropic|sonnet|opus|fable|haiku")
+_DETAIL_MAX_CHARS = 160
 
 # ── Statuses (LookupOutcome.status) ──────────────────────────────────────────
 STATUS_OK = "ok"                          # cited pages came back
@@ -431,13 +436,37 @@ def _request_id(e: BaseException) -> str:
     return m.group(1) if m else "-"
 
 
+def _api_type(e: BaseException) -> str:
+    m = _API_TYPE_RE.search(str(e))
+    return m.group(1) if m else "-"
+
+
+def _refusal_detail(e: BaseException) -> str:
+    """The API's own words for a refusal ("invalid x-api-key", "this key has been disabled"), from
+    the typed exception's text — already scrubbed of secrets by `anthropic_client._translate_typed`
+    — after its request id, with vendor and model words replaced, one line, capped. So a 401 says
+    WHY the key was refused (2026-12-01: three days of 401s told nobody whether the key was revoked
+    or its workspace archived). "-" when there is nothing to add."""
+    text = str(e)
+    m = _REQUEST_ID_RE.search(text)
+    if m:
+        text = text[m.end():]
+    text = _VENDOR_WORD_RE.sub("[provider]", " ".join(text.split()))
+    if len(text) > _DETAIL_MAX_CHARS:
+        text = text[: _DETAIL_MAX_CHARS - 1].rstrip() + "…"
+    return text or "-"
+
+
 def _latch_off(day: date, reason: str, why: str, e: Optional[BaseException], *, stack: bool = False) -> None:
-    """Off for the rest of the ET day in this process; one ERROR per day and reason."""
+    """Off for the rest of the ET day in this process; one ERROR per day and reason, carrying the
+    API's error type and its own words."""
     _state.off_day = day
     _state.off_reason = reason
     _error_once(f"off:{day.isoformat()}:{reason}",
-                "UPDATES_JUMP_LOOKUP off for the rest of %s ET in this process: %s (http=%s request_id=%s)",
+                "UPDATES_JUMP_LOOKUP off for the rest of %s ET in this process: %s (http=%s request_id=%s "
+                "api_type=%s detail=%s)",
                 day.isoformat(), why, getattr(e, "status_code", None), _request_id(e) if e else "-",
+                _api_type(e) if e else "-", _refusal_detail(e) if e else "-",
                 exc_info=stack)
 
 

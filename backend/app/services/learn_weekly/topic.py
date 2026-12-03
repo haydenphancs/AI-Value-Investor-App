@@ -21,7 +21,9 @@ Thu 18:00 ET (`schedule.DeepDiveTimes.topic_at`) the scheduler calls `run_topic_
    number), then `peg_problem`: no person, no forecast, no allegation or enforcement matter, no
    instruction, second person, share price or puffery, and every in-app block validator
    (`fact_sheet` re-runs the same screen on every stored peg fact). A candidate with no verified
-   peg fact is dropped and the next one is tried;
+   peg fact is dropped and the next one is tried; when NOTHING was kept, the eligible themes
+   outside the 4-week window are tried one by one, least-recently-covered first (each once —
+   `topic_scorer.quiet_week_fallbacks`), their members with a peg-able 8-K this week first;
 4. picks each kept candidate's category by fit (two spiking rivals in one SIC → battles; a
    resolved Value Trap case whose echo tag matches → valueTraps; else blueprints) and a label (one
    model call from STRUCTURED inputs only — ≤ 6 words, no digits; the theme title on any problem);
@@ -99,6 +101,7 @@ __all__ = [
     "TopicStepError",
     "run_topic_step",
     "pick_subject_tickers",
+    "peg_8k_signal",
     "category_for",
     "span_problem",
     "peg_problem",
@@ -154,6 +157,13 @@ _ITEM_PRIORITY: Mapping[str, int] = {
 #: A filing whose items are ONLY these is about people (officer changes, votes) or exhibits — never
 #: a peg (and the fastest way to a person's name in a quote).
 _NON_PEG_ITEMS = frozenset({"5.02", "5.03", "5.05", "5.07", "5.08", "9.01", "3.03"})
+#: Why a candidate's subjects gave no filing to read (`run.drops`, the skip reason's detail).
+DROP_NO_8K = "no_8k_this_week"
+DROP_ONLY_NON_PEG_8K = "only_non_peg_8k"
+#: Skip reasons that describe the WEEK'S CONTENT (nothing to write about), not a fault: logged at
+#: WARNING (the Telegram alert is unchanged). Every other skip — `sec_user_agent_unset` — stays
+#: ERROR. Mirrored by `alerts.CONTENT_SKIP_REASONS` (pinned equal by test_learn_weekly_alerts.py).
+CONTENT_SKIP_REASONS = frozenset({"no_peg_fact", "no_eligible_theme"})
 _ITEM_WORDS: Mapping[str, str] = {
     "1.01": "a material agreement", "1.02": "an agreement ended", "2.01": "an acquisition or sale completed",
     "2.02": "quarterly results", "2.03": "a new financial obligation", "2.05": "restructuring costs",
@@ -410,7 +420,9 @@ def pick_subject_tickers(cand: TopicCandidate, signals_by_ticker: Mapping[str, T
     """Up to `limit` main-subject tickers for one candidate, best first.
 
     Order: the candidate's own ranked tickers, then the theme's other SCORED members by score; a
-    quiet-week fallback (no scores carried) adds the rest of its members in basket order. A subject
+    quiet-week fallback (no scores carried) adds the rest of its members in basket order, and then
+    puts the members whose signal shows a peg-able 8-K first (`peg_8k_signal`, a stable sort; a
+    ranked candidate keeps its score order). A subject
     must have an SEC CIK, be a DOMESTIC filer (`foreign_filer is False` — unknown is refused), pass
     the size check (`size_ok is True`), carry no upstream exclusion, and sit outside the 12-week
     company window (by ticker AND by CIK). Pure."""
@@ -424,6 +436,12 @@ def pick_subject_tickers(cand: TopicCandidate, signals_by_ticker: Mapping[str, T
         order += scored
         if cand.reason == topic_scorer.REASON_QUIET_WEEK:
             order += [m for m in theme.members if m not in order]
+    if cand.reason == topic_scorer.REASON_QUIET_WEEK:
+        # A quiet-week theme carries no ranking worth keeping, and a subject with no peg-able 8-K
+        # this week can never yield a peg fact (W48: the 3 chosen powering-machine subjects had no
+        # 8-K at all). Members whose SIGNAL shows one go first, score order kept within each group
+        # (a stable sort). Ranked candidates keep their score order untouched.
+        order.sort(key=lambda m: not peg_8k_signal(signals_by_ticker.get(m.strip().upper())))
     out: List[str] = []
     for t in order:
         t = t.strip().upper()
@@ -434,6 +452,29 @@ def pick_subject_tickers(cand: TopicCandidate, signals_by_ticker: Mapping[str, T
         if len(out) >= limit:
             break
     return out
+
+
+def peg_8k_signal(sig: Optional[TickerSignal]) -> bool:
+    """Whether the week's SIGNAL shows a peg-able 8-K: an in-window 8-K whose items are not all in
+    `_NON_PEG_ITEMS` (what `_peg_facts` will read). Pure — no SEC call: it reads only what
+    `signals.collect_signals` already fetched, `items_8k` (the UNION of this week's items) and
+    `filings_8k_week` (the count).
+
+    The union cannot be split back into filings, so it is the narrowest correct reading: any item
+    outside `_NON_PEG_ITEMS` proves a peg-able filing; 8-Ks with no item codes at all are peg-able
+    too (`_peg_facts` reads a filing with empty items). A week mixing an item-less 8-K with a
+    people-only one reads as NOT peg-able here — it is only ordered later, never excluded. A missing
+    or malformed signal (a bare-string or junk item list, a bool / None count) is False."""
+    if sig is None:
+        return False
+    raw = getattr(sig, "items_8k", ())
+    if isinstance(raw, (str, bytes)) or not isinstance(raw, (tuple, list, set, frozenset)):
+        return False
+    codes = {i.strip() for i in raw if isinstance(i, str) and i.strip()}
+    if codes - _NON_PEG_ITEMS:
+        return True
+    week = getattr(sig, "filings_8k_week", None)
+    return (len(raw) == 0 and isinstance(week, int) and not isinstance(week, bool) and week > 0)
 
 
 def subject_ok(ticker: str, sig: TickerSignal, recent_tickers: Set[str], recent_ciks: Set[str]) -> bool:
@@ -740,11 +781,13 @@ async def _peg_facts(run: _Run, subjects: Sequence[Tuple[Subject, sec_facts.Comp
                      today: date, *, cand_key: str) -> List[Fact]:
     """Verified peg facts from this week's 8-Ks of `subjects` (≤ PEG_FACTS_MAX), newest-best first."""
     filings: List[Tuple[int, str, Subject, sec_facts.Filing8K]] = []
+    people_only = 0      # in-window 8-Ks skipped because every item is a people/vote/exhibit item
     for subj, summary in subjects:
         for f in summary.recent_8k:
             if not _this_week(today, f.filing_date):
                 continue
             if f.items and set(f.items) <= _NON_PEG_ITEMS:
+                people_only += 1
                 continue
             filings.append((_filing_rank(f.items), f.filing_date, subj, f))
     # Best item first, then newest, then the accession — three STABLE sorts, least significant
@@ -753,7 +796,9 @@ async def _peg_facts(run: _Run, subjects: Sequence[Tuple[Subject, sec_facts.Comp
     filings.sort(key=lambda x: x[1], reverse=True)
     filings.sort(key=lambda x: x[0])
     if not filings:
-        run.drops[cand_key] = "no_8k_this_week"
+        # Two different weeks for the owner: no 8-K at all, or 8-Ks that only carried officer
+        # changes / votes / exhibits (W48: NVDA's one in-window 8-K was a 5.02).
+        run.drops[cand_key] = DROP_ONLY_NON_PEG_8K if people_only else DROP_NO_8K
         return []
     names = [s.name for s, _ in subjects] + [s.ticker for s, _ in subjects if s.ticker]
     facts: List[Fact] = []
@@ -961,6 +1006,13 @@ async def _alert(row: Mapping[str, Any], reason: str) -> None:
                      row.get("id"), row.get("period_key"), type(e).__name__, e)
 
 
+def _reason_code(reason: Any) -> str:
+    """The code a skip reason opens with ("no_peg_fact: …" → "no_peg_fact"); "" when unreadable."""
+    if not isinstance(reason, str):
+        return ""
+    return reason.split(":", 1)[0].strip()
+
+
 async def _skip(piece: Mapping[str, Any], reason: str) -> Optional[Dict[str, Any]]:
     row = await ledger.transition(piece["id"], from_statuses=[C.PLANNED], to_status=C.SKIPPED,
                                   fields={"last_error": reason, "last_stage": "topic"},
@@ -969,8 +1021,11 @@ async def _skip(piece: Mapping[str, Any], reason: str) -> Optional[Dict[str, Any
         logger.info("[learn-topic] %s: lost the skip CAS (%s) — another writer moved it",
                     piece.get("period_key"), reason)
         return None
-    logger.error("[learn-topic] %s (piece %s) SKIPPED at the topic step: %s", piece.get("period_key"),
-                 piece.get("id"), reason)
+    # A content skip (a quiet week with nothing verifiable to peg) is a handled outcome: WARNING.
+    # A configuration skip (`sec_user_agent_unset`) is a fault: ERROR. Both alert the owner.
+    level = logging.WARNING if _reason_code(reason) in CONTENT_SKIP_REASONS else logging.ERROR
+    logger.log(level, "[learn-topic] %s (piece %s) SKIPPED at the topic step: %s",
+               piece.get("period_key"), piece.get("id"), reason)
     await _alert(row, reason)
     return row
 
@@ -1085,9 +1140,27 @@ async def _score_and_store(dd: schedule.DeepDiveTimes, piece: Mapping[str, Any],
     kept: List[Dict[str, Any]] = []
     tried: Set[Tuple[str, str]] = set()
     queue: List[TopicCandidate] = list(ranked)
-    fallback_added = aborted is not None or any(
-        c.reason == topic_scorer.REASON_QUIET_WEEK for c in ranked)
-    while queue and len(kept) < KEEP_CANDIDATES and not run.budget_exhausted:
+    # The quiet-week themes still untried, least-recently-covered first; built once, on first need.
+    fallbacks: Optional[List[TopicCandidate]] = None
+    while len(kept) < KEEP_CANDIDATES and not run.budget_exhausted:
+        if not queue:
+            if kept:
+                break
+            # A thin week: every candidate so far lacked a verifiable peg — walk the eligible
+            # themes outside the 4-week window, least-recently-covered first, one at a time (plan
+            # Risks: "A topic with no verbatim peg fact falls through"). W48 2026-11-26 stopped
+            # after the FIRST fallback theme and skipped a week another theme might have pegged.
+            # Bounded: each theme is tried at most once (`tried`), and the model-call budget holds.
+            if fallbacks is None:
+                fallbacks = topic_scorer.quiet_week_fallbacks(themes, recent_themes=recent_t.themes,
+                                                              scores=scores)
+            nxt = next((c for c in fallbacks if (c.kind, c.key) not in tried), None)
+            if nxt is None:
+                break
+            fallbacks.remove(nxt)
+            logger.info("[learn-topic] %s: nothing kept yet — trying the quiet-week theme %s",
+                        pk, nxt.key)
+            queue.append(nxt)
         cand = queue.pop(0)
         if (cand.kind, cand.key) in tried:
             continue
@@ -1096,12 +1169,6 @@ async def _score_and_store(dd: schedule.DeepDiveTimes, piece: Mapping[str, Any],
                                        recent_tickers=recent_c.tickers, recent_ciks=recent_c.ciks)
         if entry is not None:
             kept.append(entry)
-        if not queue and not kept and not fallback_added:
-            # A thin week: every ranked candidate lacked a verifiable peg — the quiet-week theme is
-            # the last one tried (plan Risks: "A topic with no verbatim peg fact falls through").
-            fallback_added = True
-            queue = topic_scorer.quiet_week_fallback(themes, recent_themes=recent_t.themes,
-                                                     scores=scores)
     if not kept:
         detail = ", ".join(f"{k}={v}" for k, v in sorted(run.drops.items())) or "none tried"
         if run.transient_failures or aborted is not None:

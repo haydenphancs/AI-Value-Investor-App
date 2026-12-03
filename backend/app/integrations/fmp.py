@@ -12,11 +12,12 @@ import json
 import re
 import httpx
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 import logging
 
 from app.config import settings
 from app.log_redaction import redact_secrets
+from app.utils.inflight import fail_shared_future
 from app.utils.period_labels import latest_filed_13f_quarter
 
 logger = logging.getLogger(__name__)
@@ -158,6 +159,80 @@ class FMPPartialPageException(FMPUnavailableException):
         self.partial = partial if partial is not None else []
 
 
+# ── In-flight request merging ────────────────────────────────────────
+#
+# A cold stock-detail open fans out ~89 FMP calls from a dozen services at once, many of
+# them byte-identical (profile ×13, historical-price-eod/full ×10 for one ORCL open,
+# 2026-12-03) — every copy holding one of the pool's 20 connections. `_make_request`
+# collapses identical GETs that are in flight AT THE SAME MOMENT into one HTTP call. It is
+# not a cache: the flight ends with its response, a failure is handed to every caller and
+# never kept, and two calls awaited one after the other still make two requests.
+
+# Paths never merged. `batch-eod` is ~12 MB with a single hourly background caller, so
+# copying it for a joiner would cost more on the event loop than a merge could ever save.
+_NO_MERGE_PATHS = frozenset({"batch-eod"})
+
+# One INFO line per this many merges, so production shows the merge rate without a DEBUG
+# line per call.
+_MERGE_LOG_EVERY = 500
+
+
+def _clone_json(value: Any) -> Any:
+    """A deep copy of decoded JSON: dicts and lists rebuilt, everything else shared.
+
+    Exact-type checks on purpose: only the plain containers `response.json()` produces are
+    rebuilt (several times faster than `copy.deepcopy`). Scalars are immutable; any other
+    object is handed on as it is.
+    """
+    if type(value) is dict:
+        return {k: _clone_json(v) for k, v in value.items()}
+    if type(value) is list:
+        return [_clone_json(v) for v in value]
+    return value
+
+
+def _merge_key(endpoint: str, params: Optional[Dict[str, Any]]) -> Tuple[str, str]:
+    """The identity of a request: its endpoint and its query string WITHOUT the API key.
+
+    Encoded by httpx itself, so two calls share a key exactly when they would send the same
+    URL (`True` and `"true"`, a list value and its repeated keys, any key order). The raw
+    endpoint is used, not `normalize_path`, which drops a query string written into it.
+    """
+    # Sorted by KEY only (keys are unique, so values are never compared), and passed as a
+    # dict: that is the form httpx expands a list value from, exactly as `client.get` does.
+    ordered = dict(sorted(
+        ((k, v) for k, v in (params or {}).items() if k != "apikey"),
+        key=lambda kv: kv[0],
+    ))
+    return endpoint.strip(), str(httpx.QueryParams(ordered))
+
+
+class _Flight:
+    """One merged request: its shared future and who may hold the original result.
+
+    `waiters` counts every caller that awaits `fut` (the one that started it included). It
+    is final once `fut` resolves, because the leader removes the flight from `_inflight` in
+    the same synchronous step. `hand_out` gives the ORIGINAL object to exactly one claimant
+    — the one that claims last — and a private copy to everyone else, because callers
+    mutate what FMP returns (`_normalize_profile`, in-place sorts, added keys). A lone
+    caller pays for no copy; when a waiter is cancelled, every claimant gets a copy.
+    """
+
+    __slots__ = ("fut", "waiters", "claimed")
+
+    def __init__(self, fut: "asyncio.Future[Any]"):
+        self.fut = fut
+        self.waiters = 1
+        self.claimed = 0
+
+    def hand_out(self, value: Any) -> Any:
+        i = self.claimed
+        self.claimed += 1
+        if i == self.waiters - 1:
+            return value
+        return _clone_json(value)
+
+
 class FMPClient:
     """
     Client for Financial Modeling Prep API (stable endpoints).
@@ -180,6 +255,13 @@ class FMPClient:
         # need to tell them apart snapshot this before a fetch and compare after; a move
         # means the empty result was a FAILURE. Never reset — callers diff it.
         self.request_failures: int = 0
+        # In-flight merging (`_merged_request`). `_inflight` maps a request's identity to
+        # its live flight; `_lead_tasks` holds the leader tasks so they are never collected
+        # mid-request and so `close()` can stop them. `merged_requests` counts the calls
+        # that joined a flight instead of sending their own request (diagnostic; never reset).
+        self._inflight: Dict[Tuple[str, str], _Flight] = {}
+        self._lead_tasks: Set["asyncio.Task[None]"] = set()
+        self.merged_requests: int = 0
 
     async def _get_client(self) -> httpx.AsyncClient:
         """Get or create the persistent AsyncClient with connection pooling."""
@@ -195,10 +277,49 @@ class FMPClient:
         return self._client
 
     async def close(self):
-        """Close the persistent HTTP client. Call on app shutdown."""
+        """Close the persistent HTTP client. Call on app shutdown.
+
+        Merged-request leaders are cancelled and awaited FIRST: a leader still running after
+        the client closed would call `_get_client()`, which re-creates a client nothing ever
+        closes. Their waiters get `FMPUnavailableException` (the leader's cancel path).
+        """
+        await self._stop_lead_tasks()
         if self._client and not self._client.is_closed:
             await self._client.aclose()
             self._client = None
+
+    # Bound on how long `close()` waits for cancelled leaders. A cancelled `client.get`
+    # unwinds at once; the bound only keeps a misbehaving one from hanging shutdown.
+    _LEAD_STOP_TIMEOUT_SECONDS = 5.0
+
+    async def _stop_lead_tasks(self) -> None:
+        """Cancel every merged-request leader on this loop and wait for it to finish."""
+        loop = asyncio.get_running_loop()
+        mine: List["asyncio.Task[None]"] = []
+        for task in list(self._lead_tasks):
+            if task.done():
+                continue
+            if task.get_loop() is not loop:
+                # Another (usually already closed) loop's task: it cannot be awaited here,
+                # and cancelling it on a closed loop raises. Its flight is ignored by every
+                # caller on this loop anyway (`_merged_request`).
+                logger.warning(
+                    "[fmp-merge] close(): leaving a leader task of another event loop (%s)",
+                    task.get_name(),
+                )
+                continue
+            task.cancel()
+            mine.append(task)
+        if mine:
+            _done, pending = await asyncio.wait(mine, timeout=self._LEAD_STOP_TIMEOUT_SECONDS)
+            if pending:
+                logger.warning(
+                    "[fmp-merge] close(): %d leader task(s) still running after %.0fs: %s",
+                    len(pending), self._LEAD_STOP_TIMEOUT_SECONDS,
+                    sorted(t.get_name() for t in pending),
+                )
+        self._lead_tasks.clear()
+        self._inflight.clear()
 
     # ── Retry config for transient upstream failures ────────────────
     # FMP's gateway intermittently returns 5xx (502/503/504) or drops the
@@ -300,13 +421,123 @@ class FMPClient:
         is *hidden* rather than half-working: no wasted call, no opaque HTTP error, and a
         message that names the package that would turn it back on. Nothing is deleted, so
         buying a package later re-enables the feature with a one-line manifest change.
+
+        And it is where identical concurrent requests MERGE (`_merged_request`). The licence
+        check runs for every caller BEFORE any join, so an unlicensed call never starts or
+        joins a flight; `request_failures` still counts once per CALLER whose request
+        failed, merged or not, because callers diff it around their own fetch.
         """
         self._raise_if_not_entitled(endpoint, params)
         try:
-            return await self._make_request_impl(endpoint, params)
+            if normalize_path(endpoint) in _NO_MERGE_PATHS:
+                return await self._make_request_impl(endpoint, dict(params or {}))
+            return await self._merged_request(endpoint, params)
         except Exception:
             self.request_failures += 1
             raise
+
+    async def _merged_request(
+        self,
+        endpoint: str,
+        params: Optional[Dict[str, Any]],
+    ) -> Any:
+        """Join the identical request already in flight, or lead a new one.
+
+        The leader runs as its OWN task (`_lead_request`), never in a caller's frame, and
+        every caller — the one that started it included — waits through `asyncio.shield`.
+        So a caller that gives up (a `wait_for` deadline, a closed screen) cancels only its
+        own wait: the request goes on for everyone else. Each caller gets its own copy of
+        the result (`_Flight.hand_out`), because callers mutate it.
+        """
+        try:
+            key = _merge_key(endpoint, params)
+        except Exception as e:  # noqa: BLE001 — a value httpx cannot encode: send it unmerged
+            # httpx raises the same way when it builds the URL, so the unmerged request
+            # fails exactly as it did before merging existed.
+            logger.debug("[fmp-merge] %s: params not mergeable (%s)", endpoint, type(e).__name__)
+            return await self._make_request_impl(endpoint, dict(params or {}))
+
+        loop = asyncio.get_running_loop()
+        flight = self._inflight.get(key)
+        if flight is None or flight.fut.get_loop() is not loop or flight.fut.done():
+            # A flight of another event loop (tests; a script's second `asyncio.run`) is
+            # never joined: its future cannot be awaited here.
+            flight = _Flight(loop.create_future())
+            self._inflight[key] = flight
+            task = loop.create_task(
+                self._lead_request(key, flight, endpoint, dict(params or {})),
+                name=f"fmp:{normalize_path(endpoint)}",
+            )
+            self._lead_tasks.add(task)
+            task.add_done_callback(
+                lambda t, key=key, flight=flight: self._lead_done(t, key, flight)
+            )
+        else:
+            flight.waiters += 1
+            self.merged_requests += 1
+            logger.debug("[fmp-merge] joined %s (waiters=%d)", endpoint, flight.waiters)
+            if self.merged_requests % _MERGE_LOG_EVERY == 0:
+                logger.info(
+                    "[fmp-merge] %d FMP requests merged into an identical one in flight",
+                    self.merged_requests,
+                )
+        value = await asyncio.shield(flight.fut)
+        return flight.hand_out(value)
+
+    async def _lead_request(
+        self,
+        key: Tuple[str, str],
+        flight: _Flight,
+        endpoint: str,
+        params: Dict[str, Any],
+    ) -> None:
+        """Run one merged request and settle its shared future on EVERY exit.
+
+        A failure is handed to every caller through the future and is never kept: the
+        flight leaves `_inflight` here, so the next caller sends a fresh request.
+        """
+        try:
+            value = await self._make_request_impl(endpoint, params)
+        except asyncio.CancelledError:
+            fail_shared_future(
+                flight.fut,
+                FMPUnavailableException(f"FMP request to {endpoint} was cancelled"),
+            )
+            raise
+        except Exception as e:  # noqa: BLE001 — handed to every caller through the future
+            fail_shared_future(flight.fut, e)
+        else:
+            if not flight.fut.done():
+                flight.fut.set_result(value)
+        finally:
+            if self._inflight.get(key) is flight:
+                del self._inflight[key]
+
+    def _lead_done(
+        self,
+        task: "asyncio.Task[None]",
+        key: Tuple[str, str],
+        flight: _Flight,
+    ) -> None:
+        """The leader task's own completion: drop it, and settle a flight it never could.
+
+        A task cancelled before its first step (e.g. `close()` right after a request
+        started) never enters `_lead_request`'s body, so neither its `except` nor its
+        `finally` runs. Without this its waiters would hang and its key would stay
+        forever, so every later identical request would join a dead flight.
+        """
+        self._lead_tasks.discard(task)
+        if not flight.fut.done():
+            logger.warning(
+                "[fmp-merge] leader %s ended without settling its flight (cancelled=%s)",
+                task.get_name(), task.cancelled(),
+            )
+            fail_shared_future(
+                flight.fut,
+                FMPUnavailableException(f"FMP request to {key[0]} was cancelled"),
+            )
+        if self._inflight.get(key) is flight:
+            del self._inflight[key]
 
     async def _make_request_impl(
         self,

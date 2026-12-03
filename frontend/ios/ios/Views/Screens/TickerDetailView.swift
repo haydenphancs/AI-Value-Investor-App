@@ -419,6 +419,28 @@ struct TickerDetailView: View {
                     onWebsiteTap: viewModel.handleWebsiteTap,
                     onRelatedTickerTap: viewModel.handleRelatedTickerTap
                 )
+            } else if let snapshot = viewModel.snapshotOverview {
+                // This account's last overview of the ticker, from the device, while the live
+                // one loads (or after it failed). Every quote-derived figure is withheld ("—")
+                // and the label says how old the rest is: never a stale price shown as live.
+                VStack(spacing: 0) {
+                    snapshotNotice(
+                        viewModel.snapshotLabel(.overview),
+                        pendingNote: "Live prices are loading.",
+                        failureMessage: viewModel.errorMessage,
+                        onRetry: { viewModel.loadTickerData() }
+                    )
+                    .padding(.horizontal, AppSpacing.lg)
+                    .padding(.top, AppSpacing.lg)
+                    TickerDetailOverviewContent(
+                        tickerData: snapshot,
+                        onDeepResearchTap: {
+                            handleDeepResearchTap()
+                        },
+                        onWebsiteTap: viewModel.handleWebsiteTap,
+                        onRelatedTickerTap: viewModel.handleRelatedTickerTap
+                    )
+                }
             } else if let errorMessage = viewModel.errorMessage {
                 // Settled and failed. Without this the Overview tab body was blank —
                 // indistinguishable from "still loading" and from "no data exists".
@@ -439,13 +461,25 @@ struct TickerDetailView: View {
                 onArticleTap: { article in viewModel.handleNewsArticleTap(article) },
                 onExternalLinkTap: { article in viewModel.handleNewsExternalLink(article) },
                 onRelatedTickerTap: { ticker in viewModel.handleNewsTickerTap(ticker) },
-                onLoadMore: { viewModel.loadMoreNews() }
+                onLoadMore: { viewModel.loadMoreNews() },
+                // A failed fetch with nothing on screen is a failure card with a retry,
+                // never "No News Available".
+                loadFailureMessage: viewModel.newsError,
+                onRetry: { Task { await viewModel.retryNews() } }
             )
             // Enrichment is deferred to here: this view is in the tree only when
             // the News tab is selected, so AI spend happens when news is read,
             // not on every ticker open.
             .onAppear { viewModel.newsTabAppeared() }
         case .analysis:
+            snapshotNotice(
+                viewModel.analysisSnapshotLabel, pendingNote: "Refreshing.",
+                failureMessage: viewModel.snapshotRefreshFailed([.analyst, .technical])
+                    ? Self.snapshotRefreshFailedMessage : nil,
+                onRetry: { Task { await viewModel.retryAnalysisRefresh() } }
+            )
+                .padding(.horizontal, AppSpacing.lg)
+                .padding(.top, AppSpacing.lg)
             TickerAnalysisContent(
                 analystRatingsData: viewModel.analystRatingsData,
                 sentimentAnalysisData: viewModel.sentimentAnalysisData,
@@ -455,10 +489,12 @@ struct TickerDetailView: View {
                 valuationPriceHistory: viewModel.valuationPriceHistory,
                 valuationPriceHistoryLabel: viewModel.valuationPriceHistoryLabel,
                 // Two sources feed the closes: earnings' daily history, else the 13F payload's
-                // (holders). The Financials fetches now settle in their own group, ahead of
-                // holders, so "no history" is only a verdict once holders has settled too.
-                isValuationPriceHistoryLoading: !viewModel.isFinancialsLoaded
-                    || (viewModel.valuationPriceHistory.isEmpty && !viewModel.isHoldersLoaded),
+                // (holders). The spinner waits for THOSE two only, never for all six
+                // Financials sections; "no history" is a verdict once both have settled.
+                isValuationPriceHistoryLoading: viewModel.isValuationPriceHistoryLoading,
+                // The tabs no longer wait for the overview: hold the Valuation card's slot
+                // until it lands, so it does not pop in above cards already on screen.
+                isValuationSnapshotLoading: viewModel.isValuationSnapshotPending,
                 isAnalystLoaded: viewModel.isAnalystLoaded,
                 isSentimentLoaded: viewModel.isSentimentLoaded,
                 isTechnicalLoaded: viewModel.isTechnicalLoaded,
@@ -484,6 +520,14 @@ struct TickerDetailView: View {
             // guards on its own state).
             .onAppear { viewModel.fetchTechnicalAnalysisDetail() }
         case .financials:
+            snapshotNotice(
+                viewModel.financialsSnapshotLabel, pendingNote: "Refreshing.",
+                failureMessage: viewModel.snapshotRefreshFailed(TickerDetailSnapshotPart.financialSections)
+                    ? Self.snapshotRefreshFailedMessage : nil,
+                onRetry: { Task { await viewModel.retryFinancials() } }
+            )
+                .padding(.horizontal, AppSpacing.lg)
+                .padding(.top, AppSpacing.lg)
             TickerFinancialsContent(
                 earningsData: viewModel.earningsData,
                 growthData: viewModel.growthData,
@@ -492,14 +536,15 @@ struct TickerDetailView: View {
                 revenueBreakdownData: viewModel.revenueBreakdownData,
                 healthCheckData: viewModel.healthCheckData,
                 isLoaded: viewModel.isFinancialsLoaded,
-                // A Financials fetch failure first; else the overview failure that made the
-                // load stop before the six fetches ever ran.
-                loadFailureMessage: viewModel.financialsError ?? viewModel.errorMessage,
+                // The Financials fetches' own failure only: the six always run (never behind
+                // the overview), so the overview's failure says nothing about this tab.
+                loadFailureMessage: viewModel.financialsError,
                 failedSectionNames: viewModel.financialsFailedSections,
-                isRetrying: viewModel.isLoading || viewModel.isRetryingFinancials,
+                isRetrying: viewModel.isRetryingFinancials,
+                // Each section's slot shows a skeleton until ITS fetch answers.
+                pendingSections: viewModel.pendingFinancialsSections,
                 // The six Financials fetches only — NOT `loadTickerData()`, which joins a load
-                // still busy with holders / technical / news and so did nothing at all. The
-                // VM falls back to the whole load only when the overview itself failed.
+                // still busy with holders / technical / news and so did nothing at all.
                 onRetry: { Task { await viewModel.retryFinancials() } },
                 onEarningsDetailTap: viewModel.handleEarningsDetail,
                 onGrowthDetailTap: viewModel.handleGrowthDetail,
@@ -515,6 +560,14 @@ struct TickerDetailView: View {
             )
         case .holders:
             if let holdersData = viewModel.holdersData {
+                snapshotNotice(
+                    viewModel.snapshotLabel(.holders), pendingNote: "Refreshing.",
+                    failureMessage: viewModel.snapshotRefreshFailed([.holders])
+                        ? Self.snapshotRefreshFailedMessage : nil,
+                    onRetry: { Task { await viewModel.reloadHolders() } }
+                )
+                    .padding(.horizontal, AppSpacing.lg)
+                    .padding(.top, AppSpacing.lg)
                 TickerHoldersContent(
                     holdersData: holdersData,
                     initialActivitiesTab: viewModel.initialHoldersSection
@@ -528,6 +581,33 @@ struct TickerDetailView: View {
                 holdersUnavailableContent(
                     message: viewModel.holdersError
                         ?? "Ownership data isn't available for this symbol."
+                )
+            }
+        }
+    }
+
+    /// The notice's failure line when a tab's live refresh failed under a snapshot card.
+    private static let snapshotRefreshFailedMessage = "Couldn\u{2019}t refresh."
+
+    /// The label over a part painted from the on-device snapshot: when it is from, and
+    /// either that the live answer is on its way or, after a failed refresh, the failure
+    /// with a retry. Nothing at all when `label` is nil (the part is live).
+    @ViewBuilder
+    private func snapshotNotice(
+        _ label: String?, pendingNote: String,
+        failureMessage: String? = nil, onRetry: (() -> Void)? = nil
+    ) -> some View {
+        if let label {
+            if let failureMessage {
+                InlineRetryNotice(
+                    message: "\(failureMessage) Showing what this screen last loaded (\(label)).",
+                    onRetry: onRetry
+                )
+            } else {
+                InlineRetryNotice(
+                    message: "\(label). \(pendingNote)",
+                    systemImage: "clock",
+                    iconColor: AppColors.textMuted
                 )
             }
         }

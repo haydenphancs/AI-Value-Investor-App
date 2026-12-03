@@ -22,9 +22,11 @@ struct PerformanceItem: View {
                 .foregroundColor(AppColors.textMuted)
 
             // Percentage change
+            // A withheld period (painted from the on-device snapshot) reads "—" in muted ink:
+            // no sign, no gain/loss hue for a return it does not show.
             Text(period.formattedChange)
                 .font(AppTypography.bodySmallEmphasis)
-                .foregroundColor(color)
+                .foregroundColor(period.valueWithheld ? AppColors.textMuted : color)
 
             // Benchmark comparison (only shown when data exists)
             if let vsText = period.formattedVsMarket {
@@ -44,7 +46,8 @@ struct PerformanceItem: View {
         .padding(.horizontal, AppSpacing.md)
         .background(
             RoundedRectangle(cornerRadius: AppCornerRadius.small)
-                .fill(color.opacity(0.1))
+                // Opaque and neutral while withheld: no gain/loss hue behind the "—".
+                .fill(period.valueWithheld ? AppColors.cardBackgroundLight : color.opacity(0.1))
         )
     }
 }

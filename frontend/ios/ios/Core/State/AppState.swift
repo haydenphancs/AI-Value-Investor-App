@@ -413,6 +413,8 @@ final class AppState {
             let accountSnapshotOwner = storedCredentialSubject(of: launchToken)
             UpdatesFeedSnapshotStore.shared.bindLaunchOwner(ownerUserId: accountSnapshotOwner)
             TrackingSnapshotStore.shared.bindLaunchOwner(ownerUserId: accountSnapshotOwner)
+            // The stock detail screen's per-ticker snapshots, on the same rule.
+            TickerDetailSnapshotStore.shared.bindLaunchOwner(ownerUserId: accountSnapshotOwner)
 
             // Load the stored account's last Home dashboard BEFORE the restore runs.
             //
@@ -822,6 +824,7 @@ final class AppState {
         // The Updates and Tracking snapshots follow the same rule, at the same moment.
         UpdatesFeedSnapshotStore.shared.bindOwner(profile.id)
         TrackingSnapshotStore.shared.bindOwner(profile.id)
+        TickerDetailSnapshotStore.shared.bindOwner(profile.id)
         // Push the tier to the audio engines. They are services, not views, so they cannot
         // read `@Environment(AppState.self)` — and the gate has to live at the engines
         // because Journey narrates from `.onAppear` with no button to guard. One assignment
@@ -1016,6 +1019,7 @@ final class AppState {
             // Same trap for the Updates and Tracking snapshots: re-bound here, synchronously.
             UpdatesFeedSnapshotStore.shared.bindOwner(userId)
             TrackingSnapshotStore.shared.bindOwner(userId)
+            TickerDetailSnapshotStore.shared.bindOwner(userId)
         }
         lastAuthenticatedUserId = userId
 
@@ -1702,6 +1706,9 @@ final class AppState {
         // with shares and values, in Library/Caches. Same rule as Home's: unbind and delete.
         UpdatesFeedSnapshotStore.shared.clearForEndedSession()
         TrackingSnapshotStore.shared.clearForEndedSession()
+        // The stock detail snapshots: per ticker, the ended account's last overview,
+        // Financials, plan-shaped Holders and Analysis. Same rule: unbind and delete.
+        TickerDetailSnapshotStore.shared.clearForEndedSession()
         // Sign in with Apple's pending name and account link (SOC-04/05) are device-global too —
         // Keychain items with no Caydex user in their key. Left behind, a person's name and Apple
         // user id would stay on this phone after their session ended (auth.md §7).

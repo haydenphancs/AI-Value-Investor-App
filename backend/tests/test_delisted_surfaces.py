@@ -146,7 +146,7 @@ def _stub_full_overview(monkeypatch, svc, *, fund_profile, fresh_quote):
         return []
 
     class _NoSnapshot:
-        async def _none(self, ticker):
+        async def _none(self, ticker, **_kw):
             return None
         get_profitability_snapshot = _none
         get_growth_snapshot = _none

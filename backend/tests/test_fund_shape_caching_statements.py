@@ -248,7 +248,8 @@ async def test_a_fund_empty_card_is_persisted_once_with_the_marker_and_served_fr
     again = await svc.get_revenue_breakdown("VB")
     assert fmp.calls == [], "a Tier-2 hit must not touch FMP"
     assert again.degraded == ["income_statement_empty"]
-    assert again.model_dump() == r.model_dump(), "the marker must never reach the model"
+    assert again.model_dump(exclude={"as_of"}) == r.model_dump(exclude={"as_of"}), \
+        "the marker must never reach the model"
     assert _fund_shape_logs(caplog, "revenue_breakdown_read")
 
 

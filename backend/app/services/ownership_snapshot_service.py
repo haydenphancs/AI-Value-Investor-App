@@ -63,13 +63,24 @@ _SNAPSHOT_PAYLOAD_VERSION = 5
 _VERSION_KEY = "_schema_v"
 
 
+# Keys whose Tier-1 entry lives SHORTER than `_CACHE_TTL`: a snapshot computed from a
+# stale-served holders row (`holders_service.STALE_ROW_STATUS`), kept under its OWN key
+# (`_stale_key`) that only an ``allow_stale`` caller reads, and only for a minute — never
+# under the shared key, in the in-flight future or in Supabase, so a strict caller (chat)
+# never receives it. Kept beside `_cache` (not in its tuples) so every existing reader of
+# `_cache` is unchanged.
+_STALE_HOLDERS_CACHE_TTL = 60
+_short_ttl: Dict[str, float] = {}
+
+
 def _cache_get(key: str) -> Optional[Any]:
     entry = _cache.get(key)
     if entry is None:
         return None
     ts, value = entry
-    if time.time() - ts > _CACHE_TTL:
+    if time.time() - ts > _short_ttl.get(key, _CACHE_TTL):
         del _cache[key]
+        _short_ttl.pop(key, None)
         return None
     return value
 
@@ -83,16 +94,58 @@ def _cache_get(key: str) -> Optional[Any]:
 _CACHE_MAX_ENTRIES = 1024
 
 
-def _cache_set(key: str, value: Any) -> None:
+def _cache_set(key: str, value: Any, ttl: Optional[float] = None) -> None:
     _cache.pop(key, None)
     _cache[key] = (time.time(), value)
+    if ttl is None:
+        _short_ttl.pop(key, None)
+    else:
+        _short_ttl[key] = ttl
     if len(_cache) > _CACHE_MAX_ENTRIES:
         for _old in list(_cache.keys())[: len(_cache) - _CACHE_MAX_ENTRIES]:
             _cache.pop(_old, None)
+            _short_ttl.pop(_old, None)
 
 
 # ── In-flight deduplication ───────────────────────────────────────
 _inflight: Dict[str, asyncio.Future] = {}
+
+#: `holders_service.STALE_ROW_STATUS`, repeated here so this module keeps importing holders
+#: lazily (pinned equal by tests/test_stale_while_revalidate.py).
+_STALE_HOLDERS = "stale_row"
+
+
+def _stale_key(ticker: str) -> str:
+    """The Tier-1 key of a snapshot computed from a stale-served holders row."""
+    return f"ownership_snapshot_stale:{ticker}"
+
+
+# ── Build status, by identity ─────────────────────────────────────
+# What `get_ownership_snapshot_with_status` reports for the object it hands out: ``[]`` for a
+# clean build or a Supabase hit, the holders build's degraded sources for a degraded one, and
+# ``[_STALE_HOLDERS]`` for one computed from a stale-served holders row. The overview reads it
+# so a snapshot this service refused to persist never rides a cached / device-kept overview
+# (review 2026-12-03). Keyed by cache key, recorded for exactly one object (identity), as the
+# other snapshot services do; a served object with no record reports `_STATUS_UNKNOWN`.
+_STATUS_UNKNOWN = "status_unknown"
+_status_by_key: Dict[str, Tuple[Any, List[str]]] = {}
+_STATUS_MAX_ENTRIES = 1024
+
+
+def _note_status(key: str, value: Any, status: List[str]) -> None:
+    _status_by_key.pop(key, None)
+    _status_by_key[key] = (value, list(status))
+    if len(_status_by_key) > _STATUS_MAX_ENTRIES:
+        for _old in list(_status_by_key.keys())[: len(_status_by_key) - _STATUS_MAX_ENTRIES]:
+            _status_by_key.pop(_old, None)
+
+
+def _status_of(key: str, value: Any) -> Optional[List[str]]:
+    entry = _status_by_key.get(key)
+    if entry is None or entry[0] is not value:
+        return None
+    return list(entry[1])
+
 
 # ── Ticker validation ────────────────────────────────────────────
 _TICKER_RE = re.compile(r"^[A-Z]{1,5}(-[A-Z]{1,2})?$")
@@ -179,8 +232,28 @@ class OwnershipSnapshotService:
     def __init__(self):
         self.supabase = get_supabase()
 
-    async def get_ownership_snapshot(self, ticker: str) -> SnapshotItemResponse:
-        """Public entry point with two-tier caching and in-flight dedup."""
+    async def get_ownership_snapshot(
+        self, ticker: str, *, allow_stale: bool = False,
+    ) -> SnapshotItemResponse:
+        """Public entry point with two-tier caching and in-flight dedup.
+
+        ``allow_stale`` (the overview's ownership leg ONLY): after a strict Tier-2 miss, ask
+        holders for a stale-served row (`holders_service` SWR) rather than wait on a full
+        holders rebuild. A snapshot computed from such a row lives one minute under its OWN
+        key (`_stale_key`), is never persisted and never resolves the shared in-flight
+        future — every other caller (chat's ownership tool) keeps the strict path."""
+        snapshot, _status = await self.get_ownership_snapshot_with_status(
+            ticker, allow_stale=allow_stale,
+        )
+        return snapshot
+
+    async def get_ownership_snapshot_with_status(
+        self, ticker: str, *, allow_stale: bool = False,
+    ) -> Tuple[SnapshotItemResponse, List[str]]:
+        """`get_ownership_snapshot` plus the status of the object handed out: ``[]`` (a clean
+        build or a Supabase hit), the holders build's degraded sources, ``["stale_row"]`` for
+        a snapshot computed from a stale-served holders row, or ``["status_unknown"]`` (fail
+        closed) for a Tier-1 value with no record."""
         ticker = _validate_ticker(ticker)
         cache_key = f"ownership_snapshot:{ticker}"
 
@@ -188,19 +261,44 @@ class OwnershipSnapshotService:
         cached = _cache_get(cache_key)
         if cached is not None:
             logger.info(f"Ownership snapshot in-memory HIT for {ticker}")
-            return cached
+            return cached, self._recorded_status(cache_key, cached, ticker)
+        if allow_stale:
+            stale_key = _stale_key(ticker)
+            stale_cached = _cache_get(stale_key)
+            if stale_cached is not None:
+                logger.info(f"Ownership snapshot stale in-memory HIT for {ticker}")
+                status = _status_of(stale_key, stale_cached)
+                return stale_cached, status if status is not None else [_STALE_HOLDERS]
 
         # ── Tier 2: Supabase cache ──
         db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker)
         if db_cached is not None:
             logger.info(f"Ownership snapshot Supabase HIT for {ticker}")
             _cache_set(cache_key, db_cached)
-            return db_cached
+            _note_status(cache_key, db_cached, [])
+            return db_cached, []
+
+        # ── Stale-while-revalidate (opt-in) ──
+        if allow_stale:
+            result, holders_degraded = await self._compute_with_status(ticker, allow_stale=True)
+            if _STALE_HOLDERS in holders_degraded:
+                logger.info(
+                    "Ownership snapshot NOT persisted for %s — computed from a stale-served "
+                    "holders row (rebuilding in the background); in memory for %ds under "
+                    "its own key", ticker, _STALE_HOLDERS_CACHE_TTL,
+                )
+                _cache_set(_stale_key(ticker), result, ttl=_STALE_HOLDERS_CACHE_TTL)
+                _note_status(_stale_key(ticker), result, holders_degraded)
+                return result, list(holders_degraded)
+            # Holders handed back a real build (now in its own Tier 1): take the strict path,
+            # which reads it from there and persists only a complete one.
 
         # ── In-flight deduplication ──
         if cache_key in _inflight:
             logger.info(f"Ownership snapshot in-flight JOIN for {ticker}")
-            return await asyncio.shield(_inflight[cache_key])
+            joined = await asyncio.shield(_inflight[cache_key])
+            # The leader notes the status BEFORE resolving the future.
+            return joined, self._recorded_status(cache_key, joined, ticker)
 
         loop = asyncio.get_running_loop()
         future: asyncio.Future = loop.create_future()
@@ -214,6 +312,7 @@ class OwnershipSnapshotService:
             # source failed — e.g. the insider fetch, whose failure used to read as "no
             # insider activity") is served from the 5-minute tier only, so the next read
             # recomputes from a fresh build, the same rule holders applies to itself.
+            # (This leader asks holders STRICTLY, so a stale-served row never reaches it.)
             if holders_degraded:
                 logger.warning(
                     "Ownership snapshot NOT persisted for %s — holders build degraded (%s)",
@@ -225,9 +324,10 @@ class OwnershipSnapshotService:
                 )
 
             _cache_set(cache_key, result)
+            _note_status(cache_key, result, holders_degraded)
             if not future.done():
                 future.set_result(result)
-            return result
+            return result, list(holders_degraded)
         except asyncio.CancelledError:
             # CancelledError is a BaseException, NOT an Exception, so it skips the handler
             # below and used to leave this future unresolved forever — every joiner attached
@@ -242,6 +342,17 @@ class OwnershipSnapshotService:
             raise
         finally:
             _inflight.pop(cache_key, None)
+
+    @staticmethod
+    def _recorded_status(key: str, value: Any, ticker: str) -> List[str]:
+        status = _status_of(key, value)
+        if status is None:
+            logger.warning(
+                "Ownership snapshot status UNKNOWN for %s — reporting it degraded so it is "
+                "not kept in a long-lived cache", ticker,
+            )
+            return [_STATUS_UNKNOWN]
+        return status
 
     # ── Supabase helpers ──────────────────────────────────────────
 
@@ -306,13 +417,28 @@ class OwnershipSnapshotService:
     # ── Core computation ──────────────────────────────────────────
 
     async def _compute_with_status(
-        self, ticker: str
+        self, ticker: str, *, allow_stale: bool = False,
     ) -> Tuple[SnapshotItemResponse, List[str]]:
-        """The snapshot plus the holders build's degraded sources (``[]`` = complete)."""
+        """The snapshot plus the holders build's degraded sources (``[]`` = complete;
+        ``[STALE_ROW_STATUS]`` for a stale-served row, which the caller never persists).
+
+        ``allow_stale`` only from `get_ownership_snapshot`'s opt-in branch; the strict
+        leader keeps the call it always made."""
         from app.services.holders_service import get_holders_service
 
-        holders, degraded = await get_holders_service().get_holders_with_status(ticker)
-        return self._compute_from_holders(holders), degraded
+        holders, degraded = await (
+            get_holders_service().get_holders_with_status(ticker, allow_stale=True)
+            if allow_stale
+            else get_holders_service().get_holders_with_status(ticker)
+        )
+        built_at = None
+        if _STALE_HOLDERS in degraded:
+            # Stamped with the stored holders row's own build time, never "now": the card's
+            # "Updated on" must not call a row up to 72 h old today's (review 2026-12-03).
+            from app.services._stale_while_revalidate import parse_cached_at
+
+            built_at = parse_cached_at(getattr(holders, "as_of", None))
+        return self._compute_from_holders(holders, built_at=built_at), degraded
 
     async def _compute(self, ticker: str) -> SnapshotItemResponse:
         """Reuse HoldersService (Holders tab) to get exact same data the user sees."""
@@ -321,7 +447,9 @@ class OwnershipSnapshotService:
         holders = await get_holders_service().get_holders(ticker)
         return self._compute_from_holders(holders)
 
-    def _compute_from_holders(self, holders: Any) -> SnapshotItemResponse:
+    def _compute_from_holders(
+        self, holders: Any, *, built_at: Optional[datetime] = None,
+    ) -> SnapshotItemResponse:
 
         # Extract shareholder breakdown. An UNKNOWN institutional figure (implausible
         # 13F aggregate, no plausible fallback) arrives as 0.0 + `institutions_unknown`;
@@ -402,7 +530,7 @@ class OwnershipSnapshotService:
             rating=rating,
             metrics=metrics,
             full_report_available=True,
-            computed_at=snapshot_build_time(),
+            computed_at=snapshot_build_time(built_at),
         )
 
     def _compute_rating(

@@ -305,7 +305,7 @@ def test_on_the_analysis_tab_the_chart_sits_under_the_caydex_row_only():
     assert "CaydexFairValueRangeChart" not in body[split:], "never under FMP's row"
     td = _code(_TD_VIEW)
     assert "valuationPriceHistory: viewModel.valuationPriceHistory" in td
-    assert "isValuationPriceHistoryLoading: !viewModel.isFinancialsLoaded" in td
+    assert "isValuationPriceHistoryLoading: viewModel.isValuationPriceHistoryLoading" in td
 
 
 def test_the_valuation_info_sheet_describes_the_model_actually_shown():

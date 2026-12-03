@@ -1416,7 +1416,7 @@ async def test_a_failed_annual_leg_beside_a_trimmed_q4_adds_no_reason(failure):
         _TenK(cf_until="2025-09-30", **failure)
     )._build_signal_of_confidence("CRWV")
     assert degraded == ["cash_flow_row"], failure
-    assert resp.model_dump(exclude={"degraded"}) == healthy.model_dump(exclude={"degraded"})
+    assert resp.model_dump(exclude={"degraded", "as_of"}) == healthy.model_dump(exclude={"degraded", "as_of"})
     out = SimpleNamespace(ticker="CRWV", signal_of_confidence=resp, degraded_sections=[])
     _refuse_degraded_financials(out)
     assert out.signal_of_confidence is resp and out.degraded_sections == [], \
@@ -1509,7 +1509,7 @@ async def test_a_failed_annual_leg_that_could_change_nothing_is_cached(case, fai
     out, writes = await _persisted(_wire(_r6_window(case, failure)), monkeypatch)
     assert out.degraded == [] and writes, \
         f"{case} / {failure}: a build the annual figure could not change was held out of the cache"
-    assert out.model_dump(exclude={"degraded"}) == healthy.model_dump(exclude={"degraded"})
+    assert out.model_dump(exclude={"degraded", "as_of"}) == healthy.model_dump(exclude={"degraded", "as_of"})
     assert not [r for r in caplog.records
                 if r.getMessage().startswith("[soc-annual-share-count-unavailable]")], \
         "no share-count warning for a count the annual figure could not change"
@@ -1668,7 +1668,7 @@ async def test_a_non_payer_whose_ratios_answer_is_not_a_list_is_not_persisted_ei
     out, writes = await _persisted(_wire(_FMP(ratios={"Error Message": "Limit Reach"})),
                                    monkeypatch)
     assert out.degraded == ["annual_ratios"] and writes == []
-    assert out.model_dump(exclude={"degraded"}) == healthy.model_dump(exclude={"degraded"})
+    assert out.model_dump(exclude={"degraded", "as_of"}) == healthy.model_dump(exclude={"degraded", "as_of"})
 
 
 @pytest.mark.asyncio
@@ -1682,6 +1682,6 @@ async def test_a_non_payer_whose_ratios_answer_is_empty_stays_cacheable(caplog, 
     caplog.set_level("WARNING")
     out, writes = await _persisted(_wire(_FMP(ratios=[])), monkeypatch)
     assert out.degraded == [] and writes, "an honest empty record was held out of the cache"
-    assert out.model_dump(exclude={"degraded"}) == healthy.model_dump(exclude={"degraded"})
+    assert out.model_dump(exclude={"degraded", "as_of"}) == healthy.model_dump(exclude={"degraded", "as_of"})
     assert not [r for r in caplog.records if r.getMessage().startswith("[soc-ratios-empty]")]
     assert _report_section(out) == (out, [])

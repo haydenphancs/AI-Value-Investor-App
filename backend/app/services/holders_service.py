@@ -20,6 +20,18 @@ import time
 from datetime import date, datetime, timezone, timedelta
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
+from app.services._stale_while_revalidate import (
+    KIND_HOLDERS,
+    STALE_MEMO_MAX_LARGE,
+    CachedRow,
+    StaleWhileRevalidate,
+    SwrPolicy,
+    Tier2Probe,
+    iso_utc,
+    note_probe,
+    read_cache_row_sync,
+    with_build_time,
+)
 from app.database import get_supabase
 from app.utils.inflight import fail_shared_future
 from app.integrations.fmp import (
@@ -568,6 +580,36 @@ def redact_congress(resp: HoldersResponse, tier_required: str) -> HoldersRespons
     })
 
 
+# ── Stale-while-revalidate (`_stale_while_revalidate`) ──────────
+# Opt-in for the Holders route and the overview's ownership leg only. A stored row is served
+# stale for up to 72 h, never across a 13F filing epoch (`latest_filed_13f_quarter`), never
+# degraded; the rebuild is the strict getter. A stale serve reports this status beside an
+# otherwise complete row, so a caller that FREEZES results (the ownership snapshot's 24 h
+# row) refuses to keep it, exactly as it refuses a degraded build.
+STALE_ROW_STATUS = "stale_row"
+_SWR = StaleWhileRevalidate(
+    SwrPolicy(
+        service="holders",
+        kind=KIND_HOLDERS,
+        is_degraded=lambda v: bool(_as_entry(v).degraded)
+        or bool(getattr(_as_entry(v).result, "degraded", None)),
+        earnings_bound=False,
+        filing_epoch=lambda dt: latest_filed_13f_quarter(dt),
+        fresh_ttl=timedelta(hours=_SUPABASE_CACHE_TTL_HOURS),
+        memo_max=STALE_MEMO_MAX_LARGE,  # a payload is hundreds of KB (Tier 1 holds 256)
+    ),
+    lambda: _inflight,
+    # A forced rebuild (`force_refresh`) leads under its own key; it rebuilds the same row,
+    # so it counts as "building" too — no second full holders fan-out beside it.
+    building_keys=lambda key: (key, _forced_flight_key(key)),
+)
+
+
+def _forced_flight_key(cache_key: str) -> str:
+    """The in-flight key a forced rebuild of ``cache_key`` (``holders:<T>``) leads under."""
+    return "holders-rebuild:" + cache_key.split(":", 1)[-1]
+
+
 class HoldersService:
     """Builds the HoldersData payload for a given ticker."""
 
@@ -578,7 +620,7 @@ class HoldersService:
     # ── Public API ────────────────────────────────────────────────
 
     async def get_holders_for_tier(
-        self, ticker: str, tier: Optional[str]
+        self, ticker: str, tier: Optional[str], *, allow_stale: bool = False,
     ) -> HoldersResponse:
         """The holders payload as ONE caller on ONE plan may see it.
 
@@ -588,17 +630,26 @@ class HoldersService:
         The route calls this instead, so the gate sits at one exit above every cache
         layer — the same split `whale_service` uses for its paid sections.
         """
-        resp = await self.get_holders(ticker)
+        # Strict callers keep the exact call they always made (a stub without the
+        # keyword keeps working); only the opt-in route passes it on.
+        resp = await (
+            self.get_holders(ticker, allow_stale=True) if allow_stale
+            else self.get_holders(ticker)
+        )
         if congress_holders_unlocked(tier):
             return resp
         return redact_congress(resp, required_tier_for_congress_holders(tier) or TIER_PRO)
 
-    async def get_holders(self, ticker: str) -> HoldersResponse:
-        result, _ = await self.get_holders_with_status(ticker)
+    async def get_holders(self, ticker: str, *, allow_stale: bool = False) -> HoldersResponse:
+        result, _ = await (
+            self.get_holders_with_status(ticker, allow_stale=True) if allow_stale
+            else self.get_holders_with_status(ticker)
+        )
         return result
 
     async def get_holders_with_status(
-        self, ticker: str, *, force_refresh: bool = False,
+        self, ticker: str, *, force_refresh: bool = False, allow_stale: bool = False,
+        _revalidate: bool = False,
     ) -> Tuple[HoldersResponse, List[str]]:
         """The holders payload and the critical sources that failed building it (``[]`` for
         a complete build, including every Supabase hit — only complete builds are persisted).
@@ -614,17 +665,62 @@ class HoldersService:
         newer than the cached build (`newer_insider_filing`). A forced build that comes back
         DEGRADED is returned to its caller but never replaces the 5-minute entry other readers
         get: a transient failure must not trade a good, older build for an empty one.
+
+        ``allow_stale`` (the Holders route and the ownership snapshot ONLY): after a strict
+        Tier-2 miss, serve the stored row if `_stale_while_revalidate.classify_row` allows it,
+        with the status ``[STALE_ROW_STATUS]``, and rebuild in the background. A stale value
+        never enters Tier 1. ``force_refresh`` wins over it quietly (a forced rebuild exists
+        to replace the stored row, never to serve it).
         """
         ticker = _validate_ticker(ticker)
+        if force_refresh:
+            allow_stale = False
         cache_key = f"holders:{ticker}"
-        flight_key = f"holders-rebuild:{ticker}" if force_refresh else cache_key
+        flight_key = _forced_flight_key(cache_key) if force_refresh else cache_key
 
         # Tier 1: in-memory
         cached = None if force_refresh else _cache_get(cache_key)
-        if cached is not None:
+        # A stale-allowed caller (and the background rebuild, `_revalidate`) looks past a
+        # degraded Tier-1 build to a good stored row / a fresh build.
+        if cached is not None and not (
+            (allow_stale or _revalidate) and _as_entry(cached).degraded
+        ):
             logger.info(f"Holders in-memory cache HIT for {ticker}")
             entry = _as_entry(cached)
             return entry.result, list(entry.degraded)
+
+        # Stale-while-revalidate (opt-in). The strict path reads Tier 2 inside the leader;
+        # this caller reads it first, so a fresh row is adopted exactly as the leader would —
+        # ONCE: the stale read decodes the same download (`Tier2Probe`), and a leader this
+        # caller then becomes skips its own Tier-2 read (`tier2_checked`).
+        tier2_checked = False
+        if allow_stale:
+            rebuild = lambda: self._swr_rebuild(ticker)  # noqa: E731
+            memo_row = _SWR.serve_memo(cache_key, rebuild)
+            if memo_row is not None:
+                return memo_row.value, [STALE_ROW_STATUS]
+            if cached is not None and _SWR.recently_expired(cache_key):
+                # A degraded Tier-1 build, and the stored row found unservable within the
+                # minute: answer as a strict caller would, with no Supabase read.
+                entry = _as_entry(cached)
+                return entry.result, list(entry.degraded)
+            probe = Tier2Probe()
+            db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker, probe)
+            if db_cached is not None:
+                logger.info(f"Holders Supabase cache HIT for {ticker}")
+                _cache_set(cache_key, _HoldersEntry(db_cached, ()))
+                return db_cached, []
+            tier2_checked = probe.seen
+            stale = await _SWR.serve(
+                cache_key,
+                lambda: asyncio.to_thread(self._read_cache_row, ticker, probe),
+                rebuild,
+            )
+            if stale is not None:
+                return stale.value, [STALE_ROW_STATUS]
+            if cached is not None:  # the degraded Tier-1 build, as a strict caller gets
+                entry = _as_entry(cached)
+                return entry.result, list(entry.degraded)
 
         # In-flight dedup
         if flight_key in _inflight:
@@ -644,9 +740,11 @@ class HoldersService:
         _inflight[flight_key] = future
 
         try:
-            # Tier 2: Supabase persistent cache
+            # Tier 2: Supabase persistent cache — skipped by a forced rebuild, by this
+            # caller when it has just read the row (`tier2_checked`), and by the background
+            # rebuild, whose caller has just found the row not fresh (`_revalidate`).
             db_cached = (
-                None if force_refresh
+                None if (force_refresh or tier2_checked or _revalidate)
                 else await asyncio.to_thread(self._check_supabase_cache, ticker)
             )
             if db_cached is not None:
@@ -663,6 +761,7 @@ class HoldersService:
             else:
                 logger.info(f"Holders cache MISS for {ticker} — fetching from FMP")
             result, degraded = await self._build_holders(ticker)
+            result = with_build_time(result, degraded=list(degraded))
             entry = _HoldersEntry(result, tuple(degraded))
             if force_refresh and degraded:
                 logger.warning(
@@ -720,9 +819,19 @@ class HoldersService:
                 # "Future exception was never retrieved" on GC.
                 future.exception()
 
+    async def _swr_rebuild(self, ticker: str) -> _HoldersEntry:
+        """The background rebuild: the STRICT getter, as an entry so the SWR helper can tell
+        a degraded build (kept out of the 24 h row by the leader) from a complete one.
+        ``_revalidate`` looks past a degraded Tier-1 build, which would otherwise answer
+        the rebuild instantly and spend its cooldown with nothing fetched."""
+        result, degraded = await self.get_holders_with_status(ticker, _revalidate=True)
+        return _HoldersEntry(result, tuple(degraded))
+
     # ── Supabase cache helpers ────────────────────────────────────
 
-    def _check_supabase_cache(self, ticker: str) -> Optional[HoldersResponse]:
+    def _check_supabase_cache(
+        self, ticker: str, probe: Optional[Tier2Probe] = None,
+    ) -> Optional[HoldersResponse]:
         try:
             row = (
                 self.supabase.table("holders_cache")
@@ -731,11 +840,13 @@ class HoldersService:
                 .limit(1)
                 .execute()
             )
+            note_probe(probe, row.data)  # the stale read reuses this download
             if not row.data:
                 return None
 
             entry = row.data[0]
             cached_at_str = entry.get("cached_at", "")
+            cached_at = None
             if cached_at_str:
                 cached_at = datetime.fromisoformat(
                     cached_at_str.replace("Z", "+00:00")
@@ -748,29 +859,53 @@ class HoldersService:
                     )
                     return None
 
-            response_json = entry.get("response_json")
-            if response_json:
-                response_json = dict(response_json)
-                version = response_json.pop(_VERSION_KEY, None)
-                if version != _HOLDERS_PAYLOAD_VERSION:
-                    logger.info(
-                        "Holders Supabase cache STALE for %s (payload_version=%s, want %s)",
-                        ticker, version, _HOLDERS_PAYLOAD_VERSION,
-                    )
-                    return None
-                result = HoldersResponse(**response_json)
-                # Validate hedge fund flow data — reject one-sided cached data
-                if self._has_one_sided_hedge_fund_data(result):
-                    logger.info(
-                        f"Holders Supabase cache STALE for {ticker} "
-                        f"(one-sided hedge fund flow data detected)"
-                    )
-                    return None
-                return result
-            return None
+            return self._decode_cache_entry(ticker, entry, cached_at)
         except Exception as e:
             logger.warning(f"Holders Supabase cache check failed for {ticker}: {e}")
             return None
+
+    def _decode_cache_entry(
+        self, ticker: str, entry: Dict[str, Any], cached_at: Optional[datetime],
+    ) -> Optional[HoldersResponse]:
+        """The CONTENT gates of a stored row (no freshness check), shared by the strict
+        `_check_supabase_cache` and the stale-while-revalidate read. May raise: both callers
+        wrap it. ``as_of`` is the row's ``cached_at``; ``degraded`` is ``[]`` (only complete
+        builds are persisted)."""
+        response_json = entry.get("response_json")
+        if response_json:
+            response_json = dict(response_json)
+            version = response_json.pop(_VERSION_KEY, None)
+            if version != _HOLDERS_PAYLOAD_VERSION:
+                logger.info(
+                    "Holders Supabase cache STALE for %s (payload_version=%s, want %s)",
+                    ticker, version, _HOLDERS_PAYLOAD_VERSION,
+                )
+                return None
+            response_json["as_of"] = iso_utc(cached_at) if cached_at is not None else None
+            response_json["degraded"] = []
+            result = HoldersResponse(**response_json)
+            # Validate hedge fund flow data — reject one-sided cached data
+            if self._has_one_sided_hedge_fund_data(result):
+                logger.info(
+                    f"Holders Supabase cache STALE for {ticker} "
+                    f"(one-sided hedge fund flow data detected)"
+                )
+                return None
+            return result
+        return None
+
+    def _read_cache_row(
+        self, ticker: str, probe: Optional[Tier2Probe] = None,
+    ) -> Optional[CachedRow]:
+        """The stale-while-revalidate read: the strict query and content gates, no freshness
+        gate (a row with no ``cached_at`` is never served stale). Synchronous — call via
+        asyncio.to_thread()."""
+        return read_cache_row_sync(
+            self.supabase, service="holders", table="holders_cache",
+            columns="response_json, cached_at", ticker=ticker,
+            decode=lambda entry, cached_at: self._decode_cache_entry(ticker, entry, cached_at),
+            probe=probe,
+        )
 
     @staticmethod
     def _has_one_sided_hedge_fund_data(result: HoldersResponse) -> bool:

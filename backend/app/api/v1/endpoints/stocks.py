@@ -15,6 +15,7 @@ import logging
 import math
 import re
 
+from app.core.client_app_version import capture_client_app_version, client_is_at_least
 from app.integrations.coingecko import SYMBOL_TO_COINGECKO_ID
 from app.services.crypto_names import CRYPTO_NAMES
 from app.integrations.fmp import get_fmp_client, FMPClient, FMPException
@@ -722,13 +723,10 @@ async def get_stock_details(ticker: str):
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Stock detail failed for {ticker}: {e}", exc_info=True)
-        # Surface known upstream failures (FMP rate-limit/unavailable, ticker-not-found)
-        # via the structured APIErrorResponse contract iOS decodes; only fall through
-        # to a generic 502 for genuinely-unexpected errors.
-        if (resp := upstream_error_response(e, ticker=ticker, step="stock_detail")) is not None:
-            return resp
-        raise HTTPException(status_code=502, detail="Stock data service unavailable")
+        # The typed APIErrorResponse for every failure (invariant #3): a known upstream code
+        # keeps its own copy, anything else a typed body iOS does not retry blind. The
+        # helper logs (an unexpected error with its stack).
+        return _detail_error_response(e, ticker=ticker, step="stock_detail")
 
 
 @router.get("/{ticker}/overview", response_model=StockOverviewResponse)
@@ -765,13 +763,7 @@ async def get_stock_overview(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Stock overview failed for {ticker}: {e}", exc_info=True)
-        if (resp := upstream_error_response(e, ticker=ticker, step="overview")) is not None:
-            return resp
-        raise HTTPException(
-            status_code=502,
-            detail=f"Stock overview service unavailable for {ticker}",
-        )
+        return _detail_error_response(e, ticker=ticker, step="overview")
 
 
 @router.get("/{ticker}/overview/core", response_model=StockOverviewCoreResponse)
@@ -801,13 +793,7 @@ async def get_stock_overview_core(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Stock overview core failed for {ticker}: {e}", exc_info=True)
-        if (resp := upstream_error_response(e, ticker=ticker, step="overview_core")) is not None:
-            return resp
-        raise HTTPException(
-            status_code=502,
-            detail=f"Stock overview core service unavailable for {ticker}",
-        )
+        return _detail_error_response(e, ticker=ticker, step="overview_core")
 
 
 @router.get("/{ticker}/quote")
@@ -894,10 +880,7 @@ async def get_stock_quote(ticker: str):
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Stock quote failed for {ticker}: {e}", exc_info=True)
-        if (resp := upstream_error_response(e, ticker=ticker, step="quote")) is not None:
-            return resp
-        raise HTTPException(status_code=502, detail="Quote service unavailable")
+        return _detail_error_response(e, ticker=ticker, step="quote")
 
 
 @router.get("/{ticker}/fundamentals")
@@ -1117,15 +1100,9 @@ async def get_stock_news(
         service = get_news_cache_service()
         feed = await service.get_ticker_news(symbol, limit)
     except Exception as e:
-        logger.error(
-            f"Stock news failed for {symbol}: {type(e).__name__}: {e}", exc_info=True
-        )
-        # Surface a known upstream failure (e.g. FMP_RATE_LIMITED) via the structured
-        # {error_code,message,user_message} contract (invariant #3); keep the generic
-        # 500 only for a truly-unexpected error.
-        if (resp := upstream_error_response(e, ticker=symbol, step="news")) is not None:
-            return resp
-        raise HTTPException(status_code=500, detail="News service unavailable")
+        # A known upstream failure (e.g. FMP_RATE_LIMITED) keeps its code; anything else is a
+        # typed body too, never a bare 500 (invariant #3). The helper logs.
+        return _detail_error_response(e, ticker=symbol, step="news")
 
     return news_feed_from_payload(feed, ticker=symbol)
 
@@ -1205,11 +1182,7 @@ async def get_analyst_analysis(ticker: str):
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Analyst analysis failed for {ticker}: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=502,
-            detail=f"Analyst analysis service unavailable for {ticker}",
-        )
+        return _detail_error_response(e, ticker=ticker, step="analyst")
 
 
 # ── Financials tab endpoints (earnings, growth, profit power, health check, ──
@@ -1235,6 +1208,41 @@ _FINANCIALS_SECTION_NAMES: Dict[str, str] = {
 _INVALID_TICKER_PREFIX = "Invalid ticker symbol"
 
 
+#: The other stock-detail routes that answer with the same typed body (2026-12-03): their
+#: bare-string 502s were auto-retried twice by iOS (`APIClient` retries a `.serverError`
+#: it cannot decode), so one cold failure of `/overview` cost up to THREE full cold builds
+#: while every tab waited on it.
+_DETAIL_SECTION_NAMES: Dict[str, str] = {
+    "overview": "this stock's overview",
+    "overview_core": "this stock's price",
+    "quote": "this stock's quote",
+    "analyst": "analyst ratings",
+    "holders": "holders",
+    "sentiment": "market sentiment",
+    # Fired at t0 beside /overview since the parallel detail load (2026-12-03): a bare 5xx
+    # here cost two blind iOS retries during the cold open, too.
+    "stock_detail": "this stock",
+    "news": "news for this stock",
+    "chart-events": "chart events",
+    "technical_analysis": "technical analysis",
+    "technical_analysis_detail": "technical analysis",
+}
+
+
+#: The first app version that keeps a stale-served detail section only ~60 s
+#: (`ServerBuildTime.cacheCap`, which reads `as_of`). 1.03 / 1.04 keep every Holders 200 for
+#: 24 h and every Financials 200 for 30 min, so a row served stale (holders up to 72 h old)
+#: would sit on their screen for that long while the rebuild landed seconds later (review
+#: 2026-12-03). They keep the strict path. FAIL CLOSED (`client_is_at_least`): no header or
+#: an unreadable one is strict too. Raise it if the as_of cap ships in a later version.
+DETAIL_STALE_MIN_APP_VERSION = "1.05"
+
+
+def _detail_allow_stale() -> bool:
+    """Whether THIS request's caller may be served a stale detail section."""
+    return client_is_at_least(DETAIL_STALE_MIN_APP_VERSION)
+
+
 def _financials_error_response(exc: Exception, *, ticker: str, step: str) -> JSONResponse:
     """The `APIErrorResponse` body for a failed Financials build (invariant #3).
 
@@ -1243,9 +1251,20 @@ def _financials_error_response(exc: Exception, *, ticker: str, step: str) -> JSO
     retry a full uncached cold FMP fan-out) and the tab could never say why. A typed body is
     not auto-retried; the Financials tab now owns the retry (its failure card / notice).
     """
+    return _detail_error_response(exc, ticker=ticker, step=step, log_tag="financials")
+
+
+def _detail_error_response(
+    exc: Exception, *, ticker: str, step: str, log_tag: str = "stock-detail"
+) -> JSONResponse:
+    """The typed `APIErrorResponse` for any failed stock-detail route (invariant #3).
+
+    Shared by the six Financials handlers (through `_financials_error_response`) and by
+    overview, overview core, quote, analyst, holders and sentiment.
+    """
     if isinstance(exc, ValueError) and str(exc).startswith(_INVALID_TICKER_PREFIX):
         # Stays a 400 (the route's long-standing status), now with a typed code.
-        logger.info("[financials] %s rejected %r: %s", step, ticker, exc)
+        logger.info("[%s] %s rejected %r: %s", log_tag, step, ticker, exc)
         return make_error_response(
             ErrorCode.TICKER_NOT_FOUND,
             status_code=400,
@@ -1257,21 +1276,21 @@ def _financials_error_response(exc: Exception, *, ticker: str, step: str) -> JSO
     if known is not None:
         # A classified upstream failure (FMP 429 / outage …): expected, no stack needed.
         logger.warning(
-            "[financials] %s failed for %s (upstream): %s: %s",
-            step, ticker, type(exc).__name__, exc,
+            "[%s] %s failed for %s (upstream): %s: %s",
+            log_tag, step, ticker, type(exc).__name__, exc,
         )
         return known
 
     logger.error(
-        "[financials] %s failed for %s (unexpected): %s: %s",
-        step, ticker, type(exc).__name__, exc,
+        "[%s] %s failed for %s (unexpected): %s: %s",
+        log_tag, step, ticker, type(exc).__name__, exc,
         exc_info=True,
     )
     _code, status_code = classify_exception(exc)
     # `error_body_from_exception` REDACTS before truncating (an httpx message can carry the
     # FMP key in its URL) — never build `message` / `details.underlying` from `str(exc)` here.
     body = error_body_from_exception(exc, ticker=ticker, step=step)
-    section = _FINANCIALS_SECTION_NAMES.get(step, "this section")
+    section = _FINANCIALS_SECTION_NAMES.get(step) or _DETAIL_SECTION_NAMES.get(step, "this section")
     body["user_message"] = f"We couldn't load {section} right now. Please try again."
     return JSONResponse(status_code=status_code, content=body)
 
@@ -1279,7 +1298,7 @@ def _financials_error_response(exc: Exception, *, ticker: str, step: str) -> JSO
 # ── Earnings endpoint ────────────────────────────────────────────
 
 @router.get("/{ticker}/earnings", response_model=EarningsResponse)
-async def get_earnings(ticker: str):
+async def get_earnings(ticker: str, _app_version: None = Depends(capture_client_app_version)):
     """
     Get quarterly earnings data (EPS & Revenue actuals vs estimates),
     price overlay, and next earnings date.
@@ -1287,7 +1306,7 @@ async def get_earnings(ticker: str):
     ticker = ticker.upper()
     try:
         service = get_earnings_service()
-        return await service.get_earnings(ticker)
+        return await service.get_earnings(ticker, allow_stale=_detail_allow_stale())
     except HTTPException:
         raise
     except Exception as e:
@@ -1300,12 +1319,15 @@ async def get_earnings(ticker: str):
 # draws them and iOS's DTO ignores them, so sending them was ~25 KB of dead weight per call.
 @router.get("/{ticker}/growth", response_model=GrowthResponse,
             response_model_exclude=set(GROWTH_CHAT_ONLY_SERIES))
-async def get_growth(ticker: str, _fanout: None = MarketFanoutRateLimit):
+async def get_growth(
+    ticker: str, _fanout: None = MarketFanoutRateLimit,
+    _app_version: None = Depends(capture_client_app_version),
+):
     """Get growth data (EPS & Revenue YoY growth with sector comparison)."""
     ticker = ticker.upper()
     try:
         service = get_growth_service()
-        return await service.get_growth(ticker)
+        return await service.get_growth(ticker, allow_stale=_detail_allow_stale())
     except HTTPException:
         raise
     except Exception as e:
@@ -1315,12 +1337,15 @@ async def get_growth(ticker: str, _fanout: None = MarketFanoutRateLimit):
 # ── Profit Power endpoint ────────────────────────────────────────
 
 @router.get("/{ticker}/profit-power", response_model=ProfitPowerResponse)
-async def get_profit_power(ticker: str, _fanout: None = MarketFanoutRateLimit):
+async def get_profit_power(
+    ticker: str, _fanout: None = MarketFanoutRateLimit,
+    _app_version: None = Depends(capture_client_app_version),
+):
     """Get profit power data (margin metrics with sector average net margin)."""
     ticker = ticker.upper()
     try:
         service = get_profit_power_service()
-        return await service.get_profit_power(ticker)
+        return await service.get_profit_power(ticker, allow_stale=_detail_allow_stale())
     except HTTPException:
         raise
     except Exception as e:
@@ -1331,12 +1356,15 @@ async def get_profit_power(ticker: str, _fanout: None = MarketFanoutRateLimit):
 # ── Health Check endpoint ────────────────────────────────────────
 
 @router.get("/{ticker}/health-check", response_model=HealthCheckResponse)
-async def get_health_check(ticker: str, _fanout: None = MarketFanoutRateLimit):
+async def get_health_check(
+    ticker: str, _fanout: None = MarketFanoutRateLimit,
+    _app_version: None = Depends(capture_client_app_version),
+):
     """Get health check data (financial ratio analysis vs sector benchmarks)."""
     ticker = ticker.upper()
     try:
         service = get_health_check_service()
-        return await service.get_health_check(ticker)
+        return await service.get_health_check(ticker, allow_stale=_detail_allow_stale())
     except HTTPException:
         raise
     except Exception as e:
@@ -1347,7 +1375,10 @@ async def get_health_check(ticker: str, _fanout: None = MarketFanoutRateLimit):
 # ── Revenue breakdown endpoint ───────────────────────────────────
 
 @router.get("/{ticker}/revenue-breakdown", response_model=RevenueBreakdownResponse)
-async def get_revenue_breakdown(ticker: str, _fanout: None = MarketFanoutRateLimit):
+async def get_revenue_breakdown(
+    ticker: str, _fanout: None = MarketFanoutRateLimit,
+    _app_version: None = Depends(capture_client_app_version),
+):
     """
     Get revenue breakdown showing how the company makes money.
 
@@ -1356,7 +1387,7 @@ async def get_revenue_breakdown(ticker: str, _fanout: None = MarketFanoutRateLim
     """
     try:
         service = get_revenue_breakdown_service()
-        return await service.get_revenue_breakdown(ticker)
+        return await service.get_revenue_breakdown(ticker, allow_stale=_detail_allow_stale())
     except HTTPException:
         raise
     except Exception as e:
@@ -1367,7 +1398,9 @@ async def get_revenue_breakdown(ticker: str, _fanout: None = MarketFanoutRateLim
 # ── Signal of Confidence endpoint ────────────────────────────────
 
 @router.get("/{ticker}/signal-of-confidence", response_model=SignalOfConfidenceResponse)
-async def get_signal_of_confidence(ticker: str):
+async def get_signal_of_confidence(
+    ticker: str, _app_version: None = Depends(capture_client_app_version),
+):
     """
     Get signal of confidence data (dividends, buybacks, shares outstanding).
 
@@ -1376,7 +1409,7 @@ async def get_signal_of_confidence(ticker: str):
     """
     try:
         service = get_signal_of_confidence_service()
-        return await service.get_signal_of_confidence(ticker)
+        return await service.get_signal_of_confidence(ticker, allow_stale=_detail_allow_stale())
     except HTTPException:
         raise
     except Exception as e:
@@ -1419,7 +1452,10 @@ def _plausible_percent_institutional(
 # ── Holders endpoint ─────────────────────────────────────────────
 
 @router.get("/{ticker}/holders", response_model=HoldersResponse)
-async def get_holders(ticker: str, user: dict = Depends(get_watchlist_identity)):
+async def get_holders(
+    ticker: str, user: dict = Depends(get_watchlist_identity),
+    _app_version: None = Depends(capture_client_app_version),
+):
     """
     Get shareholder breakdown, smart money flow, and recent activities.
 
@@ -1435,17 +1471,15 @@ async def get_holders(ticker: str, user: dict = Depends(get_watchlist_identity))
     """
     try:
         service = get_holders_service()
-        return await service.get_holders_for_tier(ticker, tier=user.get("tier"))
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        return await service.get_holders_for_tier(
+            ticker, tier=user.get("tier"), allow_stale=_detail_allow_stale(),
+        )
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Holders failed for {ticker}: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=502,
-            detail=f"Holders service unavailable for {ticker}",
-        )
+        # An invalid symbol stays a 400 (typed TICKER_NOT_FOUND); any other ValueError
+        # is a build failure, never blamed on the user's symbol.
+        return _detail_error_response(e, ticker=ticker.upper(), step="holders")
 
 
 # ── Sentiment analysis endpoint ──────────────────────────────────
@@ -1465,11 +1499,7 @@ async def get_sentiment_analysis(ticker: str):
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Sentiment analysis failed for {ticker}: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=502,
-            detail=f"Sentiment analysis service unavailable for {ticker}",
-        )
+        return _detail_error_response(e, ticker=ticker, step="sentiment")
 
 
 # ── Technical analysis endpoints ──────────────────────────────
@@ -1505,11 +1535,9 @@ async def get_technical_analysis(ticker: str):
         )
         return error_response_from_exception(e, ticker=ticker, step="technical_analysis")
     except Exception as e:
-        logger.error(f"Technical analysis failed for {ticker}: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=502,
-            detail=f"Technical analysis service unavailable for {ticker}",
-        )
+        # Typed (invariant #3): a bare-string 502 was retried twice by iOS during the cold
+        # open. `_detail_error_response` logs with the stack.
+        return _detail_error_response(e, ticker=ticker, step="technical_analysis")
 
 
 @router.get("/{ticker}/chart-events")
@@ -1535,16 +1563,10 @@ async def get_chart_events(ticker: str):
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Chart events failed for {ticker}: {e}", exc_info=True)
-        # Same contract as the sibling `/chart` handler: a typed upstream failure
-        # (rate limit, entitlement, timeout) maps to its ErrorCode instead of a
-        # bare 502 the client can only render as "Try again".
-        if (resp := upstream_error_response(e, ticker=ticker, step="chart-events")) is not None:
-            return resp
-        raise HTTPException(
-            status_code=502,
-            detail=f"Chart events service unavailable for {ticker}",
-        )
+        # Same contract as the sibling `/chart` handler: a typed upstream failure (rate
+        # limit, entitlement, timeout) keeps its ErrorCode, and an unexpected one is a typed
+        # body too, never a bare 502. The helper logs.
+        return _detail_error_response(e, ticker=ticker, step="chart-events")
 
 
 @router.get(
@@ -1575,10 +1597,4 @@ async def get_technical_analysis_detail(ticker: str):
             e, ticker=ticker, step="technical_analysis_detail",
         )
     except Exception as e:
-        logger.error(
-            f"Technical analysis detail failed for {ticker}: {e}", exc_info=True
-        )
-        raise HTTPException(
-            status_code=502,
-            detail=f"Technical analysis detail service unavailable for {ticker}",
-        )
+        return _detail_error_response(e, ticker=ticker, step="technical_analysis_detail")

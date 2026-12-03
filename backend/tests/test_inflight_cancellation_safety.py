@@ -26,7 +26,21 @@ from pathlib import Path
 
 import pytest
 
-_SERVICES = Path(__file__).resolve().parents[1] / "app/services"
+_APP = Path(__file__).resolve().parents[1] / "app"
+_SERVICES = _APP / "services"
+
+# Listed modules OUTSIDE `app/services`, named relative to `app/`. The integration layer
+# keeps no Supabase tier, but `integrations/fmp.py` merges identical in-flight GETs
+# (2026-12-03) with the same shared-future shape, so the same two defects apply to it.
+# NOT yet listed (they use an in-flight dict too and predate this entry):
+# `integrations/coingecko.py`, `finra_short_interest.py`, `openfda.py`, `uspto.py`.
+_APP_RELATIVE_PREFIXES = ("integrations/",)
+
+
+def _module_path(name: str) -> Path:
+    if name.startswith(_APP_RELATIVE_PREFIXES):
+        return _APP / name
+    return _SERVICES / name
 
 # Every module using the shared-future dedup pattern. Adding one without adding it here is
 # what let three of these drift — `test_no_inflight_service_is_missing_from_this_list` catches it.
@@ -214,6 +228,18 @@ _INFLIGHT_MODULES = [
     # (submissions, annual XBRL facts, filing text) dedupe one weekly build's concurrent reads per
     # (cik[, accession]) through the same shielded-join shape.
     "learn_weekly/sec_facts.py",
+    # Added 2026-12-03 with FMP request merging: identical concurrent GETs share ONE leader
+    # task per (endpoint, query without the key). Every caller waits through
+    # `asyncio.shield`, a cancelled leader fails the future with FMPUnavailableException,
+    # and the task's own done callback settles a leader cancelled before its first step.
+    "integrations/fmp.py",
+    # Added 2026-12-03 with stale-while-revalidate on the seven stock-detail sections.
+    # Task-based and never joined: a background rebuild is ONE task per (service, key) in a
+    # strongly held registry, cleared from the task's own completion (`add_done_callback`)
+    # and cancelled by the lifespan's `shutdown_revalidations`. It reads the owning
+    # service's `_inflight` only to skip a rebuild already being built; the rebuild itself
+    # is the service's strict getter, so the joins stay that service's shielded ones.
+    "_stale_while_revalidate.py",
 ]
 
 
@@ -272,7 +298,7 @@ def _source(name: str) -> str:
     silently, and skips are not failures. Anything listed here must therefore exist:
     a typo or a move now fails loudly instead of quietly dropping coverage.
     """
-    path = _SERVICES / name
+    path = _module_path(name)
     assert path.exists(), (
         f"{name} is listed in _INFLIGHT_MODULES but does not exist at {path}. "
         f"If it moved, fix the path — do not let it skip."
@@ -546,6 +572,13 @@ def test_no_inflight_service_is_missing_from_this_list():
     for path in _SERVICES.rglob("*.py"):
         if _uses_inflight_pattern(path.read_text()):
             found.add(str(path.relative_to(_SERVICES)))
+    # Modules listed from outside `app/services` are held to the reverse direction below
+    # (still detected); the forward sweep stays over `app/services` only.
+    for name in _INFLIGHT_MODULES:
+        if name.startswith(_APP_RELATIVE_PREFIXES):
+            path = _module_path(name)
+            if path.exists() and _uses_inflight_pattern(path.read_text()):
+                found.add(name)
     missing = found - set(_INFLIGHT_MODULES)
     assert not missing, (
         f"services using the in-flight pattern but absent from _INFLIGHT_MODULES: "

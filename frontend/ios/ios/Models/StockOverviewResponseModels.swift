@@ -44,6 +44,11 @@ struct StockOverviewResponseDTO: Decodable {
     let delistedDate: String?
     let delistedExchange: String?
     let lastTradeDate: String?
+    /// Sections this build could NOT fill (a snapshot leg that raised, the fair-value inputs
+    /// unavailable, short interest still loading). Non-empty = "show it, never keep it":
+    /// `StockRepository` does not cache it and `TickerDetailSnapshotStore` never persists it.
+    /// Optional: an older backend (and every cached payload) omits it; nil = complete.
+    let incompleteSections: [String]?
 
     enum CodingKeys: String, CodingKey {
         case symbol
@@ -66,6 +71,12 @@ struct StockOverviewResponseDTO: Decodable {
         case delistedDate = "delisted_date"
         case delistedExchange = "delisted_exchange"
         case lastTradeDate = "last_trade_date"
+        case incompleteSections = "incomplete_sections"
+    }
+
+    /// True when the server said this build is partial (`incomplete_sections` non-empty).
+    var isIncomplete: Bool {
+        !(incompleteSections ?? []).isEmpty
     }
 
     /// True when a snapshot says its Caydex Fair Value Estimate is TEMPORARILY unavailable.

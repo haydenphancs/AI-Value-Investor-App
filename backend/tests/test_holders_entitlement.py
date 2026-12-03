@@ -51,7 +51,7 @@ def _rich() -> HoldersResponse:
 def _svc_returning(resp: HoldersResponse) -> HoldersService:
     svc = HoldersService.__new__(HoldersService)
 
-    async def fake_get_holders(ticker):
+    async def fake_get_holders(ticker, **_kw):  # the route asks allow_stale=True
         return resp
 
     svc.get_holders = fake_get_holders  # instance attribute; the class stays untouched

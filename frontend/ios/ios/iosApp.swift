@@ -112,7 +112,11 @@ struct iosApp: App {
                 .preferredColorScheme(preferredColorScheme)
                 .onChange(of: scenePhase) { _, phase in
                     // Buffered events would otherwise be lost when iOS suspends us.
-                    if phase == .background { Analytics.shared.flushNow() }
+                    if phase == .background {
+                        Analytics.shared.flushNow()
+                        // The stock detail snapshot's waiting writes (each batches for ~1.5 s).
+                        TickerDetailSnapshotStore.shared.flushPending()
+                    }
                 }
                 // Home Screen widget taps: `caydex://ticker/<SYMBOL>` → that asset's detail;
                 // `caydex://updates/market` → the Updates tab on its Market chip.

@@ -185,7 +185,7 @@ async def test_company_profile_write_runs_off_the_event_loop(monkeypatch):
         return []
 
     class _NoSnapshot:
-        async def _none(self, ticker):
+        async def _none(self, ticker, **_kw):
             return None
         get_profitability_snapshot = _none
         get_growth_snapshot = _none

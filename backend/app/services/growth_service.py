@@ -21,6 +21,17 @@ import time
 from datetime import datetime, timezone, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from app.services._stale_while_revalidate import (
+    KIND_STATEMENT,
+    CachedRow,
+    StaleWhileRevalidate,
+    SwrPolicy,
+    Tier2Probe,
+    iso_utc,
+    note_probe,
+    read_cache_row_sync,
+    with_build_time,
+)
 from app.database import get_supabase
 from app.utils.inflight import fail_shared_future
 from app.integrations.fmp import get_fmp_client
@@ -168,6 +179,20 @@ def _with_degraded(response: GrowthResponse, degraded: List[str]) -> GrowthRespo
 # cash flow — `_build_growth`). Without this, N concurrent viewers of the same cold ticker
 # each fired the whole fan-out.
 _inflight: Dict[str, asyncio.Future] = {}
+
+# ── Stale-while-revalidate (the detail route only; `_stale_while_revalidate`) ──
+# Statement-only section: a stored row is served stale for up to 7 days, never across a
+# reported quarter (the row's stamp is copied from profit_power_cache), never degraded; the
+# rebuild is this service's own strict getter. A stale serve is never noted in
+# `_degraded_by_key` (that memo describes Tier 1, which never holds a stale value).
+_SWR = StaleWhileRevalidate(
+    SwrPolicy(
+        service="growth",
+        kind=KIND_STATEMENT,
+        is_degraded=lambda v: bool(getattr(v, "degraded", None)),
+    ),
+    lambda: _inflight,
+)
 
 
 # ── Helpers ───────────────────────────────────────────────────────
@@ -524,17 +549,28 @@ class GrowthService:
         self.fmp = get_fmp_client()
         self.supabase = get_supabase()
 
-    async def get_growth(self, ticker: str) -> GrowthResponse:
+    async def get_growth(self, ticker: str, *, allow_stale: bool = False) -> GrowthResponse:
         """Main entry point — two-tier cache-aside with in-flight dedup.
 
         Tier 1: in-memory dict (5 min) · Tier 2: Supabase ``growth_cache``
         (24h, invalidated early by the next earnings date). Mirrors
         profit_power_service, the reference template.
         """
-        response, _degraded = await self.get_growth_with_status(ticker)
+        response, _degraded = await (
+            self.get_growth_with_status(ticker, allow_stale=True) if allow_stale
+            else self.get_growth_with_status(ticker)
+        )
         return response
 
-    async def get_growth_with_status(self, ticker: str) -> Tuple[GrowthResponse, List[str]]:
+    async def _swr_rebuild(self, ticker: str) -> GrowthResponse:
+        """The background rebuild: the strict getter, looking past a degraded Tier-1 build
+        (`_revalidate`), as the response (its ``degraded`` set) the SWR helper checks."""
+        response, _degraded = await self.get_growth_with_status(ticker, _revalidate=True)
+        return response
+
+    async def get_growth_with_status(
+        self, ticker: str, *, allow_stale: bool = False, _revalidate: bool = False,
+    ) -> Tuple[GrowthResponse, List[str]]:
         """`get_growth` plus the legs that failed in the build being served — the FMP
         statement legs, and ``"benchmarks"`` when a peer-benchmark read failed.
 
@@ -546,6 +582,10 @@ class GrowthService:
         The same list rides on the response itself (``GrowthResponse.degraded``), set on
         EVERY path from the memo for the value actually handed out — never trusted from
         a cached object — so the endpoint's body tells iOS not to keep a partial build.
+
+        ``allow_stale`` (the detail route ONLY): after a strict Tier-2 miss, serve the stored
+        row if `_stale_while_revalidate.classify_row` allows it (``degraded == []``) and
+        rebuild in the background. A stale value never enters Tier 1.
         """
         # UNIQUE(ticker) in growth_cache is case-SENSITIVE, so "aapl" and "AAPL"
         # would occupy two rows and cost two FMP fan-outs (and the
@@ -556,12 +596,34 @@ class GrowthService:
 
         # ── Tier 1: in-memory ──
         cached = _cache_get(cache_key)
-        if cached is not None:
+        # A stale-allowed caller (and the background rebuild, `_revalidate`) looks past a
+        # degraded Tier-1 build to a good stored row / a fresh build.
+        if cached is not None and not ((allow_stale or _revalidate) and _degraded_of(cache_key)):
             degraded_now = _degraded_of(cache_key)
             return _with_degraded(cached, degraded_now), degraded_now
 
+        rebuild = lambda: self._swr_rebuild(ticker)  # noqa: E731
+        probe: Optional[Tier2Probe] = None
+        if allow_stale:
+            # The stale memo first: a row served within the last minute needs no Supabase read.
+            memo_row = _SWR.serve_memo(cache_key, rebuild)
+            if memo_row is not None:
+                return _with_degraded(memo_row.value, []), []
+            if cached is not None and _SWR.recently_expired(cache_key):
+                # A degraded Tier-1 build, and the stored row found unservable within the
+                # minute: answer as a strict caller would, with no Supabase read.
+                degraded_now = _degraded_of(cache_key)
+                return _with_degraded(cached, degraded_now), degraded_now
+            probe = Tier2Probe()
+
         # ── Tier 2: Supabase (in a thread — the SDK is sync) ──
-        db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker)
+        # The background rebuild skips it: its caller has just found the row not fresh.
+        if _revalidate:
+            db_cached = None
+        elif probe is not None:
+            db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker, probe)
+        else:
+            db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker)
         if db_cached is not None:
             logger.info(f"Growth Supabase HIT for {ticker}")
             # Only complete builds are persisted; force the field so a stray value in a
@@ -570,6 +632,19 @@ class GrowthService:
             _cache_set(cache_key, db_cached)
             _note_degraded(cache_key, [])
             return db_cached, []
+
+        # ── Stale-while-revalidate (opt-in) ──
+        if allow_stale:
+            stale = await _SWR.serve(
+                cache_key,
+                lambda: asyncio.to_thread(self._read_cache_row, ticker, probe),
+                rebuild,
+            )
+            if stale is not None:
+                return _with_degraded(stale.value, []), []
+            if cached is not None:  # the degraded Tier-1 build, as a strict caller gets
+                degraded_now = _degraded_of(cache_key)
+                return _with_degraded(cached, degraded_now), degraded_now
 
         # ── In-flight dedup ──
         if cache_key in _inflight:
@@ -593,7 +668,7 @@ class GrowthService:
             logger.info(f"Growth cache MISS for {ticker} — fetching from FMP")
             result, degraded = await self._build_growth(ticker)
             degraded = list(degraded)
-            result = _with_degraded(result, degraded)
+            result = with_build_time(_with_degraded(result, degraded))
             next_earnings = await asyncio.to_thread(
                 self._next_earnings_date_safe, ticker
             )
@@ -646,7 +721,9 @@ class GrowthService:
 
     # ── Supabase helpers ──────────────────────────────────────────
 
-    def _check_supabase_cache(self, ticker: str) -> Optional[GrowthResponse]:
+    def _check_supabase_cache(
+        self, ticker: str, probe: Optional[Tier2Probe] = None,
+    ) -> Optional[GrowthResponse]:
         """Return the cached response if fresh (<24h and before next earnings).
         Synchronous — call via asyncio.to_thread()."""
         try:
@@ -657,6 +734,7 @@ class GrowthService:
                 .limit(1)
                 .execute()
             )
+            note_probe(probe, row.data)  # the stale read reuses this download
             if not row.data:
                 return None
 
@@ -683,25 +761,53 @@ class GrowthService:
                     )
                     return None
 
-            json_data = entry.get("response_json")
-            if not isinstance(json_data, dict):
-                logger.warning("Growth Supabase cache row for %s is not an object — rebuilding",
-                               ticker)
-                return None
-            json_data = dict(json_data)
-            version = json_data.pop(_VERSION_KEY, None)
-            if version != _GROWTH_PAYLOAD_VERSION:
-                # Written by a build that paired YoY by year label (see the version note):
-                # rebuild rather than serve a number this build would not compute.
-                logger.info(
-                    "Growth Supabase cache STALE for %s (%s=%r, want %d) — rebuilding",
-                    ticker, _VERSION_KEY, version, _GROWTH_PAYLOAD_VERSION,
-                )
-                return None
-            return GrowthResponse(**json_data)
+            return self._decode_cache_entry(ticker, entry, cached_at)
         except Exception as e:
             logger.warning(f"Growth Supabase cache check failed for {ticker}: {e}")
             return None
+
+    def _decode_cache_entry(
+        self, ticker: str, entry: Dict[str, Any], cached_at: datetime,
+    ) -> Optional[GrowthResponse]:
+        """The CONTENT gates of a stored row (no freshness check), shared by the strict
+        `_check_supabase_cache` and the stale-while-revalidate read. May raise: both callers
+        wrap it. ``as_of`` is the row's ``cached_at``."""
+        json_data = entry.get("response_json")
+        if not isinstance(json_data, dict):
+            logger.warning("Growth Supabase cache row for %s is not an object — rebuilding",
+                           ticker)
+            return None
+        json_data = dict(json_data)
+        version = json_data.pop(_VERSION_KEY, None)
+        if version != _GROWTH_PAYLOAD_VERSION:
+            # Written by a build that paired YoY by year label (see the version note):
+            # rebuild rather than serve a number this build would not compute.
+            logger.info(
+                "Growth Supabase cache STALE for %s (%s=%r, want %d) — rebuilding",
+                ticker, _VERSION_KEY, version, _GROWTH_PAYLOAD_VERSION,
+            )
+            return None
+        json_data["as_of"] = iso_utc(cached_at)
+        try:
+            return GrowthResponse(**json_data)
+        except Exception as e:  # a shape change forces a rebuild, never a 500
+            logger.warning(
+                "Growth Supabase cache row for %s does not validate (%s: %s) — rebuilding",
+                ticker, type(e).__name__, e,
+            )
+            return None
+
+    def _read_cache_row(
+        self, ticker: str, probe: Optional[Tier2Probe] = None,
+    ) -> Optional[CachedRow]:
+        """The stale-while-revalidate read: the strict query and content gates, no freshness
+        gate. Synchronous — call via asyncio.to_thread()."""
+        return read_cache_row_sync(
+            self.supabase, service="growth", table="growth_cache",
+            columns="response_json, cached_at, next_earnings_date", ticker=ticker,
+            decode=lambda entry, cached_at: self._decode_cache_entry(ticker, entry, cached_at),
+            probe=probe,
+        )
 
     def _next_earnings_date_safe(self, ticker: str) -> EarningsStamp:
         """Reuse the profit-power cache's next-earnings date when present.

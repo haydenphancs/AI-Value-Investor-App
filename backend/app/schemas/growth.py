@@ -60,6 +60,12 @@ class GrowthResponse(BaseModel):
     # with its own long-lived cache (iOS StockRepository) can refuse to keep a partial
     # build. Additive: shipped iOS builds ignore the key.
     degraded: List[str] = Field(default_factory=list)
+    # When THIS payload was built (ISO-8601, UTC): the 24 h row's `cached_at` for a row the
+    # server served from its Supabase tier — including a stale-while-revalidate serve, which
+    # can be days old (`services/_stale_while_revalidate.py`) — or the build's own time for a
+    # fresh build. Additive and Optional: shipped iOS builds ignore it; a later build stamps
+    # its device cache with it instead of trusting the receive time.
+    as_of: Optional[str] = None
     # Which peer group each series' dashed line comes from: "industry" | "sector", keyed
     # by series name (eps_annual, revenue_quarterly, ..., fcf_quarterly). Only series
     # whose line is actually drawn carry a key; absent means "no peer line" (iOS then

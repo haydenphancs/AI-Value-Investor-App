@@ -388,7 +388,9 @@ async def test_a_v8_row_is_a_miss_and_a_v9_row_round_trips(monkeypatch):
     assert stored[gmod._VERSION_KEY] == gmod._GROWTH_PAYLOAD_VERSION == 9
     svc.supabase = gd._FakeTable([gd._row(stored)])
     back = svc._check_supabase_cache("TEST")
-    assert isinstance(back, GrowthResponse) and back == response
+    assert isinstance(back, GrowthResponse)
+    # `as_of` is the row's build time (stale-while-revalidate), the one field a read adds
+    assert back.model_copy(update={"as_of": None}) == response.model_copy(update={"as_of": None})
 
 
 # ── the report freezes only the charted series ──────────────────────────────

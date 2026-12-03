@@ -66,10 +66,12 @@ struct PriceTargetRange: View {
                     }
                     .position(x: averageX, y: -12)
 
-                    // Current price indicator (below bar)
+                    // Current price indicator (below bar). Not drawn while the current
+                    // price is withheld (an old quote from the on-device snapshot).
                     let position = priceTarget.currentPricePosition
                     let indicatorX = geometry.size.width * position
 
+                    if !priceTarget.currentPriceWithheld {
                     VStack(spacing: AppSpacing.xxs) {
                         // Triangle indicator (pointing down)
                         Triangle()
@@ -85,6 +87,7 @@ struct PriceTargetRange: View {
                             .offset(x: clampedOffset(for: indicatorX, in: geometry.size.width, labelWidth: 90))
                     }
                     .position(x: indicatorX, y: 20)
+                    }
                 }
             }
             .frame(height: 8)

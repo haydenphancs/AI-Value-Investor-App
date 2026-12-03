@@ -12,8 +12,9 @@ Financials tab.
 
 import logging
 import math
+import re
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 logger = logging.getLogger(__name__)
 
@@ -245,6 +246,8 @@ class _CalendarUnknown:
 
 CALENDAR_UNKNOWN = _CalendarUnknown()
 
+_STAMP_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
+
 #: What a Financials build hands its getter for the cache row's ``next_earnings_date``:
 #: a ``yyyy-MM-dd`` string, None ("no pending announcement" — cacheable), or
 #: CALENDAR_UNKNOWN (the calendar failed — never persisted).
@@ -255,6 +258,22 @@ def stamp_is_persistable(next_earnings: Any) -> bool:
     """True when ``next_earnings`` may be written to a ``next_earnings_date`` column:
     a date string or None. CALENDAR_UNKNOWN (or anything else) may not."""
     return next_earnings is None or isinstance(next_earnings, str)
+
+
+def earnings_stamp_day(next_earnings: Any) -> Tuple[bool, Optional[str]]:
+    """A cache row's ``next_earnings_date`` as ``(readable, "yyyy-MM-dd" | None)``.
+
+    ``(True, None)``: no pending announcement (None / ""). ``(True, day)``: the date part of a
+    ``yyyy-MM-dd…`` string. ``(False, None)``: anything else — a reader must treat it as a
+    report day that has passed (`health_check_service.earnings_stamp_passed`'s rule), never
+    as "no bound". Used by the stale-while-revalidate classifier
+    (`_stale_while_revalidate.classify_row`), which needs the day itself, not only a verdict.
+    """
+    if next_earnings is None or next_earnings == "":
+        return True, None
+    if isinstance(next_earnings, str) and _STAMP_DAY_RE.match(next_earnings):
+        return True, next_earnings[:10]
+    return False, None
 
 
 def next_earnings_stamp(ec_raw: Any, *, ticker: str, service: str) -> EarningsStamp:

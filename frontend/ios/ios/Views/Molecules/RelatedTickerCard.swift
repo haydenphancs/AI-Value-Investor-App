@@ -29,7 +29,10 @@ struct RelatedTickerCard: View {
     var onTap: (() -> Void)?
 
     private var changeColor: Color {
-        ticker.isPositive ? AppColors.bullish : AppColors.bearish
+        // A withheld (snapshot) quote is "—" in muted ink: never a gain/loss colour for an
+        // old day's move.
+        if ticker.quoteWithheld { return AppColors.textMuted }
+        return ticker.isPositive ? AppColors.bullish : AppColors.bearish
     }
 
     var body: some View {

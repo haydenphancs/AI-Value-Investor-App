@@ -25,6 +25,10 @@ struct TickerFinancialsContent: View {
     /// Sections whose fetch failed while others loaded — named in an inline retry notice.
     var failedSectionNames: [String] = []
     var isRetrying: Bool = false
+    /// Sections whose fetch has not answered yet: each gets a skeleton in its own slot, so a
+    /// fast section is drawn the moment it lands instead of behind the slowest of the six.
+    /// Defaulted empty so the previews (and a caller with no per-section state) are unchanged.
+    var pendingSections: Set<FinancialsSection> = []
     var onRetry: (() -> Void)?
     var onEarningsDetailTap: (() -> Void)?
     var onGrowthDetailTap: (() -> Void)?
@@ -53,6 +57,8 @@ struct TickerFinancialsContent: View {
                     },
                     onRetry: onRetry
                 )
+            } else if pendingSections.contains(.earnings) {
+                sectionSkeleton(height: 300, section: .earnings)
             }
 
             // No Street Estimates card here (or anywhere): it sat on the Analysis tab until
@@ -71,6 +77,8 @@ struct TickerFinancialsContent: View {
                         onGrowthDetailTap?()
                     }
                 )
+            } else if pendingSections.contains(.growth) {
+                sectionSkeleton(height: 260, section: .growth)
             }
 
             // Revenue Breakdown Section ("How TICKER Makes Money")
@@ -81,6 +89,8 @@ struct TickerFinancialsContent: View {
                         onRevenueBreakdownDetailTap?()
                     }
                 )
+            } else if pendingSections.contains(.revenueBreakdown) {
+                sectionSkeleton(height: 240, section: .revenueBreakdown)
             }
 
             // Profit Power Section
@@ -93,6 +103,8 @@ struct TickerFinancialsContent: View {
                     isDegraded: profitPowerIsDegraded,
                     peerComparisonUnavailable: profitPowerPeerUnavailable
                 )
+            } else if pendingSections.contains(.profitPower) {
+                sectionSkeleton(height: 260, section: .profitPower)
             }
 
             // Health Check Section
@@ -104,6 +116,8 @@ struct TickerFinancialsContent: View {
                     },
                     peerComparisonUnavailable: healthCheckPeerUnavailable
                 )
+            } else if pendingSections.contains(.healthCheck) {
+                sectionSkeleton(height: 220, section: .healthCheck)
             }
 
             // Signal of Confidence Section
@@ -114,12 +128,13 @@ struct TickerFinancialsContent: View {
                         onSignalOfConfidenceDetailTap?()
                     }
                 )
+            } else if pendingSections.contains(.signalOfConfidence) {
+                sectionSkeleton(height: 240, section: .signalOfConfidence)
             }
 
-            // Still loading, failed, or genuinely empty — say which.
-            if !isLoaded && !hasAnySection {
-                loadingPlaceholder
-            } else if isLoaded && !hasAnySection, let loadFailureMessage {
+            // Settled: failed, or genuinely empty — say which. (Still loading is the
+            // per-section skeleton slots above.)
+            if isLoaded && !hasAnySection, let loadFailureMessage {
                 // A failed load (network down, overview + fallbacks failed, every fetch
                 // errored) is not a property of the company: it gets a reason and a retry.
                 DetailLoadFailureCard(
@@ -162,16 +177,15 @@ struct TickerFinancialsContent: View {
             || signalOfConfidenceData != nil
     }
 
-    private var loadingPlaceholder: some View {
-        VStack(spacing: AppSpacing.lg) {
-            ForEach(0..<3, id: \.self) { _ in
-                RoundedRectangle(cornerRadius: AppCornerRadius.medium)
-                    .cardFill()
-                    .frame(height: 180)
-                    .shimmer()
-            }
-        }
-        .accessibilityLabel("Loading financials")
+    /// One section's slot while its fetch is in flight — the tab's shimmer style, sized
+    /// roughly like the card it stands in for so the page does not jump when it lands.
+    private func sectionSkeleton(height: CGFloat, section: FinancialsSection) -> some View {
+        RoundedRectangle(cornerRadius: AppCornerRadius.medium)
+            .cardFill()
+            .frame(height: height)
+            .shimmer()
+            .accessibilityElement()
+            .accessibilityLabel("Loading \(section.displayName)")
     }
 }
 
@@ -202,6 +216,23 @@ struct TickerFinancialsContent: View {
             isLoaded: true,
             loadFailureMessage: "Unable to connect. Check your internet connection.",
             onRetry: {}
+        )
+    }
+    .background(AppColors.background)
+}
+
+#Preview("Sections still loading") {
+    // Earnings answered; the other five are still in flight and hold their slots.
+    ScrollView {
+        TickerFinancialsContent(
+            earningsData: EarningsData.sampleData,
+            growthData: nil,
+            profitPowerData: nil,
+            signalOfConfidenceData: nil,
+            revenueBreakdownData: nil,
+            healthCheckData: nil,
+            isLoaded: false,
+            pendingSections: [.growth, .revenueBreakdown, .profitPower, .healthCheck, .signalOfConfidence]
         )
     }
     .background(AppColors.background)

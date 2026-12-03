@@ -105,6 +105,9 @@ final class StockRepository: StockRepositoryProtocol {
         /// session's reopen burst. A degraded or empty payload is never cached at all
         /// (`FinancialsCacheable.isCacheable`).
         static let financials: TimeInterval = 1800
+        // A Financials / holders body the server BUILT more than a day ago (its `as_of`) is a
+        // stale-while-revalidate serve, rebuilt right now: it is kept ~60 s only, as a
+        // per-entry cap (`ServerBuildTime.cacheCap`), so the next visit picks the rebuild up.
     }
 
     // MARK: - Properties
@@ -112,6 +115,30 @@ final class StockRepository: StockRepositoryProtocol {
     private let apiClient: APIClient
     private var cache: [String: CacheEntry] = [:]
     private let maxCacheEntries = 200
+    /// Bumped by `clearCache()` (so by `clearForEndedSession()`) and by a plan-change
+    /// invalidation (`invalidate(symbol:aliases:fenceEverySymbol: true)`). A ticker-detail
+    /// fetch captures it BEFORE its request (`cacheFence`) and caches the answer only if it has
+    /// not moved (`setCache(_:value:ifEpoch:)`): an answer still in flight when a session ended,
+    /// or when the plan changed, must not re-cache data fetched for the previous account or
+    /// tier (auth.md §7 — holders and the overview are tier-shaped), whatever its ticker.
+    private var cacheEpoch: UInt64 = 0
+    /// A pull-to-refresh fences only ITS symbol: `invalidate(symbol:)` moves this counter and
+    /// stamps each invalidated symbol with it, and an answer is dropped only when a component
+    /// of its key was stamped after the answer's request started. Bumping `cacheEpoch` there
+    /// dropped every OTHER ticker's answer in flight too (a pushed screen's cold load, every
+    /// open screen on a plan change), so their re-open went back to the network.
+    private var invalidationCount: UInt64 = 0
+    /// Upper-cased symbol → the `invalidationCount` it was last invalidated at. Emptied by
+    /// `clearCache()`, whose epoch bump fences everything older anyway.
+    private var symbolInvalidatedAt: [String: UInt64] = [:]
+    /// What a fetch captures before its request (see `cacheEpoch`, `invalidationCount`).
+    struct CacheFence {
+        let epoch: UInt64
+        let invalidations: UInt64
+    }
+    private var cacheFence: CacheFence {
+        CacheFence(epoch: cacheEpoch, invalidations: invalidationCount)
+    }
     /// Older-history pages (`getChartHistory`), kept APART from `cache`. One fling back
     /// through a year of 5-minute bars is dozens of pages; in the shared 200-entry
     /// dictionary they would evict the screen's own overview and Financials entries 20 at a
@@ -188,13 +215,18 @@ final class StockRepository: StockRepositoryProtocol {
     // MARK: - Overview (aggregated endpoint)
 
     func getStockOverview(ticker: String, range: String = "3M", interval: String? = nil, extendedHours: Bool = false) async throws -> StockOverviewResponseDTO {
+        try await fetchStockOverview(ticker: ticker, range: range, interval: interval, extendedHours: extendedHours).value
+    }
+
+    func fetchStockOverview(ticker: String, range: String = "3M", interval: String? = nil, extendedHours: Bool = false) async throws -> RepositoryFetch<StockOverviewResponseDTO> {
         let cacheKey = "overview_\(ticker)_\(range)_\(interval ?? "default")_\(extendedHours)"
 
         if let cached: StockOverviewResponseDTO = getCached(cacheKey, maxAge: CacheTTL.volatile) {
-            return cached
+            return RepositoryFetch(value: cached, body: nil, capturedAt: Date())
         }
 
-        let response = try await apiClient.request(
+        let epoch = cacheFence
+        let (response, body) = try await apiClient.requestReturningBody(
             endpoint: .getStockOverview(ticker: ticker, range: range, interval: interval, extendedHours: extendedHours),
             responseType: StockOverviewResponseDTO.self
         )
@@ -204,11 +236,16 @@ final class StockRepository: StockRepositoryProtocol {
         // backend has recovered.
         if response.hasUnavailableCaydexEstimate {
             Self.log.warning("overview: not caching \(ticker, privacy: .public) — its Caydex estimate is temporarily unavailable")
+        } else if response.isIncomplete {
+            // The server could not fill every section (`incomplete_sections`) and refused to
+            // cache it itself: replaying it here would pin the hole it is already healing.
+            let missing = (response.incompleteSections ?? []).joined(separator: ",")
+            Self.log.warning("overview: not caching \(ticker, privacy: .public) — incomplete sections [\(missing, privacy: .public)]")
         } else {
-            setCache(cacheKey, value: response)
+            setCache(cacheKey, value: response, ifEpoch: epoch)
         }
         print("✅ StockRepository: Got overview for \(ticker), range=\(range), interval=\(interval ?? "default"), extendedHours=\(extendedHours)")
-        return response
+        return RepositoryFetch(value: response, body: body, capturedAt: Date())
     }
 
     /// Fast subset (price + chart + name) for the instant first paint. Mirrors
@@ -220,12 +257,13 @@ final class StockRepository: StockRepositoryProtocol {
             return cached
         }
 
+        let epoch = cacheFence
         let response = try await apiClient.request(
             endpoint: .getStockOverviewCore(ticker: ticker, range: range, interval: interval, extendedHours: extendedHours),
             responseType: StockOverviewCoreResponseDTO.self
         )
 
-        setCache(cacheKey, value: response)
+        setCache(cacheKey, value: response, ifEpoch: epoch)
         return response
     }
 
@@ -504,12 +542,13 @@ final class StockRepository: StockRepositoryProtocol {
             return cached
         }
 
+        let epoch = cacheFence
         let response = try await apiClient.request(
             endpoint: .getStockNews(ticker: ticker, limit: limit),
             responseType: TickerNewsFeedResponse.self
         )
 
-        setCache(cacheKey, value: response)
+        setCache(cacheKey, value: response, ifEpoch: epoch)
         return response
     }
 
@@ -758,20 +797,25 @@ final class StockRepository: StockRepositoryProtocol {
     // MARK: - Analyst Analysis
 
     func getAnalystAnalysis(ticker: String) async throws -> AnalystAnalysisDTO {
+        try await fetchAnalystAnalysis(ticker: ticker).value
+    }
+
+    func fetchAnalystAnalysis(ticker: String) async throws -> RepositoryFetch<AnalystAnalysisDTO> {
         let cacheKey = "analyst_\(ticker)"
 
         if let cached: AnalystAnalysisDTO = getCached(cacheKey, maxAge: CacheTTL.analysis) {
-            return cached
+            return RepositoryFetch(value: cached, body: nil, capturedAt: Date())
         }
 
-        let response = try await apiClient.request(
+        let epoch = cacheFence
+        let (response, body) = try await apiClient.requestReturningBody(
             endpoint: .getAnalystAnalysis(ticker: ticker),
             responseType: AnalystAnalysisDTO.self
         )
 
-        setCache(cacheKey, value: response)
+        setCache(cacheKey, value: response, ifEpoch: epoch)
         print("✅ StockRepository: Got analyst analysis for \(ticker) — \(response.totalAnalysts) analysts")
-        return response
+        return RepositoryFetch(value: response, body: body, capturedAt: Date())
     }
 
     // MARK: - Sentiment Analysis
@@ -783,12 +827,13 @@ final class StockRepository: StockRepositoryProtocol {
             return cached
         }
 
+        let epoch = cacheFence
         let response = try await apiClient.request(
             endpoint: .getSentimentAnalysis(ticker: ticker),
             responseType: SentimentAnalysisDTO.self
         )
 
-        setCache(cacheKey, value: response)
+        setCache(cacheKey, value: response, ifEpoch: epoch)
         print("✅ StockRepository: Got sentiment for \(ticker) — mood: \(response.moodScore)")
         return response
     }
@@ -796,20 +841,25 @@ final class StockRepository: StockRepositoryProtocol {
     // MARK: - Technical Analysis
 
     func getTechnicalAnalysis(ticker: String) async throws -> TechnicalAnalysisDTO {
+        try await fetchTechnicalAnalysis(ticker: ticker).value
+    }
+
+    func fetchTechnicalAnalysis(ticker: String) async throws -> RepositoryFetch<TechnicalAnalysisDTO> {
         let cacheKey = "technical_\(ticker)"
 
         if let cached: TechnicalAnalysisDTO = getCached(cacheKey, maxAge: CacheTTL.analysis) {
-            return cached
+            return RepositoryFetch(value: cached, body: nil, capturedAt: Date())
         }
 
-        let response = try await apiClient.request(
+        let epoch = cacheFence
+        let (response, body) = try await apiClient.requestReturningBody(
             endpoint: .getTechnicalAnalysis(ticker: ticker),
             responseType: TechnicalAnalysisDTO.self
         )
 
-        setCache(cacheKey, value: response)
+        setCache(cacheKey, value: response, ifEpoch: epoch)
         print("✅ StockRepository: Got technical analysis for \(ticker) — gauge: \(response.gaugeValue)")
-        return response
+        return RepositoryFetch(value: response, body: body, capturedAt: Date())
     }
 
     // MARK: - Technical Analysis Detail
@@ -821,12 +871,13 @@ final class StockRepository: StockRepositoryProtocol {
             return cached
         }
 
+        let epoch = cacheFence
         let response = try await apiClient.request(
             endpoint: .getTechnicalAnalysisDetail(ticker: ticker),
             responseType: TechnicalAnalysisDetailDTO.self
         )
 
-        setCache(cacheKey, value: response)
+        setCache(cacheKey, value: response, ifEpoch: epoch)
         print("✅ StockRepository: Got technical analysis detail for \(ticker)")
         return response
     }
@@ -838,12 +889,13 @@ final class StockRepository: StockRepositoryProtocol {
             return cached
         }
 
+        let epoch = cacheFence
         let response = try await apiClient.request(
             endpoint: .getChartEvents(ticker: ticker),
             responseType: ChartEventDates.self
         )
 
-        setCache(cacheKey, value: response)
+        setCache(cacheKey, value: response, ifEpoch: epoch)
         print("✅ StockRepository: Got chart events for \(ticker)")
         return response
     }
@@ -851,6 +903,10 @@ final class StockRepository: StockRepositoryProtocol {
     // MARK: - Earnings
 
     func getEarnings(ticker: String) async throws -> EarningsDTO {
+        try await fetchEarnings(ticker: ticker).value
+    }
+
+    func fetchEarnings(ticker: String) async throws -> RepositoryFetch<EarningsDTO> {
         let cacheKey = "earnings_\(ticker)"
 
         if let cached: EarningsDTO = getCached(cacheKey, maxAge: CacheTTL.financials) {
@@ -862,92 +918,113 @@ final class StockRepository: StockRepositoryProtocol {
                 cache.removeValue(forKey: cacheKey)
                 print("🗑️ StockRepository: earnings for \(ticker) passed its next earnings date — refetching")
             } else {
-                return cached
+                return RepositoryFetch(value: cached, body: nil, capturedAt: Date())
             }
         }
 
-        let response = try await apiClient.request(
+        let epoch = cacheFence
+        let (response, body) = try await apiClient.requestReturningBody(
             endpoint: .getEarnings(ticker: ticker),
             responseType: EarningsDTO.self
         )
 
-        cacheFinancialsIfComplete(cacheKey, response: response, section: "earnings", ticker: ticker)
+        cacheFinancialsIfComplete(cacheKey, response: response, section: "earnings", ticker: ticker, epoch: epoch)
         print("✅ StockRepository: Got earnings for \(ticker) — \(response.epsQuarters.count) EPS quarters")
-        return response
+        return RepositoryFetch(value: response, body: body, capturedAt: Date())
     }
 
     func getGrowth(ticker: String) async throws -> GrowthResponseDTO {
+        try await fetchGrowth(ticker: ticker).value
+    }
+
+    func fetchGrowth(ticker: String) async throws -> RepositoryFetch<GrowthResponseDTO> {
         let cacheKey = "growth_\(ticker)"
 
         if let cached: GrowthResponseDTO = getCached(cacheKey, maxAge: CacheTTL.financials) {
-            return cached
+            return RepositoryFetch(value: cached, body: nil, capturedAt: Date())
         }
 
-        let response = try await apiClient.request(
+        let epoch = cacheFence
+        let (response, body) = try await apiClient.requestReturningBody(
             endpoint: .getGrowth(ticker: ticker),
             responseType: GrowthResponseDTO.self
         )
 
-        cacheFinancialsIfComplete(cacheKey, response: response, section: "growth", ticker: ticker)
+        cacheFinancialsIfComplete(cacheKey, response: response, section: "growth", ticker: ticker, epoch: epoch)
         print("✅ StockRepository: Got growth for \(ticker)")
-        return response
+        return RepositoryFetch(value: response, body: body, capturedAt: Date())
     }
 
     // MARK: - Profit Power
 
     func getProfitPower(ticker: String) async throws -> ProfitPowerResponseDTO {
+        try await fetchProfitPower(ticker: ticker).value
+    }
+
+    func fetchProfitPower(ticker: String) async throws -> RepositoryFetch<ProfitPowerResponseDTO> {
         let cacheKey = "profit_power_\(ticker)"
 
         if let cached: ProfitPowerResponseDTO = getCached(cacheKey, maxAge: CacheTTL.financials) {
-            return cached
+            return RepositoryFetch(value: cached, body: nil, capturedAt: Date())
         }
 
-        let response = try await apiClient.request(
+        let epoch = cacheFence
+        let (response, body) = try await apiClient.requestReturningBody(
             endpoint: .getProfitPower(ticker: ticker),
             responseType: ProfitPowerResponseDTO.self
         )
 
-        cacheFinancialsIfComplete(cacheKey, response: response, section: "profit power", ticker: ticker)
+        cacheFinancialsIfComplete(cacheKey, response: response, section: "profit power", ticker: ticker, epoch: epoch)
         print("✅ StockRepository: Got profit power for \(ticker)")
-        return response
+        return RepositoryFetch(value: response, body: body, capturedAt: Date())
     }
 
     // MARK: - Health Check
 
     func getHealthCheck(ticker: String) async throws -> HealthCheckResponseDTO {
+        try await fetchHealthCheck(ticker: ticker).value
+    }
+
+    func fetchHealthCheck(ticker: String) async throws -> RepositoryFetch<HealthCheckResponseDTO> {
         let cacheKey = "health_check_\(ticker)"
 
         if let cached: HealthCheckResponseDTO = getCached(cacheKey, maxAge: CacheTTL.financials) {
-            return cached
+            return RepositoryFetch(value: cached, body: nil, capturedAt: Date())
         }
 
-        let response = try await apiClient.request(
+        let epoch = cacheFence
+        let (response, body) = try await apiClient.requestReturningBody(
             endpoint: .getHealthCheck(ticker: ticker),
             responseType: HealthCheckResponseDTO.self
         )
 
-        cacheFinancialsIfComplete(cacheKey, response: response, section: "health check", ticker: ticker)
+        cacheFinancialsIfComplete(cacheKey, response: response, section: "health check", ticker: ticker, epoch: epoch)
         print("✅ StockRepository: Got health check for \(ticker)")
-        return response
+        return RepositoryFetch(value: response, body: body, capturedAt: Date())
     }
 
     // MARK: - Signal of Confidence
 
     func getSignalOfConfidence(ticker: String) async throws -> SignalOfConfidenceResponseDTO {
+        try await fetchSignalOfConfidence(ticker: ticker).value
+    }
+
+    func fetchSignalOfConfidence(ticker: String) async throws -> RepositoryFetch<SignalOfConfidenceResponseDTO> {
         let cacheKey = "signal_of_confidence_\(ticker)"
 
         if let cached: SignalOfConfidenceResponseDTO = getCached(cacheKey, maxAge: CacheTTL.financials) {
-            return cached
+            return RepositoryFetch(value: cached, body: nil, capturedAt: Date())
         }
 
-        let response = try await apiClient.request(
+        let epoch = cacheFence
+        let (response, body) = try await apiClient.requestReturningBody(
             endpoint: .getSignalOfConfidence(ticker: ticker),
             responseType: SignalOfConfidenceResponseDTO.self
         )
 
-        cacheFinancialsIfComplete(cacheKey, response: response, section: "signal of confidence", ticker: ticker)
+        cacheFinancialsIfComplete(cacheKey, response: response, section: "signal of confidence", ticker: ticker, epoch: epoch)
         print("✅ StockRepository: Got signal of confidence for \(ticker)")
-        return response
+        return RepositoryFetch(value: response, body: body, capturedAt: Date())
     }
 
     // MARK: - Holders
@@ -966,40 +1043,60 @@ final class StockRepository: StockRepositoryProtocol {
     ///   being returned at 16:00 even after the backend had rebuilt it with
     ///   overnight Form 4s and congressional disclosures.
     func getHolders(ticker: String, forceRefresh: Bool) async throws -> HoldersResponseDTO {
+        try await fetchHolders(ticker: ticker, forceRefresh: forceRefresh).value
+    }
+
+    func fetchHolders(ticker: String, forceRefresh: Bool) async throws -> RepositoryFetch<HoldersResponseDTO> {
         let cacheKey = "holders_\(ticker)"
 
         if !forceRefresh,
            let cached: HoldersResponseDTO = getCached(cacheKey, maxAge: CacheTTL.fundamental) {
-            return cached
+            return RepositoryFetch(value: cached, body: nil, capturedAt: Date())
         }
 
-        let response = try await apiClient.request(
+        let epoch = cacheFence
+        let (response, body) = try await apiClient.requestReturningBody(
             endpoint: .getHoldersData(ticker: ticker),
             responseType: HoldersResponseDTO.self
         )
 
-        setCache(cacheKey, value: response)
+        // A build the server marked degraded (an ownership leg failed) is shown, never kept:
+        // cached here for 24 h it would pin the gap the server is already rebuilding. A body
+        // the server built over a day ago (a stale-while-revalidate serve) is kept for ~60 s,
+        // so the next visit picks up the rebuild.
+        if response.isDegraded {
+            let reasons = (response.degraded ?? []).joined(separator: ",")
+            Self.log.warning("holders: not caching \(ticker, privacy: .public) — degraded [\(reasons, privacy: .public)]")
+        } else {
+            setCache(cacheKey, value: response, ifEpoch: epoch,
+                     maxAge: ServerBuildTime.cacheCap(asOf: response.asOf))
+        }
         print("✅ StockRepository: Got holders for \(ticker)")
-        return response
+        return RepositoryFetch(value: response, body: body, capturedAt: Date())
     }
 
     // MARK: - Revenue Breakdown
 
     func getRevenueBreakdown(ticker: String) async throws -> RevenueBreakdownDTO {
+        try await fetchRevenueBreakdown(ticker: ticker).value
+    }
+
+    func fetchRevenueBreakdown(ticker: String) async throws -> RepositoryFetch<RevenueBreakdownDTO> {
         let cacheKey = "revenue_breakdown_\(ticker)"
 
         if let cached: RevenueBreakdownDTO = getCached(cacheKey, maxAge: CacheTTL.financials) {
-            return cached
+            return RepositoryFetch(value: cached, body: nil, capturedAt: Date())
         }
 
-        let response = try await apiClient.request(
+        let epoch = cacheFence
+        let (response, body) = try await apiClient.requestReturningBody(
             endpoint: .getRevenueBreakdown(ticker: ticker),
             responseType: RevenueBreakdownDTO.self
         )
 
-        cacheFinancialsIfComplete(cacheKey, response: response, section: "revenue breakdown", ticker: ticker)
+        cacheFinancialsIfComplete(cacheKey, response: response, section: "revenue breakdown", ticker: ticker, epoch: epoch)
         print("✅ StockRepository: Got revenue breakdown for \(ticker)")
-        return response
+        return RepositoryFetch(value: response, body: body, capturedAt: Date())
     }
 
     // MARK: - Cache Helpers
@@ -1013,18 +1110,22 @@ final class StockRepository: StockRepositoryProtocol {
     /// from a backend older than the `degraded` field. Neither is cached; the next open asks
     /// again, and the backend's own tiers absorb the cost.
     private func cacheFinancialsIfComplete<T: FinancialsCacheable>(
-        _ key: String, response: T, section: String, ticker: String
+        _ key: String, response: T, section: String, ticker: String, epoch: CacheFence
     ) {
         guard response.isCacheable else {
             print("⚠️ StockRepository: NOT caching \(section) for \(ticker) — degraded=\(response.degraded ?? []) empty=\(response.isEmptyPayload)")
             return
         }
-        setCache(key, value: response)
+        // A body the server built more than a day ago (`as_of`) is a stale-while-revalidate
+        // serve: the rebuild is running now, so keep it ~60 s, not 30 minutes.
+        setCache(key, value: response, ifEpoch: epoch, maxAge: ServerBuildTime.cacheCap(asOf: response.asOf))
     }
 
     private struct CacheEntry {
         let data: Any
         let timestamp: Date
+        /// A per-entry cap below the caller's TTL (`ServerBuildTime.cacheCap`); nil = none.
+        var maxAge: TimeInterval? = nil
     }
 
     private struct ChartHistoryPageEntry {
@@ -1037,7 +1138,7 @@ final class StockRepository: StockRepositoryProtocol {
 
     private func getCached<T>(_ key: String, maxAge: TimeInterval) -> T? {
         guard let entry = cache[key],
-              Date().timeIntervalSince(entry.timestamp) < maxAge,
+              Date().timeIntervalSince(entry.timestamp) < min(maxAge, entry.maxAge ?? maxAge),
               let value = entry.data as? T else {
             return nil
         }
@@ -1049,7 +1150,7 @@ final class StockRepository: StockRepositoryProtocol {
         return Date().timeIntervalSince(entry.timestamp) > maxAge
     }
 
-    private func setCache(_ key: String, value: Any) {
+    private func setCache(_ key: String, value: Any, maxAge: TimeInterval? = nil) {
         // LRU eviction: remove oldest entries when at capacity
         if cache.count >= maxCacheEntries {
             let sortedByAge = cache.sorted { $0.value.timestamp < $1.value.timestamp }
@@ -1057,10 +1158,29 @@ final class StockRepository: StockRepositoryProtocol {
                 cache.removeValue(forKey: entry.key)
             }
         }
-        cache[key] = CacheEntry(data: value, timestamp: Date())
+        cache[key] = CacheEntry(data: value, timestamp: Date(), maxAge: maxAge)
+    }
+
+    /// Caches `value` only while the cache epoch is still `epoch` — the value the caller
+    /// captured before its request. A session end or an invalidation in between drops it.
+    /// `maxAge` caps this entry below the reader's TTL (a stale-served body, ~60 s).
+    private func setCache(_ key: String, value: Any, ifEpoch epoch: CacheFence, maxAge: TimeInterval? = nil) {
+        guard epoch.epoch == cacheEpoch else {
+            Self.log.info("not caching \(key, privacy: .public) — the cache was cleared or invalidated while it was in flight")
+            return
+        }
+        // Only THIS key's symbol: a component stamped after the request started.
+        if epoch.invalidations != invalidationCount,
+           key.split(separator: "_").contains(where: { (symbolInvalidatedAt[String($0)] ?? 0) > epoch.invalidations }) {
+            Self.log.info("not caching \(key, privacy: .public) — its symbol was invalidated while it was in flight")
+            return
+        }
+        setCache(key, value: value, maxAge: maxAge)
     }
 
     func clearCache() {
+        cacheEpoch &+= 1
+        symbolInvalidatedAt.removeAll()
         cache.removeAll()
         chartHistoryPages.removeAll()
     }
@@ -1100,10 +1220,19 @@ final class StockRepository: StockRepositoryProtocol {
     ///
     /// - Parameter aliases: other spellings the same asset is cached under — e.g. crypto
     ///   is stored bare ("BTC") by some calls and as the FMP pair ("BTCUSD") by others.
-    func invalidate(symbol: String, aliases: [String] = []) {
+    /// - Parameter fenceEverySymbol: a PLAN change: every answer still in flight, for any
+    ///   ticker, was requested under the old plan (holders and the overview are tier-shaped),
+    ///   so none of them may be cached. A pull-to-refresh leaves it false and fences only
+    ///   this symbol.
+    func invalidate(symbol: String, aliases: [String] = [], fenceEverySymbol: Bool = false) {
         var wanted = Set(aliases.map { $0.uppercased() })
         wanted.insert(symbol.uppercased())
         guard !wanted.isEmpty else { return }
+        // An answer for this symbol still in flight (fetched before the refresh) must not
+        // re-cache what this call drops; other symbols' answers are left alone.
+        invalidationCount &+= 1
+        for name in wanted { symbolInvalidatedAt[name] = invalidationCount }
+        if fenceEverySymbol { cacheEpoch &+= 1 }
         let before = cache.count
         cache = cache.filter { key, _ in
             !key.split(separator: "_").contains { wanted.contains(String($0)) }
@@ -2156,6 +2285,53 @@ extension AnalystAnalysisDTO {
 protocol FinancialsCacheable {
     var degraded: [String]? { get }
     var isEmptyPayload: Bool { get }
+    /// When the server built the payload (`as_of`, ISO-8601). nil from an older backend.
+    var asOf: String? { get }
+}
+
+/// One detail-screen answer and, when it came off the wire, the exact response bytes it was
+/// decoded from (the device snapshot keeps those bytes, never a re-encoded model). `body` is
+/// nil on an in-memory cache hit: nothing new to keep. `capturedAt` = when it was received.
+struct RepositoryFetch<T> {
+    let value: T
+    let body: Data?
+    let capturedAt: Date
+}
+
+/// The server's build time (`as_of`) of a detail section, read once and in one way.
+enum ServerBuildTime {
+    /// Parses the backend's ISO-8601 `as_of` (`datetime.isoformat()`: up to six fractional
+    /// digits and a `+00:00` offset; `.withFractionalSeconds` parses those). nil when absent
+    /// or unreadable — never "now".
+    static func date(_ raw: String?) -> Date? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        return fractional.date(from: raw) ?? plain.date(from: raw)
+    }
+
+    /// The per-entry cache cap for a body built at `asOf`: `staleServedSeconds` when the
+    /// server built it more than `staleBuildAgeSeconds` ago, nil (no cap) otherwise or when
+    /// the build time is unknown.
+    static func cacheCap(asOf: String?, now: Date = Date()) -> TimeInterval? {
+        guard let built = date(asOf) else { return nil }
+        return now.timeIntervalSince(built) > staleBuildAgeSeconds ? staleServedSeconds : nil
+    }
+
+    /// ~60 s for a body built over 24 h ago (plan I1: "keep a body whose asOf is > 24 h old
+    /// for only ~60 s").
+    static let staleServedSeconds: TimeInterval = 60
+    static let staleBuildAgeSeconds: TimeInterval = 24 * 60 * 60
+
+    private static let fractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let plain: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
 }
 
 extension FinancialsCacheable {
@@ -2243,6 +2419,10 @@ struct EarningsDTO: Codable, FinancialsCacheable {
     let nextEarningsDate: NextEarningsDateDTO?
     /// Why this build is partial; nil/empty when complete. Never cached when non-empty.
     let degraded: [String]?
+    /// When the server BUILT this payload (ISO-8601, UTC). A stale-while-revalidate serve can
+    /// be days old; `StockRepository` keeps a body older than 24 h for ~60 s only, and the
+    /// device snapshot stamps it with min(capture, asOf). Optional: older backends omit it.
+    let asOf: String?
 
     enum CodingKeys: String, CodingKey {
         case symbol
@@ -2252,6 +2432,7 @@ struct EarningsDTO: Codable, FinancialsCacheable {
         case dailyPriceHistory = "daily_price_history"
         case nextEarningsDate = "next_earnings_date"
         case degraded
+        case asOf = "as_of"
     }
 
     var isEmptyPayload: Bool {
@@ -2362,6 +2543,10 @@ struct GrowthResponseDTO: Codable, FinancialsCacheable {
     /// Why this build is partial (e.g. "quarterly_income"); never cached when non-empty.
     /// Optional — the report payload reuses this DTO, and legacy reports never carry it.
     let degraded: [String]?
+    /// When the server BUILT this payload (ISO-8601, UTC). A stale-while-revalidate serve can
+    /// be days old; `StockRepository` keeps a body older than 24 h for ~60 s only, and the
+    /// device snapshot stamps it with min(capture, asOf). Optional: older backends omit it.
+    let asOf: String?
     /// Per-series peer group ("industry" / "sector"), keyed "eps_annual",
     /// "revenue_quarterly", "fcf_annual"… Optional for older payloads: nil keeps the
     /// legend's "Sector" wording.
@@ -2380,6 +2565,7 @@ struct GrowthResponseDTO: Codable, FinancialsCacheable {
         case freeCashFlowAnnual = "free_cash_flow_annual"
         case freeCashFlowQuarterly = "free_cash_flow_quarterly"
         case degraded
+        case asOf = "as_of"
         case peerGroupLevels = "peer_group_levels"
     }
 
@@ -2463,12 +2649,17 @@ struct ProfitPowerResponseDTO: Codable, FinancialsCacheable {
     /// Why this build is partial; never cached when non-empty. Optional — the report reuses
     /// this DTO and legacy reports never carry it.
     let degraded: [String]?
+    /// When the server BUILT this payload (ISO-8601, UTC). A stale-while-revalidate serve can
+    /// be days old; `StockRepository` keeps a body older than 24 h for ~60 s only, and the
+    /// device snapshot stamps it with min(capture, asOf). Optional: older backends omit it.
+    let asOf: String?
 
     enum CodingKeys: String, CodingKey {
         case symbol, annual, quarterly
         case peerGroupLevel = "peer_group_level"
         case peerGroupLevels = "peer_group_levels"
         case degraded
+        case asOf = "as_of"
     }
 
     var isEmptyPayload: Bool {
@@ -2544,6 +2735,10 @@ struct HealthCheckResponseDTO: Codable, FinancialsCacheable {
     let metrics: [HealthCheckMetricDTO]
     /// Why this build is partial (e.g. "no_metrics"); never cached when non-empty.
     let degraded: [String]?
+    /// When the server BUILT this payload (ISO-8601, UTC). A stale-while-revalidate serve can
+    /// be days old; `StockRepository` keeps a body older than 24 h for ~60 s only, and the
+    /// device snapshot stamps it with min(capture, asOf). Optional: older backends omit it.
+    let asOf: String?
 
     enum CodingKeys: String, CodingKey {
         case symbol
@@ -2552,6 +2747,7 @@ struct HealthCheckResponseDTO: Codable, FinancialsCacheable {
         case totalCount = "total_count"
         case metrics
         case degraded
+        case asOf = "as_of"
     }
 
     /// Zero metrics is not a verdict — the server answers it with `total 0` and an
@@ -2680,6 +2876,10 @@ struct RevenueBreakdownDTO: Codable, FinancialsCacheable {
     /// Why this build is partial (e.g. "segmentation_unavailable"); never cached when
     /// non-empty. Optional so an older backend still decodes.
     let degraded: [String]?
+    /// When the server BUILT this payload (ISO-8601, UTC). A stale-while-revalidate serve can
+    /// be days old; `StockRepository` keeps a body older than 24 h for ~60 s only, and the
+    /// device snapshot stamps it with min(capture, asOf). Optional: older backends omit it.
+    let asOf: String?
 
     enum CodingKeys: String, CodingKey {
         case symbol
@@ -2693,6 +2893,7 @@ struct RevenueBreakdownDTO: Codable, FinancialsCacheable {
         case otherExpense = "other_expense"
         case intersegmentEliminations = "intersegment_eliminations"
         case degraded
+        case asOf = "as_of"
     }
 
     /// No segment AND no reported revenue: nothing to draw. A reported revenue of 0 is a
@@ -2902,6 +3103,10 @@ struct SignalOfConfidenceResponseDTO: Codable, FinancialsCacheable {
     /// Why this build is partial; never cached when non-empty. Optional so an older backend
     /// still decodes.
     let degraded: [String]?
+    /// When the server BUILT this payload (ISO-8601, UTC). A stale-while-revalidate serve can
+    /// be days old; `StockRepository` keeps a body older than 24 h for ~60 s only, and the
+    /// device snapshot stamps it with min(capture, asOf). Optional: older backends omit it.
+    let asOf: String?
 
     enum CodingKeys: String, CodingKey {
         case symbol
@@ -2909,6 +3114,7 @@ struct SignalOfConfidenceResponseDTO: Codable, FinancialsCacheable {
         case summary
         case dividendInfo = "dividend_info"
         case degraded
+        case asOf = "as_of"
     }
 
     /// No quarter at all: the server's summary is then all zeros — "0.0% yield, share count
@@ -3016,6 +3222,12 @@ struct HoldersResponseDTO: Codable {
     // receives `congress_data` empty) and the flag only drives the locked stub.
     let congressLocked: Bool?
     let congressTierRequired: String?
+    /// Why this build is partial (an upstream leg failed). Non-empty = "show it, never keep
+    /// it": `StockRepository` does not cache it and the device snapshot never persists it.
+    /// Optional: an older backend omits it.
+    let degraded: [String]?
+    /// When the server BUILT this payload (ISO-8601, UTC) — see `EarningsDTO.asOf`.
+    let asOf: String?
 
     enum CodingKeys: String, CodingKey {
         case symbol
@@ -3026,6 +3238,13 @@ struct HoldersResponseDTO: Codable {
         case recentActivities = "recent_activities"
         case congressLocked = "congress_locked"
         case congressTierRequired = "congress_tier_required"
+        case degraded
+        case asOf = "as_of"
+    }
+
+    /// True when the server said this build is partial.
+    var isDegraded: Bool {
+        !(degraded ?? []).isEmpty
     }
 
     func toDisplayModel() -> HoldersData {

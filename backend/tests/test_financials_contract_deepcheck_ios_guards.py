@@ -93,7 +93,16 @@ _GETTERS = [
 
 
 def _getter(name: str, dto: str) -> str:
-    return _block(_repository_class(), f"func {name}(ticker: String) async throws -> {dto} {{")
+    """The body that actually fetches and caches `dto`. Since the on-device ticker snapshot
+    (2026-12-03) that is `fetchX` (it also returns the response bytes); `getX` must be a
+    one-line wrapper over it, so a getter can never bypass the gate below."""
+    repo = _repository_class()
+    fetch = "fetch" + name[len("get"):]
+    wrapper = _block(repo, f"func {name}(ticker: String) async throws -> {dto} {{")
+    assert f"{fetch}(ticker: ticker)" in wrapper and "apiClient." not in wrapper, (
+        f"{name} must delegate to {fetch} — a getter with its own request bypasses the gate"
+    )
+    return _block(repo, f"func {fetch}(ticker: String) async throws -> RepositoryFetch<{dto}> {{")
 
 
 # ── #57 / #59 / #33: the repository cache ─────────────────────────────────────
@@ -164,7 +173,7 @@ def test_an_earnings_entry_is_dropped_once_its_next_earnings_day_arrives():
     body = _getter("getEarnings", "EarningsDTO")
     hit = _block(body, "if let cached: EarningsDTO = getCached(")
     check = hit.find("nextEarningsDayHasArrived()")
-    ret = hit.find("return cached")
+    ret = hit.find("return RepositoryFetch(value: cached")
     assert check != -1 and ret != -1 and check < ret, (
         "getEarnings must test nextEarningsDayHasArrived() before returning a cached entry"
     )
@@ -274,22 +283,25 @@ _SIX = ["fetchEarnings", "fetchGrowth", "fetchProfitPower", "fetchRevenueBreakdo
         "fetchHealthCheck", "fetchSignalOfConfidence"]
 
 
-def test_the_early_return_path_settles_every_phase_two_flag():
+def test_no_early_return_settle_each_tab_settles_itself():
+    # The tabs start at t0 beside the overview (1.05). The old early-return helper marked
+    # Holders / Technical / Financials FAILED the moment the overview failed — while their
+    # fetches were still running, or had already succeeded. Each arm settles itself now.
     vm = _src(_VM)
-    load = _block(vm, "func loadTickerData() {")
-    branch = _block(load, "if self.stockDetail == nil && self.stockQuote == nil {")
-    settle = branch.find("self.settlePhaseTwoAfterFailedLoad(")
-    ret = branch.find("return")
-    assert settle != -1 and ret != -1 and settle < ret, (
-        "the overview-failure branch must settle the Phase-2 flags BEFORE it returns"
-    )
-
-    helper = _block(vm, "private func settlePhaseTwoAfterFailedLoad(message: String?) {")
+    assert "settlePhaseTwoAfterFailedLoad" not in vm, "the early-return settle helper is back"
+    phase = _block(vm, "private func runOverviewPhase(_ ticker: String) async -> Bool {")
+    branch = _block(phase, "if self.stockDetail == nil && self.stockQuote == nil {")
+    assert "self.errorMessage = AppError.from(error).message" in branch
+    assert "return false" in branch
     for flag in ("isFinancialsLoaded", "isHoldersLoaded", "isTechnicalLoaded",
-                 "isAnalystLoaded", "isSentimentLoaded"):
-        assert re.search(rf"\b{flag} = true\b", helper), f"{flag} is never settled there"
-    assert "holdersError = message" in helper
-    assert "technicalIsRetryable = true" in helper
+                 "isAnalystLoaded", "isSentimentLoaded", "holdersError"):
+        assert not re.search(rf"\b{flag}\s*=", phase), f"the overview phase writes {flag}"
+    holders = _block(vm, "private func fetchHolders(")
+    assert "self.isHoldersLoaded = true" in holders
+    analysis = _block(vm, "private func fetchAnalystAnalysis(_ ticker: String) async {")
+    for flag in ("self.isAnalystLoaded = true", "self.isSentimentLoaded = true",
+                 "self.isTechnicalLoaded = true"):
+        assert flag in analysis, f"{flag} is not settled by its own fetch"
 
 
 def test_the_financials_tab_settles_on_its_own_group():
@@ -350,7 +362,7 @@ def test_a_recorded_failure_is_mapped_and_never_reported_for_a_cancelled_load():
 def test_the_tab_shows_a_retryable_failure_not_the_company_empty_state():
     content = _block(_src(_CONTENT), "struct TickerFinancialsContent: View {")
     body = _block(content, "var body: some View {")
-    failure = body.find("else if isLoaded && !hasAnySection, let loadFailureMessage {")
+    failure = body.find("if isLoaded && !hasAnySection, let loadFailureMessage {")
     card = body.find("DetailLoadFailureCard(")
     empty = body.find("ChartUnavailableView(")
     assert -1 not in (failure, card, empty) and failure < card < empty, (
@@ -366,7 +378,10 @@ def test_the_tab_shows_a_retryable_failure_not_the_company_empty_state():
     screen = _src(_SCREEN)
     call = screen[screen.find("TickerFinancialsContent("):]
     call = call[: call.find("onEarningsDetailTap")]
-    assert "loadFailureMessage: viewModel.financialsError ?? viewModel.errorMessage" in call
+    # The six always run with the load (never behind the overview), so the overview's own
+    # failure says nothing about this tab: an empty-but-answered tab is not blamed on it.
+    assert "loadFailureMessage: viewModel.financialsError," in call
+    assert "viewModel.errorMessage" not in call
     assert "failedSectionNames: viewModel.financialsFailedSections" in call
     # Round 2 (R22): the six fetches only. `loadTickerData()` JOINED a load still busy with
     # holders / technical / news, so every tap in that window did nothing.
@@ -374,16 +389,18 @@ def test_the_tab_shows_a_retryable_failure_not_the_company_empty_state():
     assert "viewModel.loadTickerData()" not in call
 
 
-def test_the_valuation_spinner_still_waits_for_its_holders_fallback():
-    # The Financials flag now flips when the SIX settle — before holders, whose 13F daily
-    # prices are the valuation chart's fallback source. Keyed on the Financials flag alone,
-    # the chart would say "no history" for a ticker whose earnings feed has no daily closes,
-    # then pop in when holders landed.
+def test_the_valuation_spinner_waits_for_earnings_then_its_holders_fallback():
+    # The chart's closes come ONLY from earnings' daily history, else the 13F payload's daily
+    # prices (holders). The spinner waits for those two alone — keyed on all six Financials
+    # sections it span until the slowest card landed; keyed on earnings alone it would say
+    # "no history" for a ticker whose earnings feed has no daily closes, then pop in.
     screen = re.sub(r"\s+", " ", _src(_SCREEN))
-    assert (
-        "isValuationPriceHistoryLoading: !viewModel.isFinancialsLoaded "
-        "|| (viewModel.valuationPriceHistory.isEmpty && !viewModel.isHoldersLoaded)"
-    ) in screen
+    assert "isValuationPriceHistoryLoading: viewModel.isValuationPriceHistoryLoading," in screen
+    prop = _block(_src(_VM), "var isValuationPriceHistoryLoading: Bool {")
+    assert "valuationPriceHistory.isEmpty" in prop
+    assert "settledFinancialsSections.contains(.earnings)" in prop
+    assert "!isHoldersLoaded" in prop
+    assert "isFinancialsLoaded" not in prop, "the spinner waits on all six sections again"
 
 
 # ── #30 / #60, #44, #92: what Cay AI is told ───────────────────────────────────
@@ -475,7 +492,7 @@ def test_the_buyback_verdict_comes_from_the_summary_for_every_company():
 def test_the_scanners_are_not_vacuous():
     # The helpers find the REAL repository's getter, not the mock's.
     real = _getter("getEarnings", "EarningsDTO")
-    assert "apiClient.request(" in real
+    assert "apiClient.requestReturningBody(" in real
     # A comment-only mention does not count.
     assert "setCache" not in _strip_comments("    // setCache(cacheKey, value: response)")
     # The block helper returns the balanced body.

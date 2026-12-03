@@ -10,7 +10,7 @@ ticker re-fetched a profile and its executives upstream. Pinned here:
   * a failed READ skips the write (a blind write would drop the blocks); a failed write logs;
   * A1/A4's ``country`` / ``is_adr`` and the fund flags still ride on the payload;
   * no write at all from an empty profile (every field would be "N/A");
-  * `get_overview` runs it off the loop, overlapped with the related tickers, and a request
+  * `get_overview` runs it off the loop and never awaits it (2026-12-03), and a request
     cancelled mid-flight does not lose it;
   * end to end: Overview write → profile-only facts read is a hit; facts write → Overview
     write → full facts read is still a hit.
@@ -233,6 +233,18 @@ _RAW = {"symbol": "AAPL", "companyName": "Apple Inc.", "sector": "Technology",
         "isFund": False, "city": "Cupertino", "state": "CA", "ipoDate": "1980-12-12"}
 
 
+async def _drain_profile_writes():
+    """The write is held in the background (2026-12-03), never awaited by the overview."""
+    loop = asyncio.get_running_loop()
+    for _ in range(300):
+        # Only THIS test's loop: a task an earlier test's (closed) loop left in the set can
+        # never settle and is not ours to wait for.
+        if not [t for t in sos._profile_write_tasks if t.get_loop() is loop and not t.done()]:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the profile write never settled")
+
+
 @pytest.mark.asyncio
 async def test_the_payload_still_carries_country_adr_and_fund_flags(monkeypatch):
     seen: Dict[str, Any] = {}
@@ -241,6 +253,7 @@ async def test_the_payload_still_carries_country_adr_and_fund_flags(monkeypatch)
                         lambda t, payload: seen.update(payload=payload,
                                                        thread=threading.get_ident()))
     await svc.get_overview("AAPL", "3M", "1day", False)
+    await _drain_profile_writes()
     payload = seen["payload"]
     assert payload["country"] == "US" and payload["is_adr"] is False
     assert payload["isEtf"] is False and payload["isFund"] is False
@@ -249,56 +262,58 @@ async def test_the_payload_still_carries_country_adr_and_fund_flags(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_the_write_overlaps_the_related_tickers_fetch(monkeypatch):
-    """The related-tickers fetch waits for the write to START: if the write were still awaited
-    before the fetch, this would deadlock (bounded by the timeout)."""
-    started = threading.Event()
+async def test_the_overview_returns_before_the_profile_write_finishes(monkeypatch):
+    """2026-12-03: the write is off the critical path — held strongly, never awaited."""
+    release = threading.Event()
+    done = threading.Event()
 
-    def _write(ticker, payload):
-        started.set()
+    def _slow_write(ticker, payload):
+        release.wait(3)
+        done.set()
 
-    async def _related(ticker):
-        for _ in range(200):
-            if started.is_set():
-                return []
-            await asyncio.sleep(0.005)
-        raise AssertionError("the profile write had not started while related tickers ran")
-
-    svc, _ = _harness(monkeypatch, profile=_RAW, related=_related)
-    monkeypatch.setattr(svc, "_upsert_company_profile_db", _write)
-    await asyncio.wait_for(svc.get_overview("AAPL", "3M", "1day", False), timeout=5)
-    assert started.is_set()
+    svc, _ = _harness(monkeypatch, profile=_RAW)
+    monkeypatch.setattr(svc, "_upsert_company_profile_db", _slow_write)
+    resp = await asyncio.wait_for(svc.get_overview("AAPL", "3M", "1day", False), timeout=2)
+    assert resp.current_price == 300.0
+    assert not done.is_set(), "the overview waited for the profile write"
+    loop = asyncio.get_running_loop()
+    assert [t for t in sos._profile_write_tasks if t.get_loop() is loop], \
+        "the write is held strongly while it runs"
+    release.set()
+    await _drain_profile_writes()
+    assert done.is_set()
 
 
 @pytest.mark.asyncio
-async def test_a_request_cancelled_during_the_related_fetch_still_completes_its_write(monkeypatch):
-    done = threading.Event()
-    release = threading.Event()
-
-    def _slow_write(ticker, payload):
-        release.wait(2)
-        done.set()
-
+async def test_a_cancelled_caller_does_not_cancel_the_build(monkeypatch):
+    """The build is a shared task (`_overview_inflight`): a viewer who leaves never cancels
+    it — it finishes, writes the profile and fills the 120 s cache for the next viewer."""
+    wrote = threading.Event()
     parked = asyncio.Event()
+    release = asyncio.Event()
 
     async def _related(ticker):
         parked.set()
-        await asyncio.sleep(3600)
+        await release.wait()
+        return []
 
     svc, _ = _harness(monkeypatch, profile=_RAW, related=_related)
-    monkeypatch.setattr(svc, "_upsert_company_profile_db", _slow_write)
-    task = asyncio.ensure_future(svc.get_overview("AAPL", "3M", "1day", False))
+    monkeypatch.setattr(svc, "_upsert_company_profile_db", lambda t, p: wrote.set())
+    caller = asyncio.ensure_future(svc.get_overview("AAPL", "3M", "1day", False))
     await asyncio.wait_for(parked.wait(), 2)
-    task.cancel()
+    caller.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await task
-    assert sos._profile_write_tasks, "the write is held strongly after the request is gone"
+        await caller
+    key = "stock_overview:AAPL:3M:1day:False"
+    assert key in sos._overview_inflight, "the build outlives its caller"
     release.set()
-    for _ in range(200):
-        if done.is_set() and not sos._profile_write_tasks:
+    for _ in range(300):
+        if key not in sos._overview_inflight:
             break
         await asyncio.sleep(0.01)
-    assert done.is_set() and not sos._profile_write_tasks
+    await _drain_profile_writes()
+    assert wrote.is_set()
+    assert sos._cache_get("stock_overview:AAPL:3M:1day:False", ttl=sos._VOLATILE_TTL) is not None
 
 
 @pytest.mark.asyncio
@@ -310,8 +325,9 @@ async def test_a_write_that_raises_never_fails_the_screen(monkeypatch, caplog):
     monkeypatch.setattr(svc, "_upsert_company_profile_db", _boom)
     with caplog.at_level(logging.WARNING):
         resp = await svc.get_overview("AAPL", "3M", "1day", False)
+        await _drain_profile_writes()
     assert resp.current_price == 300.0
-    assert any("Company profile write for AAPL raised" in r.getMessage()
+    assert any("Company profile write task failed" in r.getMessage()
                for r in caplog.records)
 
 

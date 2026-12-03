@@ -535,6 +535,9 @@ class _FakeTable:
     def eq(self, *a, **k):
         return self
 
+    def gte(self, *a, **k):
+        return self
+
     def limit(self, *a, **k):
         return self
 

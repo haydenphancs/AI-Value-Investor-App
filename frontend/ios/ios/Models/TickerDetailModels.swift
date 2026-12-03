@@ -72,6 +72,26 @@ enum TickerDetailTab: String, CaseIterable {
     case holders = "Holders"
 }
 
+// MARK: - Financials Sections
+/// The six Financials-tab sections, in the order the tab draws them. The view model tracks
+/// which have settled (`settledFinancialsSections`) so each card's slot shows a skeleton
+/// until ITS fetch answers, never until the slowest of the six does.
+enum FinancialsSection: CaseIterable, Sendable {
+    case earnings, growth, revenueBreakdown, profitPower, healthCheck, signalOfConfidence
+
+    /// The name the tab's retry notice uses ("Couldn't load Growth, Health Check.").
+    var displayName: String {
+        switch self {
+        case .earnings: return "Earnings"
+        case .growth: return "Growth"
+        case .revenueBreakdown: return "Revenue Breakdown"
+        case .profitPower: return "Profit Power"
+        case .healthCheck: return "Health Check"
+        case .signalOfConfidence: return "Signal of Confidence"
+        }
+    }
+}
+
 // MARK: - Chart Time Range
 enum ChartTimeRange: String, CaseIterable {
     case oneDay = "1D"
@@ -333,6 +353,10 @@ struct PerformancePeriod: Identifiable {
     let vsMarketPercent: Double?
     let benchmarkLabel: String
     let spReturnPercent: Double?
+    /// True when this period was painted from the on-device ticker snapshot
+    /// (`TickerDetailSnapshot.blankingQuoteFields`): a return measured to a price that is no
+    /// longer live is never shown as live — "—", no sign, no tint, until the live overview.
+    var valueWithheld: Bool = false
 
     init(label: String, changePercent: Double, vsMarketPercent: Double? = nil, benchmarkLabel: String = "S&P", spReturnPercent: Double? = nil) {
         self.label = label
@@ -347,11 +371,13 @@ struct PerformancePeriod: Identifiable {
     }
 
     var formattedChange: String {
+        guard !valueWithheld else { return "—" }
         let sign = changePercent >= 0 ? "+" : ""
         return "\(sign)\(Self.formatLargePercent(changePercent, defaultFormat: "%.2f"))%"
     }
 
     var formattedVsMarket: String? {
+        guard !valueWithheld else { return nil }
         // Prefer actual S&P return when available, fall back to vs_market delta
         if let spReturn = spReturnPercent {
             let sign = spReturn >= 0 ? "+" : ""
@@ -651,16 +677,23 @@ struct RelatedTicker: Identifiable {
     let name: String
     let price: Double
     let changePercent: Double
+    /// True when this card is painted from the on-device ticker snapshot
+    /// (`TickerDetailSnapshot.blankingQuoteFields`): `price` and `changePercent` are an old
+    /// quote, so both render "—" in muted ink until the live overview answers. Defaulted so
+    /// every existing memberwise call still compiles.
+    var quoteWithheld: Bool = false
 
     var isPositive: Bool {
         changePercent >= 0
     }
 
     var formattedPrice: String {
-        String(format: "$%.2f", price)
+        guard !quoteWithheld else { return "—" }
+        return String(format: "$%.2f", price)
     }
 
     var formattedChange: String {
+        guard !quoteWithheld else { return "—" }
         let sign = changePercent >= 0 ? "+" : ""
         return "\(sign)\(String(format: "%.1f", changePercent))%"
     }
@@ -997,6 +1030,9 @@ struct AnalystPriceTarget {
     let averagePrice: Double
     let highPrice: Double
     let currentPrice: Double
+    /// True when painted from the on-device ticker snapshot: `currentPrice` is then an old
+    /// quote, so the "Current" marker is not drawn and its text is "—" until the live answer.
+    var currentPriceWithheld: Bool = false
 
     var formattedLow: String {
         String(format: "$%.2f", lowPrice)
@@ -1011,7 +1047,8 @@ struct AnalystPriceTarget {
     }
 
     var formattedCurrent: String {
-        String(format: "%.2f", currentPrice)
+        guard !currentPriceWithheld else { return "—" }
+        return String(format: "%.2f", currentPrice)
     }
 
     var upsidePercent: Double {
@@ -1020,6 +1057,7 @@ struct AnalystPriceTarget {
     }
 
     var formattedUpside: String {
+        guard !currentPriceWithheld else { return "—" }
         let sign = upsidePercent >= 0 ? "+" : ""
         return "\(sign)\(String(format: "%.1f", upsidePercent))% upside"
     }
@@ -1360,18 +1398,24 @@ struct AnalystRatingsData {
     let targetPrice: Double
     let targetUpside: Double
     let distributions: [AnalystRatingDistribution]
-    let priceTarget: AnalystPriceTarget
+    /// `var` only so the snapshot paint can withhold its current price (`currentPriceWithheld`).
+    var priceTarget: AnalystPriceTarget
     let momentumData: [AnalystMomentumMonth]
     let netPositive: Int
     let netNegative: Int
     let actionsSummary: AnalystActionsSummary
     let actions: [AnalystAction]
+    /// True when painted from the on-device ticker snapshot: the upside is measured from an
+    /// old quote, so it reads "—" and the price-target bar draws no "Current" marker until
+    /// the live answer (`TickerDetailSnapshot.blankingQuoteFields`).
+    var quoteFieldsWithheld: Bool = false
 
     var formattedTargetPrice: String {
         String(format: "$%.2f", targetPrice)
     }
 
     var formattedUpside: String {
+        guard !quoteFieldsWithheld else { return "—" }
         let sign = targetUpside >= 0 ? "+" : ""
         return "\(sign)\(String(format: "%.1f", targetUpside))% upside"
     }
@@ -1423,10 +1467,14 @@ struct AnalystRatingsData {
             "Price Target: Low $\(String(format: "%.0f", priceTarget.lowPrice)), "
                 + "Avg $\(String(format: "%.0f", priceTarget.averagePrice)), "
                 + "High $\(String(format: "%.0f", priceTarget.highPrice))",
-            "Target Upside: \(formattedUpside)",
             "Ratings: " + distributions.map { "\($0.label): \($0.count)" }
                 .joined(separator: ", "),
         ]
+        // The upside is measured from a quote: never grounded while that quote is withheld
+        // (painted from the on-device snapshot), never as "—".
+        if !quoteFieldsWithheld {
+            lines.insert("Target Upside: \(formattedUpside)", at: 2)
+        }
 
         let recentActions = actions.prefix(3)
         if !recentActions.isEmpty {

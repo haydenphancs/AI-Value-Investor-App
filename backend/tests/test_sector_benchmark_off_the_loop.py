@@ -276,7 +276,7 @@ class _NoSnapshots:
     def __init__(self, valuation_fails: bool = True):
         self.valuation_fails = valuation_fails
 
-    async def _none(self, ticker):
+    async def _none(self, ticker, **_kw):
         return None
 
     async def get_valuation_snapshot(self, ticker):

@@ -3764,14 +3764,18 @@ class TickerReportDataCollector:
             # the report. JSON-clean dict → TickerReportResponse coerces back to
             # GrowthResponse. None when the growth fetch failed (legacy-safe).
             "growth_chart": (
-                out.growth_chart.model_dump(mode="json", exclude=GROWTH_CHAT_ONLY_SERIES)
+                out.growth_chart.model_dump(
+                    mode="json", exclude=set(GROWTH_CHAT_ONLY_SERIES) | {"as_of"}
+                )
                 if out.growth_chart else None
             ),
+            # `as_of` (the section row's build time, 2026-12-03) is left out of both: it is
+            # not the report's time and a report freezes these charts for good.
             # Rich Profit Power chart (margins + per-margin sector medians), frozen
             # into the report. JSON-clean dict → TickerReportResponse coerces back
             # to ProfitPowerResponse. None when the fetch failed (legacy-safe).
             "profit_power": (
-                out.profit_power.model_dump(mode="json")
+                out.profit_power.model_dump(mode="json", exclude={"as_of"})
                 if out.profit_power else None
             ),
             "overall_assessment": overall_assessment,

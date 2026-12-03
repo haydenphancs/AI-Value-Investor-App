@@ -541,7 +541,7 @@ def _check_the_entitlement_refresh_settles_the_poll(src: Dict[str, str]) -> None
     fn = _braced(_code(src, "detail_vm"), r"func refreshOverviewAfterEntitlementChange\(\) async")
     apply_at = _at(fn, "await applyOverview(")
     captured = _at(fn, "let hadDelisting = delisting != nil")
-    assert _at(fn, "getStockOverview(") < captured < apply_at, (
+    assert _at(fn, "fetchStockOverview(") < captured < apply_at, (
         "`hadDelisting` must be read after the fetch and right before the apply: a poll's quote "
         "can put the label on screen while the request is in flight")
     assert "await" not in fn[captured:apply_at], (

@@ -34,6 +34,17 @@ from app.services._earnings_common import (
     stamp_is_persistable,
 )
 from app.database import get_supabase
+from app.services._stale_while_revalidate import (
+    KIND_PRICED,
+    CachedRow,
+    StaleWhileRevalidate,
+    SwrPolicy,
+    Tier2Probe,
+    iso_utc,
+    note_probe,
+    read_cache_row_sync,
+    with_build_time,
+)
 from app.integrations.sec_edgar import (
     SECConfigException,
     SECException,
@@ -640,28 +651,88 @@ class _QuarterDiagnostics:
 
 # ── Service ───────────────────────────────────────────────────────
 
+# ── Stale-while-revalidate (the detail route only; `_stale_while_revalidate`) ──
+# PRICE-BEARING section (the yields divide by market cap): a stored row is served stale only
+# while it was built in the current or the previous close cycle, never across a reported
+# quarter, never degraded or empty (a fund's marked empty row included — it rebuilds, as
+# today); the rebuild is this service's own strict getter.
+_SWR = StaleWhileRevalidate(
+    SwrPolicy(
+        service="signal_of_confidence",
+        kind=KIND_PRICED,
+        is_degraded=lambda v: bool(getattr(v, "degraded", None))
+        or not getattr(v, "data_points", None),
+        # Look past a Tier-1 build only for a FAILED leg, never for an empty one: a fund's
+        # empty build is its standing answer, and bypassing it cost every request a
+        # Supabase read for the same object.
+        tier1_bypass=lambda v: bool(getattr(v, "degraded", None)),
+    ),
+    lambda: _inflight,
+)
+
+
 class SignalOfConfidenceService:
     def __init__(self):
         self.fmp = get_fmp_client()
         self.supabase = get_supabase()
 
-    async def get_signal_of_confidence(self, ticker: str) -> SignalOfConfidenceResponse:
-        """Public entry point with two-tier caching and in-flight dedup."""
+    async def get_signal_of_confidence(
+        self, ticker: str, *, allow_stale: bool = False, _revalidate: bool = False,
+    ) -> SignalOfConfidenceResponse:
+        """Public entry point with two-tier caching and in-flight dedup.
+
+        ``allow_stale`` (the detail route ONLY): after a strict Tier-2 miss, serve the stored
+        row if `_stale_while_revalidate.classify_row` allows it and rebuild in the background.
+        A stale value never enters Tier 1, so every other caller stays strict."""
         ticker = _validate_ticker(ticker)
         cache_key = f"signal_of_confidence:{ticker}"
 
         # ── Tier 1: in-memory cache ──
         cached = _cache_get(cache_key)
-        if cached is not None:
+        # A stale-allowed caller (and the background rebuild, `_revalidate`) looks past a
+        # Tier-1 build that FAILED (`SwrPolicy.bypasses_tier1`) to a good stored row / a build.
+        if cached is not None and not (
+            (allow_stale or _revalidate) and _SWR.policy.bypasses_tier1(cached)
+        ):
             logger.info(f"Signal of confidence in-memory HIT for {ticker}")
             return cached
 
         # ── Tier 2: Supabase cache ──
-        db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker)
+        rebuild = lambda: self.get_signal_of_confidence(ticker, _revalidate=True)  # noqa: E731
+        probe: Optional[Tier2Probe] = None
+        if allow_stale:
+            # The stale memo first: a row served within the last minute needs no Supabase read.
+            memo_row = _SWR.serve_memo(cache_key, rebuild)
+            if memo_row is not None:
+                return memo_row.value
+            if cached is not None and _SWR.recently_expired(cache_key):
+                # A degraded Tier-1 build, and the stored row found unservable within the
+                # minute: answer as a strict caller would, with no Supabase read.
+                return cached
+            probe = Tier2Probe()
+        # The background rebuild skips Tier 2: its caller has just found the row not fresh.
+        if _revalidate:
+            db_cached = None
+        elif probe is not None:
+            db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker, probe)
+        else:
+            db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker)
         if db_cached is not None:
             logger.info(f"Signal of confidence Supabase HIT for {ticker}")
             _cache_set(cache_key, db_cached)
             return db_cached
+
+        # ── Stale-while-revalidate (opt-in) ──
+        if allow_stale:
+            stale = await _SWR.serve(
+                cache_key,
+                lambda: asyncio.to_thread(self._read_cache_row, ticker, probe),
+                rebuild,
+            )
+            if stale is not None:
+                return stale.value
+            if cached is not None:  # the degraded Tier-1 build, as a strict caller gets
+                return cached
 
         # ── In-flight deduplication ──
         if cache_key in _inflight:
@@ -676,7 +747,7 @@ class SignalOfConfidenceService:
             logger.info(f"Signal of confidence cache MISS for {ticker} — fetching from FMP")
             build = await self._build_signal_of_confidence_full(ticker)
             result, next_earnings, degraded_slices = (
-                build.response, build.next_earnings, build.degraded,
+                with_build_time(build.response), build.next_earnings, build.degraded,
             )
             # A fund's empty build (see `_SocBuild`) is its permanent answer, not an
             # outage. Re-checked against what is actually served, so a verdict can never
@@ -764,7 +835,9 @@ class SignalOfConfidenceService:
 
     # ── Supabase helpers ──────────────────────────────────────────
 
-    def _check_supabase_cache(self, ticker: str) -> Optional[SignalOfConfidenceResponse]:
+    def _check_supabase_cache(
+        self, ticker: str, probe: Optional[Tier2Probe] = None,
+    ) -> Optional[SignalOfConfidenceResponse]:
         """Return cached response if fresh (< 24h and before next earnings)."""
         try:
             row = (
@@ -774,6 +847,7 @@ class SignalOfConfidenceService:
                 .limit(1)
                 .execute()
             )
+            note_probe(probe, row.data)  # the stale read reuses this download
             if not row.data:
                 return None
 
@@ -795,72 +869,93 @@ class SignalOfConfidenceService:
                     logger.info(f"Supabase cache STALE (past earnings {next_earnings}) for {ticker}")
                     return None
 
-            json_data = entry["response_json"]
-
-            # SCHEMA DRIFT GUARD. `buyback_status` moved onto the summary so a
-            # non-dividend payer could carry a buyback verdict at all. A row cached
-            # BEFORE that change has no such key, and the Pydantic field's `"Low"`
-            # default then silently fills it in — reproducing the exact defect (a
-            # confident "Low" for the market's largest repurchasers) for a further 24h,
-            # with nothing to distinguish it from a real measurement.
-            #
-            # A default is the wrong tool for a value that must be COMPUTED, so detect
-            # the drift and recompute instead of serving a plausible-looking guess.
-            # Self-limiting: it stops mattering once every cached row is rewritten.
-            # A VERSION, not a key probe. The original guard tested
-            # `"buyback_status" not in summary`, which detects exactly one historical
-            # change and nothing since: rows written before `annual_dividends` existed
-            # pass it and are served for 24h with the field defaulted to `[]` ("no
-            # dividend history" for a dividend king), and — worse — rows written before
-            # the `status` denominator was corrected pass it while carrying a value that
-            # is simply WRONG (JNJ cached as "Low"). A key probe cannot see a changed
-            # formula at all. Bump `_PAYLOAD_VERSION` whenever a field is added OR a
-            # stored value's computation changes, and every stale row recomputes on its
-            # next read. Self-limiting, same as before.
-            version = (json_data or {}).get("payload_version")
-            if version != _PAYLOAD_VERSION:
-                logger.info(
-                    "Supabase cache STALE for %s (payload_version=%r, want %d) — recomputing",
-                    ticker, version, _PAYLOAD_VERSION,
-                )
-                return None
-            # A degraded build is never written (see `get_signal_of_confidence`); a row
-            # that nonetheless carries reasons is refused rather than served for 24h.
-            if json_data.get("degraded"):
-                logger.warning(
-                    "Supabase cache row for %s carries degraded=%r — refusing it and "
-                    "recomputing", ticker, json_data.get("degraded"),
-                )
-                return None
-            security_kind = json_data.get(_SECURITY_KIND_KEY)
-            # Not response fields; strip them so the model never sees them. (Pydantic v2
-            # ignores extras by default, but relying on that would break the moment
-            # someone sets `extra="forbid"`.)
-            json_data = {
-                k: v for k, v in json_data.items()
-                if k not in ("payload_version", _SECURITY_KIND_KEY)
-            }
-
-            resp = SignalOfConfidenceResponse(**json_data)
-            # The empty build (no data points) is persisted ONLY for a fund, and then
-            # marked. An unmarked one was written by hand or by a bug and could be the
-            # fabricated "returns nothing to shareholders" verdict — refuse it.
-            if _is_empty_build(resp):
-                if security_kind != _SECURITY_KIND_FUND:
-                    logger.warning(
-                        "Supabase cache row for %s is an EMPTY build (no data points) "
-                        "without the fund marker (security_kind=%r) — refusing it and "
-                        "recomputing", ticker, security_kind,
-                    )
-                    return None
-                logger.info(
-                    "[fund-shape] ticker=%s step=%s", ticker, "signal_of_confidence_read",
-                )
-            return resp
+            return self._decode_cache_entry(ticker, entry, cached_at)
 
         except Exception as e:
             logger.warning(f"Supabase cache check failed for {ticker}: {e}")
             return None
+
+    def _decode_cache_entry(
+        self, ticker: str, entry: Dict[str, Any], cached_at: datetime,
+    ) -> Optional[SignalOfConfidenceResponse]:
+        """The CONTENT gates of a stored row (no freshness check), shared by the strict
+        `_check_supabase_cache` and the stale-while-revalidate read. May raise: both callers
+        wrap it. ``as_of`` is the row's ``cached_at``."""
+        json_data = entry["response_json"]
+
+        # SCHEMA DRIFT GUARD. `buyback_status` moved onto the summary so a
+        # non-dividend payer could carry a buyback verdict at all. A row cached
+        # BEFORE that change has no such key, and the Pydantic field's `"Low"`
+        # default then silently fills it in — reproducing the exact defect (a
+        # confident "Low" for the market's largest repurchasers) for a further 24h,
+        # with nothing to distinguish it from a real measurement.
+        #
+        # A default is the wrong tool for a value that must be COMPUTED, so detect
+        # the drift and recompute instead of serving a plausible-looking guess.
+        # Self-limiting: it stops mattering once every cached row is rewritten.
+        # A VERSION, not a key probe. The original guard tested
+        # `"buyback_status" not in summary`, which detects exactly one historical
+        # change and nothing since: rows written before `annual_dividends` existed
+        # pass it and are served for 24h with the field defaulted to `[]` ("no
+        # dividend history" for a dividend king), and — worse — rows written before
+        # the `status` denominator was corrected pass it while carrying a value that
+        # is simply WRONG (JNJ cached as "Low"). A key probe cannot see a changed
+        # formula at all. Bump `_PAYLOAD_VERSION` whenever a field is added OR a
+        # stored value's computation changes, and every stale row recomputes on its
+        # next read. Self-limiting, same as before.
+        version = (json_data or {}).get("payload_version")
+        if version != _PAYLOAD_VERSION:
+            logger.info(
+                "Supabase cache STALE for %s (payload_version=%r, want %d) — recomputing",
+                ticker, version, _PAYLOAD_VERSION,
+            )
+            return None
+        # A degraded build is never written (see `get_signal_of_confidence`); a row
+        # that nonetheless carries reasons is refused rather than served for 24h.
+        if json_data.get("degraded"):
+            logger.warning(
+                "Supabase cache row for %s carries degraded=%r — refusing it and "
+                "recomputing", ticker, json_data.get("degraded"),
+            )
+            return None
+        security_kind = json_data.get(_SECURITY_KIND_KEY)
+        # Not response fields; strip them so the model never sees them. (Pydantic v2
+        # ignores extras by default, but relying on that would break the moment
+        # someone sets `extra="forbid"`.)
+        json_data = {
+            k: v for k, v in json_data.items()
+            if k not in ("payload_version", _SECURITY_KIND_KEY)
+        }
+
+        json_data["as_of"] = iso_utc(cached_at)
+        resp = SignalOfConfidenceResponse(**json_data)
+        # The empty build (no data points) is persisted ONLY for a fund, and then
+        # marked. An unmarked one was written by hand or by a bug and could be the
+        # fabricated "returns nothing to shareholders" verdict — refuse it.
+        if _is_empty_build(resp):
+            if security_kind != _SECURITY_KIND_FUND:
+                logger.warning(
+                    "Supabase cache row for %s is an EMPTY build (no data points) "
+                    "without the fund marker (security_kind=%r) — refusing it and "
+                    "recomputing", ticker, security_kind,
+                )
+                return None
+            logger.info(
+                "[fund-shape] ticker=%s step=%s", ticker, "signal_of_confidence_read",
+            )
+        return resp
+
+    def _read_cache_row(
+        self, ticker: str, probe: Optional[Tier2Probe] = None,
+    ) -> Optional[CachedRow]:
+        """The stale-while-revalidate read: the strict query and content gates, no freshness
+        gate. Synchronous — call via asyncio.to_thread()."""
+        return read_cache_row_sync(
+            self.supabase, service="signal_of_confidence", table="signal_of_confidence_cache",
+            columns="response_json, cached_at, next_earnings_date", ticker=ticker,
+            decode=lambda entry, cached_at: self._decode_cache_entry(ticker, entry, cached_at),
+            probe=probe,
+        )
 
     def _upsert_supabase_cache_safe(
         self,

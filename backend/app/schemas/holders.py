@@ -351,3 +351,15 @@ class HoldersResponse(BaseModel):
     # report's collection cache) drops it too. `holders_service` writes it into the 24h
     # `holders_cache` row explicitly and reads it back through validation.
     ownership_detail: Optional[OwnershipDetailSchema] = Field(default=None, exclude=True)
+    # The CRITICAL sources that failed building THIS payload (`holders_service._HoldersEntry`
+    # — e.g. a failed ownership-summary call that would read "Institutions 0.0%"). `[]` for a
+    # complete build, every Supabase hit included (only complete builds are persisted); None
+    # only on a payload built before the field existed. A non-empty list means "show it, never
+    # keep it": iOS skips its own cache for it. Additive and Optional: shipped builds ignore it.
+    degraded: Optional[List[str]] = None
+    # When THIS payload was built (ISO-8601, UTC): the 24 h row's `cached_at` for a row the
+    # server served from its Supabase tier — including a stale-while-revalidate serve, which
+    # can be days old (`services/_stale_while_revalidate.py`) — or the build's own time for a
+    # fresh build. Additive and Optional: shipped iOS builds ignore it; a later build stamps
+    # its device cache with it instead of trusting the receive time.
+    as_of: Optional[str] = None

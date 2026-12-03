@@ -923,7 +923,7 @@ async def test_the_snapshot_pins_only_a_complete_holders_build(monkeypatch, degr
     )
 
     class _Holders:
-        async def get_holders_with_status(self, ticker):
+        async def get_holders_with_status(self, ticker, **_kw):  # the snapshot asks allow_stale=True
             return holders, list(degraded)
 
     monkeypatch.setattr(hs, "get_holders_service", lambda: _Holders())

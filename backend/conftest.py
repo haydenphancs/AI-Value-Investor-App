@@ -268,6 +268,32 @@ def _isolate_stock_search_directory():
     _reset_stock_search_directory()
 
 
+def _reset_fmp_merges() -> None:
+    from app.integrations.fmp import get_fmp_client
+
+    client = get_fmp_client()
+    for task in list(client._lead_tasks):
+        try:
+            task.cancel()
+        except RuntimeError:
+            pass  # its event loop is already closed; nothing left to cancel
+    client._lead_tasks.clear()
+    client._inflight.clear()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_fmp_merges():
+    """Reset the shared FMP client's in-flight merges (`_inflight`, `_lead_tasks`) between tests.
+
+    pytest-asyncio gives each test its own loop. A flight a test left behind belongs to a
+    dead loop: callers ignore it, but its leader task and its key would sit in the singleton
+    for the rest of the run, and a test asserting on `_inflight` would see another test's.
+    """
+    _reset_fmp_merges()
+    yield
+    _reset_fmp_merges()
+
+
 def _reset_listing_status() -> None:
     from app.services import listing_status_service, session_pricing
 

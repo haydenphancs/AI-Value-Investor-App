@@ -264,11 +264,19 @@ def test_the_repository_does_not_cache_a_flagged_overview():
     assert "snapshots.contains" in flag
     assert "$0.caydexEstimateUnavailable == true && $0.caydexEstimate == nil && $0.caydexEstimateLocked != true" in flag
     repo = _decl(_code(_REPOSITORY), "final class StockRepository: StockRepositoryProtocol")
-    fn = _decl(repo, 'func getStockOverview(ticker: String, range: String = "3M"')
+    # `getStockOverview` is a one-line wrapper over `fetchStockOverview` (which also returns
+    # the response bytes for the on-device ticker snapshot, 2026-12-03).
+    wrapper = _decl(repo, 'func getStockOverview(ticker: String, range: String = "3M"')
+    assert "fetchStockOverview(" in wrapper and "apiClient." not in wrapper
+    fn = _decl(repo, 'func fetchStockOverview(ticker: String, range: String = "3M"')
     assert fn.count("setCache(") == 1
-    assert re.search(r"if response\.hasUnavailableCaydexEstimate \{[^{}]*\} else \{\s*"
-                     r"setCache\(cacheKey, value: response\)\s*\}", fn), fn
-    assert "return response" in fn[fn.index("setCache("):], "the flagged response is still shown"
+    # An overview the server marked `incomplete_sections` is not cached either.
+    assert re.search(r"if response\.hasUnavailableCaydexEstimate \{[^{}]*\} "
+                     r"else if response\.isIncomplete \{[^{}]*\} else \{\s*"
+                     r"setCache\(cacheKey, value: response, ifEpoch: epoch\)\s*\}", fn), fn
+    assert "return RepositoryFetch(value: response" in fn[fn.index("setCache("):], (
+        "the flagged response is still shown"
+    )
 
 
 def test_the_backend_and_ios_agree_on_the_flag():
@@ -480,10 +488,14 @@ def test_the_overview_refresh_invalidates_refetches_and_keeps_the_screen():
     vm = _code(_VM)
     assert vm.count(_REFRESH) == 1
     fn = _decl(vm, _REFRESH)
-    # Order: wait out a load in flight, THEN drop the cache, THEN fetch.
-    wait = fn.index("if let inFlight = loadTask { await inFlight.value }")
-    drop = fn.index("stockRepository.invalidate(symbol: tickerSymbol)")
-    fetch = fn.index("try await stockRepository.getStockOverview(")
+    # Order: wait out an overview in flight, THEN drop the cache, THEN fetch. The OVERVIEW
+    # phase only — `loadTask` spans the slowest tab now (up to ~90 s).
+    wait = fn.index("if let inFlight = overviewTask { _ = await inFlight.value }")
+    assert "loadTask" not in fn, "the entitlement refresh waits on the whole tab load again"
+    # A plan change fences EVERY ticker's answer in flight (each was requested under the old
+    # plan), not only this one's.
+    drop = fn.index("stockRepository.invalidate(symbol: tickerSymbol, fenceEverySymbol: true)")
+    fetch = fn.index("try await stockRepository.fetchStockOverview(")
     apply = fn.index("await applyOverview(response, ticker: ticker, requested: requested, keepBarsOnScreen: true)")
     assert wait < drop < fetch < apply
     assert re.search(r"guard tickerData != nil else \{ return \}", fn[drop:fetch])
@@ -505,7 +517,7 @@ def test_one_apply_path_writes_a_fetched_overview():
     assert apply.count("response.toDisplayModel()") == 1
     assert vm.count("response.toDisplayModel()") == 1, "the overview is mapped in ONE place"
     assert re.search(r"\(keepBarsOnScreen && !shownBars\.isEmpty\)", apply)
-    load = _decl(vm, "func loadTickerData()")
+    load = _decl(vm, "private func runOverviewPhase(_ ticker: String) async -> Bool")
     assert load.count("await self.applyOverview(response, ticker: ticker, requested: requestedStamp)") == 1
     assert "toDisplayModel" not in load
     assert vm.count("applyOverview(") == 3, "the declaration and its two callers"

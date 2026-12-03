@@ -26,6 +26,17 @@ from app.services._earnings_common import (
     next_earnings_stamp,
     stamp_is_persistable,
 )
+from app.services._stale_while_revalidate import (
+    KIND_PRICED,
+    CachedRow,
+    StaleWhileRevalidate,
+    SwrPolicy,
+    Tier2Probe,
+    iso_utc,
+    note_probe,
+    read_cache_row_sync,
+    with_build_time,
+)
 from app.database import get_supabase
 from app.utils.inflight import fail_shared_future
 from app.integrations.fmp import FMPNotEntitledException, get_fmp_client
@@ -1373,6 +1384,26 @@ def _overall_rating(passed: int, total: int) -> str:
 
 # ── Service ───────────────────────────────────────────────────────
 
+# ── Stale-while-revalidate (the detail route only; `_stale_while_revalidate`) ──
+# PRICE-BEARING section (P/E and the other valuation ratios): a stored row is served stale
+# only while it was built in the current or the previous close cycle, never across a
+# reported quarter, never degraded (a fund's marked row included — it rebuilds, as today).
+# A stale serve NEVER notes an earnings stamp (`_note_stamp`), so `next_earnings_for` reads
+# CALENDAR_UNKNOWN for it; the rebuild is the strict getter, whose leader notes the stamp of
+# the build it makes — a strict health-snapshot caller joining that build gets the stamp.
+_SWR = StaleWhileRevalidate(
+    SwrPolicy(
+        service="health_check",
+        kind=KIND_PRICED,
+        is_degraded=lambda v: bool(getattr(v, "degraded", None)),
+        # Look past a Tier-1 build only for a FAILED leg, never for a fund's `no_metrics`
+        # answer (its standing answer: bypassing it cost every request a Supabase read).
+        tier1_bypass=lambda v: bool(getattr(v, "degraded", None)) and not _is_fund_shape(v),
+    ),
+    lambda: _inflight,
+)
+
+
 class HealthCheckService:
     def __init__(self):
         self.fmp = get_fmp_client()
@@ -1387,25 +1418,63 @@ class HealthCheckService:
         card's does; it never persists a build whose stamp is CALENDAR_UNKNOWN."""
         return _stamp_of(f"health_check:{_validate_ticker(ticker)}", served)
 
-    async def get_health_check(self, ticker: str) -> HealthCheckResponse:
+    async def get_health_check(
+        self, ticker: str, *, allow_stale: bool = False, _revalidate: bool = False,
+    ) -> HealthCheckResponse:
         """Public entry point with two-tier caching and in-flight dedup. Every value it
-        hands out has its earnings stamp noted (`next_earnings_for`)."""
+        hands out has its earnings stamp noted (`next_earnings_for`) — except a stale row
+        served under ``allow_stale`` (the detail route ONLY), which is never noted, never
+        enters Tier 1, and is rebuilt in the background."""
         ticker = _validate_ticker(ticker)
         cache_key = f"health_check:{ticker}"
 
         # ── Tier 1: in-memory cache ──
         cached = _cache_get(cache_key)
-        if cached is not None:
+        # A stale-allowed caller (and the background rebuild, `_revalidate`) looks past a
+        # Tier-1 build that FAILED (`SwrPolicy.bypasses_tier1`) to a good stored row / a build.
+        if cached is not None and not (
+            (allow_stale or _revalidate) and _SWR.policy.bypasses_tier1(cached)
+        ):
             logger.info(f"Health check in-memory HIT for {ticker}")
             return cached
 
         # ── Tier 2: Supabase cache ──
-        db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker)
+        rebuild = lambda: self.get_health_check(ticker, _revalidate=True)  # noqa: E731
+        probe: Optional[Tier2Probe] = None
+        if allow_stale:
+            # The stale memo first: a row served within the last minute needs no Supabase read.
+            memo_row = _SWR.serve_memo(cache_key, rebuild)
+            if memo_row is not None:
+                return memo_row.value
+            if cached is not None and _SWR.recently_expired(cache_key):
+                # A degraded Tier-1 build, and the stored row found unservable within the
+                # minute: answer as a strict caller would, with no Supabase read.
+                return cached
+            probe = Tier2Probe()
+        # The background rebuild skips Tier 2: its caller has just found the row not fresh.
+        if _revalidate:
+            db_cached = None
+        elif probe is not None:
+            db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker, probe)
+        else:
+            db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker)
         if db_cached is not None:
             logger.info(f"Health check Supabase HIT for {ticker}")
             # `_check_supabase_cache` noted the row's earnings stamp for this very object.
             _cache_set(cache_key, db_cached)
             return db_cached
+
+        # ── Stale-while-revalidate (opt-in) ──
+        if allow_stale:
+            stale = await _SWR.serve(
+                cache_key,
+                lambda: asyncio.to_thread(self._read_cache_row, ticker, probe),
+                rebuild,
+            )
+            if stale is not None:
+                return stale.value
+            if cached is not None:  # the degraded Tier-1 build, as a strict caller gets
+                return cached
 
         # ── In-flight deduplication ──
         if cache_key in _inflight:
@@ -1419,7 +1488,7 @@ class HealthCheckService:
         try:
             logger.info(f"Health check cache MISS for {ticker} — fetching from FMP")
             build = await self._build_health_check_full(ticker)
-            result, next_earnings = build.response, build.next_earnings
+            result, next_earnings = with_build_time(build.response), build.next_earnings
             # A fund's empty build (see `_HcBuild`) is its permanent answer, not an outage.
             # Re-checked against what is actually served.
             fund_shape = build.fund_shape and _is_fund_shape(result)
@@ -1491,7 +1560,9 @@ class HealthCheckService:
 
     # ── Supabase helpers ──────────────────────────────────────────
 
-    def _check_supabase_cache(self, ticker: str) -> Optional[HealthCheckResponse]:
+    def _check_supabase_cache(
+        self, ticker: str, probe: Optional[Tier2Probe] = None,
+    ) -> Optional[HealthCheckResponse]:
         try:
             row = (
                 self.supabase.table("health_check_cache")
@@ -1500,6 +1571,7 @@ class HealthCheckService:
                 .limit(1)
                 .execute()
             )
+            note_probe(probe, row.data)  # the stale read reuses this download
             if not row.data:
                 return None
 
@@ -1519,32 +1591,9 @@ class HealthCheckService:
                 logger.info(f"Supabase cache STALE (past earnings {next_earnings}) for {ticker}")
                 return None
 
-            json_data = dict(entry.get("response_json") or {})
-            # A VERSION, not a key probe: rows written under the old rules (a bank's
-            # "Deep distress" Z, a negative-equity ROE read as "Exceptional") carry no
-            # field this code could test for. They are rebuilt on their next read.
-            version = json_data.pop(_HC_VERSION_KEY, 1)
-            # Not a response field either (see `_SECURITY_KIND_KEY`).
-            security_kind = json_data.pop(_SECURITY_KIND_KEY, None)
-            if version != _HC_PAYLOAD_VERSION:
-                logger.info(
-                    "Health check Supabase cache STALE for %s (payload_version=%r, want %d) "
-                    "— recomputing", ticker, version, _HC_PAYLOAD_VERSION,
-                )
+            resp = self._decode_cache_entry(ticker, entry, cached_at)
+            if resp is None:
                 return None
-            resp = HealthCheckResponse(**json_data)
-            if resp.degraded:
-                # The writer refuses every degraded build but a fund's empty one, which it
-                # marks. Anything else that has reasons was written by hand or by a bug —
-                # do not serve it; nor a marked row that is not exactly the fund shape.
-                if security_kind != _SECURITY_KIND_FUND or not _is_fund_shape(resp):
-                    logger.warning(
-                        "Health check Supabase row for %s carries degraded=%r "
-                        "(security_kind=%r, %d metric(s)) — ignoring it",
-                        ticker, resp.degraded, security_kind, len(resp.metrics),
-                    )
-                    return None
-                logger.info("[fund-shape] ticker=%s step=%s", ticker, "health_check_read")
             # The row's stamp travels with the object served (a passed one returned above;
             # NULL / "" is "no pending announcement").
             _note_stamp(f"health_check:{ticker}", resp, next_earnings or None)
@@ -1556,6 +1605,54 @@ class HealthCheckService:
                 ticker, type(e).__name__, e,
             )
             return None
+
+    def _decode_cache_entry(
+        self, ticker: str, entry: Dict[str, Any], cached_at: datetime,
+    ) -> Optional[HealthCheckResponse]:
+        """The CONTENT gates of a stored row (no freshness check), shared by the strict
+        `_check_supabase_cache` (which then notes the row's stamp) and the stale-while-
+        revalidate read (which never does). May raise: both callers wrap it. ``as_of`` is
+        the row's ``cached_at``."""
+        json_data = dict(entry.get("response_json") or {})
+        # A VERSION, not a key probe: rows written under the old rules (a bank's
+        # "Deep distress" Z, a negative-equity ROE read as "Exceptional") carry no
+        # field this code could test for. They are rebuilt on their next read.
+        version = json_data.pop(_HC_VERSION_KEY, 1)
+        # Not a response field either (see `_SECURITY_KIND_KEY`).
+        security_kind = json_data.pop(_SECURITY_KIND_KEY, None)
+        if version != _HC_PAYLOAD_VERSION:
+            logger.info(
+                "Health check Supabase cache STALE for %s (payload_version=%r, want %d) "
+                "— recomputing", ticker, version, _HC_PAYLOAD_VERSION,
+            )
+            return None
+        json_data["as_of"] = iso_utc(cached_at)
+        resp = HealthCheckResponse(**json_data)
+        if resp.degraded:
+            # The writer refuses every degraded build but a fund's empty one, which it
+            # marks. Anything else that has reasons was written by hand or by a bug —
+            # do not serve it; nor a marked row that is not exactly the fund shape.
+            if security_kind != _SECURITY_KIND_FUND or not _is_fund_shape(resp):
+                logger.warning(
+                    "Health check Supabase row for %s carries degraded=%r "
+                    "(security_kind=%r, %d metric(s)) — ignoring it",
+                    ticker, resp.degraded, security_kind, len(resp.metrics),
+                )
+                return None
+            logger.info("[fund-shape] ticker=%s step=%s", ticker, "health_check_read")
+        return resp
+
+    def _read_cache_row(
+        self, ticker: str, probe: Optional[Tier2Probe] = None,
+    ) -> Optional[CachedRow]:
+        """The stale-while-revalidate read: the strict query and content gates, no freshness
+        gate, and NO `_note_stamp`. Synchronous — call via asyncio.to_thread()."""
+        return read_cache_row_sync(
+            self.supabase, service="health_check", table="health_check_cache",
+            columns="response_json, cached_at, next_earnings_date", ticker=ticker,
+            decode=lambda entry, cached_at: self._decode_cache_entry(ticker, entry, cached_at),
+            probe=probe,
+        )
 
     def _upsert_supabase_cache_safe(
         self,

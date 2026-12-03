@@ -572,4 +572,6 @@ async def test_the_built_response_round_trips_through_the_cache_shape(monkeypatc
                            "cached_at": datetime.now(timezone.utc).isoformat(),
                            "next_earnings_date": None}])
     served = svc._check_supabase_cache("TEST")
-    assert served == resp
+    # `as_of` is the row's build time (stale-while-revalidate), the one field a read adds
+    assert served.model_copy(update={"as_of": None}) == resp.model_copy(update={"as_of": None})
+    assert served.as_of is not None

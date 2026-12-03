@@ -233,6 +233,14 @@ class StockOverviewResponse(BaseModel):
     company_profile: CompanyProfileResponse
     related_tickers: List[RelatedTickerResponse]
     benchmark_summary: Optional[BenchmarkSummaryResponse] = None
+    # Sections this build could not fill (2026-12-03), from a closed set: profitability,
+    # growth, valuation, health, ownership (a snapshot leg that raised, or whose card its own
+    # service refused to persist: a degraded build, a stale-served holders row), fundamentals
+    # (a bundle with a failed essential slice), fair_value_estimate (the estimate's inputs
+    # were unavailable), short_interest (still loading past the wait). A non-empty list means "do not cache":
+    # the server skips its 120 s tier and iOS skips its overview cache and device snapshot.
+    # None on a complete build. Optional and additive: shipped builds ignore it.
+    incomplete_sections: Optional[List[str]] = None
     # Twins of `StockOverviewCoreResponse`'s four listing fields — same rule, read from the
     # FRESH quote only (never the bundle profile).
     listing_status: Optional[Literal["delisted"]] = None

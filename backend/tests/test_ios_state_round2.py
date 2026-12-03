@@ -278,18 +278,22 @@ def test_the_tab_retry_calls_the_financials_retry_not_the_coalesced_load():
     assert "viewModel.loadTickerData()" not in call, (
         "loadTickerData() JOINS a load still busy with holders/technical/news — a no-op tap"
     )
-    assert "isRetrying: viewModel.isLoading || viewModel.isRetryingFinancials" in call
+    # The overview's `isLoading` says nothing about this tab: the six never wait for it.
+    assert "isRetrying: viewModel.isRetryingFinancials," in call
+    assert "viewModel.isLoading" not in call
 
 
 def test_the_retry_fetches_the_six_itself():
     body = _retry()
     # Re-entrancy: a second tap while one is running does nothing.
     assert body.find("guard !isRetryingFinancials else") < body.find("fetchFinancialSections(")
-    # The ONLY route into loadTickerData is the overview-failure branch, and it returns.
-    overview = _block(body, "if errorMessage != nil {")
-    assert "loadTickerData()" in overview and "return" in overview
-    rest = body.replace(overview, "")
-    assert "loadTickerData(" not in rest, "the retry routes through the coalescer again"
+    # Never through the coalescer: the six always run with the load (never behind the
+    # overview), so there is no overview-failure branch left to fall back on.
+    assert "loadTickerData(" not in body, "the retry routes through the coalescer again"
+    assert "errorMessage" not in body
+    # A retry keeps the cards on screen: it never resets the per-section settled state.
+    assert "settledFinancialsSections" not in body
+    rest = body
     # A fresh load already fetching the six is not raced.
     guard = rest.find("guard isFinancialsLoaded else")
     bump = rest.find("financialsGeneration &+= 1")
@@ -384,9 +388,11 @@ def test_a_load_rearms_analyst_and_sentiment_only_when_they_show_nothing():
     # …and AFTER the coalescer: a joined load must not un-settle the one it joins.
     joined = reset.find('print("⏳ TickerDetailVM: load already in flight — joining it")')
     assert joined != -1 and joined < reset.find("if analystRatingsData == nil")
-    # The early-return path still settles both (no forever-shimmer offline).
-    helper = _block(_vm(), "private func settlePhaseTwoAfterFailedLoad(message: String?) {")
-    assert "isAnalystLoaded = true" in helper and "isSentimentLoaded = true" in helper
+    # No early-return helper any more: the analysis fetch always runs and settles both,
+    # on success and on failure (no forever-shimmer offline).
+    assert "settlePhaseTwoAfterFailedLoad" not in _vm()
+    analysis = _block(_vm(), "private func fetchAnalystAnalysis(_ ticker: String) async {")
+    assert "self.isAnalystLoaded = true" in analysis and "self.isSentimentLoaded = true" in analysis
 
 
 # ══ R32 (mapping): the degraded flag reaches the card, and a retry ════════════

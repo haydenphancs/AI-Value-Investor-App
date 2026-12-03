@@ -614,7 +614,10 @@ async def test_the_network_build_round_trips_through_the_current_cache_shape(mon
     svc = hc.HealthCheckService.__new__(hc.HealthCheckService)
     row = {"cached_at": datetime.now(timezone.utc).isoformat(), "next_earnings_date": None}
     svc.supabase = _Rows([dict(row, response_json=stored)])
-    assert svc._check_supabase_cache("V") == resp
+    served = svc._check_supabase_cache("V")
+    # `as_of` is the row's build time (stale-while-revalidate), the one field a read adds
+    assert served.model_copy(update={"as_of": None}) == resp.model_copy(update={"as_of": None})
+    assert served.as_of is not None
     for old in (6, 7, 8):
         svc.supabase = _Rows([dict(row, response_json={**stored, "payload_version": old})])
         assert svc._check_supabase_cache("V") is None, f"a v{old} row was served"

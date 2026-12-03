@@ -105,9 +105,12 @@ FORWARDING_HELPERS = frozenset({"_latest_perf_snapshot", "_fetch_congress_pages"
 REQUEST_FNS = frozenset({"_make_request", "_make_request_impl"})
 
 # `_make_request` itself forwards to `_make_request_impl`; that indirection is the
-# delegation seam, not a call site, so it is expected to be "dynamic".
+# delegation seam, not a call site, so it is expected to be "dynamic". Since 2026-12-03 the
+# seam has two more frames — the in-flight merge (`_merged_request`) and its leader task
+# (`_lead_request`) — which forward the caller's endpoint unchanged.
 DYNAMIC_ALLOWED_IN = frozenset(
-    {"_make_request", "get_index_constituents"} | set(FORWARDING_HELPERS)
+    {"_make_request", "_merged_request", "_lead_request", "get_index_constituents"}
+    | set(FORWARDING_HELPERS)
 )
 
 

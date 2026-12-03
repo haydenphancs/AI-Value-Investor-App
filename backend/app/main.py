@@ -708,6 +708,19 @@ async def lifespan(app: FastAPI):
         )
     _HOME_WARM_GATE = None
 
+    # Stale-while-revalidate rebuilds (`services/_stale_while_revalidate.py`) are loose tasks
+    # held in that module's registry, not in `background_tasks`: cancel them here, BEFORE
+    # `close_fmp_client()` below, or a rebuild still running fails its joiners with
+    # closed-client errors (and could re-open the FMP client). Bounded.
+    try:
+        from app.services._stale_while_revalidate import shutdown_revalidations
+
+        await shutdown_revalidations(timeout=2.0)
+    except Exception as e:  # best effort: a stray rebuild dies with the process anyway
+        logger.warning(
+            "SWR rebuild shutdown failed: %s: %s", type(e).__name__, e, exc_info=True,
+        )
+
     # Marketing script generations are spawned per request (kick-and-poll), not by `_spawn`,
     # so they are not in `background_tasks`. Cancel them here: each hands its run back
     # (`status=selected`) so the next container takes it at once instead of waiting out the

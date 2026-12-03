@@ -470,6 +470,30 @@ def test_the_widget_grant_marker_goes_first_at_session_end():
         "clearForEndedSession suspends or defers the marker removal — it must be synchronous")
 
 
+_TICKER_SNAPSHOT_STORE = _IOS / "Core" / "Repositories" / "TickerDetailSnapshotStore.swift"
+_DISCARD = "private func discardDataForEndedSession() {"
+
+
+def test_the_ticker_detail_snapshot_is_cleared_at_session_end():
+    """(7) The stock detail screen's on-disk snapshot (per ticker, keyed without a user id in its
+    folder) is a device-global cache of one account's data: the session end must unbind it and
+    delete every file, synchronously, or the next account to sign in on this device sees the
+    previous one's holders and plan-shaped overview (auth.md §7)."""
+    discard = _block(_code(_APP_STATE), _DISCARD)
+    assert "LearnIdentityEpoch.bump()" in discard, "not discardDataForEndedSession — re-derive"
+    call = re.search(r"^\s*TickerDetailSnapshotStore\.shared\.clearForEndedSession\(\)\s*$", discard, re.M)
+    assert call, (
+        "discardDataForEndedSession no longer clears the ticker detail snapshot — the next account "
+        "on this device is shown the ended account's stock detail data")
+    assert not re.search(r"\bTask\s*\{[^{}]*TickerDetailSnapshotStore", discard), (
+        "the ticker detail snapshot clear is deferred into a Task — it must be synchronous")
+    clear = _block(_code(_TICKER_SNAPSHOT_STORE), "func clearForEndedSession() {")
+    assert "boundOwner = nil" in clear, (
+        "TickerDetailSnapshotStore.clearForEndedSession keeps the ended account bound")
+    assert "enqueueDeleteAll()" in clear, (
+        "TickerDetailSnapshotStore.clearForEndedSession no longer deletes the files")
+
+
 def test_transient_launch_failure_disarms_the_client_token():
     """The UI renders a guest; the wire identity must agree, or writes land on the real account."""
     src = _read("Core/State/AppState.swift")
@@ -540,6 +564,7 @@ _T_TRANSPORT = test_the_explicit_token_transport_never_touches_the_shared_sessio
 _T_BACKSTOP = test_finish_signout_keeps_the_rearm_backstop
 _T_KEYCHAIN = test_keychain_is_cleared_before_the_awaited_logout_call
 _T_GRANT_MARKER = test_the_widget_grant_marker_goes_first_at_session_end
+_T_TICKER_SNAPSHOT = test_the_ticker_detail_snapshot_is_cleared_at_session_end
 _W_MARKER = f"{_I8}let endedGrantFingerprint = WidgetHoldingsGrant.removeMarker()\n"
 _W_SLOTS = f"{_I8}WidgetSnapshotStore.clearAll()\n"
 
@@ -637,6 +662,20 @@ _MUTATIONS = [
     ("grant-marker-deferred", _WIDGET,
      ((_W_MARKER, f"{_I8}let endedGrantFingerprint: String? = nil\n{_I8}Task {{ WidgetHoldingsGrant.removeMarker() }}\n"),),
      _T_GRANT_MARKER, "is not removed right after the session epoch bump"),
+    ("ticker-snapshot-not-cleared", _APP_STATE,
+     ((f"{_I8}TickerDetailSnapshotStore.shared.clearForEndedSession()\n", ""),),
+     _T_TICKER_SNAPSHOT, "no longer clears the ticker detail snapshot"),
+    ("ticker-snapshot-deferred", _APP_STATE,
+     ((f"{_I8}TickerDetailSnapshotStore.shared.clearForEndedSession()\n",
+       f"{_I8}Task {{ TickerDetailSnapshotStore.shared.clearForEndedSession() }}\n"),),
+     _T_TICKER_SNAPSHOT, "no longer clears the ticker detail snapshot"),
+    ("ticker-snapshot-keeps-owner", _TICKER_SNAPSHOT_STORE,
+     ((f"{_I8}boundOwner = nil\n{_I8}dropPending()\n", f"{_I8}dropPending()\n"),),
+     _T_TICKER_SNAPSHOT, "keeps the ended account bound"),
+    ("ticker-snapshot-keeps-files", _TICKER_SNAPSHOT_STORE,
+     ((f"{_I8}dropPending()\n{_I8}enqueueDeleteAll()\n{_I8}tickerSnapshotLog.info(\"ticker-detail-snapshot: cleared",
+       f"{_I8}dropPending()\n{_I8}tickerSnapshotLog.info(\"ticker-detail-snapshot: cleared"),),
+     _T_TICKER_SNAPSHOT, "no longer deletes the files"),
 ]
 
 
@@ -666,7 +705,7 @@ def test_each_mutation_is_killed(monkeypatch, name, path, edits, guard, message)
 def test_the_mutation_table_covers_every_signout_guard():
     covered = {m[3] for m in _MUTATIONS}
     for guard in (_T_APP, _T_BEGIN, _T_DISARM, _T_SLOT, _T_REARM, _T_EXPLICIT, _T_TRANSPORT,
-                  _T_BACKSTOP, _T_KEYCHAIN, _T_GRANT_MARKER):
+                  _T_BACKSTOP, _T_KEYCHAIN, _T_GRANT_MARKER, _T_TICKER_SNAPSHOT):
         assert guard in covered, f"{guard.__name__} has no mutation in _MUTATIONS"
 
 

@@ -274,7 +274,7 @@ async def test_the_overview_merges_ohl_without_mutating_the_shared_quote(monkeyp
         return []
 
     class _NoSnapshot:
-        async def _none(self, ticker):
+        async def _none(self, ticker, **_kw):
             return None
         get_profitability_snapshot = _none
         get_growth_snapshot = _none

@@ -8,6 +8,8 @@ that the builder's new price guard propagates through the gather/re-raise path a
 The harness mirrors `test_stock_overview_event_loop.py::test_company_profile_write_runs_off_the_event_loop`.
 """
 
+import asyncio
+
 import pytest
 
 from app.integrations.fmp import FMPUnavailableException
@@ -28,7 +30,7 @@ def _stub_everything_empty(monkeypatch, svc):
         return []
 
     class _NoSnapshot:
-        async def _none(self, ticker):
+        async def _none(self, ticker, **_kw):
             return None
         get_profitability_snapshot = _none
         get_growth_snapshot = _none
@@ -102,6 +104,12 @@ async def test_a_priced_symbol_still_serves_through_the_same_path(monkeypatch):
 
     resp = await svc.get_overview("AVGO", "3M", "1day", False)
     assert resp.current_price == 300.0
+    # The profile write runs in the background (2026-12-03): let it settle.
+    loop = asyncio.get_running_loop()
+    for _ in range(300):
+        if not [t for t in sos._profile_write_tasks if t.get_loop() is loop and not t.done()]:
+            break
+        await asyncio.sleep(0.01)
     assert writes == ["AVGO"]
     assert _cache_get("stock_overview:AVGO:3M:1day:False", ttl=sos._VOLATILE_TTL) is resp, (
         "the key format the refusal test probes must be the one a served overview is pinned under"

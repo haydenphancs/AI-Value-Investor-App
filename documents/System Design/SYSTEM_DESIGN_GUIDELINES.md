@@ -330,7 +330,11 @@ cold launch the store maps the saved bytes back through the same decode-safe DTO
 cleanly. The store's rules (owner, age, clearing) are in §7.1. The Updates and Tracking snapshots
 (2026-10-08) sit in the same folder and work the same way with no repository at all: their
 ViewModels hand the exact live response bytes to
-`Core/Repositories/AccountSnapshotStore.swift::AccountSnapshotStore` (§7.1).
+`Core/Repositories/AccountSnapshotStore.swift::AccountSnapshotStore` (§7.1). The stock detail
+screen's per-ticker snapshot (2026-12-03, §3.5a) sits beside `StockRepository` the same way:
+the ViewModel hands the raw live bodies `StockRepository`'s `fetchX` calls return to
+`Core/Repositories/TickerDetailSnapshotStore.swift`, its own store that follows the same contract
+(owner, 96 h, clearing).
 
 The Jan 2026 decision to adopt the repository pattern is recorded in Appendix B and stands; what
 shipped is a much smaller version of it than that entry implies, which is why the shape is spelled
@@ -539,7 +543,7 @@ The stock detail screen paints instantly instead of blocking on the ~2–5s aggr
   (price + intraday chart + company name) reusing only the live quote + intraday chart
   + cached profile; it deliberately never touches the slow historical/fundamentals
   bundle. Returns ~0.5s.
-- `GET /stocks/{ticker}/overview` — the full aggregation, as before (untouched).
+- `GET /stocks/{ticker}/overview` — the full aggregation (its cold path was shortened on 2026-12-03, §3.5a).
 
 The ViewModel renders the price+chart from `core` the moment it lands (a shimmer
 skeleton shows until then; the back button is never blocked), then the full response
@@ -557,6 +561,64 @@ the quote leg is empty), the full overview from the fresh quote ONLY, never the 
 — so a ticker that traded in the latest session costs nothing. Existing fields keep their
 meaning: the price is the last close, `change_known` is false (forced on both overview builders
 for a confirmed delisting) and `market_status` stays the clock's.
+
+### 3.5a The detail tabs never wait on the overview (2026-12-03)
+
+Measured before: a cold ORCL `/overview` took 14.8 s (4.7–5.4 s typical) and the app asked for no
+tab — Financials, Holders, News, Analysis — until it answered, while each tab's own route answered
+in 0.02–2.1 s. Five changes, each independent:
+
+- **The app starts every tab at t0** (`TickerDetailViewModel`, app 1.05): the overview runs in its
+  own phase (`overviewTask`) beside the tabs; each tab settles its own loading flags; the header
+  Retry re-runs only the overview. The report pre-warm fires after Financials and Holders settle,
+  only when the overview loaded. `StockRepository` bumps a cache epoch on `clearCache` and on a
+  plan change (`invalidate(..., fenceEverySymbol: true)`), so an answer landing after a sign-out
+  or a plan change is never cached for the next account or tier; a pull-to-refresh fences only
+  its own symbol, so other tickers' answers in flight are still cached.
+- **A ticker opened before paints at once after a relaunch** (app 1.05,
+  `Core/Repositories/TickerDetailSnapshotStore.swift`): the last live bodies of the overview, the six
+  Financials sections, holders, analyst and technical are kept per ticker (20 tickers, 32 MB) and
+  painted before the live answers, each card labelled with its time. Prices never show as live:
+  quote-derived key stats, performance periods, peers' prices and the sector move read "—" until the
+  live answer; a non-earnings Financials section paints only when the stored earnings part says no
+  report has come since it was kept. An incomplete overview or degraded holders is never stored. Rules
+  for the owner, the plan and clearing: auth.md §7, the on-device data table (§9).
+- **Typed errors on every detail route** (`api/v1/endpoints/stocks.py::_detail_error_response`): overview,
+  core, quote, analyst, holders and sentiment answered a bare-string 502, which `APIClient` cannot
+  decode and therefore re-sent twice — one cold failure cost up to three cold builds. A typed
+  `APIErrorResponse` decodes to `.businessError` and is not auto-retried.
+- **A shorter cold overview** (`stock_overview_service.py`): the multi-MB fundamentals row is
+  written in the background (Tier 1 is set first); the Tier-2 read filters on the close cycle and
+  the settled stamp IN THE QUERY, so a stale row is never downloaded; quote and chart, and the
+  related tickers, run concurrently; the IPO-era price is fetched only when the SPY history is
+  missing; concurrent identical overviews share ONE build a departing caller never cancels
+  (`_overview_inflight`); a slow short-interest read is waited on for at most 2 s. An overview
+  missing a section carries `incomplete_sections` and is never cached (nor, on the app, persisted).
+  Each build logs `[overview-timing]` with every leg's milliseconds.
+- **Identical FMP requests in flight merge** (`integrations/fmp.py::_make_request`): one leader
+  task per (endpoint, encoded params without the key), after the licence check runs for every
+  caller; each caller gets its own copy. Not a cache: sequential calls still make two requests.
+- **Stale-while-revalidate for the seven detail sections** (`services/_stale_while_revalidate.py`):
+  only the detail routes (and the overview's ownership leg) pass `allow_stale=True`; every other
+  caller — the report collector, chat, snapshots, marketing — stays strict. A row past its 24 h
+  ceiling is served at once and ONE background rebuild per key is started through the service's
+  own strict getter (cooldown 300 s, at most 2 at a time, bounded queue). Bounds: statement
+  sections ≤ 7 days; price-bearing sections only while built in the current or previous close
+  cycle; never across a reported quarter (a row built on or before a passed report day is
+  expired); holders ≤ 72 h and within the 13F filing epoch. A stale value never enters Tier 1
+  (a separate 60 s memo) and never a paid report or a persisted snapshot. Each section response
+  carries `as_of` (its build time; a report's frozen charts leave it out), holders also
+  `degraded`. Logs `[swr-serve]`, `[swr-expired]`, `[swr-revalidate-*]`.
+  Review fixes (2026-12-03): the routes opt in only for an app at or above
+  `DETAIL_STALE_MIN_APP_VERSION` (1.05, the first build that caps a stale body by `as_of`; no
+  `X-App-Version` header → strict); a report-day row is served only within 15 min of its build,
+  never "while a rebuild runs"; a row older than a clean rebuild already handed out is expired
+  (`older_than_rebuild`); one Supabase read per request (the stale read decodes the strict
+  read's download, the background rebuild and a holders leader skip Tier 2, and a row just found
+  unservable is not re-read within the minute); a forced holders rebuild counts as building.
+  The overview marks a snapshot card its service refused to persist (degraded, stale-derived,
+  status unknown) and an uncached fundamentals bundle in `incomplete_sections`; a fund's
+  permanent `no_values` card does not.
 
 ### 3.6 Home Screen widget — two modes, two fetch paths (reworked 2026-09-30)
 
@@ -3028,6 +3090,7 @@ Full invariant set: [.claude/rules/auth.md](../../.claude/rules/auth.md).
 | Last Home dashboard (Market Pulse, scanners, signals as served, themes, the watchlist strip — active group name, tickers and prices — and the Trillion group) | **On disk** since 2026-10-01: the raw `GET /home/dashboard` response under Library/Caches/HomeDashboard (`HomeDashboardSnapshotStore`), `.completeFileProtectionUntilFirstUserAuthentication`, never backed up | nothing new — built per request from the existing tables | The account's watchlist tickers and their prices now survive app termination. Owner-stamped with the stored token's `sub`, shown for at most 96 h, deleted at session end, on a change of account and by Settings › Clear Cache (§7.1). Pro signals are kept exactly as served; the server's redaction remains the gate. |
 | Last Updates Market feed (first page: headlines, publishers, links, the Insights card as served) | **On disk** since 2026-10-08: the raw `GET /updates/feed` Market page-0 response under Library/Caches/UpdatesFeedSnapshot (`Core/Repositories/UpdatesFeedSnapshot.swift::UpdatesFeedSnapshot` in `AccountSnapshotStore`), `.completeFileProtectionUntilFirstUserAuthentication`, never backed up | nothing new | Owner-stamped with the stored token's `sub`, shown for at most 96 h, display-only, deleted at session end, on a change of account and by Settings › Clear Cache (§7.1). Not the ticker chips and never a ticker-scope feed. |
 | Last Holdings (the watchlist feed with prices, every group with its tickers and shares, the active group id, Portfolio Insights) | **On disk** since 2026-10-08: the raw `GET /tracking/assets`, `GET /portfolios` and (optional) insights responses under Library/Caches/TrackingSnapshot (`Core/Repositories/TrackingSnapshot.swift::TrackingSnapshot` in `AccountSnapshotStore`), same protection | nothing new | The account's groups, holdings and share counts now survive app termination. Same owner, 96 h and clearing rules as the row above, plus a purge on a server-confirmed portfolio edit; never written back into `PortfolioStore` (§7.1). |
+| Last stock detail screen per ticker (overview, the six Financials sections, holders, analyst, technical) | **On disk** since app 1.05 (2026-12-03): the raw live responses under Library/Caches/TickerDetailSnapshot (`Core/Repositories/TickerDetailSnapshotStore.swift`), 20 tickers / 32 MB, `.completeFileProtectionUntilFirstUserAuthentication`, never backed up, never the App Group | nothing new | Owner-stamped, shown for at most 96 h (24 h when the next report date is unknown or unconfirmed and near), display-only with every price blanked until the live answer, deleted at session end, on a change of account and by Settings › Clear Cache; the overview and holders also carry the plan they were fetched under and are dropped on a plan change (§3.5a). |
 | UI preferences | `UserDefaults` | `user_settings.preferences` (JSONB), remote-synced | Appearance, notification toggles, Learn progress. |
 | API keys | never present | environment variables | Never in code, never logged (`app/log_redaction.py`). |
 | Search picks (a tap on a search result) | `UserDefaults` `search.trending.counted.v1` — which tickers this device already sent this week (≤300 keys, cleared at session end) | `search_pick_daily` — an **anonymous** daily count per ticker; no user, device, IP or timestamp column (migration 179 — a precise timestamp on a count of 1 would match one access-log line, and its IP) | De-duplicated per account per ticker per 7 ET days on the device and again in server memory (HMAC digests under a per-process key, never persisted), keyed on the security CLASS (crypto vs the rest) because the SQL sums a symbol's stock/etf/fund rows. Chip names come from FMP's active list or the curated file, never from `watchlist_items.company_name` (client-writable). App Privacy: Search History, **not linked**. |

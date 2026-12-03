@@ -379,3 +379,101 @@ def test_the_coding_keys_parser_is_not_vacuous():
     # And a comment-only mention does not count.
     fake = 'struct X: Codable {\n    // let degraded: [String]?\n    let a: Int\n}'
     assert "degraded" not in _strip_comments(fake)
+
+
+# ═══ Stale-while-revalidate fields (plan B4, 2026-12-02) ═════════════════════
+# `as_of` (all seven detail sections) and holders' `degraded` are ADDITIVE: no shipped iOS
+# build decodes them, so `_NEW_FIELDS` cannot require a Swift declaration yet. What must hold
+# the day a DTO starts decoding one: the property is Optional and its CodingKeys entry maps
+# the exact snake_case key — a `let asOf: String` would throw on every cached payload and
+# every older backend (a decode failure = the section never loads). The scan reads only the
+# struct's TOP-LEVEL declarations (a local `let` inside `toDisplayModel` is not a field),
+# finds the property both by its camelCase name and by any CodingKeys case mapped to the key,
+# and is pinned non-vacuous by the fakes below.
+
+_SWR_FIELDS = [
+    ("EarningsDTO", "as_of", "String"),
+    ("GrowthResponseDTO", "as_of", "String"),
+    ("ProfitPowerResponseDTO", "as_of", "String"),
+    ("RevenueBreakdownDTO", "as_of", "String"),
+    ("HealthCheckResponseDTO", "as_of", "String"),
+    ("SignalOfConfidenceResponseDTO", "as_of", "String"),
+    ("HoldersResponseDTO", "as_of", "String"),
+    ("HoldersResponseDTO", "degraded", "[String]"),
+]
+
+
+def _top_level(body: str) -> str:
+    """The text of a brace-bounded struct body at depth 1 only (nested blocks dropped)."""
+    out, depth = [], 0
+    for ch in body:
+        if ch == "{":
+            depth += 1
+            continue
+        if ch == "}":
+            depth -= 1
+            continue
+        if depth == 1:
+            out.append(ch)
+    return "".join(out)
+
+
+def _camel(key: str) -> str:
+    head, *rest = key.split("_")
+    return head + "".join(w[:1].upper() + w[1:] for w in rest)
+
+
+def _swr_field_problems(body: str, key: str, swift_type: str) -> list:
+    """Why ``body`` (a brace-bounded Swift struct) decodes ``key`` unsafely; ``[]`` when it
+    does not decode it at all or decodes it as ``<swift_type>?`` under that exact key."""
+    decls = {
+        m.group(1): m.group(2).replace(" ", "")
+        for m in re.finditer(
+            r"\b(?:let|var)\s+(\w+)\s*:\s*([^\n=]+?)\s*(?:=[^\n]*)?$", _top_level(body), re.M,
+        )
+    }
+    has_keys = re.search(r"enum\s+CodingKeys\s*:\s*String\s*,\s*CodingKey\s*\{", body)
+    keys = _coding_keys(body) if has_keys else {}
+    props = {p for p, k in keys.items() if k == key}
+    if _camel(key) in decls:
+        props.add(_camel(key))
+    problems = []
+    for prop in sorted(props):
+        declared = decls.get(prop)
+        if declared is None:
+            problems.append(f"CodingKeys maps `{prop}` to \"{key}\" but no stored `{prop}`")
+        elif declared != swift_type.replace(" ", "") + "?":
+            problems.append(f"`{prop}` is `{declared}` — it must be `{swift_type}?`")
+        if has_keys and keys.get(prop) != key:
+            problems.append(f"CodingKeys does not map `{prop}` to \"{key}\"")
+    return problems
+
+
+@pytest.mark.parametrize("struct,key,swift_type", _SWR_FIELDS)
+def test_a_swift_dto_that_decodes_an_swr_field_does_so_as_optional(struct, key, swift_type):
+    body = _struct(struct)          # fails loudly if the DTO is renamed (no vacuous pass)
+    assert "let symbol" in _top_level(body), f"{struct}: the top-level scan found nothing"
+    assert _swr_field_problems(body, key, swift_type) == [], struct
+
+
+@pytest.mark.parametrize("fake,problems", [
+    # absent: fine (every shipped build)
+    ('struct X: Codable {\n    let symbol: String\n}', 0),
+    # Optional and mapped: fine
+    ('struct X: Codable {\n    let asOf: String?\n'
+     '    enum CodingKeys: String, CodingKey {\n        case asOf = "as_of"\n    }\n}', 0),
+    # non-Optional: the decode crash this guards
+    ('struct X: Codable {\n    let asOf: String\n'
+     '    enum CodingKeys: String, CodingKey {\n        case asOf = "as_of"\n    }\n}', 1),
+    # another property name mapped to the key, non-Optional
+    ('struct X: Codable {\n    let builtAt: String\n'
+     '    enum CodingKeys: String, CodingKey {\n        case builtAt = "as_of"\n    }\n}', 1),
+    # declared Optional but mapped to the wrong key
+    ('struct X: Codable {\n    let asOf: String?\n'
+     '    enum CodingKeys: String, CodingKey {\n        case asOf = "asof"\n    }\n}', 1),
+    # a LOCAL `let` in a method is not a field
+    ('struct X: Codable {\n    let symbol: String\n    func f() -> String {\n'
+     '        let asOf: String = "x"\n        return asOf\n    }\n}', 0),
+])
+def test_the_swr_field_scan_is_not_vacuous(fake, problems):
+    assert len(_swr_field_problems(fake, "as_of", "String")) == problems

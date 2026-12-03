@@ -942,11 +942,14 @@ struct AppSettingsView: View {
         let homeSnapshotPurge = HomeDashboardSnapshotStore.shared.purgeCache()
         let updatesSnapshotPurge = UpdatesFeedSnapshotStore.shared.purgeCache()
         let trackingSnapshotPurge = TrackingSnapshotStore.shared.purgeCache()
+        // The stock detail screen's per-ticker snapshots, on the same rule.
+        let tickerSnapshotPurge = TickerDetailSnapshotStore.shared.purgeCache()
         calculateCacheSize()
         Task {
             await homeSnapshotPurge?.value
             await updatesSnapshotPurge?.value
             await trackingSnapshotPurge?.value
+            await tickerSnapshotPurge?.value
             calculateCacheSize()
         }
     }

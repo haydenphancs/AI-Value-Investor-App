@@ -273,7 +273,9 @@ async def test_upsert_round_trips_with_the_current_version():
     sb.rows = [_row(stored)]
     read = svc._check_supabase_cache("AVGO")
     assert isinstance(read, EarningsResponse)
-    assert read == built                                # payload_version stripped
+    # payload_version stripped; `as_of` is the row's build time (stale-while-revalidate)
+    assert read.model_copy(update={"as_of": None}) == built.model_copy(update={"as_of": None})
+    assert read.as_of is not None
     assert "payload_version" not in read.model_dump()
 
 

@@ -16,12 +16,26 @@ struct TickerNewsContent: View {
     var onExternalLinkTap: ((TickerNewsArticle) -> Void)?
     var onRelatedTickerTap: ((String) -> Void)?
     var onLoadMore: (() -> Void)?
+    /// Why the feed could not be loaded (already mapped through `AppError` — never a raw
+    /// backend string). nil means the feed answered; an empty answer is "No News Available".
+    /// Defaulted so the screens that share this view are unchanged.
+    var loadFailureMessage: String? = nil
+    var onRetry: (() -> Void)? = nil
 
     var body: some View {
         LazyVStack(spacing: AppSpacing.md) {
             if isLoading && articles.isEmpty {
                 // Shimmer loading state (cache miss — AI is summarizing)
                 loadingStateView
+            } else if articles.isEmpty, let loadFailureMessage {
+                // A failed fetch is not "this ticker has no news": say why, offer a retry.
+                DetailLoadFailureCard(
+                    message: loadFailureMessage,
+                    title: "Couldn't load news",
+                    isRetrying: isLoading,
+                    onRetry: onRetry
+                )
+                .padding(.top, AppSpacing.xl)
             } else if articles.isEmpty {
                 emptyStateView
             } else {
@@ -113,6 +127,19 @@ struct TickerNewsContent: View {
         TickerNewsContent(
             articles: TickerNewsArticle.sampleDataForTicker("AAPL"),
             currentTicker: "AAPL"
+        )
+    }
+    .background(AppColors.background)
+}
+
+#Preview("Load failed") {
+    // No sample articles on a failed load — the tab shows the reason and a retry.
+    ScrollView {
+        TickerNewsContent(
+            articles: [],
+            currentTicker: "AAPL",
+            loadFailureMessage: "Unable to connect. Check your internet connection.",
+            onRetry: {}
         )
     }
     .background(AppColors.background)

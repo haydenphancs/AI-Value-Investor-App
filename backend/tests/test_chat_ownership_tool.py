@@ -256,6 +256,9 @@ def test_the_holders_json_every_app_build_decodes_is_unchanged():
     assert set(body) == {
         "symbol", "shareholder_breakdown", "insider_data", "hedge_funds_data", "congress_data",
         "recent_activities", "congress_locked", "congress_tier_required",
+        # Additive, Optional (null here): stale-while-revalidate's build time and degraded
+        # list. A Codable decoder ignores keys it does not declare, so old builds are unaffected.
+        "degraded", "as_of",
     }
     assert "ownership_detail" not in resp.model_dump()
     assert "ownership_detail" not in json.loads(resp.model_dump_json())

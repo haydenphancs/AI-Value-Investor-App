@@ -185,8 +185,18 @@ def test_ticker_detail_refreshes_holders_on_entitlement_change():
     assert ".onChange(of: appState.user.tier" not in view
     vm = _code(_VM)
     body = _decl_body(vm, "func refreshHoldersAfterEntitlementChange()")
-    assert "fetchHolders(tickerSymbol, forceRefresh: true)" in body
-    assert "isHoldersLoaded = false" not in body, "must not flash the placeholder mid-purchase"
+    # A failed refresh keeps the card on screen (never blanks the tab mid-purchase).
+    assert "fetchHolders(tickerSymbol, forceRefresh: true, keepDataOnFailure: true)" in body
+    # The placeholder never flashes over a card still on screen. The ONE exception is the
+    # branch that drops a snapshot card painted under the old plan: with no card left, the
+    # loading placeholder is the honest state (left "loaded" with no data and no error, the
+    # tab read "Ownership data isn't available for this symbol." for the whole refetch).
+    dropped = _decl_body(body, "if snapshotPaintedParts[.holders] != nil")
+    assert "dropSnapshotPaint(.holders)" in dropped and "holdersData = nil" in dropped
+    assert "isHoldersLoaded = false" in dropped and "holdersError = nil" in dropped, (
+        "a dropped snapshot holders card leaves the tab saying the symbol has no ownership data")
+    assert "isHoldersLoaded = false" not in body.replace(dropped, ""), (
+        "must not flash the placeholder mid-purchase")
 
 
 # ── E5: an implausible institutional aggregate is UNKNOWN, not 100% ─────────

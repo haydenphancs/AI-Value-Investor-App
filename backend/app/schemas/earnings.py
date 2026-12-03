@@ -62,3 +62,9 @@ class EarningsResponse(BaseModel):
     # to the Supabase tier (60s in-memory only), so this reflects the payload actually
     # served; the report collector and the iOS cache read it to refuse freezing it.
     degraded: List[str] = Field(default_factory=list)
+    # When THIS payload was built (ISO-8601, UTC): the 24 h row's `cached_at` for a row the
+    # server served from its Supabase tier — including a stale-while-revalidate serve, which
+    # can be days old (`services/_stale_while_revalidate.py`) — or the build's own time for a
+    # fresh build. Additive and Optional: shipped iOS builds ignore it; a later build stamps
+    # its device cache with it instead of trusting the receive time.
+    as_of: Optional[str] = None

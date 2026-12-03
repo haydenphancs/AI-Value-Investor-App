@@ -20,7 +20,12 @@ class TickerDetailViewModel: ObservableObject {
     /// `tickerData` (full) lands it supersedes this (the view prefers `tickerData`).
     @Published var coreData: TickerCoreData?
     @Published var newsArticles: [TickerNewsArticle] = []  // displayed (paginated)
-    @Published var isNewsLoading: Bool = false
+    /// TRUE from the start: the news fetch runs at t0 with every other tab, so the tab's
+    /// first frame is its loading state, never a premature "No News Available".
+    @Published var isNewsLoading: Bool = true
+    /// Set only when the news fetch FAILED (routed through `AppError`). With no article on
+    /// screen the tab shows it with a retry, instead of stating "No News Available".
+    @Published private(set) var newsError: String?
     @Published var hasMoreNews: Bool = false
     @Published var isLoadingMoreNews: Bool = false
     @Published var analystRatingsData: AnalystRatingsData?
@@ -54,7 +59,7 @@ class TickerDetailViewModel: ObservableObject {
         didSet { recomputeValuationPriceHistory() }
     }
     /// ~2 years of daily closes for the Valuation card's Caydex Fair Value chart, and the
-    /// label for its window. Derived from data Phase 2 already fetches (earnings' daily
+    /// label for its window. Derived from data the tab fetches already bring (earnings' daily
     /// history, else the 13F payload's daily prices — the report's own source); never a
     /// fetch of its own, and never the 1D header chart. Empty until one of them lands.
     @Published private(set) var valuationPriceHistory: [Double] = []
@@ -74,6 +79,11 @@ class TickerDetailViewModel: ObservableObject {
     /// of "isn't available for this company" — a network failure is not a property of the
     /// company. nil when every fetch answered (an empty answer is not a failure).
     @Published var financialsError: String?
+    /// The Financials sections of the CURRENT run that have settled (data, empty answer or
+    /// failure). The tab draws a skeleton slot for each section still pending, so a fast
+    /// section is never held behind the slowest one. Reset only by a fresh load — a retry
+    /// keeps its cards on screen.
+    @Published private(set) var settledFinancialsSections: Set<FinancialsSection> = []
     /// Display names of the sections whose fetch FAILED this load, for the tab's inline
     /// retry notice when the other sections did load. A typed backend error is no longer
     /// auto-retried by `APIClient`, so this notice is the retry.
@@ -172,6 +182,19 @@ class TickerDetailViewModel: ObservableObject {
     /// The in-flight full load, so `refresh()` can await it and a second
     /// concurrent load can be coalesced instead of racing.
     private var loadTask: Task<Void, Never>?
+    /// The overview phase in flight (`startOverviewPhase`). Its own handle, apart from
+    /// `loadTask`: the tabs no longer wait for it, the header's Retry re-runs it alone, and
+    /// a plan change awaits only it.
+    private var overviewTask: Task<Bool, Never>?
+    /// True once the latest overview phase built `tickerData` (the overview or its fallback).
+    private var isOverviewLoaded = false
+    /// The load's tab group reached the report warm while the overview had failed: a later
+    /// successful overview retry fires it (`startOverviewPhase`).
+    private var reportPrewarmAwaitsOverview = false
+    /// Which holders fetch may write. Bumped by every fetch; one that resolves after a newer
+    /// one started writes NOTHING — so a load's answer fetched under the old plan cannot
+    /// overwrite the entitlement refresh's unlocked payload.
+    private var holdersGeneration = 0
     /// Monotonic token for `refreshOverviewAfterEntitlementChange()`: only the newest
     /// plan change's overview may write the screen.
     private var overviewRefreshGeneration = 0
@@ -205,6 +228,29 @@ class TickerDetailViewModel: ObservableObject {
     private var firstPaintChartStamp: ChartBarsStamp?
     private let log = Logger(subsystem: "com.caydex.ios", category: "TickerDetailViewModel")
 
+    // MARK: - On-device snapshot (instant re-open)
+
+    /// The overview painted from the on-device ticker snapshot while the live overview
+    /// loads: the fundamentals cards as kept, every quote-derived key statistic and every
+    /// performance period withheld ("—", `TickerDetailSnapshot.blankingQuoteFields`). NEVER
+    /// written into `tickerData`: the header price, the chart, the quote poll and Cay AI read
+    /// that, and an old quote must never be shown as live.
+    @Published private(set) var snapshotOverview: TickerDetailData?
+    /// The parts on screen from the snapshot, each with its stamp (what "Updated …" says). A
+    /// part leaves when its live answer lands; a failed live answer keeps it.
+    @Published private(set) var snapshotPaintedParts: [TickerDetailSnapshotPart: Date] = [:]
+    private let snapshotStore: TickerDetailSnapshotStore
+    /// The snapshot is read once per screen, on its first load.
+    private var hasStartedSnapshotPaint = false
+    /// Parts whose LIVE answer has landed: a snapshot read that finishes later never paints
+    /// over them.
+    private var liveLandedParts: Set<TickerDetailSnapshotPart> = []
+    /// Parts whose latest LIVE fetch settled as a failure (or an outage-degraded answer) and
+    /// has not landed since. With a snapshot copy on screen the tab's notice says the refresh
+    /// failed and offers a retry, instead of "Refreshing." forever. Kept apart from the paint,
+    /// so it holds whichever of the snapshot read and the failed fetch lands first.
+    @Published private(set) var liveFailedParts: Set<TickerDetailSnapshotPart> = []
+
     // MARK: - Initialization
 
     /// `initialTab` / `initialHoldersSection` seed the screen for a NOTIFICATION DEEP
@@ -218,11 +264,13 @@ class TickerDetailViewModel: ObservableObject {
         tickerSymbol: String,
         stockRepository: StockRepository? = nil,
         initialTab: TickerDetailTab = .overview,
-        initialHoldersSection: RecentActivitiesTab? = nil
+        initialHoldersSection: RecentActivitiesTab? = nil,
+        snapshotStore: TickerDetailSnapshotStore? = nil
     ) {
         self.tickerSymbol = tickerSymbol
         let repository = stockRepository ?? StockRepository.shared
         self.stockRepository = repository
+        self.snapshotStore = snapshotStore ?? TickerDetailSnapshotStore.shared
         // Same repository as every other fetch here, so an injected one serves the older
         // pages too.
         self.chartHistory = ChartHistoryLoader(asset: .stocks, repository: repository)
@@ -321,22 +369,34 @@ class TickerDetailViewModel: ObservableObject {
         // guarantee — the six Financials sections could end up sourced from
         // DIFFERENT loads. Mirrors the guards on fetchChartData / loadMoreNews.
         //
-        // Keyed on `loadTask` ALONE, not `isLoading`: `isLoading` flips to false
-        // as soon as Phase 1 (the overview) lands, but the six Financials
-        // fetches run in Phase 2 AFTER that, so an `isLoading` guard was inert
-        // for the entire window it was meant to protect. `loadTask` is cleared
-        // (via defer) only when the whole load — Phase 2 included — finishes.
+        // Keyed on `loadTask` ALONE, not `isLoading`: `isLoading` belongs to the
+        // overview phase, while `loadTask` spans every tab fetch (holders' cold build,
+        // technical's 45 s), and is cleared (via defer) only when the slowest one settles.
         if let existing = loadTask, !existing.isCancelled {
-            print("⏳ TickerDetailVM: load already in flight — joining it")
+            // The overview FAILED while the tabs are still loading: the header's Retry (and
+            // pull-to-refresh) re-runs the overview ALONE. Joining would make the tap do
+            // nothing until holders / technical finished — up to a minute.
+            if errorMessage != nil, overviewTask == nil {
+                print("🔁 TickerDetailVM: overview failed while the tabs still load — retrying the overview only")
+                _ = startOverviewPhase(tickerSymbol)
+            } else {
+                print("⏳ TickerDetailVM: load already in flight — joining it")
+            }
             return
         }
 
-        isLoading = true
-        errorMessage = nil
         // A new Financials run: anything still in flight from an earlier load or a
         // `retryFinancials()` is now stale and writes nothing.
         financialsGeneration &+= 1
+        // A repeat load (the screen re-appears after a pushed screen pops, pull-to-refresh)
+        // keeps a section settled that the last COMPLETE run answered with nothing to draw
+        // (an unscored Health Check, no Signal of Confidence quarter): such an answer is never
+        // cached, so it goes back to the network, and resetting it drew a skeleton slot for one
+        // round trip that then vanished and jumped the cards below. A section that failed, or
+        // that has a card, is reset as before (its card stays on screen either way).
+        let answeredEmpty = financialsSectionsAnsweredEmpty()
         isFinancialsLoaded = false
+        settledFinancialsSections = answeredEmpty
         financialsError = nil
         financialsFailedSections = []
         isHoldersLoaded = false
@@ -348,165 +408,221 @@ class TickerDetailViewModel: ObservableObject {
         // thing. Same pairing as CryptoDetailViewModel.refresh().
         isTechnicalLoaded = false
         technicalUnavailableMessage = nil
-        // Analyst / sentiment: back to "pending" only when there is nothing on screen, so a
-        // pull-to-refresh does not flash their skeletons over real data. Without this, a
-        // retry after the early-return path (which settles both as loaded with no data —
-        // `settlePhaseTwoAfterFailedLoad`) showed neither a skeleton nor a section for the
-        // whole retry, then popped them in. Every path below settles them again:
-        // `fetchAnalystAnalysis` on success or failure, the early-return helper otherwise.
+        // Analyst / sentiment / news: back to "pending" only when there is nothing on
+        // screen, so a pull-to-refresh does not flash their skeletons over real data.
+        // Every tab fetch below settles its own flags, on success AND on failure.
         if analystRatingsData == nil { isAnalystLoaded = false }
         if sentimentAnalysisData == nil { isSentimentLoaded = false }
+        newsError = nil
+        if newsArticles.isEmpty { isNewsLoading = true }
+        reportPrewarmAwaitsOverview = false
 
+        // The on-device snapshot paints first (disk only, off main), never in front of a
+        // live answer: every fetch below still starts now and replaces it as it lands.
+        startSnapshotPaint(tickerSymbol)
+
+        // The overview is its own phase, never in front of the tabs (it is the slow call:
+        // 5 s typical, 15 s cold). A retry already in flight is reused, not doubled.
+        let overview = overviewTask ?? startOverviewPhase(tickerSymbol)
+
+        // Every tab fetch starts NOW, at t0, beside the overview — none of them reads
+        // `tickerData`. Each settles its own flags; a run overtaken by a newer one writes
+        // nothing and the newer run settles them instead.
         loadTask = Task { [weak self] in
             guard let self = self else { return }
             defer { self.loadTask = nil }
 
             let ticker = self.tickerSymbol
-            print("📊 TickerDetailVM: Loading data for \(ticker) from API...")
+            print("📊 TickerDetailVM: Loading data for \(ticker) from API (tabs at t0)...")
 
-            // Prefetch: Fire sentiment API call immediately so it warms the cache
-            // while Phase 1 loads. Phase 2's fetchAnalystAnalysis will hit the cache.
-            Task { [weak self] in
-                guard let self else { return }
-                _ = try? await self.stockRepository.getSentimentAnalysis(ticker: ticker)
-            }
-
-            // Fire-and-forget: warm the report's persona-neutral collection cache
-            // for this ticker so a later Generate Analysis skips the FMP fan-out.
-            // Best-effort — must never block or affect the detail view.
-            //
-            // Skipped when signed out: the warm exists for a generation the caller can no
-            // longer start, and it fans out ~20 FMP calls per ticker VIEWED. `APIClient` would
-            // refuse it anyway (`.signInRequired`) and the `try?` would swallow that, but not
-            // firing at all keeps the intent explicit rather than accidental.
-            if AppActions.shared.isSignedIn {
-                Task { [weak self] in
-                    guard let self else { return }
-                    try? await self.stockRepository.prewarmReportCollection(ticker: ticker)
-                }
-            }
-
-            // Fast core (parallel with Phase 1): paint price + chart the instant it
-            // lands — reuses only the quote + intraday chart + profile, so it returns
-            // in ~0.5s instead of waiting for the full overview's slow historical
-            // aggregation. Guarded so a late core never overwrites the full model.
-            Task { [weak self] in
-                guard let self else { return }
-                // What core's bars are FOR, captured before the await (see `recordChartWrite`).
-                let coreRange = self.selectedChartRange
-                let coreInterval = self.chartSettings.selectedInterval
-                let ext = self.chartSettings.showExtendedHours && self.chartSettings.selectedInterval.isIntraday
-                guard let core = try? await self.stockRepository.getStockOverviewCore(
-                    ticker: ticker, range: coreRange.rawValue,
-                    interval: coreInterval.rawValue,
-                    extendedHours: ext
-                ) else { return }
-                if self.tickerData == nil {
-                    let coreData = core.toCoreData()
-                    self.coreData = coreData
-                    let coreStamp = ChartBarsStamp(range: coreRange, interval: coreInterval, extendedHours: ext)
-                    self.recordChartWrite(coreData.chartPricePoints, stamp: coreStamp)
-                    // Core carries bars for 1D/1W only (the server's `fast_only`). A screen
-                    // that opens on a remembered 3M+ sat on the placeholder until the full
-                    // overview landed (2-11 s cold); the bars-only route answers in
-                    // ~0.1-0.7 s. Only while the pills still ask for core's stamp: a tap
-                    // during the core fetch already fetched its own bars.
-                    if coreData.chartPricePoints.isEmpty, self.selectedChartStamp == coreStamp {
-                        // Advisory: the overview is still in flight and owns the chart's
-                        // error state; a failed ask here must not put "Couldn't load this
-                        // range" over the shimmer while the real answer is coming.
-                        await self.fetchChartData(ticker, range: coreRange, reportFailure: false)
-                        if self.tickerData == nil, self.lastChartStamp == coreStamp, self.lastChartWriteHadBars {
-                            self.firstPaintChartStamp = coreStamp
-                        }
-                    }
-                }
-            }
-
-            // Phase 1: Get price/chart data — show UI as soon as this arrives
-            do {
-                let useExtendedHours = self.chartSettings.showExtendedHours && self.chartSettings.selectedInterval.isIntraday
-                // Range + interval the overview is fetched for, captured now (before
-                // the await) so we can detect a selection change during the slow load.
-                let requestedRange = self.selectedChartRange
-                let requestedInterval = self.chartSettings.selectedInterval
-                let requestedExtended = useExtendedHours
-                let requestedStamp = ChartBarsStamp(range: requestedRange, interval: requestedInterval, extendedHours: requestedExtended)
-                let response = try await self.stockRepository.getStockOverview(
-                    ticker: ticker, range: requestedRange.rawValue,
-                    interval: requestedInterval.rawValue,
-                    extendedHours: useExtendedHours
-                )
-                await self.applyOverview(response, ticker: ticker, requested: requestedStamp)
-                self.log.debug("overview loaded for \(ticker, privacy: .public)")
-            } catch {
-                // The fallback below owns the chart from here; a later refresh must not keep
-                // bars because of this load's first paint.
-                self.firstPaintChartStamp = nil
-                self.log.error("overview failed for \(ticker, privacy: .public), falling back to separate calls: \(String(describing: error), privacy: .public)")
-                // Fallback: use existing separate API calls + sample data for missing sections
-                await withTaskGroup(of: Void.self) { group in
-                    group.addTask { await self.fetchStockDetail(ticker) }
-                    group.addTask { await self.fetchStockQuote(ticker) }
-                }
-                // If BOTH fallback sources also came back empty there is no real
-                // data to render — building a TickerDetailData anyway would paint a
-                // page of zeros as though they were this company's actual numbers.
-                // Surface the failure instead. (`errorMessage` was previously a dead
-                // property: the only write in this file was `= nil`.)
-                if self.stockDetail == nil && self.stockQuote == nil {
-                    self.errorMessage = AppError.from(error).message
-                    self.log.error("fallback yielded NO data for \(ticker, privacy: .public) — surfacing the load error")
-                    self.isLoading = false
-                    // Phase 2 is skipped on this path, so nothing else would ever settle its
-                    // flags: the Financials tab shimmered forever with no message and no
-                    // retry, the Valuation chart spun, and Holders / Technical sat on
-                    // "loading" — even when the fast core had already painted the header.
-                    // Settle them all as FAILED (each tab's retry re-runs the load).
-                    self.settlePhaseTwoAfterFailedLoad(message: self.errorMessage)
-                    return
-                }
-                // Carries the bars already on screen (core's, already stamped and absorbed),
-                // so this is not a new chart write; the fetch below is.
-                self.tickerData = self.buildTickerDetailData()
-                self.log.debug("built fallback detail for \(ticker, privacy: .public): stockDetail=\(self.stockDetail != nil), stockQuote=\(self.stockQuote != nil)")
-                // Fetch real chart data for the fallback path
-                await self.fetchChartData(ticker, range: self.selectedChartRange)
-            }
-
-            // Show UI immediately — price/chart/overview are ready
-            self.isLoading = false
-
-            // Arm the live price poll + chart refresh. UNCONDITIONAL: the loops gate every
-            // tick on the wall clock (`MarketHoursUtil.isMarketActive()`), whereas
-            // `tickerData.marketStatus` is the value the fetch captured — gating on it
-            // latched a screen opened while closed shut for the whole next session.
-            self.startLivePriceUpdates()
-
-            // Phase 2: Fetch supplementary data in parallel (non-blocking)
             await withTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    // The six Financials fetches settle the tab ON THEIR OWN (see the method).
+                    async let financials: Void = self.fetchFinancialSections(ticker)
+                    async let holders: Void = self.fetchHolders(ticker)
+                    _ = await overview.value
+                    _ = await (financials, holders)
+                    // After the screen's own calls: the warm's ~38-call FMP fan-out no
+                    // longer competes with them.
+                    await self.prewarmReportCollectionIfEligible(ticker, overviewLoaded: self.isOverviewLoaded)
+                }
                 group.addTask { await self.fetchStockNews(ticker) }
                 group.addTask { await self.fetchAnalystAnalysis(ticker) }
                 group.addTask { await self.fetchChartEvents(ticker) }
-                // The six Financials fetches settle the tab ON THEIR OWN (see the method):
-                // waiting for the whole group also waited on holders (a cold 30s build),
-                // technical (45s + retries) and news before the tab could say anything.
-                group.addTask { await self.fetchFinancialSections(ticker) }
-                group.addTask { await self.fetchHolders(ticker) }
                 group.addTask { await self.checkWatchlistStatus() }
             }
 
             // If the feed is empty/failed, stay empty (TickerNewsContent shows its
-            // honest "No News Available" state). NEVER seed sampleDataForTicker — those
-            // are hardcoded APPLE headlines attributed to THIS ticker (e.g. NVDA would
-            // show "Apple announces record Q4 earnings"), and they leak into the Cay AI
-            // news context. Matches the no-sample-fallback policy of the other 4 VMs
-            // and fetchEarnings/fetchGrowth.
+            // honest "No News Available" state, or its failure card). NEVER seed
+            // sampleDataForTicker — those are hardcoded APPLE headlines attributed to THIS
+            // ticker, and they leak into the Cay AI news context.
         }
     }
 
-    /// Writes a fetched overview to the screen. The ONE apply path: Phase 1 of
-    /// `loadTickerData()` and `refreshOverviewAfterEntitlementChange()` both call it, so the
+    /// Starts the overview phase (fast core + full overview, with its fallback) and returns
+    /// its handle. `true` when `tickerData` was built. A failure surfaces `errorMessage` for
+    /// the header and settles NO tab flag: every tab settles itself.
+    private func startOverviewPhase(_ ticker: String) -> Task<Bool, Never> {
+        isLoading = true
+        errorMessage = nil
+        isOverviewLoaded = false
+        let task = Task { [weak self] () -> Bool in
+            guard let self = self else { return false }
+            defer { self.overviewTask = nil }
+            let loaded = await self.runOverviewPhase(ticker)
+            self.isOverviewLoaded = loaded
+            // A RETRY that succeeded after the load's tab group already skipped the warm
+            // (the first overview had failed): fire it now.
+            if loaded, self.reportPrewarmAwaitsOverview {
+                self.reportPrewarmAwaitsOverview = false
+                await self.prewarmReportCollectionIfEligible(ticker, overviewLoaded: true)
+            }
+            return loaded
+        }
+        overviewTask = task
+        return task
+    }
+
+    /// The overview phase's body. Returns true when `tickerData` was built (the overview, or
+    /// the fallback from the detail + quote calls).
+    private func runOverviewPhase(_ ticker: String) async -> Bool {
+        // Fast core (parallel with the overview): paint price + chart the instant it
+        // lands — reuses only the quote + intraday chart + profile, so it returns
+        // in ~0.5s instead of waiting for the full overview's slow historical
+        // aggregation. Guarded so a late core never overwrites the full model.
+        Task { [weak self] in
+            guard let self else { return }
+            // What core's bars are FOR, captured before the await (see `recordChartWrite`).
+            let coreRange = self.selectedChartRange
+            let coreInterval = self.chartSettings.selectedInterval
+            let ext = self.chartSettings.showExtendedHours && self.chartSettings.selectedInterval.isIntraday
+            guard let core = try? await self.stockRepository.getStockOverviewCore(
+                ticker: ticker, range: coreRange.rawValue,
+                interval: coreInterval.rawValue,
+                extendedHours: ext
+            ) else { return }
+            if self.tickerData == nil {
+                let coreData = core.toCoreData()
+                self.coreData = coreData
+                let coreStamp = ChartBarsStamp(range: coreRange, interval: coreInterval, extendedHours: ext)
+                self.recordChartWrite(coreData.chartPricePoints, stamp: coreStamp)
+                // Core carries bars for 1D/1W only (the server's `fast_only`). A screen
+                // that opens on a remembered 3M+ sat on the placeholder until the full
+                // overview landed (2-11 s cold); the bars-only route answers in
+                // ~0.1-0.7 s. Only while the pills still ask for core's stamp: a tap
+                // during the core fetch already fetched its own bars.
+                if coreData.chartPricePoints.isEmpty, self.selectedChartStamp == coreStamp {
+                    // Advisory: the overview is still in flight and owns the chart's
+                    // error state; a failed ask here must not put "Couldn't load this
+                    // range" over the shimmer while the real answer is coming.
+                    await self.fetchChartData(ticker, range: coreRange, reportFailure: false)
+                    if self.tickerData == nil, self.lastChartStamp == coreStamp, self.lastChartWriteHadBars {
+                        self.firstPaintChartStamp = coreStamp
+                    }
+                }
+            }
+        }
+
+        // Get price/chart data — show the header as soon as this arrives
+        do {
+            let useExtendedHours = self.chartSettings.showExtendedHours && self.chartSettings.selectedInterval.isIntraday
+            // Range + interval the overview is fetched for, captured now (before
+            // the await) so we can detect a selection change during the slow load.
+            let requestedRange = self.selectedChartRange
+            let requestedInterval = self.chartSettings.selectedInterval
+            let requestedExtended = useExtendedHours
+            let requestedStamp = ChartBarsStamp(range: requestedRange, interval: requestedInterval, extendedHours: requestedExtended)
+            // Captured BEFORE the request: an account change in flight voids the save.
+            let snapshotEpoch = self.snapshotStore.epoch
+            let plan = AppActions.shared.currentEntitlementStamp
+            let fetch: RepositoryFetch<StockOverviewResponseDTO>
+            do {
+                fetch = try await self.stockRepository.fetchStockOverview(
+                    ticker: ticker, range: requestedRange.rawValue,
+                    interval: requestedInterval.rawValue,
+                    extendedHours: useExtendedHours
+                )
+            } catch {
+                // A live "no such symbol": the snapshot of it goes too — the file, and EVERY
+                // part painted from it (not only the overview), and a read still in flight
+                // paints nothing.
+                if case .notFound = AppError.from(error) {
+                    self.snapshotStore.forget(ticker: ticker, epoch: snapshotEpoch)
+                    self.closeSnapshotForMissingSymbol()
+                }
+                throw error
+            }
+            let response = fetch.value
+            await self.applyOverview(response, ticker: ticker, requested: requestedStamp)
+            self.keepSnapshot(.overview(response), fetch, plan: plan, epoch: snapshotEpoch, ticker: ticker)
+            self.log.debug("overview loaded for \(ticker, privacy: .public)")
+        } catch {
+            // The fallback below owns the chart from here; a later refresh must not keep
+            // bars because of this load's first paint.
+            self.firstPaintChartStamp = nil
+            self.log.error("overview failed for \(ticker, privacy: .public), falling back to separate calls: \(String(describing: error), privacy: .public)")
+            // Fallback: use existing separate API calls + sample data for missing sections
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { await self.fetchStockDetail(ticker) }
+                group.addTask { await self.fetchStockQuote(ticker) }
+            }
+            // If BOTH fallback sources also came back empty there is no real
+            // data to render — building a TickerDetailData anyway would paint a
+            // page of zeros as though they were this company's actual numbers.
+            // Surface the failure instead (the header's failure card + Retry). The tabs
+            // are NOT settled here: each tab fetch is running on its own and settles its
+            // own flags (marking them failed here showed Holders / Technical as failed
+            // while their fetches were still running, or had already succeeded).
+            if self.stockDetail == nil && self.stockQuote == nil {
+                self.errorMessage = AppError.from(error).message
+                self.log.error("fallback yielded NO data for \(ticker, privacy: .public) — surfacing the load error")
+                self.isLoading = false
+                return false
+            }
+            // Carries the bars already on screen (core's, already stamped and absorbed),
+            // so this is not a new chart write; the fetch below is.
+            self.tickerData = self.buildTickerDetailData()
+            // Live (if partial) figures now own the tab: the snapshot overview leaves.
+            self.dropSnapshotPaint(.overview)
+            self.log.debug("built fallback detail for \(ticker, privacy: .public): stockDetail=\(self.stockDetail != nil), stockQuote=\(self.stockQuote != nil)")
+            // Fetch real chart data for the fallback path
+            await self.fetchChartData(ticker, range: self.selectedChartRange)
+        }
+
+        // Show UI immediately — price/chart/overview are ready
+        self.isLoading = false
+
+        // Arm the live price poll + chart refresh. UNCONDITIONAL: the loops gate every
+        // tick on the wall clock (`MarketHoursUtil.isMarketActive()`), whereas
+        // `tickerData.marketStatus` is the value the fetch captured — gating on it
+        // latched a screen opened while closed shut for the whole next session.
+        self.startLivePriceUpdates()
+        return true
+    }
+
+    /// Fire-and-forget: warm the report's persona-neutral collection cache for this ticker,
+    /// so a later Generate Analysis skips the FMP fan-out. Best-effort — never blocks or
+    /// affects the detail view (detached from `loadTask`, so the 202 does not hold the
+    /// pull-to-refresh spinner).
+    ///
+    /// Skipped unless the overview loaded (a bogus symbol would warm nothing), for a delisted
+    /// listing, and when signed out — checked HERE, at fire time, so a sign-out mid-load is
+    /// covered. A load whose overview failed parks the warm (`reportPrewarmAwaitsOverview`)
+    /// and a successful overview retry fires it.
+    private func prewarmReportCollectionIfEligible(_ ticker: String, overviewLoaded: Bool) async {
+        guard overviewLoaded else {
+            reportPrewarmAwaitsOverview = true
+            return
+        }
+        guard delisting == nil, !Task.isCancelled, AppActions.shared.isSignedIn else { return }
+        let repository = stockRepository
+        Task {
+            try? await repository.prewarmReportCollection(ticker: ticker)
+        }
+    }
+
+    /// Writes a fetched overview to the screen. The ONE apply path: `runOverviewPhase()`
+    /// and `refreshOverviewAfterEntitlementChange()` both call it, so the
     /// two can never map, merge or stamp an overview differently.
     ///
     /// - Parameters:
@@ -560,6 +676,8 @@ class TickerDetailViewModel: ObservableObject {
             // `/chart` answer still in flight must not land over them afterwards.
             if !display.chartPricePoints.isEmpty { self.chartRequestGen += 1 }
         }
+        // The live overview owns the tab: the snapshot overview leaves.
+        self.markLiveLanded(.overview)
         if selectionChanged {
             await self.fetchChartData(ticker, range: self.selectedChartRange)
         }
@@ -789,6 +907,7 @@ class TickerDetailViewModel: ObservableObject {
 
             // Show articles IMMEDIATELY with raw data
             self.newsArticles = Array(allNewsArticles.prefix(newsDisplayCount))
+            self.newsError = nil
             self.isNewsLoading = false
 
             // Enrich ONLY if the News tab is the one being viewed. Enriching on
@@ -801,8 +920,26 @@ class TickerDetailViewModel: ObservableObject {
             }
         } catch {
             print("⚠️ TickerDetailVM: Failed to fetch news for \(ticker): \(error)")
+            // APIClient wraps cancellation into `.networkError`: a cancelled fetch is not a
+            // failure to show. Articles already on screen stay (a failed refresh).
+            guard !Task.isCancelled else {
+                self.isNewsLoading = false
+                return
+            }
+            self.newsError = AppError.from(error).message
         }
         self.isNewsLoading = false
+    }
+
+    /// The News tab's Try Again (shown only with no article on screen).
+    func retryNews() async {
+        guard !isNewsLoading else {
+            print("⏳ TickerDetailVM: news for \(tickerSymbol) already loading — retry skipped")
+            return
+        }
+        isNewsLoading = true
+        newsError = nil
+        await fetchStockNews(tickerSymbol)
     }
 
     private enum AnalysisPayload: Sendable {
@@ -864,10 +1001,55 @@ class TickerDetailViewModel: ObservableObject {
 
     /// Display order of the Financials sections — the failure notice names them in the
     /// order the tab draws them, not in whatever order their fetches happened to fail.
-    private static let financialsSectionOrder = [
-        "Earnings", "Growth", "Revenue Breakdown", "Profit Power", "Health Check",
-        "Signal of Confidence",
-    ]
+    private static let financialsSectionOrder = FinancialsSection.allCases.map(\.displayName)
+
+    /// Sections of the current Financials run still in flight — the tab draws a skeleton
+    /// slot for each.
+    var pendingFinancialsSections: Set<FinancialsSection> {
+        Set(FinancialsSection.allCases).subtracting(settledFinancialsSections)
+    }
+
+    /// True while the Valuation chart's history may still arrive. It comes ONLY from
+    /// earnings' daily closes, else the 13F payload's daily prices (holders), so it waits for
+    /// those two alone — not for all six Financials sections. Once both have settled with
+    /// nothing usable, the card shows the estimate as text.
+    var isValuationPriceHistoryLoading: Bool {
+        valuationPriceHistory.isEmpty
+            && (!settledFinancialsSections.contains(.earnings) || !isHoldersLoaded)
+    }
+
+    /// True while the overview (which carries the valuation snapshot) is still loading. The
+    /// Analysis tab's other cards now land before it, so the Valuation card reserves its slot
+    /// instead of popping in above them.
+    var isValuationSnapshotPending: Bool {
+        tickerData == nil && errorMessage == nil
+    }
+
+    /// Sections the last COMPLETE Financials run settled with nothing to draw and no failure
+    /// (see `loadTickerData`). Empty while a run or a retry is still in flight: a partial
+    /// run's settled set says nothing about the sections it has not answered yet.
+    private func financialsSectionsAnsweredEmpty() -> Set<FinancialsSection> {
+        guard isFinancialsLoaded, !isRetryingFinancials else { return [] }
+        let failed = Set(financialsFailedSections)
+        return settledFinancialsSections.filter { section in
+            guard !failed.contains(section.displayName) else { return false }
+            switch section {
+            case .earnings: return earningsData == nil
+            case .growth: return growthData == nil
+            case .revenueBreakdown: return revenueBreakdownData == nil
+            case .profitPower: return profitPowerData == nil
+            case .healthCheck: return healthCheckData == nil
+            case .signalOfConfidence: return signalOfConfidenceData == nil
+            }
+        }
+    }
+
+    /// Marks one section of run `generation` settled, so its skeleton slot gives way. A
+    /// superseded run marks nothing.
+    private func markFinancialsSectionSettled(_ section: FinancialsSection, generation: Int) {
+        guard generation == financialsGeneration else { return }
+        settledFinancialsSections.insert(section)
+    }
 
     /// One section of a Financials run that has nothing to show. `message` is the
     /// `AppError` copy for the tab's failure card; nil for a section that ANSWERED but has
@@ -905,7 +1087,7 @@ class TickerDetailViewModel: ObservableObject {
 
     /// The six Financials fetches, in their OWN group, settling `isFinancialsLoaded` the
     /// moment the six are done — independent of holders / news / analyst in the outer
-    /// Phase-2 group, which used to hold the tab's skeleton up for a minute after all six
+    /// tab group, which used to hold the tab's skeleton up for a minute after all six
     /// had already failed fast.
     ///
     /// A run's failures are collected and published ONCE, when its six settle, so a retry
@@ -915,12 +1097,38 @@ class TickerDetailViewModel: ObservableObject {
     private func fetchFinancialSections(_ ticker: String) async {
         let generation = financialsGeneration
         let failures = await withTaskGroup(of: FinancialsFailure?.self) { group -> [FinancialsFailure] in
-            group.addTask { await self.fetchEarnings(ticker, generation: generation) }
-            group.addTask { await self.fetchGrowth(ticker, generation: generation) }
-            group.addTask { await self.fetchProfitPower(ticker, generation: generation) }
-            group.addTask { await self.fetchRevenueBreakdown(ticker, generation: generation) }
-            group.addTask { await self.fetchHealthCheck(ticker, generation: generation) }
-            group.addTask { await self.fetchSignalOfConfidence(ticker, generation: generation) }
+            // Each child marks its OWN section settled the moment it answers (fenced on the
+            // run), so the tab shows each card as it lands.
+            group.addTask {
+                let failure = await self.fetchEarnings(ticker, generation: generation)
+                await self.markFinancialsSectionSettled(.earnings, generation: generation)
+                return failure
+            }
+            group.addTask {
+                let failure = await self.fetchGrowth(ticker, generation: generation)
+                await self.markFinancialsSectionSettled(.growth, generation: generation)
+                return failure
+            }
+            group.addTask {
+                let failure = await self.fetchProfitPower(ticker, generation: generation)
+                await self.markFinancialsSectionSettled(.profitPower, generation: generation)
+                return failure
+            }
+            group.addTask {
+                let failure = await self.fetchRevenueBreakdown(ticker, generation: generation)
+                await self.markFinancialsSectionSettled(.revenueBreakdown, generation: generation)
+                return failure
+            }
+            group.addTask {
+                let failure = await self.fetchHealthCheck(ticker, generation: generation)
+                await self.markFinancialsSectionSettled(.healthCheck, generation: generation)
+                return failure
+            }
+            group.addTask {
+                let failure = await self.fetchSignalOfConfidence(ticker, generation: generation)
+                await self.markFinancialsSectionSettled(.signalOfConfidence, generation: generation)
+                return failure
+            }
             var collected: [FinancialsFailure] = []
             for await failure in group {
                 if let failure { collected.append(failure) }
@@ -934,6 +1142,11 @@ class TickerDetailViewModel: ObservableObject {
             (order.firstIndex(of: $0.section) ?? order.count) < (order.firstIndex(of: $1.section) ?? order.count)
         }
         financialsFailedSections = ordered.map(\.section)
+        // This run's outcome is now each section's refresh state: failed ones (or an
+        // outage-degraded answer) and only those.
+        let failedParts = Set(ordered.compactMap { Self.financialsSectionParts[$0.section] })
+        liveFailedParts.subtract(TickerDetailSnapshotPart.financialSections)
+        liveFailedParts.formUnion(failedParts)
         // The card's reason: the first REAL failure. A degraded-but-answered section has no
         // `AppError` to offer, and an all-answered run leaves this nil ("isn't available").
         financialsError = ordered.lazy.compactMap(\.message).first
@@ -943,7 +1156,10 @@ class TickerDetailViewModel: ObservableObject {
         self.isFinancialsLoaded = true
     }
 
-    /// The Financials tab's Try Again: re-runs ONLY the six Financials fetches.
+    /// The Financials tab's Try Again: re-runs ONLY the six Financials fetches. The six always
+    /// run with the load now (never behind the overview), so this never falls back to the
+    /// whole load. It keeps `settledFinancialsSections`: the cards stay on screen and the
+    /// notice says "Retrying…".
     ///
     /// It used to call `loadTickerData()`, whose coalescer JOINS a load still in flight —
     /// and the six settle in their own group while holders (a cold ~30s 13F build),
@@ -957,12 +1173,6 @@ class TickerDetailViewModel: ObservableObject {
             print("⏳ TickerDetailVM: Financials retry for \(tickerSymbol) already in flight")
             return
         }
-        // The overview failed before Phase 2 ran: the six never ran and the header is missing
-        // too, so this is the whole load's retry (joining one already in flight is right then).
-        if errorMessage != nil {
-            loadTickerData()
-            return
-        }
         // A fresh load reset the tab and is fetching the six right now — it IS the retry.
         guard isFinancialsLoaded else {
             print("⏳ TickerDetailVM: Financials for \(tickerSymbol) still loading — retry skipped")
@@ -971,6 +1181,10 @@ class TickerDetailViewModel: ObservableObject {
         financialsGeneration &+= 1
         isRetryingFinancials = true
         defer { isRetryingFinancials = false }
+        // As the holders and Analysis retries: the snapshot notice says "Refreshing." while
+        // this runs, not its old "Couldn't refresh" over a Retry that does nothing. The
+        // settle below writes each section's outcome again.
+        liveFailedParts.subtract(TickerDetailSnapshotPart.financialSections)
         print("🔁 TickerDetailVM: retrying Financials for \(tickerSymbol) — failed: \(financialsFailedSections)")
         await fetchFinancialSections(tickerSymbol)
     }
@@ -996,31 +1210,22 @@ class TickerDetailViewModel: ObservableObject {
         return FinancialsFailure(section: section, message: appError.message)
     }
 
-    /// The overview AND both fallbacks failed, so the load returns before Phase 2. Settle
-    /// every Phase-2 flag as failed so no tab waits forever: Financials shows its failure
-    /// card (with `errorMessage`), Holders its Try Again, Technical its retry. Data from an
-    /// earlier successful load (a failed pull-to-refresh) is left on screen.
-    private func settlePhaseTwoAfterFailedLoad(message: String?) {
-        isFinancialsLoaded = true
-        holdersError = message
-        isHoldersLoaded = true
-        isAnalystLoaded = true
-        isSentimentLoaded = true
-        if technicalAnalysisData == nil {
-            technicalUnavailableMessage = "Couldn\u{2019}t load technical analysis."
-            technicalIsRetryable = true
-        }
-        isTechnicalLoaded = true
-    }
-
     // Each Financials fetcher writes its section only while its run is current, and returns
     // its failure (or nil) for `fetchFinancialSections` to publish when the six settle.
 
     private func fetchEarnings(_ ticker: String, generation: Int) async -> FinancialsFailure? {
+        let snapshotEpoch = snapshotStore.epoch
+        let plan = AppActions.shared.currentEntitlementStamp
         do {
-            let dto = try await stockRepository.getEarnings(ticker: ticker)
+            let fetch = try await stockRepository.fetchEarnings(ticker: ticker)
+            let dto = fetch.value
             guard isCurrentFinancialsRun(generation, ticker: ticker, step: "earnings") else { return nil }
-            self.earningsData = dto.toDisplayModel()
+            // A degraded build with no quarter at all never replaces a card painted from the
+            // on-device snapshot (a real past answer, labelled with its time).
+            let degradedEmpty = dto.isEmptyPayload && !(dto.degraded ?? []).isEmpty
+            if !(degradedEmpty && snapshotPaintedParts[.earnings] != nil) {
+                self.earningsData = dto.toDisplayModel()
+            }
             print("✅ TickerDetailVM: Got earnings for \(ticker) — \(dto.epsQuarters.count) EPS quarters")
             // A 200 the server marked degraded with no quarter at all: an FMP leg failed, not
             // "this company has no history". The card says so from `EarningsData.degraded`;
@@ -1031,6 +1236,8 @@ class TickerDetailViewModel: ObservableObject {
                 print("⚠️ TickerDetailVM: Earnings for \(ticker) is degraded with no quarters (\(reasons)) — offering a retry")
                 return FinancialsFailure(section: "Earnings", message: nil)
             }
+            markLiveLanded(.earnings)
+            keepSnapshot(.earnings(dto), fetch, plan: plan, epoch: snapshotEpoch, ticker: ticker)
             return nil
         } catch {
             let failure = financialsFailure("Earnings", ticker: ticker, error: error)
@@ -1038,87 +1245,131 @@ class TickerDetailViewModel: ObservableObject {
             // Leave nil on failure — do NOT substitute .sampleData (hardcoded Apple
             // figures). Placeholder data would render as THIS ticker's real financials
             // and leak into the AI chat context. An honest empty section is correct.
-            self.earningsData = nil
+            // A card painted from this account's own snapshot (a real past answer, labelled
+            // with its time) is kept.
+            if snapshotPaintedParts[.earnings] == nil { self.earningsData = nil }
             return failure
         }
     }
 
     private func fetchGrowth(_ ticker: String, generation: Int) async -> FinancialsFailure? {
+        let snapshotEpoch = snapshotStore.epoch
+        let plan = AppActions.shared.currentEntitlementStamp
         do {
-            let dto = try await stockRepository.getGrowth(ticker: ticker)
+            let fetch = try await stockRepository.fetchGrowth(ticker: ticker)
+            let dto = fetch.value
             guard isCurrentFinancialsRun(generation, ticker: ticker, step: "growth") else { return nil }
-            self.growthData = dto.toDisplayModel()
             let failedLegs = Self.failedDataLegs(dto.degraded)
-            self.growthIsDegraded = !failedLegs.isEmpty
-            self.growthPeerUnavailable = Self.peerLookupFailed(dto.degraded)
-            print("✅ TickerDetailVM: Got growth for \(ticker)")
             // A 200 that lost a DATA leg and has no series at all: an outage, not "this
             // company has no growth history". The card hides itself (no metric has data),
             // so without this the section vanished with no Try Again — the Earnings rule.
+            // A card painted from the snapshot stays instead of that empty one.
             if dto.isEmptyPayload, !failedLegs.isEmpty {
+                if snapshotPaintedParts[.growth] == nil {
+                    self.growthData = dto.toDisplayModel()
+                    self.growthIsDegraded = true
+                    self.growthPeerUnavailable = Self.peerLookupFailed(dto.degraded)
+                }
                 print("⚠️ TickerDetailVM: Growth for \(ticker) is degraded with no series (\(failedLegs)) — offering a retry")
                 return FinancialsFailure(section: "Growth", message: nil)
             }
+            self.growthData = dto.toDisplayModel()
+            self.growthIsDegraded = !failedLegs.isEmpty
+            self.growthPeerUnavailable = Self.peerLookupFailed(dto.degraded)
+            markLiveLanded(.growth)
+            keepSnapshot(.growth(dto), fetch, plan: plan, epoch: snapshotEpoch, ticker: ticker)
+            print("✅ TickerDetailVM: Got growth for \(ticker)")
             return nil
         } catch {
             let failure = financialsFailure("Growth", ticker: ticker, error: error)
             guard isCurrentFinancialsRun(generation, ticker: ticker, step: "growth") else { return nil }
             // No .sampleData fallback — see fetchEarnings. Fabricated growth curves
             // must never masquerade as this ticker's data or feed financialsContext.
-            self.growthData = nil
-            self.growthIsDegraded = false
-            self.growthPeerUnavailable = false
+            // A card painted from the snapshot is kept (see fetchEarnings).
+            if snapshotPaintedParts[.growth] == nil {
+                self.growthData = nil
+                self.growthIsDegraded = false
+                self.growthPeerUnavailable = false
+            }
             return failure
         }
     }
 
     private func fetchProfitPower(_ ticker: String, generation: Int) async -> FinancialsFailure? {
+        let snapshotEpoch = snapshotStore.epoch
+        let plan = AppActions.shared.currentEntitlementStamp
         do {
-            let dto = try await stockRepository.getProfitPower(ticker: ticker)
+            let fetch = try await stockRepository.fetchProfitPower(ticker: ticker)
+            let dto = fetch.value
             guard isCurrentFinancialsRun(generation, ticker: ticker, step: "profit power") else { return nil }
             let failedLegs = Self.failedDataLegs(dto.degraded)
-            self.profitPowerIsDegraded = !failedLegs.isEmpty
-            self.profitPowerPeerUnavailable = Self.peerLookupFailed(dto.degraded)
             // A 200 that lost a DATA leg and has no point in either period: an outage. The
             // only thing that card could draw is "Margin data isn't available for this
             // company" — the outage stated as a company fact — so no card (as Growth,
             // Health Check and Signal of Confidence already do for nothing to draw), and
             // the tab's notice names the section with a Try Again.
+            // A card painted from the snapshot stays instead of no card.
             if dto.isEmptyPayload, !failedLegs.isEmpty {
-                self.profitPowerData = nil
+                if snapshotPaintedParts[.profitPower] == nil {
+                    self.profitPowerData = nil
+                    self.profitPowerIsDegraded = true
+                    self.profitPowerPeerUnavailable = Self.peerLookupFailed(dto.degraded)
+                }
                 print("⚠️ TickerDetailVM: Profit power for \(ticker) is degraded with no points (\(failedLegs)) — offering a retry")
                 return FinancialsFailure(section: "Profit Power", message: nil)
             }
+            self.profitPowerIsDegraded = !failedLegs.isEmpty
+            self.profitPowerPeerUnavailable = Self.peerLookupFailed(dto.degraded)
             self.profitPowerData = dto.toDisplayModel()
+            markLiveLanded(.profitPower)
+            keepSnapshot(.profitPower(dto), fetch, plan: plan, epoch: snapshotEpoch, ticker: ticker)
             print("✅ TickerDetailVM: Got profit power for \(ticker)")
             return nil
         } catch {
             let failure = financialsFailure("Profit Power", ticker: ticker, error: error)
             guard isCurrentFinancialsRun(generation, ticker: ticker, step: "profit power") else { return nil }
-            // No .sampleData fallback — see fetchEarnings.
-            self.profitPowerData = nil
-            self.profitPowerIsDegraded = false
-            self.profitPowerPeerUnavailable = false
+            // No .sampleData fallback — see fetchEarnings. A snapshot card is kept.
+            if snapshotPaintedParts[.profitPower] == nil {
+                self.profitPowerData = nil
+                self.profitPowerIsDegraded = false
+                self.profitPowerPeerUnavailable = false
+            }
             return failure
         }
     }
 
     private func fetchHealthCheck(_ ticker: String, generation: Int) async -> FinancialsFailure? {
+        let snapshotEpoch = snapshotStore.epoch
+        let plan = AppActions.shared.currentEntitlementStamp
         do {
-            let dto = try await stockRepository.getHealthCheck(ticker: ticker)
+            let fetch = try await stockRepository.fetchHealthCheck(ticker: ticker)
+            let dto = fetch.value
             guard isCurrentFinancialsRun(generation, ticker: ticker, step: "health check") else { return nil }
             let model = dto.toDisplayModel()
-            // Nothing SCORED is not a verdict: it rendered "[0/0] Mix" and told Cay AI
-            // "Health Check: [0/0] Mix". No card instead — counted AFTER the mapper drops
-            // metric types this build can't draw and leaves the not-meaningful row (ROE over
-            // negative equity) out of `totalCount`, so a lone N/M row is no card either.
-            self.healthCheckData = model.totalCount == 0 ? nil : model
-            self.healthCheckPeerUnavailable = Self.peerLookupFailed(dto.degraded)
-            print("✅ TickerDetailVM: Got health check for \(ticker) — \(model.metrics.count) metrics, badge \(model.ratingBadgeText)")
             // Nothing scored BECAUSE a data leg failed (ratios, key metrics, balance sheet,
             // income): an outage, not the company's record. "no_metrics" alone is the
             // company's own empty answer and offers nothing (a retry returns the same).
             let failedLegs = Self.failedDataLegs(dto.degraded)
+            let healthCheckOutage = model.totalCount == 0 && !failedLegs.isEmpty
+            // Nothing SCORED is not a verdict: it rendered "[0/0] Mix" and told Cay AI
+            // "Health Check: [0/0] Mix". No card instead — counted AFTER the mapper drops
+            // metric types this build can't draw and leaves the not-meaningful row (ROE over
+            // negative equity) out of `totalCount`, so a lone N/M row is no card either.
+            // Only an OUTAGE keeps a card painted from the on-device snapshot.
+            if !(healthCheckOutage && snapshotPaintedParts[.healthCheck] != nil) {
+                self.healthCheckData = model.totalCount == 0 ? nil : model
+                self.healthCheckPeerUnavailable = Self.peerLookupFailed(dto.degraded)
+            }
+            if model.totalCount > 0 {
+                markLiveLanded(.healthCheck)
+                keepSnapshot(.healthCheck(dto), fetch, plan: plan, epoch: snapshotEpoch, ticker: ticker)
+            } else if !healthCheckOutage {
+                // The company's own empty answer is a SETTLED live answer: the snapshot card
+                // leaves (no "Updated …. Refreshing." left over a card the server no longer
+                // returns), and a snapshot read landing later never paints it back.
+                markLiveLanded(.healthCheck)
+            }
+            print("✅ TickerDetailVM: Got health check for \(ticker) — \(model.metrics.count) metrics, badge \(model.ratingBadgeText)")
             if model.totalCount == 0, !failedLegs.isEmpty {
                 print("⚠️ TickerDetailVM: Health check for \(ticker) is degraded with nothing scored (\(failedLegs)) — offering a retry")
                 return FinancialsFailure(section: "Health Check", message: nil)
@@ -1127,16 +1378,21 @@ class TickerDetailViewModel: ObservableObject {
         } catch {
             let failure = financialsFailure("Health Check", ticker: ticker, error: error)
             guard isCurrentFinancialsRun(generation, ticker: ticker, step: "health check") else { return nil }
-            // No .sampleData fallback — see fetchEarnings.
-            self.healthCheckData = nil
-            self.healthCheckPeerUnavailable = false
+            // No .sampleData fallback — see fetchEarnings. A snapshot card is kept.
+            if snapshotPaintedParts[.healthCheck] == nil {
+                self.healthCheckData = nil
+                self.healthCheckPeerUnavailable = false
+            }
             return failure
         }
     }
 
     private func fetchSignalOfConfidence(_ ticker: String, generation: Int) async -> FinancialsFailure? {
+        let snapshotEpoch = snapshotStore.epoch
+        let plan = AppActions.shared.currentEntitlementStamp
         do {
-            let dto = try await stockRepository.getSignalOfConfidence(ticker: ticker)
+            let fetch = try await stockRepository.fetchSignalOfConfidence(ticker: ticker)
+            let dto = fetch.value
             guard isCurrentFinancialsRun(generation, ticker: ticker, step: "signal of confidence") else { return nil }
             // No quarter at all means the summary is the server's all-zero placeholder —
             // "0.0% yield, share count unchanged", a fabricated returns-nothing verdict on
@@ -1144,15 +1400,28 @@ class TickerDetailViewModel: ObservableObject {
             // A FAILED cash-flow fetch ("cash_flow" in degraded) ships every quarter with
             // `cash_flow_reported: false`: a card of dashes over an all-zero "Low" summary.
             // That is an outage, not a fact about the company — no card, and a Try Again.
-            self.signalOfConfidenceData = (dto.dataPoints.isEmpty || dto.cashFlowLegFailed) ? nil : dto.toDisplayModel()
+            let drawable = !dto.dataPoints.isEmpty && !dto.cashFlowLegFailed
+            // No quarter BECAUSE a data leg failed (income, cash flow), or the cash-flow leg
+            // itself failed: an outage, so the tab's notice names it with a Try Again instead
+            // of the card silently vanishing. Only an outage keeps a snapshot card.
+            let failedLegs = Self.failedDataLegs(dto.degraded)
+            let signalOutage = dto.cashFlowLegFailed || (dto.isEmptyPayload && !failedLegs.isEmpty)
+            if !(signalOutage && snapshotPaintedParts[.signalOfConfidence] != nil) {
+                self.signalOfConfidenceData = (dto.dataPoints.isEmpty || dto.cashFlowLegFailed) ? nil : dto.toDisplayModel()
+            }
+            if drawable {
+                markLiveLanded(.signalOfConfidence)
+                keepSnapshot(.signalOfConfidence(dto), fetch, plan: plan, epoch: snapshotEpoch, ticker: ticker)
+            } else if !signalOutage {
+                // The company's own empty answer is a SETTLED live answer: the snapshot card
+                // leaves and a later snapshot read never paints it back (see fetchHealthCheck).
+                markLiveLanded(.signalOfConfidence)
+            }
             print("✅ TickerDetailVM: Got signal of confidence for \(ticker) — \(dto.dataPoints.count) quarters")
             if dto.cashFlowLegFailed {
                 print("⚠️ TickerDetailVM: Signal of confidence for \(ticker) lost its cash-flow leg (\(dto.degraded ?? [])) — offering a retry")
                 return FinancialsFailure(section: "Signal of Confidence", message: nil)
             }
-            // No quarter BECAUSE a data leg failed (income, cash flow): an outage, so the
-            // tab's notice names it with a Try Again instead of the card silently vanishing.
-            let failedLegs = Self.failedDataLegs(dto.degraded)
             if dto.isEmptyPayload, !failedLegs.isEmpty {
                 print("⚠️ TickerDetailVM: Signal of confidence for \(ticker) is degraded with no quarters (\(failedLegs)) — offering a retry")
                 return FinancialsFailure(section: "Signal of Confidence", message: nil)
@@ -1161,8 +1430,8 @@ class TickerDetailViewModel: ObservableObject {
         } catch {
             let failure = financialsFailure("Signal of Confidence", ticker: ticker, error: error)
             guard isCurrentFinancialsRun(generation, ticker: ticker, step: "signal of confidence") else { return nil }
-            // No .sampleData fallback — see fetchEarnings.
-            self.signalOfConfidenceData = nil
+            // No .sampleData fallback — see fetchEarnings. A snapshot card is kept.
+            if snapshotPaintedParts[.signalOfConfidence] == nil { self.signalOfConfidenceData = nil }
             return failure
         }
     }
@@ -1172,6 +1441,7 @@ class TickerDetailViewModel: ObservableObject {
     func reloadHolders() async {
         isHoldersLoaded = false
         holdersError = nil
+        liveFailedParts.remove(.holders)
         await fetchHolders(tickerSymbol, forceRefresh: true)
     }
 
@@ -1182,7 +1452,20 @@ class TickerDetailViewModel: ObservableObject {
     /// payload until pull-to-refresh. Unlike `reloadHolders()` this does not flip
     /// `isHoldersLoaded`, so the tab does not flash its placeholder mid-purchase.
     func refreshHoldersAfterEntitlementChange() async {
-        await fetchHolders(tickerSymbol, forceRefresh: true)
+        // A holders card painted from the snapshot was kept under the OLD plan (the Congress
+        // segment is plan-shaped): it leaves now, before the refetch. With no card left on
+        // screen the tab goes back to its loading placeholder: left "loaded" with no data and
+        // no error, it read "Ownership data isn't available for this symbol." for the whole
+        // refetch (a cold 13F build), a false company fact right after a purchase.
+        if snapshotPaintedParts[.holders] != nil {
+            dropSnapshotPaint(.holders)
+            holdersData = nil
+            holdersError = nil
+            isHoldersLoaded = false
+        }
+        // A failure keeps the card on screen (the doc above): it must never blank the tab
+        // mid-purchase.
+        await fetchHolders(tickerSymbol, forceRefresh: true, keepDataOnFailure: true)
     }
 
     /// Re-fetch the overview after the plan changed, keeping the current screen on display.
@@ -1194,15 +1477,21 @@ class TickerDetailViewModel: ObservableObject {
     /// with no tier in it, so a user who just bought Pro from the Valuation lock kept the
     /// lock — and a downgrade kept the estimate. So: drop this ticker's client cache, then
     /// re-fetch. Unlike `refresh()` this never calls `loadTickerData()`, which flips
-    /// `isLoading` (the screen's placeholder) and re-runs all of Phase 2. A failure keeps
+    /// `isLoading` (the screen's placeholder) and re-runs every tab fetch. A failure keeps
     /// what is on screen and logs; it never blanks the screen mid-purchase.
     func refreshOverviewAfterEntitlementChange() async {
-        // A full load in flight may have sent its overview request BEFORE the plan changed.
+        // An overview phase in flight may have sent its request BEFORE the plan changed.
         // Let it land first: answering after this refresh, its older answer would overwrite
-        // the new one on screen and re-cache it for another 120 s.
-        if let inFlight = loadTask { await inFlight.value }
+        // the new one on screen and re-cache it for another 120 s. Only the OVERVIEW — not
+        // `loadTask`, which now spans the slowest tab (up to ~90 s).
+        if let inFlight = overviewTask { _ = await inFlight.value }
         guard !Task.isCancelled else { return }
-        stockRepository.invalidate(symbol: tickerSymbol)
+        // A snapshot overview was kept under the OLD plan: it leaves now (never painted
+        // under the new one).
+        dropSnapshotPaint(.overview)
+        // A PLAN change: every ticker's answer still in flight was requested under the old
+        // plan, so the fence covers them all (a pull-to-refresh fences only its symbol).
+        stockRepository.invalidate(symbol: tickerSymbol, fenceEverySymbol: true)
         // Nothing drawn yet (the first load failed and shows its error): the user's retry
         // fetches fresh now that the cache is dropped.
         guard tickerData != nil else { return }
@@ -1210,12 +1499,15 @@ class TickerDetailViewModel: ObservableObject {
         let generation = overviewRefreshGeneration
         let ticker = tickerSymbol
         let requested = selectedChartStamp
+        let snapshotEpoch = snapshotStore.epoch
+        let plan = AppActions.shared.currentEntitlementStamp
         do {
-            let response = try await stockRepository.getStockOverview(
+            let fetch = try await stockRepository.fetchStockOverview(
                 ticker: ticker, range: requested.range.rawValue,
                 interval: requested.interval.rawValue,
                 extendedHours: requested.extendedHours
             )
+            let response = fetch.value
             guard !Task.isCancelled else { return }
             // Two plan changes in a row (a purchase, then its restore): only the newest
             // answer may write — a slow older one would re-lock or re-unlock the card.
@@ -1227,6 +1519,7 @@ class TickerDetailViewModel: ObservableObject {
             // label on screen (and stop the poll) while this request is in flight.
             let hadDelisting = delisting != nil
             await applyOverview(response, ticker: ticker, requested: requested, keepBarsOnScreen: true)
+            keepSnapshot(.overview(response), fetch, plan: plan, epoch: snapshotEpoch, ticker: ticker)
             log.info("overview refreshed after an entitlement change for \(ticker, privacy: .public)")
             // `applyOverview` does not touch the poll, and only `loadTickerData()` re-arms after
             // its apply. Settle it here, both ways:
@@ -1251,30 +1544,65 @@ class TickerDetailViewModel: ObservableObject {
         }
     }
 
-    private func fetchHolders(_ ticker: String, forceRefresh: Bool = false) async {
+    /// - Parameter keepDataOnFailure: keep the card on screen when this fetch fails (the
+    ///   entitlement refresh); otherwise a failure clears it and shows the Try Again.
+    private func fetchHolders(_ ticker: String, forceRefresh: Bool = false,
+                              keepDataOnFailure: Bool = false) async {
+        holdersGeneration &+= 1
+        let generation = holdersGeneration
+        let snapshotEpoch = snapshotStore.epoch
+        let plan = AppActions.shared.currentEntitlementStamp
         do {
-            let dto = try await stockRepository.getHolders(
+            let fetch = try await stockRepository.fetchHolders(
                 ticker: ticker, forceRefresh: forceRefresh
             )
+            let dto = fetch.value
+            // A newer holders fetch started while this one was in flight (the entitlement
+            // refresh): it owns the tab now. Writing here would put back the payload fetched
+            // under the OLD plan.
+            guard generation == holdersGeneration else {
+                print("⏭️ TickerDetailVM: holders answer for \(ticker) dropped — fetch \(generation) superseded by \(holdersGeneration)")
+                return
+            }
             self.holdersData = dto.toDisplayModel()
             self.holdersError = nil
+            markLiveLanded(.holders)
+            keepSnapshot(.holders(dto), fetch, plan: plan, epoch: snapshotEpoch, ticker: ticker)
         } catch {
             let appError = AppError.from(error)
             print("⚠️ TickerDetailVM: Holders failed for \(ticker): \(appError.message)")
-            self.holdersData = nil
-            // No sample-data fallback — see fetchEarnings.
-            self.holdersError = appError.message
+            guard generation == holdersGeneration else {
+                print("⏭️ TickerDetailVM: holders failure for \(ticker) dropped — fetch \(generation) superseded by \(holdersGeneration)")
+                return
+            }
+            // APIClient wraps cancellation into `.networkError`: not a failure to show.
+            guard !Task.isCancelled else { return }
+            markLiveFailed(.holders)
+            if keepDataOnFailure, self.holdersData != nil {
+                print("⚠️ TickerDetailVM: holders refresh for \(ticker) failed — keeping the card on screen")
+            } else if snapshotPaintedParts[.holders] != nil, self.holdersData != nil {
+                print("⚠️ TickerDetailVM: holders for \(ticker) failed — keeping the snapshot card on screen")
+            } else {
+                self.holdersData = nil
+                // No sample-data fallback — see fetchEarnings.
+                self.holdersError = appError.message
+            }
         }
-        // Always flip, success or failure: this is what lets the tab tell
+        // Flip on success or failure of the CURRENT fetch: this is what lets the tab tell
         // "still loading" from "loaded and empty / failed".
         self.isHoldersLoaded = true
     }
 
     private func fetchRevenueBreakdown(_ ticker: String, generation: Int) async -> FinancialsFailure? {
+        let snapshotEpoch = snapshotStore.epoch
+        let plan = AppActions.shared.currentEntitlementStamp
         do {
-            let dto = try await stockRepository.getRevenueBreakdown(ticker: ticker)
+            let fetch = try await stockRepository.fetchRevenueBreakdown(ticker: ticker)
+            let dto = fetch.value
             guard isCurrentFinancialsRun(generation, ticker: ticker, step: "revenue breakdown") else { return nil }
             self.revenueBreakdownData = dto.toDisplayModel()
+            markLiveLanded(.revenueBreakdown)
+            keepSnapshot(.revenueBreakdown(dto), fetch, plan: plan, epoch: snapshotEpoch, ticker: ticker)
             print("✅ TickerDetailVM: Got revenue breakdown for \(ticker)")
             return nil
         } catch {
@@ -1282,19 +1610,25 @@ class TickerDetailViewModel: ObservableObject {
             guard isCurrentFinancialsRun(generation, ticker: ticker, step: "revenue breakdown") else { return nil }
             // Clear, like the five sibling fetchers. Leaving the old value in
             // place meant a failed pull-to-refresh kept this card rendering
-            // stale figures while every other Financials card blanked out.
-            self.revenueBreakdownData = nil
+            // stale figures while every other Financials card blanked out. A card painted
+            // from the snapshot is kept: it is labelled with its time, never shown as fresh.
+            if snapshotPaintedParts[.revenueBreakdown] == nil { self.revenueBreakdownData = nil }
             return failure
         }
     }
 
     private func fetchAnalystAnalysis(_ ticker: String) async {
+        // Captured BEFORE the requests: an account change in flight voids the saves.
+        let snapshotEpoch = snapshotStore.epoch
+        let plan = AppActions.shared.currentEntitlementStamp
         // Fetch analyst + sentiment + technical in parallel — each updates UI as it arrives
         await withTaskGroup(of: AnalysisPayload.self) { group in
             group.addTask { [self] in
                 do {
-                    let dto = try await stockRepository.getAnalystAnalysis(ticker: ticker)
+                    let fetch = try await stockRepository.fetchAnalystAnalysis(ticker: ticker)
+                    let dto = fetch.value
                     print("✅ TickerDetailVM: Got analyst analysis for \(ticker) — \(dto.totalAnalysts) analysts, consensus: \(dto.consensus)")
+                    await self.keepSnapshot(.analyst(dto), fetch, plan: plan, epoch: snapshotEpoch, ticker: ticker)
                     return await .ratings(dto.toDisplayModel())
                 } catch {
                     print("⚠️ TickerDetailVM: Analyst analysis failed for \(ticker): \(error)")
@@ -1313,7 +1647,9 @@ class TickerDetailViewModel: ObservableObject {
             }
             group.addTask { [self] in
                 do {
-                    let dto = try await stockRepository.getTechnicalAnalysis(ticker: ticker)
+                    let fetch = try await stockRepository.fetchTechnicalAnalysis(ticker: ticker)
+                    let dto = fetch.value
+                    await self.keepSnapshot(.technical(dto), fetch, plan: plan, epoch: snapshotEpoch, ticker: ticker)
                     print("✅ TickerDetailVM: Got technical analysis for \(ticker) — gauge: \(dto.gaugeValue), daily: \(dto.dailySignal.matchingIndicators)/\(dto.dailySignal.totalIndicators), weekly: \(dto.weeklySignal.matchingIndicators)/\(dto.weeklySignal.totalIndicators)")
                     return await .technical(dto.toDisplayModel())
                 } catch {
@@ -1340,7 +1676,15 @@ class TickerDetailViewModel: ObservableObject {
             for await result in group {
                 switch result {
                 case .ratings(let data):
-                    self.analystRatingsData = data
+                    if let data {
+                        self.analystRatingsData = data
+                        markLiveLanded(.analyst)
+                    } else {
+                        markLiveFailed(.analyst)
+                        if snapshotPaintedParts[.analyst] == nil {
+                            self.analystRatingsData = nil
+                        }
+                    }
                     self.isAnalystLoaded = true
                 case .sentiment(let data):
                     self.sentimentAnalysisData = data
@@ -1349,14 +1693,237 @@ class TickerDetailViewModel: ObservableObject {
                     self.technicalAnalysisData = data
                     self.technicalUnavailableMessage = nil
                     self.isTechnicalLoaded = true
+                    if data != nil { markLiveLanded(.technical) }
                 case .technicalFailed(let message, let retryable):
-                    self.technicalAnalysisData = nil
-                    self.technicalUnavailableMessage = message
-                    self.technicalIsRetryable = retryable
+                    markLiveFailed(.technical)
+                    // A card painted from the snapshot stays (labelled with its time).
+                    if snapshotPaintedParts[.technical] == nil {
+                        self.technicalAnalysisData = nil
+                        self.technicalUnavailableMessage = message
+                        self.technicalIsRetryable = retryable
+                    }
                     self.isTechnicalLoaded = true
                 }
             }
         }
+    }
+
+    // MARK: - On-device snapshot
+
+    /// Reads this ticker's on-device snapshot once (disk only, off main) and paints every part
+    /// whose live answer has not landed yet. Never awaited by the load: the live fetches have
+    /// already started and replace each part as they land.
+    private func startSnapshotPaint(_ ticker: String) {
+        guard !hasStartedSnapshotPaint else { return }
+        hasStartedSnapshotPaint = true
+        let seedEpoch = snapshotStore.epoch
+        let plan = AppActions.shared.currentEntitlementStamp
+        Task { [weak self] in
+            guard let self else { return }
+            guard let snapshot = await self.snapshotStore.prepare(ticker: ticker, entitlement: plan),
+                  !snapshot.isEmpty else { return }
+            // The account changed while the file was read: nothing of it is painted.
+            guard self.snapshotStore.epoch == seedEpoch, !Task.isCancelled else { return }
+            // The PLAN changed while the file was read (a purchase, a restore, a profile
+            // refresh): the entitlement refresh has already dropped the old plan's paint, so
+            // the plan-shaped parts read under it are never painted now.
+            var paintable = snapshot
+            if AppActions.shared.currentEntitlementStamp != plan {
+                paintable.overview = nil
+                paintable.holders = nil
+                self.log.info("snapshot: plan changed during the read — overview and holders not painted")
+            }
+            self.paintSnapshot(paintable)
+        }
+    }
+
+    /// Paints the snapshot's parts into the slots that are still empty and whose live answer
+    /// has not landed. NEVER a stale price as live:
+    ///  - the overview goes to `snapshotOverview` with every quote-derived key statistic and
+    ///    performance period withheld ("—"), never into `tickerData`;
+    ///  - the analyst card's current price and upside are withheld;
+    ///  - the five non-earnings Financials sections paint only beside a kept earnings part
+    ///    whose next report day has not arrived (`financialSectionsMayPaint`), and each only
+    ///    when it was kept after that part's latest report day (`financialPartMayPaint`).
+    private func paintSnapshot(_ snapshot: TickerDetailSnapshot) {
+        func isOpen(_ part: TickerDetailSnapshotPart) -> Bool { !liveLandedParts.contains(part) }
+        var painted: [String] = []
+        if let p = snapshot.overview, tickerData == nil, isOpen(.overview) {
+            snapshotOverview = TickerDetailSnapshot.blankingQuoteFields(p.value.toDisplayModel())
+            snapshotPaintedParts[.overview] = p.stampedAt
+            painted.append("overview")
+        }
+        if let p = snapshot.earnings, earningsData == nil, isOpen(.earnings) {
+            earningsData = p.value.toDisplayModel()
+            snapshotPaintedParts[.earnings] = p.stampedAt
+            painted.append("earnings")
+        }
+        if snapshot.financialSectionsMayPaint {
+            if let p = snapshot.growth, growthData == nil, isOpen(.growth),
+               snapshot.financialPartMayPaint(stampedAt: p.stampedAt) {
+                growthData = p.value.toDisplayModel()
+                snapshotPaintedParts[.growth] = p.stampedAt
+                painted.append("growth")
+            }
+            if let p = snapshot.profitPower, profitPowerData == nil, isOpen(.profitPower),
+               snapshot.financialPartMayPaint(stampedAt: p.stampedAt) {
+                profitPowerData = p.value.toDisplayModel()
+                snapshotPaintedParts[.profitPower] = p.stampedAt
+                painted.append("profit_power")
+            }
+            if let p = snapshot.revenueBreakdown, revenueBreakdownData == nil, isOpen(.revenueBreakdown),
+               snapshot.financialPartMayPaint(stampedAt: p.stampedAt) {
+                revenueBreakdownData = p.value.toDisplayModel()
+                snapshotPaintedParts[.revenueBreakdown] = p.stampedAt
+                painted.append("revenue_breakdown")
+            }
+            if let p = snapshot.healthCheck, healthCheckData == nil, isOpen(.healthCheck),
+               snapshot.financialPartMayPaint(stampedAt: p.stampedAt) {
+                let model = p.value.toDisplayModel()
+                if model.totalCount > 0 {
+                    healthCheckData = model
+                    snapshotPaintedParts[.healthCheck] = p.stampedAt
+                    painted.append("health_check")
+                }
+            }
+            if let p = snapshot.signalOfConfidence, signalOfConfidenceData == nil, isOpen(.signalOfConfidence),
+               snapshot.financialPartMayPaint(stampedAt: p.stampedAt) {
+                signalOfConfidenceData = p.value.toDisplayModel()
+                snapshotPaintedParts[.signalOfConfidence] = p.stampedAt
+                painted.append("signal_of_confidence")
+            }
+        }
+        if let p = snapshot.holders, holdersData == nil, isOpen(.holders) {
+            holdersData = p.value.toDisplayModel()
+            // A live failure that landed first left its error behind: the notice above the
+            // card now says the refresh failed, with its retry (`liveFailedParts`).
+            holdersError = nil
+            snapshotPaintedParts[.holders] = p.stampedAt
+            painted.append("holders")
+        }
+        if let p = snapshot.analyst, analystRatingsData == nil, isOpen(.analyst) {
+            analystRatingsData = TickerDetailSnapshot.blankingQuoteFields(p.value.toDisplayModel())
+            snapshotPaintedParts[.analyst] = p.stampedAt
+            painted.append("analyst")
+        }
+        if let p = snapshot.technical, technicalAnalysisData == nil, isOpen(.technical) {
+            technicalAnalysisData = p.value.toDisplayModel()
+            // As holders: a failure that landed first is told by the tab's notice instead.
+            technicalUnavailableMessage = nil
+            snapshotPaintedParts[.technical] = p.stampedAt
+            painted.append("technical")
+        }
+        if !painted.isEmpty {
+            log.info("snapshot painted for \(self.tickerSymbol, privacy: .public): \(painted.joined(separator: ","), privacy: .public)")
+        }
+    }
+
+    /// The LIVE answer for `part` is on screen: the snapshot copy leaves for good.
+    private func markLiveLanded(_ part: TickerDetailSnapshotPart) {
+        liveLandedParts.insert(part)
+        liveFailedParts.remove(part)
+        dropSnapshotPaint(part)
+    }
+
+    /// The server said this symbol does not exist: every part on screen from the snapshot
+    /// leaves WITH its data (each tab's failure branch keeps a snapshot card on purpose, so
+    /// nothing else would ever clear one), and every part counts as answered, so a snapshot
+    /// read that lands after this paints nothing. A part whose live answer already landed is
+    /// not in `snapshotPaintedParts` and keeps its live data.
+    private func closeSnapshotForMissingSymbol() {
+        for part in TickerDetailSnapshotPart.allCases where snapshotPaintedParts[part] != nil {
+            switch part {
+            case .overview: snapshotOverview = nil
+            case .earnings: earningsData = nil
+            case .growth:
+                growthData = nil
+                growthIsDegraded = false
+                growthPeerUnavailable = false
+            case .profitPower:
+                profitPowerData = nil
+                profitPowerIsDegraded = false
+                profitPowerPeerUnavailable = false
+            case .revenueBreakdown: revenueBreakdownData = nil
+            case .healthCheck:
+                healthCheckData = nil
+                healthCheckPeerUnavailable = false
+            case .signalOfConfidence: signalOfConfidenceData = nil
+            case .holders: holdersData = nil
+            case .analyst: analystRatingsData = nil
+            case .technical: technicalAnalysisData = nil
+            }
+        }
+        snapshotOverview = nil
+        snapshotPaintedParts = [:]
+        liveLandedParts.formUnion(TickerDetailSnapshotPart.allCases)
+        log.info("snapshot closed for \(self.tickerSymbol, privacy: .public): the symbol was not found")
+    }
+
+    /// The live fetch for `part` settled as a failure (see `liveFailedParts`).
+    private func markLiveFailed(_ part: TickerDetailSnapshotPart) {
+        liveFailedParts.insert(part)
+    }
+
+    /// True when one of `parts` is on screen from the snapshot AND its live refresh failed:
+    /// the tab's notice then says so, with a retry, instead of "Refreshing.".
+    func snapshotRefreshFailed(_ parts: [TickerDetailSnapshotPart]) -> Bool {
+        parts.contains { snapshotPaintedParts[$0] != nil && liveFailedParts.contains($0) }
+    }
+
+    /// The Analysis tab's retry after a failed refresh under a snapshot card: re-runs the
+    /// analyst, sentiment and technical fetches.
+    func retryAnalysisRefresh() async {
+        liveFailedParts.remove(.analyst)
+        liveFailedParts.remove(.technical)
+        await fetchAnalystAnalysis(tickerSymbol)
+    }
+
+    /// The Financials section name (`FinancialsFailure.section`) → its snapshot part.
+    private static let financialsSectionParts: [String: TickerDetailSnapshotPart] = [
+        "Earnings": .earnings, "Growth": .growth, "Profit Power": .profitPower,
+        "Revenue Breakdown": .revenueBreakdown, "Health Check": .healthCheck,
+        "Signal of Confidence": .signalOfConfidence,
+    ]
+
+    /// The snapshot copy of `part` leaves (its data, for the overview; the label for the rest,
+    /// whose slot the caller has just written or cleared).
+    private func dropSnapshotPaint(_ part: TickerDetailSnapshotPart) {
+        if part == .overview { snapshotOverview = nil }
+        snapshotPaintedParts[part] = nil
+    }
+
+    /// "Updated 4:02 PM" for a part on screen from the snapshot, else nil.
+    func snapshotLabel(_ part: TickerDetailSnapshotPart) -> String? {
+        guard let stamp = snapshotPaintedParts[part] else { return nil }
+        return AccountSnapshotPolicy.updatedLabel(savedAt: stamp)
+    }
+
+    /// The Financials tab's label: the OLDEST stamp among its sections on screen from the
+    /// snapshot, else nil.
+    var financialsSnapshotLabel: String? {
+        let stamps = TickerDetailSnapshotPart.financialSections.compactMap { snapshotPaintedParts[$0] }
+        guard let oldest = stamps.min() else { return nil }
+        return AccountSnapshotPolicy.updatedLabel(savedAt: oldest)
+    }
+
+    /// The Analysis tab's label (analyst, technical), else nil.
+    var analysisSnapshotLabel: String? {
+        let stamps = [TickerDetailSnapshotPart.analyst, .technical].compactMap { snapshotPaintedParts[$0] }
+        guard let oldest = stamps.min() else { return nil }
+        return AccountSnapshotPolicy.updatedLabel(savedAt: oldest)
+    }
+
+    /// Hands one live answer (and its exact bytes) to the snapshot store. The store refuses
+    /// a cache hit (no bytes), a stale epoch, an unknown plan for a plan-shaped part, and
+    /// every answer its persist rules refuse (incomplete overview, degraded holders, …).
+    private func keepSnapshot<T>(
+        _ capture: TickerDetailSnapshotCapture, _ fetch: RepositoryFetch<T>,
+        plan: String?, epoch: Int, ticker: String
+    ) {
+        snapshotStore.save(
+            capture, body: fetch.body, capturedAt: fetch.capturedAt,
+            entitlement: plan, ticker: ticker, epoch: epoch
+        )
     }
 
     /// Re-runs ONLY the technical arm after a failure (the ratings and sentiment arms are
@@ -1367,8 +1934,15 @@ class TickerDetailViewModel: ObservableObject {
         do {
             let dto = try await stockRepository.getTechnicalAnalysis(ticker: tickerSymbol)
             technicalAnalysisData = dto.toDisplayModel()
+            markLiveLanded(.technical)
         } catch {
             print("⚠️ TickerDetailVM: Technical analysis retry failed for \(tickerSymbol): \(error)")
+            markLiveFailed(.technical)
+            // A card painted from the snapshot stays (labelled, with the failed-refresh notice).
+            guard snapshotPaintedParts[.technical] == nil else {
+                isTechnicalLoaded = true
+                return
+            }
             technicalAnalysisData = nil
             switch AppError.from(error) {
             case .featureUnavailable, .notFound:
@@ -1589,6 +2163,9 @@ class TickerDetailViewModel: ObservableObject {
         stockRepository.invalidate(symbol: tickerSymbol)
         loadTickerData()
         await loadTask?.value
+        // The overview phase runs apart from `loadTask` (and may be a retry the coalescer
+        // just started): the spinner waits for it too.
+        _ = await overviewTask?.value
     }
 
     func toggleFavorite() {
@@ -2885,8 +3462,53 @@ class TickerDetailViewModel: ObservableObject {
             if let ctx = holdersContext { sections.append(ctx) }
         }
 
+        // Parts this tab's context read from the on-device snapshot are an OLD answer: the
+        // turn is told so, with their time, so it never quotes them as current.
+        if let note = snapshotContextNote(for: selectedTab) {
+            sections.append(note)
+        }
+
         sections.append("User is viewing the \(selectedTab.rawValue) tab.")
 
         return sections.isEmpty ? nil : sections.joined(separator: "\n\n")
+    }
+
+    /// The parts each tab's context reads that a snapshot can paint.
+    private static func snapshotContextParts(for tab: TickerDetailTab) -> [TickerDetailSnapshotPart] {
+        switch tab {
+        case .overview: return [.signalOfConfidence]
+        case .analysis: return [.analyst, .technical]
+        case .financials: return TickerDetailSnapshotPart.financialSections
+        case .holders: return [.holders]
+        case .news: return []
+        }
+    }
+
+    private static func snapshotContextName(_ part: TickerDetailSnapshotPart) -> String {
+        switch part {
+        case .overview: return "Overview"
+        case .earnings: return "Earnings"
+        case .growth: return "Growth"
+        case .profitPower: return "Profit Power"
+        case .revenueBreakdown: return "Revenue Breakdown"
+        case .healthCheck: return "Health Check"
+        case .signalOfConfidence: return "Signal of Confidence"
+        case .holders: return "Holders"
+        case .analyst: return "Analyst ratings"
+        case .technical: return "Technical signals"
+        }
+    }
+
+    /// One line naming the tab's parts painted from the on-device snapshot and how old the
+    /// oldest is, or nil when every part the context reads is live.
+    private func snapshotContextNote(for tab: TickerDetailTab) -> String? {
+        // The Overview's context (Signal of Confidence included) is built only beside the
+        // LIVE overview (`overviewContext` needs `tickerData`).
+        if tab == .overview, tickerData == nil { return nil }
+        let parts = Self.snapshotContextParts(for: tab).filter { snapshotPaintedParts[$0] != nil }
+        guard let oldest = parts.compactMap({ snapshotPaintedParts[$0] }).min() else { return nil }
+        let names = parts.map(Self.snapshotContextName).joined(separator: ", ")
+        let label = AccountSnapshotPolicy.updatedLabel(savedAt: oldest)
+        return "Not live: \(names) above come from this device's last load of the screen (\(label)), not a fresh answer. If you quote them, say how old they are."
     }
 }

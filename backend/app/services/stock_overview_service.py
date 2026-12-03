@@ -92,6 +92,10 @@ _SETTLED_THROUGH_KEY = "history_settled_through"
 # fund's genuine 200 [] key-metrics answer from a failed leg (see the fund waiver in
 # `_get_fundamentals`). A missing key (a replaced `_fetch_fundamentals`) means no waiver.
 _ANSWERED_LISTS_KEY = "_answered_lists"
+# INTERNAL key `_load_fundamentals` adds to a bundle it REFUSED to cache (an essential slice
+# failed): the slices' names. Never on a cached bundle; `_build_overview` reads it to mark the
+# response incomplete so a partial overview is kept by no cache tier.
+_FUNDAMENTALS_MISSING_KEY = "_missing_slices"
 # The LIVE price fields of `/stable/profile`. Never kept in either fundamentals tier
 # (price_service invariant 2: never persist a live price). `_build_full_response` falls
 # back to the profile's price / change / % when the quote leg fails (`_get_volatile`
@@ -400,12 +404,108 @@ def _profile_write_settled(task: "asyncio.Future") -> None:
         logger.warning("Company profile write task failed: %s: %s", type(exc).__name__, exc)
 
 
+# The `stock_fundamentals_cache` write-throughs still running (`_load_fundamentals`), held
+# strongly so the multi-MB write is never left to the garbage collector.
+_fundamentals_write_tasks: set = set()
+
+
+def _fundamentals_write_settled(task: "asyncio.Future") -> None:
+    """Release a settled fundamentals write; log one that raised (the method itself never
+    should — it catches and logs)."""
+    _fundamentals_write_tasks.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        exc = task.exception()
+        logger.warning("Fundamentals cache write task failed: %s: %s", type(exc).__name__, exc)
+
+
+def _spawn_fundamentals_write(service: Any, ticker: str, bundle: Dict[str, Any]) -> None:
+    """Start the Tier-2 write of a usable bundle in the background (never awaited)."""
+    task = asyncio.ensure_future(
+        asyncio.to_thread(service._upsert_fundamentals_db, ticker, bundle)
+    )
+    _fundamentals_write_tasks.add(task)
+    task.add_done_callback(_fundamentals_write_settled)
+
+
 def _awaitable_here(task: "asyncio.Task") -> bool:
     """A running task this event loop can await — never one a closed loop left behind."""
     try:
         return not task.done() and task.get_loop() is asyncio.get_running_loop()
     except RuntimeError:
         return False
+
+
+# Concurrent identical `/overview` builds (`get_overview`), keyed by the response cache key.
+_overview_inflight: Dict[str, "asyncio.Task"] = {}
+# How long the overview waits for a short-interest read the bundle did not carry.
+_OVERVIEW_SHORT_WAIT = 2.0
+
+
+def _overview_build_done(key: str, task: "asyncio.Task") -> None:
+    """Clear the overview's in-flight slot; log a failed build nobody may still await."""
+    if _overview_inflight.get(key) is task:
+        _overview_inflight.pop(key, None)
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.warning("Overview build failed for %s: %s: %s", key, type(exc).__name__, exc)
+
+
+def _overview_short_interest_settled(task: "asyncio.Future") -> None:
+    _key_facts_side_tasks.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        logger.warning("Overview short interest read failed: %s: %s",
+                       type(task.exception()).__name__, task.exception())
+
+
+async def _timed_leg(name: str, aw: Any, timings: Dict[str, int]) -> Any:
+    """Await one overview leg and record its wall time in ms (`[overview-timing]`)."""
+    t0 = time.monotonic()
+    try:
+        return await aw
+    finally:
+        timings[name] = int((time.monotonic() - t0) * 1000)
+
+
+#: Snapshot statuses that are a card's PERMANENT answer, not an outage: "no_values" is a
+#: fund's (or a measureless ticker's) standing card. Every other status — a failed leg,
+#: "stale_row", "status_unknown" — is a card its own service refused to persist.
+_PERMANENT_SNAPSHOT_STATUSES = frozenset({"no_values"})
+
+
+async def _snapshot_with_status(service: Any, getter: str, ticker: str, **kw: Any) -> Any:
+    """``(card, status)`` from a snapshot service's ``<getter>_with_status`` entry point.
+    A service without one (a test double) reports ``[]``: the real five all have one
+    (pinned by tests/test_stock_overview_cold_path.py)."""
+    with_status = getattr(service, f"{getter}_with_status", None)
+    if with_status is not None:
+        return await with_status(ticker, **kw)
+    return await getattr(service, getter)(ticker, **kw), []
+
+
+def _snapshot_outage(status: Any) -> List[str]:
+    """The statuses of a snapshot leg that make the overview incomplete."""
+    if not isinstance(status, (list, tuple)):
+        return ["status_unknown"]
+    return [s for s in status if s not in _PERMANENT_SNAPSHOT_STATUSES]
+
+
+def _settle_snapshot_leg(ticker: str, name: str, result: Any, incomplete: List[str]) -> Any:
+    """The card of one gathered snapshot leg (None when it raised), appending ``name`` to
+    ``incomplete`` when it raised or its card is one its service refused to persist."""
+    if isinstance(result, BaseException):
+        logger.warning("%s snapshot failed for %s: %s: %s", name.capitalize(), ticker,
+                       type(result).__name__, result)
+        incomplete.append(name)
+        return None
+    card, status = result
+    outage = _snapshot_outage(status)
+    if outage:
+        logger.info("[overview-leg-incomplete] ticker=%s leg=%s status=%s", ticker, name,
+                    ",".join(map(str, outage)))
+        incomplete.append(name)
+    return card
 
 
 def _fundamentals_build_done(ticker: str, task: "asyncio.Task") -> None:
@@ -1090,6 +1190,33 @@ class StockOverviewService:
         if cached_full is not None:
             return cached_full
 
+        # In-flight dedup (2026-12-03): concurrent identical requests share ONE build, held
+        # here as a Task so a caller that goes away (a closed screen, a ticker switch) never
+        # cancels it — it finishes and fills the 120 s cache for an instant re-open. The
+        # build carries no user data (the route gates a per-caller COPY), so the key holds
+        # no tier. A failure reaches every waiter and frees the slot; nothing is cached.
+        running = _overview_inflight.get(overview_key)
+        if running is not None and _awaitable_here(running):
+            logger.info("Overview in-flight JOIN for %s", overview_key)
+            return await asyncio.shield(running)
+        task = asyncio.ensure_future(self._build_overview(
+            ticker, chart_range, interval, extended_hours, overview_key,
+        ))
+        _overview_inflight[overview_key] = task
+        task.add_done_callback(lambda t, key=overview_key: _overview_build_done(key, t))
+        return await asyncio.shield(task)
+
+    async def _build_overview(
+        self, ticker: str, chart_range: str, interval: Optional[str], extended_hours: bool,
+        overview_key: str,
+    ) -> StockOverviewResponse:
+        """The body behind `get_overview`'s in-flight slot."""
+        started = time.monotonic()
+        timings: Dict[str, int] = {}
+        # Sections this build could not fill. A non-empty list keeps the response out of the
+        # 120 s cache (here) and out of every iOS cache (`incomplete_sections`).
+        incomplete: List[str] = []
+
         # ── Fetch fundamentals (cached 24h), volatile (live), and snapshot services in parallel ──
         from app.services.profitability_snapshot_service import get_profitability_snapshot_service
         from app.services.growth_snapshot_service import get_growth_snapshot_service
@@ -1106,13 +1233,39 @@ class StockOverviewService:
         ohl_task = self._get_session_ohl(ticker, volatile=vol_task)
         sector_perf_task = get_market_movers_service().get_sector_performance()
         industry_perf_task = get_market_movers_service().get_industry_performance()
-        prof_task = get_profitability_snapshot_service().get_profitability_snapshot(ticker)
-        growth_task = get_growth_snapshot_service().get_growth_snapshot(ticker)
-        val_task = get_valuation_snapshot_service().get_valuation_snapshot(ticker)
-        health_task = get_health_snapshot_service().get_health_snapshot(ticker)
-        ownership_task = get_ownership_snapshot_service().get_ownership_snapshot(ticker)
-        fundamentals, volatile, live_sector_perf, live_industry_perf, prof_snapshot, growth_snapshot, val_snapshot, health_snapshot, ownership_snapshot, session_ohl = await asyncio.gather(
-            fund_task, vol_task, sector_perf_task, industry_perf_task, prof_task, growth_task, val_task, health_task, ownership_task, ohl_task, return_exceptions=True,
+        # Each snapshot leg reports the STATUS of the card it hands out
+        # (`_snapshot_with_status`): a card its own service refused to persist (a degraded
+        # build, a stale-served holders row) marks the overview incomplete below, so neither
+        # the 120 s tier nor the app keeps it (review 2026-12-03).
+        prof_task = _snapshot_with_status(
+            get_profitability_snapshot_service(), "get_profitability_snapshot", ticker)
+        growth_task = _snapshot_with_status(
+            get_growth_snapshot_service(), "get_growth_snapshot", ticker)
+        val_task = _snapshot_with_status(
+            get_valuation_snapshot_service(), "get_valuation_snapshot", ticker)
+        health_task = _snapshot_with_status(
+            get_health_snapshot_service(), "get_health_snapshot", ticker)
+        # `allow_stale` (2026-12-03): a holders row from the same 13F epoch is served while it
+        # rebuilds, instead of a full cold holders build blocking this leg. The stale-derived
+        # snapshot lives under its own 60 s key and is never persisted (ownership_snapshot_service).
+        ownership_task = _snapshot_with_status(
+            get_ownership_snapshot_service(), "get_ownership_snapshot", ticker,
+            allow_stale=True,
+        )
+        # Related tickers ride the main gather (2026-12-03): they used to run after it,
+        # two serial FMP round trips on every overview miss. `_build_related_tickers`
+        # never raises; a raise here still degrades to no related tickers.
+        related_task = self._build_related_tickers(ticker)
+        legs = {
+            "fundamentals": fund_task, "volatile": vol_task, "profitability": prof_task,
+            "growth": growth_task, "valuation": val_task, "health": health_task,
+            "ownership": ownership_task, "related": related_task,
+        }
+        timed = {name: _timed_leg(name, aw, timings) for name, aw in legs.items()}
+        fundamentals, volatile, live_sector_perf, live_industry_perf, prof_snapshot, growth_snapshot, val_snapshot, health_snapshot, ownership_snapshot, session_ohl, related = await asyncio.gather(
+            timed["fundamentals"], timed["volatile"], sector_perf_task, industry_perf_task,
+            timed["profitability"], timed["growth"], timed["valuation"], timed["health"],
+            timed["ownership"], ohl_task, timed["related"], return_exceptions=True,
         )
         # `fundamentals` and `volatile` are load-bearing (dict-mutated + price
         # source below). With return_exceptions=True a failed FMP fan-out returns
@@ -1136,27 +1289,36 @@ class StockOverviewService:
             fundamentals["sector_perf"] = live_sector_perf
         if not isinstance(live_industry_perf, Exception) and isinstance(live_industry_perf, list) and live_industry_perf:
             fundamentals["industry_perf"] = live_industry_perf
-        # Handle snapshot failures gracefully
-        if isinstance(prof_snapshot, Exception):
-            logger.warning(f"Profitability snapshot failed for {ticker}: {prof_snapshot}")
-            prof_snapshot = None
-        if isinstance(growth_snapshot, Exception):
-            logger.warning(f"Growth snapshot failed for {ticker}: {growth_snapshot}")
-            growth_snapshot = None
-        if isinstance(val_snapshot, Exception):
-            logger.warning(f"Valuation snapshot failed for {ticker}: {val_snapshot}")
-            val_snapshot = None
-        if isinstance(health_snapshot, Exception):
-            logger.warning(f"Health snapshot failed for {ticker}: {health_snapshot}")
-            health_snapshot = None
-        if isinstance(ownership_snapshot, Exception):
-            logger.warning(f"Ownership snapshot failed for {ticker}: {ownership_snapshot}")
-            ownership_snapshot = None
+        # Handle snapshot failures gracefully: a leg that RAISED is dropped, and a leg whose
+        # card its own service refused to persist (`_snapshot_outage`) is shown but marks the
+        # overview incomplete.
+        prof_snapshot = _settle_snapshot_leg(ticker, "profitability", prof_snapshot, incomplete)
+        growth_snapshot = _settle_snapshot_leg(ticker, "growth", growth_snapshot, incomplete)
+        val_snapshot = _settle_snapshot_leg(ticker, "valuation", val_snapshot, incomplete)
+        health_snapshot = _settle_snapshot_leg(ticker, "health", health_snapshot, incomplete)
+        ownership_snapshot = _settle_snapshot_leg(
+            ticker, "ownership", ownership_snapshot, incomplete)
+        # A fundamentals bundle `_load_fundamentals` refused to cache (an essential slice
+        # failed: blank P/E, no performance rows, an "N/A" profile) is served, never kept.
+        if fundamentals.get(_FUNDAMENTALS_MISSING_KEY):
+            incomplete.append("fundamentals")
 
         # ── Ensure short interest is populated (FINRA/Nasdaq) ──
+        # Bounded (2026-12-03): a stale stored row made this wait on the live FINRA call
+        # (15 s client timeout) and then Nasdaq, after the whole gather. A read still running
+        # past the wait keeps going and warms its own cache; this build says "incomplete".
         if not fundamentals.get("short_interest"):
             from app.integrations.finra_short_interest import get_short_interest
-            fundamentals["short_interest"] = await get_short_interest(ticker)
+            si_task = asyncio.ensure_future(get_short_interest(ticker))
+            _key_facts_side_tasks.add(si_task)
+            si_task.add_done_callback(_overview_short_interest_settled)
+            await asyncio.wait({si_task}, timeout=_OVERVIEW_SHORT_WAIT)
+            if not si_task.done():
+                logger.info("Overview short interest for %s still loading after %.1fs — "
+                            "served without it", ticker, _OVERVIEW_SHORT_WAIT)
+                incomplete.append("short_interest")
+            elif not si_task.cancelled() and si_task.exception() is None:
+                fundamentals["short_interest"] = si_task.result()
 
         # ── Fetch IPO-era price for true all-time CAGR ──────────────
         # FMP caps historical data at 5,000 rows; for old stocks like AAPL
@@ -1167,10 +1329,13 @@ class StockOverviewService:
         # `benchmark_math` falls through to the dense ranges (measured: AAPL's all-time row
         # is identical with and without a 1993 SPY anchor). It still carries the degraded
         # path where SPY history fails outright. The fetch is a candidate for deletion.
+        #
+        # So it is fetched ONLY on that degraded path (2026-12-03): with SPY history in hand it
+        # changed no number on screen and cost one serial FMP round trip per overview miss.
         ipo_price_data = None
         profile = fundamentals.get("profile", {})
-        ipo_date_str = profile.get("ipoDate", "")
-        if ipo_date_str:
+        ipo_date_str = profile.get("ipoDate", "") if isinstance(profile, dict) else ""
+        if ipo_date_str and not fundamentals.get("spy_historical"):
             try:
                 from datetime import date as _ipo_date
                 ipo_end = (_ipo_date.fromisoformat(ipo_date_str) + timedelta(days=30)).isoformat()
@@ -1182,7 +1347,7 @@ class StockOverviewService:
                 else:
                     ipo_prices = []
                 if ipo_prices:
-                    ipo_prices.sort(key=lambda p: p.get("date") or "")
+                    ipo_prices = sorted(ipo_prices, key=lambda p: p.get("date") or "")
                     ipo_price_data = {
                         "price": ipo_prices[0].get("close") or ipo_prices[0].get("adjClose"),
                         "date": ipo_prices[0].get("date") or "",
@@ -1243,18 +1408,36 @@ class StockOverviewService:
             logger.info("Company profile for %s not cached: the fundamentals carry no profile "
                         "(nothing real to write over the shared row)", ticker)
 
-        # Related tickers (async call, uses its own caching)
-        response.related_tickers = await self._build_related_tickers(ticker)
-        if profile_write is not None:
-            # The write never raises (it logs), but a failure here must never fail the screen.
-            try:
-                await asyncio.shield(profile_write)
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:  # noqa: BLE001 — best effort; the method logs its own
-                logger.warning("Company profile write for %s raised: %s: %s", ticker,
-                               type(e).__name__, e)
+        # Related tickers came from the main gather.
+        if isinstance(related, BaseException):
+            logger.warning("Related tickers failed for %s: %s: %s", ticker,
+                           type(related).__name__, related)
+            related = []
+        response.related_tickers = related or []
+        # The profile write is NOT awaited (2026-12-03): it is held strongly in
+        # `_profile_write_tasks` and logs its own failure. Accepted: a Cay AI question sent
+        # within the write's ~0.1-0.5 s may still read the previous profile row.
 
+        # The Caydex estimate could not be computed for this serve: same test as iOS
+        # `hasUnavailableCaydexEstimate`.
+        if any(
+            getattr(s, "caydex_estimate_unavailable", None) is True
+            and getattr(s, "caydex_estimate", None) is None
+            for s in (response.snapshots or [])
+        ):
+            incomplete.append("fair_value_estimate")
+
+        timings["total"] = int((time.monotonic() - started) * 1000)
+        logger.info(
+            "[overview-timing] ticker=%s %s incomplete=%s",
+            ticker, " ".join(f"{k}={v}ms" for k, v in timings.items()),
+            ",".join(incomplete) or "-",
+        )
+        if incomplete:
+            response.incomplete_sections = sorted(set(incomplete))
+            logger.info("[overview-not-cached] ticker=%s legs=%s", ticker,
+                        ",".join(response.incomplete_sections))
+            return response
         # Cache full response for 120s (volatile freshness)
         _cache_set(overview_key, response)
         return response
@@ -1422,6 +1605,9 @@ class StockOverviewService:
                 "an empty bundle for the full 24h TTL.",
                 ticker, ", ".join(missing),
             )
+            # Marked so the overview built from it is never cached either (it was kept
+            # 120 s here and on the device for days). Only on this UNCACHED bundle.
+            data[_FUNDAMENTALS_MISSING_KEY] = list(missing)
         else:
             # Both tiers get the copy WITHOUT the profile's live price fields; this request
             # still returns `data` whole (its profile price is seconds old). A later hit
@@ -1431,8 +1617,14 @@ class StockOverviewService:
             _cache_set(mem_key, cacheable)
             # The heaviest of the three: `response_json` carries `stock_historical` AND
             # `spy_historical`, up to 5,000 rows each, so this is a multi-MB serialize +
-            # HTTP POST. Off the loop.
-            await asyncio.to_thread(self._upsert_fundamentals_db, ticker, cacheable)
+            # HTTP POST. Off the loop AND off the critical path (2026-12-03): awaiting it
+            # held every caller of this build (the whole /overview, and through it every
+            # tab of the detail screen) for 2.7-4.2 s measured in production. Tier 1 is
+            # already set above, so this process serves the bundle while the write runs;
+            # the write logs its own failure (`_upsert_fundamentals_db`). If the close
+            # cycle turns while it runs, `_check_fundamentals_db`'s cycle filter rejects
+            # the older row on the next read.
+            _spawn_fundamentals_write(self, ticker, cacheable)
 
         return data
 
@@ -1569,16 +1761,34 @@ class StockOverviewService:
         }
 
     def _check_fundamentals_db(self, ticker: str) -> Optional[Dict[str, Any]]:
-        """Check Supabase stock_fundamentals_cache (24h ceiling, cut at the close cycle)."""
+        """Check Supabase stock_fundamentals_cache (24h ceiling, cut at the close cycle).
+
+        The freshness test runs IN THE QUERY (2026-12-03): the row carries the stock AND SPY
+        daily histories (multi-MB), and selecting it whole before checking `cached_at`
+        downloaded a stale row only to throw it away — 0.4-2.7 s measured on cold opens. The
+        filters mirror `_bundle_is_current` exactly (written on/after the current close
+        cycle's start and inside the 24 h ceiling, histories cut at the cycle's settled
+        date); the Python checks below stay as the guard for a row replaced between the
+        filter and the read.
+        """
         try:
+            cycle_start = current_close_cycle_start()
+            floor = max(
+                cycle_start,
+                datetime.now(timezone.utc) - timedelta(hours=_FUNDAMENTALS_DB_TTL_HOURS),
+            )
+            settled = cycle_start.astimezone(ET).date().isoformat()
             row = (
                 self.supabase.table("stock_fundamentals_cache")
                 .select("response_json, cached_at")
                 .eq("ticker", ticker)
+                .gte("cached_at", floor.isoformat())
+                .eq(f"response_json->>{_SETTLED_THROUGH_KEY}", settled)
                 .limit(1)
                 .execute()
             )
             if not row.data:
+                logger.info("Fundamentals Supabase MISS or STALE (no current row) for %s", ticker)
                 return None
 
             entry = row.data[0]
@@ -2016,9 +2226,6 @@ class StockOverviewService:
         )
         resolved = resolve_interval(chart_range, interval)
 
-        results = await asyncio.gather(quote_task, return_exceptions=True)
-        quote = results[0] if not isinstance(results[0], Exception) else {}
-
         # Chart data
         if fast_only:
             # Only the fast intraday chart. 5Y (weekly) / ALL (monthly) / daily all
@@ -2027,12 +2234,27 @@ class StockOverviewService:
         else:
             want_chart = resolved != "daily" or chart_range == "ALL"
 
+        # Quote and chart are independent (the chart never reads the quote): fetched
+        # CONCURRENTLY (2026-12-03) — they used to run one after the other on both the core
+        # and the full path. Same error rules as before: a failed quote degrades to `{}`, a
+        # failed chart is raised (the overview re-raises a failed volatile leg).
         if want_chart:
-            chart_data = await fetch_chart_data(
-                self.fmp, ticker, chart_range, interval, extended_hours=extended_hours,
+            quote_res, chart_res = await asyncio.gather(
+                quote_task,
+                fetch_chart_data(
+                    self.fmp, ticker, chart_range, interval, extended_hours=extended_hours,
+                ),
+                return_exceptions=True,
             )
+            if isinstance(chart_res, BaseException):
+                raise chart_res
+            chart_data = chart_res
         else:
+            (quote_res,) = await asyncio.gather(quote_task, return_exceptions=True)
             chart_data = None  # Will be sliced from fundamental stock_historical (full path)
+        if isinstance(quote_res, asyncio.CancelledError):
+            raise quote_res
+        quote = quote_res if not isinstance(quote_res, BaseException) else {}
 
         return {"quote": quote, "chart_data": chart_data}
 

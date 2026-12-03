@@ -67,6 +67,16 @@ final class AppActions {
     /// that is `isSignedIn`, which is false while restoring.
     var currentAccountId: String? { appState?.user.profile?.id }
 
+    /// The plan a plan-shaped answer is fetched under, for stamping it in the on-device ticker
+    /// snapshot (`TickerDetailSnapshotStore`): the hydrated profile's tier, or nil while no
+    /// profile is loaded — `user.tier` sits on its `.free` default until then, and a guess
+    /// would stamp a paid answer "free" (or the reverse). nil = plan unknown: such a part is
+    /// neither saved nor painted.
+    var currentEntitlementStamp: String? {
+        guard let state = appState, state.user.profile != nil else { return nil }
+        return state.user.tier.rawValue
+    }
+
     // MARK: - Actions
 
     /// Raise the shared "this needs an account" prompt.

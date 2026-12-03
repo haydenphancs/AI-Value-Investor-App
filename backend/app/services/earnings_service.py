@@ -17,6 +17,18 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
+from app.services._stale_while_revalidate import (
+    KIND_PRICED,
+    STALE_MEMO_MAX_LARGE,
+    CachedRow,
+    StaleWhileRevalidate,
+    SwrPolicy,
+    Tier2Probe,
+    iso_utc,
+    note_probe,
+    read_cache_row_sync,
+    with_build_time,
+)
 from app.database import get_supabase
 from app.utils.inflight import fail_shared_future
 from app.integrations.fmp import FMPClient, FMPException, get_fmp_client
@@ -1165,33 +1177,88 @@ def _checked_leg(ticker: str, leg: str, payload: Any, degraded: List[str]) -> Li
 
 # ── Service ────────────────────────────────────────────────────────
 
+# ── Stale-while-revalidate (the detail route only; `_stale_while_revalidate`) ──
+# PRICE-BEARING section (the daily price overlay feeds the valuation chart): a stored row is
+# served stale only while it was built in the current or the previous close cycle, never
+# across a reported quarter, never degraded; the rebuild is this service's own strict getter.
+_SWR = StaleWhileRevalidate(
+    SwrPolicy(
+        service="earnings",
+        kind=KIND_PRICED,
+        is_degraded=lambda v: bool(getattr(v, "degraded", None)),
+        memo_max=STALE_MEMO_MAX_LARGE,  # six years of daily closes per payload
+    ),
+    lambda: _inflight,
+)
+
+
 class EarningsService:
     def __init__(self) -> None:
         self.fmp: FMPClient = get_fmp_client()
         self.supabase = get_supabase()
 
-    async def get_earnings(self, ticker: str) -> EarningsResponse:
+    async def get_earnings(
+        self, ticker: str, *, allow_stale: bool = False, _revalidate: bool = False,
+    ) -> EarningsResponse:
         """Two-tier cache-aside with in-flight dedup.
 
         Tier 1: in-memory (5 min) · Tier 2: Supabase ``earnings_cache`` (24h,
         invalidated early by the next earnings date). This is the heaviest
         payload on the Financials tab — a miss downloads SIX YEARS of daily
         closes — so deduping concurrent misses matters more here than anywhere.
+
+        ``allow_stale`` (the detail route ONLY): after a strict Tier-2 miss, serve the stored
+        row if `_stale_while_revalidate.classify_row` allows it and rebuild in the background.
+        A stale value never enters Tier 1, so every other caller stays strict.
         """
         ticker = ticker.upper()
         cache_key = f"earnings:{ticker}"
 
         # ── Tier 1: in-memory ──
         cached = _cache_get(cache_key)
-        if cached is not None:
+        # A stale-allowed caller (and the background rebuild, `_revalidate`) looks past a
+        # Tier-1 build that FAILED (`SwrPolicy.bypasses_tier1`) to a good stored row / a build.
+        if cached is not None and not (
+            (allow_stale or _revalidate) and _SWR.policy.bypasses_tier1(cached)
+        ):
             return cached
 
         # ── Tier 2: Supabase ──
-        db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker)
+        rebuild = lambda: self.get_earnings(ticker, _revalidate=True)  # noqa: E731
+        probe: Optional[Tier2Probe] = None
+        if allow_stale:
+            # The stale memo first: a row served within the last minute needs no Supabase read.
+            memo_row = _SWR.serve_memo(cache_key, rebuild)
+            if memo_row is not None:
+                return memo_row.value
+            if cached is not None and _SWR.recently_expired(cache_key):
+                # A degraded Tier-1 build, and the stored row found unservable within the
+                # minute: answer as a strict caller would, with no Supabase read.
+                return cached
+            probe = Tier2Probe()
+        # The background rebuild skips Tier 2: its caller has just found the row not fresh.
+        if _revalidate:
+            db_cached = None
+        elif probe is not None:
+            db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker, probe)
+        else:
+            db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker)
         if db_cached is not None:
             logger.info(f"Earnings Supabase HIT for {ticker}")
             _cache_set(cache_key, db_cached)
             return db_cached
+
+        # ── Stale-while-revalidate (opt-in) ──
+        if allow_stale:
+            stale = await _SWR.serve(
+                cache_key,
+                lambda: asyncio.to_thread(self._read_cache_row, ticker, probe),
+                rebuild,
+            )
+            if stale is not None:
+                return stale.value
+            if cached is not None:  # the degraded Tier-1 build, as a strict caller gets
+                return cached
 
         # ── In-flight dedup ──
         if cache_key in _inflight:
@@ -1210,7 +1277,7 @@ class EarningsService:
 
         try:
             logger.info(f"Earnings cache MISS for {ticker} — fetching from FMP")
-            result = await self._build_earnings(ticker)
+            result = with_build_time(await self._build_earnings(ticker))
 
             # This service already knows the next earnings date — reuse it as
             # the cache-invalidation key instead of an extra lookup.
@@ -1251,7 +1318,9 @@ class EarningsService:
 
     # ── Supabase helpers ───────────────────────────────────────────
 
-    def _check_supabase_cache(self, ticker: str) -> Optional[EarningsResponse]:
+    def _check_supabase_cache(
+        self, ticker: str, probe: Optional[Tier2Probe] = None,
+    ) -> Optional[EarningsResponse]:
         """Return the cached response if fresh (<24h and before next earnings).
         Synchronous — call via asyncio.to_thread()."""
         try:
@@ -1262,6 +1331,7 @@ class EarningsService:
                 .limit(1)
                 .execute()
             )
+            note_probe(probe, row.data)  # the stale read reuses this download
             if not row.data:
                 return None
 
@@ -1290,31 +1360,52 @@ class EarningsService:
                     )
                     return None
 
-            json_data = entry.get("response_json") or {}
-            # A VERSION, so a computation fix evicts rows cached before the deploy (see
-            # _EARNINGS_PAYLOAD_VERSION). A row from before versioning has none.
-            version = json_data.get("payload_version")
-            if version != _EARNINGS_PAYLOAD_VERSION:
-                logger.info(
-                    "Earnings Supabase cache STALE for %s (payload_version=%r, want %d) "
-                    "— rebuilding", ticker, version, _EARNINGS_PAYLOAD_VERSION,
-                )
-                return None
-            if json_data.get("degraded"):
-                # Never written by this code (degraded builds are not persisted); a row
-                # that carries reasons anyway must not be served for 24h.
-                logger.warning(
-                    "Earnings Supabase row for %s is marked degraded %s — ignoring it",
-                    ticker, json_data.get("degraded"),
-                )
-                return None
-            # Not a response field; strip it so the model never depends on extras being
-            # ignored.
-            json_data = {k: v for k, v in json_data.items() if k != "payload_version"}
-            return EarningsResponse(**json_data)
+            return self._decode_cache_entry(ticker, entry, cached_at)
         except Exception as e:
             logger.warning(f"Earnings Supabase cache check failed for {ticker}: {e}")
             return None
+
+    def _decode_cache_entry(
+        self, ticker: str, entry: Dict[str, Any], cached_at: datetime,
+    ) -> Optional[EarningsResponse]:
+        """The CONTENT gates of a stored row (no freshness check), shared by the strict
+        `_check_supabase_cache` and the stale-while-revalidate read. May raise: both callers
+        wrap it. ``as_of`` is the row's ``cached_at``."""
+        json_data = entry.get("response_json") or {}
+        # A VERSION, so a computation fix evicts rows cached before the deploy (see
+        # _EARNINGS_PAYLOAD_VERSION). A row from before versioning has none.
+        version = json_data.get("payload_version")
+        if version != _EARNINGS_PAYLOAD_VERSION:
+            logger.info(
+                "Earnings Supabase cache STALE for %s (payload_version=%r, want %d) "
+                "— rebuilding", ticker, version, _EARNINGS_PAYLOAD_VERSION,
+            )
+            return None
+        if json_data.get("degraded"):
+            # Never written by this code (degraded builds are not persisted); a row
+            # that carries reasons anyway must not be served for 24h.
+            logger.warning(
+                "Earnings Supabase row for %s is marked degraded %s — ignoring it",
+                ticker, json_data.get("degraded"),
+            )
+            return None
+        # Not a response field; strip it so the model never depends on extras being
+        # ignored.
+        json_data = {k: v for k, v in json_data.items() if k != "payload_version"}
+        json_data["as_of"] = iso_utc(cached_at)
+        return EarningsResponse(**json_data)
+
+    def _read_cache_row(
+        self, ticker: str, probe: Optional[Tier2Probe] = None,
+    ) -> Optional[CachedRow]:
+        """The stale-while-revalidate read: the strict query and content gates, no freshness
+        gate. Synchronous — call via asyncio.to_thread()."""
+        return read_cache_row_sync(
+            self.supabase, service="earnings", table="earnings_cache",
+            columns="response_json, cached_at, next_earnings_date", ticker=ticker,
+            decode=lambda entry, cached_at: self._decode_cache_entry(ticker, entry, cached_at),
+            probe=probe,
+        )
 
     def _upsert_supabase_cache_safe(
         self,

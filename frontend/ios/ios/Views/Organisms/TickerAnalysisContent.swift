@@ -23,6 +23,10 @@ struct TickerAnalysisContent: View {
     var valuationPriceHistoryLabel: String? = nil
     /// True while that history may still arrive, so the card can reserve the chart's space.
     var isValuationPriceHistoryLoading: Bool = false
+    /// True while the overview carrying `valuationSnapshot` is still loading: the card's slot
+    /// holds a placeholder so it does not pop in above cards already drawn. Defaulted false:
+    /// `CryptoDetailView` shares this view and has no equity valuation.
+    var isValuationSnapshotLoading: Bool = false
     var fearGreedData: CryptoFearGreedData? = nil
     let isAnalystLoaded: Bool
     var isFearGreedLoaded: Bool = true
@@ -61,6 +65,8 @@ struct TickerAnalysisContent: View {
                                       priceHistory: valuationPriceHistory,
                                       priceHistoryLabel: valuationPriceHistoryLabel,
                                       isPriceHistoryLoading: isValuationPriceHistoryLoading)
+            } else if isValuationSnapshotLoading {
+                analysisSectionPlaceholder(height: 260)
             }
 
             // Fear & Greed Index (crypto) OR Analyst Ratings (stocks)

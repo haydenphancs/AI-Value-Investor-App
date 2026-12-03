@@ -17,6 +17,17 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.services._earnings_common import next_pending_earnings_date
 from app.services.asset_class import profile_is_fund
+from app.services._stale_while_revalidate import (
+    KIND_STATEMENT,
+    CachedRow,
+    StaleWhileRevalidate,
+    SwrPolicy,
+    Tier2Probe,
+    iso_utc,
+    note_probe,
+    read_cache_row_sync,
+    with_build_time,
+)
 from app.database import get_supabase
 from app.utils.inflight import fail_shared_future
 from app.integrations.fmp import FMPUnavailableException, get_fmp_client
@@ -583,28 +594,86 @@ def _find_next_earnings_date_simple(ec_records: List[Dict[str, Any]]) -> Optiona
 
 # ── Service ───────────────────────────────────────────────────────
 
+# ── Stale-while-revalidate (the detail route only; `_stale_while_revalidate`) ──
+# Statement-only section: a stored row is served stale for up to 7 days, never across a
+# reported quarter, never degraded or placeholder-only (so never the fund card either — it
+# just rebuilds, as today); the rebuild is this service's own strict getter.
+_SWR = StaleWhileRevalidate(
+    SwrPolicy(
+        service="revenue_breakdown",
+        kind=KIND_STATEMENT,
+        is_degraded=lambda v: bool(getattr(v, "degraded", None)) or _is_placeholder_only(v),
+        # Look past a Tier-1 build only for a FAILED leg, never for the placeholder card:
+        # with no segment data that card is the company's standing answer, and bypassing it
+        # cost every request a Supabase read for the same object.
+        tier1_bypass=lambda v: bool(getattr(v, "degraded", None)),
+    ),
+    lambda: _inflight,
+)
+
+
 class RevenueBreakdownService:
     def __init__(self):
         self.fmp = get_fmp_client()
         self.supabase = get_supabase()
 
-    async def get_revenue_breakdown(self, ticker: str) -> RevenueBreakdownResponse:
-        """Public entry point with two-tier caching and in-flight dedup."""
+    async def get_revenue_breakdown(
+        self, ticker: str, *, allow_stale: bool = False, _revalidate: bool = False,
+    ) -> RevenueBreakdownResponse:
+        """Public entry point with two-tier caching and in-flight dedup.
+
+        ``allow_stale`` (the detail route ONLY): after a strict Tier-2 miss, serve the stored
+        row if `_stale_while_revalidate.classify_row` allows it and rebuild in the background.
+        A stale value never enters Tier 1, so every other caller stays strict."""
         ticker = _validate_ticker(ticker)
         cache_key = f"rev_breakdown:{ticker}"
 
         # ── Tier 1: in-memory cache ──
         cached = _cache_get(cache_key)
-        if cached is not None:
+        # A stale-allowed caller (and the background rebuild, `_revalidate`) looks past a
+        # Tier-1 build that FAILED (`SwrPolicy.bypasses_tier1`) to a good stored row / a build.
+        if cached is not None and not (
+            (allow_stale or _revalidate) and _SWR.policy.bypasses_tier1(cached)
+        ):
             logger.info(f"Revenue breakdown in-memory HIT for {ticker}")
             return cached
 
         # ── Tier 2: Supabase cache (run in thread to avoid blocking event loop) ──
-        db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker)
+        rebuild = lambda: self.get_revenue_breakdown(ticker, _revalidate=True)  # noqa: E731
+        probe: Optional[Tier2Probe] = None
+        if allow_stale:
+            # The stale memo first: a row served within the last minute needs no Supabase read.
+            memo_row = _SWR.serve_memo(cache_key, rebuild)
+            if memo_row is not None:
+                return memo_row.value
+            if cached is not None and _SWR.recently_expired(cache_key):
+                # A degraded Tier-1 build, and the stored row found unservable within the
+                # minute: answer as a strict caller would, with no Supabase read.
+                return cached
+            probe = Tier2Probe()
+        # The background rebuild skips Tier 2: its caller has just found the row not fresh.
+        if _revalidate:
+            db_cached = None
+        elif probe is not None:
+            db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker, probe)
+        else:
+            db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker)
         if db_cached is not None:
             logger.info(f"Revenue breakdown Supabase HIT for {ticker}")
             _cache_set(cache_key, db_cached)
             return db_cached
+
+        # ── Stale-while-revalidate (opt-in) ──
+        if allow_stale:
+            stale = await _SWR.serve(
+                cache_key,
+                lambda: asyncio.to_thread(self._read_cache_row, ticker, probe),
+                rebuild,
+            )
+            if stale is not None:
+                return stale.value
+            if cached is not None:  # the degraded Tier-1 build, as a strict caller gets
+                return cached
 
         # ── In-flight deduplication ──
         # If another request is already fetching this ticker, wait for it
@@ -624,6 +693,7 @@ class RevenueBreakdownService:
             result, next_earnings = build.response, build.next_earnings
             # Only an empty build pays for the profile call; one with income rows makes none.
             fund_shape = await self._is_fund_build(ticker, build)
+            result = with_build_time(result)
 
             if _is_cacheable(result, fund_shape=fund_shape):
                 if fund_shape and not _is_cacheable(result):
@@ -711,7 +781,9 @@ class RevenueBreakdownService:
 
     # ── Supabase helpers ──────────────────────────────────────────
 
-    def _check_supabase_cache(self, ticker: str) -> Optional[RevenueBreakdownResponse]:
+    def _check_supabase_cache(
+        self, ticker: str, probe: Optional[Tier2Probe] = None,
+    ) -> Optional[RevenueBreakdownResponse]:
         """Return cached response if fresh (< 24h and before next earnings).
         This is a synchronous method — call via asyncio.to_thread().
         """
@@ -723,6 +795,7 @@ class RevenueBreakdownService:
                 .limit(1)
                 .execute()
             )
+            note_probe(probe, row.data)  # the stale read reuses this download
             if not row.data:
                 return None
 
@@ -746,35 +819,56 @@ class RevenueBreakdownService:
                     logger.info(f"Supabase cache STALE (past earnings {next_earnings}) for {ticker}")
                     return None
 
-            # Deserialize — refusing a row written before the stack was reconciled to
-            # reported revenue (it holds INTC's gross 70.5B stack / Ford's 7% sliver).
-            json_data = entry["response_json"]
-            if not isinstance(json_data, dict) or json_data.get(_VERSION_KEY) != _RB_PAYLOAD_VERSION:
-                logger.info("Supabase cache STALE (%s=%s, want %s) for %s", _VERSION_KEY,
-                            (json_data or {}).get(_VERSION_KEY) if isinstance(json_data, dict) else None,
-                            _RB_PAYLOAD_VERSION, ticker)
-                return None
-            # Copy before popping (never mutate the SDK's row); the marker is storage-only
-            # and never reaches the model.
-            body = dict(json_data)
-            security_kind = body.pop(_SECURITY_KIND_KEY, None)
-            fund_shape = security_kind == _SECURITY_KIND_FUND
-            resp = RevenueBreakdownResponse(**body)
-            # Read-side backstop for the write gate: a partial or "no data at all" card is
-            # never served from the 24 h tier, whoever wrote it — except the empty fund
-            # card, and only on a row the writer marked as a fund.
-            if not _is_cacheable(resp, fund_shape=fund_shape):
-                logger.warning("Supabase cache REFUSED for %s: degraded=%s placeholder_only=%s "
-                               "security_kind=%r", ticker, resp.degraded,
-                               _is_placeholder_only(resp), security_kind)
-                return None
-            if fund_shape and not _is_cacheable(resp):
-                logger.info("[fund-shape] ticker=%s step=%s", ticker, "revenue_breakdown_read")
-            return resp
+            return self._decode_cache_entry(ticker, entry, cached_at)
 
         except Exception as e:
             logger.warning(f"Supabase cache check failed for {ticker}: {type(e).__name__}: {e}")
             return None
+
+    def _decode_cache_entry(
+        self, ticker: str, entry: Dict[str, Any], cached_at: datetime,
+    ) -> Optional[RevenueBreakdownResponse]:
+        """The CONTENT gates of a stored row (no freshness check), shared by the strict
+        `_check_supabase_cache` and the stale-while-revalidate read. May raise: both callers
+        wrap it. ``as_of`` is the row's ``cached_at``."""
+        # Deserialize — refusing a row written before the stack was reconciled to
+        # reported revenue (it holds INTC's gross 70.5B stack / Ford's 7% sliver).
+        json_data = entry["response_json"]
+        if not isinstance(json_data, dict) or json_data.get(_VERSION_KEY) != _RB_PAYLOAD_VERSION:
+            logger.info("Supabase cache STALE (%s=%s, want %s) for %s", _VERSION_KEY,
+                        (json_data or {}).get(_VERSION_KEY) if isinstance(json_data, dict) else None,
+                        _RB_PAYLOAD_VERSION, ticker)
+            return None
+        # Copy before popping (never mutate the SDK's row); the marker is storage-only
+        # and never reaches the model.
+        body = dict(json_data)
+        security_kind = body.pop(_SECURITY_KIND_KEY, None)
+        fund_shape = security_kind == _SECURITY_KIND_FUND
+        body["as_of"] = iso_utc(cached_at)
+        resp = RevenueBreakdownResponse(**body)
+        # Read-side backstop for the write gate: a partial or "no data at all" card is
+        # never served from the 24 h tier, whoever wrote it — except the empty fund
+        # card, and only on a row the writer marked as a fund.
+        if not _is_cacheable(resp, fund_shape=fund_shape):
+            logger.warning("Supabase cache REFUSED for %s: degraded=%s placeholder_only=%s "
+                           "security_kind=%r", ticker, resp.degraded,
+                           _is_placeholder_only(resp), security_kind)
+            return None
+        if fund_shape and not _is_cacheable(resp):
+            logger.info("[fund-shape] ticker=%s step=%s", ticker, "revenue_breakdown_read")
+        return resp
+
+    def _read_cache_row(
+        self, ticker: str, probe: Optional[Tier2Probe] = None,
+    ) -> Optional[CachedRow]:
+        """The stale-while-revalidate read: the strict query and content gates, no freshness
+        gate. Synchronous — call via asyncio.to_thread()."""
+        return read_cache_row_sync(
+            self.supabase, service="revenue_breakdown", table="revenue_breakdown_cache",
+            columns="response_json, cached_at, next_earnings_date", ticker=ticker,
+            decode=lambda entry, cached_at: self._decode_cache_entry(ticker, entry, cached_at),
+            probe=probe,
+        )
 
     def _upsert_supabase_cache_safe(
         self,

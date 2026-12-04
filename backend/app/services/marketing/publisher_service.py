@@ -74,7 +74,8 @@ REHEARSAL (MARKETING_DRY_RUN, or a rehearsal row) is never held and makes no rea
 no order to keep, and its never-written primary would hold it all day — it is prepared like any post (its guards
 run) and its "would publish" line ends with DRY_RUN_EXTRA_NOTE (round-1 fix B3S-3, 2026-10-20). Why:
 Upload-Post refuses "similar content within 48 h per account/network" (undocumented beyond that line), and the
-two captions differ only in the disclaimer — so the post that risks the refusal must be the second one, never
+two captions are IDENTICAL since news-v26 (until news-v25 they differed only in the disclaimer; owner 2026-11-28:
+every caption ends with the one sentence + date) — so the post that risks the refusal must be the second one, never
 the day's working picture. The review sends the VIDEO decision first and Approve wakes this loop, so without
 the hold the video would usually go first. A primary post never triggers the read. When reconcile ESCALATES a
 primary whose run has an approved, live extra on its platform, the "outcome UNKNOWN" alert ends with

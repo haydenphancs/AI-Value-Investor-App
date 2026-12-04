@@ -634,7 +634,7 @@ async def test_allow_x_url_puts_the_smart_link_on_x_and_still_ends_with_the_disc
     # Exactly one link, our own (an X post with a URL costs $0.20), after the value line.
     assert post_copy.x_link_tokens(x) == [f"{post_copy.LINK_BASE_URL}/x"]
     assert x.index(post_copy.value_line(state)) < x.index(f"{post_copy.LINK_BASE_URL}/x")
-    assert x.endswith(post_copy.disclaimer_short())
+    assert x.endswith(post_copy.disclaimer_text(RUN_DATE))      # news-v26: the one sentence and the date
     # The URL's weight is in the ask too: the prompt and the validator use the same budget.
     assert _x_ask(state, allow_x_url=True) in client.prompts[0]
     assert _x_ask(state, allow_x_url=False) not in client.prompts[0]
@@ -671,13 +671,17 @@ def _assert_value_line_on_every_post(pkg: Dict[str, Any], state: str) -> None:
     for platform, post in posts.items():
         field = "youtube_description" if platform == "youtube" else platform
         caption = post["caption"]
-        # The YouTube description carries the claim-free product line in every state, its search line
+        # The YouTube description carries the claim-free product line in every state, its store line
         # saying where while the app is on the store (review F7, 2026-10-16: never "on the App Store"
-        # twice); every other caption the run's own value line.
+        # twice; "Download …" live since news-v26 slice 4, "Search …" pre-order); every other caption
+        # the run's own value line.
         line = post_copy.PRODUCT_LINE if platform == "youtube" else post_copy.value_line(state)
         if platform == "youtube":
             suffix = caption[len(pkg["captions"][field]):]   # the code-owned part after the model's body
-            assert suffix.count(post_copy.SEARCH_LINE) == (0 if state == post_copy.STORE_PRELAUNCH else 1), suffix
+            store = post_copy.store_line(state)
+            assert (suffix.count(store) if store else 0) == (0 if state == post_copy.STORE_PRELAUNCH else 1), suffix
+            assert suffix.count(post_copy.DOWNLOAD_LINE) == (1 if state == post_copy.STORE_LIVE else 0), suffix
+            assert suffix.count(post_copy.SEARCH_LINE) == (1 if state == post_copy.STORE_PREORDER else 0), suffix
             assert suffix.count("App Store") == (0 if state == post_copy.STORE_PRELAUNCH else 1), suffix
         # Exactly once, and no OTHER state's line (every line opens with VALUE_PRODUCT).
         assert caption.count(line) == 1, (platform, caption)
@@ -770,6 +774,41 @@ def test_a_model_body_making_the_value_lines_app_claim_drops_its_outlet(claim, s
     vr = ws.validate_package(_with(_clean_package(), linkedin=body), _item(), RUN_DATE, store_state=state)
     assert vr.ok and "linkedin" not in vr.posts, [(v.field, v.code) for v in vr.violations]
     assert "brand_mention" in {v.code for v in vr.outlets["linkedin"]}
+
+
+#: news-v26 slice 4 (owner 2026-12-03): the code-owned LIVE store line says "Download Caydex on the App Store." — a
+#: model body never may, nor any "download" call: the owner's override is for that one code-owned line only.
+_MODEL_DOWNLOAD_ASKS = ("Download it on the App Store.", "You can download Caydex on the App Store.",
+                        "Download Caydex on the App Store.", "Download the app on the App Store today.")
+
+
+@pytest.mark.parametrize("state", post_copy.STORE_STATES)
+@pytest.mark.parametrize("field", ["linkedin", "youtube_description"])
+@pytest.mark.parametrize("ask", _MODEL_DOWNLOAD_ASKS)
+def test_news_v26_a_model_body_saying_download_still_drops_its_outlet(ask, field, state):
+    """The live YouTube description's store line says "Download …" (code-owned, after the body); a model body that
+    says it — word for word, or in its own words — is still refused on the body (brand_mention) in every store state,
+    the YouTube description included, so the composed post can never carry the call twice or in the model's words."""
+    body = f"{_clean_package()['captions'][field]} {ask}"
+    vr = ws.validate_package(_with(_clean_package(), **{field: body}), _item(), RUN_DATE, store_state=state)
+    outlet = "youtube" if field == "youtube_description" else field
+    assert vr.ok and outlet not in vr.posts, [(v.field, v.code) for v in vr.violations]
+    assert ("brand_mention", "download") in {(v.code, v.detail) for v in vr.outlets[outlet]}
+
+
+@pytest.mark.asyncio
+async def test_news_v26_the_judge_never_reads_the_code_owned_download_line():
+    """The owner's override needs no judge rubric change: on a live day the accepted package's YouTube description
+    ends in "Download Caydex on the App Store." (code-owned), and the judge's fields — the model's own words only
+    (`judge.package_fields`) — never hold it, so the judge can neither refuse nor be asked about it."""
+    from app.services.marketing import judge
+
+    res = await _run(FakeClient(_result(_clean_package())), store_state=post_copy.STORE_LIVE)
+    assert res.status == "accepted"
+    assert res.package["posts"]["youtube"]["caption"].count(post_copy.DOWNLOAD_LINE) == 1
+    fields = judge.package_fields(res.package)
+    assert any(label == "captions.youtube_description" for label, _ in fields)   # anti-vacuity: the body IS read
+    assert all("download" not in text.lower() for _label, text in fields), fields
 
 
 @pytest.mark.asyncio

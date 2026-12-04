@@ -7699,7 +7699,8 @@ accept); the `assets_ready` stage then records the day's posts and the run close
   BRAND card, the logo and the wordmark, played under the hook; since Batch 2 a lesson MAY open on a hook card
   that shows the hook alone, but only a hook that does not lean on its first narration line — §12.16) — then the rest of the script's cards
   (title and body always together, in order), then the DISCLAIMER card (the server-supplied text, the logo and the read-back's
-  `end_card_cta`: "Search Caydex on the App Store" while the store state is live/pre-order, else `caydexinvest.com` — §12.16).
+  `end_card_cta`: "Search Caydex on the App Store" while the store state is live/pre-order, else `caydexinvest.com` — §12.16;
+  "Download Caydex on the App Store" on a live day for a `video_v3` holder since 2026-12-03 — §12.26).
   Text is wrapped greedily and shrunk to fit, never truncated; a card that cannot fit, or a glyph
   the font lacks, is `SkipRun("unrenderable_text")` — it would fail the same way on every retry.
   Card text stays above the caption band and inside the 920-px safe width (the platforms' UI
@@ -8405,7 +8406,8 @@ never becomes a degraded post, only a fallback to the next series.
   from the posts, never the run row (a re-claim rewrites the row); the POSTS decision names why a picture was not
   used and where a first comment was requested.
 - **Install path.** The YouTube description ends "Search Caydex on the App Store." (Shorts description links
-  cannot be tapped); `MARKETING_FIRST_COMMENT_PLATFORMS` adds the same line as an automatic first comment.
+  cannot be tapped); `MARKETING_FIRST_COMMENT_PLATFORMS` adds the same line as an automatic first comment. (Since
+  news-v26 slice 4, 2026-12-03, a LIVE day's line is "Download Caydex on the App Store." — §12.26.)
   `MARKETING_IMAGE_PLATFORMS` turns the picture off for one platform without turning it off for all; X media
   uploads are journaled as their own pre-send charge until X prices them. The Company Weekly preview refuses
   every Supabase write, so it is truly read-only.
@@ -8481,7 +8483,8 @@ behaviour byte for byte, proven by tests that pin every Telegram message and Upl
   token; Bluesky video was researched (a plain `uploadBlob` + `app.bsky.embed.video` keeps the record-key
   idempotency) and deferred to the week-4 review — 3-4 days of work touching the live picture path, for ~1 follower.
 - **Primary first.** Upload-Post refuses "similar content within 48 h" without documenting "similar", and a
-  video caption differs from its picture's only in the disclaimer. The publisher therefore holds an extra while
+  video caption is IDENTICAL to its picture's since news-v26 (until news-v25 it differed only in the disclaimer;
+  watch the first live extra for a duplicate refusal). The publisher therefore holds an extra while
   its platform's primary post of the run is still open (pending, approved or queued), failing closed on a bad
   read, so within one day it is always the video that takes the risk, never the post that works today. The hold applies only to
   the live pass (a dry-run rehearsal prepares every extra); the alerts say what happened — an expired extra
@@ -9461,6 +9464,135 @@ PostgREST writes for the tap (check-then-act); counting only successful replacem
 loop); resuming a replacement the next day (it would post overnight and compete with that day's runs); the button in
 per-post review mode; a restore that needs the switch on.
 
+### 12.26 The 13F build-up video, the short end card and the one-sentence disclaimer (news-v26, owner decisions 2026-11-28)
+
+Web and worker slices built 2026-12-03 (`news_templates.TEMPLATE_VERSION` news-v26, no migration; the worker's
+cards/v7, render/v8, the video pipeline's v3 and the voice pipeline's v2); nothing deployed. The owner, watching Alphabet's 13F
+spotlight video: "for the video, do like this: 1/ first, it show the title and the first row … 2/ keep the title and
+everything with the first row, then add one more row … 3/ then, add one more row and so on." and "for the final
+screen, keep it simple like use only "educational,...... not investment advice" sentence and date Nov 28, 2026 only.
+and move this sentence below. AI only read "Download Caydex on the App Store" only, no need to read the whole
+disclaim." and "for search Caydex on the app store, add a download icon or download emoji for this."; then "13F posts
+first (Recommended)", "One line per row (Recommended)" and "Every video (Recommended)". Asked about the captions: "i
+just want "Educational, impersonal information — not investment advice." And Date. that's all."; of the platforms'
+AI labels: "Keep them on (Recommended)". Design: `~/.claude/plans/marketing-v2-design/reveal/` (DESIGN.md, its two
+reviews, BUILD_LOG.md).
+
+- **The captions end with ONE sentence and the date** — every platform, format and authorship, the lesson's and every
+  template series', the narrated and extra-video posts, the YouTube description: "Educational, impersonal information
+  — not investment advice. Nov 28, 2026" (`post_copy.disclaimer_text`). Gone from every caption: "Caydex ·", "not a
+  recommendation, not an offer", "Investing involves risk, including loss of principal", the AI / template line and
+  "Not affiliated with anyone named" (also on a post that names a person — the owner's words name no exception). The
+  video's disclaimer card says the same (`disclaimer_card`), so every video's last screen is that sentence and date
+  whatever the worker. Unchanged: the platform AI flags (`made_with_ai` and the outlets' own), the picture footer, the
+  value line, the hashtags, the YouTube store line and the first comment (slice 4 changed their LIVE wording only —
+  "Download …", below). Consequence, to raise with the owner (his
+  answer did not single it out): where a platform has no AI field the post now carries no AI line anywhere — every
+  Bluesky post, every Facebook / LinkedIn / Threads text or picture post (a lesson's text is AI-written), and the
+  LinkedIn and Threads extra VIDEO posts (a synthetic voice, no platform field, and no caption or card line now);
+  Facebook Reels keep `facebook_is_ai_generated`, TikTok / Instagram / YouTube their own fields, X `made_with_ai`
+  on lesson posts. The extra video post's caption IS its platform's accepted caption (one disclaimer for both formats).
+  A shorter X / Threads / Bluesky suffix leaves a template body more room (a lesson's 13 characters less), so a body
+  that did not fit may now carry a longer headline or a row; the module's own outputs were proven to move only in
+  the disclaimer by writing the old ones back (`test_marketing_post_copy.py`, `_as_before_news_v26`).
+- **The 13F build-up** (`build_up`, both 13F series only): `news_templates` composes `video_build_up` — the cover's
+  drawn title, spoken ("Trillion Club: Alphabet's portfolio."), then ONE line per cover row in its order, naming the
+  row's company and the figure the row draws ("Qualcomm: a new holding of 3 million shares.", "… reduced by about 3.1
+  million shares.", "… closed out a holding of about 2.7 million shares."), `rows` = [1, 2, 3]; no explainer line (the
+  owner's chosen shape). It reveals the cover's rows (`template_onscreen.BUILD_UP_MAX_ROWS` 3 = the cover's count,
+  measured as the most every record fits above the burned captions); a record with more changes shows "+N more
+  changes in the caption" on the last frame. The block is compared by `revalidate`, scanned like every public string
+  and checked by `template_onscreen.build_up_problem`; a record whose narration would not fit its own bounds (≤ 75
+  words, today's ceiling) composes none — its video stays today's, never a refused post. The stored hook, narration
+  and cards are today's (an older worker and every caption use them).
+- **The short end card** (`short_end`, every video): the frozen `output.end_card` — the note (that sentence), the
+  date, the store line the voice says LAST ("Download Caydex on the App Store." live, "Pre-order Caydex on the App
+  Store." pre-order, none in prelaunch) and whether the CTA draws the download icon (live only: a download glyph on a
+  pre-order page would say what the spoken line was reworded to avoid). Code-owned (`post_copy.end_card`), checked
+  exactly by `end_card_problem`; "Download" is the spoken line's alone.
+- **Frozen per run, for a `video_v3` holder.** Both are `MARKETING_VIDEO_FEATURES` tokens frozen at write time like
+  Batch 2's (`script_service.freeze_video_features`), only for a holder that declared `video_v3` (the NINTH
+  capability — the 16-bound claim web has been live since news-v23 phase 3), `build_up` also needing `news_templates`
+  and `look_v23` and a block that draws over the stored cover; beside a build-up no push-in and no data card. The
+  read-back sends `build_up` / `end_card` only with their feature, re-checked against the card it SENDS
+  (`run_service.build_up_block`, `end_card_block`: one predicate for the freeze, the read-back and the server), and
+  strips both features and blocks for a holder without `video_v3` (an older worker re-claiming a run a newer one froze
+  renders today's video).
+- **What the server allows and fences.** The narration may be today's or the build-up block's, each with or without
+  the store line LAST (the worker may cut it to fit its budget) — `run_service.narration_variants`; a refusal names the
+  closest variant. A frozen `short_end` allows the note and the date; either end (the disclaimer card, or the note and
+  the date) satisfies the requirement. The video DECLARES its timeline — `metadata.build_up`, `build_up_fallback`,
+  `end_line` — and the server refuses (422) a declaration its narration contradicts (a worker that would time
+  today's per-line cards over a build-up narration, or a narration one line longer than its cards), and a build-up
+  video that draws a text card. `create_posts` notes on each video post what the VERIFIED video showed (a plain-frame
+  fallback is no build-up; a video ending on the disclaimer card is no short end).
+- **Deploy and rollback.** Worker FIRST (a look change; the live web drops `video_v3` with a WARNING and sends today's
+  read-back), then the web outside a lane's build-to-posts window (a news-v25 day not yet through create_posts is
+  skipped `template_changed`; a lesson accepted before the deploy and posted after loses its extra video posts, never
+  its day), then the tokens one at a time in the morning ET (`short_end`, then `build_up`). Roll back tokens first (that
+  stops the build-up and the short end card, not the wording: the disclaimer card is the one sentence and the date on
+  every video from the web deploy, whatever the tokens; only a web rollback below news-v26 restores the old card and
+  captions); the worker only after the day's `media_ready` on both lanes; never the web past the 16-bound build while the
+  nine-capability worker runs. The first comment (slice 4, below) is compatible FORWARD only: the web below news-v26
+  accepts "Search …" alone (its `FIRST_COMMENT_TEXTS`), so a post this web recorded on a live day with the first
+  comment "Download Caydex on the App Store." that the older web then publishes goes out WITHOUT its comment — one
+  ERROR per post, and its review message no longer names that comment (the post itself still publishes; nothing
+  fails). Roll the web back below news-v26 only while no such post is `pending_review`, `approved` or `queued`, or
+  accept those comments lost. (In the forward deploy's brief overlap the old container could do the same only to a
+  post recorded AND approved inside the overlap; the safe window above records none.) Owner choices still open: the
+  platform cover (TikTok / Instagram pin 0.5 s, which is now frame 1 — the title and ONE row — on a build-up video),
+  and a spoken "some of" for a partial 13F roundup.
+- **The worker (`video_v3`).** What the voice SPEAKS and what the render DRAWS come from the same checked readers
+  (`cards.build_up`, `cards.end_card`; a malformed block is refused whole: today's video). The voice stage plans the
+  narration BEFORE synthesis (`cards.narration_plan`): the build-up's lines only when its cover can be drawn with
+  the stage's own font and engine, then the store line LAST. The store line never costs a day that fits without it
+  and never speeds a narration up more than today would (`voice.synthesize_with_store_line`): with the line → the
+  same audio cut before the line on exact sample counts → a faster re-synthesis at today's speed choice → its cut.
+  The render fences the narration against the read-back (`render.plan_video`: anything but today's or the
+  build-up's lines, each with or without the store line, is a loud RenderInputError — a web rollback mid-run never
+  becomes a misaligned video), then draws the cards that follow it: one `frame` card per row step — the full cover
+  laid out once with its later rows left out, so nothing resizes or moves between frames — timed exactly one frame
+  per line (`video.build_up_timeline`, which refuses instead of regrouping; the plain opening card under every line
+  then, `build_up_fallback` "no_fit"), and the end card from the store line's first word (`video.timeline(end_line=)`;
+  on screen ≥ 4 s in all and ≥ 1.5 s after the line, `video.end_card_tail`). The end card draws the CTA on one line
+  beside a download icon built from shapes (one primitive: the gold disc, then the navy glyph on it), and the
+  sentence and the date under the burned captions; one that cannot be drawn keeps the disclaimer card. The video
+  declares `build_up` / `build_up_fallback` / `end_line` only while each feature is frozen. Previews: the voice on a
+  host with the voice model (`marketing.preview --voice-only`), the render in the production-like image
+  (`--narration DIR`); a lesson with the short end card from the built-in demo (`--demo-end`).
+- **"Download" on the last screen** (owner 2026-12-03: "for the last screen. change "Search" to "Download". change for
+  all"). On a LIVE day the read-back's `end_card_cta` names a `video_v3` holder "Download Caydex on the App Store"
+  (`schemas.VIDEO_DOWNLOAD_CTA`, the live spoken line without its full stop) for the short end card AND the plain
+  disclaimer card; pre-order keeps "Search Caydex on the App Store", prelaunch `caydexinvest.com`, an older holder
+  "Search …" (it cannot draw the new string). Computed at read-back, never stored (no TEMPLATE_VERSION change);
+  `VIDEO_BRAND_TEXT` / `cards.BRAND_TEXT` gained the string and keep every older one; the worker draws it on ONE line
+  at its own sizes (`DOWNLOAD_CTA_STYLE` 52→40 px, `END_DOWNLOAD_CTA_STYLE` 47→32 px), the "Search …" and legacy cards
+  byte for byte as before (no render-version bump: the string is in the render key). Deploy the worker first; a
+  Download drawn off a live day registers with a WARNING.
+- **"Download" in the YouTube description and the first comment** (slice 4, owner 2026-12-03: "change the YouTube
+  description and first comment too"). The YouTube description's store line and the automatic first comment are ONE
+  code-owned per-state line, `post_copy.store_line`: LIVE → "Download Caydex on the App Store." (`DOWNLOAD_LINE` —
+  the same constant as the end card's live spoken line, `END_CARD_VOICE`, and the drawn `VIDEO_DOWNLOAD_CTA` plus its
+  full stop), PRE-ORDER → "Search Caydex on the App Store." (`SEARCH_LINE`, owner decision 6), PRELAUNCH → none (the
+  claim-free value line alone, no comment). `store_line(s) is None` is the one "nothing points at the store" predicate
+  (`script_service.end_card_cta`, `run_service`'s end-card WARNING); `search_line` / `SEARCH_LINE_STATES` are gone.
+  The owner's override of the "never download" wording rule covers that one code-owned line only: the value line,
+  the pre-order line and every other caption CTA keep it, and a MODEL body saying "download" is still refused on the
+  body (`compliance.BRAND_TERMS` → `brand_mention`, every store state, the YouTube description included); the judge
+  reads model words only, never the code-owned suffix. Unchanged: the value line, every other platform's caption, the
+  end-card logic, the landing page, the hashtags, the budgets (the YouTube description's is a fixed cap).
+  Compatibility: the description is composed at WRITE time and the comment stamped by `create_posts` from the
+  output's store state. A template output composed before the deploy is news-v25 and refused `template_changed`
+  before any caption compare (no TEMPLATE_VERSION bump: a news-v26 output always carries the line it was composed
+  with). A LESSON accepted before the deploy posts with its old "Search …" description byte for byte (class A
+  captions are only copied) and gets the live "Download …" comment. A post row recorded before the deploy keeps its
+  "Search …" comment, and it still SENDS: `outlet_upload_post.FIRST_COMMENT_TEXTS` = both lines
+  (= `post_copy.STORE_LINES` values), and the review message names a comment by that same rule. That is the forward
+  direction only: a web rolled back below news-v26 publishes a post recorded with the "Download …" comment WITHOUT it
+  ("Deploy and rollback" above). The module's own outputs were proven to move only in the live YouTube description by
+  writing "Search …" back (`test_marketing_post_copy.py`, `_as_before_the_download_line`: 160 lesson rows, 100
+  template rows).
+
 ## Appendix A: Where things live
 
 ### iOS
@@ -9637,6 +9769,9 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-11-27 | The Holdings tile updates with the app closed, REVERSING the 2026-10-30 rejection of "a holdings-capable widget token or silent pushes so a CLOSED app updates the tile". A per-device Holdings grant (migration 216: an opaque 256-bit key, stored as its SHA-256, 30-day life, minted only inside a `POST /auth/refresh` rotation, killed with its session by a trigger on `auth_refresh_families` and checked by one SQL predicate on every call; §9.1, `.claude/rules/auth.md` §8c) lets the extension fetch `GET /widget/holdings-mover` itself; the reload cadence no longer sleeps (+90 min overnight and at weekends, the closed-for-the-day hint, the next ET 00:01 render always kept, an "As of …" footer past 2 h off hours; §3.6); WidgetKit push wakes on iOS 26+ after the sweeper stores a card (§11.9); budget levers keep upstream calls flat (the widget crypto board: at most one CoinGecko price refresh per 10 minutes; the industry memo; a 15-minute closed-window quote tier). Owner choices: "Own key, 30-day life (Recommended)", "Yes, add push too", "Yes, issue it in refresh (Recommended)", "Every 90 min (Recommended)", "Every 10 minutes (Recommended)", "Fold into 1.04". Both switches ship off | Owner report, 2026-11-27: the medium widget ("REAL · 10 HOLDINGS", NVDA +31.48%) was out of step with the Updates Insights card that had moved on, and often caught up only after the app was opened. The 2026-10-30 fix had made a new card reach the tile only while the app runs; the extension fetched only in Market mode, could not write the Holdings slot, `GET /widget/portfolio-mover` is session-only, and the schedule slept 20:00-04:00 ET and all weekend | Widening the market widget token to holdings (it is defensible only because it reaches market-wide data and has no revocation list); a standalone mint route authenticated by the access token (a stolen 60-minute token would become a 30-day credential); revoking the predecessor at mint instead of a ≤ 24 h overlap (a lost refresh answer or a slow extension would darken the tile); the key in App Group defaults (it travels in backups) or a `keychain-access-groups` entitlement (it would move the session's refresh token into a group the extension reads); silent background pushes to the APP (iOS does not launch an app the user force-quit, which is the case the owner asked for; a WidgetKit push addresses the widget, not the app — still to be proven on a device after a force-quit, §11.9); 180-minute or no overnight reloads; a per-request CoinGecko call per tile (about 141k calls a month at 100 coin holders, over the plan's 100k) |
 | 2026-11-27 | The widget's news lean TRUSTS a move card (owner: "Trust move cards (Recommended)"). When the session's Insights card is a company or market MOVE card (§9b.10a; the server-only `card["move"]` marker, read by `widget_movers_service._card_move_tag`) whose direction and sentiment both match the move, `daily_move_attribution.detect_news_lean` prints its headline as-is: no z ≥ 2 gate (or 5% without σ) and no subject or wording check — its writer ran `usable_lean_headline` with its own names and the cause judge. Only a shape check stays (12–100 characters, not clipped, no "?"/"!" ending, no relative day; a failure is logged once per card, never with its text). Kept for it: the session gate (`had_news`), AI cards only, the web-only hold, and the after-close report-day rule. A MARKET card (trusted or not) is withheld while the session's S&P 500 moves ≥ 0.5% the other way (`_MARKET_CARD_AGAINST_MIN_PCT`, pinned equal to the sweeper's `_INDEX_AGAINST_MIN_PCT`): its sentence no longer stands (`insight_move.market_card_lost`), but the writer rewrites it only while the scope is still in move mode, and the strict z ≥ 2 gate had been what refused it on a faded stock (review 2026-11-27); an unknown index (SPY itself, a coin beside a closed session) keeps it. Same kind and tag as any lean (`company_news`, "Bullish News" / "Bearish News"), so installed builds render it and `cause.note` stays; `Attribution.move_card` (server-only) says which kind answered. A no-cause card is never a cause, a lean or a classified headline: the tile keeps "<Industry> rose 13.2%. No clear catalyst in today's news.". A marker for the other direction (a held card before a reversal is rewritten) or a malformed marker is an ordinary card: its own sentiment refuses it, or the strict gate decides. Ask Cay's `explain_price_move` gives the same answer through the shared `attribute_ticker_move` | Move mode writes a card for a ≥10% session move, a band move (no σ) or a held move — often below z 2 — and a company headline names the company by its display name, which the widget's read-time subject terms (`price_terms`) need not hold (CRWV's composed market headline was refused with the symbol alone). The tile said "Today's news leaned bullish." while the Updates card beside it showed a judged cause. Owner's choice: "Trust move cards (Recommended)" — "When the head stock's card from today's session is a company or market move card in the same direction as the move, the widget prints that headline as-is, without the extra 2σ and name checks (the card's own judge already verified it). A 'no news yet' card keeps the widget's industry line … Ordinary cards keep today's strict check." | Keeping the strict gate for move cards. Letting a no-cause card make the tile say "leaned" (it was kept out only by its Neutral sentiment). Kind `market` or a new tag for a market card (drops the note; chat reads it as index arithmetic; an installed build decodes an unknown kind as none). Dropping the after-close report-day rule for move cards (unprovable from the card and the earnings row: the sweeper's report time never reaches the widget; a before-the-open reporter's late card is withheld too, a documented residual). A date check on the marker (`move_card_today` gates on now's ET day and would refuse yesterday's card on a pre-market tile describing yesterday) |
 | 2026-11-28 | The 13F picture's title and video cover's headline read "Trillion Club: inside {filer}'s portfolio" for a Trillion Club member and "Inside {filer}'s portfolio" for any other filer (news-v25, §12.20 "The 13F title"): a record field `filer_in_trillion_club` set by the adapter from the club's own members (fail closed) whose card carries a dated market cap of $1T or more (fix round: the club's membership is sticky, the title is not), the worker unchanged, the old "{filer}'s latest 13F" kept on a surface where the new title would split mid-name or would not sit as the mock's step-0 title (fix round: three lines at 72 / 80 px, beside the plate for a listed filer); short step: a club member's surface where the full title cannot sit tries the short "Trillion Club: {filer}'s portfolio" (".of": "Trillion Club: the portfolio of {filer}") before the old one, a non-member goes straight to the old one — Alphabet's, Amazon's and Walmart's covers carry the short title, Berkshire's picture and cover keep the old one; fix round 2: a plate-less (unlisted) surface takes the new title only at the old title's exact line count at the start size, so the pictures of Fundsmith, Coatue Management, Bridgewater Associates and Viking Global Investors and Lone Pine Capital's cover keep the old one (a page its own rows already pushed below the start size may still move one step: an open owner call); the hook, captions, narration and YouTube title unchanged | The owner, reviewing Alphabet's 13F spotlight picture "ALPHABET'S / LATEST 13F": "the title doesn't catchy at all. can you add like Trillion CLub bet or something, instead of Latest 13F?"; "bet" is banned in public posts, so he chose "TRILLION CLUB: INSIDE ALPHABET'S PORTFOLIO (Recommended)" — white "TRILLION CLUB:", gold "INSIDE ALPHABET'S PORTFOLIO"; a fund "INSIDE PERSHING SQUARE'S PORTFOLIO". Then, seeing Alphabet's renders (the full title on the picture, "…'S LATEST 13F" on the cover), he chose "Short title on the cover (Recommended)" | "Trillion Club bet" (banned word); a title change in the captions and hook too; deciding membership from the filer's card kind alone (Berkshire's card is `whale_link`); a worker-side colour rule for the phrase; dropping the post when the new title cannot fit; a fit bound of "no overflow" only (the review found it let Alphabet's and Berkshire's covers and Berkshire's picture leave the approved mocks); the full title on a cover where it drops under the plate (Alphabet's cover rows 162 → 80 px) — the short form ("Trillion Club: Alphabet's portfolio"), first held back as unapproved, was adopted once the owner chose it |
+| 2026-12-03 | news-v26, web slice (not deployed): every caption ends with ONE sentence and the date ("Educational, impersonal information — not investment advice. Nov 28, 2026"), and so does the video's disclaimer card; the 13F build-up narration (`video_build_up`) and the short end card (`end_card`), both `MARKETING_VIDEO_FEATURES` tokens frozen for a `video_v3` holder (the ninth capability), read back only with their feature, the narration and the video's declared timeline fenced (§12.26) | The owner, 2026-11-28: "i just want "Educational, impersonal information — not investment advice." And Date. that's all."; "Keep them on (Recommended)" (the platform AI flags); "for the video, do like this: 1/ first, it show the title and the first row … then add one more row …"; "for the final screen, keep it simple …"; "13F posts first (Recommended)", "One line per row (Recommended)", "Every video (Recommended)" | Keeping the full disclaimer, AI line and non-affiliation line in captions (superseded by the owner's caption answer); an explainer line on the full frame; four rows on the video (fails the widest unlisted roundup under raqm); fencing on which end card was drawn instead of a declared timeline; a `--video-features` preview flag (a second freeze path) |
+| 2026-12-03 | news-v26, worker slice (not deployed): the `video_v3` worker (the ninth capability) narrates the planned narration (the 13F build-up's lines when its cover draws, then the store line LAST, cut before any speed-up), fences its narration against the read-back, draws one frame per row step timed one per line and the short end card with a shapes-drawn download icon from the store line, and declares its timeline (§12.26) | The owner, 2026-11-28 (§12.26); DESIGN_REVIEW_1 R1-1…R1-13 and DESIGN_REVIEW_2 M2, M5, M6 (the voice and the render from ONE reader; decide before narrating; cut the store line before speeding up) | A raw-block narration beside a checked-block render (two readers); plain frames under row lines when the cover is known undrawable before narrating; regrouping the build-up's frames when a line is short; speeding the whole narration up to keep the store line; an emoji or a font glyph for the download icon |
+| 2026-12-03 | news-v26, slice 4 (not deployed): a LIVE day's YouTube description store line and automatic first comment say "Download Caydex on the App Store." — ONE constant with the end card's live line (`post_copy.DOWNLOAD_LINE`, `store_line`); pre-order keeps "Search …", prelaunch none; the outlet still sends a pre-deploy "Search …" comment (§12.26) | The owner, 2026-12-03: "change the YouTube description and first comment too" | A TEMPLATE_VERSION bump (a news-v25 output is already refused `template_changed`; news-v26 is unreleased); refusing a pre-deploy lesson or a pre-deploy "Search …" comment (both are still true and would quietly lose a post or a comment); a second spelling of the live line; loosening the body scan's "download" |
 
 ---
 

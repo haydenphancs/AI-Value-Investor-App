@@ -3,9 +3,10 @@ Adversarial tests for the code-owned half of every public post
 (`app/services/marketing/post_copy.py`): disclaimer, call to action, hashtags, length budgets.
 
 Pinned promises (module docstring, rules/marketing.md §1, Phase 2 plan §6):
-* every composed caption ENDS with its disclaimer, exactly once; long variant where there is room,
-  short on X/Threads/Bluesky; publisher is "Caydex" (the developer is an Apple Individual
-  account and terms.html says "operated by Caydex") — never "Caydex Inc.", never "financial
+* every composed caption ENDS with its disclaimer, exactly once — since news-v26 (owner 2026-11-28: "i just want
+  "Educational, impersonal information — not investment advice." And Date. that's all.") the one sentence and the
+  run's date on every field, platform, format and authorship; publisher is "Caydex" (the developer is an Apple
+  Individual account and terms.html says "operated by Caydex") — never "Caydex Inc.", never "financial
   advisor";
 * CTA per platform, opened by ONE code-owned VALUE LINE saying what Caydex is, worded by the
   store state threaded in (prelaunch the claim-free "Caydex: AI research on public companies.",
@@ -25,10 +26,11 @@ Pinned promises (module docstring, rules/marketing.md §1, Phase 2 plan §6):
 * the X/Threads/Bluesky body budget is the platform limit minus the code-owned suffix (value line
   included, so it depends on the store state), measured the way the platform counts (X: URL = 23,
   CJK/emoji = 2), and nothing is ever sliced;
-* Batch 3 (2026-10-20): the per-FORMAT disclaimer — `disclaimer_for(video=True)` and the two short narrated
-  variants, pinned verbatim and scanned; `extra_video_caption` swaps ONLY the code-owned disclaimer of a
-  Facebook / LinkedIn / Threads caption (refusing anything else); `video=None` keeps every ai AND template
-  output byte for byte (two digests computed before Batch 3).
+* Batch 3 (2026-10-20): the per-FORMAT disclaimer — `disclaimer_for(video=True)`; `extra_video_caption` swaps ONLY
+  the code-owned disclaimer of a Facebook / LinkedIn / Threads caption (refusing anything else) — since news-v26 the
+  same one sentence and date, so the extra caption is the accepted caption; the two digests computed before Batch 3
+  and the restyle come back exactly when the old disclaimers are written back (`_as_before_news_v26`): nothing but
+  the disclaimer moved.
 
 A test marked `# BUG:` asserts the promised behaviour and fails today.
 
@@ -132,50 +134,78 @@ def test_youtube_title_carries_no_disclaimer_the_description_does():
     assert post.caption.endswith(pc.disclaimer_for("youtube_description", DATE))
 
 
+#: news-v26 (owner decision 2026-11-28: "i just want "Educational, impersonal information — not investment advice."
+#: And Date. that's all."): the ONE sentence every caption ends with (and the video's last card draws), the date after.
+_SENTENCE = "Educational, impersonal information — not investment advice."
+#: Everything a disclaimer said until news-v25 that the owner removed — none of it may come back into the code-owned
+#: disclaimer (the value line, a separate paragraph, still names the publisher: "Caydex: AI research …").
+_REMOVED_CLAUSES = ("Caydex", "not a recommendation", "not an offer", "Investing involves risk", "loss of principal",
+                    "Written with AI assistance", "AI-assisted", "Script and narration generated with AI",
+                    "narration voiced with AI", "Built by a fixed template", "Not affiliated with anyone named",
+                    "Educational only")
+
+
 @pytest.mark.parametrize("field", pc.CAPTION_FIELDS)
-def test_long_versus_short_variant_by_platform(field):
-    got = pc.disclaimer_for(field, DATE)
+@pytest.mark.parametrize("authorship", pc.AUTHORSHIPS)
+def test_news_v26_every_field_ends_with_the_one_sentence_and_the_date(field, authorship):
+    got = pc.disclaimer_for(field, DATE, authorship)
     if field == "youtube_title":
         assert got is None
-    elif field in COMPUTED:
-        assert got == pc.disclaimer_short()
-    else:
-        assert got == pc.disclaimer_long(DATE, video=field in VIDEO_FIELDS)
-
-
-def test_short_variant_is_shorter_than_long():
-    assert len(pc.disclaimer_short()) < len(pc.disclaimer_long(DATE))
+        return
+    assert got == f"{_SENTENCE} Sep 23, 2026" == pc.disclaimer_text(DATE)
+    assert pc.disclaimer_for(field, DATE, authorship, video=None) == got
+    if field != "x":                     # every field that can carry the video words it the same way
+        assert pc.disclaimer_for(field, DATE, authorship, video=True) == got
+    if field not in VIDEO_FIELDS:        # ... and a picture or text post too
+        assert pc.disclaimer_for(field, DATE, authorship, video=False) == got
 
 
 def _all_disclaimers(run_date: date):
-    return {
-        "long": pc.disclaimer_long(run_date),
-        "long_video": pc.disclaimer_long(run_date, video=True),
-        "short": pc.disclaimer_short(),
-        "card": pc.disclaimer_card(run_date),
-    }
+    """Every disclaimer the module writes since news-v26: the captions' (`disclaimer_text`, which every field's
+    `disclaimer_for` returns) and the video card's, for either authorship — the same string."""
+    return {"caption": pc.disclaimer_text(run_date), "card": pc.disclaimer_card(run_date),
+            "card_template": pc.disclaimer_card(run_date, "template")}
 
 
-@pytest.mark.parametrize("variant", ["long", "long_video", "short", "card"])
+@pytest.mark.parametrize("variant", ["caption", "card", "card_template"])
 def test_disclaimer_content(variant):
     d = _all_disclaimers(DATE)[variant]
     low = d.lower()
+    assert d == f"{_SENTENCE} Sep 23, 2026"
     assert "not investment advice" in low
-    assert re.search(r"\bAI\b", d), "AI disclosure missing"
-    assert pc.PUBLISHER in d
+    for gone in _REMOVED_CLAUSES:
+        assert gone.casefold() not in d.casefold(), gone
+    assert not re.search(r"\bAI\b", d)
     for banned in ("financial advisor", "financial adviser", "investment advisor",
                    "investment adviser"):
         assert banned not in low
     assert not re.search(r"caydex,?\s+inc", low)
 
 
+def test_news_v26_the_disclaimer_refuses_a_datetime_or_a_non_date():
+    from datetime import datetime
+
+    for junk in (datetime(2026, 9, 23, 12, 0), "2026-09-23", None, 20260923):
+        with pytest.raises(ValueError, match="run_date"):
+            pc.disclaimer_text(junk)
+        with pytest.raises(ValueError, match="run_date"):
+            pc.disclaimer_card(junk)
+
+
 def test_publisher_is_caydex():
     assert pc.PUBLISHER == "Caydex"
 
 
-def test_video_and_text_disclose_ai_differently():
-    assert "narration generated with AI" in pc.disclaimer_long(DATE, video=True)
-    assert "Written with AI assistance" in pc.disclaimer_long(DATE, video=False)
+def test_news_v26_video_and_text_share_the_one_disclaimer():
+    """Until news-v25 a narrated video said "Script and narration generated with AI" and a text post "Written with AI
+    assistance"; since the owner's decision both end with the one sentence and the date, and the AI disclosure is
+    the platforms' own flag (`made_with_ai`, unchanged — owner: "Keep them on (Recommended)")."""
+    for field in pc.EXTRA_VIDEO_FIELDS:
+        assert pc.disclaimer_for(field, DATE, video=True) == pc.disclaimer_for(field, DATE, video=False)
+    for field in VIDEO_FIELDS:
+        assert pc.disclaimer_for(field, DATE) == pc.disclaimer_text(DATE)
+    assert pc.made_with_ai("ai", "text") and pc.made_with_ai("ai", "video") and pc.made_with_ai("template", "video")
+    assert not pc.made_with_ai("template", "text") and not pc.made_with_ai("template", "image")
 
 
 @pytest.mark.parametrize("run_date, label", [
@@ -184,8 +214,9 @@ def test_video_and_text_disclose_ai_differently():
     (date(2028, 2, 29), "Feb 29, 2028"),
 ])
 def test_dated_variants_carry_the_run_date(run_date, label):
-    assert label in pc.disclaimer_long(run_date)
-    assert label in pc.disclaimer_card(run_date)
+    assert pc.disclaimer_text(run_date) == f"{_SENTENCE} {label}"
+    assert pc.disclaimer_card(run_date) == pc.disclaimer_card(run_date, "template") == f"{_SENTENCE} {label}"
+    assert pc.end_card_date(run_date) == label
 
 
 def test_a_caption_checked_against_another_date_fails():
@@ -257,16 +288,19 @@ def test_x_is_link_free_unless_allowed(state):
 
 
 @pytest.mark.parametrize("state", STATES)
-def test_youtube_title_has_no_cta_and_the_description_carries_the_search_line_never_a_link(state):
+def test_youtube_title_has_no_cta_and_the_description_carries_the_store_line_never_a_link(state):
     """Owner decision 6 (2026-10-15): a Shorts description link cannot be tapped, so the description
-    says what to search for instead — while the app is on the store (live / preorder) the claim-free
-    product line, then the search line, which says where on its own (review F7, 2026-10-16: the live /
-    pre-order value line before it said "on the App Store" twice); in prelaunch (an unset or mistyped
-    store URL) the value line alone, which is the product line."""
+    says where to get the app instead — while the app is on the store (live / preorder) the claim-free
+    product line, then the store line, which says where on its own (review F7, 2026-10-16: the live /
+    pre-order value line before it said "on the App Store" twice): news-v26 (owner 2026-12-03, "change the
+    YouTube description and first comment too") "Download Caydex on the App Store." live, "Search Caydex on
+    the App Store." during a pre-order (it cannot be downloaded); in prelaunch (an unset or mistyped store
+    URL) the value line alone, which is the product line."""
     assert pc.cta_for("youtube_title", store_state=state) is None
     assert pc.cta_for("youtube_title", allow_x_url=True, store_state=state) is None
-    expected = (pc.value_line(state) if state == pc.STORE_PRELAUNCH
-                else "Caydex: AI research on public companies. Search Caydex on the App Store.")
+    expected = {"prelaunch": pc.value_line(state),
+                "preorder": "Caydex: AI research on public companies. Search Caydex on the App Store.",
+                "live": "Caydex: AI research on public companies. Download Caydex on the App Store."}[state]
     for allow in (False, True):
         cta = pc.cta_for("youtube_description", allow_x_url=allow, store_state=state)
         assert cta == expected
@@ -395,13 +429,15 @@ _CTA_TAILS = {
     "linkedin": (" Learn more: https://caydexinvest.com/go/linkedin",) * 2,
 }
 #: The YouTube description's whole CTA per state, with no link (owner decision 6, 2026-10-15): while the
-#: app is on the store (live / preorder) the claim-free product line + the search line — the search line
+#: app is on the store (live / preorder) the claim-free product line + the store line — the store line
 #: alone says where, so "on the App Store" is said ONCE (review F7, 2026-10-16: the value line before it
-#: said it too) — and in prelaunch the value line alone (the product line), with no search line.
+#: said it too) — and in prelaunch the value line alone (the product line), with no store line. news-v26
+#: (owner 2026-12-03, "change the YouTube description and first comment too"): "Download …" live; a
+#: pre-order keeps "Search …".
 _YOUTUBE_CTA_GOLDEN = {
     "prelaunch": "Caydex: AI research on public companies.",
     "preorder": "Caydex: AI research on public companies. Search Caydex on the App Store.",
-    "live": "Caydex: AI research on public companies. Search Caydex on the App Store.",
+    "live": "Caydex: AI research on public companies. Download Caydex on the App Store.",
 }
 
 
@@ -481,100 +517,154 @@ def test_every_value_line_scans_clean_under_every_items_own_settings(state):
         assert [(v.code, v.detail) for v in got] == _VALUE_SCAN[state], (state, item.key)
 
 
-# ── the search line: what to search for where a link cannot be tapped (2026-10-15) ────────────
+# ── the store line: what to do on the App Store where a link cannot be tapped (2026-10-15; 2026-12-03) ─
 #
 # Code-owned copy like the value line, carried in two places and only while the store state is live or
 # preorder: the YouTube description's CTA (a Shorts description link cannot be tapped) and the automatic
 # first comment `create_posts` stamps for the Upload-Post platforms the owner lists. Nothing scans
 # either at runtime — these tests are its only guard.
+#
+# news-v26 (owner 2026-12-03: "change the YouTube description and first comment too"): the LIVE store line
+# is "Download Caydex on the App Store." — the end card's live voice line, ONE constant (DOWNLOAD_LINE). The
+# PRE-ORDER store line stays "Search Caydex on the App Store." (owner decision 6, 2026-10-15). The owner's
+# wording rule (never "now", "available", "download" or "free") is overridden for the live line ONLY, for
+# the word "download" ONLY; the value line and the search line keep it whole.
 
 #: Owner wording (decision 6, 2026-10-15; never "now", "available", "download" or "free"). Changing it
 #: must be a deliberate edit HERE, and the new line must pass the scans below unchanged.
 _SEARCH_GOLDEN = "Search Caydex on the App Store."
-#: What the public-copy scan may find in it: the brand, and nothing else, in every mode.
-_SEARCH_SCAN = [("brand_mention", "caydex")]
+#: Owner wording (news-v26, 2026-12-03: "change the YouTube description and first comment too").
+_DOWNLOAD_GOLDEN = "Download Caydex on the App Store."
+_STORE_GOLDEN = {"live": _DOWNLOAD_GOLDEN, "preorder": _SEARCH_GOLDEN, "prelaunch": None}
+#: What the public-copy scan may find in each store line, in every mode: the brand — and, in the LIVE line
+#: only, the word "download" (`compliance.BRAND_TERMS`, which keeps a MODEL "download" out of every body);
+#: this code-owned line is the one place allowed to say it (the owner's override). Nothing else.
+_STORE_SCAN = {
+    _SEARCH_GOLDEN: [("brand_mention", "caydex")],
+    _DOWNLOAD_GOLDEN: [("brand_mention", "download"), ("brand_mention", "caydex")],
+}
+#: The owner's override, word by word: the one denylist word each store line may say.
+_STORE_DENYLIST_OVERRIDE = {_SEARCH_GOLDEN: (), _DOWNLOAD_GOLDEN: ("download",)}
 
 
-def test_the_search_line_is_pinned_verbatim():
+def _denylist_for(line: str):
+    return tuple(w for w in _VALUE_DENYLIST if w not in _STORE_DENYLIST_OVERRIDE[line])
+
+
+def test_the_store_lines_are_pinned_verbatim():
     assert pc.SEARCH_LINE == _SEARCH_GOLDEN
-    assert pc.SEARCH_LINE_STATES == (pc.STORE_PREORDER, pc.STORE_LIVE)
+    assert pc.DOWNLOAD_LINE == _DOWNLOAD_GOLDEN
+    assert pc.STORE_LINES == {pc.STORE_PREORDER: _SEARCH_GOLDEN, pc.STORE_LIVE: _DOWNLOAD_GOLDEN}
+    assert pc.STORE_LINE_STATES == (pc.STORE_PREORDER, pc.STORE_LIVE) == tuple(pc.STORE_LINES)
+    # ONE constant, never two spellings: the live store line IS the end card's live voice line.
+    assert pc.END_CARD_VOICE[pc.STORE_LIVE] is pc.DOWNLOAD_LINE
+    # The override is the live line's alone: the other three denylist checks keep "download".
+    assert "download" in _VALUE_DENYLIST and _STORE_DENYLIST_OVERRIDE[_SEARCH_GOLDEN] == ()
 
 
-@pytest.mark.parametrize("state, expected", [
-    ("live", _SEARCH_GOLDEN), ("preorder", _SEARCH_GOLDEN), ("prelaunch", None),
-])
-def test_the_search_line_rides_only_while_the_app_is_on_the_store(state, expected):
-    assert pc.search_line(state) == expected
-    assert pc.search_line(store_state=state) == expected
+def test_the_old_search_line_api_is_gone():
+    """news-v26 renamed the per-state lookup: a caller still asking for `search_line` would quietly keep
+    "Search …" on a live day, so the old names must not exist (an AttributeError at import, never a drift)."""
+    assert not hasattr(pc, "search_line")
+    assert not hasattr(pc, "SEARCH_LINE_STATES")
+
+
+@pytest.mark.parametrize("state, expected", list(_STORE_GOLDEN.items()))
+def test_the_store_line_rides_only_while_the_app_is_on_the_store(state, expected):
+    assert pc.store_line(state) == expected
+    assert pc.store_line(store_state=state) == expected
 
 
 @pytest.mark.parametrize("junk", [None, "", "LIVE", " live", "live\n", "Preorder", "pre-order", "available",
                                   1, True, 0, b"live", ["live"], {"live": 1}, 1.5])
-def test_an_unknown_store_state_never_carries_the_search_line(junk):
+def test_an_unknown_store_state_never_carries_a_store_line(junk):
     """Anything but the three exact names reads as prelaunch — the state that claims least — so no
-    search line, in the CTA or as a comment; never a raise (a list or dict must not reach a lookup)."""
-    assert pc.search_line(junk) is None
-    assert pc.search_line() is None
+    store line, in the CTA or as a comment; never a raise (a list or dict must not reach a lookup)."""
+    assert pc.store_line(junk) is None
+    assert pc.store_line() is None
     assert pc.cta_for("youtube_description", store_state=junk) == _VALUE_GOLDEN["prelaunch"]
 
 
+@pytest.mark.parametrize("line", [_SEARCH_GOLDEN, _DOWNLOAD_GOLDEN])
 @pytest.mark.parametrize("kw", [dict(allow_emoji=True), dict(allow_emoji=False, strict_instruments=True),
                                 dict(allow_emoji=False, strict_instruments=False)])
-def test_the_search_line_passes_the_public_copy_scan(kw):
-    line = pc.SEARCH_LINE
-    assert [(v.code, v.detail) for v in scan_text("f", clean(line), **kw)] == _SEARCH_SCAN
+def test_the_store_lines_pass_the_public_copy_scan(line, kw):
+    assert [(v.code, v.detail) for v in scan_text("f", clean(line), **kw)] == _STORE_SCAN[line]
     assert clean(line) == line                       # what is stored is what was pinned
     assert not re.search(r"[0-9%$]", line)           # no number, no price, no percentage
     assert pc.x_link_tokens(line) == [] and "http" not in line and "/" not in line
     assert not any(c in line for c in pc.FORBIDDEN_CHARS["youtube_title"])
     assert line.count("\n") == 0 and line == line.strip()
+    assert not contains_banned_copy(line) and not contains_forecast(line)
     low = line.lower()
-    for word in _VALUE_DENYLIST:
+    for word in _denylist_for(line):
         assert not re.search(rf"(?<![a-z]){re.escape(word)}", low), word
     # As an automatic first comment it must fit the tightest comment limit of the platforms that can
     # carry one (schemas.FIRST_COMMENT_PLATFORMS): TikTok's 150 characters.
     assert len(line) <= 150
 
 
-def test_the_search_line_scans_clean_under_every_items_own_settings():
+@pytest.mark.parametrize("line", [_SEARCH_GOLDEN, _DOWNLOAD_GOLDEN])
+def test_the_store_lines_scan_clean_under_every_items_own_settings(line):
     """It rides on EVERY item's YouTube description and first comments, so it must pass the scan
     exactly as a body of that item would be scanned (the item's strict-instrument mode, company terms
     and fact-sheet words) — see the value line's twin above."""
     from app.services.marketing import content_pool
 
-    line = clean(pc.SEARCH_LINE)
+    text = clean(line)
     items = [content_pool.get_item(k) for k in content_pool.eligible_keys()]
     assert len(items) >= 30 and any(i.company_terms for i in items)   # anti-vacuity
     for item in items:
-        got = scan_text("x", line, allow_emoji=True,
+        got = scan_text("x", text, allow_emoji=True,
                         strict_instruments=content_pool.strict_instruments(item.kind),
                         company_terms=item.company_terms, sheet_words=item.grounding.tokens)
-        assert [(v.code, v.detail) for v in got] == _SEARCH_SCAN, item.key
+        assert [(v.code, v.detail) for v in got] == _STORE_SCAN[line], item.key
+
+
+@pytest.mark.parametrize("body", [
+    "Download it on the App Store.",
+    "You can download Caydex on the App Store.",
+    "Download the app on the App Store today.",
+    "The app is free to download on the App Store.",
+    "DOWNLOAD Caydex now.",
+])
+@pytest.mark.parametrize("kw", [dict(allow_emoji=True), dict(allow_emoji=False, strict_instruments=True),
+                                dict(allow_emoji=False, strict_instruments=False)])
+def test_a_model_body_saying_download_is_still_refused(body, kw):
+    """The owner's override is for the CODE-OWNED live store line only. A model body that tells the reader
+    to download the app is still a `brand_mention` (`compliance.BRAND_TERMS`) in every scan mode — the
+    writer never sees a store line, and nothing about news-v26 loosened the body scan."""
+    codes = [(v.code, v.detail) for v in scan_text("f", clean(body), **kw)]
+    assert ("brand_mention", "download") in codes, body
 
 
 @pytest.mark.parametrize("state", STATES)
 @pytest.mark.parametrize("allow_x_url", [False, True])
 @pytest.mark.parametrize("authorship", ["ai", "template"])
 @pytest.mark.parametrize("category", ["blueprints", "foundation", "unknown-category", "news:ceo_buys"])
-def test_the_composed_youtube_description_carries_the_search_line_and_no_link(state, allow_x_url, authorship,
-                                                                             category):
+def test_the_composed_youtube_description_carries_the_store_line_and_no_link(state, allow_x_url, authorship,
+                                                                            category):
     post = pc.compose("youtube", BODIES, category=category, run_date=DATE, allow_x_url=allow_x_url,
                       store_state=state, authorship=authorship)
     caption = post.caption
     assert pc.x_link_tokens(caption) == [] and "caydexinvest" not in caption and "/go/" not in caption
     assert not pc.carries_go_link("youtube", caption)
-    assert caption.count(pc.SEARCH_LINE) == (0 if state == pc.STORE_PRELAUNCH else 1)
+    want = _STORE_GOLDEN[state]
+    for line in (_SEARCH_GOLDEN, _DOWNLOAD_GOLDEN):   # its OWN state's line once, the other never
+        assert caption.count(line) == (1 if line == want else 0), (state, line)
     disc = pc.disclaimer_for("youtube_description", DATE, authorship)
-    if state != pc.STORE_PRELAUNCH:   # right after the claim-free product line, before the disclaimer
-        assert f"\n\n{pc.PRODUCT_LINE} {pc.SEARCH_LINE}\n\n{disc}" in caption
-    else:                             # the value line (the product line) alone, then the disclaimer
+    if want is not None:   # right after the claim-free product line, before the disclaimer
+        assert f"\n\n{pc.PRODUCT_LINE} {want}\n\n{disc}" in caption
+    else:                  # the value line (the product line) alone, then the disclaimer
         assert f"\n\n{pc.value_line(state)}\n\n{disc}" in caption
     assert caption.endswith(disc)
     # Review F7 (2026-10-16): "App Store" once while the app is on the store (BODIES never name it), never
-    # in prelaunch; and no store-claiming value line — the search line alone says where.
+    # in prelaunch; and no store-claiming value line — the store line alone says where.
     assert caption.count("App Store") == (0 if state == pc.STORE_PRELAUNCH else 1)
     assert pc.value_line(pc.STORE_LIVE) not in caption and pc.value_line(pc.STORE_PREORDER) not in caption
     assert "pre-order" not in caption.lower() and caption.count(pc.VALUE_PRODUCT) == 1
+    # "download" only in the LIVE description, only inside its store line (BODIES never say it).
+    assert caption.lower().count("download") == (1 if state == pc.STORE_LIVE else 0)
     assert pc.check_composed(post, DATE, authorship) == []
 
 
@@ -597,7 +687,9 @@ def test_the_youtube_cta_says_where_once_whatever_the_body_says(state, authorshi
     assert post.caption.startswith(body + "\n\n")
     suffix = post.caption[len(body):]
     on_store = state != pc.STORE_PRELAUNCH
-    assert suffix.count("App Store") == suffix.count(pc.SEARCH_LINE) == (1 if on_store else 0)
+    want = pc.store_line(state)
+    assert suffix.count("App Store") == (1 if on_store else 0)
+    assert (suffix.count(want) if want else 0) == (1 if on_store else 0)
     assert suffix.count(pc.VALUE_PRODUCT) == suffix.count(pc.PRODUCT_LINE) == 1
     assert pc.value_line(pc.STORE_LIVE) not in suffix and pc.value_line(pc.STORE_PREORDER) not in suffix
     assert pc.x_link_tokens(suffix) == [] and not pc.carries_go_link("youtube", post.caption)
@@ -605,22 +697,24 @@ def test_the_youtube_cta_says_where_once_whatever_the_body_says(state, authorshi
 
 
 #: What the public-copy scan finds in the YouTube description's WHOLE CTA, read as one text exactly as it
-#: is published (review F7, 2026-10-16): the brand — once per "Caydex" — and nothing else, in every mode;
-#: never the pre-order line's store claim, which the YouTube CTA no longer carries.
+#: is published (review F7, 2026-10-16): the brand — once per "Caydex" — and, in the LIVE CTA only, the
+#: store line's "download" (news-v26, the owner's override); never the pre-order line's store claim, which
+#: the YouTube CTA no longer carries.
 _YOUTUBE_CTA_SCAN = {
     "prelaunch": [("brand_mention", "caydex")],
     "preorder": [("brand_mention", "caydex"), ("brand_mention", "caydex")],
-    "live": [("brand_mention", "caydex"), ("brand_mention", "caydex")],
+    "live": [("brand_mention", "caydex"), ("brand_mention", "download"), ("brand_mention", "caydex")],
 }
 
 
 @pytest.mark.parametrize("state", STATES)
 def test_the_youtube_cta_says_on_the_app_store_once_and_passes_the_public_copy_scan(state):
     """Review F7 (2026-10-16): the live / pre-order YouTube description read "Caydex: AI research on public
-    companies — on the App Store. Search Caydex on the App Store." The search line says where on its own,
+    companies — on the App Store. Search Caydex on the App Store." The store line says where on its own,
     so the line before it is the claim-free product line: "App Store" once (none in prelaunch), never
     "pre-order", and the owner's wording rule (never "now", "available", "download" or "free") over the
-    WHOLE CTA, not just its parts. Scanned as one text, the way it is published."""
+    WHOLE CTA, not just its parts — minus "download" in the LIVE CTA only (news-v26, the owner's override
+    for the store line). Scanned as one text, the way it is published."""
     cta = pc.cta_for("youtube_description", store_state=state)
     assert set(_YOUTUBE_CTA_SCAN) == set(pc.STORE_STATES)
     for kw in (dict(allow_emoji=True), dict(allow_emoji=False, strict_instruments=True),
@@ -633,8 +727,11 @@ def test_the_youtube_cta_says_on_the_app_store_once_and_passes_the_public_copy_s
     assert "order" not in cta.lower() and "—" not in cta    # no store-claiming value line inside it
     assert not contains_banned_copy(cta) and not contains_forecast(cta)
     low = cta.lower()
-    for word in _VALUE_DENYLIST:
+    line = pc.store_line(state)
+    denylist = _denylist_for(line) if line else _VALUE_DENYLIST
+    for word in denylist:
         assert not re.search(rf"(?<![a-z]){re.escape(word)}", low), (state, word)
+    assert low.count("download") == (1 if state == pc.STORE_LIVE else 0)
 
 
 def test_the_youtube_cta_scans_clean_under_every_items_own_settings():
@@ -653,16 +750,22 @@ def test_the_youtube_cta_scans_clean_under_every_items_own_settings():
             assert [(v.code, v.detail) for v in got] == _YOUTUBE_CTA_SCAN[state], (state, item.key)
 
 
-def test_no_other_caption_carries_the_search_line():
-    """Only the YouTube description says it: every other platform keeps its own CTA (a /go link, or
-    "Link in bio." where captions cannot be tapped)."""
+def test_no_other_caption_carries_a_store_line():
+    """Only the YouTube description says one, and only its own state's: every other platform keeps its own
+    CTA (a /go link, or "Link in bio." where captions cannot be tapped) — news-v26 changed the YouTube
+    description's live line and nothing else."""
     for state in STATES:
         for allow in (False, True):
             for platform in pc.PLATFORMS:
-                caption = pc.compose(platform, BODIES, category="blueprints", run_date=DATE, allow_x_url=allow,
-                                     store_state=state).caption
-                assert (pc.SEARCH_LINE in caption) is (platform == "youtube" and state != pc.STORE_PRELAUNCH), \
-                    (platform, state, allow)
+                for authorship in ("ai", "template"):
+                    caption = pc.compose(platform, BODIES, category="blueprints", run_date=DATE,
+                                         allow_x_url=allow, store_state=state, authorship=authorship).caption
+                    on_yt = platform == "youtube" and state != pc.STORE_PRELAUNCH
+                    assert (pc.store_line(state) in caption if pc.store_line(state) else False) is on_yt, \
+                        (platform, state, allow)
+                    for line in (pc.SEARCH_LINE, pc.DOWNLOAD_LINE):
+                        if line != pc.store_line(state) or not on_yt:
+                            assert line not in caption, (platform, state, allow, line)
 
 
 def _parts(caption: str, body: str, line: str, disclaimer: str):
@@ -723,14 +826,14 @@ def test_an_unknown_store_state_words_as_prelaunch(junk):
 
 
 #: body_budget(field, "blueprints", DATE) per state, computed by hand from the suffix:
-#: X 280 − ("\n\n#businessstrategy" 19 + "\n\n" + line + "\n\n" + 60-char short disclaimer); the
-#: em dash weighs 1 on X. Threads 500 − (19 + 2 + line + " Learn more: " 13 + 35-char link + 62).
-#: Bluesky 300 − (2 + line + 13 + 35 + 62) — no hashtag. Lines: prelaunch 40, preorder 69, live 59.
-#: (prelaunch: X 280 − 123 = 157; Threads 500 − 171 = 329; Bluesky 300 − 152 = 148.)
+#: X 280 − ("\n\n#businessstrategy" 19 + "\n\n" + line + "\n\n" + 73-char disclaimer — news-v26, the one sentence
+#: and "Sep 23, 2026"; until news-v25 the 60-char short one); the em dashes weigh 1 on X. Threads 500 − (19 + 2 + line
+#: + " Learn more: " 13 + 35-char link + 75). Bluesky 300 − (2 + line + 13 + 35 + 75) — no hashtag. Lines: prelaunch
+#: 40, preorder 69, live 59. (prelaunch: X 280 − 136 = 144; Threads 500 − 184 = 316; Bluesky 300 − 165 = 135.)
 _BUDGET_GOLDEN = {
-    "x": {"prelaunch": 157, "preorder": 128, "live": 138},
-    "threads": {"prelaunch": 329, "preorder": 300, "live": 310},
-    "bluesky": {"prelaunch": 148, "preorder": 119, "live": 129},
+    "x": {"prelaunch": 144, "preorder": 115, "live": 125},
+    "threads": {"prelaunch": 316, "preorder": 287, "live": 297},
+    "bluesky": {"prelaunch": 135, "preorder": 106, "live": 116},
 }
 
 
@@ -996,7 +1099,7 @@ def test_missing_disclaimer_is_flagged():
 
 
 def test_duplicated_disclaimer_is_flagged():
-    body = "Echoed: " + pc.disclaimer_short()
+    body = "Echoed: " + pc.disclaimer_text(DATE)
     post = pc.compose("x", dict(BODIES, x=body), category="blueprints", run_date=DATE)
     assert "disclaimer_missing" in [v.code for v in pc.check_composed(post, DATE)]
 
@@ -1033,37 +1136,43 @@ def test_as_dict_shape():
 
 # ── the legal text is pinned verbatim ────────────────────────────────────────
 
-#: Golden values for DATE. Changing the legal text must be a deliberate edit HERE (and, for the
-#: risk sentence, in the landing page's `_DISCLAIMER` in test_marketing_smart_link.py, so the
-#: page and the posts stay consistent). Do NOT add the risk / "not a recommendation" clauses to
-#: the short variant: X/Threads/Bluesky omit them on purpose, and every character there comes
-#: out of the X body budget.
+#: Golden values for DATE. Changing the legal text must be a deliberate edit HERE. news-v26 (owner 2026-11-28): ONE
+#: sentence and the date, on every caption and the video card. The landing page keeps its own `_DISCLAIMER`
+#: (test_marketing_smart_link.py): it is not a caption and the owner's decision did not name it.
 _GOLDEN = {
-    "long": ("Caydex · Educational, impersonal information — not investment advice, not a "
-             "recommendation, not an offer. Investing involves risk, including loss of principal. "
-             "Written with AI assistance. Sep 23, 2026."),
-    "long_video": ("Caydex · Educational, impersonal information — not investment advice, not a "
-                   "recommendation, not an offer. Investing involves risk, including loss of "
-                   "principal. Script and narration generated with AI. Sep 23, 2026."),
-    "card": ("Educational, impersonal information — not investment advice. Investing involves "
-             "risk. Script and narration generated with AI. Caydex · Sep 23, 2026"),
-    "short": "Educational only, not investment advice. AI-assisted. Caydex",
+    "caption": "Educational, impersonal information — not investment advice. Sep 23, 2026",
+    "card": "Educational, impersonal information — not investment advice. Sep 23, 2026",
+    "card_template": "Educational, impersonal information — not investment advice. Sep 23, 2026",
 }
 
 
 @pytest.mark.parametrize("variant", sorted(_GOLDEN))
 def test_disclaimer_wording_is_pinned_verbatim(variant):
     assert _all_disclaimers(DATE)[variant] == _GOLDEN[variant]
+    assert pc.DISCLAIMER_SENTENCE == _SENTENCE == pc.END_CARD_NOTE
 
 
-@pytest.mark.parametrize("variant", ["long", "long_video", "card"])
-def test_the_risk_warning_is_in_every_long_disclaimer_and_the_video_card(variant):
-    assert "Investing involves risk" in _all_disclaimers(DATE)[variant]
-
-
-@pytest.mark.parametrize("variant", ["long", "long_video"])
-def test_the_long_disclaimer_says_not_a_recommendation_not_an_offer(variant):
-    assert "not a recommendation, not an offer" in _all_disclaimers(DATE)[variant]
+@pytest.mark.parametrize("platform", pc.PLATFORMS)
+@pytest.mark.parametrize("authorship", pc.AUTHORSHIPS)
+@pytest.mark.parametrize("state", STATES)
+@pytest.mark.parametrize("allow_x_url", [False, True])
+def test_news_v26_every_composed_caption_ends_with_the_one_disclaimer_paragraph(platform, authorship, state,
+                                                                                 allow_x_url):
+    """The caption's LAST paragraph is exactly the one sentence and the date — no "Caydex ·", no risk or "not a
+    recommendation" clause, no AI or template line, no non-affiliation line — and everything above it is the body,
+    the curated tags and the value line + CTA, exactly as `hashtags_for` / `cta_for` write them."""
+    field = _field(platform)
+    category = "news:thirteen_f" if authorship == "template" else "blueprints"
+    post = pc.compose(platform, BODIES, category=category, run_date=DATE, allow_x_url=allow_x_url,
+                      store_state=state, authorship=authorship)
+    head, tail = post.caption.rsplit("\n\n", 1)
+    assert tail == _GOLDEN["caption"]
+    parts = [BODIES[field]] + ([" ".join(t)] if (t := pc.hashtags_for(field, category)) else [])
+    parts.append(pc.cta_for(field, allow_x_url=allow_x_url, store_state=state))
+    assert head == "\n\n".join(parts)
+    for gone in _REMOVED_CLAUSES[1:]:
+        assert gone.casefold() not in post.caption.casefold(), gone
+    assert pc.check_composed(post, DATE, authorship) == []
 
 
 # ── characters an outlet refuses (YouTube: '<', '>' anywhere; a title is one line) ──
@@ -1165,11 +1274,12 @@ def test_every_budget_plus_its_suffix_fits_the_platform_and_never_hits_the_floor
 
 def test_the_tightest_computed_budget_is_the_measured_one():
     """Pins the worst margin the design measured: preorder (the longest line) with X URLs on, in the
-    category with the longest hashtag (mastery) — 102, still 22 above _MIN_BODY."""
+    category with the longest hashtag (mastery) — 89 since news-v26 (the one-sentence disclaimer is 13 characters
+    longer than the old short one; 102 before), still 9 above _MIN_BODY."""
     worst = min(pc.body_budget(f, c, DATE, allow_x_url=a, store_state=s)
                 for f in COMPUTED for c in _eligible_categories() for a in (False, True) for s in STATES)
-    assert worst == 102 == pc.body_budget("x", "mastery", DATE, allow_x_url=True, store_state=pc.STORE_PREORDER)
-    assert worst - pc._MIN_BODY == 22
+    assert worst == 89 == pc.body_budget("x", "mastery", DATE, allow_x_url=True, store_state=pc.STORE_PREORDER)
+    assert worst - pc._MIN_BODY == 9
 
 
 # ── X counts a bare domain as a URL (defence in depth; content-A handoff) ─────
@@ -1322,10 +1432,10 @@ def test_the_image_footer_is_pinned_verbatim(run_date):
     assert pc.IMAGE_FOOTER_HEAD == "Not investment advice"
 
 
-def test_the_lesson_picture_footer_is_the_short_line_and_the_caption_keeps_the_ai_line():
-    """The restyle moved the AI line, the date and the brand OFF the picture only: the lesson's captions still say
-    "Written with AI assistance" / "AI-assisted" with the date and the publisher, and nothing on the picture is
-    narrated or a claim."""
+def test_the_lesson_picture_footer_is_the_short_line_and_the_caption_ends_with_the_one_sentence():
+    """The restyle moved the AI line, the date and the brand OFF the picture; since news-v26 (owner 2026-11-28) the
+    captions end with the one sentence and the date (no AI line either — the platform flags carry it), and nothing
+    on the picture is narrated or a claim."""
     footer = pc.image_footer(DATE)
     low = footer.lower()
     assert footer == "Not investment advice"
@@ -1333,9 +1443,9 @@ def test_the_lesson_picture_footer_is_the_short_line_and_the_caption_keeps_the_a
     assert "narrat" not in low and "voice" not in low
     for banned in ("financial advisor", "financial adviser", "investment advisor", "investment adviser"):
         assert banned not in low
-    # ... and every caption disclaimer still carries what left the picture
-    assert "Written with AI assistance" in pc.disclaimer_long(DATE) and "Sep 23, 2026" in pc.disclaimer_long(DATE)
-    assert "AI-assisted" in pc.disclaimer_short() and pc.disclaimer_short().endswith(pc.PUBLISHER)
+    # ... and every caption ends with the one sentence and the run's date
+    for field in pc.CAPTION_FIELDS:
+        assert pc.disclaimer_for(field, DATE) in (None, f"{_SENTENCE} Sep 23, 2026"), field
 
 
 @pytest.mark.parametrize("authorship", ["template", "AI", "Ai", "", "human", None, 1, "ai "])
@@ -1346,7 +1456,12 @@ def test_the_image_footer_refuses_any_authorship_but_ai(authorship):
         pc.image_footer(DATE, authorship)
 
 
-#: What the public-copy scan finds in the caption's SHORT disclaimer (and, until the restyle, in the picture footer):
+#: What the public-copy scan finds in the one disclaimer of news-v26 (the sentence and the date): its own "investment
+#: advice", nothing else — no brand, no purpose label ("Educational, impersonal information" is not "educational
+#: only"), no date word a rule reads.
+_DISCLAIMER_SCAN = [("banned_phrase", "investment advice"), ("code_owned", "advice")]
+#: What the public-copy scan found in the caption's SHORT disclaimer until news-v25 (and, until the restyle, in the
+#: picture footer) — still the reading of every "Educational only" label (the theme and footer tests below):
 #: the disclaimer's own "investment advice" and "Educational only" (2026-10-31: the purpose label is the notice's
 #: job, so model text that writes it is `code_owned` — this pin is the proof the row matches the notice's own
 #: wording), the brand, and nothing else.
@@ -1365,8 +1480,8 @@ def test_the_image_footer_passes_the_public_copy_scan(run_date):
     for kw in ({"allow_emoji": True}, {"allow_emoji": False, "strict_instruments": True},
                {"allow_emoji": False, "strict_instruments": False}):
         assert [(v.code, v.detail) for v in scan_text("f", clean(footer), **kw)] == _SHORT_FOOTER_SCAN, kw
-    # Anti-vacuity: the scan reads the caption disclaimer the same way it always did.
-    assert [(v.code, v.detail) for v in scan_text("f", clean(pc.disclaimer_short()))] == _FOOTER_SCAN
+    # Anti-vacuity: the scan reads the caption disclaimer (news-v26: the one sentence and the date) the same way.
+    assert [(v.code, v.detail) for v in scan_text("f", clean(pc.disclaimer_text(DATE)))] == _DISCLAIMER_SCAN
     assert clean(footer) == footer                    # what is stored is what was pinned
     assert not re.search(r"[%$]", footer)             # no price, no percentage
     assert pc.x_link_tokens(footer) == []             # no link
@@ -1395,10 +1510,11 @@ def test_the_image_footer_scans_like_a_disclaimer_under_every_items_own_settings
 # ── authorship (drop 2, contract D8; owner decision 4 of 2026-10-09) ─────────────────────────────
 #
 # "ai" is the class-A lesson writer — every call above uses the default. "template" is the
-# code-owned news templates of classes C/F: their copy says a fixed template built it from public
-# data and never claims an AI wrote it; a narrated video discloses its AI voice; the non-affiliation
-# line rides on every template disclaimer, card and footer. Nothing scans this copy at runtime, so
-# these tests are its only guard.
+# code-owned news templates of classes C/F. Until news-v25 their disclaimers said a fixed template built
+# the words from public data, a narrated video disclosed its AI voice and the non-affiliation line rode on
+# every one; since news-v26 (owner 2026-11-28) both authorships end with the same one sentence and date,
+# and a template caption that SAYS an AI wrote it is still an authorship mismatch. Nothing scans this copy
+# at runtime, so these tests are its only guard.
 
 import hashlib  # noqa: E402
 
@@ -1419,13 +1535,14 @@ def _ai_outputs(**kw):
     their violations (clean and broken bodies, the right and a wrong date)."""
     rows = []
     for d in (date(2026, 9, 23), date(2027, 1, 5), date(2028, 2, 29)):
-        rows.append(["long", str(d), pc.disclaimer_long(d, **kw)])
-        rows.append(["long_video", str(d), pc.disclaimer_long(d, video=True, **kw)])
+        # news-v26: the roles the old long / long-video disclaimers and card played, as the module words them now
+        rows.append(["long", str(d), pc.disclaimer_for("facebook", d, **kw)])
+        rows.append(["long_video", str(d), pc.disclaimer_for("tiktok", d, **kw)])
         rows.append(["card", str(d), pc.disclaimer_card(d, **kw)])
         rows.append(["footer", str(d), pc.image_footer(d, **kw)])
         for field in pc.CAPTION_FIELDS:
             rows.append(["disclaimer_for", field, str(d), pc.disclaimer_for(field, d, **kw)])
-    rows.append(["short", pc.disclaimer_short(**kw)])
+    rows.append(["short", pc.disclaimer_for("x", DATE, **kw)])
     bad_bodies = dict(BODIES, youtube_title="Price > value\nnow", x="a" * 300,
                       youtube_description="Patience > timing.")
     for category in CATEGORIES + HOSTILE_CATEGORIES:
@@ -1468,8 +1585,148 @@ _AI_DIGEST_SEARCH_LINE = "cee49707caa89f7c33955dc18ecb489951ce66f2c1dcc1732ac20f
 #: footer is the short line ("Not investment advice"). `_as_before_the_restyle` writes the old footer back and must
 #: reproduce `_AI_DIGEST_SEARCH_LINE` exactly, so no caption, disclaimer, budget or suffix moved.
 _AI_DIGEST_RESTYLE = "1031cb8dfe49de808d954d2a335d9ce6107850253b57932228955856a85b7101"
+#: …and since news-v26 (owner 2026-11-28: "i just want "Educational, impersonal information — not investment
+#: advice." And Date. that's all.") — the ONE deliberate change: every disclaimer is the one sentence and the date.
+#: `_as_before_news_v26` writes the old disclaimers back (and with them what they moved: the X / Threads / Bluesky
+#: budgets, an over-limit count, and the date check of the once-undated short form) and must reproduce
+#: `_AI_DIGEST_RESTYLE` exactly, so nothing else — no body, tag, value line, CTA, footer or other verdict — moved.
+_AI_DIGEST_NEWS_V26 = "e2e8d749fdc87c6edba16f13cdac9699ae6e6de67b5ba5de10f91323e8f12e6b"
+#: …and since slice 4 of news-v26 (owner 2026-12-03: "change the YouTube description and first comment too") — the
+#: ONE deliberate change: the LIVE YouTube description's store line says "Download Caydex on the App Store." (the
+#: end card's live voice line, `post_copy.DOWNLOAD_LINE`). `_as_before_the_download_line` writes "Search …" back on
+#: exactly the live YouTube-description rows and must reproduce `_AI_DIGEST_NEWS_V26` exactly, so nothing else — no
+#: body, budget, other platform's caption, pre-order line, disclaimer or verdict — moved.
+_AI_DIGEST_DOWNLOAD_LINE = "942f1e3f27884e9f8379376c24056a6e358a59943bf5a90190555ebe56dd82d6"
+
+_LEGACY_RISK = ("Caydex · Educational, impersonal information — not investment advice, not a recommendation, not an "
+                "offer. Investing involves risk, including loss of principal. ")
+#: Every disclaimer the module wrote until news-v25, per (authorship, role); "{d}" is the run date's label. The
+#: write-back's source — and the record of what the owner removed.
+_LEGACY = {
+    ("ai", "long"): _LEGACY_RISK + "Written with AI assistance. {d}.",
+    ("ai", "long_video"): _LEGACY_RISK + "Script and narration generated with AI. {d}.",
+    ("ai", "short"): "Educational only, not investment advice. AI-assisted. Caydex",
+    ("ai", "card"): ("Educational, impersonal information — not investment advice. Investing involves risk. Script and "
+                     "narration generated with AI. Caydex · {d}"),
+    ("template", "long"): _LEGACY_RISK + ("Built by a fixed template from public data. Not affiliated with anyone "
+                                          "named. {d}."),
+    ("template", "long_video"): (_LEGACY_RISK + "Built by a fixed template from public data; narration voiced with AI. "
+                                 "Not affiliated with anyone named. {d}."),
+    ("template", "short"): "Educational only, not investment advice. Not affiliated with anyone named. Caydex",
+    ("template", "card"): ("Educational, impersonal information — not investment advice. Investing involves risk. Built "
+                           "by a fixed template from public data; narration voiced with AI. Not affiliated with anyone "
+                           "named. Caydex · {d}"),
+}
+
+
+def _label(d: date) -> str:
+    return f"{d:%b} {d.day}, {d.year}"
+
+
+def _legacy_for(field: str, d: date, authorship: str) -> Optional[str]:
+    """What `disclaimer_for(field, d, authorship)` returned until news-v25 (video=None): the short form on X / Threads
+    / Bluesky, the narrated long form on the video platforms, the long form elsewhere, none on the YouTube title."""
+    if field == "youtube_title":
+        return None
+    role = "short" if field in COMPUTED else "long_video" if field in VIDEO_FIELDS else "long"
+    return _LEGACY[(authorship, role)].format(d=_label(d))
+
+
+def _swap_tail(text: str, new: str, old: str) -> str:
+    assert text.endswith(new) and text.count(new) == 1, text[-120:]
+    return text[:len(text) - len(new)] + old
+
+
+def _as_before_news_v26(rows, authorship: str):
+    """A deep copy of `_ai_outputs()` / `_template_outputs()` rows with every news-v26 disclaimer written back as
+    news-v25 wrote it — and what the disclaimer's length and form moved with it: the X / Threads / Bluesky budget (the
+    module's own rule, `max(_MIN_BODY, LIMIT − measured suffix)`, over the written-back suffix), the count in an
+    over-limit verdict, and the wrong-date `disclaimer_missing` verdict of an X / Threads / Bluesky caption (the old
+    short form carried no date). Returns (rows, how many rows it touched)."""
+    out, touched = json.loads(json.dumps(rows, ensure_ascii=False)), 0
+    new = pc.disclaimer_text(DATE)
+    for row in out:
+        kind = row[0]
+        if kind in ("long", "long_video", "card"):
+            d = date.fromisoformat(row[1])
+            assert row[2] == pc.disclaimer_text(d), row
+            row[2] = _LEGACY[(authorship, kind)].format(d=_label(d))
+        elif kind == "short":
+            assert row[1] == new, row
+            row[1] = _LEGACY[(authorship, "short")]
+        elif kind == "disclaimer_for":
+            if row[3] is None:
+                continue
+            row[3] = _legacy_for(row[1], date.fromisoformat(row[2]), authorship)
+        elif kind == "budget":
+            _kind, category, state, allow, field, _budget = row
+            if field not in COMPUTED:
+                continue
+            suffix = pc._suffix(field, category, DATE, allow, state, authorship=authorship)
+            old_suffix = _swap_tail(suffix, new, _legacy_for(field, DATE, authorship))
+            row[5] = max(pc._MIN_BODY, pc.LIMITS[field] - pc.measured_length(field, old_suffix))
+        elif kind == "suffix":
+            field = row[4]
+            if field == "youtube_title":
+                continue
+            row[5] = _swap_tail(row[5], new, _legacy_for(field, DATE, authorship))
+        elif kind == "compose":
+            platform, post = row[4], row[5]
+            field = _field(platform)
+            old = _legacy_for(field, DATE, authorship)
+            post["caption"] = _swap_tail(post["caption"], new, old)
+            verdicts = []
+            for v in row[6]:
+                if v["code"] == "disclaimer_missing" and field in COMPUTED:
+                    continue                    # the old short form had no date to miss
+                m = re.fullmatch(r"([0-9]+) > ([0-9]+)", v["detail"]) if v["code"] == "over_platform_limit" else None
+                if m is not None:
+                    n = int(m.group(1)) - pc.measured_length(field, new) + pc.measured_length(field, old)
+                    v = {**v, "detail": f"{n} > {m.group(2)}"}
+                verdicts.append(v)
+            row[6] = verdicts
+        else:
+            continue
+        touched += 1
+    return out, touched
 #: What the YouTube-description CTA said after the value line before 2026-10-15.
 _OLD_YOUTUBE_TAIL = " Learn more: https://caydexinvest.com/go/youtube"
+
+
+def _search_era_youtube_cta(state) -> str:
+    """The YouTube-description CTA from 2026-10-15 until slice 4 of news-v26 (2026-12-03), hard-coded so a later
+    change to the module can never leak into this write-back: the claim-free product line then "Search …" while
+    the app is on the store (live or preorder), the value line alone otherwise (prelaunch, or a junk state)."""
+    if state in (pc.STORE_LIVE, pc.STORE_PREORDER):
+        return f"{pc.PRODUCT_LINE} {_SEARCH_GOLDEN}"
+    return pc.value_line(state)
+
+
+def _as_before_the_download_line(rows):
+    """A deep copy of `_ai_outputs()` / `_template_outputs()` rows with every LIVE YouTube-description store line
+    written back as it was before slice 4 of news-v26 (owner 2026-12-03: "change the YouTube description and first
+    comment too"): "Search Caydex on the App Store." in place of "Download Caydex on the App Store.", and how many
+    rows that touched. The store line ends the CTA, a "\\n\\n"-separated part of the suffix, so the replacement
+    cannot reach anything else; and no other row may carry the new line at all."""
+    out, touched = json.loads(json.dumps(rows, ensure_ascii=False)), 0
+    new = f"\n\n{pc.PRODUCT_LINE} {_DOWNLOAD_GOLDEN}\n\n"
+    old = f"\n\n{pc.PRODUCT_LINE} {_SEARCH_GOLDEN}\n\n"
+    for row in out:
+        if row[0] == "suffix" and row[4] == "youtube_description":
+            holder, key = row, 5
+        elif row[0] == "compose" and row[4] == "youtube":
+            holder, key = row[5], "caption"
+        else:
+            continue
+        if row[2] != pc.STORE_LIVE:
+            assert _DOWNLOAD_GOLDEN not in holder[key], row[:5]
+            continue
+        assert holder[key].count(new) == 1 and holder[key].count(_DOWNLOAD_GOLDEN) == 1, (row[:5], holder[key])
+        holder[key] = holder[key].replace(new, old)
+        touched += 1
+    blob = json.dumps(out, ensure_ascii=False)
+    assert _DOWNLOAD_GOLDEN not in blob and "download" not in blob.lower()   # nothing else said it
+    return out, touched
 
 
 def _as_before_the_search_line(rows):
@@ -1486,7 +1743,7 @@ def _as_before_the_search_line(rows):
             continue
         holder, key = slot
         state = row[2]
-        new = f"\n\n{pc.cta_for('youtube_description', store_state=state)}\n\n"
+        new = f"\n\n{_search_era_youtube_cta(state)}\n\n"
         old = f"\n\n{pc.value_line(state)}{_OLD_YOUTUBE_TAIL}\n\n"
         assert holder[key].count(new) == 1, (row[:5], holder[key])
         holder[key] = holder[key].replace(new, old)
@@ -1507,11 +1764,22 @@ def _as_before_the_restyle(rows):
     return out, touched
 
 
-def test_every_ai_output_is_byte_identical_to_before_authorship_but_the_youtube_cta():
+def test_every_ai_output_is_byte_identical_to_before_authorship_but_the_youtube_cta_and_the_disclaimer():
     rows = _ai_outputs()
     assert len(rows) == 6584   # anti-vacuity: the whole matrix is really walked
-    assert _ai_digest() == _AI_DIGEST_RESTYLE
-    assert _ai_digest(authorship="ai") == _AI_DIGEST_RESTYLE
+    assert _ai_digest() == _AI_DIGEST_DOWNLOAD_LINE
+    assert _ai_digest(authorship="ai") == _AI_DIGEST_DOWNLOAD_LINE
+    # slice 4 of news-v26: only the LIVE YouTube-description store line moved — 16 categories × 2 X-URL settings of
+    # one suffix row and 2 bodies × 2 check dates of composed YouTube captions; written back, news-v26 comes back
+    rows, live = _as_before_the_download_line(rows)
+    assert live == 16 * 2 * (1 + 2 * 2)
+    blob = json.dumps(rows, ensure_ascii=False, sort_keys=True)
+    assert hashlib.sha256(blob.encode("utf-8")).hexdigest() == _AI_DIGEST_NEWS_V26
+    # news-v26: only the disclaimer moved — written back, the restyle's digest comes back exactly
+    rows, moved = _as_before_news_v26(rows, "ai")
+    assert moved == _AI_ROWS_MOVED_BY_NEWS_V26
+    blob = json.dumps(rows, ensure_ascii=False, sort_keys=True)
+    assert hashlib.sha256(blob.encode("utf-8")).hexdigest() == _AI_DIGEST_RESTYLE
     # news-v23: only the three picture-footer rows moved — written back, the search-line digest comes back exactly
     rows, footers = _as_before_the_restyle(rows)
     assert footers == 3
@@ -1525,15 +1793,23 @@ def test_every_ai_output_is_byte_identical_to_before_authorship_but_the_youtube_
     assert hashlib.sha256(blob.encode("utf-8")).hexdigest() == _AI_DIGEST_BEFORE_AUTHORSHIP
 
 
+#: The rows of `_ai_outputs()` the news-v26 write-back touches: per date the three role rows and the eight dated
+#: `disclaimer_for` rows (the YouTube title has none) = 3 × 11; the "short" row; and per (category × state × X-URL)
+#: the three computed budgets, the eight dated suffixes and the 8 platforms × 2 bodies × 2 check dates composed rows
+#: = 16 × 4 × 2 × (3 + 8 + 32).
+_AI_ROWS_MOVED_BY_NEWS_V26 = 3 * 11 + 1 + 16 * 4 * 2 * (3 + 8 + 32)
+
+
 def test_the_authorship_names_and_lines_are_pinned():
     assert pc.AUTHORSHIPS == ("ai", "template")
     assert (pc.AUTHORSHIP_AI, pc.AUTHORSHIP_TEMPLATE) == pc.AUTHORSHIPS
     assert pc.IMAGE_AUTHORSHIPS == pc.AUTHORSHIPS
-    assert pc.NON_AFFILIATION == "Not affiliated with anyone named."
-    assert pc.TEMPLATE_NOTE_TEXT == "Built by a fixed template from public data."
-    assert pc.TEMPLATE_NOTE_VIDEO == "Built by a fixed template from public data; narration voiced with AI."
     assert pc.AI_DISCLOSURES == ("Written with AI assistance", "AI-assisted",
                                  "Script and narration generated with AI")
+    # news-v26 (owner 2026-11-28): the template note and the non-affiliation line are no longer written anywhere
+    for gone in ("NON_AFFILIATION", "TEMPLATE_NOTE_TEXT", "TEMPLATE_NOTE_VIDEO", "disclaimer_long",
+                 "disclaimer_short"):
+        assert not hasattr(pc, gone), gone
 
 
 def test_the_template_authorship_name_matches_the_schema():
@@ -1545,98 +1821,51 @@ def test_the_template_authorship_name_matches_the_schema():
 
 
 def _template_disclaimers(run_date: date):
-    return {
-        "long": pc.disclaimer_long(run_date, authorship=TEMPLATE),
-        "long_video": pc.disclaimer_long(run_date, video=True, authorship=TEMPLATE),
-        "short": pc.disclaimer_short(TEMPLATE),
-        "card": pc.disclaimer_card(run_date, TEMPLATE),
-    }
+    """The disclaimers a template post carries since news-v26: every field's and the card's — the one sentence."""
+    out = {f: pc.disclaimer_for(f, run_date, TEMPLATE) for f in pc.CAPTION_FIELDS if f != "youtube_title"}
+    out["card"] = pc.disclaimer_card(run_date, TEMPLATE)
+    return out
 
 
-_TEMPLATE_GOLDEN = {
-    "long": ("Caydex · Educational, impersonal information — not investment advice, not a "
-             "recommendation, not an offer. Investing involves risk, including loss of principal. "
-             "Built by a fixed template from public data. Not affiliated with anyone named. "
-             "Sep 23, 2026."),
-    "long_video": ("Caydex · Educational, impersonal information — not investment advice, not a "
-                   "recommendation, not an offer. Investing involves risk, including loss of "
-                   "principal. Built by a fixed template from public data; narration voiced with AI. "
-                   "Not affiliated with anyone named. Sep 23, 2026."),
-    "short": "Educational only, not investment advice. Not affiliated with anyone named. Caydex",
-    "card": ("Educational, impersonal information — not investment advice. Investing involves "
-             "risk. Built by a fixed template from public data; narration voiced with AI. Not "
-             "affiliated with anyone named. Caydex · Sep 23, 2026"),
-}
-
-
-@pytest.mark.parametrize("variant", sorted(_TEMPLATE_GOLDEN))
+@pytest.mark.parametrize("variant", sorted(pc.CAPTION_FIELDS[:1] + ("x", "card")))
 def test_the_template_disclaimers_are_pinned_verbatim(variant):
-    assert _template_disclaimers(DATE)[variant] == _TEMPLATE_GOLDEN[variant]
-    # Keyword and positional spellings agree (callers use both).
-    assert pc.disclaimer_short(authorship=TEMPLATE) == _TEMPLATE_GOLDEN["short"]
-    assert pc.disclaimer_card(DATE, authorship=TEMPLATE) == _TEMPLATE_GOLDEN["card"]
+    assert _template_disclaimers(DATE)[variant] == _GOLDEN["caption"]
+    assert pc.disclaimer_card(DATE, authorship=TEMPLATE) == _GOLDEN["card_template"]
 
 
-@pytest.mark.parametrize("variant", sorted(_TEMPLATE_GOLDEN))
-def test_template_copy_never_claims_an_ai_wrote_it(variant):
-    text = _template_disclaimers(DATE)[variant]
-    for line in pc.AI_DISCLOSURES:
-        assert line.casefold() not in text.casefold(), (variant, line)
-    assert "generated with ai" not in text.lower() and "ai assistance" not in text.lower()
-    assert text.count(pc.NON_AFFILIATION) == 1
-    assert pc.PUBLISHER in text and "not investment advice" in text
-    if variant in ("long_video", "card"):   # a narrated video says its voice is AI, once
-        assert text.count("narration voiced with AI") == 1
-        assert len(re.findall(r"\bAI\b", text)) == 1
-    else:                                    # a template's text/image copy has no AI in it at all
-        assert not re.search(r"\bAI\b", text)
-        assert "narrat" not in text.lower() and "voice" not in text.lower()
-    if variant != "short":                   # the long forms keep the ai forms' legal sentences
-        assert "Investing involves risk" in text
-        assert "Sep 23, 2026" in text
-    if variant.startswith("long"):
-        assert "not a recommendation, not an offer" in text
+def test_template_copy_never_claims_an_ai_wrote_it():
+    for variant, text in _template_disclaimers(DATE).items():
+        for line in pc.AI_DISCLOSURES:
+            assert line.casefold() not in text.casefold(), (variant, line)
+        assert not re.search(r"\bAI\b", text) and "narrat" not in text.lower() and "voice" not in text.lower()
+        assert text == _template_disclaimers(DATE)["x"] == _all_disclaimers(DATE)["caption"], variant
 
 
-@pytest.mark.parametrize("variant", sorted(_TEMPLATE_GOLDEN))
-def test_the_template_disclaimers_keep_the_ai_forms_legal_text(variant):
-    """The template forms differ from the ai forms ONLY in the AI line (and the non-affiliation
-    line beside it): the legal sentences around it are the same characters."""
-    ai = _all_disclaimers(DATE)[variant]
-    tpl = _template_disclaimers(DATE)[variant]
-    old = {"long": "Written with AI assistance.", "long_video": "Script and narration generated with AI.",
-           "short": "AI-assisted.", "card": "Script and narration generated with AI."}[variant]
-    new = {"long": f"{pc.TEMPLATE_NOTE_TEXT} {pc.NON_AFFILIATION}",
-           "long_video": f"{pc.TEMPLATE_NOTE_VIDEO} {pc.NON_AFFILIATION}",
-           "short": pc.NON_AFFILIATION,
-           "card": f"{pc.TEMPLATE_NOTE_VIDEO} {pc.NON_AFFILIATION}"}[variant]
-    assert ai.count(old) == 1
-    assert ai.replace(old, new) == tpl
-
-
-#: What the public-copy scan finds in the long disclaimers — template and ai alike: the disclaimer's
-#: own legal phrases and the brand, nothing else.
-_LONG_SCAN = [("banned_phrase", "investment advice"), ("banned_phrase", "not a recommendation"),
-              ("brand_mention", "caydex"), ("code_owned", "advice"), ("code_owned", "not a recommendation")]
-
-
-@pytest.mark.parametrize("variant", sorted(_TEMPLATE_GOLDEN))
-def test_the_template_disclaimers_pass_the_public_copy_scan(variant):
-    text = _template_disclaimers(DATE)[variant]
-    # The video card says "Educational, impersonal information", never the "Educational only" label.
-    want = (_LONG_SCAN if variant.startswith("long")
-            else [hit for hit in _FOOTER_SCAN if hit != ("code_owned", "educational only")]
-            if variant == "card" else _FOOTER_SCAN)
-    for kw in ({"allow_emoji": True}, {"allow_emoji": False, "strict_instruments": True},
-               {"allow_emoji": False, "strict_instruments": False}):
-        assert [(v.code, v.detail) for v in scan_text("f", clean(text), **kw)] == want, kw
-        # Anti-vacuity: the ai form of the same variant scans the same way.
-        assert [(v.code, v.detail) for v in scan_text("f", clean(_all_disclaimers(DATE)[variant]), **kw)] == want
+@pytest.mark.parametrize("kw", [{"allow_emoji": True}, {"allow_emoji": False, "strict_instruments": True},
+                                {"allow_emoji": False, "strict_instruments": False}])
+def test_the_one_disclaimer_passes_the_public_copy_scan(kw):
+    text = pc.disclaimer_text(DATE)
+    assert [(v.code, v.detail) for v in scan_text("f", clean(text), **kw)] == _DISCLAIMER_SCAN
     assert clean(text) == text
     assert "\n" not in text
     assert pc.x_link_tokens(text) == []
-    assert not re.search(r"[%$]", text)
+    assert not re.search(r"[%$#]", text)
     assert not re.search(r"caydex,?\s+inc", text.lower())
+    assert not contains_banned_copy(text) and not contains_forecast(text)
+
+
+def test_the_one_disclaimer_scans_clean_under_every_items_own_settings():
+    """It rides on every lesson's every caption, so it is scanned as a body of that item would be."""
+    from app.services.marketing import content_pool
+
+    items = [content_pool.get_item(k) for k in content_pool.eligible_keys()]
+    assert len(items) >= 30
+    text = clean(pc.disclaimer_text(DATE))
+    for item in items:
+        got = scan_text("threads", text, allow_emoji=True,
+                        strict_instruments=content_pool.strict_instruments(item.kind),
+                        company_terms=item.company_terms, sheet_words=item.grounding.tokens)
+        assert [(v.code, v.detail) for v in got] == _DISCLAIMER_SCAN, item.key
 
 
 def _template_copy_strings():
@@ -1645,7 +1874,7 @@ def _template_copy_strings():
     out = list(_template_disclaimers(DATE).values())
     out += [golden for _source, _when, golden in _TEMPLATE_FOOTER_GOLDEN]   # news-v23: every family's short footer
     out += [pc.value_line(s) for s in STATES]
-    out.append(pc.SEARCH_LINE)   # the YouTube CTA's tail and the automatic first comment
+    out += [pc.SEARCH_LINE, pc.DOWNLOAD_LINE]   # the YouTube CTA's tail and the automatic first comment
     out += [c for f in pc.CAPTION_FIELDS for s in STATES for a in (False, True)
             if (c := pc.cta_for(f, allow_x_url=a, store_state=s))]
     out += [pc._CATEGORY_TAG[c] for c in NEWS_CATEGORIES]
@@ -1663,24 +1892,17 @@ def test_template_copy_passes_the_news_templates_runtime_word_rules():
 
 
 @pytest.mark.parametrize("field", pc.CAPTION_FIELDS)
-def test_disclaimer_for_words_the_authorship(field):
+def test_disclaimer_for_no_longer_words_the_authorship(field):
     got = pc.disclaimer_for(field, DATE, TEMPLATE)
-    assert got == pc.disclaimer_for(field, DATE, authorship=TEMPLATE)
-    if field == "youtube_title":
-        assert got is None
-    elif field in COMPUTED:
-        assert got == _TEMPLATE_GOLDEN["short"]
-    elif field in VIDEO_FIELDS:
-        assert got == _TEMPLATE_GOLDEN["long_video"]
-    else:
-        assert got == _TEMPLATE_GOLDEN["long"]
+    assert got == pc.disclaimer_for(field, DATE, authorship=TEMPLATE) == pc.disclaimer_for(field, DATE)
+    assert got == (None if field == "youtube_title" else _GOLDEN["caption"])
 
 
 @pytest.mark.parametrize("platform", pc.PLATFORMS)
 @pytest.mark.parametrize("category", NEWS_CATEGORIES)
 @pytest.mark.parametrize("allow_x_url", [False, True])
 @pytest.mark.parametrize("state", STATES)
-def test_a_template_caption_ends_with_the_template_disclaimer_once(platform, category, allow_x_url, state):
+def test_a_template_caption_ends_with_the_one_disclaimer_once(platform, category, allow_x_url, state):
     post = pc.compose(platform, BODIES, category=category, run_date=DATE, allow_x_url=allow_x_url,
                       store_state=state, authorship=TEMPLATE)
     field = _field(platform)
@@ -1693,12 +1915,13 @@ def test_a_template_caption_ends_with_the_template_disclaimer_once(platform, cat
     assert pc.check_composed(post, DATE, authorship=TEMPLATE) == []
     for line in pc.AI_DISCLOSURES:
         assert line not in post.caption
-    # Checked as an ai caption it is missing the ai disclaimer: the two can never be confused.
-    assert "disclaimer_missing" in [v.code for v in pc.check_composed(post, DATE)]
-    # And an ai caption checked as a template one is refused the same way.
+    # news-v26: the two authorships end the same way, so each reads clean as the other (the authorship_mismatch rule
+    # below is what keeps an AI line out of a template caption)
+    assert pc.check_composed(post, DATE) == []
     ai_post = pc.compose(platform, BODIES, category=category, run_date=DATE, allow_x_url=allow_x_url,
                          store_state=state)
-    assert "disclaimer_missing" in [v.code for v in pc.check_composed(ai_post, DATE, TEMPLATE)]
+    assert pc.check_composed(ai_post, DATE, TEMPLATE) == []
+    assert post.caption.rsplit("\n\n", 1)[1] == ai_post.caption.rsplit("\n\n", 1)[1] == _GOLDEN["caption"]
     tags = re.findall(r"#\w+", post.caption)
     assert tags == pc.hashtags_for(field, category)
     if tags:
@@ -1724,19 +1947,20 @@ def test_a_template_post_that_says_an_ai_wrote_it_is_an_authorship_mismatch(line
 
 
 #: body_budget(field, "news:ceo_buys", DATE, authorship="template") per state (allow_x_url off), by
-#: hand: the template short disclaimer is 81 characters (the ai one 60), the tag "#secfilings" 11.
-#: X 280 − ("\n\n#secfilings" 13 + "\n\n" + line + "\n\n" 2 + 81) → live 123, prelaunch 142, preorder 113.
+#: hand: the disclaimer is 73 characters since news-v26 (the one sentence and "Sep 23, 2026"; the template short
+#: form of news-v25 was 81), the tag "#secfilings" 11.
+#: X 280 − ("\n\n#secfilings" 13 + "\n\n" + line + "\n\n" 2 + 73) → live 131, prelaunch 150, preorder 121.
 _TEMPLATE_BUDGET_GOLDEN = {
-    "x": {"prelaunch": 142, "preorder": 113, "live": 123},
-    "threads": {"prelaunch": 314, "preorder": 285, "live": 295},
-    "bluesky": {"prelaunch": 127, "preorder": 98, "live": 108},
+    "x": {"prelaunch": 150, "preorder": 121, "live": 131},
+    "threads": {"prelaunch": 322, "preorder": 293, "live": 303},
+    "bluesky": {"prelaunch": 135, "preorder": 106, "live": 116},
 }
 
 
 @pytest.mark.parametrize("field", sorted(_TEMPLATE_BUDGET_GOLDEN))
 @pytest.mark.parametrize("state", STATES)
 def test_the_template_computed_budgets_are_pinned(field, state):
-    assert len(pc.disclaimer_short(TEMPLATE)) == 81
+    assert len(pc.disclaimer_for(field, DATE, TEMPLATE)) == 73
     assert pc.body_budget(field, "news:ceo_buys", DATE, store_state=state, authorship=TEMPLATE) == \
         _TEMPLATE_BUDGET_GOLDEN[field][state]
     # A body of exactly the budget fits; one more character does not.
@@ -1750,8 +1974,9 @@ def test_the_template_computed_budgets_are_pinned(field, state):
 @pytest.mark.parametrize("field", pc.CAPTION_FIELDS)
 def test_a_template_body_cap_is_the_editorial_cap_where_there_is_room(field):
     if field in COMPUTED:
-        assert pc.body_budget(field, "news:money_map", DATE, authorship=TEMPLATE) < \
-            pc.body_budget(field, "news:money_map", DATE)   # the longer disclaimer costs room
+        # news-v26: one disclaimer for both authorships — a template body has exactly the room a lesson's has
+        assert pc.body_budget(field, "news:money_map", DATE, authorship=TEMPLATE) == \
+            pc.body_budget(field, "news:money_map", DATE)
     else:
         assert pc.body_budget(field, "news:money_map", DATE, authorship=TEMPLATE) == pc._BODY_CAPS[field]
 
@@ -1773,10 +1998,11 @@ def test_every_template_budget_plus_its_suffix_fits_and_never_hits_the_floor(all
 
 def test_the_tightest_template_budget_is_the_measured_one():
     """Preorder (the longest value line) with X URLs on, in the series with the longest tag
-    (#industrytrends): 85 — still above _MIN_BODY. Every template SHORT headline is designed to fit it."""
+    (#industrytrends): 93 since news-v26 (the one-sentence disclaimer is 8 characters shorter than the template short
+    form; 85 before) — still above _MIN_BODY. Every template SHORT headline is designed to fit it."""
     worst = min(pc.body_budget(f, c, DATE, allow_x_url=a, store_state=s, authorship=TEMPLATE)
                 for f in COMPUTED for c in NEWS_CATEGORIES for a in (False, True) for s in STATES)
-    assert worst == 85 == pc.body_budget("x", "news:theme_explainer", DATE, allow_x_url=True,
+    assert worst == 93 == pc.body_budget("x", "news:theme_explainer", DATE, allow_x_url=True,
                                          store_state=pc.STORE_PREORDER, authorship=TEMPLATE)
     assert worst > pc._MIN_BODY
 
@@ -1904,10 +2130,8 @@ def test_the_made_with_ai_docstring_records_the_dated_owner_decision():
 def test_every_function_refuses_an_unknown_authorship(junk):
     post = pc.compose("x", BODIES, category="news:ceo_buys", run_date=DATE)
     calls = [
-        lambda: pc.disclaimer_long(DATE, authorship=junk),
-        lambda: pc.disclaimer_long(DATE, video=True, authorship=junk),
-        lambda: pc.disclaimer_short(junk),
         lambda: pc.disclaimer_card(DATE, junk),
+        lambda: pc.disclaimer_for("facebook", DATE, junk, video=True),
         lambda: pc.disclaimer_for("x", DATE, junk),
         lambda: pc.disclaimer_for("youtube_title", DATE, junk),   # even where no disclaimer is worded
         lambda: pc._suffix("x", "news:ceo_buys", DATE, False, authorship=junk),
@@ -1977,7 +2201,7 @@ def test_the_template_image_footer_is_pinned_verbatim(source, when, golden):
         assert pc.image_footer(run_date, TEMPLATE, source=source, when=when) == golden
         assert pc.image_footer(run_date, authorship=TEMPLATE, source=source, when=when) == golden
     assert golden.startswith(f"{pc.IMAGE_FOOTER_HEAD} · Source: {source}")
-    assert pc.PUBLISHER not in golden and pc.NON_AFFILIATION.rstrip(".") not in golden
+    assert pc.PUBLISHER not in golden and "Not affiliated with anyone named" not in golden
     assert len(golden) <= pc.IMAGE_FOOTER_MAX_CHARS <= ONSCREEN_TEXT_MAX_CHARS
     validate_onscreen_text([golden])   # declarable as on-screen text
     assert pc.image_footer_problem(golden, TEMPLATE) is None
@@ -2121,85 +2345,23 @@ from datetime import timedelta  # noqa: E402
 
 from app.schemas import marketing as schemas  # noqa: E402
 
-_SHORT_VIDEO_GOLDEN = {
-    "ai": "Educational only, not investment advice. Script and narration generated with AI. Caydex",
-    "template": ("Educational only, not investment advice. Narration voiced with AI. Not affiliated with anyone "
-                 "named. Caydex"),
-}
-_RISK = ("Caydex · Educational, impersonal information — not investment advice, not a recommendation, not an offer. "
-         "Investing involves risk, including loss of principal. ")
-#: Today's literals (2026-10-20, before Batch 3), per (authorship, kind); "{d}" is the run date's label.
-_TODAY = {
-    ("ai", "long"): _RISK + "Written with AI assistance. {d}.",
-    ("ai", "long_video"): _RISK + "Script and narration generated with AI. {d}.",
-    ("ai", "short"): "Educational only, not investment advice. AI-assisted. Caydex",
-    ("template", "long"): _RISK + "Built by a fixed template from public data. Not affiliated with anyone named. {d}.",
-    ("template", "long_video"): (_RISK + "Built by a fixed template from public data; narration voiced with AI. "
-                                 "Not affiliated with anyone named. {d}."),
-    ("template", "short"): "Educational only, not investment advice. Not affiliated with anyone named. Caydex",
-}
 _BATCH3_DATES = {date(2026, 9, 23): "Sep 23, 2026", date(2027, 1, 5): "Jan 5, 2027",
                  date(2028, 2, 29): "Feb 29, 2028"}
 
 
 @pytest.mark.parametrize("authorship", ["ai", TEMPLATE])
-def test_batch3_short_video_disclaimers_are_pinned_verbatim_and_pass_the_public_copy_scan(authorship):
-    text = pc.disclaimer_short(authorship, video=True)
-    assert text == _SHORT_VIDEO_GOLDEN[authorship]
-    assert pc.disclaimer_short(authorship=authorship, video=True) == text
-    assert pc.disclaimer_for("threads", DATE, authorship, video=True) == text
-    # what the scan finds is exactly what it finds in today's short disclaimer: its own legal phrase and the brand
-    for kw in ({"allow_emoji": True}, {"allow_emoji": False, "strict_instruments": True},
-               {"allow_emoji": False, "strict_instruments": False}):
-        assert [(v.code, v.detail) for v in scan_text("f", clean(text), **kw)] == _FOOTER_SCAN, kw
-    assert clean(text) == text and "\n" not in text and pc.x_link_tokens(text) == []
-    assert not re.search(r"[%$#]", text) and not re.search(r"caydex,?\s+inc", text.lower())
-    assert text.endswith(f" {pc.PUBLISHER}") and "not investment advice" in text
-    assert len(re.findall(r"\bAI\b", text)) == 1 and "narration" in text.lower()
-    assert not contains_banned_copy(text) and not contains_forecast(text)
-    if authorship == TEMPLATE:
-        assert text.count(pc.NON_AFFILIATION) == 1
-        for line in pc.AI_DISCLOSURES:          # a template's words are a template's: only its voice is AI
-            assert line.casefold() not in text.casefold()
-    else:
-        assert pc.AI_DISCLOSURES[2] in text     # the long video form's own phrase, reused
-    # the short video form is still short: under every long one, and its extra 27 / 26 characters are measured
-    assert len(text) < len(pc.disclaimer_long(DATE, video=True, authorship=authorship))
-    assert len(text) - len(pc.disclaimer_short(authorship)) == {"ai": 27, TEMPLATE: 26}[authorship]
-
-
-def test_batch3_the_short_video_disclaimers_scan_clean_under_every_items_own_settings():
-    from app.services.marketing import content_pool
-
-    items = [content_pool.get_item(k) for k in content_pool.eligible_keys()]
-    assert len(items) >= 30
-    for authorship in ("ai", TEMPLATE):
-        text = clean(pc.disclaimer_short(authorship, video=True))
-        for item in items:
-            got = scan_text("threads", text, allow_emoji=True,
-                            strict_instruments=content_pool.strict_instruments(item.kind),
-                            company_terms=item.company_terms, sheet_words=item.grounding.tokens)
-            assert [(v.code, v.detail) for v in got] == _FOOTER_SCAN, (authorship, item.key)
-
-
-@pytest.mark.parametrize("authorship", ["ai", TEMPLATE])
 @pytest.mark.parametrize("run_date", sorted(_BATCH3_DATES))
-def test_batch3_disclaimer_for_without_video_is_unchanged(authorship, run_date):
-    label = _BATCH3_DATES[run_date]
+def test_batch3_disclaimer_for_reads_video_and_still_checks_it(authorship, run_date):
+    """news-v26: `video` (None, True, False) no longer changes a word — every field's disclaimer is the one sentence and
+    the date — and check_composed gives the same verdicts with and without video=None, on clean and broken captions."""
+    want = f"{_SENTENCE} {_BATCH3_DATES[run_date]}"
     for field in pc.CAPTION_FIELDS:
-        if field == "youtube_title":
-            want = None
-        elif field in COMPUTED:
-            want = _TODAY[(authorship, "short")]
-        else:
-            want = _TODAY[(authorship, "long_video" if field in VIDEO_FIELDS else "long")].format(d=label)
-        assert pc.disclaimer_for(field, run_date, authorship) == want, field
-        assert pc.disclaimer_for(field, run_date, authorship, video=None) == want, field
-        if field not in VIDEO_FIELDS and field != "youtube_title":   # False is the text wording, explicitly
+        expected = None if field == "youtube_title" else want
+        assert pc.disclaimer_for(field, run_date, authorship) == expected, field
+        assert pc.disclaimer_for(field, run_date, authorship, video=None) == expected, field
+        if field not in VIDEO_FIELDS and field != "youtube_title":
             assert pc.disclaimer_for(field, run_date, authorship, video=False) == want, field
-    assert pc.disclaimer_short(authorship) == pc.disclaimer_short(authorship, video=False) == _TODAY[(authorship, "short")]
     assert pc.NARRATED_FIELDS == VIDEO_FIELDS
-    # check_composed is unchanged: the same verdicts with and without video=None, on clean and broken captions
     category = "news:ceo_buys" if authorship == TEMPLATE else "blueprints"
     bad = dict(BODIES, youtube_title="Price > value\nnow", x="a" * 300, youtube_description="Patience > timing.")
     for platform in pc.PLATFORMS:
@@ -2209,6 +2371,8 @@ def test_batch3_disclaimer_for_without_video_is_unchanged(authorship, run_date):
             for checked_on in (run_date, run_date + timedelta(days=1)):
                 plain = [v.as_dict() for v in pc.check_composed(post, checked_on, authorship)]
                 assert [v.as_dict() for v in pc.check_composed(post, checked_on, authorship, video=None)] == plain
+                # the disclaimer is dated on EVERY field now (the old X / Threads / Bluesky form was not)
+                assert ("disclaimer_missing" in {v["code"] for v in plain}) is (checked_on != run_date)
             assert pc.check_composed(post, run_date, authorship) == [] or bodies is bad
 
 
@@ -2217,17 +2381,24 @@ def test_batch3_disclaimer_for_without_video_is_unchanged(authorship, run_date):
 #: (`_AI_DIGEST_SEARCH_LINE`); together they say the per-format disclaimer changed nothing a caller already
 #: had.
 _TEMPLATE_DIGEST_BEFORE_BATCH3 = "fb0f9906fd5bd2c688cabbca9687362354f8c1ac6ac791680b08b5648c29906c"
+#: …and since news-v26 (owner 2026-11-28): the one sentence and the date. `_as_before_news_v26` writes the old
+#: template disclaimers back and must reproduce `_TEMPLATE_DIGEST_BEFORE_BATCH3` exactly.
+_TEMPLATE_DIGEST_NEWS_V26 = "d611c691caec5f9ae57e6e201b149a09ea0bba7cb27d666e297a9e7cde0b3890"
+#: …and since slice 4 of news-v26 (owner 2026-12-03): the live YouTube description's "Download …" store line.
+#: `_as_before_the_download_line` writes "Search …" back and must reproduce `_TEMPLATE_DIGEST_NEWS_V26` exactly.
+_TEMPLATE_DIGEST_DOWNLOAD_LINE = "718f3f19d15d028720ea85369b79309097f50fe7e7aa35f4f4d1a0e09bcd0abb"
 
 
 def _template_outputs():
     rows = []
     for d in sorted(_BATCH3_DATES):
-        rows.append(["long", str(d), pc.disclaimer_long(d, authorship=TEMPLATE)])
-        rows.append(["long_video", str(d), pc.disclaimer_long(d, video=True, authorship=TEMPLATE)])
+        # news-v26: the roles the old long / long-video disclaimers and card played, as the module words them now
+        rows.append(["long", str(d), pc.disclaimer_for("facebook", d, TEMPLATE)])
+        rows.append(["long_video", str(d), pc.disclaimer_for("tiktok", d, TEMPLATE)])
         rows.append(["card", str(d), pc.disclaimer_card(d, TEMPLATE)])
         for field in pc.CAPTION_FIELDS:
             rows.append(["disclaimer_for", field, str(d), pc.disclaimer_for(field, d, TEMPLATE)])
-    rows.append(["short", pc.disclaimer_short(TEMPLATE)])
+    rows.append(["short", pc.disclaimer_for("x", DATE, TEMPLATE)])
     bad_bodies = dict(BODIES, youtube_title="Price > value\nnow", x="a" * 300, youtube_description="Patience > timing.")
     # the categories that existed before Batch 3 (news-v22's two spotlight categories are pinned by their own test:
     # every output of theirs is the Form 4 roundup's, `test_news_v22_the_spotlight_categories_compose_as_the_roundups`)
@@ -2250,13 +2421,26 @@ def _template_outputs():
     return rows
 
 
-def test_batch3_every_template_output_is_byte_identical_to_before_batch3():
+def test_batch3_every_template_output_is_byte_identical_to_before_batch3_but_the_disclaimer():
     rows = _template_outputs()
     assert len(rows) == 4037   # anti-vacuity: the whole matrix is really walked
     blob = json.dumps(rows, ensure_ascii=False, sort_keys=True)
+    assert hashlib.sha256(blob.encode("utf-8")).hexdigest() == _TEMPLATE_DIGEST_DOWNLOAD_LINE
+    # slice 4 of news-v26: only the LIVE YouTube-description store line moved (10 categories × 2 X-URL settings × one
+    # suffix row and 2 bodies × 2 check dates of composed YouTube captions); written back, news-v26 comes back
+    rows, live = _as_before_the_download_line(rows)
+    assert live == 10 * 2 * (1 + 2 * 2)
+    blob = json.dumps(rows, ensure_ascii=False, sort_keys=True)
+    assert hashlib.sha256(blob.encode("utf-8")).hexdigest() == _TEMPLATE_DIGEST_NEWS_V26
+    # news-v26: only the disclaimer moved — written back, the pre-Batch-3 digest comes back exactly
+    before, moved = _as_before_news_v26(rows, TEMPLATE)
+    # per date the three role rows and eight dated disclaimer_for rows; the short row; per (10 categories × 4 states
+    # × 2 X-URL settings) three computed budgets, eight suffixes and 8 platforms × 2 bodies × 2 check dates
+    assert moved == 3 * 11 + 1 + 10 * 4 * 2 * (3 + 8 + 32)
+    blob = json.dumps(before, ensure_ascii=False, sort_keys=True)
     assert hashlib.sha256(blob.encode("utf-8")).hexdigest() == _TEMPLATE_DIGEST_BEFORE_BATCH3
-    # and the ai outputs, through the authorship digest the drop-2 test already pins (news-v23: the restyle's)
-    assert _ai_digest() == _AI_DIGEST_RESTYLE
+    # and the ai outputs, through the authorship digest the drop-2 test already pins (news-v26's, slice 4)
+    assert _ai_digest() == _AI_DIGEST_DOWNLOAD_LINE
 
 
 @pytest.mark.parametrize("category", ["news:insider_spotlight", "news:thirteen_f_spotlight"])
@@ -2288,12 +2472,10 @@ def test_batch3_video_true_is_refused_on_x_and_the_youtube_title(authorship):
     x_post = pc.compose("x", BODIES, category="blueprints", run_date=DATE, authorship=authorship)
     with pytest.raises(ValueError):
         pc.check_composed(x_post, DATE, authorship, video=True)
-    # every other field words the narrated form — the narrated fields as they always did
+    # every other field takes video=True — and since news-v26 words it as every caption: the one sentence and date
     for field in [f for f in pc.CAPTION_FIELDS if f not in ("x", "youtube_title")]:
         text = pc.disclaimer_for(field, DATE, authorship, video=True)
-        assert "narration" in text.lower(), field
-        if field in VIDEO_FIELDS:
-            assert text == pc.disclaimer_for(field, DATE, authorship)
+        assert text == pc.disclaimer_for(field, DATE, authorship) == _GOLDEN["caption"], field
     # False on a narrated field would under-disclose the narration; a non-bool is never read as one
     for field in VIDEO_FIELDS:
         with pytest.raises(ValueError, match="narrated video"):
@@ -2314,58 +2496,45 @@ def _fits_threads_to_the_limit(authorship: str, state: str) -> str:
 @pytest.mark.parametrize("authorship", ["ai", TEMPLATE])
 @pytest.mark.parametrize("state", ["live", "prelaunch"])
 @pytest.mark.parametrize("allow_x_url", [False, True])
-def test_batch3_extra_video_caption_swaps_only_the_disclaimer(platform, authorship, state, allow_x_url):
+def test_batch3_extra_video_caption_is_the_accepted_caption_since_news_v26(platform, authorship, state, allow_x_url):
+    """Until news-v25 the swap put in the narrated-video disclaimer; since news-v26 the video post's disclaimer is the
+    one sentence and the date too, so the extra caption is the accepted caption, character for character."""
     category = "news:ceo_buys" if authorship == TEMPLATE else "blueprints"
     post = pc.compose(platform, BODIES, category=category, run_date=DATE, allow_x_url=allow_x_url,
                       store_state=state, authorship=authorship)
     assert pc.check_composed(post, DATE, authorship) == []
-    text = pc.disclaimer_for(platform, DATE, authorship)
-    video = pc.disclaimer_for(platform, DATE, authorship, video=True)
     got = pc.extra_video_caption(platform, post.caption, DATE, authorship)
-    prefix = post.caption[:len(post.caption) - len(text)]
-    assert got == prefix + video                                      # the swap, and nothing else
-    assert got.startswith(BODIES[platform]) and got.split("\n", 1)[0] == post.caption.split("\n", 1)[0]
-    assert got.endswith(video) and got.count(video) == 1 and text not in got
-    assert got.count(pc.VALUE_PRODUCT) == post.caption.count(pc.VALUE_PRODUCT) == 1
-    assert re.findall(r"#\w+", got) == re.findall(r"#\w+", post.caption)
-    assert pc.carries_go_link(platform, got) and got.count(pc.go_link(platform)) == 1
-    assert "narration" in video.lower() and "narration" not in text.lower()
-    if authorship == TEMPLATE:
-        for line in pc.AI_DISCLOSURES:
-            assert line.casefold() not in got.casefold()
-        assert got.count(pc.NON_AFFILIATION) == 1
-    assert pc.measured_length(platform, got) <= pc.LIMITS[platform]
+    assert got == post.caption
+    assert got.endswith(_GOLDEN["caption"]) and got.count(_GOLDEN["caption"]) == 1
+    assert got.count(pc.VALUE_PRODUCT) == 1 and pc.carries_go_link(platform, got)
+    for line in pc.AI_DISCLOSURES:
+        assert line.casefold() not in got.casefold()
     assert pc.check_composed(pc.ComposedPost(platform, None, got), DATE, authorship, video=True) == []
-    # read as the platform's text post it lacks that disclaimer: the two can never be confused
-    assert "disclaimer_missing" in [v.code for v in pc.check_composed(pc.ComposedPost(platform, None, got), DATE,
-                                                                      authorship)]
-    assert pc.extra_video_caption(platform, post.caption, DATE, authorship) == got     # pure, deterministic
-    assert pc.extra_video_caption(platform, post.caption, DATE, authorship=authorship) == got
+    assert pc.extra_video_caption(platform, post.caption, DATE, authorship=authorship) == got     # deterministic
 
 
 @pytest.mark.parametrize("authorship", ["ai", TEMPLATE])
 def test_batch3_extra_video_caption_refuses(authorship):
-    other = "ai" if authorship == TEMPLATE else TEMPLATE
     category = "news:ceo_buys" if authorship == TEMPLATE else "blueprints"
     posts = {p: pc.compose(p, BODIES, category=category, run_date=DATE, store_state="live", authorship=authorship)
              for p in pc.PLATFORMS}
     for platform in pc.EXTRA_VIDEO_FIELDS:
         caption = posts[platform].caption
-        video = pc.extra_video_caption(platform, caption, DATE, authorship)
+        legacy = _swap_tail(caption, _GOLDEN["caption"], _legacy_for(platform, DATE, authorship))
         refused = [
             ("not composed by post_copy", f"copy {platform}", DATE, authorship),
             ("the disclaimer cut", caption[:-5], DATE, authorship),
             ("text after the disclaimer", caption + " More.", DATE, authorship),
             ("the disclaimer twice", caption + "\n\n" + pc.disclaimer_for(platform, DATE, authorship), DATE,
              authorship),
-            ("already the video caption", video, DATE, authorship),
-            ("the other authorship", caption, DATE, other),
+            # news-v26: a caption composed under the old per-authorship wording is not today's (a lesson accepted
+            # before the deploy loses its extra video posts, never gets a guessed caption)
+            ("the news-v25 wording", legacy, DATE, authorship),
             ("not a string", None, DATE, authorship),
             ("bytes", caption.encode("utf-8"), DATE, authorship),
             ("a date string", caption, DATE.isoformat(), authorship),
+            ("another date", caption, DATE + timedelta(days=1), authorship),   # dated on every field now
         ]
-        if platform != "threads":   # the long disclaimer is dated; the short one is not
-            refused.append(("another date", caption, DATE + timedelta(days=1), authorship))
         for label, cap, day, who in refused:
             with pytest.raises(ValueError):
                 pc.extra_video_caption(platform, cap, day, who)
@@ -2380,14 +2549,13 @@ def test_batch3_extra_video_caption_refuses(authorship):
                               (7, posts["facebook"].caption)]:
         with pytest.raises(ValueError, match="takes no extra video post"):
             pc.extra_video_caption(platform, caption, DATE, authorship)
-    # a Threads caption at its 500-character limit cannot take the longer narrated disclaimer: refused by name
+    # a Threads caption at its 500-character limit is the extra video's caption too (the same disclaimer, news-v26)
     for state in ("live", "prelaunch"):
         bodies = dict(BODIES, threads=_fits_threads_to_the_limit(authorship, state))
         full = pc.compose("threads", bodies, category=category, run_date=DATE, store_state=state,
                           authorship=authorship)
         assert len(full.caption) == pc.LIMITS["threads"] == 500 and pc.check_composed(full, DATE, authorship) == []
-        with pytest.raises(ValueError, match="over_platform_limit"):
-            pc.extra_video_caption("threads", full.caption, DATE, authorship)
+        assert pc.extra_video_caption("threads", full.caption, DATE, authorship) == full.caption
 
 
 def test_batch3_a_refusal_never_carries_caption_text():
@@ -2396,12 +2564,6 @@ def test_batch3_a_refusal_never_carries_caption_text():
         with pytest.raises(ValueError) as ei:
             pc.extra_video_caption("facebook", cap, DATE)
         assert "Northwind" not in str(ei.value)
-    long_body = "Northwind " + "a" * 600
-    full = pc.compose("threads", dict(BODIES, threads=long_body[:pc.body_budget("threads", "blueprints", DATE)]),
-                      category="blueprints", run_date=DATE)
-    with pytest.raises(ValueError) as ei:
-        pc.extra_video_caption("threads", full.caption, DATE)
-    assert "Northwind" not in str(ei.value) and "over_platform_limit" in str(ei.value)
 
 
 def test_batch3_extra_video_fields_mirror_the_schema():
@@ -2414,12 +2576,12 @@ def test_batch3_extra_video_fields_mirror_the_schema():
     assert {("youtube" if f == "youtube_description" else f) for f in pc.NARRATED_FIELDS} == video_platforms
     # a Threads video caption is capped in BYTES at the number Threads caps its text in characters
     assert schemas.THREADS_VIDEO_CAPTION_MAX_BYTES == pc.LIMITS["threads"] == 500
-    # every extra pair says narration in its caption's disclaimer, for both authorships
+    # every extra pair's caption ends like its platform's own (news-v26: the one sentence and the date)
     for platform, fmts in schemas.EXTRA_POST_FORMATS_BY_PLATFORM.items():
         assert fmts == ("video",)
         for authorship in pc.AUTHORSHIPS:
-            assert "narration" in pc.disclaimer_for(platform, DATE, authorship, video=True).lower()
-            assert "narration" not in pc.disclaimer_for(platform, DATE, authorship).lower()
+            assert pc.disclaimer_for(platform, DATE, authorship, video=True) == \
+                pc.disclaimer_for(platform, DATE, authorship) == _GOLDEN["caption"]
 
 
 # ── news-v22: the closed first-line prefixes (owner decision 2026-11-15 "Loosen caption hype words") ──────────────
@@ -2463,3 +2625,131 @@ def test_phase3_the_statements_footer_takes_only_one_year_two_years_or_a_span(wh
         pc.image_footer(DATE, TEMPLATE, source=pc.FOOTER_SOURCE_STATEMENTS, when=when)
     bad = f"{pc.IMAGE_FOOTER_HEAD} · Source: {pc.FOOTER_SOURCE_STATEMENTS} · {when}"
     assert pc.image_footer_problem(bad, TEMPLATE) is not None
+
+
+# ── news-v26: the SHORT END CARD of every video (owner decisions 2026-11-28) ──────────────────────────────────────────
+#
+# "for the final screen, keep it simple like use only "educational,...... not investment advice" sentence and date Nov
+# 28, 2026 only. and move this sentence below. AI only read "Download Caydex on the App Store" only, no need to read
+# the whole disclaim." — `post_copy.end_card`: the note (the one sentence), the date alone, the line the voice says
+# (per store state) and whether the CTA draws the download icon. Code-owned; nothing scans it at runtime, so these
+# tests are its only guard.
+
+_END_VOICE_GOLDEN = {"live": "Download Caydex on the App Store.", "preorder": "Pre-order Caydex on the App Store."}
+#: What the public-copy scan finds in each spoken store line: the brand, and — the owner's explicit wording for the
+#: SPOKEN line only — "download" (live) or the pre-order CTA (preorder). Nothing else.
+_END_VOICE_SCAN = {"live": [("brand_mention", "download"), ("brand_mention", "caydex")],
+                   "preorder": [("brand_mention", "caydex"), ("brand_mention", "pre-order caydex on the app store")]}
+
+
+def test_news_v26_the_end_card_texts_are_pinned_verbatim():
+    assert pc.END_CARD_NOTE == "Educational, impersonal information — not investment advice." == _SENTENCE
+    assert pc.END_CARD_VOICE == _END_VOICE_GOLDEN
+    assert pc.END_CARD_ICON_STATES == (pc.STORE_LIVE,)
+    assert pc.END_CARD_KEYS == ("note", "date", "voice", "icon")
+    # the note is the captions' own sentence, and the card's date is the captions' own date
+    assert pc.disclaimer_text(DATE) == f"{pc.END_CARD_NOTE} {pc.end_card_date(DATE)}"
+
+
+@pytest.mark.parametrize("state, voice, icon", [("live", "Download Caydex on the App Store.", True),
+                                                ("preorder", "Pre-order Caydex on the App Store.", False),
+                                                ("prelaunch", None, False)])
+def test_news_v26_the_end_card_per_store_state(state, voice, icon):
+    """Live: "Download…" spoken, the download icon drawn. Pre-order: the line says pre-order and NO download icon
+    (DESIGN_REVIEW_2 L4: a download glyph on a pre-order page would say what the line was reworded to avoid).
+    Prelaunch (an unset or mistyped store URL): no line at all — the claim-free CTA shows silently."""
+    got = pc.end_card(DATE, state)
+    assert got == {"note": _SENTENCE, "date": "Sep 23, 2026", "voice": voice, "icon": icon}
+    assert pc.end_card_voice(state) == voice
+    assert pc.end_card_problem(got, DATE, state) is None
+
+
+@pytest.mark.parametrize("junk", [None, "", "LIVE", " live", "Preorder", "pre-order", 1, True, ["live"], {"live": 1}])
+def test_news_v26_an_unknown_store_state_ends_like_prelaunch(junk):
+    assert pc.end_card(DATE, junk) == pc.end_card(DATE, pc.STORE_PRELAUNCH)
+    assert pc.end_card_voice(junk) is None
+
+
+@pytest.mark.parametrize("state", ["live", "preorder"])
+def test_news_v26_the_spoken_store_lines_pass_the_public_copy_scan_with_only_their_own_findings(state):
+    line = pc.END_CARD_VOICE[state]
+    for kw in ({"allow_emoji": True}, {"allow_emoji": False, "strict_instruments": True},
+               {"allow_emoji": False, "strict_instruments": False}):
+        assert [(v.code, v.detail) for v in scan_text("f", clean(line), **kw)] == _END_VOICE_SCAN[state], kw
+    assert clean(line) == line and "\n" not in line and pc.x_link_tokens(line) == []
+    assert not re.search(r"[%$#]", line) and not contains_banned_copy(line) and not contains_forecast(line)
+    for word in ("now", "available", "free", "today", "best", "#1"):
+        assert not re.search(rf"(?<![a-z]){re.escape(word)}(?![a-z])", line.lower()), word
+    # the AUDIO word table holds each spoken word: none over the schema's per-word cap
+    from app.schemas.marketing import AUDIO_WORD_MAX_CHARS
+    assert all(len(w) <= AUDIO_WORD_MAX_CHARS for w in line.split())
+
+
+def test_news_v26_download_is_said_only_by_the_live_end_card_voice():
+    """The owner's "Download" is the LIVE store line's alone — the end card's SPOKEN line, the last screen's DRAWN CTA
+    (the same words, `test_news_v26_the_drawn_download_cta_is_the_live_voice_line_and_scans_like_it`) and, since slice 4
+    (owner 2026-12-03: "change the YouTube description and first comment too"), the live YouTube description's store
+    line and the live first comment — ONE constant, `DOWNLOAD_LINE`. The value line, the pre-order search line and
+    every OTHER caption CTA keep the old rule (never "download", "now", "available" or "free")."""
+    for state in STATES:
+        assert "download" not in pc.value_line(state).lower()
+        for field in pc.CAPTION_FIELDS:
+            for allow in (False, True):
+                cta = (pc.cta_for(field, allow_x_url=allow, store_state=state) or "").lower()
+                said = field == "youtube_description" and state == pc.STORE_LIVE
+                assert cta.count("download") == (1 if said else 0), (field, state, allow)
+                if said:   # only inside the store line, never anywhere else in the CTA
+                    assert cta == f"{pc.PRODUCT_LINE} {pc.DOWNLOAD_LINE}".lower()
+    assert "download" not in pc.SEARCH_LINE.lower() and "download" not in pc.DISCLAIMER_SENTENCE.lower()
+    assert [s for s, v in pc.END_CARD_VOICE.items() if "download" in v.lower()] == ["live"]
+    assert [s for s, v in pc.STORE_LINES.items() if "download" in v.lower()] == ["live"]
+    assert pc.END_CARD_VOICE[pc.STORE_LIVE] is pc.STORE_LINES[pc.STORE_LIVE] is pc.DOWNLOAD_LINE
+
+
+def test_news_v26_the_drawn_download_cta_is_the_live_voice_line_and_scans_like_it():
+    """Owner 2026-12-03 ("for the last screen. change "Search" to "Download". change for all"): a live day's last
+    screen DRAWS the spoken line without its full stop (schemas VIDEO_DOWNLOAD_CTA, mirrored by marketing/cards.py) —
+    code-owned and never scanned at runtime, so this is its guard: exactly the spoken line's findings (the brand, the
+    owner's "download"), none of the banned availability words. Pre-order keeps "Search …" (on the screen, in the
+    YouTube description and as the first comment); live, all four say DOWNLOAD_LINE (slice 4, 2026-12-03)."""
+    from app.schemas import marketing as sch
+
+    assert sch.VIDEO_DOWNLOAD_CTA + "." == pc.END_CARD_VOICE[pc.STORE_LIVE] == pc.DOWNLOAD_LINE
+    assert pc.store_line(pc.STORE_LIVE) == pc.DOWNLOAD_LINE and pc.store_line(pc.STORE_PREORDER) == pc.SEARCH_LINE
+    assert sch.VIDEO_END_CARD_CTA + "." == pc.SEARCH_LINE == "Search Caydex on the App Store."
+    line = sch.VIDEO_DOWNLOAD_CTA
+    for kw in ({"allow_emoji": True}, {"allow_emoji": False, "strict_instruments": True},
+               {"allow_emoji": False, "strict_instruments": False}):
+        assert [(v.code, v.detail) for v in scan_text("f", clean(line), **kw)] == _END_VOICE_SCAN["live"], kw
+    assert clean(line) == line and pc.x_link_tokens(line) == [] and not re.search(r"[%$#.]", line)
+    assert not contains_banned_copy(line) and not contains_forecast(line)
+    for word in ("now", "available", "free", "today", "best", "#1"):
+        assert not re.search(rf"(?<![a-z]){re.escape(word)}(?![a-z])", line.lower()), word
+
+
+def test_news_v26_end_card_problem_refuses_anything_but_the_code_owned_block():
+    good = pc.end_card(DATE, "live")
+    assert pc.end_card_problem(good, DATE, "live") is None
+    bad = [
+        (None, "not an object"), ([], "not an object"), ("x", "not an object"),
+        ({k: v for k, v in good.items() if k != "icon"}, "keys"),
+        ({**good, "extra": 1}, "keys"),
+        ({**good, "note": "Educational only."}, "note"),
+        ({**good, "date": "Sep 24, 2026"}, "date"),
+        ({**good, "voice": "Download Caydex now."}, "voice"),
+        ({**good, "voice": None}, "voice"),
+        ({**good, "icon": False}, "icon"),
+        ({**good, "icon": 1}, "icon"),          # a 1 is not True: the type must match too
+    ]
+    for block, why in bad:
+        problem = pc.end_card_problem(block, DATE, "live")
+        assert problem is not None and why in problem, (block, problem)
+    # another day's block, or the block of another store state, is not this one
+    assert pc.end_card_problem(good, DATE + timedelta(days=1), "live") is not None
+    assert pc.end_card_problem(good, DATE, "preorder") is not None
+    assert pc.end_card_problem(pc.end_card(DATE, "preorder"), DATE, "live") is not None
+    from datetime import datetime
+    for day in (None, "2026-09-23", datetime(2026, 9, 23, 1)):
+        assert pc.end_card_problem(good, day, "live") is not None
+    with pytest.raises(TypeError):
+        pc.end_card(datetime(2026, 9, 23, 1), "live")

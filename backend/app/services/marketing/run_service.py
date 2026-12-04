@@ -69,7 +69,13 @@ from app.schemas.marketing import (
     ASSET_KIND_EXTENSIONS,
     ASSET_KINDS,
     ASSET_METADATA_ART_SHA,
+    ASSET_METADATA_BUILD_UP,
+    ASSET_METADATA_BUILD_UP_FALLBACK,
+    ASSET_METADATA_END_LINE,
     ASSET_METADATA_OPENING_ART_SHA,
+    BUILD_UP_KEY,
+    BUILD_UP_SERIES,
+    END_CARD_KEY,
     EXTRA_FORMATS_KEY,
     EXTRA_POST_FORMATS_BY_PLATFORM,
     EXTRA_VIDEO_PLATFORMS,
@@ -120,9 +126,12 @@ from app.schemas.marketing import (
     LESSON_BRAND_TEXT,
     PICTURE_BRAND_TEXT,
     VIDEO_BRAND_TEXT,
-    VIDEO_END_CARD_CTA,
+    VIDEO_DOWNLOAD_CTA,
+    VIDEO_STORE_CTAS,
+    VIDEO_FEATURE_BUILD_UP,
     VIDEO_FEATURE_DATA_CARD,
     VIDEO_FEATURE_HOOK_CARD,
+    VIDEO_FEATURE_SHORT_END,
     VIDEO_FEATURES_KEY,
     VIDEO_POSTS_KEY,
     WORKER_CAPABILITIES,
@@ -296,6 +305,14 @@ def run_date_et(now: Optional[datetime] = None) -> date:
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     return now.astimezone(ET).date()
+
+
+def _run_day_or_none(run: Any) -> Optional[date]:
+    """The run's `run_date` as a date, or None when it does not read (the end card then reads as none). Pure."""
+    try:
+        return date.fromisoformat(str(run.get("run_date"))) if isinstance(run, dict) else None
+    except ValueError:
+        return None
 
 
 def spotlight_start_closed(run_date: date, now: datetime) -> bool:
@@ -1032,6 +1049,99 @@ def frozen_video_features(output: Any, *, template: bool, run_id: Any = None) ->
     return tuple(sorted(raw))
 
 
+def build_up_block(output: Any, opening_card: Any = None) -> Optional[Dict[str, Any]]:
+    """The 13F BUILD-UP block (news-v26, `output.video_build_up`: {"hook", "video_script", "rows"}) a video may narrate
+    and draw over `opening_card` — the read-back's card (`script_service.worker_video_fields`: what the worker is
+    actually sent, DESIGN_REVIEW_2 M1) or, when None, the output's own stored card (the freeze and the server's
+    narration check) — or None: not a template of BUILD_UP_SERIES, no block, or one `template_onscreen.build_up_problem`
+    refuses against that card (a malformed row; a card whose list was stripped for an older holder). The ONE
+    predicate: the freeze, the read-back and the narration check all read it here, so the server never accepts a
+    build-up narration the read-back would not send. Pure; never raises."""
+    if not isinstance(output, dict) or output.get("authorship") != TEMPLATE_AUTHORSHIP:
+        return None
+    if output.get("series") not in BUILD_UP_SERIES:
+        return None
+    block = output.get(BUILD_UP_KEY)
+    card = output.get("opening_card") if opening_card is None else opening_card
+    if template_onscreen.build_up_problem(block, card) is not None:
+        return None
+    return block
+
+
+def end_card_block(output: Any, run_date: Any) -> Optional[Dict[str, Any]]:
+    """The frozen SHORT END CARD block (news-v26, `output.end_card`: {"note", "date", "voice", "icon"}) — or None
+    unless `short_end` is frozen for the output's kind (`frozen_video_features`) AND the stored block is exactly the
+    code-owned one for `run_date` and the output's own store state (`post_copy.end_card_problem`: a hand-edited row,
+    another day's, or one whose store state moved, reads as no end card — today's disclaimer card). The ONE predicate
+    of the read-back, the on-screen check and the narration check. Pure but for logging; never raises."""
+    if not isinstance(output, dict):
+        return None
+    template = output.get("authorship") == TEMPLATE_AUTHORSHIP
+    if VIDEO_FEATURE_SHORT_END not in frozen_video_features(output, template=template):
+        return None
+    block = output.get(END_CARD_KEY)
+    problem = post_copy.end_card_problem(block, run_date, output.get("store_state"))
+    if problem is not None:
+        logger.error("marketing: short_end is frozen but the stored end card %s — read as none (today's disclaimer "
+                     "card)", problem)
+        return None
+    return block
+
+
+#: The narration variants a video may speak (news-v26): today's hook + video_script, or the frozen build-up block.
+NARRATION_BASE = "base"
+NARRATION_BUILD_UP = "build_up"
+
+
+def narration_variants(output: Any, run_date: Any) -> List[Tuple[str, bool, List[str]]]:
+    """Every narration the run's video may speak, as (variant, speaks the store line, its spoken words): today's
+    (NARRATION_BASE: the hook, then every script line — `narration_words`) always; the 13F BUILD-UP block's hook and
+    lines (NARRATION_BUILD_UP) when `build_up` is frozen and `build_up_block` holds on the stored card; and each of
+    them followed by the frozen end card's store line ("Download Caydex on the App Store.") when `end_card_block`
+    holds and carries one (prelaunch speaks none). The worker narrates the store line LAST, over the end card, and may
+    leave it out when the narration would not fit its budget — so both forms are allowed, never a third. Pure."""
+    if not isinstance(output, dict):
+        return []
+    template = output.get("authorship") == TEMPLATE_AUTHORSHIP
+    bases: List[Tuple[str, List[str]]] = [(NARRATION_BASE, narration_words(output))]
+    if template and VIDEO_FEATURE_BUILD_UP in frozen_video_features(output, template=True):
+        block = build_up_block(output)
+        if block is not None:
+            words = spoken_words(block["hook"])
+            for line in block["video_script"]:
+                words += spoken_words(line)
+            bases.append((NARRATION_BUILD_UP, words))
+    end = end_card_block(output, run_date)
+    voice = spoken_words(end["voice"]) if end is not None and isinstance(end.get("voice"), str) else []
+    out: List[Tuple[str, bool, List[str]]] = []
+    for name, words in bases:
+        out.append((name, False, words))
+        if voice:
+            out.append((name, True, words + voice))
+    return out
+
+
+def match_narration(output: Any, got: List[str], run_date: Any) -> Optional[Tuple[str, bool]]:
+    """(variant, speaks the store line) of the narration whose words `got` are exactly (`narration_variants`), or
+    None when they are none of them. Pure."""
+    for name, spoke_end, words in narration_variants(output, run_date):
+        if got == words:
+            return name, spoke_end
+    return None
+
+
+def _closest_narration(output: Any, got: List[str], run_date: Any) -> Tuple[str, int, int]:
+    """(the variant, its word count, the first word where `got` differs from it) of the allowed narration that shares
+    the LONGEST prefix with `got` — the first one on a tie, today's first — what a refusal names (DESIGN_REVIEW_2 L11:
+    the narration the worker most likely meant, never always today's). Pure."""
+    best: Optional[Tuple[str, int, int]] = None
+    for name, spoke_end, words in narration_variants(output, run_date):
+        at = next((i for i, (a, b) in enumerate(zip(got, words)) if a != b), min(len(got), len(words)))
+        if best is None or at > best[2]:
+            best = (f"{name}{' + store line' if spoke_end else ''}", len(words), at)
+    return best or (NARRATION_BASE, 0, 0)
+
+
 def hook_card_problem(output: Any) -> Optional[str]:
     """Why the accepted hook cannot be a LESSON video's HOOK CARD (Batch 2), worded to follow "the accepted
     hook " in a log line — or None when it can. Two reasons, each fail closed:
@@ -1193,14 +1303,22 @@ def written_by_note(output: Any) -> Optional[Dict[str, str]]:
     return note or None
 
 
-def video_features_note(output: Any, *, template: bool, run_id: Any = None) -> Optional[List[str]]:
+def video_features_note(output: Any, *, template: bool, run_id: Any = None,
+                        video_asset: Any = None) -> Optional[List[str]]:
     """The note `create_posts` stamps on each VIDEO post as `metadata[POST_METADATA_VIDEO_FEATURES]` (Batch 2,
     B2-METRICS-ATTRIBUTION): the run's frozen video features, a sorted list (`frozen_video_features`, read with
     the script's own kind). None — nothing stamped — when the output carries none (absent, null or []: those
     rows stay byte-identical to a run before Batch 2) or when the stored list does not read back
     (`frozen_video_features` logs the ERROR; a WARNING here says the posts go without the note). It explains a
     video to the measure step and the digest and never gates anything: a hand-edited row costs the note,
-    never a post. Pure but for logging."""
+    never a post. Pure but for logging.
+
+    news-v26 (DESIGN_REVIEW_2 L8): given the run's VERIFIED `video_asset`, the note names what that video SHOWED,
+    never only what was frozen: `build_up` only when the video declared its build-up frames
+    (`metadata.build_up` True) with no fallback (`metadata.build_up_fallback` None — the plain opening card under
+    every line is not a build-up), `short_end` only when it drew the short end card's note (the store line itself
+    may have been left out for the narration's budget — `metadata.end_line` says whether it was spoken). Each loss
+    is logged INFO. None (no note) when nothing is left."""
     raw = output.get(VIDEO_FEATURES_KEY) if isinstance(output, dict) else None
     if raw is None or (isinstance(raw, list) and not raw):
         return None
@@ -1209,7 +1327,24 @@ def video_features_note(output: Any, *, template: bool, run_id: Any = None) -> O
         logger.warning("marketing create_posts run_id=%s: the accepted output's video_features do not read back — "
                        "no video_features note on its video posts", run_id)
         return None
-    return list(features)
+    shown = list(features)
+    meta = video_asset.get("metadata") if isinstance(video_asset, dict) else None
+    if isinstance(meta, dict):
+        if VIDEO_FEATURE_BUILD_UP in shown and not (meta.get(ASSET_METADATA_BUILD_UP) is True
+                                                    and meta.get(ASSET_METADATA_BUILD_UP_FALLBACK) is None):
+            logger.info("marketing create_posts run_id=%s: build_up was frozen, but the verified video did not draw "
+                        "the build-up frames (fallback=%s) — not in its video_features note", run_id,
+                        str(meta.get(ASSET_METADATA_BUILD_UP_FALLBACK))[:40])
+            shown.remove(VIDEO_FEATURE_BUILD_UP)
+        drawn = meta.get("onscreen_text") if isinstance(meta.get("onscreen_text"), list) else []
+        if VIDEO_FEATURE_SHORT_END in shown and post_copy.END_CARD_NOTE not in drawn:
+            logger.info("marketing create_posts run_id=%s: short_end was frozen, but the verified video ends on the "
+                        "disclaimer card — not in its video_features note", run_id)
+            shown.remove(VIDEO_FEATURE_SHORT_END)
+        if VIDEO_FEATURE_SHORT_END in shown and meta.get(ASSET_METADATA_END_LINE) is not True:
+            logger.info("marketing create_posts run_id=%s: the verified video shows the short end card without its "
+                        "spoken store line (left out for the narration's budget, or prelaunch)", run_id)
+    return shown or None
 
 
 # ── per-post art (workstream C, owner decisions 2026-11-15) ────────────────────
@@ -2677,7 +2812,7 @@ class MarketingRunService:
         lane = _lane_of(run, op="register_asset")
         replacement = _replacement_of(run, op="register_asset")
         if kind == "audio" and isinstance(metadata, dict) and metadata.get("words"):
-            await self._check_timed_words(run_id, metadata["words"])
+            await self._check_timed_words(run_id, metadata["words"], run_date)
         if kind == "video":
             await self._check_onscreen_text(run, metadata if isinstance(metadata, dict) else {})
         if kind == "card" and isinstance(metadata, dict) and (
@@ -2785,22 +2920,24 @@ class MarketingRunService:
         )
         return asset, upload
 
-    async def _check_timed_words(self, run_id: str, words: List[Dict[str, Any]]) -> None:
+    async def _check_timed_words(self, run_id: str, words: List[Dict[str, Any]], run_date: Any = None) -> None:
         """The first check of WHAT THE VIDEO SAYS: an audio asset's timing table (one entry per
-        spoken display word) must be exactly the accepted script's hook + lines. The worker
-        cannot choose the words it narrates any more than the captions it posts. The request
-        schema already validated the table's shape (`validate_audio_words`)."""
+        spoken display word) must be exactly one narration the accepted script allows
+        (`narration_variants`): its hook + lines — or, news-v26, the frozen 13F build-up block's — each with or
+        without the frozen end card's store line LAST (`run_date`: the run's day, which the stored end card must
+        carry; None reads as no end card). The worker cannot choose the words it narrates any more than the
+        captions it posts. The request schema already validated the table's shape (`validate_audio_words`). A
+        refusal names the first difference against the CLOSEST allowed narration (DESIGN_REVIEW_2 L11)."""
         script = await self.get_script(run_id)
         output = (script or {}).get("output")
         if not script or script.get("status") != "accepted" or not isinstance(output, dict):
             raise MarketingScriptNotReady(f"run {run_id}: no accepted script to check the narration against")
-        expected = narration_words(output)
         got = [w for entry in words for w in spoken_words(str(entry.get("w", "")))]
-        if got != expected:
-            at = next((i for i, (a, b) in enumerate(zip(got, expected)) if a != b), min(len(got), len(expected)))
+        if match_narration(output, got, run_date) is None:
+            variant, n, at = _closest_narration(output, got, run_date)
             raise MarketingRequestInvalid(
                 f"run {run_id}: the narration's timed words are not the accepted script "
-                f"({len(got)} vs {len(expected)} words; first difference at word {at})")
+                f"({len(got)} vs {n} words of its closest narration, {variant}; first difference at word {at})")
 
     async def _check_onscreen_text(self, run: Dict[str, Any], metadata: Dict[str, Any]) -> None:
         """The check of WHAT A VIDEO DRAWS (§12.8), mirroring `_check_timed_words` for what it
@@ -2819,9 +2956,19 @@ class MarketingRunService:
         draw the day's post image (`data_card_strings`: its image_spec's strings, logo names and footer,
         never the alt text — whichever card the read-back's `data_card_slot` names it replaces). Without the
         feature frozen, those strings are refused like any other (422). The end card
-        may be either CTA of VIDEO_BRAND_TEXT; the App Store one on a run whose accepted output is not on
-        the store (store state prelaunch) is allowed but logged WARNING — owner decision 6 shows it only
-        while the app is on the store, and the read-back named the legacy one (`end_card_cta`)."""
+        may be any CTA of VIDEO_BRAND_TEXT; an App Store one (VIDEO_STORE_CTAS) on a run whose accepted output is
+        not on the store (store state prelaunch) is allowed but logged WARNING — owner decision 6 shows it only
+        while the app is on the store, and the read-back named the legacy one (`end_card_cta`) — and so is
+        VIDEO_DOWNLOAD_CTA on a pre-order day (owner 2026-12-03: "Download" only while the app is live).
+
+        news-v26 (owner decisions 2026-11-28): a frozen `short_end` (`end_card_block`) also allows the short end
+        card's note and date, and either form of the end satisfies the requirement — the disclaimer card, or the note
+        AND the date. And the video DECLARES its timeline (DESIGN_REVIEW_1 R1-3: the fence reads the declaration,
+        never which end card was drawn): `metadata.build_up` must be True exactly when its narration (the ready
+        voice asset's timed words, `match_narration`) is the build-up's, `metadata.end_line` exactly when it speaks
+        the store line — else 422 (a worker that drew today's per-line cards over a build-up narration, or timed the
+        cards as if the store line were not there: a misaligned video is never registered). A build-up video draws
+        none of the script's text cards."""
         run_id = run["id"]
         script = await self.get_script(run_id)
         output = (script or {}).get("output")
@@ -2852,6 +2999,12 @@ class MarketingRunService:
             allowed.add(disclaimer)
         # What a frozen feature lets this video draw besides (Batch 2) — named in the 422 below.
         feature_sources: List[str] = []
+        # news-v26: the short end card's note and date (owner 2026-11-28, "keep it simple"), only while short_end is
+        # frozen and the stored block is the code-owned one for this day and store state
+        end = end_card_block(output, _run_day_or_none(run))
+        if end is not None:
+            allowed.update((end["note"], end["date"]))
+            feature_sources.append("its end card")
         if not template and VIDEO_FEATURE_HOOK_CARD in features:
             hook = hook_card_text(output)
             if hook is None:
@@ -2906,8 +3059,10 @@ class MarketingRunService:
                 f"run {run_id}: the video declares {len(extra)} on-screen string(s) that are not the "
                 f"accepted script's cards, its disclaimer card{sources} or the end card "
                 f"(first: {str(extra[0])[:80]!r})")
-        if not disclaimer or disclaimer not in drawn:
-            raise MarketingRequestInvalid(f"run {run_id}: the video does not draw the disclaimer card")
+        drew_short_end = end is not None and end["note"] in drawn and end["date"] in drawn
+        if not drew_short_end and (not disclaimer or disclaimer not in drawn):
+            raise MarketingRequestInvalid(f"run {run_id}: the video does not draw the disclaimer card"
+                                          + (" or its end card's note and date" if end is not None else ""))
         if template:
             # The opening card MUST be drawn — its kicker and headline, the two strings it always draws
             # (a verified logo draws no wordmark name, so the whole `opening_strings` set is not
@@ -2932,11 +3087,72 @@ class MarketingRunService:
             raise MarketingRequestInvalid(
                 f"run {run_id}: the video's captions must come from a ready, checked narration of this "
                 f"run (voice_asset_id={voice_id!r})")
-        if VIDEO_END_CARD_CTA in drawn and post_copy.search_line(output.get("store_state")) is None:
-            logger.warning("marketing video run_id=%s draws the App Store end card while the accepted output's "
+        self._check_declared_timeline(run_id, run, output, metadata, voice_md, drawn, opening)
+        state = output.get("store_state")
+        store_ctas = [c for c in VIDEO_STORE_CTAS if c in drawn]
+        if store_ctas and post_copy.store_line(state) is None:
+            logger.warning("marketing video run_id=%s draws the App Store end card (%r) while the accepted output's "
                            "store state is %r — allowed (VIDEO_BRAND_TEXT), but owner decision 6 shows it only "
                            "while the app is on the store: the worker should draw the read-back's end_card_cta",
-                           run_id, str(output.get("store_state"))[:20])
+                           run_id, store_ctas[0], str(state)[:20])
+        elif VIDEO_DOWNLOAD_CTA in drawn and post_copy.normalize_store_state(state) != post_copy.STORE_LIVE:
+            # news-v26 (owner 2026-12-03): "Download" only while the app is live — a pre-order cannot be downloaded
+            logger.warning("marketing video run_id=%s draws %r while the accepted output's store state is %r — allowed "
+                           "(VIDEO_BRAND_TEXT), but the web names it only on a live day: the worker should draw the "
+                           "read-back's end_card_cta", run_id, VIDEO_DOWNLOAD_CTA, str(state)[:20])
+
+    @staticmethod
+    def _check_declared_timeline(run_id: str, run: Dict[str, Any], output: Dict[str, Any], metadata: Dict[str, Any],
+                                 voice_md: Dict[str, Any], drawn: List[Any], opening: Dict[str, Any]) -> None:
+        """news-v26's fences (DESIGN_REVIEW_1 R1-3, DESIGN_REVIEW_2 M2): what the VIDEO declares about its timeline
+        against what its narration — the ready voice asset's timed words, checked when it registered — says:
+
+        * `metadata.build_up` (absent = False: every video before news-v26) is True exactly when the narration is the
+          frozen 13F build-up block's (`match_narration` → NARRATION_BUILD_UP), and a build-up video draws none of
+          the script's text cards (its frames draw the cover's list; `build_up_fallback` names a cover that could
+          not be drawn, the plain opening card under every line);
+        * `metadata.end_line` (absent = False) is True exactly when the narration speaks the frozen store line LAST
+          (the end card's segment starts at it).
+
+        A mismatch is a 422: a worker that would time today's per-line cards over a build-up narration, or a
+        narration one line longer than its cards — a misaligned video, never registered. The narration's words were
+        checked against the accepted script when the voice asset registered (`_check_timed_words`); one that matches
+        none of the allowed narrations here (a row seeded or edited outside that check) is read as today's, without
+        the store line (WARNING) — so a video declaring the build-up or the store line over it is refused, and one
+        declaring neither is checked exactly as before news-v26. Pure but for logging; raises only
+        MarketingRequestInvalid."""
+        got = [w for entry in (voice_md.get("words") or []) if isinstance(entry, dict)
+               for w in spoken_words(str(entry.get("w", "")))]
+        match = match_narration(output, got, _run_day_or_none(run))
+        if match is None:
+            logger.warning("marketing video run_id=%s: its narration (%d words) matches none the accepted script "
+                           "allows — it was checked when it registered; read as today's, without the store line",
+                           run_id, len(got))
+            match = (NARRATION_BASE, False)
+        variant, spoke_end = match
+        build_up = metadata.get(ASSET_METADATA_BUILD_UP) is True
+        end_line = metadata.get(ASSET_METADATA_END_LINE) is True
+        if (variant == NARRATION_BUILD_UP) != build_up:
+            logger.error("marketing video REFUSED run_id=%s: narration=%s but metadata.build_up=%s", run_id, variant,
+                         build_up)
+            raise MarketingRequestInvalid(
+                f"run {run_id}: the video's narration is {'the build-up' if variant == NARRATION_BUILD_UP else 'not the build-up'}"
+                f" narration but it declares build_up={build_up} — its cards would not follow its voice")
+        if spoke_end != end_line:
+            logger.error("marketing video REFUSED run_id=%s: the narration %s the store line but metadata.end_line=%s",
+                         run_id, "speaks" if spoke_end else "does not speak", end_line)
+            raise MarketingRequestInvalid(
+                f"run {run_id}: the video's narration {'speaks' if spoke_end else 'does not speak'} the store line but "
+                f"it declares end_line={end_line} — its end card would not follow its voice")
+        if build_up:
+            opening_drawn = set(template_onscreen.opening_strings(opening, output.get("logos"))) if opening else set()
+            cards = {str(c.get(k)) for c in output.get("cards") or [] if isinstance(c, dict)
+                     for k in ("title", "body") if c.get(k)}
+            text_cards = [t for t in drawn if t in cards and t not in opening_drawn]
+            if text_cards:
+                raise MarketingRequestInvalid(
+                    f"run {run_id}: a build-up video draws its cover's list, never the script's text cards "
+                    f"(first: {str(text_cards[0])[:80]!r})")
 
     async def _check_post_image_text(self, run: Dict[str, Any], metadata: Dict[str, Any], *,
                                      ext: str, size_bytes: int) -> None:
@@ -3495,9 +3711,10 @@ class MarketingRunService:
         anything else → 422. A template post is never auto-approved. Every post's metadata records its
         `content_class`, `series`, `authorship`, `series_trail` and its `made_with_ai` flag.
 
-        Batch 1 (2026-10-15), two notes that never gate anything: `first_comment` (the code-owned
-        `post_copy.SEARCH_LINE`) on each post whose platform is in MARKETING_FIRST_COMMENT_PLATFORMS —
-        read now — while the accepted output's store state is live or preorder; and `image_fallback` (the
+        Batch 1 (2026-10-15), two notes that never gate anything: `first_comment` (the code-owned store line of
+        the accepted output's store state, `post_copy.store_line`: "Download Caydex on the App Store." live since
+        news-v26, "Search Caydex on the App Store." pre-order) on each post whose platform is in
+        MARKETING_FIRST_COMMENT_PLATFORMS — read now — while that state is live or preorder; and `image_fallback` (the
         reason code) on each text post of a platform the output's `image_fallback` names. Batch 2
         (B2-METRICS-ATTRIBUTION) adds a third: `video_features` (`video_features_note`, the run's frozen
         features as a sorted list) on each VIDEO post — only when there are some.
@@ -3899,22 +4116,28 @@ class MarketingRunService:
         auto = settings.MARKETING_AUTO_PUBLISH and not run_dry
         # Batch 1 (2026-10-15): two notes per post, decided HERE from the accepted output and the switch
         # read now — never from the worker — and read by the review message and the weekly digest:
-        # * `first_comment` — the code-owned App Store search line, on each post whose platform is in
+        # * `first_comment` — the code-owned App Store store line, on each post whose platform is in
         #   MARKETING_FIRST_COMMENT_PLATFORMS, only while the output's store state (the one its captions
-        #   were worded with) says the app is on the store, live or preorder (`post_copy.search_line`).
-        #   The Upload-Post outlet sends exactly this text as the platform's automatic first comment.
+        #   were worded with) says the app is on the store, live or preorder (`post_copy.store_line`: news-v26,
+        #   owner 2026-12-03 — "Download Caydex on the App Store." live, "Search Caydex on the App Store."
+        #   pre-order). Decided from the state, never copied from a caption: a script accepted before news-v26 (its
+        #   stored YouTube description still says "Search …", and is posted as accepted) gets the live line too —
+        #   both are true while the app is live. The Upload-Post outlet sends exactly this text as the platform's
+        #   automatic first comment (`outlet_upload_post.FIRST_COMMENT_TEXTS`, which also keeps sending the "Search
+        #   …" comment a post created before the deploy carries).
         # * `image_fallback` — on each TEXT post of a platform the output says should have posted the
         #   day's picture but froze as text: the reason code (schemas.IMAGE_FALLBACK_REASONS).
-        comment = post_copy.search_line(output.get("store_state"))
+        comment = post_copy.store_line(output.get("store_state"))
         comment_platforms = parse_first_comment_platforms(settings.MARKETING_FIRST_COMMENT_PLATFORMS)
         if comment is None and comment_platforms:
             logger.info("marketing create_posts run_id=%s: no first comment for %s — the accepted output's store "
-                        "state is %r (the search line rides only while the app is on the store)", run_id,
+                        "state is %r (the store line rides only while the app is on the store)", run_id,
                         ",".join(sorted(comment_platforms)), str(output.get("store_state"))[:20])
         fallback = image_fallback_of(output, run_id=run_id)
         # Batch 2 (B2-METRICS-ATTRIBUTION): a third note, on each VIDEO post — the run's frozen video features,
         # so the measure step and the digest can tell a first-seconds video from an older one (never a gate).
-        video_note = video_features_note(output, template=klass in NEWS_CLASSES, run_id=run_id)
+        video_note = video_features_note(output, template=klass in NEWS_CLASSES, run_id=run_id,
+                                         video_asset=assets.get(video_id) if video_id is not None else None)
         written_by = written_by_note(output)
         # Per-post art (workstream C): the art note on EVERY post of the run, only when the output carries an art
         # record (switch off: no key, byte-identical rows) — what the record says and what was drawn.

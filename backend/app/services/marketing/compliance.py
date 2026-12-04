@@ -19,10 +19,11 @@ checked, and why each is a hard reject rather than a warning:
   `_described_person_hits`).
 * **Quotations** — a vendored quote's 6-gram, a famous saying's signature phrase, an
   attribution frame ("as the saying goes"), or ≥80% of one quote clause's words in any order.
-* **Promises and the disclaimer's subject** — the disclaimer says "not investment advice … risk,
-  including loss of principal … AI-assisted" and code appends it, so model text that promises an
-  outcome ("always goes up", "never lose money", "a safe way to grow"), talks about advice,
-  recommendations or disclaimers, or denies AI authorship contradicts it and is rejected.
+* **Promises and the disclaimer's subject** — code appends the disclaimer ("Educational, impersonal
+  information — not investment advice." and the date since news-v26; until then also the risk line,
+  "not a recommendation, not an offer" and the AI line), so model text that promises an outcome
+  ("always goes up", "never lose money", "a safe way to grow"), talks about advice, recommendations or
+  disclaimers, or denies AI authorship does the notice's job or contradicts it and is rejected.
 * **Class-B language** — EU MAR Art. 2(4)/3(1)(35) treats a public opinion on a named
   instrument's present or future value or price as an investment recommendation, and "not
   investment advice" does not help (ESMA, Jan 2026). Tier 1 phrases are rejected anywhere;
@@ -3148,10 +3149,10 @@ def _is_self_question(sent: str, fp: "re.Match[str]") -> bool:
 
 # ── code-owned text: the disclaimer's subject matter, CTAs, endorsements ──────
 #
-# The disclaimer says "not investment advice, not a recommendation … Investing involves risk,
-# including loss of principal … AI-assisted" and code appends it (`post_copy.py`). Model text has
-# no legitimate reason to touch that subject, and every way of touching it either duplicates the
-# notice or contradicts it right above it.
+# Code appends the disclaimer (`post_copy.py`: since news-v26 "Educational, impersonal information — not
+# investment advice." and the date; until then also "not a recommendation … Investing involves risk, including
+# loss of principal … AI-assisted"). Model text has no legitimate reason to touch that subject, and every way of
+# touching it either duplicates the notice or contradicts it — the rows below stay as they were.
 
 #: Advice/recommendation framing, the notice itself, and claims about how the text was made.
 #: "recommendation feed/engine/algorithm" is product vocabulary (the TikTok case study).

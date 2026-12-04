@@ -33,15 +33,18 @@ What makes this outlet different (docs.upload-post.com, verified 2026-10-01):
 * **AI disclosure** (rules/marketing.md §1): TikTok `is_aigc`, Instagram `is_ai_generated`, YouTube
   `containsSyntheticMedia`; TikTok also carries "Your brand" (`brand_organic_toggle`) — undisclosed
   self-promotion is For-You-ineligible. Facebook / LinkedIn / Threads text has no API-level AI flag;
-  the caption's disclaimer is the disclosure (a Facebook Reel carries `facebook_is_ai_generated`, Batch 3).
+  until news-v25 the caption's disclaimer was the disclosure — since news-v26 (owner 2026-11-28) it is the one
+  sentence and the date, so their text and picture posts, and the LinkedIn and Threads videos, carry no AI line at
+  all (a Facebook Reel carries `facebook_is_ai_generated`, Batch 3).
 * **The cover is the opening card** (review round 2): every video pins TikTok's `cover_timestamp` and
   Instagram's `thumb_offset` to VIDEO_COVER_MS, inside the first card (the owner's 2026-10-09
   "Role-only video" decision: no video frame names a person, so the pin keeps the designed opening
   card, not a name guard). YouTube Shorts take no reliable pin.
 
 * **The App Store first comment** (owner decision 6, 2026-10-15): a post `create_posts` stamped with
-  `metadata.first_comment` (the code-owned search line, only on a platform in
-  MARKETING_FIRST_COMMENT_PLATFORMS while the run's store state was live or preorder) sends it as
+  `metadata.first_comment` (the code-owned store line — `post_copy.store_line`: "Download Caydex on the
+  App Store." live since news-v26, "Search Caydex on the App Store." during a pre-order — only on a
+  platform in MARKETING_FIRST_COMMENT_PLATFORMS while the run's store state was live or preorder) sends it as
   `<platform>_first_comment` on whichever route it takes (video, photo, text). Upload-Post: the first
   comment "never fails the publish" — what goes wrong comes back as an answer `warnings` entry, and a
   posted one as `first_comment_posted: true`. Both are kept on the post under
@@ -59,7 +62,8 @@ paragraphs). Before the request the picture is downloaded from that URL and chec
 row (byte cap, sha256), so Upload-Post can only fetch the picture the owner reviewed; a picture that is
 not it is REFUSED, a download that failed is NOT_SENT. Everything else — the Idempotency-Key, the 20 h
 resend window, SUBMITTED → poll — is the video/text path's. No AI flag: Upload-Post forwards one only
-to Instagram, TikTok, YouTube and X; the caption's disclaimer is the disclosure. TikTok photo posts are
+to Instagram, TikTok, YouTube and X; until news-v25 the caption's disclaimer was the disclosure (since news-v26,
+owner 2026-11-28, it is the one sentence and the date, with no AI line). TikTok photo posts are
 out of scope (TikTok stays video); YouTube is not a photo platform; Instagram stays Reels.
 
 VIDEO posts on Facebook, LinkedIn and Threads (Batch 3, 2026-10-20; owner decision 2, 2026-10-15): a run may give
@@ -72,7 +76,8 @@ REELS, the caption as `facebook_description`, `facebook_is_ai_generated`), Linke
 above the video (`linkedin_description`, `visibility` PUBLIC), Threads its one text (`threads_title`, at most
 THREADS_VIDEO_CAPTION_MAX_BYTES UTF-8 bytes: the video route has no "one post, never a split" field, so a longer
 caption is refused before the claim). None takes a cover pin (a Reel's cover cannot be pinned), and LinkedIn and
-Threads have no AI field: the caption's narrated-video disclaimer is the disclosure. The text and photo routes
+Threads have no AI field: until news-v25 the caption's narrated-video disclaimer was the disclosure (since
+news-v26 the one sentence and the date, with no AI line — owner 2026-11-28). The text and photo routes
 are unchanged. A synchronous answer's post id is also read from `video_reel_id` / `video_urn`, so a Reel or a
 LinkedIn video answered at once can still be retracted.
 
@@ -101,7 +106,7 @@ from app.schemas.marketing import (
     recordable_formats,
 )
 from app.services.marketing import outlet_base
-from app.services.marketing.post_copy import FORBIDDEN_CHARS, SEARCH_LINE
+from app.services.marketing.post_copy import DOWNLOAD_LINE, FORBIDDEN_CHARS, SEARCH_LINE
 from app.services.marketing.outlet_base import (
     ABSENT,
     AMBIGUOUS,
@@ -210,8 +215,12 @@ def _first_id(value: Any) -> Optional[str]:
 
 
 #: The texts an automatic first comment may say (owner decision 6, 2026-10-15): code-owned and pinned by
-#: tests/test_marketing_post_copy.py — nothing scans a comment at runtime, so the outlet sends only these.
-FIRST_COMMENT_TEXTS = frozenset({SEARCH_LINE})
+#: tests/test_marketing_post_copy.py — nothing scans a comment at runtime, so the outlet sends only these. Every store
+#: line `create_posts` can stamp (`post_copy.STORE_LINES`: DOWNLOAD_LINE live — news-v26, owner 2026-12-03 "change the
+#: YouTube description and first comment too" — and SEARCH_LINE during a pre-order), and SEARCH_LINE whatever
+#: STORE_LINES says: every post created before news-v26 on a live day carries it, and that comment still SENDS after
+#: the deploy (it is still true — the app is found by that search — and dropping it would quietly lose the comment).
+FIRST_COMMENT_TEXTS = frozenset({DOWNLOAD_LINE, SEARCH_LINE})
 
 
 def first_comment_of(platform: str, post: Dict[str, Any]) -> Optional[str]:
@@ -225,8 +234,8 @@ def first_comment_of(platform: str, post: Dict[str, Any]) -> Optional[str]:
     if text is None:
         return None
     if platform not in FIRST_COMMENT_PLATFORMS or not isinstance(text, str) or text not in FIRST_COMMENT_TEXTS:
-        logger.error("marketing upload-post: post_id=%s (%s) carries a first comment that is not the code-owned "
-                     "search line, or on a platform that takes none — sent WITHOUT a comment",
+        logger.error("marketing upload-post: post_id=%s (%s) carries a first comment that is not a code-owned "
+                     "store line, or on a platform that takes none — sent WITHOUT a comment",
                      post.get("id"), platform)
         return None
     return text

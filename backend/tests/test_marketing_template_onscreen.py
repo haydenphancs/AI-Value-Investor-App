@@ -1655,3 +1655,90 @@ def test_costs_the_cover_refuses_a_sub_line_alone_and_a_costs_card_beside_a_list
     problem = tos.validate_opening_card(card, KEYS)
     assert problem is not None and problem.startswith(code), problem
     assert tos.opening_strings(card, LOGOS) == []
+
+
+# ── news-v26: the 13F BUILD-UP block (owner decisions 2026-11-28) ─────────────────────────────────────────────────────
+#
+# "first, it show the title and the first row … then add one more row … and so on." `build_up_problem` is the ONE shape
+# check of an output's `video_build_up` against the opening card it is drawn over (the stored one, or the one a
+# read-back sends): the freeze, the read-back, the server's narration check and `news_templates` all read it.
+
+def _bu_card(n=3, more=None):
+    rows = [{"logo": s, "chip": s, "cells": [name, "New holding", "+3M"]}
+            for s, name in (("QCOM", "Qualcomm"), ("ETHO", "Ethos Technologies"), ("GTLB", "GitLab"))[:n]]
+    lst = {"heading": "Change in shares", "rows": rows}
+    if more:
+        lst["more"] = more
+    return {"kicker": "13F FILING", "logos": ["GOOGL"], "headline": "Trillion Club: Alphabet's portfolio",
+            "list": lst}
+
+
+def _bu_block(n=3):
+    lines = ["Qualcomm: a new holding of 3 million shares.",
+             "Ethos Technologies: reduced by about 3.1 million shares.",
+             "GitLab: closed out a holding of about 2.7 million shares."][:n]
+    return {"hook": "Trillion Club: Alphabet's portfolio.", "video_script": lines, "rows": list(range(1, n + 1))}
+
+
+def test_news_v26_build_up_max_rows_is_the_covers_row_count():
+    from app.services.marketing import company_news_rules as R
+
+    assert tos.BUILD_UP_MAX_ROWS == R.THIRTEEN_F_COVER_ROWS == 3
+    assert tos.BUILD_UP_MAX_LINES == tos.BUILD_UP_MAX_ROWS + 1
+    assert tos.BUILD_UP_BLOCK_KEYS == ("hook", "video_script", "rows")
+
+
+@pytest.mark.parametrize("n", [2, 3])
+def test_news_v26_a_well_formed_block_draws_over_its_cover(n):
+    assert tos.build_up_problem(_bu_block(n), _bu_card(n)) is None
+    assert tos.build_up_problem(_bu_block(n), _bu_card(n, more="+1 more change in the caption")) is None
+    assert tos.build_up_revealing_lines(_bu_block(n)) == [(i, i) for i in range(n)]
+    # an explainer line on the full frame (a 0-step once complete) is a shape the check accepts
+    block = _bu_block(n)
+    block["video_script"].append("A 13F shows holdings at the quarter's end, not when shares changed hands.")
+    block["rows"].append(n)
+    assert tos.build_up_problem(block, _bu_card(n)) is None
+    assert tos.build_up_revealing_lines(block) == [(i, i) for i in range(n)]
+
+
+def _bu_with(block, **kw):
+    return {**copy.deepcopy(block), **kw}
+
+
+@pytest.mark.parametrize("block, card, why", [
+    (None, _bu_card(), "not an object"),
+    ([], _bu_card(), "not an object"),
+    ({**_bu_block(), "extra": 1}, _bu_card(), "keys"),
+    ({k: v for k, v in _bu_block().items() if k != "rows"}, _bu_card(), "keys"),
+    (_bu_with(_bu_block(), hook=""), _bu_card(), "hook"),
+    (_bu_with(_bu_block(), hook="Two\nlines."), _bu_card(), "hook"),
+    (_bu_with(_bu_block(), hook=7), _bu_card(), "hook"),
+    (_bu_with(_bu_block(), video_script=[]), _bu_card(), "video_script"),
+    (_bu_with(_bu_block(), video_script="Qualcomm: a new holding."), _bu_card(), "video_script"),
+    (_bu_with(_bu_block(), video_script=["ok line here.", "  padded  ", "x."]), _bu_card(), "video_script[1]"),
+    (_bu_with(_bu_block(), video_script=["a."] * 5, rows=[1, 2, 3, 3, 3]), _bu_card(), "video_script"),
+    (_bu_block(), {k: v for k, v in _bu_card().items() if k != "list"}, "no list"),     # an older holder's card
+    (_bu_block(), None, "no list"),
+    (_bu_block(1), _bu_card(1), "no list"),                                             # one row: never a build-up
+    (_bu_block(), {**_bu_card(), "list": {"rows": _bu_card()["list"]["rows"] * 2}}, "no list"),
+    (_bu_block(), {**_bu_card(), "list": {"rows": [{"cells": []}] * 3}}, "names no company"),
+    (_bu_with(_bu_block(), rows=[1, 2]), _bu_card(), "one int per line"),
+    (_bu_with(_bu_block(), rows=[1, 2, "3"]), _bu_card(), "one int per line"),
+    (_bu_with(_bu_block(), rows=[1, 2, True]), _bu_card(), "one int per line"),
+    (_bu_with(_bu_block(), rows=[2, 2, 3]), _bu_card(), "first line"),
+    (_bu_with(_bu_block(), rows=[1, 3, 3]), _bu_card(), "rows[1]"),
+    (_bu_with(_bu_block(), rows=[1, 1, 2]), _bu_card(), "rows[1]"),                       # a 0-step before complete
+    (_bu_with(_bu_block(), rows=[1, 2, 1]), _bu_card(), "rows[2]"),
+    (_bu_with(_bu_block(2), rows=[1, 2]), _bu_card(3), "of the list's 3 rows"),          # never reveals the last row
+], ids=lambda x: str(x)[:30] if not isinstance(x, dict) else "")
+def test_news_v26_build_up_problem_refuses(block, card, why):
+    problem = tos.build_up_problem(block, card)
+    assert problem is not None and why in problem, problem
+
+
+def test_news_v26_build_up_problem_never_raises_on_junk():
+    for block in (1, "x", {"hook": None, "video_script": None, "rows": None}, {"hook": "a.", "video_script": [None],
+                                                                               "rows": [None]}):
+        for card in (None, 1, {"list": None}, {"list": {"rows": None}}, {"list": {"rows": [None, None]}}):
+            assert tos.build_up_problem(block, card) is not None
+    assert tos.build_up_revealing_lines(None) == [] and tos.build_up_revealing_lines({"rows": ["1"]}) == []

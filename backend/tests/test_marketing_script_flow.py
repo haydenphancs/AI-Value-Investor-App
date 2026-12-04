@@ -650,8 +650,11 @@ async def test_accepted_script_returns_only_the_worker_subset(world):
                            # per-post art (workstream C): None on a lesson, always (and without art anywhere)
                            "art",
                            # news-v23: on every read-back — the look's own strings are allowed by this web
-                           "look"}
+                           "look",
+                           # news-v26: the 13F build-up block and the short end card — None without their feature
+                           "build_up", "end_card"}
     assert script["look"] == "news-v23"
+    assert script["build_up"] is None and script["end_card"] is None
     assert (script["content_class"], script["authorship"], script["series"], script["video_layout"],
             script["opening_card"], script["image_spec"], script["logos"]) == ("A", "ai", None, None, None, None, [])
     assert script["art"] is None
@@ -3586,7 +3589,10 @@ import json  # noqa: E402
 from app.services.marketing import company_news_rules as news_rules  # noqa: E402
 from app.services.marketing import news_templates  # noqa: E402
 
-_ALL_FEATURES = "hook_card,data_card,push_in"
+_ALL_FEATURES = "hook_card,data_card,push_in,build_up,short_end"
+#: The Batch 2 features alone — the switch the Batch 2 tests below freeze with (news-v26 appended `build_up` and
+#: `short_end`, whose own tests are in the news-v26 section at the end of this file).
+_B2_SWITCH = ("hook_card", "data_card", "push_in")
 #: What the Batch 2 worker declares on its claim (marketing/main.py WORKER_CAPABILITIES).
 _B2_CAPS = ["layouts_2b", "news_templates", "post_image", "video_v2"]
 
@@ -3696,8 +3702,9 @@ _LESSON_OUT = {"hook": "A calm idea.", "posts": {"tiktok": {"caption": "c"}}}
 
 @pytest.mark.parametrize("switch, holder_v2, expected", [
     ((), True, []),
-    (schemas.VIDEO_FEATURES, False, []),                      # an older worker holds the run: today's video
-    (schemas.VIDEO_FEATURES, True, ["hook_card", "push_in"]),
+    (_B2_SWITCH, False, []),                                  # an older worker holds the run: today's video
+    (_B2_SWITCH, True, ["hook_card", "push_in"]),
+    (schemas.VIDEO_FEATURES, True, ["hook_card", "push_in", "short_end"]),   # news-v26: every lesson ends short
     (("push_in",), True, ["push_in"]),
     (("hook_card",), True, ["hook_card"]),
     (("data_card",), True, []),                               # a template feature on a lesson
@@ -3710,7 +3717,7 @@ def test_freeze_video_features_on_a_lesson(switch, holder_v2, expected):
 @pytest.mark.parametrize("hook", [None, "", "  ", " padded", "two\nlines", "x" * 601, "see https://x.example"])
 def test_a_hook_that_cannot_be_one_drawable_string_freezes_no_hook_card(hook, caplog):
     with caplog.at_level(logging.WARNING, logger=ss.logger.name):
-        got = ss.freeze_video_features({"hook": hook}, switch=schemas.VIDEO_FEATURES, holder_v2=True, run_id="r-1")
+        got = ss.freeze_video_features({"hook": hook}, switch=_B2_SWITCH, holder_v2=True, run_id="r-1")
     assert got == ["push_in"]
     assert any("hook_card" in r.getMessage() and "r-1" in r.getMessage() for r in caplog.records)
 
@@ -4085,11 +4092,11 @@ def test_freeze_video_features_keeps_each_kind_to_its_own_features():
     template = _b2_composed()
     template["post_formats"] = {"tiktok": "video", "x": "text"}
     assert mrs.hook_card_text(template) is not None and mrs.data_card_strings(template) is not None
-    assert ss.freeze_video_features(template, switch=schemas.VIDEO_FEATURES, holder_v2=True) == ["data_card", "push_in"]
+    assert ss.freeze_video_features(template, switch=_B2_SWITCH, holder_v2=True) == ["data_card", "push_in"]
     assert ss.freeze_video_features(template, switch=("hook_card",), holder_v2=True) == []
     lesson = {k: v for k, v in template.items() if k not in ("authorship",)}
     assert mrs.data_card_strings(lesson) is not None
-    assert ss.freeze_video_features(lesson, switch=schemas.VIDEO_FEATURES, holder_v2=True) == ["hook_card", "push_in"]
+    assert ss.freeze_video_features(lesson, switch=_B2_SWITCH, holder_v2=True) == ["hook_card", "push_in"]
     assert ss.freeze_video_features(lesson, switch=("data_card",), holder_v2=True) == []
 
 
@@ -4102,11 +4109,11 @@ def test_freeze_video_features_keeps_each_kind_to_its_own_features():
 def test_a_template_whose_picture_cannot_be_drawn_freezes_no_data_card(tamper, caplog):
     out = _b2_composed()
     out["post_formats"] = {"tiktok": "video", "x": "text"}
-    assert ss.freeze_video_features(copy.deepcopy(out), switch=schemas.VIDEO_FEATURES, holder_v2=True) == [
+    assert ss.freeze_video_features(copy.deepcopy(out), switch=_B2_SWITCH, holder_v2=True) == [
         "data_card", "push_in"]
     tamper(out)
     with caplog.at_level(logging.WARNING, logger=ss.logger.name):
-        got = ss.freeze_video_features(out, switch=schemas.VIDEO_FEATURES, holder_v2=True, run_id="r-9")
+        got = ss.freeze_video_features(out, switch=_B2_SWITCH, holder_v2=True, run_id="r-9")
     assert got == ["push_in"]
     assert any("data_card" in r.getMessage() and "r-9" in r.getMessage() for r in caplog.records)
 
@@ -4182,14 +4189,14 @@ _LEANING = [("Index funds are risk-free.", "Not always. Every fund can lose valu
 def test_a_hook_that_leans_on_its_first_line_freezes_no_hook_card_and_the_push_in_stays(hook, line0, caplog):
     output = {"hook": hook, "video_script": [line0, "A second line of the script."]}
     with caplog.at_level(logging.WARNING, logger=ss.logger.name):
-        got = ss.freeze_video_features(output, switch=schemas.VIDEO_FEATURES, holder_v2=True, run_id="r-lean")
+        got = ss.freeze_video_features(output, switch=_B2_SWITCH, holder_v2=True, run_id="r-lean")
     assert got == ["push_in"]
     (msg,) = [r.getMessage() for r in caplog.records if "hook_card" in r.getMessage()]
     assert "r-lean" in msg and "passes the compliance checks only beside its first narration line" in msg
     assert "shows the hook alone" in msg and hook not in msg
     # a hook that stands alone keeps its card beside the very same first line
     assert ss.freeze_video_features({"hook": "Why do small habits beat big plans?", "video_script": [line0]},
-                                    switch=schemas.VIDEO_FEATURES, holder_v2=True) == ["hook_card", "push_in"]
+                                    switch=_B2_SWITCH, holder_v2=True) == ["hook_card", "push_in"]
 
 
 @pytest.mark.asyncio
@@ -4307,11 +4314,11 @@ async def test_a_frozen_data_card_with_no_card_to_replace_is_not_sent(world, cap
 def test_a_template_with_no_card_a_data_card_may_replace_freezes_no_data_card(tamper, caplog):
     out = _b2_composed()
     out["post_formats"] = {"tiktok": "video", "x": "text"}
-    assert ss.freeze_video_features(copy.deepcopy(out), switch=schemas.VIDEO_FEATURES, holder_v2=True) == [
+    assert ss.freeze_video_features(copy.deepcopy(out), switch=_B2_SWITCH, holder_v2=True) == [
         "data_card", "push_in"]
     tamper(out)
     with caplog.at_level(logging.WARNING, logger=ss.logger.name):
-        got = ss.freeze_video_features(out, switch=schemas.VIDEO_FEATURES, holder_v2=True, run_id="r-slot")
+        got = ss.freeze_video_features(out, switch=_B2_SWITCH, holder_v2=True, run_id="r-slot")
     assert got == ["push_in"]
     assert any("none of the template's cards is one a data card may replace" in r.getMessage()
                and "r-slot" in r.getMessage() and "ceo_buys" in r.getMessage() for r in caplog.records)
@@ -4528,7 +4535,9 @@ def test_batch3_a_template_extra_is_rechecked_and_needs_its_fact_sheet(caplog):
     assert list(got["extra_post_formats"]) == ["facebook", "linkedin", "threads"]
     for p, post in got["video_posts"].items():
         assert post["caption"] == post_copy.extra_video_caption(p, stored["posts"][p]["caption"], _B2_DAY, "template")
-        assert post_copy.NON_AFFILIATION in post["caption"] and "narration voiced with ai" in post["caption"].lower()
+        # news-v26: the video post's caption IS the accepted caption — the one sentence and the date
+        assert post["caption"] == stored["posts"][p]["caption"]
+        assert post["caption"].endswith(post_copy.disclaimer_text(_B2_DAY))
         assert not any(line.casefold() in post["caption"].casefold() for line in post_copy.AI_DISCLOSURES)
     # without its fact sheet a template's extra cannot be re-checked: none (WARNING)
     with caplog.at_level(logging.WARNING, logger=ss.logger.name):
@@ -4546,16 +4555,19 @@ def test_batch3_a_template_extra_is_rechecked_and_needs_its_fact_sheet(caplog):
 
 
 def _reference(svc_run, pkg, run_date, *, images, features, template):
-    """What `_frozen_output` stored BEFORE Batch 3, for a holder that declared every capability: the formats
-    freeze, then the video features of the package's kind."""
+    """What `_frozen_output` stored BEFORE Batch 3, for the Batch 2 holder (`_B2_CAPS`: every capability of its day —
+    no `video_v3`, so news-v26's two features are never frozen for it): the formats freeze, then the video features
+    of the package's kind."""
     ref = ss.freeze_post_formats(pkg, run_date, image_posts=images, x_images=False, run_id=svc_run,
                                  image_platforms=ss.image_platforms_setting(), image_blocked=None)
     kind = schemas.TEMPLATE_VIDEO_FEATURES if template else schemas.LESSON_VIDEO_FEATURES
-    switch = tuple(f for f in ss.parse_video_features(features) if f in kind)
+    switch = tuple(f for f in ss.parse_video_features(features) if f in kind and f not in schemas.VIDEO_V3_FEATURES)
     ref.pop("video_features", None)
     feats = ss.freeze_video_features(ref, switch=switch, holder_v2=True, run_id=svc_run)
     if feats:
         ref["video_features"] = feats
+    if "short_end" in feats:          # news-v26: the short end card's block rides beside its feature
+        ref["end_card"] = post_copy.end_card(run_date, ref.get("store_state"))
     return ref
 
 
@@ -4704,8 +4716,11 @@ async def test_batch3_the_worker_read_back_never_carries_extras(world, monkeypat
     assert set(out["extra_post_formats"]) == {"facebook", "linkedin", "threads"}
     without = {k: v for k, v in out.items() if k not in ("extra_post_formats", "video_posts")}
     assert ss.worker_script(out, run_id=rid) == ss.worker_script(without, run_id=rid)
+    # the kick reads back for the run's OWN holder (_B2_CAPS: no video_v3 → the live day's CTA is "Search …",
+    # news-v26 2026-12-03), so compare against the read-back for that holder
+    caps = mrs.run_worker_capabilities(_run_row(sb, rid))
     script = (await svc.kick(rid, claim=_holder(svc, rid)))["script"]
-    assert script == ss.worker_script(without, run_id=rid)
+    assert script == ss.worker_script(without, run_id=rid, capabilities=caps)
     wire = json.loads(schemas.WorkerScript(**script).model_dump_json())
     assert not {"extra_post_formats", "video_posts"} & set(wire)
     assert sorted(script["outlets"]) == sorted(out["posts"])      # the outlets are the PRIMARY posts' platforms
@@ -7333,3 +7348,291 @@ def test_replacement_replaced_lead_keys_reads_the_output_and_the_ledger_key(capl
                                       {"source_ref": None}, {"source_ref": "news:money_map::2025"}]) == frozenset()
     assert sum("names no lead company" in r.getMessage() for r in caplog.records) == 3
     assert ss.replaced_lead_keys([]) == frozenset()
+
+
+# ══ news-v26 (owner decisions 2026-11-28): the 13F BUILD-UP and the SHORT END CARD — frozen per run, sent only to a
+# `video_v3` holder ════════════════════════════════════════════════════════════════════════════════════════════════
+
+_V3_CAPS = [*_B2_CAPS, "look_v23", "video_v3"]
+_F13_DAY = date(2026, 11, 21)          # a Saturday in the 13F season
+
+
+def _f13_record(n_moves: int = 4) -> Any:
+    def mv(sym, name, kind, shares, prev, value):
+        return news_rules.ThirteenFMove(company=news_rules.CompanyRef(symbol=sym, name=name), move=kind, shares=shares,
+                                        prev_shares=prev, value_usd=value if kind != "no_longer_reported" else None,
+                                        prev_value_usd=value if kind == "no_longer_reported" else None,
+                                        listed_on=None)
+    moves = [mv("QCOM", "Qualcomm", "newly_reported", 3_000_000.0, 0.0, 480e6),
+             mv("ETHO", "Ethos Technologies", "decreased", 572_000.0, 3_672_000.0, 30e6),
+             mv("GTLB", "GitLab", "no_longer_reported", 0.0, 2_700_000.0, 120e6),
+             mv("NTRN", "Neutron Holdings", "newly_reported", 1_900_000.0, 0.0, 20e6)][:n_moves]
+    ordered = tuple(sorted(moves, key=news_rules.thirteen_f_spotlight_order))
+    return news_rules.ThirteenFSpotlight(series="thirteen_f_spotlight", filer_name="Alphabet", filer_cik="0001652044",
+                                         filer_symbol="GOOGL", period="2026-Q3", period_end=date(2026, 9, 30),
+                                         filed_on=date(2026, 11, 13), amended_on=None, moves=ordered,
+                                         eligible_moves=len(ordered), filing_moves=len(ordered),
+                                         filer_in_trillion_club=True)
+
+
+def _f13_composed(n_moves: int = 4, store_state: str = "live") -> Dict[str, Any]:
+    out = news_templates.compose(_f13_record(n_moves), run_date=_F13_DAY, store_state=store_state, allow_x_url=False)
+    out["logos"] = [{"key": r["key"], "name": r["name"], "url": None, "sha256": None, "bytes": None,
+                     "width": None, "height": None} for r in news_templates.logo_refs(out)]
+    return out
+
+
+def test_news_v26_the_alphabet_shaped_13f_composes_its_build_up():
+    out = _f13_composed()
+    rows = out["opening_card"]["list"]["rows"]
+    assert len(rows) == 3 and out["opening_card"]["list"]["more"] == "+1 more change in the caption"
+    block = out[schemas.BUILD_UP_KEY]
+    assert block["rows"] == [1, 2, 3]
+    assert [line.split(":")[0] for line in block["video_script"]] == [r["cells"][0] for r in rows]
+    assert block["hook"] == out["opening_card"]["headline"] + "."
+
+
+@pytest.mark.parametrize("switch, kind, expected", [
+    (_ALL_FEATURES, "f13", ["build_up", "short_end"]),              # push_in and data_card never beside a build-up
+    ("build_up", "f13", ["build_up"]),
+    ("push_in,short_end", "f13", ["push_in", "short_end"]),
+    (_ALL_FEATURES, "roundup", ["push_in", "short_end"]),           # a non-13F template: never a build-up (and no
+                                                                    # data card: this output froze no formats)
+    (_ALL_FEATURES, "lesson", ["hook_card", "push_in", "short_end"]),
+    ("short_end", "lesson", ["short_end"]),
+])
+def test_news_v26_freeze_video_features(switch, kind, expected, caplog):
+    out = {"f13": _f13_composed, "roundup": _b2_composed, "lesson": lambda: dict(_LESSON_OUT)}[kind]()
+    with caplog.at_level(logging.INFO, logger=ss.logger.name):
+        got = ss.freeze_video_features(out, switch=ss.parse_video_features(switch), holder_v2=True, run_id="r-v26")
+    assert got == expected
+    if kind == "roundup" and "build_up" in switch:
+        # DESIGN_REVIEW_2 L7: a series that never builds up says so at INFO, never a WARNING every day
+        msgs = [r for r in caplog.records if "never builds up" in r.getMessage()]
+        assert msgs and all(r.levelno == logging.INFO for r in msgs)
+
+
+def test_news_v26_a_13f_without_a_block_freezes_no_build_up(caplog):
+    out = _f13_composed()
+    out.pop(schemas.BUILD_UP_KEY)
+    with caplog.at_level(logging.WARNING, logger=ss.logger.name):
+        assert ss.freeze_video_features(out, switch=("build_up", "push_in"), holder_v2=True, run_id="r-nb") == [
+            "push_in"]
+    assert any("no build-up block" in r.getMessage() and "r-nb" in r.getMessage() for r in caplog.records)
+    # a block the cover refuses (a hand-edited row) is the same
+    out = _f13_composed()
+    out[schemas.BUILD_UP_KEY]["rows"] = [1, 1, 2]
+    assert ss.freeze_video_features(out, switch=("build_up",), holder_v2=True) == []
+
+
+@pytest.mark.parametrize("caps, expected", [
+    (_V3_CAPS, ["build_up", "short_end"]),
+    (_B2_CAPS, []),                                                  # an older worker: today's video, nothing frozen
+    ([c for c in _V3_CAPS if c != "look_v23"], ["short_end"]),       # cannot draw the list cover: no build-up
+    ([c for c in _V3_CAPS if c != "news_templates"], ["short_end"]),
+])
+@pytest.mark.asyncio
+async def test_news_v26_the_holder_gates_both_features_and_the_end_card_rides_beside_short_end(world, monkeypatch,
+                                                                                               caplog, caps, expected):
+    sb, runs = world
+    _video_switch(monkeypatch, "build_up,short_end")
+    svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
+    rid = _b2_run(sb, _F13_DAY, caps=caps)
+    pkg = _f13_composed()
+    pkg[schemas.END_CARD_KEY] = {"note": "copied", "date": "x", "voice": None, "icon": False}   # never carried over
+    with caplog.at_level(logging.WARNING, logger=ss.logger.name):
+        stored = await svc._frozen_output(copy.deepcopy(pkg), _F13_DAY, run_id=rid, gen_id="g", image_posts=False)
+    assert stored.get(schemas.VIDEO_FEATURES_KEY, []) == expected
+    if "short_end" in expected:
+        assert stored[schemas.END_CARD_KEY] == post_copy.end_card(_F13_DAY, "live") == {
+            "note": "Educational, impersonal information — not investment advice.", "date": "Nov 21, 2026",
+            "voice": "Download Caydex on the App Store.", "icon": True}
+    else:
+        assert schemas.END_CARD_KEY not in stored
+    if "video_v3" not in caps:
+        assert any("did not declare 'video_v3'" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("state, voice, icon", [("live", "Download Caydex on the App Store.", True),
+                                                ("preorder", "Pre-order Caydex on the App Store.", False),
+                                                ("prelaunch", None, False)])
+@pytest.mark.asyncio
+async def test_news_v26_the_end_card_follows_the_outputs_store_state(world, monkeypatch, state, voice, icon):
+    sb, runs = world
+    _video_switch(monkeypatch, "short_end")
+    svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
+    rid = _b2_run(sb, _F13_DAY, caps=_V3_CAPS)
+    stored = await svc._frozen_output(_f13_composed(store_state=state), _F13_DAY, run_id=rid, gen_id="g",
+                                      image_posts=False)
+    assert stored[schemas.END_CARD_KEY] == {"note": post_copy.END_CARD_NOTE, "date": "Nov 21, 2026", "voice": voice,
+                                            "icon": icon}
+
+
+def _frozen_f13(features=("build_up", "short_end"), **kw) -> Dict[str, Any]:
+    out = _f13_composed(**kw)
+    out[schemas.VIDEO_FEATURES_KEY] = sorted(features)
+    if "short_end" in features:
+        out[schemas.END_CARD_KEY] = post_copy.end_card(_F13_DAY, out["store_state"])
+    return out
+
+
+def test_news_v26_the_read_back_sends_both_blocks_to_a_video_v3_holder():
+    out = _frozen_f13()
+    script = ss.worker_script(out, run_id="r", capabilities=_V3_CAPS)
+    assert script["video_features"] == ["build_up", "short_end"]
+    assert script["build_up"] == out[schemas.BUILD_UP_KEY]
+    assert script["end_card"] == out[schemas.END_CARD_KEY]
+    # the stored hook, narration and cards stay today's (an older worker and every caption use them)
+    assert (script["hook"], script["video_script"], script["cards"]) == (out["hook"], out["video_script"],
+                                                                          out["cards"])
+    assert schemas.WorkerScript.model_validate(script).build_up == out[schemas.BUILD_UP_KEY]
+    # capabilities=None (the stored spec, unknown holder) sends them too
+    assert ss.worker_script(out, run_id="r")["build_up"] == out[schemas.BUILD_UP_KEY]
+
+
+@pytest.mark.parametrize("caps", [_B2_CAPS, [c for c in _V3_CAPS if c != "video_v3"]])
+def test_news_v26_an_older_holder_gets_neither_block_nor_token(caps, caplog):
+    """An older worker re-claiming a run a newer one froze: no `build_up` / `short_end` token (its closed reader would
+    refuse the list WHOLE) and no block — today's video. WARNING naming the capability."""
+    out = _frozen_f13()
+    with caplog.at_level(logging.WARNING, logger=ss.logger.name):
+        script = ss.worker_script(out, run_id="r-old", capabilities=caps)
+    assert script["video_features"] == [] and script["build_up"] is None and script["end_card"] is None
+    assert any("video_v3" in r.getMessage() and "r-old" in r.getMessage() for r in caplog.records)
+
+
+def test_news_v26_the_read_back_rechecks_the_block_against_the_card_it_sends(caplog):
+    """DESIGN_REVIEW_2 M1: a block whose list the read-back does not send (a holder without look_v23 gets the cover
+    without its list), a malformed or missing block: the feature is dropped (ERROR), never a KeyError, never a block
+    over a card that cannot show it."""
+    no_look = [c for c in _V3_CAPS if c != "look_v23"]
+    with caplog.at_level(logging.ERROR, logger=ss.logger.name):
+        script = ss.worker_script(_frozen_f13(), run_id="r-m1", capabilities=no_look)
+    assert "list" not in script["opening_card"]
+    assert script["build_up"] is None and "build_up" not in script["video_features"]
+    assert script["end_card"] is not None and script["video_features"] == ["short_end"]
+    assert any("build_up is frozen" in r.getMessage() and "r-m1" in r.getMessage() for r in caplog.records)
+    for tamper in (lambda o: o.pop(schemas.BUILD_UP_KEY), lambda o: o[schemas.BUILD_UP_KEY].update(rows="1,2,3"),
+                   lambda o: o.update({schemas.BUILD_UP_KEY: None})):
+        out = _frozen_f13()
+        tamper(out)
+        script = ss.worker_script(out, run_id="r", capabilities=_V3_CAPS)
+        assert script["build_up"] is None and script["video_features"] == ["short_end"]
+
+
+@pytest.mark.parametrize("tamper", [
+    lambda o: o.pop(schemas.END_CARD_KEY),
+    lambda o: o[schemas.END_CARD_KEY].update(voice="Download Caydex now."),
+    lambda o: o[schemas.END_CARD_KEY].update(date="Nov 22, 2026"),
+    lambda o: o.update(store_state="preorder"),             # the block no longer matches the state it says
+    lambda o: o.update(run_date="2026-11-22"),
+])
+def test_news_v26_an_end_card_that_is_not_the_code_owned_one_is_not_sent(tamper, caplog):
+    out = _frozen_f13()
+    tamper(out)
+    with caplog.at_level(logging.ERROR):
+        script = ss.worker_script(out, run_id="r-end", capabilities=_V3_CAPS)
+    assert script["end_card"] is None and "short_end" not in script["video_features"]
+    assert script["build_up"] == out[schemas.BUILD_UP_KEY]
+
+
+def test_news_v26_a_lesson_ends_short_and_never_builds_up():
+    out = {"hook": "A calm idea.", "video_script": ["Line one."], "cards": [], "run_date": "2026-11-21",
+           "store_state": "live", schemas.VIDEO_FEATURES_KEY: ["short_end"],
+           schemas.END_CARD_KEY: post_copy.end_card(_F13_DAY, "live"), "posts": {}}
+    script = ss.worker_script(out, run_id="r", capabilities=_V3_CAPS)
+    assert script["video_features"] == ["short_end"] and script["end_card"]["voice"] == "Download Caydex on the App Store."
+    assert script["build_up"] is None
+    # a lesson output that somehow carries build_up reads as NO feature (`frozen_video_features`: not a lesson's)
+    out[schemas.VIDEO_FEATURES_KEY] = ["build_up", "short_end"]
+    assert ss.worker_script(out, run_id="r", capabilities=_V3_CAPS)["video_features"] == []
+
+
+# ── news-v26: "Download" on the last screen (owner decision 2026-12-03: "for the last screen. change "Search" to
+# "Download". change for all") — EVERY video's last screen (the short end card AND the plain disclaimer card) names
+# "Download Caydex on the App Store" on a LIVE day, only to a holder declaring video_v3 (the one worker that knows the
+# string; an older one would draw "caydexinvest.com" in its place). Pre-order keeps "Search …" (a pre-order cannot be
+# downloaded); prelaunch keeps "caydexinvest.com". The YouTube description's / first comment's store line is not the
+# last screen (slice 4, owner 2026-12-03, made its LIVE line "Download …" too — `post_copy.store_line`; it is composed
+# at WRITE time and pinned in test_marketing_post_copy.py). `end_card_cta` is computed at READ-BACK time from the
+# stored store state and the current holder: nothing new is stored, so TEMPLATE_VERSION does not move.
+
+_DOWNLOAD = "Download Caydex on the App Store"
+_SEARCH = "Search Caydex on the App Store"
+_LEGACY = "caydexinvest.com"
+
+
+@pytest.mark.parametrize("state, v3, expected", [
+    ("live", True, _DOWNLOAD), ("live", False, _SEARCH),
+    ("preorder", True, _SEARCH), ("preorder", False, _SEARCH),
+    ("prelaunch", True, _LEGACY), ("prelaunch", False, _LEGACY),
+    (None, True, _LEGACY), ("LIVE", True, _LEGACY), (" live", True, _LEGACY), ("<absent>", True, _LEGACY),
+])
+def test_news_v26_end_card_cta_names_download_only_on_a_live_day_for_a_video_v3_holder(state, v3, expected):
+    out = {} if state == "<absent>" else {"store_state": state}
+    assert ss.end_card_cta(out, video_v3=v3) == expected
+    assert expected in schemas.VIDEO_BRAND_TEXT
+    # the default is the CTA every holder knows (a caller that does not say never names "Download")
+    assert ss.end_card_cta(out) == (_SEARCH if expected == _DOWNLOAD else expected)
+    assert ss.end_card_cta(None, video_v3=True) == ss.end_card_cta("x", video_v3=True) == _LEGACY
+    assert schemas.VIDEO_DOWNLOAD_CTA == _DOWNLOAD and schemas.VIDEO_END_CARD_CTA == _SEARCH
+
+
+def _v26_lesson_out(state: str, features=("short_end",)) -> Dict[str, Any]:
+    out = {"hook": "A calm idea.", "video_script": ["Line one."], "cards": [], "run_date": _F13_DAY.isoformat(),
+           "store_state": state, "posts": {}}
+    if features:
+        out[schemas.VIDEO_FEATURES_KEY] = sorted(features)
+    if "short_end" in features:
+        out[schemas.END_CARD_KEY] = post_copy.end_card(_F13_DAY, state)
+    return out
+
+
+@pytest.mark.parametrize("kind", ["lesson", "template"])
+@pytest.mark.parametrize("features", [("short_end",), ()], ids=["short_end", "disclaimer_card"])
+@pytest.mark.parametrize("state", ["live", "preorder", "prelaunch"])
+@pytest.mark.parametrize("holder", ["video_v3", "older", "unknown"])
+def test_news_v26_the_read_back_names_the_last_screens_cta_by_state_and_holder(kind, features, state, holder):
+    """Both last screens — the short end card (short_end frozen) and the plain disclaimer card (not frozen) — carry
+    the same `end_card_cta`: Download on a live day for a video_v3 holder (and for an unknown one: a preview's or a
+    test's read-back as stored, the newest — production always passes the run's own capabilities), Search for an older
+    holder on a live day and for every holder in pre-order, the legacy CTA in prelaunch."""
+    caps = {"video_v3": _V3_CAPS, "older": [c for c in _V3_CAPS if c != "video_v3"], "unknown": None}[holder]
+    out = _v26_lesson_out(state, features) if kind == "lesson" else _frozen_f13(features, store_state=state)
+    script = ss.worker_script(out, run_id="r-dl", capabilities=caps)
+    want = {"live": _DOWNLOAD if holder != "older" else _SEARCH, "preorder": _SEARCH, "prelaunch": _LEGACY}[state]
+    assert script["end_card_cta"] == want
+    # the end card rides beside it only for a video_v3 (or unknown) holder; an older one ends on the disclaimer card
+    assert (script["end_card"] is not None) is ("short_end" in features and holder != "older")
+    if script["end_card"] is not None:
+        # the icon and the spoken line stand beside an App Store CTA only (the worker's own check, cards.end_card)
+        assert (script["end_card"]["icon"] or script["end_card"]["voice"] is not None) is (state != "prelaunch")
+        assert script["end_card"]["icon"] is (want == _DOWNLOAD)
+    assert schemas.WorkerScript.model_validate(script).end_card_cta == want
+    # nothing new is stored: the read-back computes it (TEMPLATE_VERSION stays news-v26)
+    assert "end_card_cta" not in out
+
+
+@pytest.mark.parametrize("caps, state, expected", [
+    (_V3_CAPS, "live", _DOWNLOAD), (_B2_CAPS, "live", _SEARCH), ([c for c in _V3_CAPS if c != "video_v3"], "live",
+                                                                   _SEARCH),
+    (_V3_CAPS, "preorder", _SEARCH), (_V3_CAPS, "prelaunch", _LEGACY), ([], "live", _SEARCH),
+])
+@pytest.mark.asyncio
+async def test_news_v26_the_kick_names_download_only_to_the_runs_video_v3_holder(world, caps, state, expected):
+    """Through the real read-back (`_advance` → `run_worker_capabilities(run)`): the CTA follows the worker HOLDING
+    the run now — a worker without video_v3 re-claiming a run is named the CTA it knows, never "Download"."""
+    sb, runs = world
+    svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
+    rid = _b2_run(sb, caps=caps)
+    output = {**_package(KEY), "store_state": state}
+    _seed(sb, rid, status="accepted", output=output, generation_id=str(uuid.uuid4()))
+    script = (await svc.kick(rid, claim=_holder(svc, rid)))["script"]
+    assert script["end_card_cta"] == expected and script["video_features"] == []
+    # a re-claim by the other kind of holder flips it at the next read-back, the stored output untouched
+    other = [c for c in caps if c != "video_v3"] if "video_v3" in caps else [*caps, "video_v3"]
+    _run_row(sb, rid)["metadata"]["worker_capabilities"] = other
+    again = (await svc.kick(rid, claim=_holder(svc, rid)))["script"]
+    flipped = {_DOWNLOAD: _SEARCH, _SEARCH: _DOWNLOAD if state == "live" else _SEARCH, _LEGACY: _LEGACY}[expected]
+    assert again["end_card_cta"] == flipped
+    assert "end_card_cta" not in _script_row(sb, rid)["output"]

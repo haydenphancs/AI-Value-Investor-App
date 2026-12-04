@@ -755,3 +755,186 @@ def test_quantized_events_never_overlap_or_collapse():
     for ln in [x for x in text.splitlines() if x.startswith("Dialogue:")]:
         start, end = ln.split(",")[1:3]
         assert start != end, ln
+
+
+# ── news-v26 (owner decisions 2026-11-28): the planned narration and the store line ──────────────────────────────────
+#
+# "AI only read "Download Caydex on the App Store" only": the store line is narrated LAST, over the end card. It never
+# costs a day that fits without it and never speeds a narration up more than today would (DESIGN_REVIEW_2 M5): with the
+# line → the SAME audio cut before the line on exact sample counts (DESIGN_REVIEW_1 R1-5) → a faster re-synthesis with
+# the line at today's speed choice → its cut. What is narrated is planned by `cards.narration_plan` (R1-3 / R1-4).
+
+_STORE = "Download Caydex on the App Store."
+
+
+def _wav_runner(line_seconds, calls=None):
+    """A runner writing a REAL 24 kHz mono WAV: line i is `line_seconds(speed, i)` of samples valued i + 1, the
+    pauses zeros — and reporting each line's timings, as the Kokoro child does."""
+    calls = [] if calls is None else calls
+
+    def run(lines, *, voice, speed, out_dir, heartbeat=None, timeout=None):
+        calls.append((list(lines), speed, timeout))
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        pause = b"\x00\x00" * int(tm.LINE_PAUSE_SECONDS * tm.SAMPLE_RATE)
+        pcm, per_line = b"", []
+        for i, line in enumerate(lines):
+            n = int(round(line_seconds(speed, i) * tm.SAMPLE_RATE))
+            pcm += (i + 1).to_bytes(2, "little") * n + (pause if i + 1 < len(lines) else b"")
+            d = n / tm.SAMPLE_RATE
+            per_line.append((tuple(tm.proportional(line.split(), 0.0, d)), d))
+        path = out_dir / "narration.wav"
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(tm.SAMPLE_RATE)
+            w.writeframes(pcm)
+        words = tm.as_table(tm.assemble(list(lines), [(list(t), d) for t, d in per_line]))
+        return vc.Narration(path, words, len(pcm) / 2 / tm.SAMPLE_RATE, speed, len(lines), lines=tuple(lines),
+                            per_line=tuple(per_line))
+    return run, calls
+
+
+def test_news_v26_the_pipeline_version_and_the_reuse_identity():
+    assert vc.PIPELINE_VERSION == "kokoro-0.9.4+misaki-0.9.4/aac160k-48k/v2"
+    assert vc.script_sha256(SCRIPT) == vc.script_sha256(SCRIPT, tm.narrated_lines(SCRIPT))   # today's digest
+    assert vc.script_sha256(SCRIPT, [*tm.narrated_lines(SCRIPT), _STORE]) != vc.script_sha256(SCRIPT)
+    assert vc.worst_case_seconds(120.0) == (vc.NARRATION_PLAN_SECONDS + vc.VOICE_TIMEOUT_SECONDS
+                                            + vc.ENCODE_TIMEOUT_SECONDS + vc.PROBE_TIMEOUT_SECONDS + 120.0)
+
+
+def test_news_v26_the_store_line_fits_by_the_end_cards_own_rule(tmp_path):
+    run, _ = _wav_runner(lambda speed, i: 2.0)
+    n = run(["One two three.", "Four five six.", _STORE], voice="v", speed=1.0, out_dir=tmp_path)
+    e = min(w["s"] for w in n.words if w["line"] == 2)
+    total = n.duration + max(1.5, vc.DISCLAIMER_CARD_SECONDS - (n.duration - e))
+    assert vc.store_line_fits(n, total) and not vc.store_line_fits(n, total - 0.01)
+    assert not vc.store_line_fits(vc.Narration(tmp_path / "x.wav", [], 3.0, 1.0, 0), 75.0)
+
+
+def test_news_v26_the_cut_drops_exactly_the_store_lines_samples(tmp_path):
+    run, _ = _wav_runner(lambda speed, i: 1.5 + 0.25 * i)
+    lines = ["Trillion Club: Alphabet's portfolio.", "Qualcomm: a new holding of 3 million shares.", _STORE]
+    full = run(lines, voice="v", speed=1.0, out_dir=tmp_path / "full")
+    cut = vc.cut_store_line(full, tmp_path / "cut")
+    only, _ = _wav_runner(lambda speed, i: 1.5 + 0.25 * i)
+    content = only(lines[:-1], voice="v", speed=1.0, out_dir=tmp_path / "content")
+    with wave.open(str(cut.wav_path), "rb") as a, wave.open(str(content.wav_path), "rb") as b:
+        assert a.getparams() == b.getparams()
+        assert a.readframes(a.getnframes()) == b.readframes(b.getnframes())   # today's narration, sample for sample
+    assert cut.words == content.words and cut.duration == content.duration and cut.lines == tuple(lines[:-1])
+    assert all(w["line"] < 2 for w in cut.words) and cut.words[-1]["e"] <= cut.duration
+    again = vc.cut_store_line(full, tmp_path / "cut2")
+    assert again.wav_path.read_bytes() == cut.wav_path.read_bytes()            # deterministic
+    # a runner that reports no per-line timings cannot be cut (the caller re-synthesises instead)
+    assert vc.cut_store_line(vc.Narration(full.wav_path, full.words, full.duration, 1.0, 3), tmp_path / "x") is None
+
+
+def _fit(run, content, max_seconds, tmp_path, **kw):
+    return vc.synthesize_with_store_line(content, _STORE, voice="v", speed=1.0, workdir=tmp_path, heartbeat=None,
+                                         max_seconds=max_seconds, runner=run, **kw)
+
+
+def test_news_v26_the_store_line_is_kept_when_the_video_fits(tmp_path):
+    run, calls = _wav_runner(lambda speed, i: 2.0 / speed)
+    n, spoke = _fit(run, ["One two three.", "Four five six."], 75.0, tmp_path)
+    assert spoke and n.lines[-1] == _STORE and [c[1] for c in calls] == [1.0]
+
+
+def test_news_v26_the_store_line_is_cut_before_anything_is_sped_up(tmp_path, caplog):
+    """Content 2 × 30 s fits today's 71 s; with the line it would not: the line is CUT (no second synthesis, never a
+    faster narration) — the owner has pushed back on narration pace before."""
+    run, calls = _wav_runner(lambda speed, i: (30.0 if i < 2 else 3.0) / speed)
+    with caplog.at_level("WARNING", logger="marketing.voice"):
+        n, spoke = _fit(run, ["One two three.", "Four five six."], 64.5, tmp_path)   # 65.06 s with the line
+    assert not spoke and n.lines == ("One two three.", "Four five six.") and [c[1] for c in calls] == [1.0]
+    assert n.duration == pytest.approx(60.0 + tm.LINE_PAUSE_SECONDS, abs=1e-4)
+    assert any("store line was left out" in r.getMessage() for r in caplog.records)
+
+
+def test_news_v26_a_content_that_needs_speed_is_sped_up_exactly_as_today_with_the_line_kept_if_it_fits(tmp_path):
+    content = ["One two three.", "Four five six."]
+    base = lambda speed, i: (36.0 if i < 2 else 1.0) / speed        # noqa: E731 — 72.28 s of content at 1.0
+    run, calls = _wav_runner(base)
+    n, spoke = _fit(run, content, 75.0, tmp_path / "a")
+    # today's choice for the same content: synthesize_fitting re-synthesises at exactly this speed
+    today_run, today_calls = _wav_runner(base)
+    today = vc.synthesize_fitting(content, voice="v", speed=1.0, workdir=tmp_path / "b", heartbeat=None,
+                                  budget=75.0 - vc.DISCLAIMER_CARD_SECONDS, runner=today_run)
+    assert [c[1] for c in calls] == [1.0, today_calls[1][1]] and today.speed == calls[1][1]
+    assert spoke and n.speed == today.speed and calls[1][0] == [*content, _STORE]
+
+
+def test_news_v26_the_faster_narration_drops_the_line_when_only_the_content_fits(tmp_path):
+    content = ["One two three.", "Four five six."]
+    # the store line is long only at speed (a 4.5 s line at the faster speed pushes the video past 75 s)
+    run, calls = _wav_runner(lambda speed, i: (36.0 / speed) if i < 2 else 6.0)
+    n, spoke = _fit(run, content, 75.0, tmp_path)
+    assert not spoke and n.lines == tuple(content) and len(calls) == 2 and calls[1][1] > 1.0
+    assert n.duration <= 75.0 - vc.DISCLAIMER_CARD_SECONDS
+
+
+def test_news_v26_a_narration_too_long_even_without_the_line_is_too_long(tmp_path):
+    run, calls = _wav_runner(lambda speed, i: 50.0)                 # never faster: too long at any speed
+    with pytest.raises(vc.NarrationTooLong):
+        _fit(run, ["One two three.", "Four five six."], 75.0, tmp_path)
+    assert len(calls) == 2
+
+
+def test_news_v26_a_runner_without_line_timings_re_synthesises_the_content_instead_of_cutting(tmp_path):
+    calls = []
+
+    def run(lines, *, voice, speed, out_dir, heartbeat=None, timeout=None):
+        calls.append(list(lines))
+        per_line = [(tm.proportional(line.split(), 0.0, 30.0), 30.0) for line in lines]
+        return vc.Narration(Path(out_dir) / "n.wav", tm.as_table(tm.assemble(lines, per_line)),
+                            30.0 * len(lines) + 0.28 * (len(lines) - 1), speed, len(lines))
+
+    n, spoke = _fit(run, ["One two three.", "Four five six."], 67.0, tmp_path)
+    assert not spoke and calls == [["One two three.", "Four five six.", _STORE], ["One two three.", "Four five six."]]
+
+
+def test_news_v26_the_stage_narrates_the_plan_and_says_what_it_spoke():
+    """A 13F build-up day, live: the stage narrates the build-up block's lines then the store line, keys reuse on
+    them, records what it spoke — and the SERVER's own narration check accepts the words (run_service)."""
+    import test_marketing_cards as TC
+    from app.services.marketing import news_templates as T
+
+    fonts = str(_PKG / "assets" / "fonts")
+    script = dict(TC._f13_readback(), outlets=["tiktok"])
+    api, (run, calls) = _Api(), _runner([20.0])
+    out = vc.stage_voice(api, {"id": "run-1"}, {"script": script, "fonts_dir": fonts}, skip=_Skip,
+                         uploader=lambda *a, **k: None, hasher=lambda b: "f" * 64, runner=run,
+                         encoder=lambda wav, o: (b"m4a", 25.0))
+    assert out == {"voice_asset_id": "audio-1"}
+    (reg,) = [f for k, f in api.calls if k == "register"]
+    md = reg["metadata"]
+    block = script["build_up"]
+    lines = [block["hook"], *block["video_script"], _STORE]
+    assert md["script_sha256"] == vc.script_sha256(script, lines) != vc.script_sha256(script)
+    assert md["narrated_build_up"] is True and md["narrated_store_line"] is True and md["lines"] == 5
+    # never the VIDEO's declaration keys: the server refuses build_up / end_line on an audio asset
+    assert not {"build_up", "end_line", "build_up_fallback"} & set(md)
+    output = T.compose(TC._alphabet_record(), run_date=TC._V26_DAY, store_state="live", allow_x_url=False)
+    output.update(video_features=["build_up", "short_end"], end_card=TC.post_copy.end_card(TC._V26_DAY, "live"))
+    got = [w for e in md["words"] for w in mrs.spoken_words(e["w"])]
+    assert mrs.match_narration(output, got, TC._V26_DAY) == ("build_up", True)
+    sch.AssetRegisterRequest(kind="audio", ext="m4a", sha256="f" * 64, bytes=3, duration_seconds=25.0, metadata=md)
+    # a day without either feature registers today's metadata, key for key
+    api, (run, _c) = _Api(), _runner([3.0])
+    _stage(api, run)
+    (reg,) = [f for k, f in api.calls if k == "register"]
+    assert not {"narrated_build_up", "narrated_store_line"} & set(reg["metadata"])
+
+
+def test_news_v26_a_stage_without_a_font_never_narrates_the_build_up():
+    import test_marketing_cards as TC
+
+    script = dict(TC._f13_readback(), outlets=["tiktok"])
+    api, (run, calls) = _Api(), _runner([20.0])
+    vc.stage_voice(api, {"id": "run-1"}, {"script": script}, skip=_Skip, uploader=lambda *a, **k: None,
+                   hasher=lambda b: "f" * 64, runner=run, encoder=lambda wav, o: (b"m4a", 25.0))
+    (reg,) = [f for k, f in api.calls if k == "register"]
+    assert reg["metadata"]["narrated_build_up"] is False and reg["metadata"]["narrated_store_line"] is True
+    words = [e["w"] for e in reg["metadata"]["words"]]
+    assert words[:3] == script["hook"].split()[:3]                       # today's hook, not the block's

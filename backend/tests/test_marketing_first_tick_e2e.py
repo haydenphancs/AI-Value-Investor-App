@@ -1373,7 +1373,11 @@ def test_todays_lesson_day_records_all_eight_outlets_in_their_frozen_formats_thr
 # (its default) a day is today's video, keyword for keyword.
 
 _ALL_FEATURES = "hook_card,data_card,push_in"
-_STORE_CTA = "Search Caydex on the App Store"
+#: The App Store CTA the read-back names the REAL worker (it declares video_v3) on a live day: "Download …" since the
+#: owner's 2026-12-03 decision ("for the last screen. change "Search" to "Download""); an older holder (no video_v3)
+#: keeps "Search …" (`test_news_v26_an_older_holder_on_a_live_day_keeps_the_search_cta_through_the_real_app`).
+_STORE_CTA = "Download Caydex on the App Store"
+_SEARCH_CTA = "Search Caydex on the App Store"
 _LEGACY_CTA = "caydexinvest.com"
 #: news-v23 (restyle 2026-11-19): every LESSON video card also draws its kicker pill, the short footer line and the
 #: brand row's word — the server's LESSON_BRAND_TEXT + post_copy.IMAGE_FOOTER_HEAD. render.py declares each string
@@ -1413,7 +1417,7 @@ class _FfmpegFake:
         self.calls: List[Dict[str, Any]] = []
 
     def __call__(self, *, workdir, card_files, segments, audio_file, ass_file, fonts_dir, threads, heartbeat,
-                 run_id, max_seconds, max_bytes, push_in=False):
+                 run_id, max_seconds, max_bytes, push_in=False, narration_seconds=None):
         from PIL import Image
 
         from marketing import video as vd
@@ -1425,7 +1429,9 @@ class _FfmpegFake:
         assert (work / audio_file).read_bytes().startswith(b"e2e-m4a:")
         assert any(f.suffix == ".ttf" for f in (work / fonts_dir).iterdir())
         self.calls.append({"card_files": list(card_files), "segments": list(segments), "push_in": push_in,
-                           "ass": (work / ass_file).read_text(encoding="utf-8")})
+                           "ass": (work / ass_file).read_text(encoding="utf-8"),
+                           # news-v26: the narration's own length, given only when the end card starts at the store line
+                           "narration_seconds": narration_seconds})
         return b"e2e-mp4:real-cards", vd.ProbeResult(duration=segments[-1].end)
 
 
@@ -1539,7 +1545,7 @@ def test_a_lesson_day_with_every_feature_on_opens_on_its_hook_card_through_the_r
     assert md["onscreen_text"] == [_LESSON["hook"], *_LESSON_CHROME,
                                    *[c[k] for c in _LESSON["cards"] for k in ("title", "body")],
                                    _LESSON["disclaimer_card"], _STORE_CTA]
-    assert md["render_version"] == "render/v7" and md["video_version"] == vd.VIDEO_RENDER_VERSION
+    assert md["render_version"] == "render/v8" and md["video_version"] == vd.VIDEO_RENDER_VERSION
     # What was APPLIED beside what was frozen: card 0 pushes in (no fallback), and a lesson has no data card.
     assert md["push_in"] is True and "push_in_fallback" not in md and md["data_card_slot"] is None
     assert not [r for r in caplog.records if "App Store end card" in r.getMessage()]   # on the store: no warning
@@ -1570,6 +1576,31 @@ def test_an_older_worker_keeps_todays_video_while_the_switch_is_on(monkeypatch, 
     assert readbacks and all(r["video_features"] == [] for r in readbacks)
     assert world.openings == [{}]
     assert len([r for r in caplog.records if "did not declare 'video_v2'" in r.getMessage()]) == 1
+
+
+def test_news_v26_an_older_holder_on_a_live_day_keeps_the_search_cta_through_the_real_app(monkeypatch):
+    """Compatibility (owner 2026-12-03, the WORKER deploys first): a live day whose holder did NOT declare video_v3 (a
+    worker image from before news-v26) is named "Search Caydex on the App Store" — never "Download …", which its
+    END_CARD_CTAS does not hold — draws it, and the real server accepts it; the same day under the real worker
+    (video_v3) is named and draws "Download …" (`test_with_the_switch_off_a_lesson_day_is_todays_video_…`)."""
+    from marketing import cards
+
+    monkeypatch.setattr(settings, "MARKETING_FIRST_COMMENT_PLATFORMS", "")
+    world = World(monkeypatch, _LESSON, freeze_on_seed=True)
+    older = tuple(c for c in world.worker.BackendClient.WORKER_CAPABILITIES if c != "video_v3")
+    assert len(older) == len(world.worker.BackendClient.WORKER_CAPABILITIES) - 1
+    monkeypatch.setattr(world.worker.BackendClient, "WORKER_CAPABILITIES", older)
+    readbacks = _readbacks(world)
+    assert world.worker.main() == 0
+    run = world._run_row()
+    assert run["status"] == "media_ready" and "video_v3" not in run["metadata"]["worker_capabilities"]
+    assert readbacks and all(r["end_card_cta"] == _SEARCH_CTA for r in readbacks)
+    (script,) = world.fake.tables[mrs.SCRIPTS].rows
+    assert script["output"]["store_state"] == "live" and "end_card_cta" not in script["output"]   # never stored
+    (video,) = _ready(world, "video")
+    drawn = video["metadata"]["onscreen_text"]
+    assert drawn[-1] == _SEARCH_CTA and _STORE_CTA not in drawn and cards.DOWNLOAD_CTA == _STORE_CTA
+    assert len(world.posts()) == 2
 
 
 def test_a_read_back_without_the_batch_2_keys_draws_the_legacy_end_card_and_no_feature(monkeypatch):
@@ -2057,11 +2088,17 @@ def test_batch3_the_unchanged_worker_gets_the_extra_video_posts_from_create_post
         plain, narrated = post_copy.disclaimer_for(platform, run_date), post_copy.disclaimer_for(platform, run_date,
                                                                                                  video=True)
         assert p["caption"] == out["posts"][platform]["caption"][:-len(plain)] + narrated
-        assert "Script and narration generated with AI." in p["caption"] and "Written with AI" not in p["caption"]
+        # news-v26 (owner 2026-11-28): one sentence and the date on every caption — the swap is the identity, and the
+        # video post's AI disclosure is its platform flag (made_with_ai, below)
+        assert plain == narrated == post_copy.disclaimer_text(run_date) and p["caption"] == out["posts"][platform]["caption"]
+        assert "Written with AI" not in p["caption"] and "narration" not in p["caption"]
         assert p["idempotency_key"] == f"{run_date.isoformat()}:{platform}:video"
         assert md["video_features"] == tiktok["metadata"]["video_features"] == ["push_in"]
         assert md["made_with_ai"] is True and md["dry_run"] is tiktok["metadata"]["dry_run"] is True
-        assert md.get("first_comment") == (post_copy.SEARCH_LINE if platform == "facebook" else None)
+        # the live day's store line (news-v26 slice 4, owner 2026-12-03: "change the YouTube description and first
+        # comment too")
+        assert out["store_state"] == "live"
+        assert md.get("first_comment") == (post_copy.DOWNLOAD_LINE if platform == "facebook" else None)
         assert "image_fallback" not in md
         # beside the platform's own text post, which keeps its accepted caption and carries no video stamp
         text = by[(platform, "text")]
@@ -3015,3 +3052,151 @@ def test_replacement_with_no_other_company_skips_sends_one_notice_and_restores_t
     assert sorted(m["text"].split("\n")[0] for m in again) == [f"DECISION · POSTS · run {day.d} · DRY RUN",
                                                                f"DECISION · VIDEO · run {day.d} · DRY RUN"]
     assert all("nx:" not in json.dumps(m["reply_markup"]) and "🔄" not in m["text"] for m in again)
+
+
+# ── news-v26 (owner decisions 2026-11-28): the 13F build-up and the short end card, through the REAL app ────────────
+#
+# MARKETING_VIDEO_FEATURES = "build_up,short_end": the REAL build composes the 13F list and its build-up block, the REAL
+# write freezes both features for the REAL worker (it declares video_v3) and the end card for the output's store state;
+# the read-back sends both blocks; the worker narrates the build-up's lines and the store line (the REAL server checks
+# the words), draws one frame per row and the short end card (the REAL server checks every string), times them (only
+# ffmpeg is faked) and declares its timeline — which the REAL server fences against the narration before the video is
+# ready. A lesson day ends the same way ("Every video (Recommended)").
+
+_V26_LINE_SECONDS = 2.0
+
+
+def _v26_narration(lines, *, voice, speed, out_dir, heartbeat=None, timeout=None):
+    """The Kokoro child's stand-in: `_V26_LINE_SECONDS` per line, the pauses between them, the per-line timings —
+    so the store line FITS (the stage keeps it) and every frame gets its line's time."""
+    from marketing import timings as tm
+    from marketing import voice as vc
+
+    per_line = tuple((tuple(tm.proportional(line.split(), 0.0, _V26_LINE_SECONDS)), _V26_LINE_SECONDS)
+                     for line in lines)
+    words = tm.as_table(tm.assemble(list(lines), [(list(t), d) for t, d in per_line]))
+    duration = len(lines) * _V26_LINE_SECONDS + (len(lines) - 1) * tm.LINE_PAUSE_SECONDS
+    return vc.Narration(Path(out_dir) / "narration.wav", words, duration, speed, len(lines), lines=tuple(lines),
+                        per_line=per_line)
+
+
+def _v26_voice(monkeypatch) -> List[float]:
+    """The narration and its encode for a news-v26 day: the encode answers the narration's own length (the timelines
+    and the server's word check run on it)."""
+    from marketing import voice as vc
+
+    lengths: List[float] = []
+
+    def encode(wav, out):
+        return b"e2e-m4a:" + wav.name.encode(), lengths[-1]
+
+    def run(lines, **kw):
+        n = _v26_narration(lines, **kw)
+        lengths.append(n.duration)
+        return n
+
+    monkeypatch.setattr(vc, "run_child", run)
+    monkeypatch.setattr(vc, "encode_m4a", encode)
+    return lengths
+
+
+def test_news_v26_a_13f_day_builds_up_row_by_row_and_ends_short_through_the_real_app(monkeypatch, caplog):
+    pytest.importorskip("PIL")
+    import test_marketing_news_templates as NT
+    from app.services.marketing import post_copy
+    from app.services.marketing import template_onscreen as tos
+
+    monkeypatch.setattr(settings, "MARKETING_FIRST_COMMENT_PLATFORMS", "")
+    monkeypatch.setattr(settings, "MARKETING_APP_STORE_URL", _STORE_URL)
+    world = TemplateWorld(monkeypatch, news=_StubNews2b("thirteen_f", NT.pershing()), run_date=NT.TUE,
+                          news_series="ceo_buys,insider_buys,thirteen_f,money_map")
+    monkeypatch.setattr(settings, "MARKETING_VIDEO_FEATURES", "build_up,short_end")
+    _v26_voice(monkeypatch)
+    ffmpeg = _real_render(world, monkeypatch)
+    readbacks = _readbacks(world)
+    with caplog.at_level(logging.INFO):
+        assert world.worker.main() == 0
+    run = world._run_row()
+    assert run["status"] == "media_ready" and run["stage"] == "assets_ready"
+    assert "video_v3" in run["metadata"]["worker_capabilities"]
+    (script,) = world.fake.tables[mrs.SCRIPTS].rows
+    out = script["output"]
+    assert out["series"] == "thirteen_f" and out["video_features"] == ["build_up", "short_end"]
+    assert out["end_card"] == post_copy.end_card(NT.TUE, "live")
+    block = out["video_build_up"]
+    assert readbacks and all(r["build_up"] == block and r["end_card"] == out["end_card"] for r in readbacks)
+    # what the voice said — checked by the REAL server when the audio registered
+    (audio,) = _ready(world, "audio")
+    lines = [block["hook"], *block["video_script"], "Download Caydex on the App Store."]
+    assert [w["w"] for w in audio["metadata"]["words"]] == [w for line in lines for w in line.split()]
+    # what the video drew, frame by frame: the cover's title + row 1 over the title AND row 1's line, then one more
+    # row per line, the end card from the store line's first word
+    (call,) = ffmpeg.calls
+    segs = call["segments"]
+    n_rows = len(out["opening_card"]["list"]["rows"])
+    assert len(segs) == n_rows + 1 and call["push_in"] is False
+    starts = {ln: min(w["s"] for w in audio["metadata"]["words"] if w["line"] == ln) for ln in range(len(lines))}
+    assert [s.start for s in segs] == [0.0, *[starts[i] for i in range(2, n_rows + 1)], starts[n_rows + 1]]
+    assert call["narration_seconds"] == audio["duration_seconds"]
+    # the hook's words stay captioned under frame 1 (owner choice: kept), and the store line is captioned
+    captions = _dialogue(call["ass"])
+    assert block["hook"].split()[0] in captions and "Download" in captions
+    (video,) = _ready(world, "video")
+    md = video["metadata"]
+    assert md["card_kinds"] == ["frame"] * n_rows + ["end"]
+    assert md["build_up"] is True and md["end_line"] is True and "build_up_fallback" not in md
+    drawn = set(md["onscreen_text"])
+    assert drawn <= (set(tos.opening_strings(out["opening_card"], out["logos"])) | {out["image_footer"]}
+                     | {post_copy.END_CARD_NOTE, "Nov 17, 2026", _STORE_CTA, "Caydex"})
+    assert {post_copy.END_CARD_NOTE, "Nov 17, 2026", _STORE_CTA} <= drawn and out["disclaimer_card"] not in drawn
+    assert not drawn & {c["title"] for c in out["cards"]} - set(tos.opening_strings(out["opening_card"],
+                                                                                       out["logos"]))
+    # the posts: held for review, the VIDEO posts noting what the verified video showed
+    posts = {(p["platform"], p["format"]): p for p in world.posts()}
+    assert all(p["status"] == "pending_review" for p in posts.values())
+    assert all(p["metadata"]["video_features"] == ["build_up", "short_end"]
+               for (_pl, fmt), p in posts.items() if fmt == "video")
+
+
+def test_news_v26_a_lesson_ends_on_the_short_end_card_through_the_real_app(monkeypatch):
+    pytest.importorskip("PIL")
+    from app.services.marketing import post_copy
+
+    monkeypatch.setattr(settings, "MARKETING_FIRST_COMMENT_PLATFORMS", "")
+    # the writer's accepted output carries its own run_date (writer_service): the end card is dated from it
+    day = mrs.run_date_et(datetime.now(timezone.utc))
+    world = World(monkeypatch, {**_LESSON, "run_date": day.isoformat()}, freeze_on_seed=True)
+    monkeypatch.setattr(settings, "MARKETING_VIDEO_FEATURES", "short_end")
+    _v26_voice(monkeypatch)
+    ffmpeg = _real_render(world, monkeypatch)
+    readbacks = _readbacks(world)
+    assert world.worker.main() == 0
+    run = world._run_row()
+    assert run["status"] == "media_ready"
+    (script,) = world.fake.tables[mrs.SCRIPTS].rows
+    out = script["output"]
+    assert out["video_features"] == ["short_end"] and out["end_card"]["voice"] == "Download Caydex on the App Store."
+    assert readbacks and all(r["end_card"] == out["end_card"] and r["build_up"] is None for r in readbacks)
+    (audio,) = _ready(world, "audio")
+    assert " ".join(w["w"] for w in audio["metadata"]["words"]).endswith("Download Caydex on the App Store.")
+    (call,) = ffmpeg.calls
+    store = min(w["s"] for w in audio["metadata"]["words"] if w["line"] == max(x["line"] for x in
+                                                                              audio["metadata"]["words"]))
+    assert call["segments"][-1].start == store and call["narration_seconds"] == audio["duration_seconds"]
+    (video,) = _ready(world, "video")
+    md = video["metadata"]
+    assert md["card_kinds"][-1] == "end" and md["end_line"] is True and "build_up" not in md
+    assert {post_copy.END_CARD_NOTE, out["end_card"]["date"], _STORE_CTA} <= set(md["onscreen_text"])
+    assert out["disclaimer_card"] not in md["onscreen_text"]
+
+
+def test_news_v26_with_the_switch_off_the_day_is_todays_video_keyword_for_keyword(monkeypatch):
+    """Nothing frozen (the switch's default): the news-v26 worker renders exactly today's lesson video — today's call,
+    no declaration, no end card."""
+    monkeypatch.setattr(settings, "MARKETING_FIRST_COMMENT_PLATFORMS", "")
+    world = World(monkeypatch, _LESSON, freeze_on_seed=True)
+    assert world.worker.main() == 0
+    assert world.openings == [{}]
+    (video,) = _ready(world, "video")
+    md = video["metadata"]
+    assert md["card_kinds"][-1] == "disclaimer" and not {"build_up", "end_line", "build_up_fallback"} & set(md)

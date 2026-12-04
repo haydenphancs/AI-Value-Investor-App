@@ -167,10 +167,14 @@ def test_an_accepted_package_still_passes_the_validators_unchanged(pkg, store_st
 #: 3 X). They were written to the OLD asks; the new prompt asks for the new budget. A further budget
 #: change moves these numbers: make it a deliberate edit here, never a silent drift (the preview run
 #: measures the new drafts).
+#: news-v26 (owner 2026-11-28): the caption's disclaimer became the one sentence and the date — 13 characters longer
+#: than the old short X / Threads / Bluesky form (60 → 73) — so more of these drafts, written to the 2026-09-26 asks, no
+#: longer fit (was: prelaunch x 3; preorder x 21, bluesky 9; live x 14, bluesky 4). New drafts are asked for the new
+#: budget (`writer_prompts.caption_target` reads `body_budget` per call).
 _VALUE_LINE_DROPS = {
-    "prelaunch": {"x": 3},
-    "preorder": {"x": 21, "bluesky": 9},
-    "live": {"x": 14, "bluesky": 4},
+    "prelaunch": {"x": 8},
+    "preorder": {"x": 29, "bluesky": 17, "threads": 3},
+    "live": {"x": 23, "bluesky": 9},
 }
 
 

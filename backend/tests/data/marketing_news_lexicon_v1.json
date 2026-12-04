@@ -1,6 +1,6 @@
 {
   "_about": "Company Weekly news templates, pinned verbatim (contract D7). Every sentence a news post can say. Changing ANY entry requires the same edit in app/services/marketing/news_templates.py LEXICON and a TEMPLATE_VERSION bump; tests/test_marketing_news_templates.py fails otherwise.",
-  "version": "news-v25",
+  "version": "news-v26",
   "entries": {
     "list.1": "{a}",
     "list.2": "{a} and {b}",
@@ -779,7 +779,12 @@
     "f13s.list.alt.row.gone": "{co}, closed out, from {prev_s} {prev_noun}",
     "f13s.list.alt.rows": "{items}.",
     "f13s.list.alt.more.one": "1 more change is listed in the caption.",
-    "f13s.list.alt.more.many": "{k} more changes are listed in the caption."
+    "f13s.list.alt.more.many": "{k} more changes are listed in the caption.",
+    "f13s.bu.hook": "{title}.",
+    "f13s.bu.row.new": "{co}: a new holding of {shares_w} {share_noun}.",
+    "f13s.bu.row.more": "{co}: increased by {diff_w} {diff_noun}.",
+    "f13s.bu.row.fewer": "{co}: reduced by {diff_w} {diff_noun}.",
+    "f13s.bu.row.gone": "{co}: closed out a holding of {prev_w} {prev_noun}."
   },
   "first_line_prefixes": {
     "insider.breaking": "\ud83d\udea8 BREAKING:",

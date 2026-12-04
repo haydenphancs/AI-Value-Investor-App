@@ -1402,7 +1402,8 @@ def test_the_worker_readme_maps_every_module_and_names_every_capability(m):
     rows = {match.group(1): match.group(2) for match in re.finditer(r"^\| `([^`|]+)` \| (.*) \|$", text, flags=re.M)}
     assert "main.py" in rows and "cards.py" in rows                     # anti-vacuity: the table parses
     declared = ", ".join(f"`{cap}`" for cap in m.BackendClient.WORKER_CAPABILITIES)
-    assert len(m.BackendClient.WORKER_CAPABILITIES) == 8 and f"({declared}" in rows["main.py"]
+    # news-v26 (2026-11-28): nine — `video_v3` appended last
+    assert len(m.BackendClient.WORKER_CAPABILITIES) == 9 and f"({declared}" in rows["main.py"]
     modules = sorted(p.name for p in _PKG.glob("*.py") if p.name != "__init__.py")
     assert {"look.py", "card_layouts.py", "theme_art.py"} <= set(modules)
     assert [name for name in modules if name not in rows] == []
@@ -1980,17 +1981,17 @@ def test_the_post_format_map_is_one_the_server_records_for_every_composed_outlet
     assert set(rd.POST_FORMAT) == set(post_copy.PLATFORMS) == set(POST_FORMATS_BY_PLATFORM)
     for platform, fmt in rd.POST_FORMAT.items():
         assert fmt in POST_FORMATS_BY_PLATFORM[platform], (platform, fmt)
-    # The caption disclaimer is composed per PLATFORM, not per format: an outlet gets the narrated
-    # video only if its caption already says so ("Script and narration generated with AI").
+    # Until news-v25 the caption disclaimer said "narration" exactly on the video outlets; since news-v26 (owner
+    # 2026-11-28: one sentence and the date on every caption) every outlet's is the same, and a narrated video's AI
+    # disclosure is its platform flag (`made_with_ai`, True on every video post).
     from datetime import date
 
     field = {"youtube": "youtube_description"}
     for platform, fmt in rd.POST_FORMAT.items():
         text = post_copy.disclaimer_for(field.get(platform, platform), date(2026, 9, 17)) or ""
+        assert text == post_copy.disclaimer_text(date(2026, 9, 17)), platform
         if fmt == "video":
-            assert "narration" in text, platform
-        else:
-            assert "narration" not in text, platform
+            assert post_copy.made_with_ai("ai", fmt) and post_copy.made_with_ai("template", fmt), platform
     assert rd.JUDGE_NOT_ENFORCED == ErrorCode.MARKETING_JUDGE_NOT_ENFORCED.value
 
 
@@ -2317,8 +2318,9 @@ def test_the_worker_mirrors_the_servers_image_contract():
         assert set(allowed) <= set(rd.FROZEN_FORMATS), platform
     # v3: drop 2a (template scripts); v4: Batch 2 (video features); v5: its fix round (caption figures, the
     # data card's slot, the push-in fallback); v6 (2026-11-15): the `feature` image + the per-post art, bumped once;
-    # v7 (news-v23, 2026-11-19): the approved look (cards/v6), the series in the template keys
-    assert rd.RENDER_STAGE_VERSION == "render/v7"
+    # v7 (news-v23, 2026-11-19): the approved look (cards/v6), the series in the template keys; v8 (news-v26,
+    # 2026-11-28): the narration fence, the 13F build-up's frames and timeline, the short end card at the store line
+    assert rd.RENDER_STAGE_VERSION == "render/v8"
     from marketing import logos
 
     from marketing import art
@@ -2620,19 +2622,21 @@ def test_every_claim_declares_the_post_image_capability_the_server_accepts(m, mo
 
     # 2026-11-16 (workstream C): this worker image draws the per-post art, so it declares `post_art` — appended LAST on
     # both sides, the two tuples equal again (test_the_worker_declares_post_art_only_because_it_draws_the_art).
+    # news-v26 (2026-11-28): `video_v3` (the 13F build-up and the short end card) appended LAST — the NINTH, which only
+    # a 16-bound claim web (live since news-v23 phase 3) takes (test_the_worker_declares_video_v3_*)
     assert m.BackendClient.WORKER_CAPABILITIES == WORKER_CAPABILITIES == (
         "post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature", "post_art", "look_v23",
-        "theme_angles")
+        "theme_angles", "video_v3")
     be = FakeBackend()
     _wire(m, monkeypatch, be)
     assert m.main() == 0
     (body,) = be.claim_bodies
     assert body["capabilities"] == ["post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature",
-                                    "post_art", "look_v23", "theme_angles"]
+                                    "post_art", "look_v23", "theme_angles", "video_v3"]
     with caplog.at_level(logging.WARNING):
         assert RunClaimRequest.model_validate(body).capabilities == ["layout_feature", "layouts_2b", "look_v23",
                                                                      "news_templates", "post_art", "post_image",
-                                                                     "theme_angles", "video_v2"]
+                                                                     "theme_angles", "video_v2", "video_v3"]
     assert not [r for r in caplog.records if "does not know" in r.getMessage()]
 
 
@@ -2655,9 +2659,10 @@ def test_the_worker_declares_layout_feature_only_because_its_cards_draw_the_feat
     from marketing import cards, news_layouts
 
     assert WORKER_CAPABILITY_LAYOUT_FEATURE in m.BackendClient.WORKER_CAPABILITIES
-    # appended last when it shipped; `post_art` (workstream C) came after it
-    assert m.BackendClient.WORKER_CAPABILITIES[-4:] == (WORKER_CAPABILITY_LAYOUT_FEATURE, "post_art", "look_v23",
-                                                        "theme_angles")
+    # appended last when it shipped; `post_art` (workstream C), `look_v23`, `theme_angles` and `video_v3` (news-v26)
+    # came after it
+    assert m.BackendClient.WORKER_CAPABILITIES[-5:] == (WORKER_CAPABILITY_LAYOUT_FEATURE, "post_art", "look_v23",
+                                                        "theme_angles", "video_v3")
     assert set(WORKER_LAYOUTS_FEATURE) <= set(cards.SHIPPED_LAYOUTS) == set(news_layouts._LAYOUTS)
     assert not set(WORKER_LAYOUTS_FEATURE) & set(cards.DATA_CARD_LAYOUTS)
 
@@ -2671,7 +2676,7 @@ def test_the_worker_declares_theme_angles_only_because_it_draws_the_ranked_layou
     from app.services.marketing import template_onscreen as tos
     from marketing import cards, news_layouts, theme_art
 
-    assert WORKER_CAPABILITY_THEME_ANGLES == "theme_angles" == m.BackendClient.WORKER_CAPABILITIES[-1]
+    assert WORKER_CAPABILITY_THEME_ANGLES == "theme_angles" == m.BackendClient.WORKER_CAPABILITIES[-2]   # video_v3 last
     # 2026-11-20: the theme's last three angles draw under the same capability (they ship in the same release)
     assert WORKER_LAYOUTS_THEME == ("ranked", "figures", "ledger", "tally")
     assert all(layout_capabilities(lay) == (WORKER_CAPABILITY_THEME_ANGLES,) for lay in WORKER_LAYOUTS_THEME)
@@ -3248,7 +3253,7 @@ def test_a_template_day_draws_logos_once_and_declares_only_what_the_server_allow
                | set(PICTURE_BRAND_TEXT))                                   # news-v23: the brand row's word
     assert set(img_md["onscreen_text"]) <= allowed and script["image_footer"] in img_md["onscreen_text"]
     assert not ({script["image_post"]["title"], *script["image_post"]["paragraphs"]} & set(img_md["onscreen_text"]))
-    assert img_md["image_layout"] == "rows" and img_md["card_version"] == cards.CARD_RENDER_VERSION == "cards/v6"
+    assert img_md["image_layout"] == "rows" and img_md["card_version"] == cards.CARD_RENDER_VERSION == "cards/v7"
     assert img_md["logos"] == [[e["key"], e["sha256"]] for e in script["logos"]]      # both drawn as logos
     # the video: brand text ∪ card titles/bodies ∪ disclaimer ∪ opening strings, disclaimer required
     vid_md = video["metadata"]
@@ -3302,8 +3307,8 @@ def test_the_worker_declares_post_art_only_because_it_draws_the_art(m):
     from marketing import art, cards, news_layouts
     from marketing import render as rd
 
-    # look_v23, then theme_angles (news-v23 phase 3), after it
-    assert m.BackendClient.WORKER_CAPABILITIES[-3] == WORKER_CAPABILITY_POST_ART == "post_art"
+    # look_v23, then theme_angles (news-v23 phase 3) and video_v3 (news-v26), after it
+    assert m.BackendClient.WORKER_CAPABILITIES[-4] == WORKER_CAPABILITY_POST_ART == "post_art"
     assert callable(art.resolve_art) and callable(rd._art_image) and callable(cards.art_tile)
     assert cards.ART_LABEL == tos.ART_LABEL
     assert news_layouts.ART_LAYOUTS == WORKER_LAYOUTS_FEATURE == ("feature",)
@@ -3810,7 +3815,7 @@ def test_a_lesson_day_draws_its_frozen_hook_card_and_push_in_and_declares_both(m
     assert cards.LEGACY_CTA not in md["onscreen_text"]
     assert set(md["onscreen_text"]) <= _lesson_allowed(script)
     assert md["video_features"] == ["hook_card", "push_in"]
-    assert md["card_kinds"] == ["hook", "text", "text", "disclaimer"] and md["render_version"] == "render/v7"
+    assert md["card_kinds"] == ["hook", "text", "text", "disclaimer"] and md["render_version"] == "render/v8"
     assert md["push_in"] is True and "push_in_fallback" not in md and md["data_card_slot"] is None
     for reg in be.registered:
         AssetRegisterRequest.model_validate(reg)
@@ -4275,3 +4280,299 @@ def test_the_shared_ffmpeg_budget_keeps_the_stage_inside_its_worst_case():
         fallback_worst = vid.CARD_RENDER_SECONDS + 2 * vid.PROBE_TIMEOUT_SECONDS + left
         assert took + fallback_worst <= one_render
     assert 0 < rd.PUSH_IN_FALLBACK_MIN_SECONDS < vid.RENDER_TIMEOUT_SECONDS
+
+
+# ── news-v26 (owner decisions 2026-11-28): `video_v3` — the 13F build-up and the short end card, through the stages ──
+#
+# The voice stage narrates what `cards.narration_plan` plans (the build-up block's lines when its cover can be drawn,
+# then the store line LAST); the render FENCES its narration against the read-back (`render.plan_video`), draws the
+# cards that follow it — the build-up's frames timed one per line, the short end card started at the store line — and
+# DECLARES both (`metadata.build_up` / `end_line`), which the SERVER's own fence then accepts
+# (`run_service._check_declared_timeline`).
+
+
+def _v26_spy(seen: List[Dict[str, Any]]):
+    """produce_video's stand-in for a news-v26 day: records its keywords, really lays out and draws EVERY card (Pillow,
+    no ffmpeg — a frame or an end card that could not be drawn would fail here) and runs the REAL timeline the stage's
+    keywords ask for (a timeline that refuses would fail here)."""
+    def produce(**kw):
+        from marketing import cards
+        from marketing import render as rd
+        from marketing import video as vd
+        from marketing import voice as vc
+
+        seen.append(kw)
+        font = str(Path(kw["fonts_dir"]) / "Inter-Bold.ttf")
+        for spec in kw["specs"]:
+            cards.render_card(spec, font_path=font, layout_engine=kw["layout_engine"])
+        end_line = kw.get("end_line")
+        tail = (vc.DISCLAIMER_CARD_SECONDS if end_line is None
+                else rd.end_line_tail(kw["words"], kw["narration_seconds"], end_line))
+        if kw.get("build_up_rows") is not None:
+            segs = vd.build_up_timeline(kw["words"], kw["build_up_rows"], kw["narration_seconds"], tail,
+                                        end_line=end_line)
+        else:
+            segs = vd.timeline(kw["words"], len(kw["specs"]), kw["narration_seconds"], tail,
+                               hook_card=cards.opens_on_hook_card(kw["specs"]),
+                               **({} if end_line is None else {"end_line": end_line}))
+        kw["segments"] = segs
+        return _FAKE_MP4, segs[-1].end, sorted({s.card for s in segs})
+    return produce
+
+
+def _v26_runner(line_seconds: float = 2.5):
+    """The Kokoro child's stand-in for a news-v26 day: a REAL 24 kHz WAV of `line_seconds` per line (pauses between),
+    the per-line timings the child reports, the timed words — so the stage's store-line fit and the render's
+    timelines run on a narration whose lines last as long as real ones."""
+    import wave
+
+    from marketing import timings as tm
+    from marketing import voice as vc
+
+    def run(lines, *, voice, speed, out_dir, heartbeat=None, timeout=None):
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        n = int(round(line_seconds * tm.SAMPLE_RATE))
+        pause = b"\x00\x00" * int(tm.LINE_PAUSE_SECONDS * tm.SAMPLE_RATE)
+        pcm = pause.join(b"\x01\x00" * n for _ in lines)
+        with wave.open(str(out_dir / "narration.wav"), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(tm.SAMPLE_RATE)
+            w.writeframes(pcm)
+        per_line = tuple((tuple(tm.proportional(line.split(), 0.0, line_seconds)), line_seconds) for line in lines)
+        words = tm.as_table(tm.assemble(list(lines), [(list(t), d) for t, d in per_line]))
+        return vc.Narration(out_dir / "narration.wav", words, len(pcm) / 2 / tm.SAMPLE_RATE, speed, len(lines),
+                            lines=tuple(lines), per_line=per_line)
+
+    def encode(wav, out):
+        with wave.open(str(wav), "rb") as w:
+            return _FAKE_M4A, w.getnframes() / w.getframerate()
+
+    return run, encode
+
+
+def _v26_day(m, monkeypatch, script: Dict[str, Any]):
+    """A day of `script` through the worker's stages (claim → voiced → rendered → posts) on `_v26_runner`'s narration:
+    (backend, produce_video's keywords, the video's metadata, the audio's metadata)."""
+    from marketing import render as rd
+    from marketing import voice as vc
+
+    be = FakeBackend(script_states=[{"status": "accepted", "source_ref": "news:thirteen_f_spotlight:GOOGL",
+                                     "template_id": "thirteen_f_spotlight", "script": script}])
+    seen: List[Dict[str, Any]] = []
+    _wire(m, monkeypatch, be)
+    monkeypatch.setattr(rd, "produce_video", _v26_spy(seen))
+    run, encode = _v26_runner()
+    monkeypatch.setattr(vc, "run_child", run)
+    monkeypatch.setattr(vc, "encode_m4a", encode)
+    assert m.main() == 0, be.patches[-1:]
+    (video,) = [a for a in be.assets.values() if a["kind"] == "video"]
+    (audio,) = [a for a in be.assets.values() if a["kind"] == "audio"]
+    return be, seen, video["metadata"], audio["metadata"]
+
+
+def _v26_output(script: Dict[str, Any], state: str = "live") -> Dict[str, Any]:
+    """The accepted OUTPUT behind a test read-back (what run_service checks the video against)."""
+    import test_marketing_cards as TC
+    from app.services.marketing import news_templates as T
+    from app.services.marketing import post_copy
+
+    out = T.compose(TC._alphabet_record(), run_date=TC._V26_DAY, store_state=state, allow_x_url=False)
+    out["logos"] = script["logos"]
+    out["video_features"] = list(script["video_features"])
+    if "short_end" in script["video_features"]:
+        out["end_card"] = post_copy.end_card(TC._V26_DAY, state)
+    return out
+
+
+def _v26_server_accepts(script, out, video_md, audio_md, state="live"):
+    """The SERVER's own fence over what the worker registered: the declared timeline against the narration
+    (`_check_declared_timeline`) and the drawn strings against its allow-list (opening strings, the cover footer, the
+    end card's note and date, the brand text) — raising MarketingRequestInvalid on any mismatch."""
+    import test_marketing_cards as TC
+    from app.schemas.marketing import VIDEO_BRAND_TEXT
+    from app.services.marketing import run_service as mrs
+    from app.services.marketing import template_onscreen as tos
+
+    run = {"id": "r-v26", "run_date": TC._V26_DAY.isoformat()}
+    mrs.MarketingRunService._check_declared_timeline("r-v26", run, out, video_md, audio_md, video_md["onscreen_text"],
+                                                     out["opening_card"])
+    allowed = (set(VIDEO_BRAND_TEXT) | {c[k] for c in out["cards"] for k in ("title", "body")}
+               | {out["disclaimer_card"], out["image_footer"]}
+               | set(tos.opening_strings(out["opening_card"], out["logos"])))
+    end = mrs.end_card_block(out, TC._V26_DAY)
+    if end is not None:
+        allowed |= {end["note"], end["date"]}
+    assert set(video_md["onscreen_text"]) <= allowed, set(video_md["onscreen_text"]) - allowed
+    drew_end = end is not None and {end["note"], end["date"]} <= set(video_md["onscreen_text"])
+    assert drew_end or out["disclaimer_card"] in video_md["onscreen_text"]
+
+
+@pytest.mark.parametrize("state", ["live", "preorder", "prelaunch"])
+def test_news_v26_a_13f_build_up_day_narrates_and_draws_its_frames_and_declares_them(m, monkeypatch, env, state):
+    """Alphabet's 13F spotlight with build_up + short_end frozen: the title and one line per row, then (live /
+    pre-order) the store line; one frame per row step timed EXACTLY on its line, the end card from the store line; the
+    video declares both — and the server's own fence accepts every byte of it."""
+    import test_marketing_cards as TC
+    from app.schemas.marketing import AssetRegisterRequest
+    from marketing import cards
+
+    script = dict(TC._f13_readback(state=state), outlets=["tiktok", "x"])
+    be, (kw,), md, audio_md = _v26_day(m, monkeypatch, script)
+    block = script["build_up"]
+    voice = {"live": "Download Caydex on the App Store.", "preorder": "Pre-order Caydex on the App Store."}.get(state)
+    lines = [block["hook"], *block["video_script"], *([voice] if voice else [])]
+    assert [w["w"] for w in audio_md["words"]] == [w for line in lines for w in line.split()]
+    assert audio_md["narrated_build_up"] is True and audio_md["narrated_store_line"] is (voice is not None)
+    assert [s.kind for s in kw["specs"]] == ["frame", "frame", "frame", "end"]
+    assert kw["build_up_rows"] == [1, 2, 3] and "hook_card" not in kw and "push_in" not in kw
+    assert (kw.get("end_line") == 4) if voice else ("end_line" not in kw)
+    segs = kw["segments"]
+    starts = {ln: min(w["s"] for w in audio_md["words"] if w["line"] == ln) for ln in range(len(lines))}
+    assert [s.start for s in segs[1:3]] == [starts[2], starts[3]]          # frame k + 1 from row k + 1's own line
+    assert segs[-1].start == (starts[4] if voice else kw["narration_seconds"])
+    end = kw["specs"][-1]
+    assert end.icon is (state == "live") and end.end_cta == TC._V26_CTA[state]     # "Download …" live (2026-12-03)
+    assert end.end_cta == (cards.DOWNLOAD_CTA if state == "live" else cards.CTA if voice else cards.LEGACY_CTA)
+    assert md["build_up"] is True and "build_up_fallback" not in md and md["end_line"] is (voice is not None)
+    assert md["card_kinds"] == ["frame", "frame", "frame", "end"] and md["video_features"] == ["build_up", "short_end"]
+    assert "Change in shares" in md["onscreen_text"] and "+1 more change in the caption" in md["onscreen_text"]
+    for reg in be.registered:
+        AssetRegisterRequest.model_validate(reg)
+    _v26_server_accepts(script, _v26_output(script, state), md, audio_md, state)
+    assert be.run["status"] == "media_ready"
+
+
+def test_news_v26_a_lesson_day_ends_on_the_short_end_card_with_its_store_line(m, monkeypatch, env):
+    import test_marketing_cards as TC
+    from app.services.marketing import post_copy
+    from marketing import cards
+
+    script = dict(_VIDEO_SCRIPT, video_features=["short_end"], end_card_cta=cards.CTA, look=cards.LOOK,
+                  end_card=post_copy.end_card(TC._V26_DAY, "live"), disclaimer_card=post_copy.disclaimer_card(
+                      TC._V26_DAY))
+    be, (kw,), md, audio_md = _v26_day(m, monkeypatch, script)
+    assert [s.kind for s in kw["specs"]] == ["text", "text", "end"] and kw["end_line"] == 3
+    assert "build_up_rows" not in kw and "hook_card" not in kw
+    assert audio_md["words"][-1]["w"] == "Store." and audio_md["narrated_store_line"] is True
+    assert md["end_line"] is True and "build_up" not in md
+    assert {post_copy.END_CARD_NOTE, "Nov 28, 2026", cards.CTA} <= set(md["onscreen_text"])
+    assert script["disclaimer_card"] not in md["onscreen_text"]
+    assert kw["segments"][-1].start == min(w["s"] for w in audio_md["words"] if w["line"] == 3)
+
+
+def test_news_v26_push_in_is_never_drawn_on_a_build_up(m, monkeypatch, env, caplog):
+    import test_marketing_cards as TC
+
+    script = dict(TC._f13_readback(features=("build_up", "push_in", "short_end")), outlets=["tiktok"])
+    with caplog.at_level(logging.WARNING, logger="marketing.render"):
+        _be, (kw,), md, _a = _v26_day(m, monkeypatch, script)
+    assert "push_in" not in kw and md["push_in"] is False and md["build_up"] is True
+    assert md["video_features"] == ["build_up", "push_in", "short_end"]            # frozen, as the read-back said
+    assert any("push_in is frozen beside the build-up" in r.getMessage() for r in caplog.records)
+
+
+def test_news_v26_an_older_web_read_back_is_todays_video_with_no_declaration(m, monkeypatch, env):
+    """A web before news-v26 (or one that stripped the features for this holder): no build_up / end_card blocks, no
+    new tokens — today's 13F video (the cover, one text card per line, the disclaimer card), today's keywords, and the
+    video declares nothing new."""
+    import test_marketing_cards as TC
+
+    script = dict(TC._f13_readback(features=()), outlets=["tiktok"])
+    for key in ("build_up", "end_card"):
+        script.pop(key)
+    _be, (kw,), md, audio_md = _v26_day(m, monkeypatch, script)
+    assert [s.kind for s in kw["specs"]] == ["opening", "text", "text", "text", "text", "disclaimer"]
+    assert kw["hook_card"] is True and not {"build_up_rows", "end_line", "push_in"} & set(kw)
+    assert not {"build_up", "build_up_fallback", "end_line"} & set(md)
+    assert not {"narrated_build_up", "narrated_store_line"} & set(audio_md)
+
+
+def test_news_v26_the_narration_fence_refuses_a_narration_the_read_back_does_not_allow(monkeypatch):
+    """A run voiced with the build-up's lines and the store line, rendered against a read-back without them (a web
+    rolled back, a re-claim mid-run): a loud RenderInputError — never today's cards over the build-up's words."""
+    import test_marketing_cards as TC
+    from marketing import cards, timings
+    from marketing import render as rd
+
+    script = TC._f13_readback()
+    plan = cards.narration_plan(script, font_path=TC.FONT, layout_engine="basic")
+    words = timings.as_table(timings.assemble(list(plan.lines), [(timings.proportional(line.split(), 0.0, 2.5), 2.5)
+                                                                 for line in plan.lines]))
+    table = cards.logo_table(script)
+    kw = dict(narration_seconds=5 * 2.5 + 4 * timings.LINE_PAUSE_SECONDS, table=table, font=TC.FONT, engine="basic")
+    rd.plan_video(script, words, **kw)                                            # anti-vacuity: it matches
+    stripped = dict(script, video_features=[], build_up=None, end_card=None)
+    with pytest.raises(rd.RenderInputError, match="the narration is not the read-back's"):
+        rd.plan_video(stripped, words, **kw)
+    with pytest.raises(rd.RenderInputError, match="not the read-back's"):        # the store line dropped by the web
+        rd.plan_video(dict(script, video_features=["build_up"], end_card=None), words, **kw)
+    content = words[:-len(plan.end_voice.split())]
+    assert rd.plan_video(dict(script, video_features=["build_up"], end_card=None), content,
+                         **dict(kw, narration_seconds=4 * 2.5 + 3 * timings.LINE_PAUSE_SECONDS)).build_up is True
+
+
+def test_news_v26_frames_that_cannot_be_timed_fall_back_to_the_plain_opening_card(caplog):
+    """A row line too short for its frame (under MIN_SEGMENT_SECONDS): never regrouped — the plain opening card under
+    every line, declared `build_up_fallback` "no_fit", and the server's fence still accepts it."""
+    import test_marketing_cards as TC
+    from marketing import cards, timings
+    from marketing import render as rd
+
+    script = TC._f13_readback()
+    plan = cards.narration_plan(script, font_path=TC.FONT, layout_engine="basic")
+    seconds = [2.5, 2.5, 0.5, 2.5, 2.0]                                         # row 2's line: 0.5 s
+    words = timings.as_table(timings.assemble(list(plan.lines), [(timings.proportional(line.split(), 0.0, d), d)
+                                                                 for line, d in zip(plan.lines, seconds)]))
+    d = sum(seconds) + 4 * timings.LINE_PAUSE_SECONDS
+    report: Dict[str, Any] = {}
+    with caplog.at_level(logging.ERROR):
+        vp = rd.plan_video(script, words, narration_seconds=d, table=cards.logo_table(script), font=TC.FONT,
+                           engine="basic", report=report)
+    assert [s.kind for s in vp.specs] == ["frame", "end"] and vp.specs[0].image is None
+    assert vp.declarations() == {"build_up": True, "build_up_fallback": "no_fit", "end_line": True}
+    assert vp.opening == {"end_line": 4} and vp.timeline == {"build_up_rows": None, "end_line": 4}
+    assert any("cannot be timed one row per line" in r.getMessage() for r in caplog.records)
+    audio_md = {"words": words}
+    drawn = list(dict.fromkeys(t for s in vp.specs for t in cards.onscreen_strings(s)))
+    _v26_server_accepts(script, _v26_output(script), {**vp.declarations(), "onscreen_text": drawn}, audio_md)
+
+
+def test_news_v26_the_server_refuses_what_the_worker_never_declares(monkeypatch):
+    """Mutation of the contract from the worker's side: a video declaring build_up False over the build-up's words, or
+    end_line False over a spoken store line, is refused by the server's fence (the worker never registers it)."""
+    import test_marketing_cards as TC
+    from app.services.marketing import run_service as mrs
+    from marketing import cards, timings
+
+    script = TC._f13_readback()
+    plan = cards.narration_plan(script, font_path=TC.FONT, layout_engine="basic")
+    words = timings.as_table(timings.assemble(list(plan.lines), [(timings.proportional(line.split(), 0.0, 2.5), 2.5)
+                                                                 for line in plan.lines]))
+    out = _v26_output(script)
+    run = {"id": "r", "run_date": TC._V26_DAY.isoformat()}
+    for md in ({"build_up": False, "end_line": True}, {"build_up": True, "end_line": False}, {}):
+        with pytest.raises(mrs.MarketingRequestInvalid):
+            mrs.MarketingRunService._check_declared_timeline("r", run, out, md, {"words": words}, [],
+                                                             out["opening_card"])
+    mrs.MarketingRunService._check_declared_timeline("r", run, out, {"build_up": True, "end_line": True},
+                                                     {"words": words}, [], out["opening_card"])
+
+
+def test_the_worker_declares_video_v3_only_because_it_draws_both(m):
+    """`video_v3` (news-v26) is a promise about THIS image: the web freezes `build_up` / `short_end` only for a holder that
+    declared it, so the worker must read both blocks (`cards.build_up` / `cards.end_card`), draw the frames and the end
+    card, time them (`video.build_up_timeline`, `timeline(end_line=)`), narrate the store line and declare the
+    timeline — appended LAST (the ninth: a 16-bound web), never required."""
+    from app.schemas.marketing import BUILD_UP_SERIES, VIDEO_V3_FEATURES, WORKER_CAPABILITY_VIDEO_V3
+    from marketing import cards, video, voice
+    from marketing import render as rd
+
+    assert m.BackendClient.WORKER_CAPABILITIES[-1] == WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
+    assert len(m.BackendClient.WORKER_CAPABILITIES) == 9
+    assert set(VIDEO_V3_FEATURES) <= set(cards.VIDEO_FEATURES) and cards.BUILD_UP_SERIES == BUILD_UP_SERIES
+    assert {"frame", "end"} <= set(cards.KINDS)
+    for fn in (cards.build_up, cards.end_card, cards.narration_plan, video.build_up_timeline, video.end_card_tail,
+               voice.synthesize_with_store_line, rd.plan_video):
+        assert callable(fn)

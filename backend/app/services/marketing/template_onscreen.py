@@ -1172,3 +1172,85 @@ def data_card_slot(series: Any, cards: Any, picture: Any) -> Optional[int]:
             if any(_renders(parts, title, drawn) for parts in group):
                 return i
     return None
+
+
+# ── the 13F BUILD-UP video (news-v26, owner decisions 2026-11-28) ─────────────────
+
+#: The most list rows a build-up video reveals: the cover's own count (`company_news_rules.THIRTEEN_F_COVER_ROWS`,
+#: pinned equal by tests/test_marketing_template_onscreen.py, mirrored in the worker's `cards.BUILD_UP_MAX_ROWS`).
+#: Measured on both layout engines (DESIGN §1.2): three is the most every record shape fits above the burned-caption
+#: band in the approved tall row. Raising it is an owner call that also moves the cover's count.
+BUILD_UP_MAX_ROWS = 3
+#: The most narration lines a build-up block holds: one per revealed row, plus at most one line on the full frame.
+BUILD_UP_MAX_LINES = BUILD_UP_MAX_ROWS + 1
+BUILD_UP_BLOCK_KEYS: Tuple[str, ...] = ("hook", "video_script", "rows")
+
+
+def _int_value(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def build_up_problem(block: Any, opening_card: Any) -> Optional[str]:
+    """Why `block` (an output's `video_build_up`: {"hook": str, "video_script": [str, …], "rows": [int, …]}) cannot be
+    drawn over `opening_card` (the card the read-back sends, or the stored one), or None when it can. The rules, each
+    fail closed:
+
+    * the block is exactly those three keys; the hook and every line one drawable string (`drawable_problem`: the
+      words are burned as captions); 1..BUILD_UP_MAX_LINES lines;
+    * the card is an object carrying a `list` of 2..BUILD_UP_MAX_ROWS rows, each an object whose `cells` start with a
+      drawable string (the company the line names) — a card whose list was stripped (an older holder) has none;
+    * `rows` has one int per line: rows[0] == 1; each next one the same or one more, the same only once the list is
+      complete (a line on the full frame); the last one the list's length — every row revealed exactly once, in order.
+
+    Shape only: what the lines SAY (each revealing line speaks its row) is `news_templates._validate_build_up`'s. Pure;
+    never raises."""
+    if not isinstance(block, dict):
+        return "not an object"
+    if set(block) != set(BUILD_UP_BLOCK_KEYS):
+        return "not exactly the keys hook, video_script, rows"
+    hook, lines, rows = block["hook"], block["video_script"], block["rows"]
+    problem = drawable_problem(hook)
+    if problem is not None:
+        return f"hook: {problem}"
+    if not isinstance(lines, list) or not 1 <= len(lines) <= BUILD_UP_MAX_LINES:
+        return f"video_script is not a list of 1-{BUILD_UP_MAX_LINES} lines"
+    for i, line in enumerate(lines):
+        problem = drawable_problem(line)
+        if problem is not None:
+            return f"video_script[{i}]: {problem}"
+    lst = opening_card.get("list") if isinstance(opening_card, dict) else None
+    cover_rows = lst.get("rows") if isinstance(lst, dict) else None
+    if not isinstance(cover_rows, list) or not 2 <= len(cover_rows) <= BUILD_UP_MAX_ROWS:
+        return f"the opening card carries no list of 2-{BUILD_UP_MAX_ROWS} rows"
+    for j, row in enumerate(cover_rows):
+        cells = row.get("cells") if isinstance(row, dict) else None
+        if not isinstance(cells, list) or not cells or drawable_problem(cells[0]) is not None:
+            return f"the opening card's list row {j} names no company"
+    n = len(cover_rows)
+    if not isinstance(rows, list) or len(rows) != len(lines) or not all(_int_value(r) for r in rows):
+        return "rows is not one int per line"
+    if rows[0] != 1:
+        return "the first line does not show the first row"
+    for i in range(1, len(rows)):
+        step = rows[i] - rows[i - 1]
+        if step not in (0, 1) or (step == 0 and rows[i - 1] != n):
+            return f"rows[{i}] does not add one row (or keep the full list)"
+    if rows[-1] != n:
+        return f"the last line shows {rows[-1]} of the list's {n} rows"
+    return None
+
+
+def build_up_revealing_lines(block: Any) -> List[Tuple[int, int]]:
+    """(line index, the 0-based list row it reveals) for every line of a well-formed block that ADDS a row — the line
+    that must speak that row (`news_templates._validate_build_up`). [] for a block `build_up_problem` refuses (the
+    caller checks it first). Pure."""
+    rows = block.get("rows") if isinstance(block, dict) else None
+    if not isinstance(rows, list) or not all(_int_value(r) for r in rows):
+        return []
+    out: List[Tuple[int, int]] = []
+    shown = 0
+    for i, r in enumerate(rows):
+        if r > shown:
+            out.append((i, r - 1))
+            shown = r
+    return out

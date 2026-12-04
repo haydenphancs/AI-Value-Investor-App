@@ -1514,29 +1514,32 @@ async def test_a_format_whose_caption_disclaimer_does_not_fit_is_refused(svc, sp
 
 
 def test_every_recordable_format_has_a_caption_disclaimer_that_fits_it():
-    """A video post's caption must say narration was generated with AI; no other post may claim
-    it. The disclaimer is composed per platform (post_copy.disclaimer_for), so this pins the
-    server's format map to it."""
+    """Until news-v25 a video post's caption had to say narration was generated with AI, and no other post could claim
+    it (the format map was pinned to the per-platform disclaimer). Since news-v26 (owner 2026-11-28: "i just want
+    "Educational, impersonal information — not investment advice." And Date. that's all." and, of the platforms' AI
+    labels, "Keep them on (Recommended)") every recordable format — primary and EXTRA — ends with the one sentence and
+    the date, for both authorships, and the AI disclosure of a narrated video is its platform flag (`made_with_ai`),
+    True on every video post."""
     from datetime import date as _date
 
     from app.services.marketing import post_copy
 
+    day = _date(2026, 9, 17)
+    want = post_copy.disclaimer_text(day)
     field = {"youtube": "youtube_description"}
     for platform, formats in schemas.POST_FORMATS_BY_PLATFORM.items():
-        text = post_copy.disclaimer_for(field.get(platform, platform), _date(2026, 9, 17)) or ""
-        says_narration = "narration" in text
-        for fmt in formats:
-            assert says_narration == (fmt == "video"), (platform, fmt, text)
-    # Batch 3: every EXTRA pair is a video, and its caption ends with the per-FORMAT narrated disclaimer — for both
-    # authorships — while the platform's own (primary) disclaimer never says narration.
+        for authorship in post_copy.AUTHORSHIPS:
+            assert post_copy.disclaimer_for(field.get(platform, platform), day, authorship) == want, platform
+            for fmt in formats:
+                if fmt in ("video", "image", "text"):
+                    assert post_copy.made_with_ai(authorship, fmt) is (authorship == "ai" or fmt == "video")
     pairs = 0
     for platform, formats in schemas.EXTRA_POST_FORMATS_BY_PLATFORM.items():
         for fmt in formats:
             assert fmt == "video", (platform, fmt)
             for authorship in post_copy.AUTHORSHIPS:
-                video = post_copy.disclaimer_for(platform, _date(2026, 9, 17), authorship, video=True) or ""
-                plain = post_copy.disclaimer_for(platform, _date(2026, 9, 17), authorship) or ""
-                assert "narration" in video.lower() and "narration" not in plain.lower(), (platform, authorship)
+                assert post_copy.disclaimer_for(platform, day, authorship, video=True) == want, (platform, authorship)
+                assert post_copy.made_with_ai(authorship, fmt) is True
                 pairs += 1
     assert pairs == 2 * len(schemas.EXTRA_VIDEO_PLATFORMS)
 
@@ -5404,21 +5407,24 @@ def test_a_claim_with_a_malformed_capability_list_is_still_refused(bad):
 
 def test_phase3_the_claim_bound_is_sixteen_and_the_worker_still_fits_every_older_webs_eight():
     """news-v23 phase 3 (2026-11-20): the claim takes up to 16 capabilities (a ninth needs this web live first); the
-    worker declares at most 8 — the bound of every web before this one — so a deploy in either order never costs it a
-    claim (an older web drops the strings it does not know; a list over its bound would be a 422)."""
+    worker declared at most 8 — the bound of every web before that one — so a deploy in either order never cost it a
+    claim (an older web drops the strings it does not know; a list over its bound would be a 422). news-v26
+    (2026-11-28): the ninth, `video_v3`, is declared — the 16-bound web has been live since news-v23 phase 3, so a
+    nine-capability worker claims against every web it can meet; never roll the web back past that build while it
+    runs."""
     from pydantic import ValidationError
 
     assert schemas.RunClaimRequest.model_validate({**_CLAIM_BASE, "capabilities": ["post_image"] * 16})
     with pytest.raises(ValidationError):
         schemas.RunClaimRequest.model_validate({**_CLAIM_BASE, "capabilities": ["post_image"] * 17})
-    assert len(schemas.WORKER_CAPABILITIES) <= 8
+    assert len(schemas.WORKER_CAPABILITIES) == 9 <= 16 and schemas.WORKER_CAPABILITIES[-1] == "video_v3"
     import ast
     import pathlib
 
     tree = ast.parse(pathlib.Path(__file__).resolve().parents[1].joinpath("marketing", "main.py").read_text())
     declared = [ast.literal_eval(n.value) for n in ast.walk(tree) if isinstance(n, ast.Assign)
                 and any(isinstance(t, ast.Name) and t.id == "WORKER_CAPABILITIES" for t in n.targets)]
-    assert declared and all(len(d) <= 8 for d in declared)
+    assert declared and all(len(d) <= 16 for d in declared)
 
 
 # ── Drop 2 D1: migration 190 widens marketing_runs.content_class to A/C/F ─────────────────
@@ -6041,8 +6047,8 @@ def test_the_marketing_error_codes_are_exactly_the_worker_only_list_and_none_is_
 # ── Batch 1 (2026-10-15): the first comment and the image-fallback notes on each post ─────────
 #
 # create_posts decides both from the accepted output and the switch read NOW (never the worker):
-# `metadata.first_comment` = the code-owned search line on each listed platform's post while the
-# output's store state is live / preorder; `metadata.image_fallback` = the reason code on each TEXT post
+# `metadata.first_comment` = the code-owned store line on each listed platform's post while the
+# output's store state is live ("Download …", news-v26 slice 4, 2026-12-03) / preorder ("Search …"); `metadata.image_fallback` = the reason code on each TEXT post
 # of a platform the output's `image_fallback` names. Neither ever gates a post.
 
 import logging  # noqa: E402
@@ -6091,7 +6097,11 @@ async def test_the_first_comment_rides_only_on_listed_platforms_while_the_app_is
     got = _notes(posts, schemas.POST_METADATA_FIRST_COMMENT)
     want = {p for p in listed.split(",") if p} if on_the_store else set()
     assert {p for p, text in got.items() if text is not None} == want
-    assert all(text == post_copy.SEARCH_LINE == "Search Caydex on the App Store." for text in got.values() if text)
+    # news-v26 slice 4 (owner 2026-12-03: "change the YouTube description and first comment too"): the LIVE comment
+    # is the end card's live line, the pre-order comment keeps "Search …"; one constant each, never a third text.
+    want_text = {"live": "Download Caydex on the App Store.", "preorder": "Search Caydex on the App Store."}.get(state)
+    assert want_text is None or want_text == post_copy.store_line(state)
+    assert all(text == want_text for text in got.values() if text)
     assert got["x"] is None and got["bluesky"] is None          # never: a billed post / a tappable caption
     assert len(posts) == len(_EVERY_OUTLET)                    # a note never costs a post
 
@@ -6135,6 +6145,82 @@ async def test_a_recorded_post_keeps_its_notes_when_the_switch_changes(svc, monk
     assert [p["id"] for p in again] == [p["id"] for p in first]
     assert svc.fake.tables[mrs.POSTS].rows == before
     assert not any(p["metadata"].get(schemas.POST_METADATA_FIRST_COMMENT) for p in again)
+
+
+# ── news-v26 slice 4 (owner 2026-12-03: "change the YouTube description and first comment too"): compatibility ──
+#
+# A LIVE day's store line is "Download Caydex on the App Store." since this release, in the YouTube description (composed
+# at WRITE time) and the first comment (stamped here, from the output's store state). What was accepted or recorded
+# BEFORE the deploy says "Search …": a lesson's captions are copied verbatim (class A never recomposes), so it posts
+# with its old description; a post row already recorded keeps its "Search …" comment, which the outlet still sends.
+
+#: What a live YouTube description said after its body until slice 4 (news-v25 on production: its claim-free product
+#: line, the search line, then news-v25's narrated long disclaimer).
+_PRE_SLICE4_YOUTUBE_TAIL = (
+    "Caydex: AI research on public companies. Search Caydex on the App Store.\n\n"
+    "Caydex · Educational, impersonal information — not investment advice, not a recommendation, not an offer. "
+    "Investing involves risk, including loss of principal. Script and narration generated with AI. Sep 17, 2026.")
+
+
+def _upload_post_creds(monkeypatch) -> None:
+    from app.services.marketing import outlet_upload_post as oup
+
+    for name, value in (("MARKETING_UPLOAD_POST_API_KEY", "test-key"), ("MARKETING_UPLOAD_POST_USER", "caydex"),
+                        ("MARKETING_INSTAGRAM_TRIAL_MODE", "off")):
+        monkeypatch.setattr(oup.settings, name, value)
+
+
+@pytest.mark.asyncio
+async def test_news_v26_slice4_a_lesson_accepted_before_the_deploy_posts_verbatim_with_the_live_comment(svc,
+                                                                                                    monkeypatch):
+    """A lesson accepted on a live day before the deploy (its YouTube description still ends in "Search …" and
+    news-v25's disclaimer): create_posts records it — no 409, no 500 — with that caption byte for byte (class A
+    captions are server-authored at write time and only copied here), and stamps the first comment it decides NOW
+    from the output's store state: the live line, "Download …". The outlet then sends exactly both."""
+    from app.services.marketing import outlet_upload_post as oup
+
+    monkeypatch.setattr(mrs.settings, "MARKETING_FIRST_COMMENT_PLATFORMS", "youtube,tiktok")
+    rid, specs = await _comment_run(svc, "live")
+    old = f"Three habits that compound.\n\n#moneybasics #investing #financialliteracy\n\n{_PRE_SLICE4_YOUTUBE_TAIL}"
+    assert post_copy.DOWNLOAD_LINE not in old and old.count(post_copy.SEARCH_LINE) == 1
+    _script_output(svc, rid)["posts"]["youtube"]["caption"] = old
+    posts = await svc.create_posts(rid, specs, claim=_holder(svc, rid))
+    assert len(posts) == len(_EVERY_OUTLET)
+    yt = next(p for p in posts if p["platform"] == "youtube")
+    assert yt["status"] == "pending_review" and yt["caption"] == old            # never recomposed, never refused
+    comments = _notes(posts, schemas.POST_METADATA_FIRST_COMMENT)
+    assert comments["youtube"] == comments["tiktok"] == post_copy.DOWNLOAD_LINE
+    assert {p for p, t in comments.items() if t} == {"youtube", "tiktok"}
+    _upload_post_creds(monkeypatch)
+    fields = oup.platform_fields("youtube", yt)
+    assert fields["youtube_description"] == old and fields["youtube_first_comment"] == post_copy.DOWNLOAD_LINE
+
+
+@pytest.mark.asyncio
+async def test_news_v26_slice4_a_post_recorded_with_the_old_comment_keeps_it_and_it_still_sends(svc, monkeypatch):
+    """A post row recorded before the deploy carries "Search …" as its first comment. Re-creating the pair after the
+    deploy returns that row untouched (a note is decided once, at the first INSERT), and every send-time reader —
+    the outlet's field builder and the review message's rule, which is the outlet's — still sends / names it."""
+    from app.services.marketing import outlet_upload_post as oup
+    from app.services.marketing import review_service
+
+    monkeypatch.setattr(mrs.settings, "MARKETING_FIRST_COMMENT_PLATFORMS", "youtube,tiktok")
+    rid, specs = await _comment_run(svc, "live")
+    await svc.create_posts(rid, specs, claim=_holder(svc, rid))
+    for row in svc.fake.tables[mrs.POSTS].rows:            # as the pre-deploy server stamped them
+        if row["metadata"].get(schemas.POST_METADATA_FIRST_COMMENT):
+            row["metadata"][schemas.POST_METADATA_FIRST_COMMENT] = post_copy.SEARCH_LINE
+    before = copy.deepcopy(svc.fake.tables[mrs.POSTS].rows)
+    again = await svc.create_posts(rid, specs, claim=_holder(svc, rid))
+    assert svc.fake.tables[mrs.POSTS].rows == before
+    old = {p["platform"]: p for p in again if p["metadata"].get(schemas.POST_METADATA_FIRST_COMMENT)}
+    assert set(old) == {"youtube", "tiktok"}
+    _upload_post_creds(monkeypatch)
+    for platform, post in old.items():
+        assert post["metadata"][schemas.POST_METADATA_FIRST_COMMENT] == post_copy.SEARCH_LINE
+        assert oup.first_comment_of(platform, post) == post_copy.SEARCH_LINE
+        assert oup.platform_fields(platform, post)[f"{platform}_first_comment"] == post_copy.SEARCH_LINE
+        assert review_service._gets_first_comment(post) is True
 
 
 @pytest.mark.asyncio
@@ -6402,17 +6488,35 @@ _B2_IMAGE_ONLY = ["FORM 4 · LAST WEEK", "GME", "Disclosed buying by its CEO", "
 
 
 def test_batch_2_constants_are_pinned():
-    assert schemas.VIDEO_FEATURES == ("hook_card", "data_card", "push_in")
-    assert schemas.LESSON_VIDEO_FEATURES == ("hook_card", "push_in")
-    assert schemas.TEMPLATE_VIDEO_FEATURES == ("data_card", "push_in")
+    # news-v26 (owner decisions 2026-11-28) appended the 13F build-up (templates) and the short end card (both kinds)
+    assert schemas.VIDEO_FEATURES == ("hook_card", "data_card", "push_in", "build_up", "short_end")
+    assert schemas.LESSON_VIDEO_FEATURES == ("hook_card", "push_in", "short_end")
+    assert schemas.TEMPLATE_VIDEO_FEATURES == ("data_card", "push_in", "build_up", "short_end")
+    assert schemas.VIDEO_V3_FEATURES == ("build_up", "short_end")
+    assert schemas.BUILD_UP_SERIES == ("thirteen_f", "thirteen_f_spotlight")
+    assert (schemas.BUILD_UP_KEY, schemas.END_CARD_KEY) == ("video_build_up", "end_card")
+    assert (schemas.ASSET_METADATA_BUILD_UP, schemas.ASSET_METADATA_BUILD_UP_FALLBACK, schemas.ASSET_METADATA_END_LINE) \
+        == ("build_up", "build_up_fallback", "end_line")
+    assert schemas.BUILD_UP_FALLBACK_REASONS == ("missing_glyphs", "no_fit")
     assert set(schemas.LESSON_VIDEO_FEATURES) | set(schemas.TEMPLATE_VIDEO_FEATURES) == set(schemas.VIDEO_FEATURES)
     assert schemas.VIDEO_FEATURES_KEY == "video_features"
-    # The superset: the wordmark, the legacy CTA an older worker draws, and owner decision 6's search line.
-    assert schemas.VIDEO_BRAND_TEXT == ("Caydex", "caydexinvest.com", "Search Caydex on the App Store")
+    # The superset: the wordmark, the legacy CTA an older worker draws, owner decision 6's search line — and (news-v26,
+    # owner 2026-12-03, "for the last screen. change "Search" to "Download". change for all") the Download CTA, APPENDED
+    assert schemas.VIDEO_BRAND_TEXT == ("Caydex", "caydexinvest.com", "Search Caydex on the App Store",
+                                        "Download Caydex on the App Store")
     assert schemas.VIDEO_LEGACY_CTA == "caydexinvest.com" and schemas.VIDEO_LEGACY_CTA in schemas.VIDEO_BRAND_TEXT
-    # The end card says exactly the caption's search line, minus its full stop — the two never drift.
-    assert schemas.VIDEO_END_CARD_CTA + "." == post_copy.SEARCH_LINE
+    # The pre-order end card says exactly the pre-order store line, minus its full stop — the two never drift.
+    assert schemas.VIDEO_END_CARD_CTA + "." == post_copy.SEARCH_LINE == post_copy.store_line(post_copy.STORE_PREORDER)
     assert schemas.VIDEO_END_CARD_CTA in schemas.VIDEO_BRAND_TEXT
+    # …and the Download CTA exactly the live end card's spoken line, minus its full stop (what is drawn is what is said)
+    assert schemas.VIDEO_DOWNLOAD_CTA == "Download Caydex on the App Store"
+    assert schemas.VIDEO_DOWNLOAD_CTA + "." == post_copy.END_CARD_VOICE[post_copy.STORE_LIVE]
+    assert schemas.VIDEO_STORE_CTAS == (schemas.VIDEO_END_CARD_CTA, schemas.VIDEO_DOWNLOAD_CTA)
+    # news-v26 slice 4 (owner 2026-12-03: "change the YouTube description and first comment too"): the YouTube
+    # description's / first comment's LIVE store line is the live screen's line too — ONE constant — and the
+    # pre-order store line keeps "Search"
+    assert schemas.VIDEO_DOWNLOAD_CTA + "." == post_copy.DOWNLOAD_LINE == post_copy.store_line(post_copy.STORE_LIVE)
+    assert post_copy.SEARCH_LINE == "Search Caydex on the App Store."
     assert all(t not in schemas.VIDEO_BRAND_TEXT for t in schemas.VIDEO_FEATURES)
 
 
@@ -6423,9 +6527,10 @@ async def test_batch_2_adds_the_video_v2_capability_and_a_claim_records_it(svc):
     assert schemas.WORKER_CAPABILITY_VIDEO_V2 == "video_v2"
     # append-only: 2026-11-15 added `layout_feature` (the spotlight series' `feature` picture) LAST, and 2026-11-16
     # `post_art` (workstream C, the per-post art) after it, then `look_v23` (the restyle) and `theme_angles` (news-v23
-    # phase 3, the weekly theme post's angles)
+    # phase 3, the weekly theme post's angles), then `video_v3` (news-v26: the 13F build-up and the short end card)
     assert schemas.WORKER_CAPABILITIES == ("post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature",
-                                           "post_art", "look_v23", "theme_angles")
+                                           "post_art", "look_v23", "theme_angles", "video_v3")
+    assert schemas.WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
     req = schemas.RunClaimRequest.model_validate({**_CLAIM_BASE, "capabilities": list(schemas.WORKER_CAPABILITIES)})
     assert req.capabilities == sorted(schemas.WORKER_CAPABILITIES)
     day = date(2026, 9, 17)
@@ -6465,14 +6570,20 @@ def _lesson_drawn(*extra: str, cta: str = schemas.VIDEO_END_CARD_CTA) -> List[st
 
 
 @pytest.mark.parametrize("features", [_MISSING, [], ["hook_card", "push_in"]], ids=["pre_batch_2", "none", "on"])
-@pytest.mark.parametrize("cta", [schemas.VIDEO_LEGACY_CTA, schemas.VIDEO_END_CARD_CTA, "both"])
+@pytest.mark.parametrize("cta", [schemas.VIDEO_LEGACY_CTA, schemas.VIDEO_END_CARD_CTA, schemas.VIDEO_DOWNLOAD_CTA,
+                                 "both", "all"])
 @pytest.mark.asyncio
 async def test_either_end_card_cta_is_accepted_whatever_the_features(svc, cta, features):
-    """No deploy order can 422 the end card: an older worker (legacy CTA) and a Batch 2 worker (the search
-    line) both register, with or without features — and a worker drawing both is still inside the list."""
+    """No deploy order can 422 the end card: an older worker (legacy CTA), a Batch 2 worker (the search
+    line) and a news-v26 worker on a live day (the Download CTA, owner 2026-12-03) all register, with or without
+    features — and a worker drawing several is still inside the list."""
     rid = await _b2_lesson_run(svc, features)
-    drawn = (_lesson_drawn(cta=schemas.VIDEO_LEGACY_CTA) + [schemas.VIDEO_END_CARD_CTA] if cta == "both"
-             else _lesson_drawn(cta=cta))
+    if cta == "both":
+        drawn = _lesson_drawn(cta=schemas.VIDEO_LEGACY_CTA) + [schemas.VIDEO_END_CARD_CTA]
+    elif cta == "all":
+        drawn = _lesson_drawn(cta=schemas.VIDEO_LEGACY_CTA) + list(schemas.VIDEO_STORE_CTAS)
+    else:
+        drawn = _lesson_drawn(cta=cta)
     asset = await _register_video(svc, rid, drawn)
     assert asset["kind"] == "video" and asset["status"] == "pending_upload"
 
@@ -6684,6 +6795,37 @@ async def test_the_app_store_end_card_on_an_output_not_on_the_store_is_allowed_b
     with caplog.at_level(logging.WARNING, logger=mrs.logger.name):
         await _register_video(svc, rid2, _lesson_drawn(cta=schemas.VIDEO_LEGACY_CTA))
     assert not [r for r in caplog.records if "draws the App Store end card" in r.getMessage()]
+
+
+@pytest.mark.parametrize("state, warned", [("live", None), ("preorder", "web names it only on a live day"),
+                                           ("prelaunch", "draws the App Store end card"),
+                                           (None, "draws the App Store end card"),
+                                           ("LIVE", "draws the App Store end card")])
+@pytest.mark.asyncio
+async def test_news_v26_the_download_cta_registers_in_every_state_and_off_a_live_day_is_logged(svc, caplog, state,
+                                                                                            warned):
+    """Owner 2026-12-03 ("change "Search" to "Download""): the web names the Download CTA only on a LIVE day (and only
+    to a video_v3 holder). A worker that draws it on another day still registers (VIDEO_BRAND_TEXT: no deploy-order
+    422) — with ONE WARNING naming why: prelaunch / unknown (no App Store CTA at all, the existing warning, now naming
+    the CTA) or pre-order (a pre-order cannot be downloaded). On a live day: no warning."""
+    import logging
+
+    rid = await _b2_lesson_run(svc, [], store_state=state)
+    with caplog.at_level(logging.WARNING, logger=mrs.logger.name):
+        asset = await _register_video(svc, rid, _lesson_drawn(cta=schemas.VIDEO_DOWNLOAD_CTA))
+    assert asset["kind"] == "video" and asset["status"] == "pending_upload"
+    hits = [r.getMessage() for r in caplog.records if r.name == mrs.logger.name and "end_card_cta" in r.getMessage()]
+    if warned is None:
+        assert hits == []
+    else:
+        assert len(hits) == 1 and warned in hits[0] and rid in hits[0] and schemas.VIDEO_DOWNLOAD_CTA in hits[0]
+    # the Search CTA in pre-order is today's read-back: never warned
+    caplog.clear()
+    rid2 = await _b2_lesson_run(svc, [], store_state=state, day=date(2026, 9, 18))
+    with caplog.at_level(logging.WARNING, logger=mrs.logger.name):
+        await _register_video(svc, rid2, _lesson_drawn(cta=schemas.VIDEO_END_CARD_CTA))
+    hits = [r.getMessage() for r in caplog.records if r.name == mrs.logger.name and "end_card_cta" in r.getMessage()]
+    assert bool(hits) == (warned not in (None, "web names it only on a live day"))
 
 
 # ── the pure readers the read-back and the check share ─────────────────────────────────────
@@ -7332,8 +7474,9 @@ async def test_batch3_create_posts_appends_the_frozen_video_posts(svc, monkeypat
                 if k not in (schemas.POST_METADATA_IMAGE_FALLBACK, "made_with_ai", schemas.POST_METADATA_FIRST_COMMENT)}
         assert {k: md[k] for k in base} == base
         assert md[schemas.POST_METADATA_VIDEO_FEATURES] == ["hook_card", "push_in"]
-        assert (md.get(schemas.POST_METADATA_FIRST_COMMENT) == post_copy.SEARCH_LINE) is (p["platform"] == "facebook")
-    assert primary["facebook"]["metadata"].get(schemas.POST_METADATA_FIRST_COMMENT) == post_copy.SEARCH_LINE
+        # a live day's store line (news-v26 slice 4: "Download …")
+        assert (md.get(schemas.POST_METADATA_FIRST_COMMENT) == post_copy.DOWNLOAD_LINE) is (p["platform"] == "facebook")
+    assert primary["facebook"]["metadata"].get(schemas.POST_METADATA_FIRST_COMMENT) == post_copy.DOWNLOAD_LINE
     assert primary["linkedin"]["metadata"][schemas.POST_METADATA_IMAGE_FALLBACK] == "image_dropped"
     assert primary["x"]["status"] == "approved"           # the auto rule still holds for a media-less text post
     # exactly two rows per extra platform, one per format; every other platform one
@@ -7351,7 +7494,7 @@ async def test_batch3_threads_extra_is_appended_after_facebook_and_linkedin(svc)
         ("facebook", "video"), ("linkedin", "video"), ("threads", "video")]
     threads = posts[-1]
     assert len(threads["caption"].encode("utf-8")) <= schemas.THREADS_VIDEO_CAPTION_MAX_BYTES
-    assert threads["caption"].endswith(post_copy.disclaimer_short(video=True))
+    assert threads["caption"].endswith(post_copy.disclaimer_text(_B3_DAY))
 
 
 @pytest.mark.asyncio
@@ -7447,7 +7590,12 @@ def _skipped(caplog, platform: str, level=logging.ERROR) -> List[str]:
 @pytest.mark.parametrize("label, tamper", [
     ("a word added", lambda o: o["video_posts"]["facebook"].update(
         caption=o["video_posts"]["facebook"]["caption"].replace("Three", "Buy three", 1))),
-    ("the text disclaimer kept", lambda o: o["video_posts"]["facebook"].update(caption=o["posts"]["facebook"]["caption"])),
+    # news-v26: the video post's caption IS the text post's (one disclaimer) — the old narrated wording is refused
+    ("the news-v25 narrated disclaimer", lambda o: o["video_posts"]["facebook"].update(
+        caption=o["posts"]["facebook"]["caption"][:-len(post_copy.disclaimer_text(_B3_DAY))]
+        + "Caydex · Educational, impersonal information — not investment advice, not a recommendation, not an offer. "
+          "Investing involves risk, including loss of principal. Script and narration generated with AI. "
+        + post_copy.disclaimer_text(_B3_DAY).rsplit(". ", 1)[1] + ".")),
     ("another day's", lambda o: o["video_posts"]["facebook"].update(caption=post_copy.extra_video_caption(
         "facebook", post_copy.compose("facebook", _B3_BODIES, category="blueprints", run_date=_B3_DAY + timedelta(days=1),
                                       store_state="live").caption, _B3_DAY + timedelta(days=1)))),
@@ -9382,16 +9530,16 @@ async def test_restyle_a_template_output_whose_stored_footer_is_not_a_short_one_
 
 def test_final_stale_template_problem_names_any_version_but_this_codes():
     assert mrs.stale_template_problem({"template_version": _TPL_VERSION}) is None
-    # news-v24 (2026-11-27): the shipped news-v23 is now another version too; news-v25 (2026-11-28): so is news-v24,
-    # and "news-v26" stands for a later one
+    # news-v24 (2026-11-27): the shipped news-v23 is now another version too; news-v25 (2026-11-28): so is news-v24;
+    # news-v26 (2026-11-28): so is the shipped news-v25, and "news-v27" stands for a later one
     for out in ({"template_version": "news-v21"}, {"template_version": "news-v23"}, {"template_version": "news-v24"},
-                {"template_version": "news-v26"}, {}, {"template_version": None}, {"template_version": 23}, None,
-                "news-v25"):
+                {"template_version": "news-v25"}, {"template_version": "news-v27"}, {}, {"template_version": None},
+                {"template_version": 26}, None, "news-v26"):
         problem = mrs.stale_template_problem(out)
         assert problem is not None and _TPL_VERSION in problem, out
 
 
-@pytest.mark.parametrize("version", ["news-v21", "news-v22", "news-v23", "news-v24", None])   # each before v25
+@pytest.mark.parametrize("version", ["news-v21", "news-v22", "news-v23", "news-v24", "news-v25", None])   # each before v26
 @pytest.mark.parametrize("kind", ["card", "video"])
 @pytest.mark.asyncio
 async def test_final_a_template_another_version_composed_registers_no_media_and_is_the_409_skip(svc, caplog, kind,
@@ -11163,3 +11311,397 @@ async def test_the_web_expiry_step_leaves_an_unreadable_row_and_a_lost_close_alo
 def test_the_expiry_reasons_have_words_and_nothing_else():
     assert set(mrs._REPLACEMENT_EXPIRED_WORDS) == set(schemas.REPLACEMENT_EXPIRED_WHY)
     assert "swept" not in schemas.REPLACEMENT_EXPIRED_WHY                         # amendment A10: unreachable, dropped
+
+
+# ══ news-v26 (owner decisions 2026-11-28): what a 13F BUILD-UP video and a SHORT-END video may say and draw ══════
+#
+# The narration: today's (hook + lines) or the frozen build-up block's, each with or without the frozen store line
+# LAST (`narration_variants`). The video: the short end card's note and date allowed beside a frozen short_end, either
+# end satisfying the disclaimer requirement; its declared timeline (`metadata.build_up`, `metadata.end_line`) fenced
+# against the narration it names (DESIGN_REVIEW_1 R1-3).
+
+_V26_DAY = date(2026, 9, 17)
+_V26_CAPS = ("post_image", "news_templates", "video_v2", "look_v23", "video_v3")
+
+
+def _v26_record():
+    def mv(sym, name, kind, shares, prev, value):
+        return R.ThirteenFMove(
+            company=R.CompanyRef(symbol=sym, name=name), move=kind, shares=shares, prev_shares=prev,
+            value_usd=value if kind != "no_longer_reported" else None,
+            prev_value_usd=value if kind == "no_longer_reported" else None, listed_on=None)
+    moves = (mv("QCOM", "Qualcomm", "newly_reported", 3_000_000.0, 0.0, 480e6),
+             mv("ETHO", "Ethos Technologies", "decreased", 572_000.0, 3_672_000.0, 30e6),
+             mv("GTLB", "GitLab", "no_longer_reported", 0.0, 2_700_000.0, 120e6),
+             mv("NTRN", "Neutron Holdings", "newly_reported", 1_900_000.0, 0.0, 20e6))
+    ordered = tuple(sorted(moves, key=R.thirteen_f_spotlight_order))
+    return R.ThirteenFSpotlight(
+        series="thirteen_f_spotlight", filer_name="Alphabet", filer_cik="0001652044", filer_symbol="GOOGL",
+        period="2026-Q2", period_end=date(2026, 6, 30), filed_on=date(2026, 8, 13), amended_on=None, moves=ordered,
+        eligible_moves=len(ordered), filing_moves=len(ordered), filer_in_trillion_club=True)
+
+
+def _v26_output(features, store_state="live"):
+    out = news_templates.compose(_v26_record(), run_date=_V26_DAY, store_state=store_state, allow_x_url=False)
+    out["logos"] = [{"key": r["key"], "name": r["name"], "url": None, "sha256": None, "bytes": None, "width": None,
+                     "height": None} for r in news_templates.logo_refs(out)]
+    out["post_formats"] = {"tiktok": "video", "x": "text"}
+    out["judge"] = {"mode": "enforce"}
+    if features:
+        out[schemas.VIDEO_FEATURES_KEY] = sorted(features)
+    if "short_end" in features:
+        out[schemas.END_CARD_KEY] = post_copy.end_card(_V26_DAY, store_state)
+    return out
+
+
+async def _v26_run(svc, features=("build_up", "short_end"), *, store_state="live", lesson=False, tamper=None):
+    row, _ = await svc.claim_run(_V26_DAY, worker_version="v3", dry_run=True, now=NOW, claim_nonce=_n(),
+                                 capabilities=_V26_CAPS)
+    rid = row["id"]
+    if lesson:
+        out = {"posts": {"tiktok": _server_copy("tiktok")}, "judge": {"mode": "enforce"}, "cards": [dict(_CARD)],
+               "disclaimer_card": _DISCLAIMER_CARD, "hook": "A calm plan.", "video_script": ["Saving adds up slowly."],
+               "store_state": store_state, "run_date": _V26_DAY.isoformat()}
+        if features:
+            out[schemas.VIDEO_FEATURES_KEY] = sorted(features)
+        if "short_end" in features:
+            out[schemas.END_CARD_KEY] = post_copy.end_card(_V26_DAY, store_state)
+        template_id = "checklist"
+    else:
+        out = _v26_output(features, store_state)
+        template_id = "thirteen_f_spotlight"
+    if tamper is not None:
+        tamper(out)
+    _, ours = await svc.insert_script({"run_id": rid, "status": "accepted", "source_ref": out.get("source_ref", "x"),
+                                       "template_id": template_id, "generation_id": str(uuid.uuid4()),
+                                       "output": out})
+    assert ours
+    return rid
+
+
+def _timed(words):
+    return [{"w": w, "s": i * 0.4, "e": i * 0.4 + 0.3} for i, w in enumerate(words)]
+
+
+def _say(*texts):
+    return [w for t in texts for w in t.split()]
+
+
+async def _register_voice(svc, rid, words):
+    asset, _ = await svc.register_asset(rid, kind="audio", ext="m4a", sha256="a" * 64, size_bytes=10,
+                                        duration_seconds=len(words) * 0.4 + 1, metadata={"words": _timed(words)},
+                                        claim=_holder(svc, rid))
+    row = next(a for a in svc.fake.tables[mrs.ASSETS].rows if a.get("id") == asset["id"])
+    row["status"] = "ready"             # the bytes landed and were verified (its own path is tested elsewhere)
+    return row
+
+
+_VOICE_LIVE = "Download Caydex on the App Store."
+
+
+@pytest.mark.parametrize("features, narration, ok", [
+    (("build_up", "short_end"), "base", True),
+    (("build_up", "short_end"), "base+end", True),
+    (("build_up", "short_end"), "build_up", True),
+    (("build_up", "short_end"), "build_up+end", True),
+    ((), "build_up", False),                       # not frozen: today's narration only
+    ((), "base+end", False),
+    (("build_up",), "build_up+end", False),        # no short_end: no store line
+    (("short_end",), "build_up", False),           # no build_up: never its narration
+    (("build_up", "short_end"), "end+base", False),    # the store line LAST, never first
+    (("build_up", "short_end"), "build_up+end+end", False),
+])
+@pytest.mark.asyncio
+async def test_news_v26_the_timed_words_may_be_any_allowed_narration(svc, features, narration, ok):
+    rid = await _v26_run(svc, features)
+    out = _script_output(svc, rid)
+    base = _say(out["hook"], *out["video_script"])
+    block = out[schemas.BUILD_UP_KEY]
+    bu = _say(block["hook"], *block["video_script"])
+    words = {"base": base, "base+end": base + _say(_VOICE_LIVE), "build_up": bu,
+             "build_up+end": bu + _say(_VOICE_LIVE), "end+base": _say(_VOICE_LIVE) + base,
+             "build_up+end+end": bu + _say(_VOICE_LIVE, _VOICE_LIVE)}[narration]
+    if ok:
+        await _register_voice(svc, rid, words)
+    else:
+        with pytest.raises(mrs.MarketingRequestInvalid, match="closest narration"):
+            await _register_voice(svc, rid, words)
+
+
+@pytest.mark.parametrize("state, voice", [("preorder", "Pre-order Caydex on the App Store."), ("prelaunch", None)])
+@pytest.mark.asyncio
+async def test_news_v26_the_store_line_follows_the_frozen_store_state(svc, state, voice):
+    rid = await _v26_run(svc, ("short_end",), store_state=state)
+    out = _script_output(svc, rid)
+    base = _say(out["hook"], *out["video_script"])
+    if voice is None:
+        with pytest.raises(mrs.MarketingRequestInvalid):
+            await _register_voice(svc, rid, base + _say(_VOICE_LIVE))      # prelaunch speaks no line at all
+    else:
+        with pytest.raises(mrs.MarketingRequestInvalid):
+            await _register_voice(svc, rid, base + _say(_VOICE_LIVE))      # never the live line in pre-order
+        await _register_voice(svc, rid, base + _say(voice))
+    await _register_voice(svc, rid, base)
+
+
+@pytest.mark.asyncio
+async def test_news_v26_a_refusal_names_the_closest_narration(svc):
+    """DESIGN_REVIEW_2 L11: the 422 names the first difference against the narration the worker most likely meant."""
+    rid = await _v26_run(svc)
+    block = _script_output(svc, rid)[schemas.BUILD_UP_KEY]
+    words = _say(block["hook"], *block["video_script"]) + ["Download", "Caydex", "now."]
+    with pytest.raises(mrs.MarketingRequestInvalid) as ei:
+        await _register_voice(svc, rid, words)
+    msg = str(ei.value)
+    assert "build_up + store line" in msg and f"word {len(words) - 1}" in msg
+
+
+def _v26_drawn(out, *, end="short", text_cards=False, cta=schemas.VIDEO_DOWNLOAD_CTA):
+    """What a video_v3 worker draws for a v26 template run — by default on a LIVE day, whose read-back names the
+    Download CTA (owner 2026-12-03)."""
+    drawn = list(template_onscreen.opening_strings(out["opening_card"], out["logos"]))
+    if text_cards:
+        drawn += [c[k] for c in out["cards"] for k in ("title", "body")]
+    if end == "short":
+        drawn += [post_copy.END_CARD_NOTE, post_copy.end_card_date(_V26_DAY), cta]
+    else:
+        drawn += [out["disclaimer_card"], cta]
+    return list(dict.fromkeys(drawn))
+
+
+@pytest.mark.parametrize("lesson", [True, False], ids=["lesson", "template"])
+@pytest.mark.parametrize("end", ["short", "disclaimer"])
+@pytest.mark.parametrize("cta", [schemas.VIDEO_DOWNLOAD_CTA, schemas.VIDEO_END_CARD_CTA, schemas.VIDEO_LEGACY_CTA])
+@pytest.mark.asyncio
+async def test_news_v26_every_cta_registers_on_either_last_screen_and_nothing_new_is_allowed(svc, caplog, lesson, end,
+                                                                                            cta):
+    """Owner 2026-12-03 ("for the last screen. change "Search" to "Download". change for all"): a live day's last
+    screen — the short end card or the disclaimer card — registers with the Download CTA a video_v3 worker draws, AND
+    with the Search CTA (the web live before news-v26 names it) and the legacy one (an older worker): no deploy order
+    422s it, and nothing is logged on a live day. Anything else in its place is still refused (the list grew by
+    exactly one string)."""
+    import logging
+
+    rid = await _v26_run(svc, ("short_end",), lesson=lesson)
+    out = _script_output(svc, rid)
+    voice = await _register_voice(svc, rid, _say(out["hook"], *out["video_script"]))
+    if lesson:
+        tail = ([post_copy.END_CARD_NOTE, post_copy.end_card_date(_V26_DAY)] if end == "short"
+                else [_DISCLAIMER_CARD])
+        drawn = [_CARD["title"], _CARD["body"], *tail, cta]
+    else:
+        drawn = _v26_drawn(out, end=end, text_cards=True, cta=cta)
+    with caplog.at_level(logging.WARNING, logger=mrs.logger.name):
+        assert (await _register_v26_video(svc, rid, voice, drawn))["kind"] == "video"
+    assert not [r for r in caplog.records if r.name == mrs.logger.name and "end_card_cta" in r.getMessage()]
+    for near in ("Download Caydex now", "Download Caydex on the App Store.", "download Caydex on the App Store",
+                 "Pre-order Caydex on the App Store", "Get Caydex on the App Store"):
+        with pytest.raises(mrs.MarketingRequestInvalid, match=_ALLOW_LIST_422):
+            await _register_v26_video(svc, rid, voice, [t if t != cta else near for t in drawn])
+
+
+async def _register_v26_video(svc, rid, voice, drawn, **declared):
+    meta = {"onscreen_text": drawn, "voice_asset_id": voice["id"], **declared}
+    asset, _ = await svc.register_asset(rid, kind="video", ext="mp4", sha256=SHA, size_bytes=1, metadata=meta,
+                                        claim=_holder(svc, rid))
+    return asset
+
+
+@pytest.mark.parametrize("narration, declared, end, ok", [
+    ("build_up+end", {"build_up": True, "end_line": True}, "short", True),
+    ("build_up+end", {"build_up": True, "end_line": True}, "disclaimer", True),   # R1-3: either end card
+    ("build_up", {"build_up": True}, "short", True),                               # the store line cut for budget
+    ("base", {}, "disclaimer", True),                                              # an older worker, today's video
+    ("base+end", {"end_line": True}, "short", True),
+    ("build_up+end", {"end_line": True}, "short", False),       # today's text cards over a build-up narration
+    ("base", {"build_up": True}, "short", False),               # frames over today's narration
+    ("build_up+end", {"build_up": True}, "short", False),       # the store line spoken, not declared
+    ("build_up", {"build_up": True, "end_line": True}, "short", False),
+    ("build_up", {"build_up": True, "build_up_fallback": "no_fit"}, "short", True),
+])
+@pytest.mark.asyncio
+async def test_news_v26_a_video_declares_its_timeline_and_the_server_fences_it(svc, narration, declared, end, ok):
+    rid = await _v26_run(svc)
+    out = _script_output(svc, rid)
+    block = out[schemas.BUILD_UP_KEY]
+    base = _say(out["hook"], *out["video_script"])
+    bu = _say(block["hook"], *block["video_script"])
+    words = {"base": base, "base+end": base + _say(_VOICE_LIVE), "build_up": bu,
+             "build_up+end": bu + _say(_VOICE_LIVE)}[narration]
+    voice = await _register_voice(svc, rid, words)
+    drawn = _v26_drawn(out, end=end, text_cards=not declared.get("build_up"))
+    if ok:
+        assert (await _register_v26_video(svc, rid, voice, drawn, **declared))["kind"] == "video"
+    else:
+        with pytest.raises(mrs.MarketingRequestInvalid, match="declares"):
+            await _register_v26_video(svc, rid, voice, drawn, **declared)
+
+
+@pytest.mark.asyncio
+async def test_news_v26_a_build_up_video_draws_no_text_card(svc):
+    rid = await _v26_run(svc)
+    out = _script_output(svc, rid)
+    block = out[schemas.BUILD_UP_KEY]
+    voice = await _register_voice(svc, rid, _say(block["hook"], *block["video_script"]))
+    with pytest.raises(mrs.MarketingRequestInvalid, match="never the script's text cards"):
+        await _register_v26_video(svc, rid, voice, _v26_drawn(out, text_cards=True), build_up=True)
+
+
+#: The two 422s of `_check_onscreen_text` an end-card test must tell apart: a string outside the allow-list, and a video
+#: that draws no end at all (neither the disclaimer card nor the short end card's note AND date). A refusal test names
+#: the one it means — a bare `pytest.raises` passes on either, so a widened allow-list hid behind the requirement
+#: (fix round 2026-12-03).
+_ALLOW_LIST_422 = "not the accepted script's cards"
+_REQUIREMENT_422 = "does not draw the disclaimer card"
+
+
+@pytest.mark.parametrize("features, drawn_end, why", [
+    (("short_end",), "short", None),
+    (("short_end",), "disclaimer", None),
+    # not frozen: the note and the date are refused like any other string — beside the disclaimer card too, so the
+    # requirement holds and only the ALLOW-LIST can refuse them
+    ((), "short+disclaimer", _ALLOW_LIST_422),
+    ((), "short", _ALLOW_LIST_422),
+    # the requirement: the disclaimer card, or the note AND the date — never one half alone (each half pinned)
+    (("short_end",), "note_only", _REQUIREMENT_422),
+    (("short_end",), "date_only", _REQUIREMENT_422),
+])
+@pytest.mark.asyncio
+async def test_news_v26_the_short_end_card_is_allowed_and_satisfies_the_requirement(svc, features, drawn_end, why):
+    rid = await _v26_run(svc, features, lesson=True)
+    out = _script_output(svc, rid)
+    voice = await _register_voice(svc, rid, _say(out["hook"], *out["video_script"]))
+    note, day = post_copy.END_CARD_NOTE, post_copy.end_card_date(_V26_DAY)
+    drawn = [_CARD["title"], _CARD["body"], schemas.VIDEO_END_CARD_CTA]
+    drawn += {"short": [note, day], "disclaimer": [_DISCLAIMER_CARD], "short+disclaimer": [note, day, _DISCLAIMER_CARD],
+              "note_only": [note], "date_only": [day]}[drawn_end]
+    if why is None:
+        assert (await _register_v26_video(svc, rid, voice, drawn))["kind"] == "video"
+    else:
+        with pytest.raises(mrs.MarketingRequestInvalid, match=why):
+            await _register_v26_video(svc, rid, voice, drawn)
+
+
+@pytest.mark.parametrize("tamper", [
+    lambda o: o[schemas.END_CARD_KEY].update(date="Sep 18, 2026"),                     # another day's
+    lambda o: o[schemas.END_CARD_KEY].update(note="Educational information only."),   # an edited note
+    lambda o: o.pop(schemas.END_CARD_KEY),
+    lambda o: o.update(store_state="preorder"),                                        # the store state moved
+])
+@pytest.mark.asyncio
+async def test_news_v26_an_end_card_that_is_not_the_code_owned_one_allows_nothing(svc, tamper):
+    rid = await _v26_run(svc, ("short_end",), lesson=True, tamper=tamper)
+    out = _script_output(svc, rid)
+    voice = await _register_voice(svc, rid, _say(out["hook"], *out["video_script"]))
+    # The disclaimer card is drawn, so the requirement holds: only the end card's own strings are wrong — the STORED
+    # block's (what a worker handed this row would draw) and the code-owned ones — and the ALLOW-LIST refuses each.
+    base = [_CARD["title"], _CARD["body"], schemas.VIDEO_END_CARD_CTA, _DISCLAIMER_CARD]
+    stored = out.get(schemas.END_CARD_KEY)
+    owned = [post_copy.END_CARD_NOTE, post_copy.end_card_date(_V26_DAY)]
+    for strings in ([stored["note"], stored["date"]] if stored else owned, owned):
+        with pytest.raises(mrs.MarketingRequestInvalid, match=_ALLOW_LIST_422):
+            await _register_v26_video(svc, rid, voice, list(dict.fromkeys(base + strings)))
+    # ... and the store line is not one of its narrations either
+    with pytest.raises(mrs.MarketingRequestInvalid, match="closest narration"):
+        await _register_voice(svc, rid, _say(out["hook"], *out["video_script"], _VOICE_LIVE))
+    # anti-vacuity: the same video without the end card's strings registers (only they were wrong)
+    assert (await _register_v26_video(svc, rid, voice, base))["kind"] == "video"
+
+
+@pytest.mark.parametrize("lesson", [True, False], ids=["lesson", "template"])
+def test_news_v26_the_end_card_block_predicate_needs_short_end_frozen(lesson):
+    """`end_card_block` is the ONE predicate of the read-back, the on-screen allow-list and the narration variants: a
+    stored code-owned end card counts only while `short_end` is frozen for the output's kind (`frozen_video_features`)
+    — never on its own presence (a hand-edited row, or a list that does not read: today's video). Fix round
+    2026-12-03: the freeze gate was unpinned (every "not frozen" fixture also lacked the block)."""
+    block = post_copy.end_card(_V26_DAY, "live")
+    if lesson:
+        out = {"hook": "A calm plan.", "video_script": ["Saving adds up slowly."], "store_state": "live",
+               "run_date": _V26_DAY.isoformat(), schemas.VIDEO_FEATURES_KEY: ["short_end"],
+               schemas.END_CARD_KEY: dict(block)}
+        other_kind = "data_card"                           # a template's feature: the lesson's list does not read
+    else:
+        out = _v26_output(("short_end",))
+        other_kind = "hook_card"                           # a lesson's feature: the template's list does not read
+    assert mrs.end_card_block(out, _V26_DAY) == block      # anti-vacuity: frozen, the stored block reads
+    assert any(spoke for _, spoke, _ in mrs.narration_variants(out, _V26_DAY))     # ... and its store line is spoken
+    for features in (None, [], ["push_in"], ["short_end", "bogus"], ["short_end", "short_end"],
+                     [other_kind, "short_end"], "short_end", [["short_end"]]):
+        row = {k: v for k, v in out.items() if k != schemas.VIDEO_FEATURES_KEY}
+        if features is not None:
+            row[schemas.VIDEO_FEATURES_KEY] = features
+        assert row[schemas.END_CARD_KEY] == block
+        assert mrs.end_card_block(row, _V26_DAY) is None, features
+        assert not any(spoke for _, spoke, _ in mrs.narration_variants(row, _V26_DAY)), features
+
+
+@pytest.mark.parametrize("lesson", [True, False], ids=["lesson", "template"])
+@pytest.mark.parametrize("features", [(), ("push_in",)])
+@pytest.mark.asyncio
+async def test_news_v26_a_stored_end_card_without_short_end_frozen_allows_nothing(svc, lesson, features):
+    """A run frozen WITHOUT short_end whose accepted output nevertheless carries the code-owned end card (a hand-edited
+    row): its store line is no narration and its note and date are no on-screen strings — the freeze, never the
+    block's presence, decides (fix round 2026-12-03)."""
+    def add_end(o):
+        o[schemas.END_CARD_KEY] = post_copy.end_card(_V26_DAY, "live")
+
+    rid = await _v26_run(svc, features, lesson=lesson, tamper=add_end)
+    out = _script_output(svc, rid)
+    # anti-vacuity: the stored block is the code-owned one — only the freeze is missing
+    assert mrs.end_card_block({**out, schemas.VIDEO_FEATURES_KEY: sorted({*features, "short_end"})},
+                              _V26_DAY) is not None
+    base = _say(out["hook"], *out["video_script"])
+    with pytest.raises(mrs.MarketingRequestInvalid, match="closest narration"):
+        await _register_voice(svc, rid, base + _say(_VOICE_LIVE))
+    voice = await _register_voice(svc, rid, base)
+    if lesson:
+        drawn = [_CARD["title"], _CARD["body"], schemas.VIDEO_END_CARD_CTA, _DISCLAIMER_CARD]
+    else:
+        drawn = _v26_drawn(out, end="disclaimer", text_cards=True)
+    with pytest.raises(mrs.MarketingRequestInvalid, match=_ALLOW_LIST_422):
+        await _register_v26_video(svc, rid, voice, drawn + [post_copy.END_CARD_NOTE,
+                                                            post_copy.end_card_date(_V26_DAY)])
+    assert (await _register_v26_video(svc, rid, voice, drawn))["kind"] == "video"      # only the end card was wrong
+
+
+@pytest.mark.parametrize("metadata, why", [
+    ({"build_up": "yes"}, "bool"),
+    ({"end_line": 1}, "bool"),
+    ({"build_up_fallback": "too_wide"}, "one of"),
+    ({"build_up_fallback": "no_fit"}, "build-up video only"),
+])
+def test_news_v26_the_video_timeline_metadata_is_typed(metadata, why):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match=why):
+        schemas.AssetRegisterRequest.model_validate(
+            {"kind": "video", "ext": "mp4", "sha256": SHA, "bytes": 1,
+             "metadata": {"onscreen_text": ["Caydex"], **metadata}})
+    with pytest.raises(ValidationError, match="only a video"):
+        schemas.AssetRegisterRequest.model_validate(
+            {"kind": "audio", "ext": "m4a", "sha256": SHA, "bytes": 1,
+             "metadata": {"build_up": True}})
+
+
+@pytest.mark.parametrize("meta, expected", [
+    ({"build_up": True, "build_up_fallback": None, "end_line": True,
+      "onscreen_text": [post_copy.END_CARD_NOTE]}, ["build_up", "short_end"]),
+    ({"build_up": True, "build_up_fallback": "missing_glyphs", "onscreen_text": [post_copy.END_CARD_NOTE]},
+     ["short_end"]),                                      # plain frames are not a build-up (DESIGN_REVIEW_2 L8)
+    ({"onscreen_text": ["Educational, impersonal information — not investment advice. Sep 17, 2026"]}, None),
+    (None, ["build_up", "short_end"]),                    # no verified video: the frozen list, as before
+])
+def test_news_v26_the_video_features_note_names_what_the_verified_video_showed(meta, expected):
+    out = {schemas.VIDEO_FEATURES_KEY: ["build_up", "short_end"]}
+    asset = {"metadata": meta} if meta is not None else None
+    assert mrs.video_features_note(out, template=True, run_id="r", video_asset=asset) == expected
+
+
+def test_news_v26_the_build_up_block_predicate_is_the_one_every_reader_uses():
+    out = _v26_output(("build_up",))
+    assert mrs.build_up_block(out) == out[schemas.BUILD_UP_KEY]
+    stripped = {k: v for k, v in out["opening_card"].items() if k != "list"}
+    assert mrs.build_up_block(out, stripped) is None                      # a card that cannot show it
+    assert mrs.build_up_block({**out, "series": "money_map"}) is None     # a series that never builds up
+    assert mrs.build_up_block({**out, "authorship": "ai"}) is None
+    assert mrs.build_up_block(None) is None and mrs.build_up_block({}) is None

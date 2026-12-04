@@ -1941,3 +1941,41 @@ def test_replacement_without_the_flag_write_one_keeps_out_nothing_new(tmp_path):
     assert NP.replaced_from(None) is NP.NO_REPLACED and NP.replaced_from([]) is NP.NO_REPLACED
     assert NP.write_one(rec, THU, tmp_path / "x", logos_in=None, sample=True, do_render=False) is True
     assert (tmp_path / "x" / "post.md").exists() and not (tmp_path / "x" / "EXCLUDED.txt").exists()
+
+
+# ── news-v26 (owner decisions 2026-11-28): the preview freezes the build-up and the short end card through production ──
+
+
+def test_news_v26_the_preview_freezes_build_up_and_short_end_from_this_environments_switch(monkeypatch, tmp_path):
+    """DESIGN_REVIEW_2 L1: no `--video-features` flag (a second freeze path that would drift) — the preview's holder
+    declares every WORKER_CAPABILITY (`video_v3` included), so MARKETING_VIDEO_FEATURES in front of the command freezes
+    exactly what production would, and post.md shows the build-up lines and the end card."""
+    from app.schemas import marketing as sch
+
+    _switches(monkeypatch, MARKETING_VIDEO_FEATURES="build_up,short_end,push_in")
+    day = RUN_DATES["thirteen_f_spotlight"]
+    rec = NP.sample_records("thirteen_f_spotlight", day)[0]
+    stored, script = NP.compose_stored(rec, day, logos_in=None, logos_out=tmp_path)
+    assert stored[sch.VIDEO_FEATURES_KEY] == ["build_up", "short_end"]            # never a push-in beside it
+    assert script["build_up"] == stored[sch.BUILD_UP_KEY] and script["end_card"] == stored[sch.END_CARD_KEY]
+    page = NP.post_markdown(stored, series="thirteen_f_spotlight", ref="r", run_date=day, sample=True)
+    assert "**Build-up narration" in page and stored[sch.BUILD_UP_KEY]["video_script"][0] in page
+    assert "Download Caydex on the App Store." in page and "with the download icon" in page
+    # the last screen DRAWS "Download …" on a live day (owner 2026-12-03), what the web names a video_v3 holder
+    assert stored["store_state"] == "live"
+    assert f"_End card:_ “{sch.VIDEO_DOWNLOAD_CTA}” with the download icon, then " in page
+    assert f" · “{sch.VIDEO_DOWNLOAD_CTA}”" in page and f"“{sch.VIDEO_END_CARD_CTA}”" not in page
+    # news-v26 slice 4 (owner 2026-12-03: "change the YouTube description and first comment too"): a live day's
+    # YouTube description says "Download …" as well; no caption of a live day says "Search …" any more
+    assert "\n\nCaydex: AI research on public companies. Download Caydex on the App Store.\n\n" in page
+    assert "Search Caydex on the App Store." not in page
+    for state, cta in (("preorder", sch.VIDEO_END_CARD_CTA), ("prelaunch", sch.VIDEO_LEGACY_CTA)):
+        other = NP.post_markdown(dict(stored, store_state=state), series="thirteen_f_spotlight", ref="r",
+                                 run_date=day, sample=True)
+        assert f" · “{cta}”" in other and f"“{sch.VIDEO_DOWNLOAD_CTA}”" not in other, state
+    # without the switch: neither (the page of before)
+    _switches(monkeypatch, MARKETING_VIDEO_FEATURES="")
+    stored, script = NP.compose_stored(rec, day, logos_in=None, logos_out=tmp_path)
+    assert sch.END_CARD_KEY not in stored and script["build_up"] is None and script["end_card"] is None
+    assert "Build-up narration" not in NP.post_markdown(stored, series="thirteen_f_spotlight", ref="r", run_date=day,
+                                                         sample=True)

@@ -27,8 +27,10 @@ catalog's longest block, 93 words, fits — but not a block dense with figures: 
   2. The per-call gate (`block_gate`): ≥ TRUNCATION_SECONDS raw, or outside WPS_BAND spoken words per
      raw second (a skipped clause, a run-on, a stall) → rendered once more with seed +
      RERENDER_SEED_OFFSET. A TRUNCATED call of two or more sentences is re-rendered as two halves
-     instead (a new seed cannot make the same text fit). Failing again, the job fails with
-     `block_gate` naming the block.
+     instead (a new seed cannot make the same text fit), and a TOO-FAST call as shorter calls
+     (`fast_split`: whole sentences, then clauses of one long sentence, ≤ FAST_SPLIT_SECONDS each —
+     a long call speaks fast, and the render is seeded, so a new seed alone moved W49's block 23 only
+     from 3.99 to 3.68 w/s). Failing again, the job fails with `block_gate` naming the block.
 Words are SPOKEN words (`timings.spoken_word_count`): counting whitespace tokens would fail an honest
 figure-dense block for being slow.
 
@@ -77,7 +79,9 @@ logger = logging.getLogger("learn_narrator.chatterbox")
 #: reported with every job). It is also the saved blocks' key (`load_block`): a block saved under
 #: another version is rendered again, never stitched into this one's assembly.
 #: v2 (2026-11-01): the tempo plan counts SPOKEN words and atempo is capped at ATEMPO_RANGE.
-PIPELINE_VERSION = "chatterbox-0.1.7/block/aac96k/v2"
+#: v3 (2026-12-04): a too-fast call is re-rendered as shorter calls (`fast_split`); every call that
+#: passes the gate first time renders exactly as in v2.
+PIPELINE_VERSION = "chatterbox-0.1.7/block/aac96k/v3"
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 REF_NAME = "caydex_voice_achird_v2"
@@ -115,6 +119,16 @@ SHORT_WPS_BAND: Tuple[float, float] = (0.9, 5.0)
 #: (~128 spoken words) is split. A slower render that still truncates is split reactively (`halves`).
 SPLIT_ESTIMATE_SECONDS = 38.0
 NATURAL_WPS = 3.0
+#: A call that renders TOO FAST (above its band's top) is re-rendered as SHORTER calls (`fast_split`)
+#: instead of the same text with another seed: a Chatterbox call speaks faster the longer it is.
+#: Measured 2026-12-04 on the 350 blocks of the 7 READY narrator jobs (raw_seconds per block): no call
+#: of ≤ 50 spoken words ran above 3.47 w/s; only 50+ reached 3.57. W45 (2026-11-06) and W49
+#: (2026-12-04) each failed a figure-dense block voiced as one 45-98-word call at 3.7-4.0 w/s, the
+#: same numbers on every seeded retry. 12 s ≈ 36 spoken words at NATURAL_WPS — W49's block 23
+#: (98 spoken words, 3 sentences) is voiced as calls of 32, 31 and 35.
+FAST_SPLIT_SECONDS = 12.0
+#: A clause piece of fewer spoken words than this joins its neighbour (`_clause_atoms`).
+MIN_CLAUSE_WORDS = 4
 #: The tempo pass's bounds (pipeline v2; v1 and the script allowed 0.5–2.0). Chosen from the same 23
 #: raw catalog block renders WPS_BAND was measured on (MEASURED_CATALOG_CALLS in the worker test): their
 #: pooled raw pace is 3.03 spoken words/s = 182 wpm, so a catalog-style render is SLOWED (≈0.91), not
@@ -253,6 +267,90 @@ def call_groups(text: str, *, budget: float = SPLIT_ESTIMATE_SECONDS) -> List[st
         k += 1
 
 
+def _clause_atoms(sentence: str) -> List[str]:
+    """One sentence cut after every safe clause mark: a whitespace token ending in "," ";" ":" or
+    a bare "—", never between two figures ("January 26, 2025" stays whole; "$215,938" has no space,
+    so it is never a cut). A piece under MIN_CLAUSE_WORDS spoken words joins its neighbour."""
+    toks = sentence.split()
+    atoms: List[List[str]] = [[]]
+    for k, tok in enumerate(toks):
+        atoms[-1].append(tok)
+        nxt = toks[k + 1] if k + 1 < len(toks) else None
+        if nxt is None:
+            break
+        mark = tok == "—" or (tok[-1] in ",;:" and len(tok) > 1)
+        between_figures = len(tok) > 1 and tok[-2].isdigit() and nxt[0].isdigit()
+        if mark and not between_figures:
+            atoms.append([])
+    merged: List[List[str]] = []
+    for a in atoms:
+        if merged and tm.spoken_word_count(" ".join(merged[-1])) < MIN_CLAUSE_WORDS:
+            merged[-1] += a
+        else:
+            merged.append(list(a))
+    if len(merged) > 1 and tm.spoken_word_count(" ".join(merged[-1])) < MIN_CLAUSE_WORDS:
+        tail = merged.pop()
+        merged[-1] += tail
+    return [" ".join(a) for a in merged if a]
+
+
+def clause_runs(sentence: str, *, budget: Optional[float] = None) -> List[str]:
+    """ONE sentence as the fewest balanced runs of whole clauses (`_clause_atoms`) that each fit
+    `budget` (FAST_SPLIT_SECONDS by default) — [sentence] when it fits or has no safe cut. The runs'
+    words concatenate back to the sentence's words."""
+    budget = FAST_SPLIT_SECONDS if budget is None else budget
+    if estimate_seconds(sentence) <= budget:
+        return [sentence]
+    atoms = _clause_atoms(sentence)
+    if len(atoms) < 2:
+        return [sentence]
+    counts = [tm.spoken_word_count(a) for a in atoms]
+    k = max(2, -(-int(estimate_seconds(sentence) * 1000) // int(budget * 1000)))
+    while True:
+        k = min(k, len(atoms))
+        cuts = [0] + _partition(counts, k) + [len(atoms)]
+        runs = [" ".join(atoms[a:b]) for a, b in zip(cuts, cuts[1:]) if b > a]
+        if k == len(atoms) or all(estimate_seconds(r) <= budget for r in runs):
+            return runs
+        k += 1
+
+
+def fast_split(text: str, *, budget: Optional[float] = None) -> List[str]:
+    """How a call that rendered TOO FAST is voiced again (`_render_call`): shorter calls, because a
+    Chatterbox call speaks faster the longer it is (see FAST_SPLIT_SECONDS). First runs of whole
+    sentences (`call_groups` at `budget`), then a run that is ONE sentence still over `budget` is cut
+    at its clauses (`clause_runs`). [text] when nothing can be cut. Words are conserved and in order."""
+    budget = FAST_SPLIT_SECONDS if budget is None else budget
+    out: List[str] = []
+    for g in call_groups(text, budget=budget):
+        if len(tm.split_sentences(g)) == 1:
+            out += clause_runs(g, budget=budget)
+        else:
+            out.append(g)
+    # A part under SHORT_CALL_WORDS ("Why not.") would get one seeded try under the short band on its
+    # own; it rides with its neighbour instead (the next one, or the previous when it is last).
+    merged: List[str] = []
+    carry = ""
+    for p in out:
+        p = f"{carry} {p}" if carry else p
+        carry = ""
+        if tm.spoken_word_count(p) < SHORT_CALL_WORDS:
+            carry = p
+        else:
+            merged.append(p)
+    if carry:
+        if merged:
+            merged[-1] = f"{merged[-1]} {carry}"
+        else:
+            merged.append(carry)
+    return merged
+
+
+def too_fast(spoken_words: int, raw_seconds: float) -> bool:
+    """Above the top of its band (`band_for`) — the gate's too-fast half, not a stall or a cut."""
+    return raw_seconds > 0 and spoken_words / raw_seconds > band_for(spoken_words)[1]
+
+
 def halves(text: str) -> List[str]:
     """Two runs of whole sentences with the most even spoken length ([text] when it has one)."""
     sents = tm.split_sentences(text)
@@ -319,8 +417,14 @@ def _render_call(i: int, text: str, seed: int, synth: Callable[[str, int], Tuple
     if reason is None:
         return [Call(text, seed, int(samples), spoken, audio=audio)]
     retry = seed + RERENDER_SEED_OFFSET
-    parts = halves(text) if (split and samples / sr >= TRUNCATION_SECONDS) else [text]
-    progress(f"block {i}: {reason} — re-rendering {'as two halves ' if len(parts) > 1 else ''}with seed {retry}")
+    if split and samples / sr >= TRUNCATION_SECONDS:
+        parts, how = halves(text), "as two halves "
+    elif split and too_fast(spoken, samples / sr):
+        parts = fast_split(text)
+        how = f"as {len(parts)} shorter calls "
+    else:
+        parts, how = [text], ""
+    progress(f"block {i}: {reason} — re-rendering {how if len(parts) > 1 else ''}with seed {retry}")
     out = []
     for k, part in enumerate(parts):
         sp = max(1, tm.spoken_word_count(part))

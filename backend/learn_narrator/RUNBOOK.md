@@ -264,8 +264,9 @@ renders, the voice speaks ≈182 spoken wpm, so a normal render is slowed to ≈
 * A tempo the pace wants outside 0.80–1.10 is applied at the bound and recorded in the job's
   `checks.worker.worker` (`atempo_wanted`, `atempo_clamped`; the render logs "tempo clamped" at WARNING).
   The file then lands off-target and the pace band decides.
-* `PIPELINE_VERSION` is `chatterbox-0.1.7/block/aac96k/v2`: a block saved under v1 (`parts/`) is rendered
-  again, never stitched into a v2 file. The server's `narration.PIPELINE_VERSION` ("learn-narration/v1",
+* `PIPELINE_VERSION` is `chatterbox-0.1.7/block/aac96k/v3` (2026-12-04: a too-fast call is re-rendered as
+  shorter calls, `fast_split`; v2 changed the assembly): a block saved under an older version (`parts/`) is
+  rendered again, never stitched into a v3 file. The server's `narration.PIPELINE_VERSION` ("learn-narration/v1",
   the job contract: blocks, split, timing shape) did NOT change — the worker echoes the job's own value,
   so a queued job is accepted from either worker. A v1 worker's figure-dense render still fails the web's
   pace band, which is the point.

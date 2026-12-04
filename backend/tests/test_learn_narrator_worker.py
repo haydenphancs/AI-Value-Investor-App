@@ -829,6 +829,168 @@ def test_the_render_loop_fails_a_block_that_fails_twice():
     assert len(calls) == 3
 
 
+# ── a too-FAST call is re-rendered as SHORTER calls (2026-12-04, W49 block 23) ──────────────────
+
+#: W49's block 23, verbatim: 98 spoken words, one call (its 32.7 s estimate is under the 38 s split
+#: line), rendered at 3.99 w/s and, on the seed + 1000 retry, at 3.68 — on every round, because the
+#: render is seeded. Three rounds of ~45 min each failed on it.
+W49_BLOCK_23 = ("NVIDIA reported revenue of $130.5 billion for the fiscal year ended January 26, 2025, with net "
+                "income of $72.9 billion. For the fiscal year ended January 25, 2026, revenue was $215.9 billion "
+                "and net income was $120.1 billion. The company's own filing puts the exact revenue figures at "
+                "$215,938 million and $130,497 million for those two years.")
+#: W49's block 50: one 62-spoken-word sentence after a short one.
+W49_BLOCK_50 = ("Filed figures show how steep that spending has been. Microsoft reported additions to property "
+                "and equipment of $115,948 million for the fiscal year ended June 30, 2026, compared with "
+                "$64,551 million a year earlier and $44,477 million for the fiscal year ended June 30, 2024.")
+
+
+def _fast_once(seed: int, text: str, calls: List[tuple], *, wps: float = 3.99, again: Optional[float] = None):
+    """synth: `seed` renders at `wps` (too fast); every other call at `again` w/s (default: 3.0)."""
+    def synth(t: str, s: int):
+        calls.append((t, s))
+        sp = tm.spoken_word_count(t)
+        rate = wps if s == seed else (again or 3.0)
+        return f"audio@{s}", int(cb.SR * sp / rate)
+    return synth
+
+
+def test_w49_block_23_fails_the_gate_as_one_call_and_splits_into_its_three_sentences():
+    assert tm.spoken_word_count(W49_BLOCK_23) == 98
+    assert cb.call_groups(W49_BLOCK_23) == [W49_BLOCK_23]                  # one call on the first pass
+    assert cb.too_fast(98, 24.56) and cb.too_fast(98, 26.60)              # today's two renders
+    parts = cb.fast_split(W49_BLOCK_23)
+    assert parts == tm.split_sentences(W49_BLOCK_23)
+    assert [tm.spoken_word_count(p) for p in parts] == [32, 31, 35]
+
+
+def test_a_too_fast_block_is_rerendered_as_shorter_calls_with_the_rerender_seeds():
+    calls: List[tuple] = []
+    seed = cb.SEED + 23
+    out = cb.render_blocks([{"i": 23, "text": W49_BLOCK_23}], _fast_once(seed, W49_BLOCK_23, calls))
+    retry = seed + cb.RERENDER_SEED_OFFSET
+    parts = cb.fast_split(W49_BLOCK_23)
+    assert calls[0] == (W49_BLOCK_23, seed)
+    assert calls[1:] == [(p, retry + k * cb.CALL_SEED_STRIDE) for k, p in enumerate(parts)]
+    b = out[0]
+    assert [c.text for c in b.calls] == parts and all(c.rerendered for c in b.calls)
+    assert " ".join(c.text for c in b.calls).split() == W49_BLOCK_23.split()     # no word lost or moved
+    assert b.spoken_words == 98 and b.words == len(W49_BLOCK_23.split())
+    assert "3.99 spoken words/s" in b.first_reason
+
+
+def test_a_split_part_that_is_still_too_fast_fails_the_block_naming_both_renders():
+    calls: List[tuple] = []
+    seed = cb.SEED + 23
+    with pytest.raises(cb.BlockGateFailed) as e:
+        cb.render_blocks([{"i": 23, "text": W49_BLOCK_23}], _fast_once(seed, W49_BLOCK_23, calls, again=3.9))
+    assert e.value.i == 23
+    assert "3.90 spoken words/s" in e.value.reason and "also on the first render: 3.99" in e.value.reason
+    assert len(calls) == 2                       # stops at the first part that fails
+
+
+def test_a_too_fast_single_long_sentence_is_cut_at_clauses_never_inside_a_date_or_figure():
+    sentence = tm.split_sentences(W49_BLOCK_50)[1]
+    assert tm.spoken_word_count(sentence) == 62
+    runs = cb.clause_runs(sentence)
+    assert len(runs) >= 2 and " ".join(runs).split() == sentence.split()
+    for r in runs:
+        assert not r.startswith("2026") and not r.startswith("2024")      # "June 30, 2026" stays whole
+        assert cb.estimate_seconds(r) <= cb.FAST_SPLIT_SECONDS or len(cb._clause_atoms(r)) == 1
+    assert all(tm.spoken_word_count(r) >= cb.MIN_CLAUSE_WORDS for r in runs)
+    parts = cb.fast_split(W49_BLOCK_50)
+    assert parts[0] == tm.split_sentences(W49_BLOCK_50)[0] and parts[1:] == runs
+
+
+@pytest.mark.parametrize("sentence", [
+    "Revenue was $1 million on January 26, 2025, and $2 million on January 25, 2026, and $3 million on May 4, 2027.",
+    "The filing lists $215,938 million, $130,497 million, $60,922 million, $26,974 million and $26,914 million in turn.",
+])
+def test_clause_cuts_never_split_two_figures(sentence):
+    for atom in cb._clause_atoms(sentence):
+        assert not atom.split()[0][0].isdigit() or atom == cb._clause_atoms(sentence)[0]
+    assert " ".join(cb._clause_atoms(sentence)).split() == sentence.split()
+
+
+def test_a_short_clause_rides_with_its_neighbour():
+    atoms = cb._clause_atoms("So, revenue across the whole company rose to $4.5 billion, then it fell, sadly.")
+    assert atoms[0].startswith("So, revenue")                         # "So," alone is < MIN_CLAUSE_WORDS
+    assert atoms[-1] == "then it fell, sadly."                       # "sadly." rides with the clause before
+    assert all(tm.spoken_word_count(a) >= cb.MIN_CLAUSE_WORDS for a in atoms)
+
+
+def test_a_tiny_sentence_is_never_its_own_rerender_call():
+    s37 = W49_BLOCK_23.split(". ")[0] + "."
+    parts = cb.fast_split("Why not. " + s37 + " " + s37)
+    assert all(tm.spoken_word_count(p) >= cb.SHORT_CALL_WORDS for p in parts)
+    assert parts[0].startswith("Why not. NVIDIA") and len(parts) == 2
+    assert cb.fast_split("Why not.") == ["Why not."]
+
+
+def test_a_too_fast_short_call_with_nothing_to_cut_keeps_the_same_text_reseed():
+    text = "Revenue rose to $4.5 billion in 2025."
+    calls: List[tuple] = []
+    seed = cb.SEED
+    cb.render_blocks([{"i": 0, "text": text}], _fast_once(seed, text, calls, wps=6.0))
+    assert cb.fast_split(text) == [text]
+    assert calls == [(text, seed), (text, seed + cb.RERENDER_SEED_OFFSET)]
+
+
+def test_a_too_slow_call_is_still_reseeded_whole_never_split():
+    """A stall (below the band's floor) is not the long-call speed-up: it keeps the same-text re-seed,
+    even for a text `fast_split` WOULD cut at the production budget."""
+    slow = W49_BLOCK_23.rsplit(" The company", 1)[0]             # 63 spoken words, two sentences
+    sp = tm.spoken_word_count(slow)
+    assert len(cb.fast_split(slow)) > 1
+    assert sp / 1.7 < cb.TRUNCATION_SECONDS and not cb.too_fast(sp, sp / 1.7)
+    calls: List[tuple] = []
+    seed = cb.SEED + 23
+
+    def synth(t: str, s: int):
+        calls.append((t, s))
+        return f"audio@{s}", int(cb.SR * tm.spoken_word_count(t) / (1.7 if s == seed else 3.0))
+
+    cb.render_blocks([{"i": 23, "text": slow}], synth)
+    assert calls == [(slow, seed), (slow, seed + cb.RERENDER_SEED_OFFSET)]
+
+
+def test_a_call_that_passes_first_time_is_rendered_exactly_as_before():
+    calls: List[tuple] = []
+    out = cb.render_blocks([{"i": 23, "text": W49_BLOCK_23}], _fast_once(-1, W49_BLOCK_23, calls))
+    assert calls == [(W49_BLOCK_23, cb.SEED + 23)] and not out[0].rerendered and len(out[0].calls) == 1
+
+
+def test_kokoro_never_splits_a_too_fast_call():
+    calls: List[tuple] = []
+    seed = cb.SEED + 23
+    with pytest.raises(cb.BlockGateFailed):
+        cb.render_blocks([{"i": 23, "text": W49_BLOCK_23}], _fast_once(seed, W49_BLOCK_23, calls, again=3.99),
+                         split=False)
+    assert [c[0] for c in calls] == [W49_BLOCK_23, W49_BLOCK_23]
+
+
+def test_fast_split_fuzz_conserves_words_and_respects_the_budget_where_a_cut_exists():
+    import random
+
+    rng = random.Random(20261204)
+    vocab = ["alpha", "$4.5 billion", "12%", "2023,", "AWS", "—", "beta,", "gamma;", "26,", "$215,938", "net"]
+    for _ in range(400):
+        sents = []
+        for _k in range(rng.randint(1, 6)):
+            body = " ".join(rng.choice(vocab) for _w in range(rng.choice([2, 5, 12, 25, 40])))
+            sents.append(f"Start {body} end.")
+        text = " ".join(sents)
+        parts = cb.fast_split(text)
+        assert all(p.strip() for p in parts)
+        assert " ".join(parts).split() == text.split()
+        for p in parts:
+            assert tm.spoken_word_count(p) >= cb.SHORT_CALL_WORDS or parts == [p]
+            # whole-sentence runs fit the budget; a folded-in tiny part (< SHORT_CALL_WORDS) may carry a run
+            # just past it, and a clause run of one sentence with no cut left stays whole
+            if len(tm.split_sentences(p)) > 1 and all(cb.estimate_seconds(x) <= cb.FAST_SPLIT_SECONDS
+                                                      for x in tm.split_sentences(p)):
+                assert cb.estimate_seconds(p) <= cb.FAST_SPLIT_SECONDS + cb.SHORT_CALL_WORDS / cb.NATURAL_WPS
+
+
 # ══ 4. assembly maths and block windows ══════════════════════════════════════
 
 
@@ -962,17 +1124,17 @@ def test_plan_words_are_the_spoken_form_of_each_block():
     assert cb.assemble_plan([cb.SR * 3], [0]).atempo == 1.0          # nothing said: nothing to correct
 
 
-def test_the_pipeline_is_v2_and_a_v1_saved_block_is_never_stitched_in(tmp_path, monkeypatch, caplog):
-    """v2 changed the assembly; a block saved by a v1 child (a job in flight across the deploy) is
-    rendered again, never mixed into a v2 file."""
-    assert cb.PIPELINE_VERSION == "chatterbox-0.1.7/block/aac96k/v2"
+def test_the_pipeline_is_v3_and_an_older_saved_block_is_never_stitched_in(tmp_path, monkeypatch, caplog):
+    """v2 changed the assembly, v3 the too-fast re-render (`fast_split`); a block saved by an older
+    child (a job in flight across the deploy) is rendered again, never mixed into a v3 file."""
+    assert cb.PIPELINE_VERSION == "chatterbox-0.1.7/block/aac96k/v3"
     block = _pt_blocks(1)[0]
     b = cb.render_blocks([block], _pt_synth([]))[0]
     with monkeypatch.context() as mp:
-        mp.setattr(cb, "PIPELINE_VERSION", "chatterbox-0.1.7/block/aac96k/v1")
+        mp.setattr(cb, "PIPELINE_VERSION", "chatterbox-0.1.7/block/aac96k/v2")
         cb.save_block(tmp_path, b, block["text"], cb.EXAG)
     assert cb.load_block(tmp_path, block) is None
-    assert "pipeline 'chatterbox-0.1.7/block/aac96k/v1'" in caplog.text
+    assert "pipeline 'chatterbox-0.1.7/block/aac96k/v2'" in caplog.text
 
 
 def _fake_assembly(monkeypatch, *, load_model=None) -> List[List[str]]:

@@ -268,7 +268,7 @@ def build_timings(job: Job, render: Mapping[str, Any], aligned: Optional[Mapping
             raise JobFailure("timings_invalid", str(e)) from None
         rb = rblocks[b["i"]]
         table.append(entry)
-        if len(rb.get("calls") or []) > 1:          # a block split to stay under Chatterbox's 40 s cap
+        if len(rb.get("calls") or []) > 1:          # split under the 40 s cap, or re-rendered shorter (fast_split)
             extra = {**extra, "calls": len(rb["calls"]), "max_call_seconds": rb.get("max_call_seconds")}
         checks.append({"i": b["i"], "raw_seconds": rb.get("raw_seconds"), "words_per_sec": rb.get("words_per_sec"),
                        "align_coverage": stats["align_coverage"], "rerendered": bool(rb.get("rerendered")),

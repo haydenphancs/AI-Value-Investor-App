@@ -240,8 +240,10 @@ def test_a_period_column_table_keeps_every_labelled_eps_row(lead):
 def test_a_labelled_row_under_columns_no_header_names_is_kept():
     """Column heads the code cannot read as periods ("Three Months Ending ..."): the row's own
     label proves its basis, so its cells are never read as bases."""
-    text = (_BASE + "Outlook Three Months Ending January 31, 2027 Fiscal Year Ending January 31, "
-            "2027 " + _ADJ_ROW)
+    # The quarter's own end date tells "Fiscal Year Ending January 31, 2027" is this year's
+    # (with none, a date early in the next calendar year may be next year's: guide_year_problem).
+    text = (_BASE + "Results are for the quarter ended October 31, 2026. Outlook Three Months "
+            "Ending January 31, 2027 Fiscal Year Ending January 31, 2027 " + _ADJ_ROW)
     rows, reasons = _rows_of(_acme(_PERIOD_ROWS[:2]), text)
     assert _kept(rows) == [("eps_adjusted", "next_quarter", 1.05, 1.08),
                            ("eps_adjusted", "full_year", 4.05, 4.10)], reasons

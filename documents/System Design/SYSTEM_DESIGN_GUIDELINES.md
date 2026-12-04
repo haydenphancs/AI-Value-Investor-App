@@ -6440,8 +6440,36 @@ a row only when it passes every check of `verify_guidance_rows`: the label names
 basis its words name (GAAP / non-GAAP) agrees with the row, a two-column table cell sits under its
 own column header, a loss is never read as a profit, one end of a printed range is never taken for
 a single-figure guide, nor is a figure printed with its band ("$11,100 +/- $500", "plus or minus
-3%"; the 2026-12-03 replay over 37 real releases found three shown as one exact figure), and each end lies in a band measured against this quarter's own verified
-actual (next quarter 0.6–1.6× revenue, 0.4–2× adjusted EPS; full year 2.4–6× revenue, 2–8× EPS).
+3%"; the 2026-12-03 replay over 37 real releases found three shown as one exact figure), each end lies in a band measured against this quarter's own verified
+actual (next quarter 0.6–1.6× revenue, 0.4–2× adjusted EPS; full year 2.4–6× revenue, 2–8× EPS),
+and a full-year row is the guide of the year the release guides (`guide_year_problem`, which
+FAILS CLOSED: a dropped row only blanks a cell, a kept wrong-year row is a wrong number). The
+row's own passage and the rest of its sentence decide first: a later year ("FY27E", "CY2027",
+"'27", "2026/2027", "FYE27", "the following year", "next-year", "the current and next fiscal
+years", a fiscal year ENDING more than a month past the guided one's end) drops it, the guided
+year keeps it when it is the row's own heading (never a quarter's alone) or a period phrase right
+after a guide's own word with no clause closed before the figures ("guidance for the full year
+2026 to $3.85", never "the acquisition completed during 2026" nor "Following record results for
+2026, the company expects ..."), only an earlier one drops it. Naming none, the 6,000 characters
+before it decide: any later year there drops it unless a heading or a "For <year>," lead-in of
+the guided year stands after it AND ends there ("Full Year 2026 Outlook:", "For the fiscal year
+2027, we expect: •...", never "Full year 2026 guidance is unchanged."); a later year is never
+skipped as a comparison. In a fiscal Q4 report "next year" is the guided year only until the
+guided year or "this year" was named before it. Curly quotes and Unicode dashes ("FY‑27") are
+folded first. The guided year (`guided_fiscal_year`) is the reported quarter's, read in the
+normalised release at its first mention that REPORTS that quarter ("Acme Reports Third Quarter
+2026 Results", "results for the first quarter of fiscal 2027", a figure "for" it) and is no
+comparison, future event or modal ("Ohio Plant Opening in Third Quarter of 2027", "delayed to
+the third quarter of 2027", "is to be recognized in ..."), capped at the fiscal year end the
+quarter's own end date allows, the LOWER of that and the model's `fiscal_period` year, else the
+lower year that end date allows, plus one for a fiscal Q4. That end date is the EARLIEST
+"quarter ... ended <date>" of the opening that is no comparison's and no N-week period's (never
+a next quarter "ending"); with none, a date early in the next calendar year counts as this
+year's end only beside the guided year's own name ("fiscal 2026 ending January 30, 2027"), since
+a company may name its years by the year they END in. Unknown, every row with a year around it
+drops. Five push-readiness reviews of 2026-12-03 found next year's guide kept as this year's
+(labelled this year and tagged Raised) through some fifty spellings and layouts; each is a test.
+Replayed over the 44 real releases of the corpus, no row was lost.
 Each tag compares with the company's PREVIOUS results release (`find_prior_release`: the newest
 Item 2.02 8-K 45–200 days before, 135 for a fiscal Q1 so last year's guide is never the yardstick),
 read once per report with the same checks, after this report's own figures and never ahead of

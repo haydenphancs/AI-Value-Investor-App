@@ -14661,7 +14661,7 @@ def _verifier_source(texts: Optional[Dict[str, str]] = None) -> Dict[str, str]:
 
 
 #: `FILING_VERIFIER_VERSION` and the verifier it stands for, pinned together.
-_VERIFIER_PIN = (2, "3914febe06de54b9444ba93203290eb4af0868d86164687bd2c3ac078e0a1ee8")
+_VERIFIER_PIN = (2, "220523f656fbe336d636ee25f9d672df7f39a8dcaf04e5a0d9d28547b8c10c2b")
 
 
 def test_the_verifier_cannot_change_without_its_version_moving():

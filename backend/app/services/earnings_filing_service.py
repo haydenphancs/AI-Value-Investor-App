@@ -6110,6 +6110,600 @@ def _guide_scale(metric: str, period: str, low: _Printed, high: _Printed,
     return (lo * fits[0], hi * fits[0]), True, "ok"
 
 
+#: A year a guide's words name: "2026", "2027E", "fiscal 2027", "FY27", "FY 2027", "FY-27",
+#: "FY'27", "FY27E", "FYE27", "2027F", "CY2027", "F2027", "F'27", "fiscal 27", "full-year '27",
+#: "'27", "Q4'26", "3Q26", and the second year of "2026/27", "2026-27" or "2026/2027". Never a figure ("$2,026", "2026
+#: million", "20.26"), never "F-35", never a phone number's last four digits ("(650) 555-2028");
+#: a date's year is told apart by `_year_events` (`_GUIDE_DATE_LEAD_RE`). Each alternative holds
+#: exactly one named group.
+_GUIDE_YEAR_RE = re.compile(
+    r"(?<![\w$.,/])(?<![\s(.\-]\d{3}-)(?P<full>(?:19|20)\d{2})[EF]?"
+    r"(?![\w%]|[.,]\d|\s*(?:million|billion|thousand)\b)"
+    r"|(?<=(?:19|20)\d{2}[/\-–—])(?P<split>(?:19|20)\d{2}|\d{2})(?![\w%]|[.,]\d)"
+    r"|\b(?:FYE?|CY)[\s\-]?'?(?P<fy>\d{4}|\d{2})[EF]?(?![\w%]|[.,]\d)"
+    r"|\b(?-i:F)'?(?P<f>(?:19|20)\d{2}|\d{2})E?(?![\w%]|[.,]\d)"
+    r"|\bfiscal[\s\-]+(?:year[\s\-]+)?'?(?P<fiscal>\d{2})(?![\w%]|[.,]\d)"
+    r"|(?:(?<=\s)|^)'(?P<bare>\d{2})(?![\w%]|[.,]\d)"
+    r"|\bQ[1-4]\s?'(?P<q>\d{2})(?![\w%]|[.,]\d)"
+    r"|\b[1-4]Q\s?'?(?P<nq>\d{2})(?![\w%]|[.,]\d)",
+    re.IGNORECASE)
+#: Curly quotes read as the straight one ("FY’27") and Unicode hyphens and dashes as "-" ("FY‑27"
+#: with U+2011, as Workiva-built EDGAR HTML prints it; "FY–27"), one character for one: positions
+#: stay put.
+_GUIDE_FOLD = str.maketrans("‘’ʼ′\u2010\u2011\u2012\u2013\u2014\u2015\u2212", "''''-------")
+_GUIDE_MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+                r"|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
+_GUIDE_MONTH_NUMBER = {name: number for number, name in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+#: What stands right before a date's year ("October 31, 2026", "Jan. 30 2027", "December 2026"):
+#: a fiscal year ENDS on a date, and many companies name it by the year it starts in (a
+#: retailer's "fiscal 2026 ending January 30, 2027"), so a date's year names no period by itself.
+_GUIDE_DATE_LEAD_RE = re.compile(
+    rf"\b(?P<month>{_GUIDE_MONTH})\.?\s+(?:\d{{1,2}}(?:st|nd|rd|th)?,?\s+)?\Z", re.IGNORECASE)
+#: The words that may stand between a quarter's name and its year ("third quarter of fiscal
+#: 2027", "fourth quarter and full fiscal year 2026", "Full-Year 2026"). Every word is one
+#: alternative and none is a prefix of a sequence of the others, so a failing match is linear.
+_QUARTER_YEAR_GAP = r"(?:[\s\-]*(?:of|for|and|the|full|fiscal|year)\b)*[\s\-]*"
+_QUARTER_YEAR_AFTER_RE = re.compile(
+    rf"{_QUARTER_YEAR_GAP}(?:(?P<y4>(?:19|20)\d{{2}})|(?:FY[\s\-]?'?|F|')(?P<y2>\d{{4}}|\d{{2}})"
+    r"|(?<=\d[Qq])(?P<yq>\d{2}))(?![\w%]|[.,]\d)",
+    re.IGNORECASE)
+#: A year right BEFORE the quarter's name ("FISCAL 2027 SECOND QUARTER", "Fiscal 2026 Full Year
+#: and Fourth Quarter", "FY27 Q3"): only the gap words between, never a comma ("notes due 2029,
+#: and third quarter free cash flow"), and never a year an event's preposition leads
+#: (`_QUARTER_YEAR_EVENT_LEAD_RE`: "its term loan maturing in 2027 and third quarter revenue").
+_QUARTER_YEAR_BEFORE_RE = re.compile(
+    rf"(?<![\w$.,/])(?:(?P<y4>(?:19|20)\d{{2}})|FY[\s\-]?'?(?P<y2>\d{{4}}|\d{{2}})){_QUARTER_YEAR_GAP}\Z",
+    re.IGNORECASE)
+_QUARTER_YEAR_EVENT_LEAD_RE = re.compile(
+    r"\b(?:in|by|on|to|into|until|through|since|due|from|after|before|matur\w*)"
+    r"\s+(?:(?:the|fiscal|full|calendar|year)[\s\-]+)*\Z", re.IGNORECASE)
+_QUARTER_ORDINALS = {1: "first|1st", 2: "second|2nd", 3: "third|3rd", 4: "fourth|4th"}
+#: Words that make a mention a COMPARISON ("compared with $180.2 billion in third quarter 2025",
+#: "up from the third quarter of fiscal 2026", "relative to fiscal 2026"): its year is an earlier
+#: one. Never past a sentence end, and never across a report verb (`_QUARTER_REPORT_RE`).
+_QUARTER_COMPARISON_RE = re.compile(
+    r"\b(?:compared|comparison|versus|vs|from|over|against|prior|previous|year[\s-]+ago|last"
+    r"|same|relative|than)\b(?:[^.;]|\.(?=\d)){0,60}\Z", re.IGNORECASE)
+#: "Acme, the leader in protection from edge to cloud, today reported results for the third
+#: quarter": a report verb after the comparison word means the mention is the report's own.
+_QUARTER_REPORT_RE = re.compile(r"\b(?:report\w*|announc\w*|results|today|posted)\b", re.IGNORECASE)
+#: A FUTURE event's quarter ("expected to close in the third quarter of 2027").
+_QUARTER_FORWARD_RE = re.compile(
+    r"\b(?:expect\w*|anticipat\w*|plan(?:s|ned|ning)?|clos(?:e|es|ing)|complet\w*|launch\w*|ship\w*"
+    r"|begin\w*|start\w*|commenc\w*|until|through|due|scheduled|target\w*|intend\w*"
+    r"|effective|will|track|slated|sees?|projected|online|look\w*\s+forward)\b"
+    r"(?:[^.;]|\.(?=\d)){0,40}\Z"
+    r"|\b(?:to|into|until|by)\s+(?:the\s+)?\Z", re.IGNORECASE)
+#: A sentence that reports the quarter's results ("Revenue for the first quarter of fiscal 2027 was
+#: $18.5 billion", "Intuit reported first-quarter fiscal 2027 results").
+_QUARTER_REPORT_SENTENCE_RE = re.compile(
+    r"\b(?:report\w*|announc\w*|results|highlights|revenues?|sales|earnings|EPS|income|delivered|grew|rose"
+    r"|increased|decreased|declined)\b", re.IGNORECASE)
+#: Any word that looks ahead, anywhere in a later mention's sentence.
+_QUARTER_FORWARD_WORD_RE = re.compile(
+    r"\b(?:expect\w*|anticipat\w*|plan(?:s|ned|ning)?|clos(?:e|es|ing)|complet\w*|launch\w*|ship\w*"
+    r"|begin\w*|start\w*|commenc\w*|until|scheduled|target\w*|intend\w*|will|track|slated"
+    r"|sees?|projected|online|forward|future|upcoming|next|delay\w*|defer\w*|push\w*|postpon\w*"
+    r"|shift\w*|slip\w*|mov\w*|ramp\w*|forecast\w*|resched\w*|land\w*|open\w*|pending|seen"
+    r"|should|would|could|might|shall|may(?!\s+\d)|to\s+be)\b",
+    re.IGNORECASE)
+#: A later mention's own words that report the quarter: "results for the first quarter of fiscal
+#: 2027", "Q1 FY 2027 Results", "Third quarter 2026 results".
+_QUARTER_RESULTS_BEFORE_RE = re.compile(
+    r"\bresults\s+(?:for|of)\s+(?:(?:the|its)\s+)?\Z", re.IGNORECASE)
+#: A later mention that opens its own sentence or list item ('Cisco." "Q1 FY27 was another record
+#: quarter'), right after a sentence end, a closing quote or a list glyph.
+_QUARTER_SENTENCE_OPEN_RE = re.compile(
+    r"(?:\A|[.!?][\"'\u201d]?\s+|[\u2022\u25e6\u25aa\u25cf\u2023\u2043]\s*)[\"'\u201c(]*\s*\Z")
+_QUARTER_RESULTS_AFTER_RE = re.compile(
+    r"\s*:?\s*(?:(?:financial|operating)\s+)?(?:results|earnings)\b", re.IGNORECASE)
+#: The report's own verb right before the quarter ("Acme Reports Third Quarter", "today reported
+#: record fiscal third quarter"), never a clause about something else ("announced that its Ohio
+#: plant opens in the third quarter").
+_QUARTER_REPORT_VERB_LEAD_RE = re.compile(
+    r"\b(?:reports?|reported|announces?|announced|posts?|posted)\s+"
+    r"(?:(?:its|the|record|strong|fiscal|financial|results\s+for|results\s+of)\s+)*\Z",
+    re.IGNORECASE)
+#: Right before a later mention that a figure in its sentence reports: "$1.65 for Q2 2026",
+#: "revenue in the third quarter of 2026" (never "delayed to the third quarter of 2027").
+_QUARTER_FIGURE_LEAD_RE = re.compile(r"\b(?:for|in|during)\s+(?:(?:the|its)\s+)?\Z", re.IGNORECASE)
+#: How far into a release its own headline mention of the reported quarter is looked for.
+_QUARTER_HEADLINE_REACH = 4000
+#: "the quarter ended November 1, 2026", "three months ended September 30, 2026", "Third Quarter
+#: Ended September 30, 2026". Never "ending": that is a FUTURE period ("Guidance for the Fourth
+#: Quarter Ending December 31, 2026", "a buyback covering the period ending December 31, 2027"),
+#: whose year would read the guided year's end a year too late.
+_QUARTER_END_DATE_RE = re.compile(
+    r"\b(?:quarter|three[\s\-]+months|period)"
+    r"(?:\s+(?:of\s+)?(?:fiscal\s+)?(?:year\s+)?(?:(?:19|20)\d{2}|FY\s?'?\d{2}(?:\d{2})?))?"
+    rf"\s+ended\s+(?:on\s+)?(?P<month>{_GUIDE_MONTH})"
+    r"\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+(?P<year>(?:19|20)\d{2})\b", re.IGNORECASE)
+#: "four-week", "13 weeks": a period of weeks is no quarter's.
+_WEEK_PERIOD_LEAD_RE = re.compile(r"\bweeks?[\s\-]*\Z", re.IGNORECASE)
+#: Words naming a year LATER than the one guided, in any fiscal quarter: "the following year",
+#: "the subsequent fiscal year", "the year after", "looking further ahead", "beyond 2026", "out-year".
+_GUIDE_LATER_WORDS_RE = re.compile(
+    r"\b(?:following|subsequent)[\s\-]+(?:(?:fiscal|full|calendar)[\s\-]+)?year\b"
+    r"|\byear\s+after\b|\bfurther\s+(?:ahead|out)\b|\bout[\s\-]+years?\b"
+    r"|\bbeyond\s+(?:(?:the\s+)?(?:current|this)\s+)?(?:(?:fiscal|full|calendar)\s+)?(?:year|(?:19|20)\d{2})\b",
+    re.IGNORECASE)
+#: "next year", "the coming fiscal year", "next-year", "the new fiscal year", "the year ahead":
+#: later than a fiscal Q1-Q3 report's own year; in a fiscal Q4 report the year guided, unless
+#: that year was already named before them.
+_GUIDE_NEXT_YEAR_RE = re.compile(
+    r"\b(?:next|coming|upcoming|new)[\s\-]+(?:(?:fiscal|full|calendar)[\s\-]+)?years?\b"
+    r"|\byear\s+ahead\b|\b(?:year|current|this)[\s\-]+(?:and|&)[\s\-]+next\b"
+    r"(?![\s\-]+(?:(?:fiscal|calendar)[\s\-]+)?(?:quarters?|months?|weeks?|days?|half|halves|periods?)\b)",
+    re.IGNORECASE)
+#: "this year", "the current fiscal year": in a fiscal Q4 report, "next year" after them is the
+#: year AFTER the guided one ("For this year, ... For next year, ...").
+_GUIDE_THIS_YEAR_RE = re.compile(
+    r"\b(?:this|current)[\s\-]+(?:(?:fiscal|full|calendar)[\s\-]+)?year\b"
+    r"|\b(?:this|current)[\s\-]+(?:and|&)[\s\-]+next\b"
+    r"(?![\s\-]+(?:(?:fiscal|calendar)[\s\-]+)?(?:quarters?|months?|weeks?|days?|half|halves|periods?)\b)",
+    re.IGNORECASE)
+#: The words a heading or a guide's lead-in may hold beside its year ("Preliminary Full Year 2027
+#: Outlook", "Outlook for Fiscal 2027", "For the fiscal year 2027, we expect:").
+_GUIDE_HEADING_WORDS = (r"(?:full|fiscal|calendar|year|financial|business|annual|preliminary"
+                        r"|updated|initial|revised|reaffirmed|raised|and|first|second|third|fourth"
+                        r"|quarter|the|for|company|outlook|guidance|targets?|in|during)")
+#: From the start of a passage to the year: heading words only ("Preliminary Full Year ",
+#: "Outlook for Fiscal ", "For the fiscal year ").
+_GUIDE_HEADING_PREFIX_RE = re.compile(
+    rf"[\s\-:–—]*(?:{_GUIDE_HEADING_WORDS}[\s\-:–—]+)*\Z", re.IGNORECASE)
+#: Right after the year, a heading word ("2027 Outlook", "2026 Financial Guidance").
+_GUIDE_YEAR_HEADING_AFTER_RE = re.compile(
+    rf"[\s\-]*(?:{_GUIDE_HEADING_WORDS}[\s\-]+)*?(?:outlook|guidance|targets?)\b", re.IGNORECASE)
+#: Where a passage starts, for a heading: a sentence end, a list glyph, a colon, or a line break.
+_GUIDE_PASSAGE_START_RE = re.compile(r"[.!?;:\n•◦▪●‣⁃]|--")
+#: "for fiscal 2026", "for 2026", "in full year 2026", "during calendar 2026": a year naming a
+#: figure's period. Never a bare "in 2026" ("the acquisition that closed in 2026").
+_GUIDE_PERIOD_LEAD_RE = re.compile(
+    r"\b(?:(?:for|during)\s+(?:the\s+)?(?:(?:full|fiscal|calendar)[\s\-]+)*(?:year[\s\-]+)?"
+    r"|in\s+(?:the\s+)?(?:(?:full|fiscal|calendar)[\s\-]+)+(?:year[\s\-]+)?)\Z",
+    re.IGNORECASE)
+#: What may stand right before that phrase: the start of its passage, a comma, colon or bracket,
+#: or a guide's own word ("guidance for the full year 2026", "the following results for fiscal
+#: 2027", "Revenue for fiscal 2026"). Never an event's ("the acquisition completed during 2026",
+#: "costs recorded for 2026", "repurchases made in fiscal 2026"): that year names no figure's period.
+_GUIDE_PERIOD_LEAD_BEFORE_RE = re.compile(
+    r"(?:\A|[,:;(\[•◦▪●‣⁃]|\b(?:guidance|outlook|expectations?|forecasts?|targets?|expects?|sees"
+    r"|projects?|anticipates?|reaffirms?|reiterates?|raises?|narrows?|maintains?|updates?|provides?"
+    r"|issues?|initiates?|introduces?|results|revenues?|sales|EPS|earnings|income|margins?|flow"
+    r"|rate|expenses?|spending|capex|growth|range|share))\s*\Z", re.IGNORECASE)
+#: A heading's or lead-in's year that stands after next year's in the reach must END its heading
+#: (`_rescue_heading`): its heading words, then a colon, a list glyph or a dash ("Full Year 2026
+#: Outlook: ◦", "Fiscal Year 2026 Outlook •"), or a comma that leads straight into the row ("For
+#: the fiscal year 2027, we expect: •..."). Never a sentence that goes on ("Full year 2026 guidance
+#: is unchanged.", "For 2026, the company delivered record bookings.").
+_GUIDE_HEADING_TAIL_RE = re.compile(rf"(?:[\s\-]*{_GUIDE_HEADING_WORDS}\b)*\s*", re.IGNORECASE)
+_GUIDE_HEADING_BREAK = frozenset(":•◦▪●‣⁃\n-")
+#: A sentence end that a list glyph follows ("growth of 22% to 23%. •Total revenue"): a lead-in's
+#: list goes on past it.
+_GUIDE_LIST_ITEM_END_RE = re.compile(r"\s*[•◦▪●‣⁃]")
+#: A figure: where a guide's numbers start in its passage.
+_GUIDE_FIGURE_RE = re.compile(r"\$\s*\(?\d")
+#: How far back from a guide row's passage the release is read for the years around it.
+_GUIDE_SECTION_REACH = 6000
+#: How far past the evidence the rest of its sentence is read ("Revenue of $11.0 to $11.5 billion
+#: is expected for fiscal 2027").
+_GUIDE_TAIL_CHARS = 300
+#: How many prints of one evidence are read (a pathological release can repeat a short one).
+_GUIDE_MAX_SPOTS = 8
+
+_LATER, _GUIDED, _EARLIER, _NAMED = "later", "guided", "earlier", "named"
+
+
+def _year_of(digits: str) -> int:
+    return int(digits) if len(digits) == 4 else 2000 + int(digits)
+
+
+def _date_month(text: str, start: int) -> Optional[int]:
+    """The month of the date whose year starts at `start`, None when no date stands there."""
+    lead = _GUIDE_DATE_LEAD_RE.search(text[max(0, start - 24):start])
+    return None if lead is None else _GUIDE_MONTH_NUMBER[lead.group("month")[:3].lower()]
+
+
+def _is_date_year(text: str, start: int) -> bool:
+    return _date_month(text, start) is not None
+
+
+def _comparison_lead(lead: str) -> bool:
+    """Does `lead`, the words right before a mention, make it a comparison's?"""
+    m = _QUARTER_COMPARISON_RE.search(lead)
+    return m is not None and _QUARTER_REPORT_RE.search(lead, m.start()) is None
+
+
+def _token_year(m: "re.Match[str]", text: str) -> int:
+    digits = m.group(m.lastgroup)
+    if m.lastgroup == "split" and len(digits) == 2:
+        return int(text[m.start() - 5:m.start() - 3]) * 100 + int(digits)
+    return _year_of(digits)
+
+
+def _guide_years(text: str) -> Set[int]:
+    """PURE. Every year `text` names as a period (`_GUIDE_YEAR_RE`), never a date's year."""
+    if not isinstance(text, str):
+        return set()
+    text = text.translate(_GUIDE_FOLD)
+    years: Set[int] = set()
+    for m in _GUIDE_YEAR_RE.finditer(text):
+        if m.lastgroup == "full" and _is_date_year(text, m.start()):
+            continue
+        years.add(_token_year(m, text))
+    return years
+
+
+def release_quarter_year(text: str, fiscal_quarter: Optional[int]) -> Optional[int]:
+    """PURE. The fiscal year of the quarter a results release reports, read in the release's own
+    words, within its first `_QUARTER_HEADLINE_REACH` characters: its FIRST mention of fiscal
+    quarter `fiscal_quarter` with a year ("Third Quarter Fiscal 2027", "Q4 FY 2026", "3Q26",
+    "FISCAL 2027 SECOND QUARTER"), the headline as a rule; when the headline's mention has none
+    ("CISCO REPORTS FIRST QUARTER EARNINGS"), a later mention only in a sentence that reports
+    results and looks nowhere ahead (`_QUARTER_REPORT_SENTENCE_RE`, `_QUARTER_FORWARD_RE`). Never a
+    comparison ("compared with ... third quarter 2025"), a future event ("in the third quarter of
+    2027, Acme plans to open"), or a date ("Third Quarter Ended September 30, 2026": a date's year
+    names no fiscal year): a later event's year would read the guided year too HIGH and let next
+    year's guide pass as this year's. None with no quarter or no such mention."""
+    if fiscal_quarter not in _QUARTER_ORDINALS or not isinstance(text, str):
+        return None
+    text = text[:_QUARTER_HEADLINE_REACH].translate(_GUIDE_FOLD)
+    mention = re.compile(
+        rf"\b(?:(?:{_QUARTER_ORDINALS[fiscal_quarter]})[\s-]+(?:fiscal\s+)?quarter"
+        rf"|Q{fiscal_quarter}|{fiscal_quarter}Q)\b|\b{fiscal_quarter}Q(?=\d)",
+        re.IGNORECASE)
+    for m in mention.finditer(text):
+        lead = text[max(0, m.start() - 80):m.start()]
+        if _comparison_lead(lead) or _QUARTER_FORWARD_RE.search(lead) is not None:
+            continue
+        left = max(0, m.start() - 300)
+        for stop in _GUIDE_SENTENCE_END_RE.finditer(text, left, m.start()):
+            left = stop.end()
+        right = _sentence_end_after(text, m.end())
+        sentence = text[left:right]
+        if (_QUARTER_REPORT_SENTENCE_RE.search(sentence) is None
+                or _QUARTER_FORWARD_WORD_RE.search(sentence) is not None):
+            continue
+        if (_QUARTER_RESULTS_BEFORE_RE.search(lead) is None
+                and _QUARTER_REPORT_VERB_LEAD_RE.search(lead) is None
+                and _QUARTER_SENTENCE_OPEN_RE.search(lead) is None
+                and not _quarter_results_after(text, m.end())
+                and (_GUIDE_FIGURE_RE.search(sentence) is None
+                     or _QUARTER_FIGURE_LEAD_RE.search(lead) is None)):
+            # "Beta revenue was delayed to the third quarter of 2027", "Ohio Plant Opening in
+            # Third Quarter of 2027": a quarter the sentence does not report.
+            continue
+        after = _QUARTER_YEAR_AFTER_RE.match(text, m.end())
+        if after is not None:
+            if after.group("y4") is not None and _is_date_year(text, after.start("y4")):
+                continue
+            return _year_of(next(g for g in after.groups() if g is not None))
+        window = max(0, m.start() - 60)
+        before = _QUARTER_YEAR_BEFORE_RE.search(text[window:m.start()])
+        if before is not None:
+            y4 = before.group("y4")
+            if y4 is not None and _is_date_year(text, window + before.start()):
+                continue
+            if _QUARTER_YEAR_EVENT_LEAD_RE.search(text, max(0, window + before.start() - 40),
+                                                  window + before.start()) is not None:
+                continue
+            return _year_of(y4 if y4 is not None else before.group("y2"))
+    return None
+
+
+def _quarter_results_after(text: str, at: int) -> bool:
+    """Does "results" or "earnings" follow the mention ending at `at`, after its year if any?"""
+    after = _QUARTER_YEAR_AFTER_RE.match(text, at)
+    return _QUARTER_RESULTS_AFTER_RE.match(text, after.end() if after is not None else at) is not None
+
+
+def _quarter_end(texts: Sequence[str]) -> Optional[Tuple[int, int]]:
+    """(year, month) of the reported quarter's end date ("the quarter ended November 1, 2026",
+    "third quarter fiscal 2027 ended October 31, 2026"): the EARLIEST such date in the opening,
+    never a comparison's ("compared with the quarter ended September 30, 2025") nor an N-week
+    period's ("comparable sales for the four-week period ended October 25, 2026", a LATER date
+    that would move the guided year's end a year late)."""
+    for text in texts:
+        if not isinstance(text, str):
+            continue
+        opening = text[:_QUARTER_HEADLINE_REACH]
+        ends = []
+        for m in _QUARTER_END_DATE_RE.finditer(opening):
+            lead = opening[max(0, m.start() - 60):m.start()]
+            if _comparison_lead(lead) or _WEEK_PERIOD_LEAD_RE.search(lead) is not None:
+                continue
+            ends.append((int(m.group("year")), _GUIDE_MONTH_NUMBER[m.group("month")[:3].lower()]))
+        if ends:
+            return min(ends)
+    return None
+
+
+def _fiscal_year_end(texts: Sequence[str], fiscal_quarter: int) -> Optional[Tuple[int, int]]:
+    """(year, month) the reported quarter's fiscal year ends in, from its end date: a fiscal Q3
+    ending in November ends its year in February."""
+    end = _quarter_end(texts)
+    if end is None:
+        return None
+    months = end[1] + 3 * (4 - fiscal_quarter)
+    return end[0] + (months - 1) // 12, (months - 1) % 12 + 1
+
+
+def _quarter_end_start_year(texts: Sequence[str], fiscal_quarter: int) -> Optional[int]:
+    """The LOWER of the two years a fiscal year can be named by (the calendar year it starts in),
+    from the reported quarter's end date ("the quarter ended November 1, 2026": a fiscal Q3
+    ending in November ends its year in February 2027, so the year is fiscal 2026 or 2027 → 2026)."""
+    year_end = _fiscal_year_end(texts, fiscal_quarter)
+    if year_end is None:
+        return None
+    return year_end[0] if year_end[1] == 12 else year_end[0] - 1
+
+
+def guided_fiscal_year(release: str, fiscal_period: Any) -> Optional[int]:
+    """PURE. The fiscal year a release's full-year guide is for: the reported quarter's year,
+    plus one for a fiscal Q4 report. The year is the LOWEST of the release's own
+    (`release_quarter_year`), the one year the model's `fiscal_period` names ("Q3 2026", "Q3
+    FY27", "Q3 F2026") and, only when the release names none, the year the reported quarter's end
+    date allows at the least (`_quarter_end_start_year`): a year read too low only blanks a row.
+    Both texts are read in their normalised form, as the rows are. None with no fiscal quarter
+    or no year read."""
+    quarter = fiscal_quarter_of(fiscal_period)
+    if quarter is None:
+        return None
+    release = normalize_peg_text(release) if isinstance(release, str) else ""
+    period = normalize_peg_text(fiscal_period) if isinstance(fiscal_period, str) else ""
+    read = release_quarter_year(release, quarter)
+    year_end = _fiscal_year_end((release, period), quarter)
+    if read is not None and year_end is not None:
+        # A fiscal year is named by the calendar year it starts or ends in: never later than that.
+        read = min(read, year_end[0])
+    named = _guide_years(period)
+    model = next(iter(named)) if len(named) == 1 else None
+    known = [year for year in (read, model) if year is not None]
+    if read is None:
+        dated = _quarter_end_start_year((release, period), quarter)
+        if dated is not None:
+            known.append(dated)
+    if not known:
+        return None
+    year = min(known)
+    return year + 1 if quarter == 4 else year
+
+
+def _guided_year_end(texts: Sequence[str],
+                     fiscal_quarter: Optional[int]) -> Optional[Tuple[int, int]]:
+    """(year, month) the GUIDED fiscal year ends in, from the reported quarter's end date: a date
+    more than a month past it ("the fiscal year ending January 29, 2028" in a release whose
+    quarter ended October 31, 2026; "December 31, 2028" in a 52/53-week year whose Q3 ended
+    October 3, 2027) is a later year whichever year the company names its fiscal years by."""
+    if fiscal_quarter not in _QUARTER_ORDINALS:
+        return None
+    year_end = _fiscal_year_end(texts, fiscal_quarter)
+    if year_end is None:
+        return None
+    return (year_end[0] + 1, year_end[1]) if fiscal_quarter == 4 else year_end
+
+
+def _names_guided_year_before(text: str, start: int, guided: int) -> bool:
+    """Does the guided year itself stand right before the date at `start` ("fiscal 2026 ending
+    January 30, 2027")? Then the date is that year's end; alone ("the fiscal year ending January
+    31, 2028") it may name either year."""
+    return any(_token_year(m, text) == guided
+               for m in _GUIDE_YEAR_RE.finditer(text, max(0, start - 50), start))
+
+
+def _year_events(text: str, lo: int, hi: int, guided: Optional[int],
+                 fiscal_quarter: Optional[int], guided_end: Optional[Tuple[int, int]] = None,
+                 figure_at: Optional[int] = None) -> List[Tuple[int, str]]:
+    """Every year named in text[lo:hi], in order, as (position, kind): `_LATER` than `guided` (a
+    year, "the following year", a date past the guided year's possible end), `_GUIDED`,
+    `_EARLIER`, or, with `guided` None, `_NAMED`. A guided year in a comparison ("up from full
+    year 2026") is skipped, and an earlier one after `figure_at` ("$3.80, up from 2025"); a later
+    one never is, nor an earlier one before the figures ("Versus fiscal 2026 guidance of $3.60",
+    an old guide): a skipped year only ever fails toward keeping a row."""
+    found: List[Tuple[int, str]] = []
+    for m in _GUIDE_YEAR_RE.finditer(text, lo, hi):
+        start, year = m.start(), _token_year(m, text)
+        if guided is None:
+            found.append((start, _NAMED))
+            continue
+        if m.lastgroup == "full":
+            month = _date_month(text, start)
+            if month is not None:
+                # A fiscal year ends within a month of the guided year's end (a 52/53-week year
+                # moves by days). With no end date read, a date early in the next calendar year is
+                # this year's end only beside the guided year's own name ("fiscal 2026 ending
+                # January 30, 2027"): alone it may be next year's (a company naming its years by
+                # the year they END in: Salesforce's fiscal 2028 ends January 31, 2028).
+                if guided_end is not None:
+                    if year * 12 + month > guided_end[0] * 12 + guided_end[1] + 1:
+                        found.append((start, _LATER))
+                elif year > guided + 1 or (year == guided + 1 and (
+                        month > 3 or not _names_guided_year_before(text, start, guided))):
+                    found.append((start, _LATER))
+                continue
+        if year > guided:
+            found.append((start, _LATER))
+            continue
+        compared = _comparison_lead(text[max(0, start - 60):start])
+        if year == guided:
+            if not compared:
+                found.append((start, _GUIDED))
+        elif not compared or figure_at is None or start < figure_at:
+            found.append((start, _EARLIER))
+    for m in _GUIDE_LATER_WORDS_RE.finditer(text, lo, hi):
+        found.append((m.start(), _NAMED if guided is None else _LATER))
+    nexts = list(_GUIDE_NEXT_YEAR_RE.finditer(text, lo, hi))
+    if nexts and guided is not None and fiscal_quarter == 4:
+        # In a fiscal Q4 report "next year" is the guided year, unless that year was named first.
+        floor = max(0, nexts[0].start() - _GUIDE_SECTION_REACH)
+        first_guided = next(
+            (y.start() for y in _GUIDE_YEAR_RE.finditer(text, floor, nexts[-1].start())
+             if _token_year(y, text) == guided), None)
+        this_year = _GUIDE_THIS_YEAR_RE.search(text, floor, nexts[-1].start())
+        if this_year is not None and (first_guided is None or this_year.start() < first_guided):
+            first_guided = this_year.start()
+        nexts = [n for n in nexts if first_guided is not None and first_guided < n.start()]
+    for m in nexts:
+        found.append((m.start(), _NAMED if guided is None else _LATER))
+    found.sort()
+    return found
+
+
+def _passage_prefix(text: str, start: int) -> str:
+    """The words between the start of the passage holding `start` and `start`."""
+    lo = max(0, start - 100)
+    head = lo
+    for m in _GUIDE_PASSAGE_START_RE.finditer(text, lo, start):
+        head = m.end()
+    return text[head:start]
+
+
+def _heading_year(text: str, start: int) -> bool:
+    """Is the year at `start` set as an outlook's heading or a guide list's lead-in, at the start
+    of its passage with heading words only before it ("Preliminary Full Year 2027 Outlook",
+    "Outlook for Fiscal 2027", "For the fiscal year 2027, we expect:")? Never a sentence that only
+    mentions a year ("The 2027 outlook assumes the rate enacted for 2026", "It builds on the
+    raised 2026 guidance")."""
+    m = _GUIDE_YEAR_RE.match(text, start)
+    if m is None:
+        return False
+    prefix = _passage_prefix(text, start)
+    if _GUIDE_HEADING_PREFIX_RE.fullmatch(prefix) is None or re.match(
+            r"[\s\-:\u2013\u2014]*the\b", prefix, re.IGNORECASE) is not None:
+        # "The 2026 outlook assumes ...": a sentence about an outlook, never its heading.
+        return False
+    after = _GUIDE_YEAR_HEADING_AFTER_RE.match(text, m.end(), min(len(text), m.end() + 80))
+    return after is not None or re.search(r"\b(?:for|outlook|guidance|targets?)\b", prefix,
+                                          re.IGNORECASE) is not None
+
+
+def _period_year(text: str, start: int, figure_at: Optional[int]) -> bool:
+    """Does the year at `start` name a full-year figure's period: a heading or lead-in
+    (`_heading_year`) that is no quarter's alone (`_quarter_heading`), or, before the figures,
+    "for / during [the] [full|fiscal] [year]" or "in fiscal / full year" right after a guide's own
+    word or at its passage's start (`_GUIDE_PERIOD_LEAD_BEFORE_RE`: "Revenue for fiscal 2026 is
+    expected to be $...")? Never an event's year ("..., excluding the impact of the 2026 tax law
+    change", "the deal that closed in 2026", "the acquisition completed during 2026, ...")."""
+    if _heading_year(text, start):
+        return not _quarter_heading(text, start)
+    if figure_at is not None and start > figure_at:
+        return False
+    lead = _GUIDE_PERIOD_LEAD_RE.search(text, max(0, start - 40), start)
+    if lead is None:
+        return False
+    if _GUIDE_PERIOD_LEAD_BEFORE_RE.search(_passage_prefix(text, lead.start()).strip()) is None:
+        return False
+    # "guidance for the full year 2026 to $3.85", never "Following record results for 2026, the
+    # company expects $4.05" nor "During 2026, Acme bought back $5 billion of stock and expects
+    # ...": a clause closed before the figures is about something else. ("For full year 2026,
+    # the company narrows ..." is a lead-in, read by `_heading_year` above.)
+    stop = figure_at if figure_at is not None else min(len(text), start + 200)
+    return re.search(r"[,;]", text[start:stop]) is None
+
+
+def _quarter_heading(text: str, start: int, stop: Optional[int] = None) -> bool:
+    """Is the heading holding the year at `start` a quarter's alone ("Fourth Quarter 2026
+    Outlook:", never "Fourth Quarter and Full Year 2026 Outlook")? It never names a full-year
+    row's period."""
+    m = _GUIDE_YEAR_RE.match(text, start)
+    tail = _GUIDE_HEADING_TAIL_RE.match(text, m.end(), len(text) if stop is None else stop)
+    words = _passage_prefix(text, start) + text[start:tail.end()]
+    return (re.search(r"\bquarter\b", words, re.IGNORECASE) is not None
+            and re.search(r"\b(?:full|annual|year)\b", words, re.IGNORECASE) is None)
+
+
+def _rescue_heading(text: str, start: int, row_start: int) -> bool:
+    """Is the year at `start` a heading or lead-in that governs the row at `row_start`
+    (`_heading_year`, ended as `_GUIDE_HEADING_TAIL_RE` says)? A quarter's heading ("Fourth Quarter
+    2026 Outlook:") never governs a full-year row."""
+    if not _heading_year(text, start) or _quarter_heading(text, start, row_start):
+        return False
+    m = _GUIDE_YEAR_RE.match(text, start)
+    at = _GUIDE_HEADING_TAIL_RE.match(text, m.end(), row_start).end()
+    if at >= row_start:
+        return True
+    if text[at] in _GUIDE_HEADING_BREAK:
+        return True
+    if text[at] != ",":
+        return False
+    return all(_GUIDE_LIST_ITEM_END_RE.match(text, stop.end()) is not None
+               for stop in _GUIDE_SENTENCE_END_RE.finditer(text, at, row_start))
+
+
+def _sentence_end_after(text: str, at: int) -> int:
+    """Where the sentence holding text[at - 1] ends: `at` itself when it ends there."""
+    if at > 0 and _GUIDE_SENTENCE_END_RE.match(text, at - 1) is not None:
+        return at
+    m = _GUIDE_SENTENCE_END_RE.search(text, at, min(len(text), at + _GUIDE_TAIL_CHARS))
+    return m.end() if m is not None else min(len(text), at + _GUIDE_TAIL_CHARS)
+
+
+def _spot_year_problem(text: str, at: int, end: int, guided: Optional[int],
+                       fiscal_quarter: Optional[int], guided_end: Optional[int]) -> Optional[str]:
+    start = _guide_context_start(text, at)
+    figure = _GUIDE_FIGURE_RE.search(text, start, end)
+    figure_at = figure.start() if figure is not None else None
+    own = _year_events(text, start, end, guided, fiscal_quarter, guided_end, figure_at)
+    tail = _year_events(text, end, _sentence_end_after(text, end), guided, fiscal_quarter,
+                        guided_end, start)
+    reach = _year_events(text, max(0, start - _GUIDE_SECTION_REACH), start, guided,
+                         fiscal_quarter, guided_end)
+    if guided is None:
+        return "guide_year_unknown" if (own or tail or reach) else None
+    if any(kind == _LATER for _, kind in own) or any(kind == _LATER for _, kind in tail):
+        return "guide_year_later"
+    if any(kind == _GUIDED and _period_year(text, pos, figure_at) for pos, kind in own):
+        return None
+    if any(kind == _EARLIER for _, kind in own):
+        return "guide_year_other"
+    # The row's words name no period: the years printed before it decide. A later one there (next
+    # year's section, "Looking ahead to fiscal 2027, ...") drops it, unless a heading or lead-in
+    # naming the guided year stands between that later year and the row.
+    later = [pos for pos, kind in reach if kind == _LATER]
+    if later:
+        if any(kind == _GUIDED and pos > later[-1] and _rescue_heading(text, pos, start)
+               for pos, kind in reach):
+            return None
+        return "guide_year_later"
+    named = [(pos, kind) for pos, kind in reach if kind in (_GUIDED, _EARLIER)]
+    if named and named[-1][1] == _EARLIER and _heading_year(text, named[-1][0]):
+        return "guide_year_other"
+    return None
+
+
+def guide_year_problem(evidence: str, release_texts: Sequence[str],
+                       guided_year: Optional[int], fiscal_quarter: Optional[int] = None,
+                       ) -> Optional[str]:
+    """PURE. Is a FULL-YEAR guide row the guide of `guided_year` (`guided_fiscal_year`)? A
+    release can print two years' guides ("Full Year 2026 Outlook ... Preliminary Full Year 2027
+    Outlook ..."), and only the year tells them apart: next year's range shown under this year's
+    label, and tagged against last quarter's guide of this year, is a wrong number. So the check
+    FAILS CLOSED (a dropped row only blanks a cell), wherever the release prints the evidence
+    (`_year_events`, at most `_GUIDE_MAX_SPOTS` prints):
+    - the row's own passage (`_guide_context_start` to the evidence's end) and the rest of its
+      sentence: a later year or later words → `guide_year_later`; else the guided year naming its
+      period (`_period_year`) → keep; else an earlier year → `guide_year_other`;
+    - else the `_GUIDE_SECTION_REACH` before it: any later year there → `guide_year_later`, unless
+      a heading or lead-in naming the guided year stands after the last of them and ends there
+      (`_rescue_heading`: "Full Year 2026 Outlook:", never "Full year 2026 guidance is unchanged.");
+      an earlier year's heading nearest → `guide_year_other`; else keep (a yearless outlook).
+    A fiscal year named by its end date is later when it ends past the guided year's end, read
+    from the reported quarter's end date (`_guided_year_end`; a quarter "ended", never a next
+    quarter "ending"). Curly quotes and Unicode dashes are folded first (`_GUIDE_FOLD`). `guided_year` None →
+    `guide_year_unknown` for a row with any year around it."""
+    texts = [t.translate(_GUIDE_FOLD) for t in release_texts if isinstance(t, str)]
+    evidence = evidence.translate(_GUIDE_FOLD)
+    guided_end = _guided_year_end(texts, fiscal_quarter)
+    spots = _release_spots(evidence, texts) or [(evidence, 0)]
+    for text, at in spots[:_GUIDE_MAX_SPOTS]:
+        problem = _spot_year_problem(text, at, at + len(evidence), guided_year, fiscal_quarter,
+                                     guided_end)
+        if problem is not None:
+            return problem
+    return None
+
+
 def verify_guidance_rows(
     nodes: Any,
     views: Sequence[Tuple[str, str]],
@@ -6119,6 +6713,7 @@ def verify_guidance_rows(
     revenue: Optional[float],
     eps_adjusted: Optional[float],
     eps_gaap: Optional[float],
+    fiscal_period: Optional[str],
     symbol: str = "?",
     accession: str = "?",
 ) -> Tuple[Tuple[GuideRow, ...], Dict[str, int]]:
@@ -6133,8 +6728,11 @@ def verify_guidance_rows(
     are finite, `low <= high`, revenue positive and an EPS of one sign (a loss on both ends); and
     both ends sit in the band of this quarter's own verified actual (`guide_in_band`), which also
     picks the scale of a bare revenue figure. A row whose release printed its scale but whose
-    actual did not verify stays `banded` False, for the sheet to measure (`GuideRow`). Every drop
-    is a WARNING with `symbol`, `accession` and the reason; never the release text."""
+    actual did not verify stays `banded` False, for the sheet to measure (`GuideRow`). A
+    full-year row's passage must also name no year, or the year the release guides and none
+    later (`guide_year_problem`, `guided_fiscal_year`): a release printing two years' guides
+    never has next year's shown as this year's (review 2026-12-03). Every drop is a WARNING with
+    `symbol`, `accession` and the reason; never the release text."""
     counts: Dict[str, int] = {}
     kept: Dict[Tuple[str, str], GuideRow] = {}
     # The rows whose basis their own words proved (`_guide_basis_problem`).
@@ -6155,6 +6753,8 @@ def verify_guidance_rows(
         _drop(-1, "not_a_list")
         return (), counts
     in_dollars: List[bool] = []
+    # The fiscal year a full-year guide must name, once read (`release_quarter_year`).
+    guided: List[Optional[int]] = []
     for at, node in enumerate(nodes[:_GUIDE_ROWS_READ]):
         if not isinstance(node, Mapping):
             _drop(at, "not_an_object")
@@ -6243,6 +6843,16 @@ def verify_guidance_rows(
         if lo > hi:
             _drop(at, "low_above_high", metric, period)
             continue
+        if period == GUIDE_PERIOD_FULL_YEAR:
+            # Before the duplicate check: a release printing two years' guides keeps this year's
+            # even when the model gave next year's row first.
+            if not guided:
+                guided.append(guided_fiscal_year(whole, fiscal_period))
+            problem = guide_year_problem(evidence, release_texts, guided[0],
+                                         fiscal_quarter_of(fiscal_period))
+            if problem is not None:
+                _drop(at, problem, metric, period)
+                continue
         if (metric, period) in kept:
             _drop(at, "duplicate", metric, period)
             continue
@@ -6581,8 +7191,8 @@ def verify_extraction(
         # After the figures: each row is measured against this release's own verified actuals.
         rows, counts = verify_guidance_rows(
             answer.get("guidance_rows"), views, whole=whole, release_texts=texts + longer,
-            revenue=revenue, eps_adjusted=eps_adj, eps_gaap=eps_gaap, symbol=symbol,
-            accession=accession,
+            revenue=revenue, eps_adjusted=eps_adj, eps_gaap=eps_gaap,
+            fiscal_period=answer.get("fiscal_period"), symbol=symbol, accession=accession,
         )
         reasons["guidance_rows"] = "+".join(
             f"{reason}{n}" for reason, n in sorted(counts.items())) or "none"

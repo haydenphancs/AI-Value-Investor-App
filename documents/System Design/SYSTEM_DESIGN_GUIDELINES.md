@@ -6147,6 +6147,30 @@ Shipped kinds — **eleven**: `ticker_move`, `research_complete`, `research_fail
 preferences, so it must be opt-in, and the sender additionally refuses any profile without
 `consented_at`).
 
+**Audience (2026-12-03).** Each kind also declares WHO receives it (`audience`, required),
+after the owner found alerts for a ticker outside his current portfolio: *"the alert and
+notification about tickers, they should use the current tickers of the porfolio … for
+Whale, they should do alert or notification for the whale they followed only."*
+
+| `audience` | Kinds | Recipients |
+|---|---|---|
+| `active_portfolio` | `ticker_move`, `earnings_upcoming`, `earnings_result`, `earnings_live`, `insider_trade` | users whose ACTIVE portfolio (`portfolios.is_active`) holds the ticker; no active portfolio → none ("No ticker alerts") |
+| `whale_followers` | `whale_13f`, `congress_trade` | the whale's followers (`whale_follows`) and no one else |
+| `explicit` | `price_alert` ("Always fire"), `research_complete`, `research_failed`, `profile_match` | the user the sender names |
+
+`PushDispatchService._read_portfolio_holders` reads the master-watchlist candidates on the
+ticker index, then narrows them with `_active_holdings` (two indexed reads per 200 users:
+active `portfolios`, then `portfolio_items` on UNIQUE(portfolio_id, ticker)), re-checking
+every returned row in Python so a filter PostgREST did not apply can only narrow the
+audience. No migration. A failed narrowing sends nothing (strict callers raise
+`WatcherLookupFailed`); it never falls back to the master watchlist. `watchers_of` /
+`watchers_of_any` were deleted. The whale phase reads its followers with the RAISING
+`_read_whale_followers`: on a failed read the filing is not sent and the phase's cursor is
+held just under that filing's oldest row, so the next run reads it again (bounded by the
+45-day / quarter age gate). The whale phase's portfolio read only words the copy ("in your
+portfolio" for a follower who holds some of the filing, else the whole filing); a failed
+portfolio read words every follower's alert as the whole filing.
+
 ### 11.2 Decision ladder (order is load-bearing)
 
     audience → child preference AND group master → per-CATEGORY daily cap
@@ -6302,6 +6326,21 @@ The inbox response carries `sent_at`, when the buzz went out, which is the time 
 showed; the inbox stays ordered by the claim (`created_at`), so a build that reads only
 `created_at` shows a held row at its landing time.
 
+**The one exception: the audience re-check at the wake (2026-12-03, owner: "Re-check at
+send (Recommended)").** Before a held `active_portfolio` or `whale_followers` row buzzes,
+`flush_deferred` asks again whether its reader is still its audience
+(`_audience_at_wake`): the route's ticker in the ACTIVE portfolio, or the follow of the
+route's `whale_id`. A lost row ends `failed` with `suppressed on flush: ticker no longer in
+the active portfolio` / `no longer follows this investor` (its inbox row stays; nothing is
+charged to the cap). A whale body worded "in your portfolio" whose route ticker left the
+active portfolio (or could not be re-read) goes out, and is reworded in the inbox, as the
+whole-filing form — the follower keeps the alert, never a claim no longer true. The two
+reads fail APART: a failed portfolio read holds only the ticker rows, a failed follows read
+only the whale rows. A held row goes back to wait with a note starting `audience re-check
+unread` — an unjudged hand-out (`_last_hand_out_unjudged`), since the user's clock was not
+looked at — never out unproven; the attempts ceiling bounds it. `explicit` rows and an
+admin's own test (`admintest:` keys) are not re-checked.
+
 ### 11.6 Verification without a device
 
 `notification_events` records one row per notification the dispatcher tried to DELIVER —
@@ -6338,7 +6377,7 @@ the "there is no notification but it still shows 1" report.
 
 1. `PUSH_DRY_RUN` — full pipeline, no APNs POST. Also the global kill switch.
 2. `RUN_NOTIFICATION_JOBS_LOCALLY` — the blanket local-dev skip excluded every sender.
-3. `POST /admin/notifications/preview` — audience + per-user verdict, writes nothing.
+3. `POST /admin/notifications/preview` — audience + per-user verdict, writes nothing. The audience is the kind's own: `ticker` for an active-portfolio kind (503 on a failed read), `whale_id` for a whale-follower kind, else the caller (2026-12-03).
 4. `POST /admin/notifications/test` — real send, calling admin's devices only.
 5. `xcrun simctl push` — the entire client half (categories, interruption level,
    routing, badge, cold launch) with no backend and no device.

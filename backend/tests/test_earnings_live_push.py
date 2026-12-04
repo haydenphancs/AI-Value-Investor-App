@@ -852,6 +852,15 @@ async def test_the_memory_of_a_report_outside_the_window_stays_bounded(dispatch)
 # ── a failed watcher read ────────────────────────────────────────────────────
 
 
+def _everyone_holds(users, tickers, *, what=""):
+    """The active-portfolio narrowing (2026-12-03), held open: every watchlist candidate here
+    holds every ticker in their ACTIVE portfolio, so these tests keep pinning what they pin —
+    the watchlist read, its failures and the fan-out. The narrowing itself is pinned in
+    `test_push_active_portfolio_audience.py`."""
+    wanted = list(dict.fromkeys(str(t).strip().upper() for t in tickers if t))
+    return {u: list(wanted) for u in dict.fromkeys(users) if u}
+
+
 class _NobodyTold:
     """`notification_events`, read for who holds a neighbouring key: nobody here."""
 
@@ -894,9 +903,10 @@ class _Watchlist:
 
 
 def _real_dispatcher(monkeypatch, failing=(), *, users=("u1",)):
-    """The real notify_watchers, watchers_of and fetch_all_rows: only the table and the fan-out
+    """The real notify_watchers, portfolio_holders_of and fetch_all_rows: only the table and the fan-out
     are fake, so nothing here can pass on a stub's idea of what a failed read does."""
     svc = object.__new__(pds.PushDispatchService)
+    svc._active_holdings = _everyone_holds
     svc.supabase = _Watchlist(failing, users)
     svc.sent = []
 
@@ -1285,21 +1295,21 @@ async def test_a_strict_read_that_works_answers_like_the_default(monkeypatch, cl
 
 
 @pytest.mark.asyncio
-async def test_the_default_path_still_reads_through_a_one_argument_watchers_of(
+async def test_the_default_path_still_reads_through_a_one_argument_holders_read(
         monkeypatch, clean_sender):
     svc = _real_dispatcher(monkeypatch)
-    svc.watchers_of = lambda ticker: ["u1", "u2"]
+    svc.portfolio_holders_of = lambda ticker: ["u1", "u2"]
     kw = dict(ticker="INTC", title="t", body="b", dedup_key="k", kind=KIND_EARNINGS_LIVE)
     assert await svc.notify_watchers(**kw) == 2
     assert svc.supabase.reads == 0
 
 
-def test_watchers_of_still_answers_a_failed_read_with_nobody(monkeypatch, caplog, clean_sender):
+def test_portfolio_holders_of_answers_a_failed_read_with_nobody(monkeypatch, caplog, clean_sender):
     svc = _real_dispatcher(monkeypatch, failing=[1])
     with caplog.at_level(logging.WARNING, logger=pds.logger.name):
-        assert svc.watchers_of("INTC") == []
+        assert svc.portfolio_holders_of("INTC") == []
     assert "no alerts this cycle" in caplog.text and "INTC" in caplog.text
-    assert svc.watchers_of("INTC") == ["u1"]
+    assert svc.portfolio_holders_of("INTC") == ["u1"]
 
 
 # ── copy ─────────────────────────────────────────────────────────────────────
@@ -1486,6 +1496,7 @@ def _dispatcher_over(monkeypatch, ledger, phones, *, prefs=None, users=("u1",)):
     blob of each user (never set means `{}`), one device each, and an unread count of nothing."""
     blobs = prefs if prefs is not None else {u: dict(IN_NEW_YORK) for u in users}
     svc = object.__new__(pds.PushDispatchService)
+    svc._active_holdings = _everyone_holds
     svc.supabase, svc._push = ledger, phones
     svc._read_watchers = lambda ticker: list(users)
     svc._preferences_bulk = lambda ids: {u: blobs.get(u, {}) for u in ids}
@@ -2202,6 +2213,7 @@ def test_every_wake_a_held_result_can_reach_is_a_day_the_sheet_takes():
     parks the row on ET first, the wake then holds it once more on the user's clock, and a
     figure still being confirmed takes the rest of its hand-outs on top."""
     svc = object.__new__(pds.PushDispatchService)
+    svc._active_holdings = _everyone_holds
     kind = NOTIFICATION_KINDS[KIND_EARNINGS_RESULT]
     zones = ("Pacific/Honolulu", "America/Los_Angeles", "America/New_York", "Europe/London",
              "Europe/Helsinki", "Asia/Tokyo", "Pacific/Kiritimati")
@@ -2446,6 +2458,7 @@ def test_a_held_row_reads_back_from_the_inbox_as_held():
     draws at 02:30 is this one, not a sent one."""
     ledger = _Ledger()
     svc = object.__new__(pds.PushDispatchService)
+    svc._active_holdings = _everyone_holds
     svc.supabase = ledger
     svc.claim_send(
         "u1", "earnings_result:INTC:2026-10-29", kind=KIND_EARNINGS_RESULT, category="earnings",
@@ -5049,6 +5062,7 @@ def test_a_new_kind_is_only_ever_written_onto_a_row_still_claimed(state):
     """A row some other path has finished, or put back, keeps its kind and its text."""
     ledger = _Ledger()
     svc = object.__new__(pds.PushDispatchService)
+    svc._active_holdings = _everyone_holds
     svc.supabase = ledger
     ledger.rows.append({"user_id": "u1", "dedup_key": "k", "push_state": state,
                         "kind": KIND_EARNINGS_LIVE, "title": "t", "body": "b", "route": {}})
@@ -5104,6 +5118,7 @@ def test_a_second_hold_only_ever_touches_a_row_still_claimed():
     """A row some other path has finished stays finished, however late this write lands."""
     ledger = _Ledger()
     svc = object.__new__(pds.PushDispatchService)
+    svc._active_holdings = _everyone_holds
     svc.supabase = ledger
     ledger.rows.append({"user_id": "u1", "dedup_key": "k", "push_state": "sent",
                         "deliver_after": FRI_0230.isoformat()})
@@ -5379,6 +5394,7 @@ def _ledger_dispatcher(monkeypatch, *, users=("u1",), prefs=None) -> pds.PushDis
     """The real notify_watchers, fan-out, preference check and claim over a `_EventLedger`: only the
     table, the bulk reads behind a recipient and APNs are fake."""
     svc = object.__new__(pds.PushDispatchService)
+    svc._active_holdings = _everyone_holds
     svc.supabase = _EventLedger(users)
     svc._push = SimpleNamespace(enabled=True)
     svc.resolve_route_asset_type = lambda *_: None
@@ -7203,6 +7219,7 @@ def test_a_correction_writes_only_rows_holding_words_it_knows_past_their_buzz():
     words (a wake's the sender never saw)."""
     ledger = _Ledger()
     svc = object.__new__(pds.PushDispatchService)
+    svc._active_holdings = _everyone_holds
     svc.supabase = ledger
     key = "earnings_result:INTC:2026-10-29"
     base = {"dedup_key": key, "kind": KIND_EARNINGS_LIVE, "title": "INTC results are out"}

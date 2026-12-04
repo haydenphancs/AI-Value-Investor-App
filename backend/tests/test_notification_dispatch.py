@@ -36,6 +36,7 @@ from app.services.notification_kinds import (
     category_cap,
     get_kind,
 )
+import app.services.push_dispatch_service as pds
 from app.services.push_dispatch_service import (
     STATE_DEFERRED,
     STATE_DRY_RUN,
@@ -75,6 +76,8 @@ def _svc(push=None):
     svc = object.__new__(PushDispatchService)
     svc._push = push or _FakePush()
     svc.supabase = None
+    # The quiet-hours audience re-check (2026-12-03) is not the point here: nobody lost.
+    svc._audience_at_wake = lambda rows: pds.WakeAudience()
     return svc
 
 

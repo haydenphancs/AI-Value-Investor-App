@@ -950,7 +950,8 @@ class InsightSweeper:
         now: datetime,
         quote: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Push a fresh insight to the people watching this ticker.
+        """Push a fresh insight to the people holding this ticker in their ACTIVE portfolio
+        (`notify_watchers`, owner 2026-12-03 — never the whole master watchlist).
 
         ``card`` is None when the price guard refused the card — the alert never reads it
         (the body is the move itself, see `_alert_body`).

@@ -1,24 +1,19 @@
-"""Whale / congress pushes reach EVERY watcher of the filing, each told about THEIR tickers.
+"""Whale / congress pushes reach the whale's FOLLOWERS only, each told about THEIR tickers.
 
-C15 (2026-09-25, owner decision "Fix audience + copy"). `_run_whale_phase` rolled a
-filing up per (whale, direction) and then:
+C15 (2026-09-25, owner decision "Fix audience + copy") split one filing's readers into copy
+variants by the subset of its tickers each reader holds — title, amount, route and dedup key
+from that subset — and gave a reader who holds none the whole filing in neutral copy.
 
-  * built the audience from `watchers_of` of `group["tickers"][:5]` — the first five in
-    READ order, which is arbitrary within one bulk upsert (shared `created_at`, random
-    uuid `id`) — so a user watching ticker #8 of a 12-ticker PTR, who did not follow the
-    member, was never notified;
-  * sent every reader the same title (the first three tickers, possibly none of theirs),
-    the same route (`tickers[0]`) and the body "Disclosed activity totalling $X on your
-    watchlist", where $X summed the WHOLE filing — including tickers the reader does not
-    watch, and told to a follower who watches none of them at all.
-
-Now: one paged read of the watchers of ALL the tickers (`watchers_of_any`), readers split
-into copy variants by the subset they watch (title, amount, route and dedup key from that
-subset), and follower-only readers get neutral copy without "on your watchlist".
+2026-12-03 (owner: "for Whale, they should do alert or notification for the whale they
+followed only"): the audience is the whale's followers (`_read_whale_followers`) and NO ONE ELSE. Holding a ticker in
+the filing used to qualify a reader too (the union with `watchers_of_any`, now deleted); a
+holder who does not follow the investor now gets nothing. The ACTIVE portfolio
+(`_active_holdings`, read for the followers only) decides the wording alone: "in your
+portfolio" over the follower's own tickers, else the whole filing.
 
 No network: `fetch_all_rows` is patched for the whale read, and the dispatcher is a fake
-that records every `notify_users` call. The fake also answers the OLD per-ticker
-`watchers_of`, so a revert fails on an assertion rather than on a missing attribute.
+that records every `notify_users` call. The fake still answers the OLD `watchers_of` /
+`watchers_of_any`, so a revert to the union fails on an assertion, not a missing attribute.
 """
 
 from __future__ import annotations
@@ -76,6 +71,20 @@ class _Dispatcher:
     def followers_of_whale(self, whale_id):
         return list(self.follows.get(whale_id, []))
 
+    # The whale phase reads the RAISING form (a failed read holds the cursor, below).
+    def _read_whale_followers(self, whale_id):
+        if whale_id in getattr(self, "follow_read_fails", ()):
+            raise RuntimeError(f"whale_follows read failed for {whale_id}")
+        return list(self.follows.get(whale_id, []))
+
+    # `watch` now stands for each user's ACTIVE portfolio (2026-12-03): the whale phase reads
+    # it only for the users it passes — its followers — and only to word the copy.
+    def _active_holdings(self, users, tickers, *, what=""):
+        self.holdings_asked = list(users)
+        wanted = [str(t).upper() for t in tickers]
+        return {u: [t for t in wanted if t in self.watch.get(u, [])] for u in users
+                if any(t in self.watch.get(u, []) for t in wanted)}
+
     def _cap_after_preferences(self, users, kind, dedup_key, now):
         self.capped.append((list(users), kind.key, dedup_key))
         return sorted(users)[: self.cap_keep]
@@ -91,40 +100,55 @@ class _Dispatcher:
         return got[0] if got else None
 
 
+CURSOR = datetime(2026, 8, 11, tzinfo=timezone.utc)
+
+
 async def _run(monkeypatch, rows, dispatcher, now=NOW):
     monkeypatch.setattr(sm, "fetch_all_rows", lambda *a, **k: list(rows))
     monkeypatch.setattr(sm, "get_supabase", lambda: SimpleNamespace(table=lambda name: None))
     monkeypatch.setattr(sm, "get_push_dispatch_service", lambda: dispatcher)
-    return await sm._run_whale_phase(now=now, cursor=datetime(2026, 8, 11, tzinfo=timezone.utc))
+    return await sm._run_whale_phase(now=now, cursor=CURSOR)
 
 
 TWELVE = [f"T{i:02d}" for i in range(1, 13)]
 
 
-# ── audience ─────────────────────────────────────────────────────────────────
+# ── audience: followers only ────────────────────────────────────────────────
 
 
 @pytest.mark.asyncio
-async def test_a_watcher_of_the_eighth_ticker_is_reached_and_told_about_it(monkeypatch):
-    rows = [_ptr(t) for t in TWELVE]                                    # T08 is 8th read
+async def test_a_holder_who_does_not_follow_gets_nothing(monkeypatch):
+    """The bug the owner found, pinned: holding T08 alone no longer makes a reader."""
+    rows = [_ptr(t) for t in TWELVE]
     d = _Dispatcher(watch={"alice": ["T08"]})
+    sent, _ = await _run(monkeypatch, rows, d)
+    assert sent == 0 and d.calls == []
+    assert d.seen_by("alice") is None
+
+
+@pytest.mark.asyncio
+async def test_a_follower_who_holds_the_eighth_ticker_is_told_about_it(monkeypatch):
+    rows = [_ptr(t) for t in TWELVE]                                    # T08 is 8th read
+    d = _Dispatcher(watch={"alice": ["T08"]}, follows={"w1": ["alice"]})
     await _run(monkeypatch, rows, d)
     got = d.seen_by("alice")
-    assert got is not None, "a watcher of ticker #8 was never notified"
+    assert got is not None, "a follower holding ticker #8 was never notified"
     assert "T08" in got["title"] and "T01" not in got["title"]
     assert got["route"]["ticker"] == "T08" and got["route"]["whale_id"] == "w1"
     assert got["key"] == sm.whale_dedup_key("w1", "bought", "2026-07-28", ["T08"])
-    assert got["body"].endswith("on your watchlist.")
+    assert got["body"].endswith("in your portfolio.")
+    assert d.holdings_asked == ["alice"], "the portfolio read is for the followers only"
 
 
 @pytest.mark.asyncio
-async def test_a_follower_who_watches_none_gets_neutral_copy_over_the_whole_filing(monkeypatch):
+async def test_a_follower_who_holds_none_gets_neutral_copy_over_the_whole_filing(monkeypatch):
     rows = [_ptr(t) for t in TWELVE]
     d = _Dispatcher(follows={"w1": ["bob"]})
     await _run(monkeypatch, rows, d)
     got = d.seen_by("bob")
     assert got is not None
-    assert "on your watchlist" not in got["body"].lower()
+    assert "your portfolio" not in got["body"].lower()
+    assert "watchlist" not in got["body"].lower()
     assert got["body"].startswith("New disclosed activity totalling ")
     assert "+9 more" in got["title"]
     total = format_amount_range(12 * 1001.0, 12 * 15000.0)
@@ -135,37 +159,60 @@ async def test_a_follower_who_watches_none_gets_neutral_copy_over_the_whole_fili
 
 
 @pytest.mark.asyncio
-async def test_a_watcher_of_one_of_three_is_told_that_tickers_amount_not_the_sum(monkeypatch):
+async def test_a_follower_holding_one_of_three_is_told_that_tickers_amount_not_the_sum(monkeypatch):
     ranges = {"AAA": "$1,001 - $15,000", "BBB": "$15,001 - $50,000", "CCC": "$50,001 - $100,000"}
     rows = [_ptr(t, r) for t, r in ranges.items()]
-    d = _Dispatcher(watch={"carol": ["BBB"]})
+    d = _Dispatcher(watch={"carol": ["BBB"]}, follows={"w1": ["carol"]})
     await _run(monkeypatch, rows, d)
     got = d.seen_by("carol")
     mine = format_amount_range(*parse_congress_amount_bounds(ranges["BBB"]))
     whole = format_amount_range(1001.0 + 15001.0 + 50001.0, 15000.0 + 50000.0 + 100000.0)
-    assert f"totalling {mine} on your watchlist" in got["body"]
+    assert f"totalling {mine} in your portfolio" in got["body"]
     assert whole not in got["body"]
     assert got["title"] == "Member A bought BBB"
 
 
 @pytest.mark.asyncio
-async def test_a_reader_who_watches_and_follows_gets_exactly_one_watcher_alert(monkeypatch):
+async def test_each_follower_gets_exactly_one_alert_and_holders_none(monkeypatch):
     rows = [_ptr(t) for t in ("AAA", "BBB", "CCC")]
     d = _Dispatcher(watch={"dan": ["CCC", "AAA"], "erin": ["AAA"]},
                     follows={"w1": ["dan", "frank"]})
     await _run(monkeypatch, rows, d)
     dan, erin, frank = d.seen_by("dan"), d.seen_by("erin"), d.seen_by("frank")
-    assert dan["body"].endswith("on your watchlist.") and "BBB" not in dan["title"]
+    assert dan["body"].endswith("in your portfolio.") and "BBB" not in dan["title"]
     assert dan["key"] == sm.whale_dedup_key("w1", "bought", "2026-07-28", ["AAA", "CCC"])
-    assert erin["key"] != dan["key"]
-    assert "on your watchlist" not in frank["body"]
-    assert sorted(u for c in d.calls for u in c["users"]) == ["dan", "erin", "frank"]
+    assert erin is None, "erin holds AAA but does not follow the member"
+    assert "your portfolio" not in frank["body"]
+    assert sorted(u for c in d.calls for u in c["users"]) == ["dan", "frank"]
 
 
 @pytest.mark.asyncio
-async def test_an_open_ended_range_only_reaches_readers_of_that_ticker(monkeypatch):
+async def test_no_followers_means_no_portfolio_read_and_no_alert(monkeypatch):
+    rows = [_ptr(t) for t in ("AAA", "BBB")]
+    d = _Dispatcher(watch={"u1": ["AAA"]})
+    await _run(monkeypatch, rows, d)
+    assert d.calls == [] and not hasattr(d, "holdings_asked")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_portfolio_read_gives_every_follower_the_whole_filing(monkeypatch, caplog):
+    rows = [_ptr(t) for t in ("AAA", "BBB", "CCC")]
+    d = _Dispatcher(watch={"dan": ["AAA"], "erin": ["AAA"]}, follows={"w1": ["dan"]})
+
+    def _down(users, tickers, *, what=""):
+        raise RuntimeError("520 from the edge")
+    d._active_holdings = _down
+    with caplog.at_level("WARNING"):
+        await _run(monkeypatch, rows, d)
+    assert sorted(u for c in d.calls for u in c["users"]) == ["dan"], "never a non-follower"
+    assert "your portfolio" not in d.seen_by("dan")["body"]
+    assert any("every follower gets the whole filing" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_an_open_ended_range_only_reaches_holders_of_that_ticker(monkeypatch):
     rows = [_ptr("BIG", "Over $50,000,000"), _ptr("SMALL", "$1,001 - $15,000")]
-    d = _Dispatcher(watch={"gil": ["SMALL"], "hal": ["BIG"]})
+    d = _Dispatcher(watch={"gil": ["SMALL"], "hal": ["BIG"]}, follows={"w1": ["gil", "hal"]})
     await _run(monkeypatch, rows, d)
     assert "+" not in d.seen_by("gil")["body"].split("totalling ")[1]
     assert d.seen_by("hal")["body"].split("totalling ")[1].split(" ")[0].endswith("+")
@@ -175,8 +222,9 @@ async def test_an_open_ended_range_only_reaches_readers_of_that_ticker(monkeypat
 async def test_a_retry_of_the_same_data_derives_the_same_keys(monkeypatch):
     rows = [_ptr(t) for t in TWELVE]
     watch = {"a": ["T08"], "b": ["T02", "T11"], "c": ["T05"]}
-    first, second = _Dispatcher(watch=watch, follows={"w1": ["z"]}), \
-        _Dispatcher(watch=watch, follows={"w1": ["z"]})
+    follows = {"w1": ["a", "b", "c", "z"]}
+    first, second = _Dispatcher(watch=watch, follows=follows), \
+        _Dispatcher(watch=watch, follows=follows)
     await _run(monkeypatch, rows, first)
     await _run(monkeypatch, list(reversed(rows)), second)       # different read order
     keys = lambda d: {u: c["key"] for c in d.calls for u in c["users"]}
@@ -186,10 +234,10 @@ async def test_a_retry_of_the_same_data_derives_the_same_keys(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_deadline_day_13f_filing_reaches_its_watcher(monkeypatch):
+async def test_a_deadline_day_13f_filing_reaches_its_follower(monkeypatch):
     """C13 end to end: Q2 (06-30) filed on its 08-14 deadline, read 08-15 at 18:00 ET."""
     rows = [_13f("NVDA", 4_000_000.0), _13f("AAPL", 9_000_000.0)]
-    d = _Dispatcher(watch={"ivy": ["NVDA"]})
+    d = _Dispatcher(watch={"ivy": ["NVDA"]}, follows={"f1": ["ivy"]})
     sent, _ = await _run(monkeypatch, rows, d, now=datetime(2026, 8, 15, 22, 0, tzinfo=timezone.utc))
     got = d.seen_by("ivy")
     assert sent == 1 and got is not None and got["kind"] == "whale_13f"
@@ -203,8 +251,9 @@ async def test_a_deadline_day_13f_filing_reaches_its_watcher(monkeypatch):
 async def test_the_scope_cap_applies_to_the_whole_event_not_per_variant(monkeypatch):
     monkeypatch.setattr(sm, "MAX_RECIPIENTS_PER_SCOPE", 3)
     rows = [_ptr(t) for t in ("AAA", "BBB", "CCC")]
-    d = _Dispatcher(watch={"u1": ["AAA"], "u2": ["BBB"], "u3": ["CCC"], "u4": ["AAA", "BBB"]},
-                    follows={"w1": ["u5"]}, cap_keep=3)
+    d = _Dispatcher(watch={"u1": ["AAA"], "u2": ["BBB"], "u3": ["CCC"], "u4": ["AAA", "BBB"],
+                           "x9": ["AAA"]},
+                    follows={"w1": ["u1", "u2", "u3", "u4", "u5"]}, cap_keep=3)
     await _run(monkeypatch, rows, d)
     assert len(d.capped) == 1, "the event audience must be capped once, before the split"
     audience, kind, _key = d.capped[0]
@@ -216,7 +265,7 @@ async def test_the_scope_cap_applies_to_the_whole_event_not_per_variant(monkeypa
 @pytest.mark.asyncio
 async def test_an_audience_under_the_cap_is_not_pre_filtered(monkeypatch):
     rows = [_ptr(t) for t in ("AAA", "BBB")]
-    d = _Dispatcher(watch={"u1": ["AAA"]}, follows={"w1": ["u2"]})
+    d = _Dispatcher(watch={"u1": ["AAA"]}, follows={"w1": ["u1", "u2"]})
     await _run(monkeypatch, rows, d)
     assert d.capped == []
     assert sorted(u for c in d.calls for u in c["users"]) == ["u1", "u2"]
@@ -225,118 +274,95 @@ async def test_an_audience_under_the_cap_is_not_pre_filtered(monkeypatch):
 # ── the pure splitter ─────────────────────────────────────────────────────────
 
 
-def test_variants_partition_the_audience_and_ignore_foreign_tickers():
+def test_variants_partition_the_followers_and_ignore_foreign_tickers():
     ranked = ["AAA", "BBB", "CCC"]
-    watched = {"x": ["ZZZ"], "y": ["bbb", "AAA"], "z": ["AAA", "BBB"], "": ["AAA"]}
-    variants = sm._whale_audience_variants(ranked, watched, ["x", "y", "q", None, "q"])
+    held = {"x": ["ZZZ"], "y": ["bbb", "AAA"], "z": ["AAA", "BBB"], "": ["AAA"]}
+    variants = sm._whale_audience_variants(ranked, held, ["x", "y", "z", "q", None, "q"])
     assert variants == [(("AAA", "BBB"), ["y", "z"]), ((), ["q", "x"])]
+
+
+def test_a_holding_of_a_non_follower_is_never_placed():
+    """A wider map passed in by mistake must not reach anyone who does not follow."""
+    variants = sm._whale_audience_variants(["AAA"], {"stranger": ["AAA"], "f": ["AAA"]}, ["f"])
+    assert variants == [(("AAA",), ["f"])]
 
 
 def test_no_readers_means_no_variants():
     assert sm._whale_audience_variants(["AAA"], {}, []) == []
-    assert sm._whale_audience_variants(["AAA"], {"u": ["ZZZ"]}, []) == []
+    assert sm._whale_audience_variants(["AAA"], {"u": ["AAA"]}, []) == []
 
 
 def test_whale_copy_follower_form_keeps_the_informational_shape():
     title, body = sm.whale_copy("Fund B", "sold", ["AAA", "BBB", "CCC", "DDD"], "$2M",
-                                on_watchlist=False)
+                                in_portfolio=False)
     assert title == "Fund B sold AAA, BBB, CCC +1 more"
     assert body == "New disclosed activity totalling $2M."
-    # The default form is unchanged for existing callers.
     assert sm.whale_copy("Fund B", "sold", ["AAA"], "$2M")[1] == \
-        "Disclosed activity totalling $2M on your watchlist."
+        "Disclosed activity totalling $2M in your portfolio."
 
 
-# ── the dispatcher's read helper ──────────────────────────────────────────────
+# ── the broad selectors are gone ──────────────────────────────────────────────
 
 
-class _WatchStore:
-    """`watchlist_items` behind PostgREST: clamps pages, sorts on the ORDER key asked for."""
-
-    def __init__(self, rows, fail_on=None):
-        self.rows, self.fail_on, self.reads = rows, fail_on, []
-
-    def table(self, name):
-        assert name == "watchlist_items"
-        return _WatchQ(self)
-
-
-class _WatchQ:
-    def __init__(self, store):
-        self.store, self.tickers, self.order_key, self.rng = store, None, None, None
-
-    def select(self, cols):
-        assert "ticker" in cols and "user_id" in cols
-        return self
-
-    def in_(self, col, values):
-        assert col == "ticker"
-        self.tickers = list(values)
-        return self
-
-    def order(self, col, desc=False):
-        self.order_key = col
-        return self
-
-    def range(self, a, b):
-        self.rng = (a, b)
-        return self
-
-    def execute(self):
-        self.store.reads.append((len(self.tickers), self.order_key))
-        if self.store.fail_on and self.store.fail_on in self.tickers:
-            raise RuntimeError("chunk read failed")
-        rows = sorted((r for r in self.store.rows if r["ticker"] in self.tickers),
-                      key=lambda r: r[self.order_key])
-        a, b = self.rng
-        return SimpleNamespace(data=rows[a:min(b, a + PAGE_SIZE - 1) + 1])
-
-
-def _svc(store):
-    svc = object.__new__(PushDispatchService)
-    svc.supabase = store
-    svc._push = None
-    return svc
-
-
-def test_watchers_of_any_pages_past_the_clamp_and_keeps_each_users_subset():
-    tickers = [f"S{i:03d}" for i in range(450)]                     # three URL-safe chunks
-    rows = [{"id": f"{i:06d}", "user_id": f"u{i % 1300}", "ticker": tickers[i % 450]}
-            for i in range(2600)]
-    rows.append({"id": "999998", "user_id": "u1", "ticker": tickers[1]})   # a duplicate
-    store = _WatchStore(rows)
-    got = _svc(store).watchers_of_any([t.lower() for t in tickers] + ["", None])
-    expected = {}
-    for r in rows:
-        expected.setdefault(r["user_id"], set()).add(r["ticker"])
-    assert {u: set(ts) for u, ts in got.items()} == expected
-    order = {t: i for i, t in enumerate(tickers)}
-    assert all(ts == sorted(ts, key=order.__getitem__) for ts in got.values())
-    assert {n for n, _ in store.reads} <= {200, 50} and all(k == "id" for _, k in store.reads)
-    assert len(store.reads) > 3, "a chunk bigger than one page must be paged"
-
-
-def test_one_failed_chunk_keeps_the_others(caplog):
-    tickers = [f"S{i:03d}" for i in range(250)]
-    rows = [{"id": f"{i:04d}", "user_id": f"u{i}", "ticker": t} for i, t in enumerate(tickers)]
-    store = _WatchStore(rows, fail_on="S220")
-    with caplog.at_level("WARNING"):
-        got = _svc(store).watchers_of_any(tickers)
-    assert set(got) == {f"u{i}" for i in range(200)}
-    assert any("watcher lookup failed" in r.getMessage() for r in caplog.records)
-
-
-def test_no_tickers_means_no_read():
-    store = _WatchStore([])
-    assert _svc(store).watchers_of_any([]) == {} and store.reads == []
-    assert _svc(store).watchers_of_any(["", None, "  "]) == {} and store.reads == []
-
-
-def test_the_new_selector_pages_the_whole_audience_and_never_caps():
-    """Same pin `test_push_audience_cap_after_preferences` holds on the other selectors:
-    the cap belongs after the preference filter, never in a selector."""
-    src = "\n".join(l for l in inspect.getsource(PushDispatchService.watchers_of_any).splitlines()
+def test_the_master_watchlist_selectors_are_deleted_and_the_phase_never_names_them():
+    """A leftover broad selector gets wired back in (the `asset_type_of` precedent)."""
+    assert not hasattr(PushDispatchService, "watchers_of")
+    assert not hasattr(PushDispatchService, "watchers_of_any")
+    src = "\n".join(l for l in inspect.getsource(sm._run_whale_phase).splitlines()
                     if not l.strip().startswith("#"))
-    assert "fetch_all_rows(" in src
-    assert "MAX_RECIPIENTS_PER_SCOPE" not in src and ".limit(" not in src
+    assert "_read_whale_followers" in src and "_active_holdings" in src
+    assert "watchers_of" not in src
     assert pds.MAX_AUDIENCE_SCAN_PAGES >= 10
+
+
+# ── a failed follower read never loses the filing ───────────────────────────
+
+
+def _created(rows, stamp):
+    return [dict(r, created_at=stamp) for r in rows]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_follower_read_holds_the_cursor_under_that_filing(monkeypatch, caplog):
+    """Followers are the WHOLE audience: "nobody" on a blip, with the cursor moved past the
+    rows, lost the filing for every follower for good (review 2026-12-03)."""
+    old = _created([_13f("AAA", 5e6, whale="f1")], "2026-08-15T01:00:00+00:00")
+    new = _created([_13f("BBB", 9e6, whale="f2")], "2026-08-15T03:00:00+00:00")
+    d = _Dispatcher(follows={"f1": ["alice"], "f2": ["bob"]})
+    d.follow_read_fails = {"f1"}
+    with caplog.at_level("ERROR", logger=sm.logger.name):
+        sent, cursor = await _run(monkeypatch, old + new, d)
+    assert d.seen_by("alice") is None and d.seen_by("bob") is not None
+    assert sent == 1
+    # Just under f1's row: the next run's `gt` read sees it again; f2 is re-read too and
+    # its claim absorbs the repeat.
+    assert cursor == datetime(2026, 8, 15, 0, 59, 59, 999999, tzinfo=timezone.utc)
+    assert any("follower read failed" in r.getMessage() and "f1" in r.getMessage()
+               for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_without_a_failure_the_cursor_moves_past_every_row(monkeypatch):
+    old = _created([_13f("AAA", 5e6, whale="f1")], "2026-08-15T01:00:00+00:00")
+    new = _created([_13f("BBB", 9e6, whale="f2")], "2026-08-15T03:00:00+00:00")
+    d = _Dispatcher(follows={"f1": ["alice"], "f2": ["bob"]})
+    _, cursor = await _run(monkeypatch, old + new, d)
+    assert cursor == datetime(2026, 8, 15, 3, 0, tzinfo=timezone.utc)
+
+
+def test_the_held_cursor_never_goes_below_the_run_cursor_or_guesses_a_stamp():
+    since = datetime(2026, 8, 15, 1, 0, tzinfo=timezone.utc)
+    assert sm._cursor_below([{"created_at": "2026-08-15T01:00:00+00:00"}], since) == since
+    assert sm._cursor_below([{"created_at": "garbage"}, {}], since) == since
+    assert sm._cursor_below([{"created_at": "2026-08-15T02:00:00"},          # naive = UTC
+                             {"created_at": "2026-08-15T05:00:00Z"}], since) == \
+        datetime(2026, 8, 15, 1, 59, 59, 999999, tzinfo=timezone.utc)
+
+
+def test_the_in_portfolio_body_is_reworded_without_the_claim_and_nothing_else():
+    held = sm.whale_copy("Fund B", "bought", ["AAA"], "$1K–$15K")[1]
+    plain = sm.whale_copy("Fund B", "bought", ["AAA"], "$1K–$15K", in_portfolio=False)[1]
+    assert sm.whale_body_without_portfolio(held) == plain
+    for other in (plain, "", None, 3, "Disclosed activity totalling  in your portfolio.",
+                  "Something else in your portfolio."):
+        assert sm.whale_body_without_portfolio(other) is None

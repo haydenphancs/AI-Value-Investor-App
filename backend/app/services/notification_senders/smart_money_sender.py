@@ -382,29 +382,49 @@ def whale_copy(
     tickers: List[str],
     amount_label: str,
     *,
-    on_watchlist: bool = True,
+    in_portfolio: bool = True,
 ) -> Tuple[str, str]:
     """Rolled-up copy for one whale's activity, worded for ONE reader variant.
 
     A 40-position 13F becomes ONE notification naming up to three tickers, not forty.
     The per-user `smart_money` cap of 3 is the backstop, not the design.
 
-    `tickers` and `amount_label` must describe what THIS reader is told about: for a
-    watcher, only the tickers on their watchlist and the amount over only those (see
-    `_run_whale_phase`); for a follower who watches none of them, the whole filing, and
-    `on_watchlist=False` — "on your watchlist" would be false for them.
+    Every reader FOLLOWS the whale (owner, 2026-12-03: "for Whale, they should do alert or
+    notification for the whale they followed only"). `tickers` and `amount_label` must
+    describe what THIS reader is told about: for a follower whose ACTIVE portfolio holds some
+    of the filing, only those tickers and the amount over only those (see
+    `_run_whale_phase`); for any other follower, the whole filing, and `in_portfolio=False`
+    — "in your portfolio" would be false for them.
     """
     verb = "bought" if action == "bought" else "sold"
     shown = ", ".join(tickers[:3])
     more = f" +{len(tickers) - 3} more" if len(tickers) > 3 else ""
-    if on_watchlist:
-        # "on your watchlist", NOT "stocks you follow" — the second reads as an
+    if in_portfolio:
+        # "in your portfolio", NOT "stocks you follow" — the second reads as an
         # instruction to follow the investor, which is exactly the framing to avoid on a
-        # surface FINRA/SEC treat as a supervised digital-engagement practice.
-        body = f"Disclosed activity totalling {amount_label} on your watchlist."
+        # surface FINRA/SEC treat as a supervised digital-engagement practice. Informational:
+        # the ACTIVE portfolio holds these tickers, which is all it says.
+        body = f"{_IN_PORTFOLIO_HEAD}{amount_label}{_IN_PORTFOLIO_TAIL}"
     else:
         body = f"New disclosed activity totalling {amount_label}."
     return f"{whale_name} {verb} {shown}{more}", body
+
+
+_IN_PORTFOLIO_HEAD = "Disclosed activity totalling "
+_IN_PORTFOLIO_TAIL = " in your portfolio."
+
+
+def whale_body_without_portfolio(body: Any) -> Optional[str]:
+    """The `in_portfolio=False` body for a body `whale_copy` worded "in your portfolio", or
+    None for any other text. The quiet-hours wake uses it when the ticker the claim rested on
+    has left the follower's active portfolio (`PushDispatchService._audience_at_wake`): the
+    title still names exactly the tickers the amount covers, so only the claim goes."""
+    if not isinstance(body, str):
+        return None
+    if not (body.startswith(_IN_PORTFOLIO_HEAD) and body.endswith(_IN_PORTFOLIO_TAIL)):
+        return None
+    amount = body[len(_IN_PORTFOLIO_HEAD): -len(_IN_PORTFOLIO_TAIL)]
+    return f"New disclosed activity totalling {amount}." if amount.strip() else None
 
 
 def _ranked_tickers(per_ticker: Dict[str, Dict[str, Any]]) -> List[str]:
@@ -426,19 +446,24 @@ def _amount_label(per_ticker: Dict[str, Dict[str, Any]], tickers: List[str]) -> 
 
 
 def _whale_audience_variants(
-    ranked: List[str], watched: Dict[str, List[str]], followers: List[str]
+    ranked: List[str], held: Dict[str, List[str]], followers: List[str]
 ) -> List[Tuple[Tuple[str, ...], List[str]]]:
-    """Split one roll-up's audience into copy variants: `[(subset, users), …]`.
+    """Split one roll-up's FOLLOWERS into copy variants: `[(subset, users), …]`.
 
-    `subset` is the tickers those users watch, in `ranked` order; `()` is the
-    follower-only variant (follows the whale, watches none of its tickers). Every user
-    lands in exactly ONE variant, so nobody gets two alerts for one filing.
+    `subset` is the filing's tickers those followers' ACTIVE portfolio holds, in `ranked`
+    order; `()` is the whole-filing variant (a follower who holds none of them). Every
+    follower lands in exactly ONE variant, so nobody gets two alerts for one filing.
+
+    Only FOLLOWERS are ever placed (owner, 2026-12-03: whale alerts go to "the whale they
+    followed only"): a `held` entry for anyone else is ignored, so a wider map passed in by
+    mistake can never reach a non-follower.
     """
     in_group = set(ranked)
+    follower_set = {u for u in (followers or []) if u}
     by_subset: Dict[Tuple[str, ...], List[str]] = {}
-    for uid, symbols in (watched or {}).items():
+    for uid, symbols in (held or {}).items():
         mine = {str(t).upper() for t in (symbols or [])} & in_group
-        if not uid or not mine:
+        if not uid or not mine or uid not in follower_set:
             continue
         subset = tuple(t for t in ranked if t in mine)
         by_subset.setdefault(subset, []).append(uid)
@@ -575,7 +600,9 @@ async def _run_whale_phase(now: datetime, cursor: Optional[datetime]) -> Tuple[i
             "tickers": {},
             "low": 0.0,          # the whole roll-up's low bound — event ordering only
             "latest_date": "",
+            "rows": [],          # its raw rows — where to hold the cursor on a failure
         })
+        group["rows"].append(row)
         bounds = group["tickers"].setdefault(
             ticker, {"low": 0.0, "high": 0.0, "open_ended": False}
         )
@@ -608,15 +635,45 @@ async def _run_whale_phase(now: datetime, cursor: Optional[datetime]) -> Tuple[i
     for (whale_id, action), group in ordered[:MAX_EVENTS_PER_PHASE]:
         per_ticker = group["tickers"]
         ranked = _ranked_tickers(per_ticker)
-        # Audience is the UNION of two selectors: people watching ANY of the roll-up's
-        # tickers — ALL of them, in one paged read; this used to take the first five in
-        # read order, so a watcher of ticker #6 of a 12-ticker PTR was never told — and
-        # people following this whale.
-        watched = await asyncio.to_thread(dispatcher.watchers_of_any, ranked)
-        followers = await asyncio.to_thread(dispatcher.followers_of_whale, whale_id)
-        audience = list(dict.fromkeys([*watched, *followers]))
-        if not audience:
+        # The audience is this whale's FOLLOWERS and no one else (owner, 2026-12-03: "for
+        # Whale, they should do alert or notification for the whale they followed only").
+        # It used to be the union with everyone whose master watchlist held a ticker in
+        # the filing, which reached people who never followed the investor.
+        try:
+            followers = await asyncio.to_thread(dispatcher._read_whale_followers, whale_id)
+        except Exception as e:
+            # Followers are the WHOLE audience, so "nobody" here would lose the filing for
+            # every one of them: the cursor moves past these rows below. Hold it just under
+            # this group's oldest row instead, so the next run reads the filing again (the
+            # dedup claim absorbs the groups that did go out). Bounded: a row older than
+            # `WHALE_TRADE_MAX_AGE_DAYS` leaves the groups, and then the cursor moves on.
+            held_at = _cursor_below(group["rows"], since)
+            logger.error(
+                "smart_money: whale %s (%s): follower read failed (%s: %s) — not sent; the "
+                "cursor is held at %s so the filing is read again next run",
+                whale_id, group["kind"], type(e).__name__, e, held_at.isoformat(),
+                exc_info=True,
+            )
+            next_cursor = min(next_cursor, held_at)
             continue
+        if not followers:
+            continue
+        # Which of the filing's tickers each follower's ACTIVE portfolio holds — the
+        # WORDING only ("in your portfolio" vs the whole filing), never who is told. A
+        # failed read words every follower's alert as the whole filing.
+        try:
+            held = await asyncio.to_thread(
+                dispatcher._active_holdings, followers, ranked,
+                what=f"of whale {whale_id}'s filing",
+            )
+        except Exception as e:
+            logger.warning(
+                "smart_money: whale %s: active-portfolio read failed (%s: %s) — every "
+                "follower gets the whole filing",
+                whale_id, type(e).__name__, e,
+            )
+            held = {}
+        audience = list(dict.fromkeys(followers))
         if len(audience) > MAX_RECIPIENTS_PER_SCOPE:
             # The per-scope ceiling applies to the EVENT, as it did when this was one
             # `notify_users` call — splitting it into copy variants must not multiply it.
@@ -626,20 +683,20 @@ async def _run_whale_phase(now: datetime, cursor: Optional[datetime]) -> Tuple[i
                 audience, get_kind(group["kind"]),
                 whale_dedup_key(whale_id, action, group["latest_date"], ranked), now,
             ))
-            watched = {u: t for u, t in watched.items() if u in keep}
+            held = {u: t for u, t in held.items() if u in keep}
             followers = [u for u in followers if u in keep]
 
-        # One notification per reader, worded for THAT reader: a watcher is told about
-        # the tickers on their watchlist and the amount over only those, and routed to
-        # the largest of them; a follower who watches none of them gets the whole filing
-        # WITHOUT "on your watchlist", which would be false for them. Each variant has
+        # One notification per follower, worded for THAT follower: one whose active
+        # portfolio holds some of the filing is told about those tickers and the amount
+        # over only those, and routed to the largest of them; any other follower gets the
+        # whole filing WITHOUT "in your portfolio", which would be false for them. Each variant has
         # its own key (the reader's ticker set), so a retry of the same data re-derives
         # the same keys and the claim absorbs it.
-        for subset, users in _whale_audience_variants(ranked, watched, followers):
+        for subset, users in _whale_audience_variants(ranked, held, followers):
             shown = list(subset) or ranked
             title, body = whale_copy(
                 group["name"], action, shown, _amount_label(per_ticker, shown),
-                on_watchlist=bool(subset),
+                in_portfolio=bool(subset),
             )
             sent += await dispatcher.notify_users(
                 users,
@@ -648,12 +705,22 @@ async def _run_whale_phase(now: datetime, cursor: Optional[datetime]) -> Tuple[i
                 body=body,
                 dedup_key=whale_dedup_key(whale_id, action, group["latest_date"], shown),
                 # `whale_id` rides along so the client can offer the investor's profile,
-                # not just the ticker. Part of this audience follows the WHALE rather
-                # than the ticker.
+                # not just the ticker, and so the quiet-hours wake can re-check the follow
+                # (`flush_deferred`).
                 route=ticker_route(group["kind"], shown[0], whale_id=whale_id),
             )
 
     return sent, next_cursor
+
+
+def _cursor_below(rows: Any, since: datetime) -> datetime:
+    """A cursor that re-reads every one of `rows` next run: just under the oldest parseable
+    `created_at` (the read is `gt`), never below `since`. No parseable stamp → `since` itself,
+    which re-reads everything this run read."""
+    stamps = _created_at_stamps(rows)
+    if not stamps:
+        return since
+    return max(since, min(stamps) - timedelta(microseconds=1))
 
 
 def _created_at_stamps(rows: Any) -> List[datetime]:

@@ -613,7 +613,8 @@ async def _dispatch(
     title: str,
     body: str,
 ) -> int:
-    """Fan out to everyone watching `symbol`.
+    """Fan out to everyone whose ACTIVE portfolio holds `symbol` (`notify_watchers`, owner
+    2026-12-03 — never the whole master watchlist; no active portfolio, no alert).
 
     The dedup key is keyed on the EARNINGS date, not the run date. That matters twice:
     a re-run on the same day cannot re-buzz, and a company that reschedules its print

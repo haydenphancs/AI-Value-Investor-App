@@ -109,7 +109,9 @@ def _service(*, watchers=None, prefs=None, claim=True, push=None,
         svc.claimed.append((user_id, dedup_key))
         return claim
 
-    svc.watchers_of = _watchers_of
+    # The active-portfolio audience (2026-12-03): both the raising and the logging form.
+    svc.portfolio_holders_of = _watchers_of
+    svc._read_portfolio_holders = _watchers_of
     svc.resolve_recipients = _resolve
     svc.claim_send = _claim
     svc.mark_state = lambda *a, **k: None

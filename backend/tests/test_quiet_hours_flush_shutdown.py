@@ -72,6 +72,7 @@ async def test_the_unprocessed_rows_are_returned_to_deferred(monkeypatch):
     from datetime import datetime, timezone
 
     svc = pds.PushDispatchService.__new__(pds.PushDispatchService)
+    svc._audience_at_wake = lambda rows: pds.WakeAudience()  # the 2026-12-03 re-check: nobody lost
     marks = []
     now_iso = datetime.now(timezone.utc).isoformat()
     rows = [
@@ -126,6 +127,7 @@ async def test_the_unprocessed_rows_are_returned_to_deferred(monkeypatch):
 def test_mark_state_conditional_write_adds_the_state_predicate():
     """`only_if_state` must reach the UPDATE as an `.eq("push_state", …)` filter."""
     svc = pds.PushDispatchService.__new__(pds.PushDispatchService)
+    svc._audience_at_wake = lambda rows: pds.WakeAudience()  # the 2026-12-03 re-check: nobody lost
     seen = {}
 
     class _Q:
@@ -153,6 +155,7 @@ def test_a_cancel_after_apns_accepted_leaves_the_row_sent(monkeypatch):
     state = {"push_state": pds.STATE_PENDING, "sent_at": None}
     lock = threading.Lock()
     svc = pds.PushDispatchService.__new__(pds.PushDispatchService)
+    svc._audience_at_wake = lambda rows: pds.WakeAudience()  # the 2026-12-03 re-check: nobody lost
 
     class _Q:
         def __init__(self): self.f = {}; self.patch = None

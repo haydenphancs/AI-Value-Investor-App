@@ -942,15 +942,21 @@ async def industry_moat_benchmarks_status(
 async def preview_notification(
     kind: str,
     ticker: Optional[str] = None,
+    whale_id: Optional[str] = None,
     limit: int = 25,
     x_admin_token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
     user: dict = Depends(get_current_user_or_guest),
 ):
     """Dry-run a notification's AUDIENCE and DECISIONS. Writes nothing, sends nothing.
 
+    The audience is the kind's own (`NotificationKind.audience`, owner 2026-12-03): the
+    users whose ACTIVE portfolio holds `ticker`, the followers of `whale_id`, or — for a
+    kind whose sender names its user — the caller alone.
+
     Args:
         kind: a `NotificationKind` key, e.g. `ticker_move`, `earnings_upcoming`.
-        ticker: required for the ticker-fan-out kinds; selects the watchers.
+        ticker: required for an active-portfolio kind; selects the holders.
+        whale_id: required for a whale-follower kind (13F, Congress); selects the followers.
         limit: cap on the number of per-user verdicts returned.
 
     Returns the resolved audience size plus a per-user `{send, reason}`, where
@@ -963,7 +969,12 @@ async def preview_notification(
 
     from datetime import datetime, timezone
 
-    from app.services.notification_kinds import NOTIFICATION_KINDS, get_kind
+    from app.services.notification_kinds import (
+        AUDIENCE_ACTIVE_PORTFOLIO,
+        AUDIENCE_WHALE_FOLLOWERS,
+        NOTIFICATION_KINDS,
+        get_kind,
+    )
     from app.services.push_dispatch_service import get_push_dispatch_service
 
     try:
@@ -977,18 +988,49 @@ async def preview_notification(
     service = get_push_dispatch_service()
     now = datetime.now(timezone.utc)
 
-    if ticker:
-        audience = await asyncio.to_thread(service.watchers_of, ticker)
+    if nkind.audience == AUDIENCE_ACTIVE_PORTFOLIO:
+        if not ticker:
+            raise HTTPException(
+                status_code=400, detail=f"kind {kind!r} needs a ticker (its audience is "
+                f"the users whose active portfolio holds it)",
+            )
+        try:
+            # The RAISING read: an admin must see a failed audience read, not "nobody".
+            audience = await asyncio.to_thread(service._read_portfolio_holders, ticker)
+        except Exception as e:
+            logger.error(
+                "admin preview: active-portfolio audience read failed for %s (%s: %s)",
+                ticker, type(e).__name__, e, exc_info=True,
+            )
+            raise HTTPException(status_code=503, detail="audience read failed")
+        note = "no recipients — nobody's active portfolio holds this ticker"
+    elif nkind.audience == AUDIENCE_WHALE_FOLLOWERS:
+        if not whale_id:
+            raise HTTPException(
+                status_code=400, detail=f"kind {kind!r} needs a whale_id (its audience is "
+                f"that investor's followers)",
+            )
+        try:
+            # The RAISING read, as for a ticker: a failed read is a 503, never "nobody".
+            audience = await asyncio.to_thread(service._read_whale_followers, whale_id)
+        except Exception as e:
+            logger.error(
+                "admin preview: whale-follower audience read failed for %s (%s: %s)",
+                whale_id, type(e).__name__, e, exc_info=True,
+            )
+            raise HTTPException(status_code=503, detail="audience read failed")
+        note = "no recipients — nobody follows this investor"
     else:
-        # No ticker: preview against the caller alone. Enumerating every user would be
-        # both slow and pointless — the interesting question for a non-fan-out kind is
-        # "what would I get?".
+        # The sender names its user: preview against the caller alone. Enumerating every
+        # user would be both slow and pointless — the interesting question for such a kind
+        # is "what would I get?".
         audience = [user["id"]] if user and user.get("id") else []
+        note = "no recipients — no caller id"
 
     if not audience:
         return {
-            "kind": kind, "ticker": ticker, "audience": 0,
-            "note": "no recipients — for a ticker kind this means nobody watches it",
+            "kind": kind, "ticker": ticker, "whale_id": whale_id, "audience": 0,
+            "note": note,
             "decisions": [],
         }
 
@@ -1060,7 +1102,10 @@ async def test_notification(
         )
 
     from app.services.notification_kinds import NOTIFICATION_KINDS, get_kind
-    from app.services.push_dispatch_service import get_push_dispatch_service
+    from app.services.push_dispatch_service import (
+        ADMIN_TEST_KEY_PREFIX,
+        get_push_dispatch_service,
+    )
 
     try:
         get_kind(kind)
@@ -1076,7 +1121,9 @@ async def test_notification(
         kind=kind,
         title=title,
         body=body,
-        dedup_key=f"admintest:{kind}:{dedup_suffix}",
+        # The prefix keeps a test held by quiet hours out of the wake's audience re-check:
+        # it is addressed to this admin by hand, whatever their portfolio or follows.
+        dedup_key=f"{ADMIN_TEST_KEY_PREFIX}{kind}:{dedup_suffix}",
         route=route,
     )
     return {

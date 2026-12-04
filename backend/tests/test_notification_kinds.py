@@ -124,6 +124,7 @@ def test_an_invalid_kind_is_rejected_at_construction():
         key="x", preference_key="notify_x", master_preference_key=None,
         default_on=True, category="app", interruption_level="active",
         thread_id="t", respects_quiet_hours=True, route_kind="ticker", label="X",
+        audience="explicit",
     )
     NotificationKind(**base)  # the control: valid, must not raise
 
@@ -148,6 +149,7 @@ def test_a_night_hold_on_a_kind_that_bypasses_quiet_hours_is_rejected_at_constru
         key="x", preference_key="notify_x", master_preference_key=None,
         default_on=True, category="app", interruption_level="active",
         thread_id="t", route_kind="ticker", label="X", night_hold_by_default=True,
+        audience="explicit",
     )
     NotificationKind(**base, respects_quiet_hours=True)  # the control: valid, must not raise
 
@@ -334,7 +336,7 @@ def test_a_zero_expiration_is_rejected_at_import():
             key="x", preference_key="notify_x", master_preference_key=None,
             default_on=True, category=CATEGORY_APP, interruption_level=LEVEL_ACTIVE,
             thread_id="app", respects_quiet_hours=False, route_kind="ticker",
-            label="x", expiration_hours=0,
+            label="x", expiration_hours=0, audience="explicit",
         )
 
 

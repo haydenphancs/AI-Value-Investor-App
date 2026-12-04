@@ -27,6 +27,7 @@ from app.services.notification_inbox_service import (
     NotificationInboxService,
     NotificationInboxUnavailable,
 )
+import app.services.push_dispatch_service as pds
 from app.services.push_dispatch_service import (
     STATE_DEFERRED,
     STATE_FAILED,
@@ -236,6 +237,8 @@ def _flush_batch(rows, deliver):
     svc._preferences_bulk = lambda uids: {u: {} for u in uids}
     svc._category_counts_bulk = lambda uids, cat, cutoffs: {}
     svc._deliver = deliver
+    # The quiet-hours audience re-check (2026-12-03) is not the point here: nobody lost.
+    svc._audience_at_wake = lambda rows: pds.WakeAudience()
     return asyncio.run(svc.flush_deferred()), stamped
 
 

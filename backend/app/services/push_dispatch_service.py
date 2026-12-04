@@ -3,9 +3,11 @@
 `PushService` knows how to talk to APNs. This layer sits above it and owns the
 decisions that determine whether a notification is welcome or an uninstall:
 
-  1. **Who.** An audience selector — reverse lookup from a ticker to the users
-     watching it (`idx_watchlist_items_ticker`, migration 108), or an explicit
-     list of user ids for the senders that already know their recipients.
+  1. **Who.** The kind's `audience` (owner, 2026-12-03): users whose ACTIVE portfolio
+     holds the ticker (master-watchlist candidates via `idx_watchlist_items_ticker`,
+     narrowed by `_active_holdings`; no active portfolio → nobody), the followers of a
+     whale and no one else, or an explicit list of user ids for the senders that
+     already know their recipients. The quiet-hours wake re-checks the first two.
   2. **Whether.** The user's own `notify_*` preference AND the group master, synced
      from the app into `user_settings.preferences`. Absent → the kind's declared iOS
      default (`notification_kinds.preference_defaults`).
@@ -59,7 +61,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import (
-    TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple,
+    TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple,
 )
 from zoneinfo import ZoneInfo
 
@@ -68,6 +70,9 @@ from app.database import get_supabase
 from app.services import quiet_hours as qh
 from app.services.asset_class import detect_asset_class
 from app.services.notification_kinds import (
+    AUDIENCE_ACTIVE_PORTFOLIO,
+    AUDIENCE_EXPLICIT,
+    AUDIENCE_WHALE_FOLLOWERS,
     KIND_TICKER_MOVE,
     NotificationKind,
     category_cap,
@@ -119,9 +124,16 @@ FLUSH_CANCELLED_DURING_CLAIM = "flush cancelled during claim (shutdown) — requ
 #: A held row's `last_error` when its wake asked again with the user's settings unread, so the
 #: look could not be checked against their night (`flush_deferred`).
 UNREAD_CLOCK_ASK = "asked again with the user's settings unread"
+#: A held row's `last_error` when its wake could not re-read its audience (`flush_deferred`): it
+#: goes back to wait BEFORE the user's clock is looked at, so the hand-out judged nothing.
+AUDIENCE_UNREAD = "audience re-check unread"
 #: The `last_error` of a held row whose last hand-out ended with no judgment on the user's own
-#: clock: a flush cut off, or a look booked on an unread one (`_last_hand_out_unjudged`).
-_UNJUDGED_NOTES = ("flush cancelled", UNREAD_CLOCK_ASK)
+#: clock: a flush cut off, a look booked on an unread one, or an audience it could not re-read
+#: (`_last_hand_out_unjudged`).
+_UNJUDGED_NOTES = ("flush cancelled", UNREAD_CLOCK_ASK, AUDIENCE_UNREAD)
+#: The dedup-key prefix of `POST /admin/notifications/test`: addressed to the calling admin by
+#: hand, so it has no fan-out audience for the quiet-hours wake to re-check.
+ADMIN_TEST_KEY_PREFIX = "admintest:"
 
 # Push states (mirrors the CHECK constraint in migration 119).
 STATE_PENDING = "pending"
@@ -164,6 +176,22 @@ def _last_hand_out_unjudged(row: Mapping[str, Any]) -> bool:
     and then a hold is what they want, up to the attempts ceiling (`flush_deferred`)."""
     note = row.get("last_error")
     return isinstance(note, str) and note.startswith(_UNJUDGED_NOTES)
+
+
+@dataclass
+class WakeAudience:
+    """What the quiet-hours wake re-check found for a batch of held rows (`_audience_at_wake`),
+    keyed by (user_id, dedup_key). A row in none of the three goes on as it was.
+
+    * `lost` → why its reader is no longer its audience: the row ends, never buzzed;
+    * `unread` → the read that would prove its audience failed: it waits for the next flush;
+    * `reworded` → the body a whale row goes out with instead, its "in your portfolio" claim
+      dropped because the ticker it rested on is no longer (provably) in the active portfolio.
+    """
+
+    lost: Dict[Tuple[str, str], str] = field(default_factory=dict)
+    unread: Set[Tuple[str, str]] = field(default_factory=set)
+    reworded: Dict[Tuple[str, str], str] = field(default_factory=dict)
 
 
 @dataclass
@@ -251,8 +279,14 @@ class PushDispatchService:
     # ── who ──────────────────────────────────────────────────────────
 
     def _read_watchers(self, ticker: str) -> List[str]:
-        """User ids watching `ticker`, de-duplicated. RAISES on a failed read: `watchers_of`
-        is the form that does not.
+        """User ids with `ticker` on their MASTER watchlist, de-duplicated. RAISES on a failed
+        read.
+
+        ⚠️ CANDIDATES, never recipients (owner, 2026-12-03). The master list is the union of
+        every portfolio the user has, so alerting it sent a ticker the user had moved to an
+        inactive portfolio. It survives as the indexed first step only: a portfolio may hold
+        only master-list tickers (`portfolios.py` `set_portfolio_tickers`), so every active
+        holder is in here, and `_read_portfolio_holders` narrows it.
 
         Uses the ticker-leading index added in migration 108; before that this was a
         sequential scan of the whole watchlist table.
@@ -276,65 +310,144 @@ class PushDispatchService:
         )
         return list(dict.fromkeys(r["user_id"] for r in rows if r.get("user_id")))
 
-    def watchers_of(self, ticker: str) -> List[str]:
-        """`_read_watchers`, with a failed read logged and answered as nobody watching."""
-        try:
-            return self._read_watchers(ticker)
-        except Exception as e:
-            logger.warning(
-                "push: watcher lookup failed for %s (%s: %s) — no alerts this cycle",
-                ticker, type(e).__name__, e,
-            )
-            return []
+    def _active_holdings(
+        self, user_ids: Sequence[str], tickers: Sequence[str], *, what: str = "",
+    ) -> Dict[str, List[str]]:
+        """User id → which of `tickers` that user's ACTIVE portfolio holds, in `tickers`
+        order; only users who hold at least one. RAISES on a failed read — an empty answer
+        would read the same as "nobody holds it".
 
-    def watchers_of_any(self, tickers: Sequence[str]) -> Dict[str, List[str]]:
-        """User id → the subset of `tickers` that user watches, in `tickers` order.
+        The audience rule for every `AUDIENCE_ACTIVE_PORTFOLIO` kind (owner, 2026-12-03:
+        "they should use the current tickers of the porfolio"). A user with no active
+        portfolio holds nothing here, so gets no ticker alert ("No ticker alerts").
 
-        For an event that spans several tickers (one whale's filing). The smart-money
-        sender used to call `watchers_of` for the FIRST FIVE tickers of a roll-up only —
-        in read order, i.e. arbitrary within one bulk upsert — so a user watching ticker
-        #6 of a 12-ticker PTR was never told, and every reader got the same copy whatever
-        they watched. This returns the whole audience AND what each member watches, so
-        the sender can word the alert per reader.
+        Two indexed reads per chunk of `_BATCH` users, no migration:
+          A. `portfolios` (id, user_id, is_active) for the chunk, `is_active` — the partial
+             unique index `idx_portfolios_one_active_per_user`;
+          B. `portfolio_items` (portfolio_id, ticker) for A's ids and the wanted tickers —
+             the UNIQUE (portfolio_id, ticker) index.
+        Not one PostgREST join: a join whose filter is not applied answers EVERY user's rows
+        (`portfolios.py` had to add a per-page ownership check for exactly that). Here every
+        returned row is re-checked in Python instead — active, inside the chunk, a portfolio
+        read in A, a wanted ticker — so a filter that did not apply can only NARROW the
+        audience, never widen it, which is the bug this replaced.
 
-        One paged `in_("ticker", …)` read per URL-safe chunk of symbols. Whole audience,
-        like `watchers_of`: the per-scope cap lands after the preference filter, never
-        here. A failed chunk is logged and skipped; the other chunks still count.
+        No `.limit` and no recipient cap here: the per-scope cap lands after the preference
+        filter in `_notify_users_inner`. Each read is retried in place
+        (`retry_idempotent_sync`), like `_holders_of`.
         """
         symbols = list(dict.fromkeys(
             str(t).strip().upper() for t in (tickers or []) if t and str(t).strip()
         ))
-        position = {s: i for i, s in enumerate(symbols)}
-        watched: Dict[str, set] = {}
-        for chunk in _chunks(symbols):
-            wanted = list(chunk)
-            try:
-                rows = fetch_all_rows(
-                    lambda wanted=wanted: (
-                        self.supabase.table("watchlist_items")
-                        .select("user_id, ticker")
-                        .in_("ticker", wanted)
+        users = list(dict.fromkeys(str(u) for u in (user_ids or []) if u))
+        if not symbols or not users:
+            return {}
+        position = {sym: i for i, sym in enumerate(symbols)}
+        held: Dict[str, set] = {}
+        with_active = 0
+        for chunk in _chunks(users):
+            wanted_users = list(chunk)
+            in_chunk = {u.lower(): u for u in wanted_users}
+            portfolio_rows = retry_idempotent_sync(
+                lambda wanted_users=wanted_users: fetch_all_rows(
+                    lambda: (
+                        self.supabase.table("portfolios")
+                        .select("id, user_id, is_active")
+                        .in_("user_id", wanted_users)
+                        .eq("is_active", True)
                     ),
-                    # `id`: OFFSET paging needs a UNIQUE sort key (see `watchers_of`).
-                    order_by="id", what=f"watchers of {len(wanted)} ticker(s)",
-                    # The same per-ticker ceiling `watchers_of` allows, summed over the chunk.
-                    max_pages=MAX_AUDIENCE_SCAN_PAGES * len(wanted),
-                )
-            except Exception as e:
-                logger.warning(
-                    "push: watcher lookup failed for %d ticker(s) %s (%s: %s) — those "
-                    "tickers' watchers get no alert this cycle",
-                    len(wanted), wanted[:5], type(e).__name__, e,
-                )
+                    order_by="id", what=f"active portfolios of {len(wanted_users)} user(s)",
+                    # At most one active portfolio per user (the partial unique index).
+                    max_pages=len(wanted_users) // PAGE_SIZE + 2,
+                ),
+                what=f"active portfolios of {len(wanted_users)} user(s)", logger=logger,
+            ) or []
+            owner_of: Dict[str, str] = {}
+            for r in portfolio_rows:
+                pid = r.get("id")
+                owner = in_chunk.get(str(r.get("user_id") or "").lower())
+                if r.get("is_active") is not True or not pid or owner is None:
+                    logger.warning(
+                        "push: audience %s dropped a portfolios row the filter should have "
+                        "excluded (id=%s user=%s is_active=%r)",
+                        what, pid, r.get("user_id"), r.get("is_active"),
+                    )
+                    continue
+                owner_of[str(pid)] = owner
+            with_active += len(set(owner_of.values()))
+            if not owner_of:
                 continue
-            for r in rows:
-                uid = r.get("user_id")
-                symbol = str(r.get("ticker") or "").strip().upper()
-                if uid and symbol in position:
-                    watched.setdefault(uid, set()).add(symbol)
+            pids = list(owner_of)
+            for symbol_chunk in _chunks(symbols, 50):
+                wanted_symbols = list(symbol_chunk)
+                item_rows = retry_idempotent_sync(
+                    lambda wanted_symbols=wanted_symbols: fetch_all_rows(
+                        lambda: (
+                            self.supabase.table("portfolio_items")
+                            .select("portfolio_id, ticker")
+                            .in_("portfolio_id", pids)
+                            .in_("ticker", wanted_symbols)
+                        ),
+                        order_by="id",
+                        what=f"active holdings of {len(pids)} portfolio(s)",
+                        # UNIQUE (portfolio_id, ticker) bounds the rows to pids × symbols.
+                        max_pages=(len(pids) * len(wanted_symbols)) // PAGE_SIZE + 2,
+                    ),
+                    what=f"active holdings of {len(pids)} portfolio(s)", logger=logger,
+                ) or []
+                for r in item_rows:
+                    owner = owner_of.get(str(r.get("portfolio_id") or ""))
+                    symbol = str(r.get("ticker") or "").strip().upper()
+                    if owner is None or symbol not in position:
+                        logger.warning(
+                            "push: audience %s dropped a portfolio_items row the filter "
+                            "should have excluded (portfolio=%s ticker=%r)",
+                            what, r.get("portfolio_id"), r.get("ticker"),
+                        )
+                        continue
+                    held.setdefault(owner, set()).add(symbol)
+        logger.info(
+            "push: audience %s: %d candidate(s) → %d with an active portfolio → %d holder(s)",
+            what or f"{len(symbols)} ticker(s)", len(users), with_active, len(held),
+        )
         return {
-            uid: sorted(syms, key=position.__getitem__) for uid, syms in watched.items()
+            uid: sorted(syms, key=position.__getitem__) for uid, syms in held.items()
         }
+
+    def _read_portfolio_holders(self, ticker: str) -> List[str]:
+        """Users whose ACTIVE portfolio holds `ticker`, in watchlist read order. RAISES on a
+        failed read: `portfolio_holders_of` is the form that does not.
+
+        The recipients of every `AUDIENCE_ACTIVE_PORTFOLIO` kind (`notify_watchers`)."""
+        symbol = (ticker or "").strip().upper()
+        candidates = self._read_watchers(symbol)
+        if not candidates:
+            return []
+        holdings = self._active_holdings(candidates, [symbol], what=f"of {symbol}")
+        return [u for u in candidates if u in holdings]
+
+    def portfolio_holders_of(self, ticker: str) -> List[str]:
+        """`_read_portfolio_holders`, with a failed read logged and answered as nobody.
+
+        NEVER the master watchlist instead: that is the over-broad audience this replaced
+        (owner, 2026-12-03), and a failed narrowing must not quietly send to it."""
+        try:
+            return self._read_portfolio_holders(ticker)
+        except Exception as e:
+            logger.error(
+                "push: active-portfolio audience read failed for %s (%s: %s) — no alerts "
+                "this cycle",
+                ticker, type(e).__name__, e, exc_info=True,
+            )
+            return []
+
+    # `watchers_of()` and `watchers_of_any()` USED TO LIVE HERE AND WERE DELETED
+    # (2026-12-03). Both answered from the MASTER watchlist — every portfolio the user has —
+    # so an alert reached users for tickers they had moved out of their current portfolio
+    # (owner: "i got some alerts from a ticker that's not in my current portfolio. and it's
+    # wrong"). Left in place, the next sender would have wired the broad one back in.
+    # Ticker audiences go through `_read_portfolio_holders` / `_active_holdings`; whale
+    # audiences through `followers_of_whale` alone.
 
     # `asset_type_of()` USED TO LIVE HERE AND WAS DELETED. It read the modal
     # `watchlist_items.asset_type` for a ticker — selecting on `ticker` ALONE, with no
@@ -516,14 +629,17 @@ class PushDispatchService:
             return detected
         return "etf" if self._is_etf(symbol) else None
 
-    def followers_of_whale(self, whale_id: str) -> List[str]:
-        """User ids following a whale. The second audience selector, used by the
-        smart-money sender alongside `watchers_of` (a user may qualify via either, and
-        the union is de-duplicated before fan-out so they get ONE notification)."""
-        # Whole audience, same reasoning as `watchers_of`; the cap lands after the
-        # preference filter in `_notify_users_inner`.
-        try:
-            rows = fetch_all_rows(
+    def _read_whale_followers(self, whale_id: str) -> List[str]:
+        """User ids following a whale — the WHOLE audience of its 13F / Congress alerts
+        (owner, 2026-12-03: "for Whale, they should do alert or notification for the whale
+        they followed only"). Holding a ticker in the filing no longer qualifies anyone.
+
+        RAISES on a failed read (after the in-place retry): the whale phase holds its cursor
+        on it so the filing is read again next run (`smart_money_sender._run_whale_phase`),
+        and the admin preview answers 503. `followers_of_whale` is the logging form."""
+        # Whole audience; the cap lands after the preference filter in `_notify_users_inner`.
+        rows = retry_idempotent_sync(
+            lambda: fetch_all_rows(
                 lambda: (
                     self.supabase.table("whale_follows")
                     .select("user_id")
@@ -531,14 +647,60 @@ class PushDispatchService:
                 ),
                 order_by="id", what=f"followers of whale {whale_id}",
                 max_pages=MAX_AUDIENCE_SCAN_PAGES,
-            )
+            ),
+            what=f"followers of whale {whale_id}", logger=logger,
+        ) or []
+        return list(dict.fromkeys(r["user_id"] for r in rows if r.get("user_id")))
+
+    def followers_of_whale(self, whale_id: str) -> List[str]:
+        """`_read_whale_followers`, a failed read logged at ERROR and answered as nobody —
+        never anyone else instead. A caller that must not lose the event on a blip (the whale
+        phase) uses the raising form."""
+        try:
+            return self._read_whale_followers(whale_id)
         except Exception as e:
-            logger.warning(
+            logger.error(
                 "push: whale-follower lookup failed for %s (%s: %s) — no alerts this cycle",
-                whale_id, type(e).__name__, e,
+                whale_id, type(e).__name__, e, exc_info=True,
             )
             return []
-        return list(dict.fromkeys(r["user_id"] for r in rows if r.get("user_id")))
+
+    def _follows_among(
+        self, user_ids: Sequence[str], whale_ids: Sequence[str],
+    ) -> set:
+        """Which (user_id, whale_id) pairs among these still FOLLOW. RAISES on a failed read.
+
+        The quiet-hours wake's re-check for `AUDIENCE_WHALE_FOLLOWERS` rows (owner,
+        2026-12-03: "Re-check at send (Recommended)"): a user who unfollowed overnight is not
+        buzzed about that investor in the morning."""
+        users = list(dict.fromkeys(str(u) for u in (user_ids or []) if u))
+        whales = list(dict.fromkeys(str(w) for w in (whale_ids or []) if w))
+        if not users or not whales:
+            return set()
+        wanted_whales = {w.lower(): w for w in whales}
+        found: set = set()
+        for chunk in _chunks(users):
+            wanted_users = list(chunk)
+            in_chunk = {u.lower(): u for u in wanted_users}
+            rows = retry_idempotent_sync(
+                lambda wanted_users=wanted_users: fetch_all_rows(
+                    lambda: (
+                        self.supabase.table("whale_follows")
+                        .select("user_id, whale_id")
+                        .in_("user_id", wanted_users)
+                        .in_("whale_id", whales)
+                    ),
+                    order_by="id", what=f"follows of {len(wanted_users)} user(s)",
+                    max_pages=(len(wanted_users) * len(whales)) // PAGE_SIZE + 2,
+                ),
+                what=f"follows of {len(wanted_users)} user(s)", logger=logger,
+            ) or []
+            for r in rows:
+                uid = in_chunk.get(str(r.get("user_id") or "").lower())
+                wid = wanted_whales.get(str(r.get("whale_id") or "").lower())
+                if uid is not None and wid is not None:
+                    found.add((uid, wid))
+        return found
 
     # ── whether ──────────────────────────────────────────────────────
 
@@ -1454,7 +1616,12 @@ class PushDispatchService:
         strict: bool = False,
         unless_claimed: Sequence[str] = (),
     ) -> int:
-        """Alert everyone watching `ticker`. Returns how many were actually sent.
+        """Alert everyone whose ACTIVE portfolio holds `ticker`. Returns how many were sent.
+
+        The audience of every `AUDIENCE_ACTIVE_PORTFOLIO` kind (owner, 2026-12-03: "they
+        should use the current tickers of the porfolio"): `_read_portfolio_holders`, never
+        the master watchlist, and nobody for a user with no active portfolio. The name is
+        historical; a kind with any other audience is refused here (logged, 0 sent).
 
         Signature preserved from before the registry existed so the sweeper and its
         tests did not have to change in the same commit. `preference_key` still selects
@@ -1471,13 +1638,23 @@ class PushDispatchService:
         what stops them. A read that fails sends nothing, for the reason a failed claim does.
         """
         resolved = kind or kind_for_preference_key(preference_key) or KIND_TICKER_MOVE
-        read = self._read_watchers if strict else self.watchers_of
+        audience = get_kind(resolved).audience
+        if audience != AUDIENCE_ACTIVE_PORTFOLIO:
+            # A whale kind sent here would reach portfolio holders instead of followers —
+            # the audience the owner ruled out (2026-12-03). A programming error, not data.
+            logger.error(
+                "push: notify_watchers refused kind=%s (audience %s, not %s) for %s — "
+                "send it through its own audience",
+                resolved, audience, AUDIENCE_ACTIVE_PORTFOLIO, ticker,
+            )
+            return 0
+        read = self._read_portfolio_holders if strict else self.portfolio_holders_of
         try:
             users = await asyncio.to_thread(read, ticker)
         except Exception as e:
             if strict:
                 raise WatcherLookupFailed(f"{ticker}: {type(e).__name__}: {e}") from e
-            # `watchers_of` handles its own errors today, but this method PROMISES
+            # `portfolio_holders_of` handles its own errors today, but this method PROMISES
             # never to raise — and it is called from inside the sweeper's generation
             # path, where an escape would mark a successfully generated card as failed.
             logger.warning(
@@ -1628,6 +1805,22 @@ class PushDispatchService:
             #     the exact "ten notifications in one morning" failure the cap exists to
             #     prevent, arriving through the back door.
             preferences = await asyncio.to_thread(self._preferences_bulk, user_ids)
+            # RE-CHECK WHO it is for (owner, 2026-12-03: "Re-check at send (Recommended)"): a
+            # ticker the user moved out of their active portfolio overnight, or an investor
+            # they unfollowed, is not buzzed at the wake. A row whose read failed goes back to
+            # wait, never out unproven; `None` = a bug in the re-check itself, and then every
+            # ticker and investor row of the batch waits.
+            try:
+                audience: Optional[WakeAudience] = await asyncio.to_thread(
+                    self._audience_at_wake, rows,
+                )
+            except Exception as e:
+                logger.error(
+                    "push: flush audience re-check failed for %d row(s) (%s: %s) — ticker "
+                    "and investor rows wait for the next flush",
+                    len(rows), type(e).__name__, e, exc_info=True,
+                )
+                audience = None
             # Each user's OWN midnight, expressed in UTC — the same rule `dispatch` uses at
             # the claim path. §11.3 of the system design names three clocks that must never
             # be interchanged, and the cap day is the one anchored to `notify_timezone`.
@@ -1762,6 +1955,37 @@ class PushDispatchService:
                         )
                         continue
 
+                    if (nkind.audience != AUDIENCE_EXPLICIT
+                            and not str(key).startswith(ADMIN_TEST_KEY_PREFIX)):
+                        if audience is None or (uid, key) in audience.unread:
+                            # Back to wait BEFORE the user's clock is looked at: the note starts
+                            # with `AUDIENCE_UNREAD`, an unjudged hand-out, so it spends no
+                            # night-hold row's one night hold (`_last_hand_out_unjudged`). The
+                            # attempts ceiling still bounds it.
+                            outcome = await asyncio.to_thread(
+                                self._audience_unread_requeue, uid, key,
+                                int(row.get("attempts") or 0),
+                            )
+                            stats["requeued" if outcome == STATE_DEFERRED else "failed"] += 1
+                            continue
+                        why_lost = audience.lost.get((uid, key))
+                        if why_lost:
+                            # Ended like a read row: the inbox already lists it, and nothing
+                            # is charged to the cap.
+                            route_now = row.get("route") if isinstance(row.get("route"), dict) else {}
+                            logger.info(
+                                "push: held %s row user=%s key=%s ticker=%s whale=%s dropped "
+                                "at its wake: %s",
+                                nkind.key, uid, key, route_now.get("ticker"),
+                                route_now.get("whale_id"), why_lost,
+                            )
+                            stats["suppressed"] += 1
+                            await asyncio.to_thread(
+                                self.mark_state, uid, key, STATE_FAILED,
+                                error=f"suppressed on flush: {why_lost}", sent=False,
+                            )
+                            continue
+
                     prefs = preferences.get(uid) or {}
                     budget_key = (uid, nkind.category)
                     if budget_key not in charged:
@@ -1820,6 +2044,19 @@ class PushDispatchService:
                     gate = self.decide(recipient, nkind, now)
                     route = row.get("route") if isinstance(row.get("route"), dict) else {}
                     title, body = row.get("title") or "", row.get("body") or ""
+                    plain = audience.reworded.get((uid, key)) if audience is not None else None
+                    if plain is not None and plain != body:
+                        # A whale alert worded "in your portfolio" at its landing, whose ticker
+                        # left the active portfolio overnight (or could not be re-read): the
+                        # follower still gets it, without a claim that is no longer true. The
+                        # inbox row is reworded too, before the gate below — it lists a row that
+                        # is never buzzed as well.
+                        logger.info(
+                            "push: held %s row user=%s key=%s ticker=%s reworded at its wake: "
+                            "%r -> %r", nkind.key, uid, key, route.get("ticker"), body, plain,
+                        )
+                        body = plain
+                        await asyncio.to_thread(self._rewrite_text, uid, key, title, body)
                     if nkind.night_hold_by_default and gate.reason.startswith("preference_off:"):
                         # The two night-hold kinds and the daily pass share ONE key per report
                         # (`earnings_sender.result_dedup_key`), and a row the user's settings turn
@@ -2353,6 +2590,122 @@ class PushDispatchService:
                     uid, key, type(exc).__name__, exc,
                 )
         return returned
+
+    def _audience_at_wake(self, rows: Sequence[Mapping[str, Any]]) -> WakeAudience:
+        """Re-check who each held row is for, at its wake (owner, 2026-12-03: "Re-check at send
+        (Recommended)"). Keyed off each row kind's `audience`, never a hand-written list:
+          * `AUDIENCE_ACTIVE_PORTFOLIO` — the route's ticker must still be in the user's
+            ACTIVE portfolio (`_active_holdings`); no active portfolio → lost;
+          * `AUDIENCE_WHALE_FOLLOWERS` — the user must still follow the route's `whale_id`
+            (`_follows_among`); a body that says "in your portfolio" keeps saying it only
+            while the route's ticker is still held, else it is reworded (`reworded`) —
+            the follower still gets the alert, never a claim that is no longer true;
+          * `AUDIENCE_EXPLICIT`, unknown kinds and an admin's own test (`ADMIN_TEST_KEY_PREFIX`)
+            — not judged here (the flush's own unknown-kind branch ends the second).
+        A row whose route lacks the ticker / whale id cannot be proven and is lost.
+
+        The two reads fail APART: a failed holdings read leaves the ticker rows `unread` (they
+        wait) and rewords every "in your portfolio" whale body (the claim cannot be proven); a
+        failed follows read leaves the whale rows `unread`. Each failure is logged at ERROR with
+        its stack. Only a bug raises, and the flush then treats the whole batch as unread."""
+        from app.services.notification_senders.smart_money_sender import (
+            whale_body_without_portfolio,
+        )
+
+        out = WakeAudience()
+        by_ticker: List[Tuple[str, str, str]] = []
+        by_whale: List[Tuple[str, str, str]] = []
+        whale_wording: List[Tuple[str, str, str, str]] = []  # uid, key, ticker, reworded body
+        for row in rows:
+            uid, key = row.get("user_id"), row.get("dedup_key")
+            if not uid or not key or str(key).startswith(ADMIN_TEST_KEY_PREFIX):
+                continue
+            kind_key = str(row.get("kind") or "")
+            try:
+                audience = get_kind(kind_key).audience
+            except KeyError:
+                continue
+            route = row.get("route") if isinstance(row.get("route"), dict) else {}
+            ticker = str(route.get("ticker") or "").strip().upper()
+            if audience == AUDIENCE_ACTIVE_PORTFOLIO:
+                if not ticker:
+                    out.lost[(uid, key)] = "no ticker on its route to re-check"
+                else:
+                    by_ticker.append((uid, key, ticker))
+            elif audience == AUDIENCE_WHALE_FOLLOWERS:
+                whale = str(route.get("whale_id") or "").strip()
+                if not whale:
+                    out.lost[(uid, key)] = "no investor on its route to re-check"
+                    continue
+                by_whale.append((uid, key, whale))
+                plain = whale_body_without_portfolio(row.get("body"))
+                if plain is not None:
+                    if ticker:
+                        whale_wording.append((uid, key, ticker, plain))
+                    else:
+                        out.reworded[(uid, key)] = plain
+
+        if by_ticker or whale_wording:
+            try:
+                holdings = self._active_holdings(
+                    [u for u, _, _ in by_ticker] + [u for u, _, _, _ in whale_wording],
+                    [t for _, _, t in by_ticker] + [t for _, _, t, _ in whale_wording],
+                    what="at the quiet-hours wake",
+                )
+            except Exception as e:
+                logger.error(
+                    "push: wake re-check of active portfolios failed for %d ticker row(s) and "
+                    "%d whale wording(s) (%s: %s) — ticker rows wait, whale rows drop \"in your "
+                    "portfolio\"",
+                    len(by_ticker), len(whale_wording), type(e).__name__, e, exc_info=True,
+                )
+                out.unread.update((u, k) for u, k, _ in by_ticker)
+                for u, k, _, plain in whale_wording:
+                    out.reworded[(u, k)] = plain
+            else:
+                for uid, key, ticker in by_ticker:
+                    if ticker not in holdings.get(uid, []):
+                        out.lost[(uid, key)] = "ticker no longer in the active portfolio"
+                for uid, key, ticker, plain in whale_wording:
+                    if ticker not in holdings.get(uid, []):
+                        out.reworded[(uid, key)] = plain
+
+        if by_whale:
+            try:
+                follows = self._follows_among(
+                    [u for u, _, _ in by_whale], [w for _, _, w in by_whale],
+                )
+            except Exception as e:
+                logger.error(
+                    "push: wake re-check of whale follows failed for %d row(s) (%s: %s) — "
+                    "they wait for the next flush",
+                    len(by_whale), type(e).__name__, e, exc_info=True,
+                )
+                out.unread.update((u, k) for u, k, _ in by_whale)
+            else:
+                follows_lower = {(str(u).lower(), str(w).lower()) for u, w in follows}
+                for uid, key, whale in by_whale:
+                    if (str(uid).lower(), whale.lower()) not in follows_lower:
+                        out.lost[(uid, key)] = "no longer follows this investor"
+        return out
+
+    def _audience_unread_requeue(self, user_id: str, dedup_key: str, attempts: int) -> str:
+        """`_requeue_or_fail` for a held row whose audience could not be re-read at its wake,
+        with a note that starts with `AUDIENCE_UNREAD`: the row went back before the user's
+        clock was looked at, so its next hand-out may still hold it through their night
+        (`_last_hand_out_unjudged`). The attempts ceiling bounds it exactly as it bounds any
+        other requeue."""
+        if attempts < self.MAX_FLUSH_ATTEMPTS:
+            self.mark_state(
+                user_id, dedup_key, STATE_DEFERRED,
+                error=f"{AUDIENCE_UNREAD} at flush attempt {attempts} — requeued", sent=False,
+            )
+            return STATE_DEFERRED
+        self.mark_state(
+            user_id, dedup_key, STATE_FAILED,
+            error=f"gave up after {attempts} flush attempts: {AUDIENCE_UNREAD}", sent=False,
+        )
+        return STATE_FAILED
 
     def _requeue_or_fail(
         self, user_id: str, dedup_key: str, attempts: int, error: str

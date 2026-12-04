@@ -42,7 +42,7 @@ including the source-scan guards.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Optional
+from typing import Dict, FrozenSet, Optional
 
 # Key NAMES only — `quiet_hours` is a pure leaf and imports nothing from here, so this
 # direction is safe and keeps each key spelled in exactly one place.
@@ -139,6 +139,15 @@ _VALID_SECTIONS = frozenset({SECTION_INSIDERS, SECTION_INSTITUTIONS, SECTION_CON
 _SECTIONS_BY_TAB: Dict[str, frozenset] = {TAB_HOLDERS: _VALID_SECTIONS}
 
 
+# Who a kind goes to — `NotificationKind.audience`. See the field comment.
+AUDIENCE_ACTIVE_PORTFOLIO = "active_portfolio"
+AUDIENCE_WHALE_FOLLOWERS = "whale_followers"
+AUDIENCE_EXPLICIT = "explicit"
+_VALID_AUDIENCES = frozenset(
+    {AUDIENCE_ACTIVE_PORTFOLIO, AUDIENCE_WHALE_FOLLOWERS, AUDIENCE_EXPLICIT}
+)
+
+
 @dataclass(frozen=True)
 class NotificationKind:
     """One notification type, fully specified.
@@ -170,6 +179,19 @@ class NotificationKind:
     respects_quiet_hours: bool
     # What the iOS router switches on to pick a destination screen.
     route_kind: str
+    # WHO receives it (owner, 2026-12-03: "the alert and notification about tickers, they
+    # should use the current tickers of the porfolio … for Whale, they should do alert or
+    # notification for the whale they followed only"). REQUIRED, with no default, so a new
+    # kind cannot forget to say:
+    #   * `AUDIENCE_ACTIVE_PORTFOLIO` — users whose ACTIVE portfolio holds the route's ticker.
+    #     A user with no active portfolio gets none ("No ticker alerts", owner 2026-12-03).
+    #   * `AUDIENCE_WHALE_FOLLOWERS` — users who follow the route's `whale_id`, and no one else.
+    #   * `AUDIENCE_EXPLICIT` — the sender names the user (a price rule they set, a report they
+    #     asked for, their profile match). Never narrowed: "Always fire (Recommended)".
+    # `PushDispatchService.notify_watchers` reads the first; the smart-money whale phase the
+    # second; the quiet-hours wake re-checks both before a held row buzzes
+    # (`flush_deferred`, owner 2026-12-03: "Re-check at send (Recommended)").
+    audience: str
     # WHERE INSIDE that screen to land. Both are optional and both are pure hints.
     #
     # `route_kind` names a destination FAMILY (which screen); these name a location
@@ -285,6 +307,19 @@ class NotificationKind:
                 f"NotificationKind {self.key!r}: preference_key {self.preference_key!r} "
                 f"must start with 'notify_' or the settings sync will drop it"
             )
+        if self.audience not in _VALID_AUDIENCES:
+            raise ValueError(
+                f"NotificationKind {self.key!r}: unknown audience {self.audience!r} "
+                f"(expected one of {sorted(_VALID_AUDIENCES)})"
+            )
+        if self.audience != AUDIENCE_EXPLICIT and self.route_kind != "ticker":
+            # The audience is read back off the ROUTE (its ticker, its whale_id) at the
+            # quiet-hours wake; only a ticker route carries them.
+            raise ValueError(
+                f"NotificationKind {self.key!r}: audience {self.audience!r} needs "
+                f"route_kind='ticker' (its route carries the ticker / whale_id the "
+                f"audience is re-checked against), got {self.route_kind!r}"
+            )
 
 
 # ── Kind keys ────────────────────────────────────────────────────────────────
@@ -318,6 +353,7 @@ NOTIFICATION_KINDS: Dict[str, NotificationKind] = {
             thread_id="watchlist",
             respects_quiet_hours=True,
             route_kind="ticker",
+            audience=AUDIENCE_ACTIVE_PORTFOLIO,
             label="Watchlist price moves",
             # A percentage move is a number AT A MOMENT. Delivered after the session it
             # describes, it is not late news — it is wrong news, and the inbox row keeps
@@ -337,6 +373,7 @@ NOTIFICATION_KINDS: Dict[str, NotificationKind] = {
             thread_id="app",
             respects_quiet_hours=False,
             route_kind="report",
+            audience=AUDIENCE_EXPLICIT,
             label="Report ready",
             # NO expiry (header omitted). The user pressed Generate and paid 20 credits;
             # this must arrive whenever the phone comes back, not be discarded because
@@ -372,6 +409,7 @@ NOTIFICATION_KINDS: Dict[str, NotificationKind] = {
             thread_id="app",
             respects_quiet_hours=False,
             route_kind="ticker",
+            audience=AUDIENCE_EXPLICIT,
             label="Report didn't finish",
             # Same reasoning as its mirror above, and the refund it reports is permanent.
             expiration_hours=None,
@@ -386,6 +424,7 @@ NOTIFICATION_KINDS: Dict[str, NotificationKind] = {
             thread_id="earnings",
             respects_quiet_hours=True,
             route_kind="ticker",
+            audience=AUDIENCE_ACTIVE_PORTFOLIO,
             label="Earnings coming up",
             route_tab=TAB_FINANCIALS,
             # A "reports tomorrow" heads-up is worthless once the company has reported.
@@ -401,6 +440,7 @@ NOTIFICATION_KINDS: Dict[str, NotificationKind] = {
             thread_id="earnings",
             respects_quiet_hours=True,
             route_kind="ticker",
+            audience=AUDIENCE_ACTIVE_PORTFOLIO,
             label="Earnings results",
             route_tab=TAB_FINANCIALS,
             # The surprise is measured against a consensus and a price that both move.
@@ -427,6 +467,7 @@ NOTIFICATION_KINDS: Dict[str, NotificationKind] = {
             thread_id="earnings",
             respects_quiet_hours=True,
             route_kind="ticker",
+            audience=AUDIENCE_ACTIVE_PORTFOLIO,
             label="Live earnings results",
             route_tab=TAB_FINANCIALS,
             # A "results are out" banner is news for the evening it lands in, not the next
@@ -447,6 +488,7 @@ NOTIFICATION_KINDS: Dict[str, NotificationKind] = {
             thread_id="smart_money",
             respects_quiet_hours=True,
             route_kind="ticker",
+            audience=AUDIENCE_ACTIVE_PORTFOLIO,
             label="Insider trades",
             route_tab=TAB_HOLDERS,
             route_section=SECTION_INSIDERS,
@@ -468,6 +510,7 @@ NOTIFICATION_KINDS: Dict[str, NotificationKind] = {
             thread_id="smart_money",
             respects_quiet_hours=True,
             route_kind="ticker",
+            audience=AUDIENCE_WHALE_FOLLOWERS,
             label="Institutional (13F) filings",
             route_tab=TAB_HOLDERS,
             route_section=SECTION_INSTITUTIONS,
@@ -483,6 +526,7 @@ NOTIFICATION_KINDS: Dict[str, NotificationKind] = {
             thread_id="smart_money",
             respects_quiet_hours=True,
             route_kind="ticker",
+            audience=AUDIENCE_WHALE_FOLLOWERS,
             label="Congressional trades",
             route_tab=TAB_HOLDERS,
             route_section=SECTION_CONGRESS,
@@ -504,6 +548,7 @@ NOTIFICATION_KINDS: Dict[str, NotificationKind] = {
             thread_id="price_alert",
             respects_quiet_hours=False,
             route_kind="ticker",
+            audience=AUDIENCE_EXPLICIT,
             label="Price alerts",
             # The SHORTEST-LIVED kind in the registry, and the one where a late delivery
             # does the most damage: it pierces Focus to announce a threshold crossing
@@ -533,6 +578,7 @@ NOTIFICATION_KINDS: Dict[str, NotificationKind] = {
             thread_id="match",
             respects_quiet_hours=True,
             route_kind="ticker",
+            audience=AUDIENCE_EXPLICIT,
             label="Topics you follow",
             # Capped at 1/day already. A match surfaced yesterday should not arrive
             # alongside today's.
@@ -634,6 +680,14 @@ def get_kind(key: str) -> NotificationKind:
             f"unknown notification kind {key!r}; "
             f"registered: {sorted(NOTIFICATION_KINDS)}"
         ) from None
+
+
+def kinds_with_audience(audience: str) -> FrozenSet[str]:
+    """Every kind key whose `audience` is ``audience`` — the one way code asks which kinds
+    follow the active portfolio or a whale follow, never a hand-written list."""
+    if audience not in _VALID_AUDIENCES:
+        raise ValueError(f"unknown audience {audience!r}")
+    return frozenset(k.key for k in NOTIFICATION_KINDS.values() if k.audience == audience)
 
 
 def ticker_route(

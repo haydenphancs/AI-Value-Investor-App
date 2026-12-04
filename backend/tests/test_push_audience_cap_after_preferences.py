@@ -75,7 +75,9 @@ def test_the_selectors_page_the_whole_audience_and_no_longer_cap():
     starved users before anyone read a preference."""
     import inspect
 
-    for fn in (PushDispatchService._read_watchers, PushDispatchService.followers_of_whale):
+    # The active-portfolio narrowing and the follow re-check (2026-12-03) are selectors too.
+    for fn in (PushDispatchService._read_watchers, PushDispatchService._read_whale_followers,
+               PushDispatchService._active_holdings, PushDispatchService._follows_among):
         src = "\n".join(l for l in inspect.getsource(fn).splitlines() if not l.strip().startswith("#"))
         assert "fetch_all_rows(" in src, fn.__name__
         assert "MAX_RECIPIENTS_PER_SCOPE" not in src, fn.__name__

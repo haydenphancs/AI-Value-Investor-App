@@ -263,6 +263,24 @@ class EarningsLiveFilingResponse(BaseModel):
     accepted_at: Optional[str] = None   # ISO-8601 UTC
 
 
+class EarningsOutlookRow(BaseModel):
+    """One line of the Outlook table (owner 2026-12-03: "keep it very simple! only use the
+    important numbers"). Every number is the company's own release figure, read and checked by
+    code; every word (`label`) is written by code, never by the model."""
+
+    metric: str                         # "revenue" | "eps_adjusted" | "eps_gaap"
+    period: str                         # "next_quarter" | "full_year"
+    # e.g. "Q4 '27 revenue", "FY '27 EPS"; "Next quarter revenue" / "Full-year EPS" when the
+    # quarter cannot be named; a GAAP EPS row ends " (GAAP)".
+    label: str
+    low: float                          # revenue in dollars, EPS in dollars per share
+    high: float                         # equal to `low` for a guide of one figure
+    change: Optional[str] = None        # "raised" | "lowered" | "maintained" | "new" | null
+    # The previous release's range, when `change` is raised / lowered / maintained.
+    prior_low: Optional[float] = None
+    prior_high: Optional[float] = None
+
+
 class EarningsLiveResponse(BaseModel):
     ticker: str
     company_name: Optional[str] = None
@@ -274,6 +292,10 @@ class EarningsLiveResponse(BaseModel):
     revenue: EarningsLiveMetricResponse
     filing: Optional[EarningsLiveFilingResponse] = None
     guidance: Optional[str] = None
+    # The outlook as numbers, in this order: next-quarter revenue, full-year revenue, next-quarter
+    # EPS, full-year EPS (adjusted; GAAP only where no adjusted guide). Null, never [], with none.
+    # Optional for 1.04 and earlier, which read `guidance` alone.
+    outlook: Optional[List[EarningsOutlookRow]] = None
     year_ago: Optional[EarningsLiveYearAgoResponse] = None
     last_quarters: List[EarningsLiveQuarterResponse] = Field(default_factory=list)
     # How often the client should ask again: 30 while `status == "live"`, on an `upcoming` or

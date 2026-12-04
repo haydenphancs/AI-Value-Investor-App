@@ -494,6 +494,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
@@ -524,7 +525,22 @@ from app.services.earnings_filing_service import (
     _DUE_SLACK_SECONDS,
     _RELEASE_WINDOWS,
     FILING_VERIFIER_VERSION,
+    GUIDE_METRIC_EPS_ADJUSTED,
+    GUIDE_METRIC_EPS_GAAP,
+    GUIDE_METRIC_REVENUE,
+    GUIDE_METRICS,
+    GUIDE_PERIOD_FULL_YEAR,
+    GUIDE_PERIOD_NEXT_QUARTER,
+    GUIDE_PERIODS,
+    OUTLOOK_LOWERED,
+    OUTLOOK_MAINTAINED,
+    OUTLOOK_RAISED,
     FilingFigures,
+    GuideRow,
+    fiscal_quarter_of,
+    guide_in_band,
+    outlook_change,
+    prior_row_for,
 )
 from app.services.earnings_window_service import (
     _TRUNCATION_ROWS,
@@ -620,6 +636,10 @@ _FILING_CACHE_COLUMNS = ("symbol", "report_date", "accession", "verifier_version
                          "url", "revenue", "eps_adjusted", "eps_gaap", "fiscal_period", "guidance",
                          "revenue_rounding", "eps_rounding", "computed_at")
 _FILING_CACHE_NUMBERS = ("revenue", "eps_adjusted", "eps_gaap", "revenue_rounding", "eps_rounding")
+#: Migration 217: the outlook as numbers, the previous release's, and which release that was. The
+#: read selects "*", so a table without them (217 not applied yet) reads as before; a write the
+#: table refuses for one of them (PGRST204) is sent once more without them (`_store_filing`).
+_FILING_CACHE_GUIDE_COLUMNS = ("guidance_rows", "prior_guidance_rows", "prior_accession")
 _FILING_CACHE_DEADLINE_SECONDS = 5.0
 #: History extras (last 4 quarters, the same quarter last year) per (symbol, report date).
 _EXTRAS_TTL_SECONDS = 6 * 3600
@@ -1398,7 +1418,55 @@ def filing_cache_row(symbol: str, day: date, figures: FilingFigures,
         "revenue_rounding": figures.revenue_rounding,
         "eps_rounding": figures.eps_rounding,
         "computed_at": iso_utc(computed_at),
+        # Migration 217, ALWAYS sent, NULL when empty: the upsert merges (PostgREST's
+        # merge-duplicates updates only the columns a body names), so a key left out would keep
+        # an older write's rows under this verifier's version, served after the next restart. A
+        # table without the columns refuses them (PGRST204) and `_store_filing` sends the rest.
+        "guidance_rows": _guide_rows_json(figures.guidance_rows or None),
+        "prior_guidance_rows": _guide_rows_json(figures.prior_guidance_rows or None),
+        "prior_accession": figures.prior_accession,
     }
+
+
+def _guide_rows_json(rows: Optional[Sequence[GuideRow]]) -> Optional[List[Dict[str, Any]]]:
+    if rows is None:
+        return None
+    return [{"metric": r.metric, "period": r.period, "low": r.low, "high": r.high,
+             "banded": r.banded} for r in rows]
+
+
+def guide_rows_from(value: Any, *, symbol: Any = "?", day: Any = "?",
+                    column: str = "guidance_rows") -> Optional[Tuple[GuideRow, ...]]:
+    """PURE but for its WARNINGs. A stored jsonb list back as rows, LOSSY: an entry that is not a
+    whole row (an unknown metric or period, a number that is not finite, low above high, a
+    `banded` that is not a bool) is dropped with a WARNING and costs only itself. None for a NULL
+    or a missing column (a row from before migration 217), and for a value that is no list."""
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        logger.warning("[earnings-live] %s %s: %s is a %s, not a list — dropped", symbol, day,
+                       column, type(value).__name__)
+        return None
+    rows: List[GuideRow] = []
+    for at, entry in enumerate(value):
+        row = None
+        if isinstance(entry, Mapping):
+            raw_low, raw_high = entry.get("low"), entry.get("high")
+            low, high = finite(raw_low), finite(raw_high)
+            banded = entry.get("banded", True)
+            # Only a JSON number: the writer writes nothing else, so "12" is no figure of ours.
+            numbers = all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                          for v in (raw_low, raw_high))
+            if (entry.get("metric") in GUIDE_METRICS and entry.get("period") in GUIDE_PERIODS
+                    and numbers and low is not None and high is not None and low <= high
+                    and isinstance(banded, bool)):
+                row = GuideRow(entry["metric"], entry["period"], low, high, banded)
+        if row is None:
+            logger.warning("[earnings-live] %s %s: %s entry %d malformed — dropped", symbol, day,
+                           column, at)
+            continue
+        rows.append(row)
+    return tuple(rows)
 
 
 def held_filing_from(row: Any) -> Optional[HeldFiling]:
@@ -1421,12 +1489,21 @@ def held_filing_from(row: Any) -> Optional[HeldFiling]:
         numbers[name] = finite(row.get(name))
         if numbers[name] is None and row.get(name) is not None:
             return None
+    rows = guide_rows_from(row.get("guidance_rows"), symbol=symbol, day=day)
+    prior_rows = guide_rows_from(row.get("prior_guidance_rows"), symbol=symbol, day=day,
+                                 column="prior_guidance_rows")
     figures = FilingFigures(
         accession=accession.strip(), accepted_at=_stored_time(row.get("accepted_at")),
         url=_stored_text(row.get("url")), fiscal_period=_stored_text(row.get("fiscal_period")),
         guidance=_stored_text(row.get("guidance")), **numbers,
+        guidance_rows=rows or None,
+        # A prior read that settled is kept as read, its rows lost to malformation or none.
+        prior_guidance_rows=(prior_rows if prior_rows is not None
+                             else (() if _stored_text(row.get("prior_accession")) else None)),
+        prior_accession=_stored_text(row.get("prior_accession")),
     )
-    if not figures.has_figures and figures.guidance is None and figures.url is None:
+    if (not figures.has_figures and figures.guidance is None and figures.url is None
+            and not figures.guidance_rows):
         return None
     return HeldFiling(symbol.strip().upper(), day, figures, _stored_time(row.get("computed_at")))
 
@@ -1995,8 +2072,10 @@ async def _read_held_filings(days: Sequence[date]) -> List[HeldFiling]:
     def _read() -> List[Any]:
         from app.database import get_supabase
 
+        # "*", not the column list: a table without migration 217's columns answers with the
+        # others, where naming them would fail the whole read (42703) and restore nothing.
         res = (get_supabase().table(_FILING_CACHE_TABLE)
-               .select(",".join(_FILING_CACHE_COLUMNS))
+               .select("*")
                .in_("report_date", wanted)
                .execute())
         return res.data or []
@@ -2021,23 +2100,58 @@ async def _read_held_filings(days: Sequence[date]) -> List[HeldFiling]:
     return held
 
 
+def _names_a_guide_column(e: BaseException) -> bool:
+    """Is `e` the table refusing migration 217's columns (217 not applied yet)? PostgREST answers a
+    body naming a column it does not know with PGRST204, its message naming the column. Anything
+    else (a timeout, a 5xx, a dropped connection) says nothing about the columns."""
+    code = getattr(e, "code", None)
+    text = f"{code} {e}"
+    return "PGRST204" in text or any(name in text for name in _FILING_CACHE_GUIDE_COLUMNS)
+
+
 async def _store_filing(row: Dict[str, Any]) -> None:
     """Upsert one `earnings_filing_cache` row. Best effort: the figure is already on its record,
-    and a failed write costs only what a restart would have had before this table."""
+    and a failed write costs only what a restart would have had before this table. Only a table
+    without migration 217's columns gets the row without them; any other failure is tried once
+    more with the WHOLE row, never stripped of its outlook (a restart would then serve the
+    outlook sentence alone, for good)."""
 
-    def _write() -> None:
+    def _write(body: Dict[str, Any]) -> None:
         from app.database import get_supabase
 
         (get_supabase().table(_FILING_CACHE_TABLE)
-         .upsert(row, on_conflict="symbol,report_date")
+         .upsert(body, on_conflict="symbol,report_date")
          .execute())
 
-    try:
-        await asyncio.wait_for(asyncio.to_thread(_write),
-                               timeout=_FILING_CACHE_DEADLINE_SECONDS)
-    except Exception as e:
-        logger.warning("[earnings-live] %s %s: filing not kept (%s: %s), a restart will not find "
-                       "it", row["symbol"], row["report_date"], type(e).__name__, e)
+    async def _attempt(body: Dict[str, Any]) -> Optional[Exception]:
+        try:
+            await asyncio.wait_for(asyncio.to_thread(_write, body),
+                                   timeout=_FILING_CACHE_DEADLINE_SECONDS)
+            return None
+        except Exception as e:
+            return e
+
+    error = await _attempt(row)
+    if error is None:
+        return
+    carries_217 = any(name in row for name in _FILING_CACHE_GUIDE_COLUMNS)
+    if carries_217 and _names_a_guide_column(error):
+        logger.warning("[earnings-live] %s %s: the table has no outlook columns (%s: %s) — is "
+                       "migration 217 applied? Kept without them; a restart shows the outlook "
+                       "sentence alone", row["symbol"], row["report_date"],
+                       type(error).__name__, error)
+        bare = {k: v for k, v in row.items() if k in _FILING_CACHE_COLUMNS}
+        error = await _attempt(bare)
+        if error is None:
+            return
+    else:
+        logger.warning("[earnings-live] %s %s: filing write failed (%s: %s), trying once more",
+                       row["symbol"], row["report_date"], type(error).__name__, error)
+        error = await _attempt(row)
+        if error is None:
+            return
+    logger.error("[earnings-live] %s %s: filing not kept (%s: %s), a restart will not find it",
+                 row["symbol"], row["report_date"], type(error).__name__, error)
 
 
 # ── The service ─────────────────────────────────────────────────────
@@ -2573,6 +2687,19 @@ class EarningsLiveService:
                     len(held), days[0].isoformat(), days[-1].isoformat(),
                     ", ".join(f"{f.symbol} {f.day.isoformat()}" for f in held[:20]),
                     ", ".join(d.isoformat() for d in looks) or "none")
+
+    def attach_prior(self, symbol: str, day: date, figures: FilingFigures) -> Optional[datetime]:
+        """The previous release's guide, read after this one (`EarningsFilingWatcher.
+        _maybe_read_prior`), onto the record's filing of the SAME accession: only its two prior
+        fields move, so a late read's dropped figures stay dropped. Answers the record's
+        `checked_at` (the moment its figures came, which the table keeps as `computed_at`), or None
+        when the record holds no such filing, which is then left alone."""
+        rec = self._records.get((symbol.upper(), day))
+        if rec is None or rec.filing is None or rec.filing.accession != figures.accession:
+            return None
+        rec.filing = replace(rec.filing, prior_guidance_rows=figures.prior_guidance_rows,
+                             prior_accession=figures.prior_accession)
+        return rec.checked_at or datetime.now(timezone.utc)
 
     async def keep_filing(self, symbol: str, day: date, at: datetime) -> None:
         """Write what the record holds for (symbol, day) to `earnings_filing_cache`: the record's
@@ -3217,9 +3344,15 @@ def live_payload(
             }
     filing_payload = None
     guidance = None
+    outlook = None
     if filing is not None:
         filing_payload = {"url": filing.url, "accepted_at": iso_utc(filing.accepted_at)}
         guidance = filing.guidance
+        # Off (`EARNINGS_LIVE_OUTLOOK_TABLE_ENABLED=false`; on by default) = the sentence
+        # alone, as before the table (plan C, migration 217).
+        if settings.EARNINGS_LIVE_OUTLOOK_TABLE_ENABLED:
+            outlook = outlook_payload(symbol, report_day, filing, extras, eps=eps,
+                                      revenue=revenue)
     return {
         "ticker": symbol.upper(),
         "company_name": company_name,
@@ -3231,11 +3364,125 @@ def live_payload(
         "revenue": _metric(revenue),
         "filing": filing_payload,
         "guidance": guidance,
+        "outlook": outlook,
         "year_ago": year_ago,
         "last_quarters": last_quarters,
         "poll_seconds": poll_seconds,
         "live_label": label,
     }
+
+
+# ── The Outlook table (plan C2/C3, owner 2026-12-03) ────────────────
+
+#: Labels when the report's quarter cannot be named.
+_OUTLOOK_FALLBACK_LABELS: Mapping[Tuple[str, str], str] = {
+    ("revenue", GUIDE_PERIOD_NEXT_QUARTER): "Next quarter revenue",
+    ("revenue", GUIDE_PERIOD_FULL_YEAR): "Full-year revenue",
+    ("eps", GUIDE_PERIOD_NEXT_QUARTER): "Next quarter EPS",
+    ("eps", GUIDE_PERIOD_FULL_YEAR): "Full-year EPS",
+}
+_QUARTER_LABEL_RE = re.compile(r"Q([1-4]) '(\d\d)")
+#: (symbol, day, metric, period, reason) already warned about: the sheet asks every 30 s.
+_OUTLOOK_DROPS_LOGGED: Set[Tuple[str, str, str, str, str]] = set()
+
+
+def outlook_periods(year_ago_quarter: Optional[str],
+                    fiscal_quarter: Optional[int]) -> Optional[Tuple[str, str]]:
+    """PURE. ("Q4 '27", "FY '27") for the quarter after this report and the fiscal year its
+    full-year guide is for, from the year-ago quarter's label the sheet already shows (the
+    Financials tab's own, "Q3 '26": this report is "Q3 '27"). A fiscal Q4 report guides the NEXT
+    year ("Q1 '28", "FY '28"). None when that label is not of that shape, or names another quarter
+    than the release's own `fiscal_quarter`."""
+    if not isinstance(year_ago_quarter, str):
+        return None
+    m = _QUARTER_LABEL_RE.fullmatch(year_ago_quarter.strip())
+    if m is None:
+        return None
+    quarter, year = int(m.group(1)), (int(m.group(2)) + 1) % 100
+    if fiscal_quarter is not None and fiscal_quarter != quarter:
+        return None
+    if quarter == 4:
+        nxt = (year + 1) % 100
+        return f"Q1 '{nxt:02d}", f"FY '{nxt:02d}"
+    return f"Q{quarter + 1} '{year:02d}", f"FY '{year:02d}"
+
+
+def _outlook_drop(symbol: str, day: date, row: GuideRow, reason: str) -> None:
+    key = (symbol.upper(), day.isoformat(), row.metric, row.period, reason)
+    if key in _OUTLOOK_DROPS_LOGGED:
+        return
+    if len(_OUTLOOK_DROPS_LOGGED) > 2048:
+        _OUTLOOK_DROPS_LOGGED.clear()
+    _OUTLOOK_DROPS_LOGGED.add(key)
+    logger.warning("[earnings-live] %s %s: outlook row %s/%s dropped (%s)", symbol.upper(),
+                   day.isoformat(), row.metric, row.period, reason)
+
+
+def outlook_payload(
+    symbol: str,
+    day: date,
+    filing: FilingFigures,
+    extras: Optional[HistoryExtras],
+    *,
+    eps: Optional[LiveMetric] = None,
+    revenue: Optional[LiveMetric] = None,
+) -> Optional[List[Dict[str, Any]]]:
+    """PURE but for its WARNINGs. The `EarningsLiveResponse.outlook` rows: next-quarter revenue,
+    full-year revenue, next-quarter EPS, full-year EPS; EPS adjusted, GAAP only for a period with
+    no adjusted guide. Every label is code's (`outlook_periods`), every tag `outlook_change`'s. A
+    row the release's own actual could not measure (`GuideRow.banded` False) is measured here
+    against the figure the record shows (`revenue`, and `eps` only on the row's own basis), and
+    dropped without one. None, never [], with no row."""
+    rows = {(r.metric, r.period): r for r in filing.guidance_rows or ()}
+    if not rows:
+        return None
+    fiscal_quarter = fiscal_quarter_of(filing.fiscal_period)
+    year_ago = extras.year_ago_quarter if extras is not None else None
+    periods = outlook_periods(year_ago, fiscal_quarter)
+    agree = periods is not None or year_ago is None or _QUARTER_LABEL_RE.fullmatch(
+        year_ago.strip()) is None
+    shown_eps = {BASIS_ADJUSTED: GUIDE_METRIC_EPS_ADJUSTED, BASIS_GAAP: GUIDE_METRIC_EPS_GAAP}
+    out: List[Dict[str, Any]] = []
+    for family in ("revenue", "eps"):
+        for period in (GUIDE_PERIOD_NEXT_QUARTER, GUIDE_PERIOD_FULL_YEAR):
+            if family == "revenue":
+                row = rows.get((GUIDE_METRIC_REVENUE, period))
+            else:
+                row = (rows.get((GUIDE_METRIC_EPS_ADJUSTED, period))
+                       or rows.get((GUIDE_METRIC_EPS_GAAP, period)))
+            if row is None:
+                continue
+            if not row.banded:
+                metric = revenue if family == "revenue" else eps
+                actual = metric.actual if metric is not None else None
+                if family == "eps" and (metric is None
+                                        or shown_eps.get(metric.basis) != row.metric):
+                    actual = None
+                if actual is None:
+                    _outlook_drop(symbol, day, row, "no_actual")
+                    continue
+                if not guide_in_band(row.metric, row.period, row.low, row.high, actual):
+                    _outlook_drop(symbol, day, row, "out_of_band_record")
+                    continue
+            if periods is not None:
+                when = periods[0] if period == GUIDE_PERIOD_NEXT_QUARTER else periods[1]
+                label = f"{when} {'revenue' if family == 'revenue' else 'EPS'}"
+            else:
+                label = _OUTLOOK_FALLBACK_LABELS[(family, period)]
+            if row.metric == GUIDE_METRIC_EPS_GAAP:
+                label += " (GAAP)"
+            # A release whose own quarter and the tab's disagree: no tag on a year's guide.
+            change = outlook_change(row, filing.prior_guidance_rows,
+                                    fiscal_quarter if agree else None)
+            prior = (prior_row_for(row, filing.prior_guidance_rows)
+                     if change in (OUTLOOK_RAISED, OUTLOOK_LOWERED, OUTLOOK_MAINTAINED) else None)
+            out.append({
+                "metric": row.metric, "period": row.period, "label": label,
+                "low": row.low, "high": row.high, "change": change,
+                "prior_low": prior.low if prior is not None else None,
+                "prior_high": prior.high if prior is not None else None,
+            })
+    return out or None
 
 
 # ── The loop ────────────────────────────────────────────────────────
@@ -3357,7 +3604,13 @@ async def earnings_filing_tick(
                   if settings.EARNINGS_LIVE_LATE_READS_ENABLED else [])
     stats = {"watched": len(watched), "pending": len(pending_today), "late": len(late_today),
              "filings": 0}
-    if (not pending_today and not late_today) or n.hour < EARNINGS_LIVE_START_HOUR_ET:
+    watcher = get_earnings_filing_watcher()
+    # A round for a prior read alone runs inside the watch's hours only (06:00-22:00 ET): after
+    # them it would read SEC and the model for a tag. `_maybe_read_prior` checks the hours too.
+    prior_only = not pending_today and not late_today
+    if ((prior_only and (not watcher.has_prior_waiting(today)
+                         or n.hour >= EARNINGS_LIVE_END_HOUR_ET))
+            or n.hour < EARNINGS_LIVE_START_HOUR_ET):
         return stats
     late_set = set(late_today)
 
@@ -3378,10 +3631,16 @@ async def earnings_filing_tick(
                               born_pending=not late and symbol not in late_set)
         await service.keep_filing(symbol, today, at)
 
-    watcher = get_earnings_filing_watcher()
+    async def _prior(symbol: str, day: date, figures: FilingFigures) -> None:
+        # The previous release's guide, for the Raised / Lowered tag: after this report's own
+        # figures, which it never touches. Kept in the table so no restart reads it again.
+        figures_at = service.attach_prior(symbol, day, figures)
+        if figures_at is not None:
+            await service.keep_filing(symbol, day, figures_at)
+
     watcher.prune(live_days(today))
     found = await watcher.run_once(now, pending_today, today, sec=sec, gemini=gemini,
-                                   on_figures=_absorb, late=late_today)
+                                   on_figures=_absorb, late=late_today, on_prior=_prior)
     stats["filings"] = len(found)
     return stats
 

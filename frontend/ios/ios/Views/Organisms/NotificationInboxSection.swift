@@ -95,8 +95,11 @@ enum NotificationInboxSection {
                     // being true the moment the row started truncating.
                     //
                     // EXCEPT a report: it opens the report itself, by request — see
-                    // `AlertDestination.directDestination`, which the push tap reads too.
-                    if let direct = AlertDestination.directDestination(for: item) {
+                    // `AlertDestination.directDestination`, which the push tap reads too. And
+                    // an earnings result opens its live results (owner 2026-12-03,
+                    // `AlertDestination.liveResultsDestination`), the push tap's rule too.
+                    if let direct = AlertDestination.directDestination(for: item)
+                        ?? AlertDestination.liveResultsDestination(for: item) {
                         openDirectly.wrappedValue = direct
                     } else {
                         selection.wrappedValue = group

@@ -234,7 +234,18 @@ def test_every_string_the_model_can_answer_has_a_known_fate():
         "eps_adjusted_diluted.quote",
         "eps_gaap_diluted.quote",
         "guidance.quote",               # sent, and only as a verified span of the release
+        # The outlook as numbers (plan C1): two closed enums, and three verified spans code reads
+        # numbers out of. None is sent: the sheet's labels are code's (`outlook_payload`).
+        "guidance_rows.[].metric",
+        "guidance_rows.[].period",
+        "guidance_rows.[].low",
+        "guidance_rows.[].high",
+        "guidance_rows.[].evidence",
     }
+    rows = efs.EXTRACTION_SCHEMA["properties"]["guidance_rows"]
+    assert "maxItems" not in rows and "minItems" not in rows, "Gemini refuses array bounds"
+    assert rows["items"]["properties"]["metric"]["enum"] == list(efs.GUIDE_METRICS)
+    assert rows["items"]["properties"]["period"]["enum"] == list(efs.GUIDE_PERIODS)
 
 
 @pytest.mark.parametrize("node,found", [
@@ -14650,7 +14661,7 @@ def _verifier_source(texts: Optional[Dict[str, str]] = None) -> Dict[str, str]:
 
 
 #: `FILING_VERIFIER_VERSION` and the verifier it stands for, pinned together.
-_VERIFIER_PIN = (1, "ba57e45bd1f5f7d3676fdf706db99b5f638413ab5c5235dd10c41afb8917a4f9")
+_VERIFIER_PIN = (2, "3914febe06de54b9444ba93203290eb4af0868d86164687bd2c3ac078e0a1ee8")
 
 
 def test_the_verifier_cannot_change_without_its_version_moving():

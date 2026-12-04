@@ -95,7 +95,8 @@ extension AlertDestination {
     }
 
     /// Where a tap on this notification goes WITHOUT a detail screen first, or `nil` to show the
-    /// detail (every kind but one).
+    /// detail. Reports open here; an earnings RESULT opens its live results through
+    /// `liveResultsDestination(for:)`, which both doors try right after this one.
     ///
     /// WHY REPORTS SKIP THE DETAIL. The developer, 2026-09-23: *"for 'reports' only, it will open
     /// the report right away, no need to open a screen."* A report alert's whole content is "your
@@ -112,6 +113,28 @@ extension AlertDestination {
         guard isReport(item) else { return nil }
         return destinations(for: item).first { destination in
             if case .report = destination.target { return true }
+            return false
+        }
+    }
+
+    /// An earnings RESULT's live results, opened WITHOUT the detail screen first, or `nil`.
+    ///
+    /// Owner 2026-12-03: a tapped "CRM results are out" opened a screen that repeated the banner
+    /// and put the figures one tap away — "it should open the Earnings Results right away … only
+    /// for the earnings results". So `earnings_result` / `earnings_live` skip the detail; every
+    /// other kind (an upcoming report included) keeps it.
+    ///
+    /// Picked out of `destinations(for:)`, never built here, so the same date floor applies: a
+    /// row with no `report_date`, or one older than the endpoint still serves, has no live
+    /// results to open and returns nil — the detail opens, with its "Open" and "See the numbers".
+    ///
+    /// Both doors — an Alerts row (`NotificationInboxSection`) and a tapped push (`ContentView`)
+    /// — call it as `directDestination(for:) ?? liveResultsDestination(for:)`, so the two never
+    /// disagree.
+    static func liveResultsDestination(for item: NotificationEventDTO) -> AlertDestination? {
+        guard isEarningsResult(item.kind) else { return nil }
+        return destinations(for: item).first { destination in
+            if case .earningsLive = destination.target { return true }
             return false
         }
     }

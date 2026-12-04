@@ -24,6 +24,12 @@ After, and what this file pins:
   4. No push path presents a ticker, report or whale screen except through the cover a detail
      screen reports into.
 
+One more kind skips the detail (owner, 2026-12-03, of an earnings-result push): "it should open
+the Earnings Results right away. be careful, it only for the earnings results only, for the other
+notification, it should open as the way they are." So `earnings_result` / `earnings_live` open
+`EarningsLiveScreen` straight from both doors, through `AlertDestination.liveResultsDestination`,
+which both doors try right after `directDestination`. Every other kind opens its detail as before.
+
 Source scans (no XCTest target): comment-stripped and brace-bounded per
 `.claude/rules/testing.md`; every assertion was mutation-tested by hand — see MUTATION_LOG.
 """
@@ -266,6 +272,41 @@ def test_a_report_push_opens_the_report_and_marks_it_read():
     )
 
 
+def test_only_an_earnings_result_opens_its_live_results_directly():
+    """The owner's "be careful": the helper answers for the two result kinds alone, and only with
+    the live-results destination that `destinations(for:)` itself offers (so its date floor and
+    route checks apply, and an old or dateless result still opens its detail)."""
+    src = _read(_ALERT_DEST)
+    helper = _block(src, "static func liveResultsDestination(for item: NotificationEventDTO) -> AlertDestination?")
+    assert helper.lstrip("{").lstrip().startswith("guard isEarningsResult(item.kind) else { return nil }"), (
+        "the guard must come first: any other kind would skip its detail"
+    )
+    assert "destinations(for: item)" in helper, "it builds the destination itself again"
+    assert "case .earningsLive = destination.target" in helper
+    for other in (".ticker", ".report", ".whale", ".news"):
+        assert other not in helper, f"the helper can open {other} — the detail is skipped for it"
+    kinds = _block(src, "static func isEarningsResult(_ kind: String) -> Bool")
+    assert re.sub(r"\s+", " ", kinds).strip() == (
+        '{ kind == "earnings_result" || kind == "earnings_live" }'
+    ), "a third kind would skip its detail"
+    # `directDestination` is untouched: reports only.
+    direct = _block(src, "static func directDestination(for item: NotificationEventDTO) -> AlertDestination?")
+    assert "isEarningsResult" not in direct
+
+
+@pytest.mark.parametrize("path,item", [
+    (_CONTENT, "pushed.event"),
+    (_INBOX_SECTION, "item"),
+])
+def test_both_doors_open_a_result_straight_to_its_live_results(path, item):
+    """One rule for both doors: the report first, then the live results, else the detail."""
+    src = re.sub(r"\s+", " ", _read(path))
+    assert (f"AlertDestination.directDestination(for: {item}) "
+            f"?? AlertDestination.liveResultsDestination(for: {item})") in src, (
+        f"{path.name} decides a result push differently from the other door"
+    )
+
+
 def test_only_a_held_buzz_is_explained_on_a_row_or_the_detail():
     """ "not sent to this device" / "couldn't be delivered" were removed on request: the row IS
     the delivery, and the recent `failed` rows were dev noise (a laptop backend with no APNs
@@ -456,3 +497,9 @@ def test_the_block_reader_stops_at_its_own_brace():
 #   R13 the detail says "Held until morning"                            → test_only_a_held_buzz_is_explained_on_a_row_or_the_detail
 #   R14 the row footnote says "held, delivered later" again             → test_only_a_held_buzz_is_explained_on_a_row_or_the_detail
 #   R15 the detail says "Held, not sent yet"                            → test_only_a_held_buzz_is_explained_on_a_row_or_the_detail
+#
+# Earnings results open their live results directly (2026-12-03):
+#   E1  the `isEarningsResult` guard dropped from liveResultsDestination → test_only_an_earnings_result_opens_its_live_results_directly
+#   E2  the helper returns `destinations(for:).first` (the ticker)       → same
+#   E3  ContentView calls directDestination alone again                 → test_both_doors_open_a_result_straight_to_its_live_results[ContentView]
+#   E4  the inbox calls directDestination alone again                   → test_both_doors_open_a_result_straight_to_its_live_results[NotificationInboxSection]

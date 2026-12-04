@@ -47,22 +47,12 @@ struct AlertDetailView: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(spacing: AppSpacing.xl) {
-                    // Header Icon
-                    headerIcon
+                    // Icon, title and one line under it — the same header `EarningsLiveScreen`
+                    // opens on when a result push skips this sheet.
+                    AlertHeroHeader(iconName: alert.iconName, iconColor: alert.iconColor,
+                                    title: headerAlert.title,
+                                    subtitle: headerAlert.sheetDescription)
                         .padding(.top, AppSpacing.xxl)
-
-                    // Title & Description
-                    VStack(spacing: AppSpacing.sm) {
-                        Text(headerAlert.title)
-                            .font(AppTypography.titleCompact)
-                            .foregroundColor(AppColors.textPrimary)
-
-                        Text(headerAlert.description)
-                            .font(AppTypography.body)
-                            .foregroundColor(AppColors.textSecondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, AppSpacing.lg)
-                    }
 
                     // Type-specific content
                     detailContent
@@ -106,20 +96,6 @@ struct AlertDetailView: View {
             AlertDestinationRow(destination: destination) {
                 onOpen(destination)
             }
-        }
-    }
-
-    // MARK: - Header Icon
-
-    private var headerIcon: some View {
-        ZStack {
-            Circle()
-                .fill(alert.iconColor.opacity(0.15))
-                .frame(width: 72, height: 72)
-
-            Image(systemName: alert.iconName)
-                .font(AppTypography.iconDisplay).fontWeight(.semibold)
-                .foregroundColor(alert.iconColor)
         }
     }
 

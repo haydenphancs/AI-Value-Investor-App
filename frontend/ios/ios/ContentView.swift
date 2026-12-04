@@ -267,12 +267,13 @@ struct ContentView: View {
         #endif
     }
 
-    /// Present a tapped push — its DETAIL, or for a report the REPORT itself — taking down
-    /// whatever is on screen first.
+    /// Present a tapped push — its DETAIL, or for a report the REPORT itself, or for an earnings
+    /// result its LIVE RESULTS — taking down whatever is on screen first.
     ///
     /// A report skips the detail by request (`AlertDestination.directDestination`, which the
     /// Alerts rows read too): it opens straight into the same destination cover the detail's
-    /// "Read the full report" row would have used. Opening it IS reading it, so it is marked read
+    /// "Read the full report" row would have used. An earnings result does the same with its
+    /// "See live results" row (owner 2026-12-03, `AlertDestination.liveResultsDestination`). Opening it IS reading it, so it is marked read
     /// by the payload's `dedup_key`, as an Alerts row marks itself read on tap.
     ///
     /// A sheet or cover cannot present while another view's is up; SwiftUI QUEUES it instead
@@ -288,6 +289,7 @@ struct ContentView: View {
     /// Nothing presented (the cold launch, the common case): present at once, no teardown.
     private func presentTappedPush(_ pushed: PushedNotification) {
         let direct = AlertDestination.directDestination(for: pushed.event)
+            ?? AlertDestination.liveResultsDestination(for: pushed.event)
         if direct != nil {
             Task {
                 await NotificationInboxViewModel.shared.markReadFromNotificationAction(

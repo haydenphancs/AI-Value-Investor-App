@@ -523,6 +523,27 @@ enum AppAlert: Identifiable {
         }
     }
 
+    /// The line under the title of the alert's own sheet (`AlertDetailView`).
+    ///
+    /// Owner 2026-12-03: once a report's results are in, the sheet reads only "CRM reported DEC 2,
+    /// 2026" — the results card right below already shows every figure, so repeating "Revenue
+    /// $11.6B vs $11.5B est · EPS …" here said everything twice. The Tracking and Activity ROWS keep
+    /// `description` and its figures (`AlertCardView`): a row has no card below it.
+    ///
+    /// "Results in" means a figure is shown or held (`hasResults`, `*Checking`), or the report
+    /// reads `reported`. An `awaiting` report with nothing held keeps its "results aren't in yet":
+    /// "reported" would claim results that may not exist. Every other alert, and every other
+    /// state, reads `description`.
+    var sheetDescription: String {
+        guard case .earnings(let data) = self else { return description }
+        let resultsIn: Bool = data.hasResults || data.epsChecking || data.revenueChecking
+        guard EarningsLiveDates.hasReported(data.status, resultsIn: resultsIn) else {
+            return description
+        }
+        return EarningsLiveDates.reportedLine(ticker: data.ticker, reportDate: data.reportDate,
+                                              month: data.month, day: data.day)
+    }
+
     /// Is this something that HASN'T happened yet?
     ///
     /// Splits the digest across the Alerts tab's two sections. `.earnings` and `.market`

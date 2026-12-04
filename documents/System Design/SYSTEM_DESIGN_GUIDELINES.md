@@ -208,7 +208,10 @@ throttle, parks every ticker for SEC's Retry-After. The same service is a new **
 2026-11-19, the owner's pick on a replay of 34 stored releases; no thinking budget, never cached, and
 temperature 0, which 3.x models ignore), whose answer is data only: a figure reaches a user only as the
 number printed in a quote verified against the release, and the outlook only as that quote, never
-in the model's words.
+in the model's words (its guide figures likewise only as numbers code read from verified spans).
+Since 2026-12-03 a report may make ONE more such call and two more EDGAR reads (`get_submissions`
+after a restart, `get_filing_document`) for the company's PREVIOUS release, whose guide tags this
+one's as raised or lowered.
 
 And `apple_id` (Sign in with Apple's REST API, 2026-11-26, SOC-04): `/auth/token` to exchange the
 single-use authorization code an app ≥ 1.04 sends with `/auth/oauth`, and `/auth/revoke` at account
@@ -6428,7 +6431,29 @@ of a sentence, the rows or headings of a table (a guide's Current and Prior colu
 quote that runs on past its full stop into a heading or a row, or a sentence that only points at
 figures or does not look ahead with one (`_outlook_problem`). The word lists behind these rules
 cannot be whole, so a few shapes still pass or are refused wrongly (the rules' docstrings list
-them). Anything else is dropped and logged with its reason, never with the release text
+them). **The guide as numbers (2026-12-03, migration 217).** Beside that sentence the same answer
+now carries `guidance_rows`: next-quarter and full-year revenue and EPS, which the sheet shows as a
+four-line table (owner: "keep it very simple! only use the important numbers"). The model only
+names a metric and a period from closed lists and points at three verbatim spans (the line, its
+low and its high); code checks each span against the release, reads the numbers itself, and keeps
+a row only when it passes every check of `verify_guidance_rows`: the label names the metric, the
+basis its words name (GAAP / non-GAAP) agrees with the row, a two-column table cell sits under its
+own column header, a loss is never read as a profit, one end of a printed range is never taken for
+a single-figure guide, nor is a figure printed with its band ("$11,100 +/- $500", "plus or minus
+3%"; the 2026-12-03 replay over 37 real releases found three shown as one exact figure), and each end lies in a band measured against this quarter's own verified
+actual (next quarter 0.6–1.6× revenue, 0.4–2× adjusted EPS; full year 2.4–6× revenue, 2–8× EPS).
+Each tag compares with the company's PREVIOUS results release (`find_prior_release`: the newest
+Item 2.02 8-K 45–200 days before, 135 for a fiscal Q1 so last year's guide is never the yardstick),
+read once per report with the same checks, after this report's own figures and never ahead of
+them (usage tag `earnings_live_extract_prior`, at most three tries, also queued after a restart).
+`outlook_change`: next-quarter rows and a fiscal Q4's full-year rows are `new`; otherwise the
+midpoint against the prior full-year row of the SAME basis, more than `OUTLOOK_SAME_BAND` (0.1%)
+up is `raised`, down `lowered`, else `maintained`; no prior row, a failed read, or a move past
+`OUTLOOK_MAX_MOVE` (15%, likelier a column mix-up than a guide) is no tag. Both lists ride in
+`earnings_filing_cache` (`guidance_rows`, `prior_guidance_rows`, `prior_accession`), read lossily
+(`guide_rows_from`), and `EarningsLiveResponse.outlook` carries the rows with labels written by
+code ("FY '27 revenue"). The sentence (`guidance`) stays for older builds and the push. The table is behind `EARNINGS_LIVE_OUTLOOK_TABLE_ENABLED`, ON by default since the replay over 37 real releases
+found no wrong figure in 57 rows (owner 2026-12-03: "Turn it on"; before it, "Yes, switch + replay"): off, `outlook` is None, the app shows the sentence as before, and no previous release is read (`has_prior_waiting` / `_maybe_read_prior`); this release's rows are still read and stored and a prior still queued, so turning it on tags the reports already read with no restart. Anything else is dropped and logged with its reason, never with the release text
 (`EARNINGS_LIVE_FILING sym=… day=… acc=… accepted=… revenue=ok|not_verbatim|value_mismatch|…`;
 `verify_extraction` lists the reasons, and a currency other than USD refuses the whole answer).
 SEC's `acceptanceDateTime` is UTC, as its "Z" says (30 real Item 2.02 filings either side of the

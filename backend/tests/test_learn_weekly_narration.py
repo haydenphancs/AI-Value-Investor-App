@@ -1440,6 +1440,30 @@ async def test_a_failed_job_past_the_cutoff_fails_the_piece_and_alerts(fake, ale
 
 
 @pytest.mark.asyncio
+async def test_the_round_cap_counts_only_the_rounds_of_this_script(fake, alerts):
+    """A rebuild keeps the piece and its failed jobs (2026-12-04, W49: two rounds failed on the OLD
+    draft). Those never count against the NEW draft's rounds: its first transient failure opens the
+    next round instead of failing the piece."""
+    piece, first = _media_pending(fake)
+    second = _enqueue_sync(fake, piece, ARTICLE, round=2)
+    for j in (first, second):
+        fake.row(ledger.JOBS, j["id"])["status"] = c.JOB_FAILED
+    rebuilt = copy.deepcopy(ARTICLE)
+    rebuilt["title"] = "How AI Data Centres Really Get Built"
+    third = _enqueue_sync(fake, piece, rebuilt, round=3)
+    assert third["script_sha256"] != first["script_sha256"]
+    fake.row(ledger.PIECES, piece["id"]).update({"draft": rebuilt, "draft_sha256": narration.draft_sha256(rebuilt),
+                                                  "narration_job_id": third["id"]})
+    wire, claim, out = await _fail_twice(fake, NOW)
+    assert wire["id"] == third["id"] and out["status"] == c.JOB_FAILED
+    prow = fake.row(ledger.PIECES, piece["id"])
+    jobs = ledger.list_jobs_sync(piece["id"], sb=fake)
+    assert prow["status"] == c.MEDIA_PENDING and alerts.calls == []
+    assert [(j["round"], j["status"]) for j in jobs][-1] == (4, c.JOB_QUEUED)
+    assert jobs[-1]["script_sha256"] == third["script_sha256"]
+
+
+@pytest.mark.asyncio
 async def test_rounds_are_bounded_in_count_too(fake, alerts):
     piece, _ = _media_pending(fake)
     for _ in range(narration.MAX_AUTO_FAILED_ROUNDS):

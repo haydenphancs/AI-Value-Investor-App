@@ -27,10 +27,13 @@ catalog's longest block, 93 words, fits — but not a block dense with figures: 
   2. The per-call gate (`block_gate`): ≥ TRUNCATION_SECONDS raw, or outside WPS_BAND spoken words per
      raw second (a skipped clause, a run-on, a stall) → rendered once more with seed +
      RERENDER_SEED_OFFSET. A TRUNCATED call of two or more sentences is re-rendered as two halves
-     instead (a new seed cannot make the same text fit), and a TOO-FAST call as shorter calls
-     (`fast_split`: whole sentences, then clauses of one long sentence, ≤ FAST_SPLIT_SECONDS each —
-     a long call speaks fast, and the render is seeded, so a new seed alone moved W49's block 23 only
-     from 3.99 to 3.68 w/s). Failing again, the job fails with `block_gate` naming the block.
+     instead (a new seed cannot make the same text fit). A call whose same-text re-render is STILL
+     too fast is then re-rendered as shorter calls (`fast_split`: whole sentences, then clauses of
+     one long sentence, ≤ FAST_SPLIT_SECONDS each — a long call speaks fast, and the render is
+     seeded, so a new seed alone moved W49's block 23 only from 3.99 to 3.68 w/s), each tried with
+     up to two seeds (SPLIT_SEED_OFFSETS). The re-seed comes FIRST: it passes most too-fast calls
+     (W49's block 4) and keeps every v2-passed block's calls and audio. Failing again, the job fails with
+     `block_gate` naming the block.
 Words are SPOKEN words (`timings.spoken_word_count`): counting whitespace tokens would fail an honest
 figure-dense block for being slow.
 
@@ -79,9 +82,13 @@ logger = logging.getLogger("learn_narrator.chatterbox")
 #: reported with every job). It is also the saved blocks' key (`load_block`): a block saved under
 #: another version is rendered again, never stitched into this one's assembly.
 #: v2 (2026-11-01): the tempo plan counts SPOKEN words and atempo is capped at ATEMPO_RANGE.
-#: v3 (2026-12-04): a too-fast call is re-rendered as shorter calls (`fast_split`); every call that
-#: passes the gate first time renders exactly as in v2.
-PIPELINE_VERSION = "chatterbox-0.1.7/block/aac96k/v3"
+#: v3 (2026-12-04, live ~20 min): a too-fast call was re-rendered as shorter calls INSTEAD of the
+#: same-text re-seed — a regression: W49's block 4 (3.89 w/s first) had passed v2 on that re-seed, and
+#: its v3 split part ran 3.63, failing the piece.
+#: v4 (2026-12-04): v2's ladder, unchanged (every block v2 passed gets the same calls and audio); only
+#: when the same-text re-seed ALSO runs too fast is the call re-rendered as shorter calls
+#: (`fast_split`), each with SPLIT_SEED_OFFSETS' seeds.
+PIPELINE_VERSION = "chatterbox-0.1.7/block/aac96k/v4"
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 REF_NAME = "caydex_voice_achird_v2"
@@ -119,14 +126,19 @@ SHORT_WPS_BAND: Tuple[float, float] = (0.9, 5.0)
 #: (~128 spoken words) is split. A slower render that still truncates is split reactively (`halves`).
 SPLIT_ESTIMATE_SECONDS = 38.0
 NATURAL_WPS = 3.0
-#: A call that renders TOO FAST (above its band's top) is re-rendered as SHORTER calls (`fast_split`)
-#: instead of the same text with another seed: a Chatterbox call speaks faster the longer it is.
-#: Measured 2026-12-04 on the 350 blocks of the 7 READY narrator jobs (raw_seconds per block): no call
-#: of ≤ 50 spoken words ran above 3.47 w/s; only 50+ reached 3.57. W45 (2026-11-06) and W49
-#: (2026-12-04) each failed a figure-dense block voiced as one 45-98-word call at 3.7-4.0 w/s, the
-#: same numbers on every seeded retry. 12 s ≈ 36 spoken words at NATURAL_WPS — W49's block 23
-#: (98 spoken words, 3 sentences) is voiced as calls of 32, 31 and 35.
+#: The budget of `fast_split`, the LAST rung (pipeline v4): a call whose same-text re-seed is STILL too
+#: fast is re-rendered as shorter calls — never instead of the re-seed (v3 did, and failed W49's block
+#: 4, which the re-seed passes). History (2026-12-04, the 350 blocks of the 7 READY jobs + W45/W49):
+#: the re-seed passed every too-fast first render but two figure-dense 45-98-word calls (W45, W49's
+#: block 23 at 3.99 then 3.68 w/s); among PASSING calls none of ≤ 50 spoken words ran above 3.47 w/s,
+#: but a first render of 38-49 words did fail, and a 17-word split part ran 3.63 — so shorter calls
+#: raise the odds without guaranteeing a pass; their own pass rate is not measured yet. 12 s ≈ 36
+#: spoken words at NATURAL_WPS — W49's block 23 (98 spoken words, 3 sentences) is cut 32 / 31 / 35.
 FAST_SPLIT_SECONDS = 12.0
+#: The seeds of a `fast_split` re-render: part k of a call seeded S is tried with S + offset +
+#: CALL_SEED_STRIDE * k for each offset in turn, stopping at the first that passes. Short calls are
+#: cheap, and a short call can run fast too (W49's block 4 split part: 17 words at 3.63 w/s).
+SPLIT_SEED_OFFSETS: Tuple[int, ...] = (2 * RERENDER_SEED_OFFSET, 3 * RERENDER_SEED_OFFSET)
 #: A clause piece of fewer spoken words than this joins its neighbour (`_clause_atoms`).
 MIN_CLAUSE_WORDS = 4
 #: The tempo pass's bounds (pipeline v2; v1 and the script allowed 0.5–2.0). Chosen from the same 23
@@ -417,14 +429,9 @@ def _render_call(i: int, text: str, seed: int, synth: Callable[[str, int], Tuple
     if reason is None:
         return [Call(text, seed, int(samples), spoken, audio=audio)]
     retry = seed + RERENDER_SEED_OFFSET
-    if split and samples / sr >= TRUNCATION_SECONDS:
-        parts, how = halves(text), "as two halves "
-    elif split and too_fast(spoken, samples / sr):
-        parts = fast_split(text)
-        how = f"as {len(parts)} shorter calls "
-    else:
-        parts, how = [text], ""
-    progress(f"block {i}: {reason} — re-rendering {how if len(parts) > 1 else ''}with seed {retry}")
+    # v2's ladder, unchanged: a truncated call as two halves, anything else the same text re-seeded.
+    parts = halves(text) if split and samples / sr >= TRUNCATION_SECONDS else [text]
+    progress(f"block {i}: {reason} — re-rendering {'as two halves ' if len(parts) > 1 else ''}with seed {retry}")
     out = []
     for k, part in enumerate(parts):
         sp = max(1, tm.spoken_word_count(part))
@@ -432,8 +439,41 @@ def _render_call(i: int, text: str, seed: int, synth: Callable[[str, int], Tuple
         a, n = synth(part, s)
         again = gate(sp, n / sr)
         if again:
+            if len(parts) == 1 and split and too_fast(sp, n / sr):
+                return _render_fast_split(i, text, seed, synth, gate, sr, progress,
+                                          first_reason=reason, reseed_reason=again)
             raise BlockGateFailed(i, f"{again} (also on the first render: {reason})")
         out.append(Call(part, s, int(n), sp, rerendered=True, first_reason=reason, audio=a))
+    return out
+
+
+def _render_fast_split(i: int, text: str, seed: int, synth: Callable[[str, int], Tuple[Any, int]],
+                       gate: Callable[[int, float], Optional[str]], sr: int,
+                       progress: Callable[[str], None], *, first_reason: str, reseed_reason: str) -> List[Call]:
+    """The last rung (pipeline v4): a call that failed its first render (any reason but truncation, which
+    takes `halves`) and whose same-text re-seed then ran TOO FAST, voiced as `fast_split`'s shorter
+    calls, part k tried with seed + o + CALL_SEED_STRIDE * k for each o in SPLIT_SEED_OFFSETS until one
+    passes. Nothing to cut → the block fails exactly as in v2."""
+    parts = fast_split(text)
+    if len(parts) < 2:                       # v2's failure, word for word
+        raise BlockGateFailed(i, f"{reseed_reason} (also on the first render: {first_reason})")
+    progress(f"block {i}: same-text re-render too fast ({reseed_reason}) — re-rendering as {len(parts)} shorter calls")
+    out = []
+    for k, part in enumerate(parts):
+        sp = max(1, tm.spoken_word_count(part))
+        tried = []
+        for o in SPLIT_SEED_OFFSETS:
+            s = seed + o + CALL_SEED_STRIDE * k
+            a, n = synth(part, s)
+            again = gate(sp, n / sr)
+            if again is None:
+                out.append(Call(part, s, int(n), sp, rerendered=True, first_reason=first_reason, audio=a))
+                break
+            tried.append(f"seed {s}: {again}")
+        else:
+            raise BlockGateFailed(i, f"shorter call {k + 1}/{len(parts)} failed ({'; '.join(tried)}) "
+                                     f"(also on the first render: {first_reason}; same-text re-render: "
+                                     f"{reseed_reason})")
     return out
 
 

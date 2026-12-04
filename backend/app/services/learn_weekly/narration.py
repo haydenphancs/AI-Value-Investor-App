@@ -174,10 +174,13 @@ MAX_SILENCE_SECONDS = 6.0
 #: a 2-decimal rounding, which can overlap the previous block by a hair without anything being wrong.
 ORDER_EPSILON_SECONDS = 0.02
 
-#: Failed narration rounds per piece after which an automatic re-round stops (the piece fails with
-#: an alert). The catch-up cut-off bounds rounds in TIME; this bounds them in COUNT, because a
-#: deterministic failure (a block the engine cannot render) would otherwise re-render every cron
-#: tick until the cut-off — ≈ 2 failures × 20 min per round for up to ~9 h.
+#: Failed narration rounds OF ONE SCRIPT (`script_sha256`) after which an automatic re-round stops
+#: (the piece fails with an alert). The catch-up cut-off bounds rounds in TIME; this bounds them in
+#: COUNT, because a deterministic failure (a block the engine cannot render) would otherwise
+#: re-render every cron tick until the cut-off — ≈ 2 failures × 20 min per round for up to ~9 h.
+#: Counted per script, never per piece (2026-12-04): `learn_weekly_rebuild.py` keeps the piece and its
+#: failed jobs, so a per-piece count left W49's rebuilt draft — two rounds already failed on the OLD
+#: text — with no retry at all after one transient failure (an OOM kill, a lost lease).
 MAX_AUTO_FAILED_ROUNDS = 3
 
 #: Piece statuses after which no narration can ever be wanted: a job of such a piece is cancelled at
@@ -1310,7 +1313,9 @@ async def after_job_failed(job: Mapping[str, Any], *, now: Optional[datetime] = 
         words = None   # catch_up_cutoff assumes the longest Deep Dive (fail-safe) for junk
     hold = _parse_ts(piece.get("hold_until"))
     jobs = await ledger.list_jobs(piece["id"])
-    failed_rounds = sum(1 for j in jobs if j.get("status") == c.JOB_FAILED)
+    script = job.get("script_sha256")       # None (never written so) → the old per-piece count, fail-safe
+    failed_rounds = sum(1 for j in jobs if j.get("status") == c.JOB_FAILED
+                        and (script is None or j.get("script_sha256") == script))
     code = c.fail_code_of(job.get("error"))
     alert: Optional[str] = None
     if hold is None:

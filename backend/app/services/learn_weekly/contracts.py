@@ -100,8 +100,11 @@ JOB_LEASE_SECONDS = 600
 #: code here: a block's calls are seeded (SEED + i, re-render seed + 1000), so the same job renders the
 #: same block audio and fails the same gate. On 2026-12-04 the W49 Deep Dive failed block 23 at 3.99,
 #: then 3.68 w/s, identical on all three renders of two rounds (~45 min of 4 vCPU each), and W45 did the
-#: same on 2026-11-06. A worker that re-renders such a call differently (pipeline v3's `fast_split`)
+#: same on 2026-11-06. A worker that re-renders such a call differently (pipeline v4's `fast_split`)
 #: still fails it the same way on every retry of one job, so the alert ("fix the cause") comes at once.
+#: A worker deployed AFTER a piece failed this way cannot rescue that piece: the server cannot tell
+#: worker versions apart (the job's `pipeline_version` is the server's contract), so the piece fails
+#: for good and only `scripts/learn_weekly_rebuild.py` (a new draft) brings it back.
 DETERMINISTIC_FAIL_CODES = frozenset({"voice_out_of_band", "timings_invalid", "block_gate"})
 
 

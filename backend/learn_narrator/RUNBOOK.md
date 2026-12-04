@@ -178,7 +178,7 @@ Exit codes: `0` done / nothing to do / job no longer ours, `1` the job failed (r
 server) or the API failed, `2` configuration or credentials (wrong token → 401/403).
 
 Failure codes the worker reports (`/fail`): `block_gate` (a block truncated at Chatterbox's 40 s cap
-or outside the words/s band twice), `timings_invalid` (the read-along table would be refused),
+or outside the words/s band after its re-render ladder), `timings_invalid` (the read-along table would be refused),
 `voice_out_of_band` (the file is not the expected voice — the render is deterministic, so a retry of
 the same text fails the same way; on 2026-10-30 a 12,888 B/s file failed only the old 12.8k ceiling,
 raised to 14k: this image's ffmpeg 5.1 encodes 96k higher than the local catalog), `weights_missing`, `voice_unsupported`,
@@ -199,9 +199,11 @@ aligner runs fixed weights over those bytes. So a failure judged on the FINISHED
 exactly on a retry of the same job. On 2026-10-30 one Deep Dive was rendered three times for the same
 file (12,888 B/s over the old 12.8k ceiling, then 12,887), ~1.5 h of 4 vCPU each.
 
-`voice_out_of_band` and `timings_invalid` are those codes. The one list is `DETERMINISTIC_FAIL_CODES`
-in `app/services/learn_weekly/contracts.py` (the server's); a worker test pins both to the worker's
-own finished-file checks, so renaming a code on one side fails the build. For either code the server:
+`voice_out_of_band` and `timings_invalid` are those codes, and `block_gate` (since 2026-12-04: judged
+per call, not on the finished file, but every call is seeded, so it repeats exactly too). The one list
+is `DETERMINISTIC_FAIL_CODES` in `app/services/learn_weekly/contracts.py` (the server's); a worker test
+pins the first two to the worker's own finished-file checks and `block_gate` to the child's typed gate,
+so renaming a code on one side fails the build. For any of them the server:
 
 * fails the job at its FIRST report — no second attempt;
 * queues no automatic round that would ask for the same render (same engine, script, voice and
@@ -223,8 +225,10 @@ When the alert fires:
    way yet to re-narrate the SAME draft once a piece has failed.
 
 Every other code — `render_oom`, `render_part_oom`, `render_timeout`, `upload_failed`, `api_error`,
-`worker_error`, `block_gate`, an asset mismatch at `/complete`, … — keeps the retry path above.
-`block_gate` is seeded too, but it is not judged on the finished file and stays retried for now.
+`worker_error`, an asset mismatch at `/complete`, … — keeps the retry path above.
+`block_gate` is in the deterministic set too (2026-12-04): every call is seeded, so a retry of the same job
+fails the same block the same way (W49's block 23 did, three renders in a row). Fix the cause (the worker's
+re-render ladder, or the text), then rebuild as above.
 
 ### Chatterbox renders in parts (2026-10-24)
 
@@ -264,9 +268,11 @@ renders, the voice speaks ≈182 spoken wpm, so a normal render is slowed to ≈
 * A tempo the pace wants outside 0.80–1.10 is applied at the bound and recorded in the job's
   `checks.worker.worker` (`atempo_wanted`, `atempo_clamped`; the render logs "tempo clamped" at WARNING).
   The file then lands off-target and the pace band decides.
-* `PIPELINE_VERSION` is `chatterbox-0.1.7/block/aac96k/v3` (2026-12-04: a too-fast call is re-rendered as
-  shorter calls, `fast_split`; v2 changed the assembly): a block saved under an older version (`parts/`) is
-  rendered again, never stitched into a v3 file. The server's `narration.PIPELINE_VERSION` ("learn-narration/v1",
+* `PIPELINE_VERSION` is `chatterbox-0.1.7/block/aac96k/v4` (2026-12-04: a call whose same-text re-seed is
+  STILL too fast is re-rendered as shorter calls, `fast_split`, two seeds each; v3, live ~20 min that day,
+  split BEFORE the re-seed and failed W49's block 4, which v2 had passed — never reorder the ladder; v2
+  changed the assembly): a block saved under an older version (`parts/`) is rendered again, never stitched
+  into a v4 file. The server's `narration.PIPELINE_VERSION` ("learn-narration/v1",
   the job contract: blocks, split, timing shape) did NOT change — the worker echoes the job's own value,
   so a queued job is accepted from either worker. A v1 worker's figure-dense render still fails the web's
   pace band, which is the point.

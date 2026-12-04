@@ -854,6 +854,22 @@ def _fast_once(seed: int, text: str, calls: List[tuple], *, wps: float = 3.99, a
     return synth
 
 
+#: W49's block 4, verbatim: plain prose, 46 spoken words. Its first render ran 3.89 w/s; v2's same-text
+#: re-seed passed it, while pipeline v3 (live ~20 min on 2026-12-04) split it instead and its first part
+#: ran 3.63 — the regression that failed the W49 piece. v4 re-seeds first again.
+W49_BLOCK_4 = ("A copy of the press release was furnished with the filing as Exhibit 99.1. On December 1, 2026, "
+               "then, two documents reached the public record together: the short filing that announces the "
+               "event, and the exhibit that carries the full release.")
+
+
+def _rated(calls: List[tuple], rates: Dict[int, float], default: float = 3.0):
+    """synth: a call seeded s renders at rates[s] spoken words/s, every other one at `default`."""
+    def synth(t: str, s: int):
+        calls.append((t, s))
+        return f"audio@{s}", int(cb.SR * tm.spoken_word_count(t) / rates.get(s, default))
+    return synth
+
+
 def test_w49_block_23_fails_the_gate_as_one_call_and_splits_into_its_three_sentences():
     assert tm.spoken_word_count(W49_BLOCK_23) == 98
     assert cb.call_groups(W49_BLOCK_23) == [W49_BLOCK_23]                  # one call on the first pass
@@ -863,14 +879,29 @@ def test_w49_block_23_fails_the_gate_as_one_call_and_splits_into_its_three_sente
     assert [tm.spoken_word_count(p) for p in parts] == [32, 31, 35]
 
 
-def test_a_too_fast_block_is_rerendered_as_shorter_calls_with_the_rerender_seeds():
+def test_w49_block_4_a_too_fast_call_whose_reseed_passes_renders_exactly_as_v2():
+    """The v3 regression, pinned: the same-text re-seed comes FIRST, so a block v2 passed on it is
+    rendered by the same two calls — never split."""
+    calls: List[tuple] = []
+    seed = cb.SEED + 4
+    assert tm.spoken_word_count(W49_BLOCK_4) == 46 and len(cb.fast_split(W49_BLOCK_4)) > 1
+    out = cb.render_blocks([{"i": 4, "text": W49_BLOCK_4}], _rated(calls, {seed: 3.89}))
+    retry = seed + cb.RERENDER_SEED_OFFSET
+    assert calls == [(W49_BLOCK_4, seed), (W49_BLOCK_4, retry)]
+    (c,) = out[0].calls
+    assert (c.text, c.seed, c.audio, c.rerendered) == (W49_BLOCK_4, retry, f"audio@{retry}", True)
+    assert "3.89 spoken words/s" in c.first_reason
+
+
+def test_a_call_still_too_fast_after_its_reseed_is_rerendered_as_shorter_calls():
     calls: List[tuple] = []
     seed = cb.SEED + 23
-    out = cb.render_blocks([{"i": 23, "text": W49_BLOCK_23}], _fast_once(seed, W49_BLOCK_23, calls))
     retry = seed + cb.RERENDER_SEED_OFFSET
+    out = cb.render_blocks([{"i": 23, "text": W49_BLOCK_23}], _rated(calls, {seed: 3.99, retry: 3.68}))
     parts = cb.fast_split(W49_BLOCK_23)
-    assert calls[0] == (W49_BLOCK_23, seed)
-    assert calls[1:] == [(p, retry + k * cb.CALL_SEED_STRIDE) for k, p in enumerate(parts)]
+    first_split = seed + cb.SPLIT_SEED_OFFSETS[0]
+    assert calls[:2] == [(W49_BLOCK_23, seed), (W49_BLOCK_23, retry)]
+    assert calls[2:] == [(p, first_split + k * cb.CALL_SEED_STRIDE) for k, p in enumerate(parts)]
     b = out[0]
     assert [c.text for c in b.calls] == parts and all(c.rerendered for c in b.calls)
     assert " ".join(c.text for c in b.calls).split() == W49_BLOCK_23.split()     # no word lost or moved
@@ -878,14 +909,52 @@ def test_a_too_fast_block_is_rerendered_as_shorter_calls_with_the_rerender_seeds
     assert "3.99 spoken words/s" in b.first_reason
 
 
-def test_a_split_part_that_is_still_too_fast_fails_the_block_naming_both_renders():
+def test_the_split_seeds_are_pinned():
+    """Literal values, never read back from the module: a seed change re-renders every split block
+    differently, which is a pipeline-version change."""
+    assert cb.SPLIT_SEED_OFFSETS == (2000, 3000)
+    assert (cb.RERENDER_SEED_OFFSET, cb.CALL_SEED_STRIDE) == (1000, 100_000)
+
+
+def test_a_shorter_call_that_runs_fast_gets_its_second_seed():
     calls: List[tuple] = []
     seed = cb.SEED + 23
+    retry = seed + cb.RERENDER_SEED_OFFSET
+    o1, o2 = cb.SPLIT_SEED_OFFSETS
+    part1 = seed + o1 + cb.CALL_SEED_STRIDE          # the second shorter call's first seed
+    out = cb.render_blocks([{"i": 23, "text": W49_BLOCK_23}],
+                           _rated(calls, {seed: 3.99, retry: 3.68, part1: 3.63}))
+    parts = cb.fast_split(W49_BLOCK_23)
+    assert calls[2:] == [(parts[0], seed + o1), (parts[1], part1), (parts[1], seed + o2 + cb.CALL_SEED_STRIDE),
+                         (parts[2], seed + o1 + 2 * cb.CALL_SEED_STRIDE)]
+    assert [c.seed for c in out[0].calls] == [seed + o1, seed + o2 + cb.CALL_SEED_STRIDE,
+                                               seed + o1 + 2 * cb.CALL_SEED_STRIDE]
+
+
+def test_a_shorter_call_that_fails_both_seeds_fails_the_block_naming_every_render():
+    calls: List[tuple] = []
+    seed = cb.SEED + 23
+    retry = seed + cb.RERENDER_SEED_OFFSET
+    o1, o2 = cb.SPLIT_SEED_OFFSETS
     with pytest.raises(cb.BlockGateFailed) as e:
-        cb.render_blocks([{"i": 23, "text": W49_BLOCK_23}], _fast_once(seed, W49_BLOCK_23, calls, again=3.9))
+        cb.render_blocks([{"i": 23, "text": W49_BLOCK_23}],
+                         _rated(calls, {seed: 3.99, retry: 3.68, seed + o1: 3.9, seed + o2: 3.7}))
     assert e.value.i == 23
-    assert "3.90 spoken words/s" in e.value.reason and "also on the first render: 3.99" in e.value.reason
-    assert len(calls) == 2                       # stops at the first part that fails
+    r = e.value.reason
+    assert "shorter call 1/3" in r and "3.90 spoken words/s" in r and "3.70 spoken words/s" in r
+    assert "also on the first render: 3.99" in r and "same-text re-render: 3.68" in r
+    assert len(calls) == 4                       # stops at the first shorter call that fails both seeds
+
+
+def test_a_too_fast_call_whose_reseed_runs_too_slow_fails_as_in_v2_never_split():
+    calls: List[tuple] = []
+    seed = cb.SEED + 4
+    retry = seed + cb.RERENDER_SEED_OFFSET
+    assert len(cb.fast_split(W49_BLOCK_4)) > 1 and 46 / 1.5 < cb.TRUNCATION_SECONDS
+    with pytest.raises(cb.BlockGateFailed) as e:
+        cb.render_blocks([{"i": 4, "text": W49_BLOCK_4}], _rated(calls, {seed: 3.89, retry: 1.5}))
+    assert calls == [(W49_BLOCK_4, seed), (W49_BLOCK_4, retry)]
+    assert e.value.reason.startswith("1.50 spoken words/s") and "also on the first render: 3.89" in e.value.reason
 
 
 def test_a_too_fast_single_long_sentence_is_cut_at_clauses_never_inside_a_date_or_figure():
@@ -926,13 +995,17 @@ def test_a_tiny_sentence_is_never_its_own_rerender_call():
     assert cb.fast_split("Why not.") == ["Why not."]
 
 
-def test_a_too_fast_short_call_with_nothing_to_cut_keeps_the_same_text_reseed():
+def test_a_too_fast_short_call_with_nothing_to_cut_fails_as_in_v2():
     text = "Revenue rose to $4.5 billion in 2025."
     calls: List[tuple] = []
     seed = cb.SEED
-    cb.render_blocks([{"i": 0, "text": text}], _fast_once(seed, text, calls, wps=6.0))
+    retry = seed + cb.RERENDER_SEED_OFFSET
     assert cb.fast_split(text) == [text]
-    assert calls == [(text, seed), (text, seed + cb.RERENDER_SEED_OFFSET)]
+    with pytest.raises(cb.BlockGateFailed) as e:
+        cb.render_blocks([{"i": 0, "text": text}], _rated(calls, {seed: 6.0, retry: 5.5}))
+    assert calls == [(text, seed), (text, retry)]
+    sp = tm.spoken_word_count(text)
+    assert e.value.reason == f"{cb.block_gate(sp, sp / 5.5)} (also on the first render: {cb.block_gate(sp, sp / 6.0)})"
 
 
 def test_a_too_slow_call_is_still_reseeded_whole_never_split():
@@ -989,6 +1062,87 @@ def test_fast_split_fuzz_conserves_words_and_respects_the_budget_where_a_cut_exi
             if len(tm.split_sentences(p)) > 1 and all(cb.estimate_seconds(x) <= cb.FAST_SPLIT_SECONDS
                                                       for x in tm.split_sentences(p)):
                 assert cb.estimate_seconds(p) <= cb.FAST_SPLIT_SECONDS + cb.SHORT_CALL_WORDS / cb.NATURAL_WPS
+
+
+def _v2_render_call(i, text, seed, synth, gate, sr, split, progress):
+    """Pipeline v2's `_render_call`, verbatim (git 6120daf4) — the reference v4 must equal wherever v2
+    returned audio."""
+    spoken = max(1, tm.spoken_word_count(text))
+    audio, samples = synth(text, seed)
+    reason = gate(spoken, samples / sr)
+    if reason is None:
+        return [cb.Call(text, seed, int(samples), spoken, audio=audio)]
+    retry = seed + cb.RERENDER_SEED_OFFSET
+    parts = cb.halves(text) if (split and samples / sr >= cb.TRUNCATION_SECONDS) else [text]
+    out = []
+    for k, part in enumerate(parts):
+        sp = max(1, tm.spoken_word_count(part))
+        s = retry + cb.CALL_SEED_STRIDE * k
+        a, n = synth(part, s)
+        again = gate(sp, n / sr)
+        if again:
+            raise cb.BlockGateFailed(i, f"{again} (also on the first render: {reason})")
+        out.append(cb.Call(part, s, int(n), sp, rerendered=True, first_reason=reason, audio=a))
+    return out
+
+
+@pytest.mark.parametrize("split", [True, False])
+def test_v4_renders_every_block_v2_passed_byte_for_byte(split):
+    """Fuzz the gate outcome of every call (in band, too fast, too slow, truncated): wherever v2 returns
+    audio, v4 makes the SAME synth calls and returns the same calls; wherever v2 fails, v4 fails with
+    v2's reason or returns only after v2's two renders, through split seeds alone."""
+    import random
+
+    rng = random.Random(20261204 + split)
+    texts = [W49_BLOCK_4, W49_BLOCK_23, W49_BLOCK_50, "Revenue rose to $4.5 billion in 2025.", "Two Identical Engines"]
+    outcomes = [3.0, 2.4, 3.3, 3.9, 4.4, 1.4, "trunc"]
+    split_seen = 0
+    for _ in range(600):
+        text = rng.choice(texts)
+        table: Dict[int, Any] = {}
+
+        def synth(t, s, _table=table):
+            if s not in _table:
+                _table[s] = rng.choice(outcomes)
+            o = _table[s]
+            sp = tm.spoken_word_count(t)
+            n = int(cb.SR * (cb.TRUNCATION_SECONDS + 0.4)) if o == "trunc" else int(cb.SR * sp / o)
+            return f"audio@{s}:{t[:12]}", n
+
+        seed = cb.SEED + rng.randint(0, 70)
+        v2_calls: List[tuple] = []
+        v4_calls: List[tuple] = []
+
+        def rec(log):
+            return lambda t, s: (log.append((t, s)), synth(t, s))[1]
+
+        try:
+            want = _v2_render_call(1, text, seed, rec(v2_calls), cb.block_gate, cb.SR, split, lambda m: None)
+        except cb.BlockGateFailed as e:
+            want = e
+        try:
+            got = cb._render_call(1, text, seed, rec(v4_calls), cb.block_gate, cb.SR, split, lambda m: None)
+        except cb.BlockGateFailed as e:
+            got = e
+        if isinstance(want, list):
+            assert got == want and v4_calls == v2_calls
+        else:
+            assert v4_calls[:len(v2_calls)] == v2_calls
+            extra = {(s - seed) % cb.CALL_SEED_STRIDE for _t, s in v4_calls[len(v2_calls):]}
+            assert extra <= set(cb.SPLIT_SEED_OFFSETS)
+            if len(v4_calls) > len(v2_calls):
+                split_seen += 1
+                assert split and len(v2_calls) == 2
+                (t2, s2), = v2_calls[1:]
+                n2 = synth(t2, s2)[1]          # the re-seed, from the shared table
+                assert cb.too_fast(max(1, tm.spoken_word_count(t2)), n2 / cb.SR)   # split only after a too-fast re-seed
+            if isinstance(got, list):          # v2 failed, v4 passed: every word, every call in band
+                assert " ".join(c.text for c in got).split() == text.split()
+                assert all(cb.block_gate(c.spoken_words, c.samples / cb.SR) is None for c in got)
+                assert all(c.rerendered and c.first_reason for c in got)
+            if isinstance(got, cb.BlockGateFailed) and len(v4_calls) == len(v2_calls):
+                assert got.reason == want.reason
+    assert split_seen > 20 if split else split_seen == 0
 
 
 # ══ 4. assembly maths and block windows ══════════════════════════════════════
@@ -1124,17 +1278,19 @@ def test_plan_words_are_the_spoken_form_of_each_block():
     assert cb.assemble_plan([cb.SR * 3], [0]).atempo == 1.0          # nothing said: nothing to correct
 
 
-def test_the_pipeline_is_v3_and_an_older_saved_block_is_never_stitched_in(tmp_path, monkeypatch, caplog):
-    """v2 changed the assembly, v3 the too-fast re-render (`fast_split`); a block saved by an older
-    child (a job in flight across the deploy) is rendered again, never mixed into a v3 file."""
-    assert cb.PIPELINE_VERSION == "chatterbox-0.1.7/block/aac96k/v3"
+@pytest.mark.parametrize("older", ["v2", "v3"])
+def test_the_pipeline_is_v4_and_an_older_saved_block_is_never_stitched_in(tmp_path, monkeypatch, caplog, older):
+    """v2 changed the assembly, v3 split a too-fast call instead of re-seeding it (a regression), v4
+    re-seeds first and splits only after; a block saved by an older child (a job in flight across the
+    deploy) is rendered again, never mixed into a v4 file."""
+    assert cb.PIPELINE_VERSION == "chatterbox-0.1.7/block/aac96k/v4"
     block = _pt_blocks(1)[0]
     b = cb.render_blocks([block], _pt_synth([]))[0]
     with monkeypatch.context() as mp:
-        mp.setattr(cb, "PIPELINE_VERSION", "chatterbox-0.1.7/block/aac96k/v2")
+        mp.setattr(cb, "PIPELINE_VERSION", f"chatterbox-0.1.7/block/aac96k/{older}")
         cb.save_block(tmp_path, b, block["text"], cb.EXAG)
     assert cb.load_block(tmp_path, block) is None
-    assert "pipeline 'chatterbox-0.1.7/block/aac96k/v2'" in caplog.text
+    assert f"pipeline 'chatterbox-0.1.7/block/aac96k/{older}'" in caplog.text
 
 
 def _fake_assembly(monkeypatch, *, load_model=None) -> List[List[str]]:

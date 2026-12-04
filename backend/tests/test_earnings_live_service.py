@@ -123,6 +123,7 @@ from app.services.notification_kinds import KIND_EARNINGS_LIVE, KIND_EARNINGS_RE
 from app.utils import market_hours as mh
 from app.utils.market_hours import ET, previous_trading_day
 
+import _filing_cache_fake
 from _filing_cache_fake import (
     COLUMN_TYPES,
     COLUMNS,
@@ -3418,8 +3419,12 @@ class _Watcher:
     def restore(self, symbol, day, figures):
         self.restored.append((symbol, day, figures))
 
+    def has_prior_waiting(self, day):
+        # PRIOR READS: none in this fake, so a tick with nothing pending never wakes it.
+        return False
+
     async def run_once(self, now, symbols, day, *, sec=None, gemini=None, on_figures=None,
-                       late=()):
+                       late=(), on_prior=None):
         self.calls.append((list(symbols), day))
         self.late_calls.append((list(late), day))
         found = {s: f for s, f in self.figures.items() if s in symbols}
@@ -7618,7 +7623,7 @@ async def test_a_figure_is_pushed_while_the_round_that_read_it_still_runs(monkey
 
     class _StillReading(_Watcher):
         async def run_once(self, now, symbols, day, *, sec=None, gemini=None, on_figures=None,
-                           late=()):
+                           late=(), on_prior=None):
             await on_figures("INTC", figures)
             delivered.set()
             await release.wait()
@@ -7695,7 +7700,7 @@ async def test_a_figure_is_stamped_with_the_moment_it_arrived_not_the_rounds_sta
 
     class _SlowRound(_Watcher):
         async def run_once(self, now, symbols, day, *, sec=None, gemini=None, on_figures=None,
-                           late=()):
+                           late=(), on_prior=None):
             clock.at += 90
             return await super().run_once(now, symbols, day, on_figures=on_figures)
 
@@ -8898,7 +8903,7 @@ async def test_the_table_holds_the_moment_the_figure_arrived_not_the_rounds_star
 
     class _SlowRound(_Watcher):
         async def run_once(self, now, symbols, day, *, sec=None, gemini=None, on_figures=None,
-                           late=()):
+                           late=(), on_prior=None):
             clock.at += 90
             return await super().run_once(now, symbols, day, on_figures=on_figures)
 
@@ -8912,14 +8917,23 @@ async def test_the_table_holds_the_moment_the_figure_arrived_not_the_rounds_star
 
 
 @pytest.mark.asyncio
-async def test_every_field_of_a_filing_survives_the_table(cache):
+async def test_every_field_of_a_filing_survives_the_table(cache, monkeypatch):
     """Set every field here: one added to `FilingFigures` and left off the row fails, and the
     record it comes back into would quietly behave differently after a restart. Read back
-    through the real read, so a column it does not name is lost here as well."""
+    through the real read, so a column it does not name is lost here as well. The table here
+    has migration 217's columns (the fake reads 209 alone)."""
+    monkeypatch.setattr(_filing_cache_fake, "COLUMNS",
+                        COLUMNS | set(els._FILING_CACHE_GUIDE_COLUMNS))
     full = efs.FilingFigures(accession="0000050863-26-000123", accepted_at=_et(PREV, 16, 2),
                              url="https://www.sec.gov/x", revenue=17.1e9, eps_adjusted=0.44,
                              eps_gaap=-0.12, fiscal_period="Q3 2026", guidance=_OUTLOOK,
-                             revenue_rounding=5e7, eps_rounding=0.005)
+                             revenue_rounding=5e7, eps_rounding=0.005,
+                             guidance_rows=(efs.GuideRow("revenue", "full_year", 68e9, 69e9),
+                                            efs.GuideRow("eps_adjusted", "next_quarter", 0.4, 0.4,
+                                                         banded=False)),
+                             prior_guidance_rows=(efs.GuideRow("revenue", "full_year",
+                                                               67.5e9, 68.5e9),),
+                             prior_accession="0000050863-26-000077")
     assert all(getattr(full, f.name) is not None for f in dataclasses.fields(full))
     at = _et(PREV, 16, 3)
     cache.hold(els.filing_cache_row("intc", PREV, full, at))
@@ -8938,7 +8952,9 @@ async def test_every_field_of_a_filing_survives_the_table(cache):
 def test_the_row_and_the_read_name_exactly_the_tables_columns():
     """An unknown column fails every write with nothing but a WARNING, so it would go unseen."""
     assert set(els._FILING_CACHE_COLUMNS) == COLUMNS
-    assert set(_kept()) == COLUMNS
+    # Migration 217's three are ALWAYS sent (a merging upsert would keep an older write's rows
+    # otherwise); test_earnings_live_outlook pins them against the migration's own text.
+    assert set(_kept()) == COLUMNS | set(els._FILING_CACHE_GUIDE_COLUMNS)
 
 
 def test_the_tables_key_and_types_are_the_ones_the_code_needs():
@@ -9026,12 +9042,13 @@ async def test_the_read_and_the_write_work_through_the_real_client(monkeypatch):
     assert write.method == "POST" and write.url.path.endswith("/earnings_filing_cache")
     assert write.url.params["on_conflict"] == ",".join(PRIMARY_KEY)
     assert "resolution=merge-duplicates" in write.headers["prefer"]
-    assert set(json.loads(write.content)) == COLUMNS
+    assert set(json.loads(write.content)) == COLUMNS | set(els._FILING_CACHE_GUIDE_COLUMNS)
 
     held = await els._read_held_filings([PREV, REPORT])
     read = seen[-1]
     assert read.method == "GET" and read.url.path.endswith("/earnings_filing_cache")
-    assert set(read.url.params["select"].split(",")) == COLUMNS
+    # "*": the read must also work on a table without migration 217's columns.
+    assert read.url.params["select"] == "*"
     assert read.url.params["report_date"] == f"in.({PREV.isoformat()},{REPORT.isoformat()})"
     assert [(h.symbol, h.day, h.figures.revenue) for h in held] == [("INTC", PREV, 17.1e9)]
 
@@ -9643,7 +9660,7 @@ async def test_a_release_read_while_fmp_completes_its_report_lands_as_a_late_rea
 
     class _RacingWatcher(_Watcher):
         async def run_once(self, now, symbols, day, *, sec=None, gemini=None, on_figures=None,
-                           late=()):
+                           late=(), on_prior=None):
             self.calls.append((list(symbols), day))
             svc.observe_rows(REPORT, [_row("TINY", REPORT, eps=0.30, rev=85e6, eps_est=0.25,
                                            rev_est=40e6)], _et(REPORT, 16, 19), fetched=True)
@@ -9687,7 +9704,7 @@ async def test_a_late_listed_report_fmp_puts_back_on_hold_mid_read_keeps_the_rel
 
     class _SlipWatcher(_Watcher):
         async def run_once(self, now, symbols, day, *, sec=None, gemini=None, on_figures=None,
-                           late=()):
+                           late=(), on_prior=None):
             self.late_calls.append((list(late), day))
             svc.observe_rows(REPORT, [_row("INTC", REPORT, eps=0.45, rev=17.1e6)],
                              _et(REPORT, 16, 19), fetched=True)

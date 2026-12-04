@@ -30,6 +30,7 @@ PREV = date(2026, 10, 28)
 EXPECTED_KEYS = {
     "ticker", "company_name", "report_date", "status", "checked_at", "preliminary", "eps",
     "revenue", "filing", "guidance", "year_ago", "last_quarters", "poll_seconds", "live_label",
+    "outlook",
 }
 METRIC_KEYS = {"estimate", "actual", "surprise_pct", "source", "basis", "checking"}
 

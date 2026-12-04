@@ -788,6 +788,13 @@ class Settings(BaseSettings):
     EARNINGS_LIVE_INBOX_CORRECTIONS_ENABLED: bool = True
     EARNINGS_LIVE_LATE_READS_ENABLED: bool = True
     EARNINGS_LIVE_REVENUE_CHECK_ENABLED: bool = True
+    # The Outlook as a table of guide figures (migration 217). ON since the replay over 37 real
+    # releases found no wrong figure in 57 rows (owner 2026-12-03: "Turn it on"). `false` = the
+    # Outlook shows the company's one sentence (`guidance`) exactly as before, the response's
+    # `outlook` is None, and no previous release is read (no extra SEC call, no extra model
+    # call). The guide rows are still read and stored with each release either way, so turning
+    # it back on serves reports already read; read at call time.
+    EARNINGS_LIVE_OUTLOOK_TABLE_ENABLED: bool = True
     # Loop cadence, 15-300 s: anything else fails the deploy. The loop is cheap when nothing
     # reports (one memoised calendar read); the FMP and SEC cadences below are what cost
     # anything. Past 60 s the SEC watch loses its one-minute release windows. FMP is read only on

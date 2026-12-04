@@ -102,6 +102,8 @@ final class AppState {
     /// opened the ticker or report screen directly, so the alert's own words were gone the
     /// moment it was tapped. It now carries the notification itself; the destinations are
     /// offered on the detail screen, the same one Tracking → Alerts opens for its rows.
+    /// Two kinds skip the detail, from either door: a finished report opens the report, and an
+    /// earnings result opens its live results (`AlertDestination.liveResultsDestination`).
     ///
     /// Device-global with no user id, so it is cleared in `discardDataForEndedSession()`.
     var pendingPushNotification: PushedNotification?

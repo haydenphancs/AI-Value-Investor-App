@@ -12,6 +12,7 @@
 //
 
 import Foundation
+import OSLog
 import SwiftUI
 
 // MARK: - Status
@@ -267,6 +268,245 @@ struct EarningsLiveFilingDTO: Codable, Equatable {
     }
 }
 
+/// One guide line, as the backend's `EarningsOutlookRow` sends it. Every string the user reads
+/// in it (`label`) is written by the server's code, never by a model; the figures were parsed by
+/// code from the release's own words.
+struct EarningsOutlookRowDTO: Codable, Equatable {
+    /// "revenue" | "eps_adjusted" | "eps_gaap".
+    let metric: String
+    /// "next_quarter" | "full_year".
+    let period: String
+    let label: String
+    let low: Double
+    let high: Double
+    /// "raised" | "lowered" | "maintained" | "new", or nil (no tag).
+    let change: String?
+    let priorLow: Double?
+    let priorHigh: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case metric, period, label, low, high, change
+        case priorLow = "prior_low"
+        case priorHigh = "prior_high"
+    }
+}
+
+/// The `outlook` list, decoded row by row: a row this build cannot read (a new metric, a missing
+/// figure) is dropped and logged, and a value that is not a list reads as no rows. A strict
+/// `[EarningsOutlookRowDTO]?` would fail the WHOLE live answer on one odd row, and the card would
+/// lose the figures it exists to show.
+struct EarningsOutlookRows: Codable, Equatable {
+    let rows: [EarningsOutlookRowDTO]
+
+    private static let log = Logger(subsystem: "com.phan.caydex", category: "earnings-live")
+
+    init(rows: [EarningsOutlookRowDTO]) {
+        self.rows = rows
+    }
+
+    init(from decoder: Decoder) throws {
+        guard var list = try? decoder.unkeyedContainer() else {
+            Self.log.warning("earnings outlook: not a list, read as no rows")
+            rows = []
+            return
+        }
+        var kept: [EarningsOutlookRowDTO] = []
+        var dropped = 0
+        while !list.isAtEnd {
+            guard let row = try? list.decode(EarningsOutlookRowDTO.self) else {
+                dropped += 1
+                // A refused decode does not move the cursor: step past that element, or the
+                // loop never ends.
+                if (try? list.decode(EarningsOutlookSkip.self)) == nil { break }
+                continue
+            }
+            if row.low.isFinite, row.high.isFinite, row.low <= row.high,
+               EarningsOutlookMetric(wire: row.metric) != nil {
+                kept.append(row)
+            } else {
+                dropped += 1
+            }
+        }
+        if dropped > 0 {
+            Self.log.warning("earnings outlook: dropped \(dropped, privacy: .public) unreadable row(s)")
+        }
+        rows = kept
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var list = encoder.unkeyedContainer()
+        try list.encode(contentsOf: rows)
+    }
+}
+
+/// Decodes any one element, so a refused row can be stepped over.
+private struct EarningsOutlookSkip: Decodable {
+    init(from decoder: Decoder) throws {}
+}
+
+enum EarningsOutlookMetric: Equatable {
+    case revenue, epsAdjusted, epsGAAP
+
+    init?(wire: String) {
+        switch wire {
+        case "revenue": self = .revenue
+        case "eps_adjusted": self = .epsAdjusted
+        case "eps_gaap": self = .epsGAAP
+        default: return nil
+        }
+    }
+
+    var isEPS: Bool { self != .revenue }
+}
+
+/// The tag beside a full-year line. An unknown wire value is no tag, never a guess.
+enum EarningsOutlookChange: Equatable {
+    case raised, lowered, maintained, new
+
+    init?(wire: String?) {
+        switch wire {
+        case "raised": self = .raised
+        case "lowered": self = .lowered
+        case "maintained": self = .maintained
+        case "new": self = .new
+        default: return nil
+        }
+    }
+
+    var text: String {
+        switch self {
+        case .raised: return "▲ Raised"
+        case .lowered: return "▼ Lowered"
+        case .maintained: return "Maintained"
+        case .new: return "New"
+        }
+    }
+
+    var spoken: String {
+        switch self {
+        case .raised: return "raised"
+        case .lowered: return "lowered"
+        case .maintained: return "maintained"
+        case .new: return "new"
+        }
+    }
+}
+
+extension EarningsOutlookRowDTO {
+    var metricKind: EarningsOutlookMetric? { EarningsOutlookMetric(wire: metric) }
+    var changeKind: EarningsOutlookChange? { EarningsOutlookChange(wire: change) }
+
+    /// "$12.14–12.29B", "$3.39–3.41", "$46.3B" for a single figure.
+    var rangeText: String {
+        EarningsOutlookFormat.range(low: low, high: high, isEPS: metricKind?.isEPS ?? false)
+    }
+
+    /// The last release's range, for a line that moved: what the "was …" line under it draws and
+    /// VoiceOver's "raised from …" reads. Nil for a new, maintained or untagged line, and for a
+    /// prior the server sent unusable.
+    var priorRange: (low: Double, high: Double)? {
+        guard changeKind == .raised || changeKind == .lowered, let priorLow, let priorHigh,
+              priorLow.isFinite, priorHigh.isFinite, priorLow <= priorHigh else { return nil }
+        return (priorLow, priorHigh)
+    }
+
+    /// "$46.10–46.40B": the prior range, drawn under a raised or lowered line.
+    var priorRangeText: String? {
+        priorRange.map { EarningsOutlookFormat.range(low: $0.low, high: $0.high,
+                                                     isEPS: metricKind?.isEPS ?? false) }
+    }
+
+    /// What VoiceOver reads: "FY '27 revenue, 46.25 to 46.40 billion dollars, raised from 46.10
+    /// to 46.40 billion dollars".
+    var spokenText: String {
+        let isEPS = metricKind?.isEPS ?? false
+        var text = label + ", " + EarningsOutlookFormat.spoken(low: low, high: high, isEPS: isEPS)
+        if let change = changeKind {
+            text += ", " + change.spoken
+            if let prior = priorRange {
+                text += " from " + EarningsOutlookFormat.spoken(low: prior.low, high: prior.high,
+                                                                 isEPS: isEPS)
+            }
+        }
+        return text
+    }
+}
+
+/// The figures of one guide line. Not `EarningsFigureFormat.revenue`: one decimal prints CRM's
+/// $46.25–46.40B guide as "$46.3–46.4B" and a $12.14–12.29B quarter as "$12.1–12.3B", rounding
+/// away the very move a raised or lowered tag points at.
+enum EarningsOutlookFormat {
+
+    nonisolated static func range(low: Double, high: Double, isEPS: Bool) -> String {
+        guard let shown = layout(low: low, high: high, isEPS: isEPS) else { return "—" }
+        let lowBody = "$" + shown.low + shown.suffix
+        if shown.single { return signed(low, lowBody) }
+        if low < 0 || high < 0 {
+            return signed(low, lowBody) + " to " + signed(high, "$" + shown.high + shown.suffix)
+        }
+        return "$" + shown.low + "–" + shown.high + shown.suffix
+    }
+
+    /// The same digits `range` draws, in words: VoiceOver never reads a range the screen does
+    /// not show ("120.1 to 120.1 million" under "$120.11–120.14M").
+    nonisolated static func spoken(low: Double, high: Double, isEPS: Bool) -> String {
+        guard let shown = layout(low: low, high: high, isEPS: isEPS) else { return "not available" }
+        let unitWord: String
+        switch shown.suffix {
+        case "T": unitWord = " trillion dollars"
+        case "B": unitWord = " billion dollars"
+        case "M": unitWord = " million dollars"
+        case "K": unitWord = " thousand dollars"
+        default: unitWord = isEPS ? " dollars a share" : " dollars"
+        }
+        let lowText = (low < 0 ? "minus " : "") + shown.low
+        let highText = (high < 0 ? "minus " : "") + shown.high
+        return (shown.single ? lowText : lowText + " to " + highText) + unitWord
+    }
+
+    /// The digits of both ends, at ONE precision: the unit's own decimals, and more (two at most)
+    /// until each end prints the release's figure exactly and the two ends print apart. One
+    /// decimal drew a $41.25–41.75M guide as "$41.2–41.8M", wider than the guide at both ends.
+    private nonisolated static func layout(low: Double, high: Double, isEPS: Bool)
+        -> (low: String, high: String, suffix: String, single: Bool)? {
+        guard low.isFinite, high.isFinite else { return nil }
+        let (scale, suffix, minDecimals) = isEPS ? (1.0, "", 2) : unit(max(abs(low), abs(high)))
+        let a: Double = abs(low) / scale
+        let b: Double = abs(high) / scale
+        var decimals = minDecimals
+        while decimals < minDecimals + 2,
+              !isExact(a, decimals) || !isExact(b, decimals)
+                || (low != high && number(a, decimals) == number(b, decimals)) {
+            decimals += 1
+        }
+        let lowText = number(a, decimals)
+        let highText = number(b, decimals)
+        let single: Bool = low == high || (lowText == highText && (low < 0) == (high < 0))
+        return (lowText, highText, suffix, single)
+    }
+
+    private nonisolated static func isExact(_ value: Double, _ decimals: Int) -> Bool {
+        let shifted: Double = value * pow(10, Double(decimals))
+        return abs(shifted - shifted.rounded()) < 1e-6
+    }
+
+    private nonisolated static func unit(_ magnitude: Double) -> (Double, String, Int) {
+        if magnitude >= 1_000_000_000_000 { return (1_000_000_000_000, "T", 2) }
+        if magnitude >= 1_000_000_000 { return (1_000_000_000, "B", 2) }
+        if magnitude >= 1_000_000 { return (1_000_000, "M", 1) }
+        if magnitude >= 1_000 { return (1_000, "K", 0) }
+        return (1, "", 0)
+    }
+
+    private nonisolated static func number(_ value: Double, _ decimals: Int) -> String {
+        String(format: "%.\(decimals)f", abs(value))
+    }
+
+    private nonisolated static func signed(_ value: Double, _ body: String) -> String {
+        value < 0 ? "-" + body : body
+    }
+}
+
 struct EarningsLiveResponse: Codable, Equatable {
     let ticker: String
     let companyName: String?
@@ -284,9 +524,13 @@ struct EarningsLiveResponse: Codable, Equatable {
     /// The LIVE label (2026-11-20): the report's own day, LIVE or in, to midnight ET. Optional:
     /// the route shipped without it, and nil reads as no label beyond the status.
     let liveLabel: Bool?
+    /// The guide as numbers (2026-12-03): next quarter and full year, revenue and EPS, each
+    /// tagged against the last release's guide. Optional (older backends never send it) and
+    /// LOSSY: a row this build cannot read is dropped, never the answer it rides in.
+    let outlook: EarningsOutlookRows?
 
     enum CodingKeys: String, CodingKey {
-        case ticker, status, preliminary, eps, revenue, filing, guidance
+        case ticker, status, preliminary, eps, revenue, filing, guidance, outlook
         case companyName = "company_name"
         case reportDate = "report_date"
         case checkedAt = "checked_at"
@@ -314,6 +558,12 @@ extension EarningsLiveResponse {
             surprisePct: revenue.surprisePct, isPreliminary: revenue.source == "filing",
             isChecking: revenue.checking ?? false
         )
+    }
+
+    /// A figure is in, or being checked: what `EarningsLiveDates.hasReported` reads.
+    var resultsIn: Bool {
+        eps.actual != nil || revenue.actual != nil || (eps.checking ?? false)
+            || (revenue.checking ?? false)
     }
 
     var checkedDate: Date? { EarningsLiveDates.parse(checkedAt) }
@@ -355,7 +605,43 @@ extension EarningsLiveResponse {
         yearAgo: nil,
         lastQuarters: nil,
         pollSeconds: 30,
-        liveLabel: true
+        liveLabel: true,
+        outlook: nil
+    )
+
+    /// SAMPLE DATA for `#Preview` only: the guide table with invented figures on an invented
+    /// ticker — one line of each tag.
+    static let sampleOutlook = EarningsLiveResponse(
+        ticker: "SMPL",
+        companyName: "Sample Company (sample data)",
+        reportDate: "2026-12-02",
+        status: "reported",
+        checkedAt: "2026-12-02T21:30:00Z",
+        preliminary: false,
+        eps: EarningsLiveMetricDTO(estimate: 3.05, actual: 3.12, surprisePct: 2.3,
+                                   source: "fmp", basis: nil, checking: false),
+        revenue: EarningsLiveMetricDTO(estimate: 11.5e9, actual: 11.6e9, surprisePct: 0.9,
+                                       source: "fmp", basis: nil, checking: false),
+        filing: EarningsLiveFilingDTO(url: "https://www.sec.gov/", acceptedAt: "2026-12-02T21:05:00Z"),
+        guidance: nil,
+        yearAgo: nil,
+        lastQuarters: nil,
+        pollSeconds: 30,
+        liveLabel: true,
+        outlook: EarningsOutlookRows(rows: [
+            EarningsOutlookRowDTO(metric: "revenue", period: "next_quarter", label: "Q4 '27 revenue",
+                                  low: 12.14e9, high: 12.29e9, change: "new",
+                                  priorLow: nil, priorHigh: nil),
+            EarningsOutlookRowDTO(metric: "revenue", period: "full_year", label: "FY '27 revenue",
+                                  low: 46.25e9, high: 46.40e9, change: "raised",
+                                  priorLow: 46.1e9, priorHigh: 46.4e9),
+            EarningsOutlookRowDTO(metric: "eps_adjusted", period: "next_quarter", label: "Q4 '27 EPS",
+                                  low: 3.39, high: 3.41, change: "new",
+                                  priorLow: nil, priorHigh: nil),
+            EarningsOutlookRowDTO(metric: "eps_adjusted", period: "full_year", label: "FY '27 EPS",
+                                  low: 17.31, high: 17.33, change: "lowered",
+                                  priorLow: 17.40, priorHigh: 17.42),
+        ])
     )
 }
 #endif
@@ -436,7 +722,9 @@ extension AppAlert.EarningsData {
         )
     }
 
-    private static let monthNames: [String] = [
+    /// The feed's month words, also used by `EarningsLiveDates.reportedLine` so the sheet's line
+    /// and its Date row never spell a month two ways.
+    static let monthNames: [String] = [
         "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
     ]
 
@@ -452,6 +740,18 @@ extension AppAlert.EarningsData {
 /// ISO-8601 instants from the live endpoints ("2026-10-29T20:05:00Z", with or without
 /// fractional seconds).
 enum EarningsLiveDates {
+
+    /// Whether a header may say "<SYM> reported <date>": a reported report, or a live / awaiting
+    /// one with a figure in (or being checked). ONE rule for the Tracking sheet
+    /// (`AppAlert.sheetDescription`) and the screen a result push opens (`EarningsLiveScreen`), so
+    /// neither says "reported" over a card that shows nothing out yet.
+    static func hasReported(_ status: EarningsLiveStatus, resultsIn: Bool) -> Bool {
+        switch status {
+        case .reported: return true
+        case .live, .awaiting: return resultsIn
+        case .upcoming, .notScheduled: return false
+        }
+    }
     private static let plain: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
@@ -480,5 +780,23 @@ enum EarningsLiveDates {
     /// "4:02 PM ET" — earnings times are always quoted in New York time.
     static func etTime(_ date: Date) -> String {
         etClock.string(from: date) + " ET"
+    }
+
+    /// "CRM reported DEC 2, 2026": the headline under "Earnings Results" once a report's results
+    /// are in. Owner 2026-12-03: the figures sit right below it, so the line names the day and
+    /// nothing else. The year comes from `reportDate` ("YYYY-MM-DD"), and the month is the
+    /// feed's own word (`AppAlert.EarningsData.monthNames`). No usable `reportDate` falls back
+    /// to the feed's `month` and `day` without a year, and to "CRM reported" with neither.
+    static func reportedLine(ticker: String, reportDate: String?, month: String, day: Int) -> String {
+        if let reportDate {
+            let parts = reportDate.split(separator: "-")
+            if parts.count == 3, let year = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]),
+               (1900...2999).contains(year), (1...12).contains(m), (1...31).contains(d) {
+                return "\(ticker) reported \(AppAlert.EarningsData.monthNames[m - 1]) \(d), \(year)"
+            }
+        }
+        let monthText = month.uppercased()
+        guard !monthText.isEmpty, day > 0 else { return "\(ticker) reported" }
+        return "\(ticker) reported \(monthText) \(day)"
     }
 }

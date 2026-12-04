@@ -208,7 +208,10 @@ throttle, parks every ticker for SEC's Retry-After. The same service is a new **
 2026-11-19, the owner's pick on a replay of 34 stored releases; no thinking budget, never cached, and
 temperature 0, which 3.x models ignore), whose answer is data only: a figure reaches a user only as the
 number printed in a quote verified against the release, and the outlook only as that quote, never
-in the model's words.
+in the model's words (its guide figures likewise only as numbers code read from verified spans).
+Since 2026-12-03 a report may make ONE more such call and two more EDGAR reads (`get_submissions`
+after a restart, `get_filing_document`) for the company's PREVIOUS release, whose guide tags this
+one's as raised or lowered.
 
 And `apple_id` (Sign in with Apple's REST API, 2026-11-26, SOC-04): `/auth/token` to exchange the
 single-use authorization code an app ≥ 1.04 sends with `/auth/oauth`, and `/auth/revoke` at account
@@ -6428,7 +6431,57 @@ of a sentence, the rows or headings of a table (a guide's Current and Prior colu
 quote that runs on past its full stop into a heading or a row, or a sentence that only points at
 figures or does not look ahead with one (`_outlook_problem`). The word lists behind these rules
 cannot be whole, so a few shapes still pass or are refused wrongly (the rules' docstrings list
-them). Anything else is dropped and logged with its reason, never with the release text
+them). **The guide as numbers (2026-12-03, migration 217).** Beside that sentence the same answer
+now carries `guidance_rows`: next-quarter and full-year revenue and EPS, which the sheet shows as a
+four-line table (owner: "keep it very simple! only use the important numbers"). The model only
+names a metric and a period from closed lists and points at three verbatim spans (the line, its
+low and its high); code checks each span against the release, reads the numbers itself, and keeps
+a row only when it passes every check of `verify_guidance_rows`: the label names the metric, the
+basis its words name (GAAP / non-GAAP) agrees with the row, a two-column table cell sits under its
+own column header, a loss is never read as a profit, one end of a printed range is never taken for
+a single-figure guide, nor is a figure printed with its band ("$11,100 +/- $500", "plus or minus
+3%"; the 2026-12-03 replay over 37 real releases found three shown as one exact figure), each end lies in a band measured against this quarter's own verified
+actual (next quarter 0.6–1.6× revenue, 0.4–2× adjusted EPS; full year 2.4–6× revenue, 2–8× EPS),
+and a full-year row is the guide of the year the release guides (`guide_year_problem`, which
+FAILS CLOSED: a dropped row only blanks a cell, a kept wrong-year row is a wrong number). The
+row's own passage and the rest of its sentence decide first: a later year ("FY27E", "CY2027",
+"'27", "2026/2027", "FYE27", "the following year", "next-year", "the current and next fiscal
+years", a fiscal year ENDING more than a month past the guided one's end) drops it, the guided
+year keeps it when it is the row's own heading (never a quarter's alone) or a period phrase right
+after a guide's own word with no clause closed before the figures ("guidance for the full year
+2026 to $3.85", never "the acquisition completed during 2026" nor "Following record results for
+2026, the company expects ..."), only an earlier one drops it. Naming none, the 6,000 characters
+before it decide: any later year there drops it unless a heading or a "For <year>," lead-in of
+the guided year stands after it AND ends there ("Full Year 2026 Outlook:", "For the fiscal year
+2027, we expect: •...", never "Full year 2026 guidance is unchanged."); a later year is never
+skipped as a comparison. In a fiscal Q4 report "next year" is the guided year only until the
+guided year or "this year" was named before it. Curly quotes and Unicode dashes ("FY‑27") are
+folded first. The guided year (`guided_fiscal_year`) is the reported quarter's, read in the
+normalised release at its first mention that REPORTS that quarter ("Acme Reports Third Quarter
+2026 Results", "results for the first quarter of fiscal 2027", a figure "for" it) and is no
+comparison, future event or modal ("Ohio Plant Opening in Third Quarter of 2027", "delayed to
+the third quarter of 2027", "is to be recognized in ..."), capped at the fiscal year end the
+quarter's own end date allows, the LOWER of that and the model's `fiscal_period` year, else the
+lower year that end date allows, plus one for a fiscal Q4. That end date is the EARLIEST
+"quarter ... ended <date>" of the opening that is no comparison's and no N-week period's (never
+a next quarter "ending"); with none, a date early in the next calendar year counts as this
+year's end only beside the guided year's own name ("fiscal 2026 ending January 30, 2027"), since
+a company may name its years by the year they END in. Unknown, every row with a year around it
+drops. Five push-readiness reviews of 2026-12-03 found next year's guide kept as this year's
+(labelled this year and tagged Raised) through some fifty spellings and layouts; each is a test.
+Replayed over the 44 real releases of the corpus, no row was lost.
+Each tag compares with the company's PREVIOUS results release (`find_prior_release`: the newest
+Item 2.02 8-K 45–200 days before, 135 for a fiscal Q1 so last year's guide is never the yardstick),
+read once per report with the same checks, after this report's own figures and never ahead of
+them (usage tag `earnings_live_extract_prior`, at most three tries, also queued after a restart).
+`outlook_change`: next-quarter rows and a fiscal Q4's full-year rows are `new`; otherwise the
+midpoint against the prior full-year row of the SAME basis, more than `OUTLOOK_SAME_BAND` (0.1%)
+up is `raised`, down `lowered`, else `maintained`; no prior row, a failed read, or a move past
+`OUTLOOK_MAX_MOVE` (15%, likelier a column mix-up than a guide) is no tag. Both lists ride in
+`earnings_filing_cache` (`guidance_rows`, `prior_guidance_rows`, `prior_accession`), read lossily
+(`guide_rows_from`), and `EarningsLiveResponse.outlook` carries the rows with labels written by
+code ("FY '27 revenue"). The sentence (`guidance`) stays for older builds and the push. The table is behind `EARNINGS_LIVE_OUTLOOK_TABLE_ENABLED`, ON by default since the replay over 37 real releases
+found no wrong figure in 57 rows (owner 2026-12-03: "Turn it on"; before it, "Yes, switch + replay"): off, `outlook` is None, the app shows the sentence as before, and no previous release is read (`has_prior_waiting` / `_maybe_read_prior`); this release's rows are still read and stored and a prior still queued, so turning it on tags the reports already read with no restart. Anything else is dropped and logged with its reason, never with the release text
 (`EARNINGS_LIVE_FILING sym=… day=… acc=… accepted=… revenue=ok|not_verbatim|value_mismatch|…`;
 `verify_extraction` lists the reasons, and a currency other than USD refuses the whole answer).
 SEC's `acceptanceDateTime` is UTC, as its "Z" says (30 real Item 2.02 filings either side of the

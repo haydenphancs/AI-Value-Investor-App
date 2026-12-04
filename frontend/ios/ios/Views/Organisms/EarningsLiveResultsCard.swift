@@ -142,7 +142,11 @@ struct EarningsLiveResultsCard: View {
                 if let quarters = live?.quarterResults, !quarters.isEmpty {
                     lastQuartersBlock(quarters)
                 }
-                if let guidance = live?.guidance, !guidance.isEmpty { guidanceBlock(guidance) }
+                if let rows = live?.outlook?.rows, !rows.isEmpty {
+                    outlookTable(rows)
+                } else if let guidance = live?.guidance, !guidance.isEmpty {
+                    guidanceBlock(guidance)
+                }
                 if !isPreliminary, let url = live?.filingURL { filingLink(url) }
 
                 footnote
@@ -177,7 +181,7 @@ struct EarningsLiveResultsCard: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: AppSpacing.xs) {
             HStack(spacing: AppSpacing.sm) {
-                Text("Results vs. estimates")
+                Text("Estimates vs. Results")
                     .font(AppTypography.bodyEmphasis)
                     .foregroundColor(AppColors.textPrimary)
                 Spacer(minLength: 0)
@@ -379,7 +383,7 @@ struct EarningsLiveResultsCard: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: AppSpacing.sm) {
             // A recent listing can have only one reported quarter before this report.
-            Text(quarters.count == 1 ? "Last quarter" : "Last \(quarters.count) quarters")
+            Text(quarters.count == 1 ? "Last quarter · EPS" : "Last \(quarters.count) quarters · EPS")
                 .font(AppTypography.bodySmallEmphasis)
                 .foregroundColor(AppColors.textPrimary)
             // Top-aligned: a caption that wraps at a large text size keeps its dot level with
@@ -457,6 +461,75 @@ struct EarningsLiveResultsCard: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// The guide as numbers (owner 2026-12-03: "keep it very simple! only use the important
+    /// numbers"): one line per guide — next quarter and full year, revenue and EPS — with a tag
+    /// saying how the full-year guide moved since the last release. Every word but the tag is the
+    /// server's (`label`); the figures are the release's own, parsed by code.
+    private func outlookTable(_ rows: [EarningsOutlookRowDTO]) -> some View {
+        VStack(alignment: .leading, spacing: AppSpacing.sm) {
+            Text("Outlook")
+                .font(AppTypography.bodySmallEmphasis)
+                .foregroundColor(AppColors.textPrimary)
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                outlookRow(row)
+            }
+            Text(outlookSource(rows))
+                .font(AppTypography.caption)
+                .foregroundColor(AppColors.textMuted)
+        }
+    }
+
+    private func outlookRow(_ row: EarningsOutlookRowDTO) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: AppSpacing.sm) {
+            Text(row.label)
+                .font(AppTypography.bodySmall)
+                .foregroundColor(AppColors.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(row.rangeText)
+                    .font(AppTypography.bodySmallEmphasis)
+                    .foregroundColor(AppColors.textPrimary)
+                    .monospacedDigit()
+                // The size of a raise or a cut, in the company's own figures (owner 2026-12-03:
+                // "Add the was line") — never a % we would compute from the midpoints.
+                if let was = row.priorRangeText {
+                    Text("was " + was)
+                        .font(AppTypography.caption)
+                        .foregroundColor(AppColors.textMuted)
+                        .monospacedDigit()
+                }
+            }
+            Text(row.changeKind?.text ?? "")
+                .font(AppTypography.captionEmphasis)
+                .foregroundColor(outlookTagColor(row.changeKind))
+                .frame(minWidth: 72, alignment: .trailing)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(row.spokenText)
+    }
+
+    private func outlookTagColor(_ change: EarningsOutlookChange?) -> Color {
+        switch change {
+        case .raised: return AppColors.gain
+        case .lowered: return AppColors.loss
+        case .maintained, .new, .none: return AppColors.textSecondary
+        }
+    }
+
+    /// "From the company's release · EPS adjusted": which EPS the lines are, since a release
+    /// may guide both and the table shows one per period. A table of both bases (an adjusted
+    /// next quarter beside a full year guided on GAAP alone) labels the GAAP line itself
+    /// ("FY '27 EPS (GAAP)"), so the footer names the basis of the unlabelled one.
+    private func outlookSource(_ rows: [EarningsOutlookRowDTO]) -> String {
+        let kinds: [EarningsOutlookMetric] = rows.compactMap(\.metricKind)
+        let adjusted: Bool = kinds.contains(.epsAdjusted)
+        let gaap: Bool = kinds.contains(.epsGAAP)
+        if adjusted && gaap { return "From the company's release · EPS adjusted unless marked GAAP" }
+        if adjusted { return "From the company's release · EPS adjusted" }
+        if gaap { return "From the company's release · EPS GAAP" }
+        return "From the company's release"
+    }
+
     private var footnote: some View {
         let basis: String = eps.isGAAP
             ? "This EPS is GAAP; the consensus is adjusted, so the two are not compared. "
@@ -472,6 +545,14 @@ struct EarningsLiveResultsCard: View {
 #Preview {
     ScrollView {
         EarningsLiveResultsCard(previewing: .sampleData)
+            .padding()
+    }
+    .background(AppColors.background)
+}
+
+#Preview("Outlook table") {
+    ScrollView {
+        EarningsLiveResultsCard(previewing: .sampleOutlook)
             .padding()
     }
     .background(AppColors.background)

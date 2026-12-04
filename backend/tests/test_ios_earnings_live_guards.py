@@ -57,6 +57,7 @@ from app.schemas.tracking import (
     EarningsLiveQuarterResponse,
     EarningsLiveResponse,
     EarningsLiveYearAgoResponse,
+    EarningsOutlookRow,
     TrackingFeedResponse,
 )
 from app.services._earnings_common import AFTER_CLOSE, BEFORE_OPEN
@@ -237,6 +238,7 @@ def test_a_comment_cannot_satisfy_a_scan_however_it_is_glued_on():
     ("EarningsLiveQuarterDTO", EarningsLiveQuarterResponse),
     ("EarningsLiveYearAgoDTO", EarningsLiveYearAgoResponse),
     ("EarningsLiveFilingDTO", EarningsLiveFilingResponse),
+    ("EarningsOutlookRowDTO", EarningsOutlookRow),
 ])
 def test_the_live_dtos_mirror_the_backend_models_key_for_key(swift_name, model):
     """Field by field, not as a set: two cases that trade keys keep the set whole while the
@@ -281,6 +283,7 @@ _DTO_PAIRS = (
     ("EarningsLiveQuarterDTO", _MODELS, EarningsLiveQuarterResponse),
     ("EarningsLiveYearAgoDTO", _MODELS, EarningsLiveYearAgoResponse),
     ("EarningsLiveFilingDTO", _MODELS, EarningsLiveFilingResponse),
+    ("EarningsOutlookRowDTO", _MODELS, EarningsOutlookRow),
     ("NotificationEventDTO", _NOTIFICATION_MODELS, NotificationEventResponse),
 )
 
@@ -292,8 +295,9 @@ _ADDED_TO_SHIPPED_RESPONSES = {
                  "eps_surprise_pct", "revenue_surprise_pct", "eps_basis", "results_preliminary",
                  "results_checked_at", "eps_checking", "revenue_checking",
                  "earnings_live_label"),
-    # The LIVE label (2026-11-20): the sheet's route shipped without it, so iOS keeps it optional.
-    "EarningsLiveResponse": ("live_label",),
+    # The LIVE label (2026-11-20) and the guide table (2026-12-03): the sheet's route shipped
+    # without either, so iOS keeps both optional.
+    "EarningsLiveResponse": ("live_label", "outlook"),
     "TrackingFeedResponse": ("recent_earnings_alerts",),
     "NotificationEventDTO": ("sent_at",),
 }
@@ -896,8 +900,11 @@ def test_the_sheet_opens_on_the_tap_figures_and_the_live_answer_then_wins():
 def test_the_report_date_reaches_the_endpoint_from_both_doors():
     """Drop it anywhere on the way and the server picks a report itself: a Friday report opened
     on Monday with no held record reads next quarter's estimates."""
-    screen = _body(_code(_SCREEN), "init(ticker: String, reportDate: String?) {")
-    assert "self.card = EarningsLiveResultsCard(ticker: ticker, reportDate: reportDate)" in screen
+    screen = _code(_SCREEN)
+    assert "self.reportDate = reportDate" in _body(screen, "init(ticker: String, reportDate: String?) {")
+    assert ("EarningsLiveResultsCard(ticker: ticker, reportDate: reportDate, "
+            "onAnswer: { answer = $0 })"
+            in _norm(_body(screen, "private var liveCard: some View {")))
     assert ("StateObject(wrappedValue: EarningsLiveViewModel(ticker: ticker, reportDate: reportDate))"
             in _norm(_body(_code(_CARD), _CARD_INIT)))
     vm = _code(_VM)
@@ -2279,9 +2286,13 @@ def test_a_failed_load_is_logged_with_its_report_and_the_raw_error():
 def test_the_sheet_header_reads_the_cards_own_answer():
     detail = _code(_DETAIL)
     body = _body(detail, "var body: some View {")
-    assert "Text(alert.title)" not in body and "Text(alert.description)" not in body
-    assert body.count("Text(headerAlert.title)") == 2
-    assert body.count("Text(headerAlert.description)") == 1
+    assert "alert.title" not in body and "alert.description" not in body
+    assert "headerAlert.description" not in body, "the sheet draws its own line, not the row's"
+    # The hero (shared with `EarningsLiveScreen`) and the nav title both read `headerAlert`.
+    assert _norm(body).count(
+        "AlertHeroHeader(iconName: alert.iconName, iconColor: alert.iconColor, "
+        "title: headerAlert.title, subtitle: headerAlert.sheetDescription)") == 1
+    assert body.count("Text(headerAlert.title)") == 1
     # The whole getter, down to what it returns: the answer written onto a local copy reaches
     # nothing unless that copy is what the sheet draws.
     assert _norm(_body(detail, "private var headerAlert: AppAlert {")) == (
@@ -2424,7 +2435,7 @@ def test_an_answer_about_another_report_never_repaints_this_ones_figures():
     assert "(1...12).contains(month), (1...31).contains(day) else { return nil }" in day_and_month, (
         "month 13 would index past the table and crash the sheet"
     )
-    table = models[models.index("private static let monthNames"):]
+    table = models[models.index("static let monthNames: [String]"):]
     months = re.findall(r'"([A-Z]{3})"', table[: table.index("]\n")])
     assert months == [m.upper() for m in calendar.month_abbr[1:]], "the feed's month names"
     assert "return (day: day, month: monthNames[month - 1])" in models
@@ -2787,8 +2798,10 @@ def test_one_past_quarter_is_called_the_last_quarter():
     """A recent listing has one reported quarter before this report, and the backend sends just
     that one (`history_extras_from` keeps up to four): "Last 1 quarters" is no heading."""
     block = _norm(_bracketed(_code(_CARD), "private func lastQuartersBlock("))
-    assert ('Text(quarters.count == 1 ? "Last quarter" : "Last \\(quarters.count) quarters")'
-            in block)
+    # "· EPS" (owner 2026-12-03, "Last 4 quarters · EPS"): the dots are EPS against the EPS
+    # estimate (`history_extras_from` reads the EPS quarters only), and nothing else said so.
+    assert ('Text(quarters.count == 1 ? "Last quarter · EPS" : '
+            '"Last \\(quarters.count) quarters · EPS")' in block)
 
 
 def test_each_figure_sits_under_its_own_label():
@@ -2859,7 +2872,9 @@ def test_the_card_draws_every_block_its_answer_has():
         "if isPreliminary { preliminaryNote } "
         "if let yearAgo = live?.yearAgo { yearAgoBlock(yearAgo) } "
         "if let quarters = live?.quarterResults, !quarters.isEmpty { lastQuartersBlock(quarters) } "
-        "if let guidance = live?.guidance, !guidance.isEmpty { guidanceBlock(guidance) } "
+        # The guide as numbers when the server read them, else the company's one sentence.
+        "if let rows = live?.outlook?.rows, !rows.isEmpty { outlookTable(rows) } "
+        "else if let guidance = live?.guidance, !guidance.isEmpty { guidanceBlock(guidance) } "
         # A release read after FMP's figures (2026-11-20, "Yes, read it once"): its link stands
         # on a confirmed sheet too, after the Outlook; while preliminary the note carries it.
         "if !isPreliminary, let url = live?.filingURL { filingLink(url) } "
@@ -3163,7 +3178,8 @@ def test_nothing_on_the_sheet_says_live_once_the_device_has_stopped_asking():
     # The rules above hold only while the header draws `statusLine`: a literal in its place
     # ("Checking for results as they come out") claims a live check for every status.
     header = _body(card, "private var header: some View {")
-    assert re.findall(r"\bText\(([^)]*)\)", header) == ['"Results vs. estimates"', "statusLine"]
+    # "Estimates vs. Results" (owner 2026-12-03): the rows below read Estimate, then Actual.
+    assert re.findall(r"\bText\(([^)]*)\)", header) == ['"Estimates vs. Results"', "statusLine"]
 
 
 def test_the_header_stops_waiting_when_the_card_does():
@@ -3254,3 +3270,138 @@ def test_the_figure_formatters_are_nonisolated():
         assert f"\n    nonisolated static func {name}(" in fmt, name
     for name in ("decimalsApart", "epsFigure", "revenueFigure"):
         assert f"\n    private nonisolated static func {name}(" in fmt, name
+
+
+# ── 2026-12-03: the sheet's own line, the screen a result push opens, the guide table ────────
+
+
+def test_the_sheets_line_says_when_the_company_reported_never_the_figures():
+    """Owner 2026-12-03: keep only "Earnings Results" and "CRM reported DEC 2, 2026" — the card
+    below already shows the figures. The ROW keeps its sentence (`earningsDescription`, shared
+    with the Tracking and Activity cards), so the sheet reads a line of its own."""
+    tracking = _code(_TRACKING_MODELS)
+    getter = _norm(_body(tracking, "var sheetDescription: String {"))
+    assert "earningsResultsLine" not in getter and "earningsDescription" not in getter
+    assert "guard case .earnings(let data) = self else { return description }" in getter
+    assert "EarningsLiveDates.reportedLine(" in getter
+    # Before the results are in, the sheet keeps the row's sentence ("Waiting for results…").
+    assert ("guard EarningsLiveDates.hasReported(data.status, resultsIn: resultsIn) else { "
+            "return description }") in getter
+    rule = _norm(_body(_code(_MODELS),
+                       "static func hasReported(_ status: EarningsLiveStatus, resultsIn: Bool) -> Bool {"))
+    assert rule == ("{ switch status { case .reported: return true "
+                    "case .live, .awaiting: return resultsIn "
+                    "case .upcoming, .notScheduled: return false } }")
+    line = _bracketed(_code(_MODELS), "static func reportedLine(")
+    assert "AppAlert.EarningsData.monthNames[m - 1]" in line, "the month the Date row prints"
+    assert "(1...12).contains(m)" in line, "a month out of range must never index the table"
+
+
+def test_a_result_push_opens_on_the_sheets_own_header():
+    """`EarningsLiveScreen` replaces the detail a result push used to open, so it opens on the
+    same header the Tracking sheet draws, through ONE molecule."""
+    screen = _code(_SCREEN)
+    body = _norm(_body(screen, "var body: some View {"))
+    assert ('AlertHeroHeader(iconName: "bell.fill", iconColor: AppColors.primaryBlue, '
+            'title: "Earnings Results", subtitle: subtitle)') in body
+    assert 'Text("Earnings Results")' in body, "the nav title"
+    assert "Earnings\")" not in body.replace('Text("Earnings Results")', ""), "the old title"
+    subtitle = _norm(_body(screen, "private var subtitle: String {"))
+    # Before an answer: the route's date (the push said the results are out). After it: the
+    # answer's own date, and "reported" only while the answer shows results in.
+    assert ("guard let answer else { return EarningsLiveDates.reportedLine(ticker: symbol, "
+            "reportDate: reportDate,") in subtitle
+    assert ("guard EarningsLiveDates.hasReported(answer.liveStatus, resultsIn: answer.resultsIn) "
+            'else { return "\\(symbol) earnings" }') in subtitle
+    assert "reportDate: answer.reportDate," in subtitle
+    assert subtitle.count("reportedLine(") == 2
+    resp = _norm(_body(_code(_MODELS), "var resultsIn: Bool {"))
+    for part in ("eps.actual != nil", "revenue.actual != nil", "(eps.checking ?? false)",
+                 "(revenue.checking ?? false)"):
+        assert part in resp, part
+    tracking = _code(_TRACKING_MODELS)
+    assert 'case .earnings, .market: return "bell.fill"' in _body(tracking, "var iconName: String {"), (
+        "the screen's icon is the earnings alert's own: keep the two equal"
+    )
+    hero = _code("Views/Molecules/AlertHeroHeader.swift")
+    assert "#Preview" in hero
+    assert ".frame(width: 72, height: 72)" in hero
+
+
+def test_the_outlook_rows_decode_row_by_row():
+    """One odd row (a metric this build does not know, a missing figure) must drop that row,
+    never the live answer it rides in: a strict list fails the whole decode and the card loses
+    the figures it exists to show."""
+    models = _code(_MODELS)
+    assert "let outlook: EarningsOutlookRows?" in _struct_block(models, "EarningsLiveResponse")
+    rows = _bracketed(models, "struct EarningsOutlookRows")
+    decoder = _body(rows, "init(from decoder: Decoder) throws {")
+    assert "try? decoder.unkeyedContainer()" in decoder
+    assert "guard let row = try? list.decode(EarningsOutlookRowDTO.self) else {" in decoder
+    # A refused decode does not move the cursor: without the skip the loop never ends.
+    skip = decoder.index("try? list.decode(EarningsOutlookSkip.self)")
+    assert skip < decoder.index("continue")
+    assert "row.low <= row.high" in decoder and "EarningsOutlookMetric(wire: row.metric) != nil" in decoder
+    assert "Self.log.warning(" in decoder, "a dropped row is logged, never silent"
+    change = _body(models, "init?(wire: String?) {")
+    assert "default: return nil" in change, "an unknown tag is no tag, never a guess"
+
+
+def test_the_outlook_table_colours_only_a_move():
+    card = _code(_CARD)
+    colour = _norm(_body(card, "private func outlookTagColor(_ change: EarningsOutlookChange?) -> Color {"))
+    assert "case .raised: return AppColors.gain" in colour
+    assert "case .lowered: return AppColors.loss" in colour
+    assert "case .maintained, .new, .none: return AppColors.textSecondary" in colour
+    row = _body(card, "private func outlookRow(_ row: EarningsOutlookRowDTO) -> some View {")
+    assert "Text(row.label)" in row and "Text(row.rangeText)" in row
+    assert ".accessibilityLabel(row.spokenText)" in row
+    table = _body(card, "private func outlookTable(_ rows: [EarningsOutlookRowDTO]) -> some View {")
+    for cut in (".lineLimit", ".truncationMode", ".prefix("):
+        assert cut not in row and cut not in table
+    # No tinted chip behind a text token (ios-swiftui.md): the hue lives in the ink.
+    assert ".background(" not in row
+    source = _norm(_body(card, "private func outlookSource(_ rows: [EarningsOutlookRowDTO]) -> String {"))
+    assert ('if adjusted && gaap { return "From the company\'s release · EPS adjusted unless '
+            'marked GAAP" }') in source, "a mixed table must still name the unlabelled row's basis"
+
+
+def test_the_outlook_figures_keep_the_releases_precision():
+    """One decimal prints CRM's $46.25–46.40B guide as "$46.3–46.4B": the very move a tag points
+    at, rounded away. Billions take two decimals, and more until the ends differ."""
+    fmt = _body(_code(_MODELS), "enum EarningsOutlookFormat {")
+    assert 'return (1_000_000_000, "B", 2)' in fmt
+    layout = _norm(_body(fmt, "-> (low: String, high: String, suffix: String, single: Bool)? {"))
+    # Each END printed exactly (a $41.25–41.75M guide drew "$41.2–41.8M"), and the ends apart.
+    assert ("while decimals < minDecimals + 2, !isExact(a, decimals) || !isExact(b, decimals) "
+            "|| (low != high && number(a, decimals) == number(b, decimals))") in layout
+    # VoiceOver reads the digits the screen draws.
+    assert "guard let shown = layout(low: low, high: high, isEPS: isEPS)" in _body(
+        fmt, "nonisolated static func spoken(low: Double, high: Double, isEPS: Bool) -> String {")
+    assert "guard let shown = layout(low: low, high: high, isEPS: isEPS)" in _body(
+        fmt, "nonisolated static func range(low: Double, high: Double, isEPS: Bool) -> String {")
+    assert 'isEPS ? (1.0, "", 2)' in fmt
+
+
+def test_the_outlook_sample_is_preview_only():
+    models = _code(_MODELS)
+    assert "static let sampleOutlook = EarningsLiveResponse(" in _debug_only(models)
+    assert "sampleOutlook" not in _release(models)
+    assert "EarningsLiveResultsCard(previewing: .sampleOutlook)" in _debug_only(_code(_CARD))
+
+
+def test_a_moved_line_shows_the_range_it_moved_from():
+    """Owner 2026-12-03, "Add the was line": a raised or lowered line shows the last release's
+    range under its own ("was $46.10–46.40B") — the company's figures, never a % we compute —
+    and VoiceOver reads the same range through the same rule."""
+    models = _code(_MODELS)
+    prior = _norm(_body(models, "var priorRange: (low: Double, high: Double)? {"))
+    assert ("guard changeKind == .raised || changeKind == .lowered, let priorLow, let priorHigh, "
+            "priorLow.isFinite, priorHigh.isFinite, priorLow <= priorHigh else { return nil }") in prior
+    assert "EarningsOutlookFormat.range(low: $0.low, high: $0.high," in _norm(
+        _body(models, "var priorRangeText: String? {"))
+    assert "if let prior = priorRange {" in _body(models, "var spokenText: String {")
+    row = _norm(_body(_code(_CARD), "private func outlookRow(_ row: EarningsOutlookRowDTO) -> some View {"))
+    assert ('if let was = row.priorRangeText { Text("was " + was) .font(AppTypography.caption) '
+            ".foregroundColor(AppColors.textMuted)") in row
+    assert "%" not in row, "the size of a move is the company's range, never a computed percent"

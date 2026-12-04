@@ -995,17 +995,291 @@ def test_a_tiny_sentence_is_never_its_own_rerender_call():
     assert cb.fast_split("Why not.") == ["Why not."]
 
 
-def test_a_too_fast_short_call_with_nothing_to_cut_fails_as_in_v2():
+def test_a_too_fast_call_with_nothing_to_cut_gets_the_further_seeds_on_the_same_text():
     text = "Revenue rose to $4.5 billion in 2025."
     calls: List[tuple] = []
     seed = cb.SEED
     retry = seed + cb.RERENDER_SEED_OFFSET
+    o1, o2 = cb.SPLIT_SEED_OFFSETS
     assert cb.fast_split(text) == [text]
+    out = cb.render_blocks([{"i": 0, "text": text}], _rated(calls, {seed: 6.0, retry: 5.5, seed + o1: 5.0}))
+    assert calls == [(text, seed), (text, retry), (text, seed + o1), (text, seed + o2)]
+    (c,) = out[0].calls
+    assert (c.text, c.seed, c.rerendered) == (text, seed + o2, True)
+
+
+def test_a_too_fast_call_with_nothing_to_cut_fails_once_every_seed_did():
+    text = "Revenue rose to $4.5 billion in 2025."
+    calls: List[tuple] = []
+    seed = cb.SEED
+    retry = seed + cb.RERENDER_SEED_OFFSET
+    o1, o2 = cb.SPLIT_SEED_OFFSETS
     with pytest.raises(cb.BlockGateFailed) as e:
-        cb.render_blocks([{"i": 0, "text": text}], _rated(calls, {seed: 6.0, retry: 5.5}))
-    assert calls == [(text, seed), (text, retry)]
+        cb.render_blocks([{"i": 0, "text": text}],
+                         _rated(calls, {seed: 6.0, retry: 5.5, seed + o1: 5.0, seed + o2: 4.5}))
+    assert [s for _t, s in calls] == [seed, retry, seed + o1, seed + o2]
+    r = e.value.reason
+    assert r.startswith("every further seed failed") and "5.00 spoken words/s" in r and "4.50 spoken words/s" in r
+    assert "also on the first render: 6.00" in r and "same-text re-render: 5.50" in r
+
+
+# ── v5: a too-fast verdict is re-judged on `paced_word_count` (2026-12-04, rebuilt W49 block 45) ──
+
+#: The rebuilt W49 draft's blocks 44-46 verbatim; block 45 failed v4 at 4.20 then 3.80 w/s (19 spoken
+#: words in 4.52 s, then 5.00 s) — an ordinary 5.8 syllables/s on its re-seed.
+W49R_BLOCK_44 = "Operating income moved from $37.1 million to $445 million."
+W49R_BLOCK_45 = "Net income moved from $52.2 million to $472.3 million."
+W49R_BLOCK_46 = "Cash and cash equivalents moved from $236.3 million to $1.2 billion."
+
+
+def _timed(calls: List[tuple], seconds: Dict[int, float], default_wps: float = 3.0):
+    """synth: a call seeded s lasts seconds[s]; every other one renders at `default_wps` (full count)."""
+    def synth(t: str, s: int):
+        calls.append((t, s))
+        secs = seconds.get(s, tm.spoken_word_count(t) / default_wps)
+        return f"audio@{s}", int(round(cb.SR * secs))
+    return synth
+
+
+def test_paced_word_count_joins_tens_and_ones_and_only_ever_lowers_the_count():
+    assert [tm.spoken_word_count(t) for t in (W49R_BLOCK_44, W49R_BLOCK_45, W49R_BLOCK_46)] == [17, 19, 20]
+    assert [cb.paced_word_count(t) for t in (W49R_BLOCK_44, W49R_BLOCK_45, W49R_BLOCK_46)] == [15, 17, 19]
+    assert cb.paced_word_count("In 2025 it rose.") == tm.spoken_word_count("In 2025 it rose.") - 1   # twenty | twenty five
+    for prose in ("Most of it went to new data centres.", "Revenue rose to $1.2 billion.", "It grew 12% in 1990.",
+                  "In 2011 it rose.", "In 2019 it fell."):                     # "twenty eleven": a teen, never joined
+        assert cb.paced_word_count(prose) == tm.spoken_word_count(prose)                         # nothing to join
+    for t in (W49_BLOCK_23, W49_BLOCK_50, W49_BLOCK_4):
+        assert 0 < cb.paced_word_count(t) <= tm.spoken_word_count(t)
+
+
+def test_rebuilt_w49_block_45_passes_on_its_reseed_judged_on_paced_words():
+    calls: List[tuple] = []
+    seed = cb.SEED + 45
+    retry = seed + cb.RERENDER_SEED_OFFSET
+    msgs: List[str] = []
+    out = cb.render_blocks([{"i": 45, "text": W49R_BLOCK_45}], _timed(calls, {seed: 4.52, retry: 5.00}),
+                           paced=cb.paced_word_count, progress=msgs.append)
+    assert calls == [(W49R_BLOCK_45, seed), (W49R_BLOCK_45, retry)]          # 3.76 paced: still a re-seed
+    assert f"block 45: seed {retry} kept on the paced count (17 paced words, 3.40/s; 3.80 spoken words/s)" in msgs
+    (c,) = out[0].calls
+    assert (c.seed, c.spoken_words, c.rerendered) == (retry, 19, True)       # the record keeps the full count
+    assert "4.20 spoken words/s" in c.first_reason
+    with pytest.raises(cb.BlockGateFailed):                                  # v4 (no paced count) failed it
+        cb.render_blocks([{"i": 45, "text": W49R_BLOCK_45}], _timed([], {seed: 4.52, retry: 5.00, seed + 2000: 4.52,
+                                                                        seed + 3000: 4.52}))
+
+
+def test_the_production_render_judges_on_paced_words(tmp_path):
+    """render_part's path (`render_saved`) passes `paced_word_count`: without it block 45 would fail."""
+    seed = cb.SEED + 45
+    calls: List[tuple] = []
+    synth = _timed(calls, {seed: 4.52, seed + cb.RERENDER_SEED_OFFSET: 5.00})
+    job = {"engine": "chatterbox", "voice": {}, "seed": cb.SEED,
+           "blocks": [{"i": 45, "text": W49R_BLOCK_45, "role": "body"}]}
+
+    def load(job, *, threads, progress=print):
+        import numpy as np
+
+        def real(text, s):
+            _a, n = synth(text, s)
+            return np.zeros(n, dtype=np.float32), n
+        return real, cb.EXAG
+
+    rendered, _, fresh = cb.render_saved(job, tmp_path, job["blocks"], threads=1, load_model=load)
+    assert fresh == 1 and [c.seed for c in rendered[0].calls] == [seed + cb.RERENDER_SEED_OFFSET]
+
+
+@pytest.mark.parametrize("secs, why", [(19 / 1.5, "too slow"), (cb.TRUNCATION_SECONDS + 0.5, "truncated")])
+def test_paced_words_never_clear_a_slow_or_truncated_verdict(secs, why):
+    text = W49R_BLOCK_45 if why == "too slow" else " ".join(["Sales were 25 in 2025 and 45 in 2045."] * 10)
     sp = tm.spoken_word_count(text)
-    assert e.value.reason == f"{cb.block_gate(sp, sp / 5.5)} (also on the first render: {cb.block_gate(sp, sp / 6.0)})"
+    reason = cb.block_gate(sp, secs)
+    assert reason and cb._verdict(cb.block_gate, text, sp, secs, cb.paced_word_count) == reason
+
+
+def test_paced_words_keep_the_full_count_band_and_never_clear_a_slow_short_call():
+    """'Sales hit $52.2 million.' is 8 spoken words (band 1.8-3.6) but 7 paced (the short band would be
+    0.9-5.0): paced words never move a call onto the looser band, in either direction."""
+    text = "Sales hit $52.2 million."
+    assert (tm.spoken_word_count(text), cb.paced_word_count(text)) == (8, 7)
+    v = lambda secs: cb._verdict(cb.block_gate, text, 8, secs, cb.paced_word_count)
+    assert v(8 / 1.4) == cb.block_gate(8, 8 / 1.4) is not None          # too slow: 1.22 paced would pass 0.9-5.0
+    assert v(8 / 5.5) == cb.block_gate(8, 8 / 5.5) is not None          # 5.5 spoken: over PACED_MAX_WPS
+    assert v(7 / 3.5) is None                                            # 3.50 paced, 4.00 spoken: cleared
+    assert v(7 / 3.55) == cb.block_gate(8, 7 / 3.55)                     # 4.06 spoken: over PACED_MAX_WPS
+    assert v(cb.TRUNCATION_SECONDS + 0.1) == cb.block_gate(8, cb.TRUNCATION_SECONDS + 0.1)
+
+
+def test_the_paced_count_clears_up_to_the_full_bands_top_and_no_further():
+    text = "Revenue was $52.2 million in a year of steady work across the whole business."
+    sp, pc = tm.spoken_word_count(text), cb.paced_word_count(text)
+    assert (sp, pc) == (18, 17)
+    v = lambda paced_wps: cb._verdict(cb.block_gate, text, sp, pc / paced_wps, cb.paced_word_count)
+    assert v(3.6) is None and cb.block_gate(sp, pc / 3.6) is not None    # the band's top: cleared
+    assert v(3.62) == cb.block_gate(sp, pc / 3.62) is not None           # just over it (3.83 spoken)
+
+
+def test_paced_words_never_clear_a_truncated_call_even_one_that_is_also_too_fast():
+    text = " ".join(["Sales were 25 in 2025 and 45 in 2045."] * 10)
+    sp, secs = tm.spoken_word_count(text), cb.TRUNCATION_SECONDS + 0.1
+    assert cb.too_fast(sp, secs) and sp / secs <= cb.PACED_MAX_WPS                        # under the ceiling
+    assert cb.paced_word_count(text) / secs <= cb.WPS_BAND[1]                             # paced alone would pass
+    assert cb._verdict(cb.block_gate, text, sp, secs, cb.paced_word_count).startswith("truncated")
+
+
+def test_a_paced_count_below_the_band_never_clears_the_call():
+    """Belt and braces: a paced count is only ever a little lower, but one that fell under the band's
+    floor would be a counting bug — the call stays failed (`paced` stubbed to 1 word)."""
+    sp, secs = 19, 19 / 3.9                                                 # under PACED_MAX_WPS
+    assert cb._verdict(cb.block_gate, W49R_BLOCK_45, sp, secs, lambda _t: 1) == cb.block_gate(sp, secs)
+    assert cb._verdict(cb.block_gate, W49R_BLOCK_45, sp, 19 / 1.2, lambda _t: 30) == cb.block_gate(sp, 19 / 1.2)
+
+
+def test_the_band_comes_from_the_full_count_even_under_a_higher_ceiling(monkeypatch):
+    """With the ceiling raised (4.2), 'Sales hit $52.2 million.' (8 spoken, 7 paced) at 4.2 w/s is 3.675
+    paced: over the full count's 3.6, inside the short band's 5.0 — refused, so the band is the full one."""
+    monkeypatch.setattr(cb, "PACED_MAX_WPS", 4.2)
+    text = "Sales hit $52.2 million."
+    assert cb._verdict(cb.block_gate, text, 8, 8 / 4.2, cb.paced_word_count) == cb.block_gate(8, 8 / 4.2)
+
+
+def test_paced_words_never_clear_an_empty_render():
+    assert cb._verdict(cb.block_gate, W49R_BLOCK_45, 19, 0.0, cb.paced_word_count) == "no audio"
+    seed = cb.SEED + 45
+    calls: List[tuple] = []
+
+    def synth(t, s):
+        calls.append((t, s))
+        return "a", 0 if s != seed else int(cb.SR * 4.52)
+    with pytest.raises(cb.BlockGateFailed) as e:
+        cb.render_blocks([{"i": 45, "text": W49R_BLOCK_45}], synth, paced=cb.paced_word_count)
+    assert e.value.reason.startswith("no audio")
+    assert [s - seed for _t, s in calls] == [0, cb.RERENDER_SEED_OFFSET]   # empty is not too fast: no extra seeds
+
+
+def test_paced_words_never_clear_a_call_at_exactly_the_truncation_line():
+    text = " ".join(["Sales were 25 in 2025 and 45 in 2045."] * 10)
+    sp, secs = tm.spoken_word_count(text), cb.TRUNCATION_SECONDS
+    assert sp == 150 and cb.too_fast(sp, secs) and sp / secs <= cb.PACED_MAX_WPS
+    assert cb._verdict(cb.block_gate, text, sp, secs, cb.paced_word_count).startswith("truncated")
+
+
+def test_the_number_word_tables_join_every_two_digit_number_and_nothing_else():
+    for n in range(10, 100):
+        sp = tm.spoken_word_count(str(n))
+        joined = n >= 21 and n % 10 != 0
+        assert cb.paced_word_count(str(n)) == (sp - 1 if joined else sp), n
+        assert sp == (2 if joined else 1), n
+
+
+def test_a_truncation_half_is_never_judged_on_paced_words():
+    """A half is NEW text on its only render: plain gate, as in v2 — even when the paced count would pass
+    it (W49 block 23's first half, 63 spoken / 58 paced, at 3.8 w/s = 3.50 paced)."""
+    seed = cb.SEED + 23
+    retry = seed + cb.RERENDER_SEED_OFFSET
+    calls: List[tuple] = []
+    msgs: List[str] = []
+    with pytest.raises(cb.BlockGateFailed) as e:
+        cb.render_blocks([{"i": 23, "text": W49_BLOCK_23}], _rated(calls, {seed: 2.45, retry: 3.8}),
+                         paced=cb.paced_word_count, progress=msgs.append)
+    assert [s for _t, s in calls] == [seed, retry] and calls[1][0] == cb.halves(W49_BLOCK_23)[0]
+    assert e.value.reason.startswith("3.80 spoken words/s") and "truncated" in e.value.reason
+    assert not any("paced count" in m for m in msgs)
+
+
+def test_a_shorter_calls_first_seed_is_never_judged_on_paced_words():
+    """W49 block 23 split in three: part 1's first seed at 3.8 w/s (3.45 paced) fails the plain gate and
+    takes its second seed — the paced count judges only a second render of that text."""
+    seed = cb.SEED + 23
+    retry = seed + cb.RERENDER_SEED_OFFSET
+    o1, o2 = cb.SPLIT_SEED_OFFSETS
+    calls: List[tuple] = []
+    out = cb.render_blocks([{"i": 23, "text": W49_BLOCK_23}],
+                           _rated(calls, {seed: 3.99, retry: 3.9, seed + o1: 3.8, seed + o2: 3.8}),
+                           paced=cb.paced_word_count)
+    parts = cb.fast_split(W49_BLOCK_23)
+    assert [c.text for c in out[0].calls] == parts
+    assert [c.seed - seed for c in out[0].calls] == [o2, o1 + cb.CALL_SEED_STRIDE, o1 + 2 * cb.CALL_SEED_STRIDE]
+
+
+def test_paced_words_only_ever_clear_a_too_fast_verdict():
+    import random
+
+    rng = random.Random(45)
+    for text in (W49R_BLOCK_44, W49R_BLOCK_45, W49R_BLOCK_46, W49_BLOCK_23, W49_BLOCK_4, "Two Identical Engines"):
+        sp = tm.spoken_word_count(text)
+        for _ in range(300):
+            secs = rng.uniform(0.2, 45.0)
+            plain = cb.block_gate(sp, secs)
+            paced = cb._verdict(cb.block_gate, text, sp, secs, cb.paced_word_count)
+            if plain is None:
+                assert paced is None                                   # never fails a call the gate passes
+            elif paced is None:
+                assert cb.too_fast(sp, secs) and secs < cb.TRUNCATION_SECONDS
+
+
+def test_kokoro_is_never_judged_on_paced_words():
+    """Kokoro's ONE `render_blocks` call (kokoro.py, read as an AST — comments cannot satisfy it) passes
+    no `paced`, and without it the gate is the plain one."""
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(kk))
+    sites = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr == "render_blocks"]
+    assert len(sites) == 1
+    assert {k.arg for k in sites[0].keywords} >= {"split", "gate"} and "paced" not in {k.arg for k in sites[0].keywords}
+    assert all(k.arg is not None for k in sites[0].keywords)              # no **kwargs that could carry it
+    calls: List[tuple] = []
+    seed = cb.SEED + 45
+    retry = seed + cb.RERENDER_SEED_OFFSET
+    with pytest.raises(cb.BlockGateFailed):
+        cb.render_blocks([{"i": 45, "text": W49R_BLOCK_45}], _timed(calls, {seed: 4.52, retry: 5.00}), split=False)
+    assert [s for _t, s in calls] == [seed, retry]
+
+
+def test_a_first_render_is_never_judged_on_paced_words():
+    """A too-fast FIRST render may have dropped a figure word ("point two"): it always gets its second
+    render, even when the paced count alone would pass it (block 45 at 5.00 s = 3.40 paced w/s)."""
+    calls: List[tuple] = []
+    seed = cb.SEED + 45
+    retry = seed + cb.RERENDER_SEED_OFFSET
+    msgs: List[str] = []
+    out = cb.render_blocks([{"i": 45, "text": W49R_BLOCK_45}], _timed(calls, {seed: 5.00, retry: 5.40}),
+                           paced=cb.paced_word_count, progress=msgs.append)
+    assert [s for _t, s in calls] == [seed, retry]
+    (c,) = out[0].calls
+    assert (c.seed, c.rerendered) == (retry, True) and "3.80 spoken words/s" in c.first_reason
+    assert not any("paced count" in m for m in msgs)                      # 3.52 w/s: the plain gate passed it
+
+
+def test_the_paced_count_never_clears_a_call_over_the_hard_ceiling():
+    """'The quarter ended September 27, 2025.' is 9 spoken words, 7 paced: at 4.2 w/s the paced count
+    (3.27) alone would pass it — PACED_MAX_WPS (4.0, on the FULL count) refuses it."""
+    text = "The quarter ended September 27, 2025."
+    assert (tm.spoken_word_count(text), cb.paced_word_count(text)) == (9, 7)
+    assert cb.PACED_MAX_WPS == 4.0
+    v = lambda wps: cb._verdict(cb.block_gate, text, 9, 9 / wps, cb.paced_word_count)
+    assert v(4.2) == cb.block_gate(9, 9 / 4.2) is not None
+    assert v(4.0) is None and cb.block_gate(9, 9 / 4.0) is not None     # at the ceiling: cleared
+
+
+def test_the_extra_seeds_judge_on_the_paced_count_and_say_so():
+    """Block 45 whose re-seed is STILL too fast on paced words (4.6 s: 3.70 paced) gets the next seed,
+    judged on the paced count too (5.2 s: 3.65 spoken = fail on the plain gate, 3.27 paced = kept), and
+    the log says the paced count kept it — never silently."""
+    calls: List[tuple] = []
+    seed = cb.SEED + 45
+    o1, _o2 = cb.SPLIT_SEED_OFFSETS
+    msgs: List[str] = []
+    out = cb.render_blocks([{"i": 45, "text": W49R_BLOCK_45}],
+                           _timed(calls, {seed: 4.52, seed + cb.RERENDER_SEED_OFFSET: 4.6, seed + o1: 5.2}),
+                           paced=cb.paced_word_count, progress=msgs.append)
+    assert [s - seed for _t, s in calls] == [0, cb.RERENDER_SEED_OFFSET, o1]
+    assert [c.seed - seed for c in out[0].calls] == [o1]
+    kept = [m for m in msgs if "kept on the paced count" in m]
+    assert kept == [f"block 45: seed {seed + o1} kept on the paced count (17 paced words, 3.27/s; "
+                    f"3.65 spoken words/s)"]
 
 
 def test_a_too_slow_call_is_still_reseeded_whole_never_split():
@@ -1086,17 +1360,21 @@ def _v2_render_call(i, text, seed, synth, gate, sr, split, progress):
     return out
 
 
-@pytest.mark.parametrize("split", [True, False])
-def test_v4_renders_every_block_v2_passed_byte_for_byte(split):
+@pytest.mark.parametrize("split, paced", [(True, None), (False, None), (True, "paced")])
+def test_v4_renders_every_block_v2_passed_byte_for_byte(split, paced):
     """Fuzz the gate outcome of every call (in band, too fast, too slow, truncated): wherever v2 returns
-    audio, v4 makes the SAME synth calls and returns the same calls; wherever v2 fails, v4 fails with
-    v2's reason or returns only after v2's two renders, through split seeds alone."""
+    audio, v4 and v5 make the SAME synth calls and return the same calls; wherever v2 fails, they make
+    v2's renders first, then only split seeds, and either fail with v2's reason or return every word —
+    v5 (`paced`) may also return v2's re-seed itself, cleared on the paced count, but never a call that
+    is the first render of new text (a half, a shorter call's first seed) unless the plain gate passes it."""
     import random
 
-    rng = random.Random(20261204 + split)
-    texts = [W49_BLOCK_4, W49_BLOCK_23, W49_BLOCK_50, "Revenue rose to $4.5 billion in 2025.", "Two Identical Engines"]
+    rng = random.Random(20261204 + split + (paced is not None))
+    count = cb.paced_word_count if paced else None
+    texts = [W49_BLOCK_4, W49_BLOCK_23, W49_BLOCK_50, "Revenue rose to $4.5 billion in 2025.", "Two Identical Engines",
+             W49R_BLOCK_45]
     outcomes = [3.0, 2.4, 3.3, 3.9, 4.4, 1.4, "trunc"]
-    split_seen = 0
+    split_seen = paced_cleared = 0
     for _ in range(600):
         text = rng.choice(texts)
         table: Dict[int, Any] = {}
@@ -1121,28 +1399,37 @@ def test_v4_renders_every_block_v2_passed_byte_for_byte(split):
         except cb.BlockGateFailed as e:
             want = e
         try:
-            got = cb._render_call(1, text, seed, rec(v4_calls), cb.block_gate, cb.SR, split, lambda m: None)
+            got = cb._render_call(1, text, seed, rec(v4_calls), cb.block_gate, cb.SR, split, lambda m: None, count)
         except cb.BlockGateFailed as e:
             got = e
         if isinstance(want, list):
-            assert got == want and v4_calls == v2_calls
-        else:
-            assert v4_calls[:len(v2_calls)] == v2_calls
-            extra = {(s - seed) % cb.CALL_SEED_STRIDE for _t, s in v4_calls[len(v2_calls):]}
-            assert extra <= set(cb.SPLIT_SEED_OFFSETS)
-            if len(v4_calls) > len(v2_calls):
-                split_seen += 1
-                assert split and len(v2_calls) == 2
-                (t2, s2), = v2_calls[1:]
-                n2 = synth(t2, s2)[1]          # the re-seed, from the shared table
-                assert cb.too_fast(max(1, tm.spoken_word_count(t2)), n2 / cb.SR)   # split only after a too-fast re-seed
-            if isinstance(got, list):          # v2 failed, v4 passed: every word, every call in band
-                assert " ".join(c.text for c in got).split() == text.split()
-                assert all(cb.block_gate(c.spoken_words, c.samples / cb.SR) is None for c in got)
-                assert all(c.rerendered and c.first_reason for c in got)
-            if isinstance(got, cb.BlockGateFailed) and len(v4_calls) == len(v2_calls):
-                assert got.reason == want.reason
+            assert got == want and v4_calls == v2_calls   # v2 passed: the same calls, with or without paced
+            continue
+        assert v4_calls[:len(v2_calls)] == v2_calls       # v2 failed: v2's renders first, unchanged
+        extra = {(s - seed) % cb.CALL_SEED_STRIDE for _t, s in v4_calls[len(v2_calls):]}
+        assert extra <= set(cb.SPLIT_SEED_OFFSETS)
+        if len(v4_calls) > len(v2_calls):
+            split_seen += 1
+            assert split and len(v2_calls) == 2
+            (t2, s2), = v2_calls[1:]
+            n2 = synth(t2, s2)[1]          # the re-seed, from the shared table
+            assert cb.too_fast(max(1, tm.spoken_word_count(t2)), n2 / cb.SR)   # split only after a too-fast re-seed
+        if isinstance(got, list):          # v2 failed, v5 passed: every word, every call in band
+            if len(v4_calls) == len(v2_calls):
+                paced_cleared += 1         # only the paced count can pass a call v2 failed with no extra render
+                assert count and len(got) == 1 and got[0].text == text
+            assert " ".join(c.text for c in got).split() == text.split()
+            assert all(c.rerendered and c.first_reason for c in got)
+            for c in got:
+                off = (c.seed - seed) % cb.CALL_SEED_STRIDE
+                # a half, or a shorter call's first seed, is the first render of NEW text: the plain gate
+                new_text = c.text != text and off in (cb.RERENDER_SEED_OFFSET, cb.SPLIT_SEED_OFFSETS[0])
+                assert cb._verdict(cb.block_gate, c.text, c.spoken_words, c.samples / cb.SR,
+                                   None if new_text else count) is None
+        elif len(v4_calls) == len(v2_calls):
+            assert got.reason == want.reason
     assert split_seen > 20 if split else split_seen == 0
+    assert paced_cleared > 5 if count else paced_cleared == 0
 
 
 # ══ 4. assembly maths and block windows ══════════════════════════════════════
@@ -1278,12 +1565,12 @@ def test_plan_words_are_the_spoken_form_of_each_block():
     assert cb.assemble_plan([cb.SR * 3], [0]).atempo == 1.0          # nothing said: nothing to correct
 
 
-@pytest.mark.parametrize("older", ["v2", "v3"])
-def test_the_pipeline_is_v4_and_an_older_saved_block_is_never_stitched_in(tmp_path, monkeypatch, caplog, older):
+@pytest.mark.parametrize("older", ["v2", "v3", "v4"])
+def test_the_pipeline_is_v5_and_an_older_saved_block_is_never_stitched_in(tmp_path, monkeypatch, caplog, older):
     """v2 changed the assembly, v3 split a too-fast call instead of re-seeding it (a regression), v4
-    re-seeds first and splits only after; a block saved by an older child (a job in flight across the
-    deploy) is rendered again, never mixed into a v4 file."""
-    assert cb.PIPELINE_VERSION == "chatterbox-0.1.7/block/aac96k/v4"
+    re-seeds first and splits only after, v5 re-judges a too-fast call on `paced_word_count`; a block
+    saved by an older child (a job in flight across the deploy) is rendered again, never mixed in."""
+    assert cb.PIPELINE_VERSION == "chatterbox-0.1.7/block/aac96k/v5"
     block = _pt_blocks(1)[0]
     b = cb.render_blocks([block], _pt_synth([]))[0]
     with monkeypatch.context() as mp:
@@ -2917,3 +3204,24 @@ def test_grading_catches_truncation_and_the_exaggeration_default():
     g = _grade(render=render)
     assert g["A3"]["pass"] is False and g["A3"]["truncated"] == [0, 2] and g["A3"]["off_band"] == [1]
     assert g["exaggeration"]["pass"] is False
+
+
+# ── v5: a re-rendered block's checks keep what failed first (calibration data, 2026-12-04) ──
+
+def test_a_rerendered_block_records_its_first_failure_in_checks_bounded_and_droppable():
+    fx = bench.load_fixture()
+    job = bench.fixture_job(fx, "chatterbox", None)
+    raw = {"engine": "chatterbox", "blocks": job.blocks}
+    render, aligned, _total = _synthetic(raw)
+    for b in render["blocks"]:
+        b.update(rerendered=False, first_reason=None)
+    first = render["blocks"][0]
+    long_reason = "4.20 spoken words/s outside 1.8-3.6 (19 words in 4.52s) " + "x" * 300
+    first.update(rerendered=True, first_reason=long_reason)
+    render["blocks"][1].update(rerendered=False, first_reason="ignored: not re-rendered")
+    _table, checks = m.build_timings(job, render, aligned)
+    assert checks[0]["first_reason"] == long_reason[:160] and checks[0]["rerendered"] is True
+    assert "first_reason" not in checks[1]
+    assert all("first_reason" not in c for c in checks[2:])
+    slim = m.bounded_checks({"blocks": [dict(checks[0], pad="y" * m.MAX_CHECKS_CHARS)]})
+    assert "first_reason" not in slim["blocks"][0] if slim["blocks"] else slim["blocks_dropped"] == 1

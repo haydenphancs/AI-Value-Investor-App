@@ -88,7 +88,13 @@ logger = logging.getLogger("learn_narrator.chatterbox")
 #: v4 (2026-12-04): v2's ladder, unchanged (every block v2 passed gets the same calls and audio); only
 #: when the same-text re-seed ALSO runs too fast is the call re-rendered as shorter calls
 #: (`fast_split`), each with SPLIT_SEED_OFFSETS' seeds.
-PIPELINE_VERSION = "chatterbox-0.1.7/block/aac96k/v4"
+#: v5 (2026-12-04): a call flagged TOO FAST is re-judged on `paced_word_count` (tens + ones = one word)
+#: on a second or later render of the same text (never a first render — of the block, a truncation
+#: half or a shorter call: another render is the skip check) — the rebuilt
+#: W49 failed block 45, a one-sentence figure line whose re-seed ran an ordinary 5.8 syllables/s; and a
+#: call `fast_split` cannot cut gets SPLIT_SEED_OFFSETS' same-text seeds. Within the full count's band
+#: and PACED_MAX_WPS; never the short band. Every block v2 passed gets v2's calls and audio.
+PIPELINE_VERSION = "chatterbox-0.1.7/block/aac96k/v5"
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 REF_NAME = "caydex_voice_achird_v2"
@@ -139,6 +145,60 @@ FAST_SPLIT_SECONDS = 12.0
 #: CALL_SEED_STRIDE * k for each offset in turn, stopping at the first that passes. Short calls are
 #: cheap, and a short call can run fast too (W49's block 4 split part: 17 words at 3.63 w/s).
 SPLIT_SEED_OFFSETS: Tuple[int, ...] = (2 * RERENDER_SEED_OFFSET, 3 * RERENDER_SEED_OFFSET)
+#: Number words for `paced_word_count`.
+_TENS_WORDS = frozenset(tm._TENS[2:])
+_UNIT_WORDS = frozenset(tm._ONES[1:10])
+#: The paced count never clears a call above this many FULL-count spoken words/s (v5). The reviews of
+#: 2026-12-04: without a bound a date line ("September 27, 2025": 9 words, 7 paced) could pass at 4.6
+#: w/s ≈ 8.7 syllables/s. 4.0 keeps W49 block 45's re-seed (3.80) and is ~11% over the prose ceiling.
+PACED_MAX_WPS = 4.0
+
+
+def paced_word_count(text: str) -> int:
+    """`timings.spoken_word_count` with every tens + ones pair of one written number counted as ONE
+    word ("fifty-two", as English writes it) — the count a too-fast verdict is re-judged on (v5).
+    Number words are short: the gate's ceiling (3.6 w/s) was measured on catalog PROSE (≈ 1.83
+    syllables a word); figure text runs ≈ 1.5, so an ordinary pace scores high. On the 264 READY
+    calls of ≥ 8 spoken words (2026-12-04) words/s rose with the share of figure words (r 0.44) while
+    syllables/s barely moved (r 0.20); W49's block 45 ("Net income moved from $52.2 million to $472.3
+    million.") re-seeded at 3.80 w/s = 5.8 syllables/s, the 90th percentile of passing calls. Joined,
+    it is 17 words (3.40 w/s). Only ever LOWERS a count, and is used only to clear a TOO-FAST flag on a
+    SECOND or later render of the same text (never the first render of any text — the block, a
+    truncation half or a shorter call: a too-fast first render may have dropped a figure word, so it
+    always gets another render) — the floor, the truncation check, the tempo plan and the aligner
+    keep the full count."""
+    n = 0
+    for spoken in tm.spoken_words_per_word(tm.strip_markup(text).split()):
+        n += len(spoken) - sum(1 for a, b in zip(spoken, spoken[1:]) if a in _TENS_WORDS and b in _UNIT_WORDS)
+    return n
+
+
+def _verdict(gate: Callable[[int, float], Optional[str]], text: str, spoken: int, seconds: float,
+             paced: Optional[Callable[[str], int]]) -> Optional[str]:
+    """`gate(spoken, seconds)`, except that a TOO-FAST verdict on a call that is not truncated is
+    cleared when `paced(text)` words in `seconds` sit inside the band of the FULL count (v5) — never
+    the short-call band a lower count could fall into (an 8-word call stays on 1.8-3.6, not 0.9-5.0) —
+    and the full count stays at or under PACED_MAX_WPS. Without `paced` (Kokoro, and every FIRST
+    render) it is the gate itself. A call the gate passes is never re-judged, and a too-slow, empty or
+    truncated call is never cleared."""
+    reason = gate(spoken, seconds)
+    if reason is None or paced is None or seconds >= TRUNCATION_SECONDS or not too_fast(spoken, seconds):
+        return reason
+    if spoken / seconds > PACED_MAX_WPS:
+        return reason
+    lo, hi = band_for(spoken)
+    return None if lo <= max(1, paced(text)) / seconds <= hi else reason
+
+
+def _judge_rerender(i: int, gate: Callable[[int, float], Optional[str]], text: str, spoken: int, seconds: float,
+                    paced: Optional[Callable[[str], int]], seed: int,
+                    progress: Callable[[str], None]) -> Optional[str]:
+    """`_verdict` for a re-render, saying so when the paced count is what passed it (never silent)."""
+    verdict = _verdict(gate, text, spoken, seconds, paced)
+    if verdict is None and paced is not None and gate(spoken, seconds) is not None:
+        progress(f"block {i}: seed {seed} kept on the paced count ({paced(text)} paced words, "
+                 f"{paced(text) / seconds:.2f}/s; {spoken / seconds:.2f} spoken words/s)")
+    return verdict
 #: A clause piece of fewer spoken words than this joins its neighbour (`_clause_atoms`).
 MIN_CLAUSE_WORDS = 4
 #: The tempo pass's bounds (pipeline v2; v1 and the script allowed 0.5–2.0). Chosen from the same 23
@@ -422,10 +482,10 @@ class BlockRender:
 
 def _render_call(i: int, text: str, seed: int, synth: Callable[[str, int], Tuple[Any, int]],
                  gate: Callable[[int, float], Optional[str]], sr: int, split: bool,
-                 progress: Callable[[str], None]) -> List[Call]:
+                 progress: Callable[[str], None], paced: Optional[Callable[[str], int]] = None) -> List[Call]:
     spoken = max(1, tm.spoken_word_count(text))
     audio, samples = synth(text, seed)
-    reason = gate(spoken, samples / sr)
+    reason = gate(spoken, samples / sr)          # the first render: always the plain gate (v5 review)
     if reason is None:
         return [Call(text, seed, int(samples), spoken, audio=audio)]
     retry = seed + RERENDER_SEED_OFFSET
@@ -437,11 +497,12 @@ def _render_call(i: int, text: str, seed: int, synth: Callable[[str, int], Tuple
         sp = max(1, tm.spoken_word_count(part))
         s = retry + CALL_SEED_STRIDE * k
         a, n = synth(part, s)
-        again = gate(sp, n / sr)
+        # a half is NEW text on its only render: the plain gate, as in v2 (never judged on the paced count)
+        again = _judge_rerender(i, gate, part, sp, n / sr, paced if len(parts) == 1 else None, s, progress)
         if again:
             if len(parts) == 1 and split and too_fast(sp, n / sr):
                 return _render_fast_split(i, text, seed, synth, gate, sr, progress,
-                                          first_reason=reason, reseed_reason=again)
+                                          first_reason=reason, reseed_reason=again, paced=paced)
             raise BlockGateFailed(i, f"{again} (also on the first render: {reason})")
         out.append(Call(part, s, int(n), sp, rerendered=True, first_reason=reason, audio=a))
     return out
@@ -449,29 +510,33 @@ def _render_call(i: int, text: str, seed: int, synth: Callable[[str, int], Tuple
 
 def _render_fast_split(i: int, text: str, seed: int, synth: Callable[[str, int], Tuple[Any, int]],
                        gate: Callable[[int, float], Optional[str]], sr: int,
-                       progress: Callable[[str], None], *, first_reason: str, reseed_reason: str) -> List[Call]:
+                       progress: Callable[[str], None], *, first_reason: str, reseed_reason: str,
+                       paced: Optional[Callable[[str], int]] = None) -> List[Call]:
     """The last rung (pipeline v4): a call that failed its first render (any reason but truncation, which
     takes `halves`) and whose same-text re-seed then ran TOO FAST, voiced as `fast_split`'s shorter
     calls, part k tried with seed + o + CALL_SEED_STRIDE * k for each o in SPLIT_SEED_OFFSETS until one
-    passes. Nothing to cut → the block fails exactly as in v2."""
+    passes. Nothing to cut (one sentence, v5) → the SAME text tried with those seeds."""
     parts = fast_split(text)
-    if len(parts) < 2:                       # v2's failure, word for word
-        raise BlockGateFailed(i, f"{reseed_reason} (also on the first render: {first_reason})")
-    progress(f"block {i}: same-text re-render too fast ({reseed_reason}) — re-rendering as {len(parts)} shorter calls")
+    how = f"as {len(parts)} shorter calls" if len(parts) > 1 else "with more seeds (nothing to cut)"
+    progress(f"block {i}: same-text re-render too fast ({reseed_reason}) — re-rendering {how}")
     out = []
     for k, part in enumerate(parts):
         sp = max(1, tm.spoken_word_count(part))
         tried = []
-        for o in SPLIT_SEED_OFFSETS:
+        for j, o in enumerate(SPLIT_SEED_OFFSETS):
             s = seed + o + CALL_SEED_STRIDE * k
             a, n = synth(part, s)
-            again = gate(sp, n / sr)
+            # a shorter call's FIRST render is new text: the plain gate; the paced count only from its
+            # second seed, or on the whole text (nothing to cut: rendered twice already)
+            judge_paced = paced if (len(parts) == 1 or j > 0) else None
+            again = _judge_rerender(i, gate, part, sp, n / sr, judge_paced, s, progress)
             if again is None:
                 out.append(Call(part, s, int(n), sp, rerendered=True, first_reason=first_reason, audio=a))
                 break
             tried.append(f"seed {s}: {again}")
         else:
-            raise BlockGateFailed(i, f"shorter call {k + 1}/{len(parts)} failed ({'; '.join(tried)}) "
+            what = f"shorter call {k + 1}/{len(parts)}" if len(parts) > 1 else "every further seed"
+            raise BlockGateFailed(i, f"{what} failed ({'; '.join(tried)}) "
                                      f"(also on the first render: {first_reason}; same-text re-render: "
                                      f"{reseed_reason})")
     return out
@@ -480,7 +545,8 @@ def _render_fast_split(i: int, text: str, seed: int, synth: Callable[[str, int],
 def render_blocks(blocks: Sequence[Mapping[str, Any]], synth: Callable[[str, int], Tuple[Any, int]], *,
                   seed: int = SEED, gate: Callable[[int, float], Optional[str]] = block_gate, sr: int = SR,
                   split: bool = True, progress: Callable[[str], None] = lambda s: None,
-                  on_block: Callable[["BlockRender"], None] = lambda b: None) -> List[BlockRender]:
+                  on_block: Callable[["BlockRender"], None] = lambda b: None,
+                  paced: Optional[Callable[[str], int]] = None) -> List[BlockRender]:
     """Render every block through `synth(text, seed) -> (audio, samples)`, gating each call (see
     the module docstring). Pure orchestration — the torch calls live in `synth` — so the gate, the
     split and the seeds are tested without a model. Kokoro passes its own `gate` and `split=False`.
@@ -492,7 +558,7 @@ def render_blocks(blocks: Sequence[Mapping[str, Any]], synth: Callable[[str, int
         text = str(block["text"])
         calls: List[Call] = []
         for k, part in enumerate(call_groups(text) if split else [text]):
-            calls += _render_call(i, part, seed + i + CALL_SEED_STRIDE * k, synth, gate, sr, split, progress)
+            calls += _render_call(i, part, seed + i + CALL_SEED_STRIDE * k, synth, gate, sr, split, progress, paced)
         b = BlockRender(i=i, words=len(text.split()), calls=calls, sr=sr)
         on_block(b)
         out.append(b)
@@ -720,7 +786,8 @@ def render_saved(job: Mapping[str, Any], out_dir: Path, blocks: Sequence[Mapping
         synth, emotion = (load_model or load_voice_model)(job, threads=threads, progress=progress)
         texts = {int(b["i"]): str(b["text"]) for b in todo}
         fresh = render_blocks(todo, synth, seed=int(job.get("seed") or SEED), progress=progress,
-                              on_block=lambda b: save_block(out_dir, b, texts[b.i], emotion))
+                              on_block=lambda b: save_block(out_dir, b, texts[b.i], emotion),
+                              paced=paced_word_count)
         for b in fresh:
             saved[b.i] = (b, emotion)
     pairs = [saved[int(b["i"])] for b in blocks]

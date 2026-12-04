@@ -270,6 +270,8 @@ def build_timings(job: Job, render: Mapping[str, Any], aligned: Optional[Mapping
         table.append(entry)
         if len(rb.get("calls") or []) > 1:          # split under the 40 s cap, or re-rendered shorter (fast_split, v4)
             extra = {**extra, "calls": len(rb["calls"]), "max_call_seconds": rb.get("max_call_seconds")}
+        if rb.get("rerendered") and rb.get("first_reason"):   # what failed first (2026-12-04: calibration data)
+            extra = {**extra, "first_reason": str(rb["first_reason"])[:160]}
         checks.append({"i": b["i"], "raw_seconds": rb.get("raw_seconds"), "words_per_sec": rb.get("words_per_sec"),
                        "align_coverage": stats["align_coverage"], "rerendered": bool(rb.get("rerendered")),
                        **{k: v for k, v in extra.items() if v is not None}})

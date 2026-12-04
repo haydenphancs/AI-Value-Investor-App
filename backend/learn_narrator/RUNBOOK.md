@@ -268,11 +268,16 @@ renders, the voice speaks ≈182 spoken wpm, so a normal render is slowed to ≈
 * A tempo the pace wants outside 0.80–1.10 is applied at the bound and recorded in the job's
   `checks.worker.worker` (`atempo_wanted`, `atempo_clamped`; the render logs "tempo clamped" at WARNING).
   The file then lands off-target and the pace band decides.
-* `PIPELINE_VERSION` is `chatterbox-0.1.7/block/aac96k/v4` (2026-12-04: a call whose same-text re-seed is
-  STILL too fast is re-rendered as shorter calls, `fast_split`, two seeds each; v3, live ~20 min that day,
-  split BEFORE the re-seed and failed W49's block 4, which v2 had passed — never reorder the ladder; v2
-  changed the assembly): a block saved under an older version (`parts/`) is rendered again, never stitched
-  into a v4 file. The server's `narration.PIPELINE_VERSION` ("learn-narration/v1",
+* `PIPELINE_VERSION` is `chatterbox-0.1.7/block/aac96k/v5` (2026-12-04, twice). v5: a call flagged too
+  fast on a second or later render of the same text is re-judged on `paced_word_count` (a tens word + a ones word, "fifty two", count as
+  one) inside the FULL count's band and never above 4.0 spoken words/s (`PACED_MAX_WPS`) — the rebuilt W49
+  failed block 45, one figure sentence whose re-seed ran an ordinary 5.8 syllables/s. The FIRST render
+  of any text (the block, a truncation half, a shorter call) keeps the plain gate (a too-fast first render
+  may have dropped a figure word; another render is the check). A call that cannot be cut gets two more same-text seeds; the log says "kept on the paced count"
+  whenever that count passed a call, and each re-rendered block's checks carry `first_reason`. v4: a call whose same-text re-seed is STILL too fast is
+  re-rendered as shorter calls, `fast_split`, two seeds each; v3, live ~20 min, split BEFORE the re-seed
+  and failed W49's block 4, which v2 had passed — never reorder the ladder; v2 changed the assembly. A
+  block saved under an older version (`parts/`) is rendered again, never stitched into a v5 file. The server's `narration.PIPELINE_VERSION` ("learn-narration/v1",
   the job contract: blocks, split, timing shape) did NOT change — the worker echoes the job's own value,
   so a queued job is accepted from either worker. A v1 worker's figure-dense render still fails the web's
   pace band, which is the point.

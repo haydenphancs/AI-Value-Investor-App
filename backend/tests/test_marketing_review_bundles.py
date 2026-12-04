@@ -61,7 +61,7 @@ from app.services.marketing import outlet_upload_post
 from app.services.marketing import publisher_service as pub
 from app.services.marketing import review_service as rs
 from app.services.marketing import run_service as mrs
-from app.services.marketing.post_copy import SEARCH_LINE
+from app.services.marketing.post_copy import DOWNLOAD_LINE, SEARCH_LINE
 from test_marketing_review_bot import (  # noqa: F401  (fixtures are used by name)
     OWNER,
     RUN_A,
@@ -1674,8 +1674,12 @@ async def test_an_unknown_series_and_a_broken_note_never_hold_the_bundle(bundles
 # (`first_comment_of`) with a local "any non-blank stamp", narrowing the notes' safety net so a bug
 # propagates, omitting the notes, and naming the previews in them each turned tests here red; restored.
 
-#: The one comment text the outlet sends (`outlet_upload_post.FIRST_COMMENT_TEXTS`), as create_posts stamps it.
-_COMMENT = SEARCH_LINE
+#: The comment text create_posts stamps on a LIVE day (news-v26 slice 4, owner 2026-12-03: "change the YouTube
+#: description and first comment too") — one of the two the outlet sends (`outlet_upload_post.FIRST_COMMENT_TEXTS`).
+_COMMENT = DOWNLOAD_LINE
+#: Both texts the outlet sends: the live line and the search line (the pre-order line, and the legacy live comment of
+#: every post stamped before the deploy — still named, because still sent).
+_COMMENT_TEXTS = (DOWNLOAD_LINE, SEARCH_LINE)
 
 
 def _stamped(row: Dict[str, Any], **meta) -> Dict[str, Any]:
@@ -1696,7 +1700,7 @@ def test_the_contract_keys_are_the_ones_create_posts_stamps():
     create_posts stamps is one the outlet sends."""
     assert POST_METADATA_IMAGE_FALLBACK == "image_fallback" and POST_METADATA_FIRST_COMMENT == "first_comment"
     assert "x" not in FIRST_COMMENT_PLATFORMS and "bluesky" not in FIRST_COMMENT_PLATFORMS
-    assert _COMMENT in outlet_upload_post.FIRST_COMMENT_TEXTS
+    assert set(_COMMENT_TEXTS) == set(outlet_upload_post.FIRST_COMMENT_TEXTS)
 
 
 def test_the_decision_text_names_each_picture_fallback_in_owner_words_one_line_per_reason(configured):
@@ -1785,7 +1789,8 @@ def test_the_decision_text_names_the_first_comment_platforms_on_either_bundle(co
 
 
 @pytest.mark.parametrize("value", [None, "", "   \n", 7, True, ["Search Caydex"], {"text": "Search Caydex"},
-                                   SEARCH_LINE + " ", SEARCH_LINE.upper(), "Download Caydex now — free!"])
+                                   SEARCH_LINE + " ", SEARCH_LINE.upper(), "Download Caydex now — free!",
+                                   DOWNLOAD_LINE + " ", DOWNLOAD_LINE.lower(), DOWNLOAD_LINE[:-1], [DOWNLOAD_LINE]])
 def test_only_the_code_owned_comment_text_counts(configured, value):
     """Anything but the exact code-owned text is sent WITHOUT a comment by the outlet — so it is never
     named either (a hand-edited stamp, a near miss, a non-string)."""
@@ -1807,7 +1812,7 @@ def test_a_platform_that_never_sends_a_first_comment_is_never_named(configured, 
 
 
 @pytest.mark.parametrize("platform", list(POST_PLATFORMS) + ["<b>myspace</b>"])
-@pytest.mark.parametrize("value", [SEARCH_LINE, "other words", "", None, 7])
+@pytest.mark.parametrize("value", [DOWNLOAD_LINE, SEARCH_LINE, "other words", "", None, 7])
 def test_the_first_comment_line_names_exactly_what_the_outlet_will_send(configured, platform, value):
     """Parity with the SENDER: a platform is named iff `outlet_upload_post.first_comment_of` — the function
     that builds the `<platform>_first_comment` field — would send its comment."""
@@ -1816,7 +1821,7 @@ def test_the_first_comment_line_names_exactly_what_the_outlet_will_send(configur
         _commented(row, value)
     named = "First comment requested on: " in rs.compose_bundle_decision_text("post", [row], [], "d", False, [])
     assert named is (outlet_upload_post.first_comment_of(platform, row) is not None)
-    assert named is (value == SEARCH_LINE and platform in FIRST_COMMENT_PLATFORMS)
+    assert named is (value in _COMMENT_TEXTS and platform in FIRST_COMMENT_PLATFORMS)
 
 
 def test_a_previews_first_comment_is_not_named(configured):
@@ -2019,8 +2024,8 @@ async def test_e2e_the_frozen_fallback_and_the_first_comments_travel_from_the_fr
     """REAL pieces, no hand-written stamp: `script_service.freeze_post_formats` freezes Threads as TEXT
     (its caption is over 500 UTF-8 bytes: `image_fallback` = threads_caption_long) while Bluesky,
     Facebook and LinkedIn post the picture → the accepted output as stored → `run_service.create_posts`
-    stamps that code on the Threads text post and the code-owned search line on the platforms
-    MARKETING_FIRST_COMMENT_PLATFORMS lists (read at call time; the output's store state is live) → the
+    stamps that code on the Threads text post and the code-owned live store line ("Download …", news-v26 slice 4)
+    on the platforms MARKETING_FIRST_COMMENT_PLATFORMS lists (read at call time; the output's store state is live) → the
     sweep's VIDEO and POSTS decision messages each name exactly their members' notes, in owner words →
     after Approve all on both, `outlet_upload_post` puts `<platform>_first_comment` on the video, photo and
     text requests it sends for exactly those platforms, and on no other platform's request."""
@@ -2072,7 +2077,7 @@ async def test_e2e_the_frozen_fallback_and_the_first_comments_travel_from_the_fr
     created = await svc.create_posts(rid, specs, claim=fake_db._holder(svc, rid))
     notes = {p["platform"]: p["metadata"] for p in created}
     assert {p: m.get(POST_METADATA_FIRST_COMMENT) for p, m in notes.items()} == {
-        p: (SEARCH_LINE if p in _E2E_COMMENTED else None) for p in _E2E_PLATFORMS}
+        p: (DOWNLOAD_LINE if p in _E2E_COMMENTED else None) for p in _E2E_PLATFORMS}
     assert {p: m.get(POST_METADATA_IMAGE_FALLBACK) for p, m in notes.items()} == {
         p: ("threads_caption_long" if p == "threads" else None) for p in _E2E_PLATFORMS}
     next(r for r in _rows(svc, mrs.RUNS) if r["id"] == rid).update({"status": "media_ready", "stage": "assets_ready"})
@@ -2113,7 +2118,7 @@ async def test_e2e_the_frozen_fallback_and_the_first_comments_travel_from_the_fr
         adapter = outlet_upload_post.UploadPostAdapter(platform)
         prepared = adapter.prepare(row)
         fields = prepared.payload["fields"]
-        assert fields.get(f"{platform}_first_comment") == (SEARCH_LINE if platform in _E2E_COMMENTED else None)
+        assert fields.get(f"{platform}_first_comment") == (DOWNLOAD_LINE if platform in _E2E_COMMENTED else None)
         assert "first_comment" not in fields                              # never the generic field
         if platform not in _E2E_COMMENTED:
             continue
@@ -2124,7 +2129,7 @@ async def test_e2e_the_frozen_fallback_and_the_first_comments_travel_from_the_fr
         assert outcome.kind == outlet_base.SUBMITTED, outcome
         (request,) = up.calls(route)
         wire[platform] = dict(_parts(request))
-    assert {p: parts.get(f"{p}_first_comment") for p, parts in wire.items()} == {p: SEARCH_LINE for p in _E2E_COMMENTED}
+    assert {p: parts.get(f"{p}_first_comment") for p, parts in wire.items()} == {p: DOWNLOAD_LINE for p in _E2E_COMMENTED}
     assert sorted(p for p, parts in wire.items() for name in parts if name.endswith("first_comment")) == sorted(
         _E2E_COMMENTED)                                                    # one comment field per request, its own
     assert up.unexpected == []
@@ -3037,8 +3042,10 @@ async def test_e2e_batch3_two_formats_on_facebook_and_linkedin_travel_from_the_f
     assert out["video_posts"] == {p: {"title": None, "caption": c} for p, c in reel.items()}
     for p, caption in reel.items():
         text, narrated = post_copy.disclaimer_for(p, day), post_copy.disclaimer_for(p, day, video=True)
-        assert text != narrated and caption == out["posts"][p]["caption"][:-len(text)] + narrated
-        assert "Script and narration generated with AI." in caption and "Written with AI" not in caption
+        # news-v26 (owner 2026-11-28): one sentence and the date on every caption, so the video post's caption IS
+        # the picture post's (the narrated video's AI disclosure is its platform flag)
+        assert text == narrated == post_copy.disclaimer_text(day) and caption == out["posts"][p]["caption"]
+        assert "Written with AI" not in caption and "narration" not in caption
     assert out["video_features"] == ["push_in"]
 
     # 2. create_posts, called with the worker's PRIMARY specs only, appends the two extras itself — on the run's one
@@ -3055,7 +3062,7 @@ async def test_e2e_batch3_two_formats_on_facebook_and_linkedin_travel_from_the_f
         assert p["caption"] == reel[platform] and p["idempotency_key"] == f"{d}:{platform}:video"
         assert md["made_with_ai"] is True and POST_METADATA_IMAGE_FALLBACK not in md
         assert md["video_features"] == tiktok["metadata"]["video_features"] == ["push_in"]
-        assert md.get(POST_METADATA_FIRST_COMMENT) == (SEARCH_LINE if platform == "facebook" else None)
+        assert md.get(POST_METADATA_FIRST_COMMENT) == (DOWNLOAD_LINE if platform == "facebook" else None)
     assert sorted(p["platform"] for p in rec.created if "video_features" in p["metadata"]) == [
         "facebook", "instagram", "linkedin", "tiktok", "youtube"]
     assert len(_rows(svc, mrs.POSTS)) == n + 2
@@ -3129,7 +3136,7 @@ async def test_e2e_batch3_two_formats_on_facebook_and_linkedin_travel_from_the_f
 
     assert wire[("/upload", "facebook")] == own("facebook") + [
         ("facebook_page_id", _B3_FB_PAGE), ("facebook_media_type", "REELS"), ("facebook_description", reel["facebook"]),
-        ("facebook_is_ai_generated", "true"), ("facebook_first_comment", SEARCH_LINE)]
+        ("facebook_is_ai_generated", "true"), ("facebook_first_comment", DOWNLOAD_LINE)]
     assert wire[("/upload", "linkedin")] == own("linkedin") + [
         ("target_linkedin_page_id", _B3_LI_PAGE), ("linkedin_description", reel["linkedin"]), ("visibility", "PUBLIC")]
     for platform, p in extras.items():
@@ -3166,7 +3173,7 @@ async def test_e2e_batch3_switch_empty_keeps_the_batch1_e2e_byte_identical(bundl
     assert len(_rows(svc, mrs.POSTS)) == len(rec.specs) == 8
     notes = {p["platform"]: p["metadata"] for p in rec.created}
     assert {p: m.get(POST_METADATA_FIRST_COMMENT) for p, m in notes.items()} == {
-        p: (SEARCH_LINE if p in _E2E_COMMENTED else None) for p in _E2E_PLATFORMS}
+        p: (DOWNLOAD_LINE if p in _E2E_COMMENTED else None) for p in _E2E_PLATFORMS}
     assert {p: m.get(POST_METADATA_IMAGE_FALLBACK) for p, m in notes.items()} == {
         p: ("threads_caption_long" if p == "threads" else None) for p in _E2E_PLATFORMS}
     assert not any("video_features" in m for m in notes.values())
@@ -3253,13 +3260,13 @@ async def test_e2e_batch3_switch_empty_keeps_the_batch1_e2e_byte_identical(bundl
         ("/upload", "youtube"): video("youtube") + [
             ("title", yt_title), ("youtube_title", yt_title), ("youtube_description", caption["youtube"]),
             ("privacyStatus", "public"), ("containsSyntheticMedia", "true"), ("categoryId", "27"),
-            ("selfDeclaredMadeForKids", "false"), ("youtube_first_comment", SEARCH_LINE)],
+            ("selfDeclaredMadeForKids", "false"), ("youtube_first_comment", DOWNLOAD_LINE)],
         ("/upload_photos", "facebook"): other("facebook", "image") + [
-            ("facebook_page_id", _B3_FB_PAGE), ("facebook_first_comment", SEARCH_LINE), ("facebook_alt_text", alt)],
+            ("facebook_page_id", _B3_FB_PAGE), ("facebook_first_comment", DOWNLOAD_LINE), ("facebook_alt_text", alt)],
         ("/upload_photos", "linkedin"): other("linkedin", "image") + [
             ("target_linkedin_page_id", _B3_LI_PAGE), ("linkedin_alt_text", alt)],
         ("/upload_text", "threads"): other("threads", "text") + [
-            ("threads_long_text_as_post", "true"), ("threads_first_comment", SEARCH_LINE)],
+            ("threads_long_text_as_post", "true"), ("threads_first_comment", DOWNLOAD_LINE)],
     }
 
     # 4. Everything reconciles FOUND; a second pass has nothing left to send.

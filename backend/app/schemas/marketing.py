@@ -246,6 +246,17 @@ SERVER_OWNED_RUN_METADATA = ("claim_nonce", "closed", "worker_capabilities", "se
 #: "insiders", "congress": the `figures`, `ledger` and `tally` layouts, 2026-11-20) draw under the SAME capability:
 #: they ship in the same release as it, so no worker can hold one without the others. Appended LAST (an older web
 #: drops it with a WARNING).
+#: WORKER_CAPABILITY_VIDEO_V3 (2026-11-28, news-v26 — owner decisions 2026-11-28 on Alphabet's 13F spotlight video:
+#: "first, it show the title and the first row … then add one more row" and "for the final screen, keep it simple"):
+#: the worker draws the 13F BUILD-UP (VIDEO_FEATURE_BUILD_UP: the cover's list revealed one row per narration line,
+#: from the read-back's `build_up` block) and the SHORT END CARD (VIDEO_FEATURE_SHORT_END: the store CTA with a DRAWN
+#: download icon, then the one disclaimer sentence and the date, from the read-back's `end_card`), narrates the
+#: frozen store line over it, and DECLARES its timeline on the video (ASSET_METADATA_BUILD_UP /
+#: ASSET_METADATA_END_LINE). The ninth capability: the claim's 16-bound web is live, so it may be declared; an older
+#: web drops it with a WARNING. NEVER required: a holder without it gets today's video (`script_service` freezes
+#: neither feature for it, and strips both from the read-back of a run it re-claims, `_without_video_v3`). It also
+#: knows VIDEO_DOWNLOAD_CTA (owner 2026-12-03, "change "Search" to "Download""): the web names that CTA in the
+#: read-back's `end_card_cta` only to a holder declaring it — on a live day, whether or not short_end is frozen.
 #: Mirrored by `marketing/main.py` WORKER_CAPABILITIES (pinned equal by tests/test_marketing_worker.py).
 #: Known values only: `RunClaimRequest` DROPS an unknown value with a WARNING (a newer worker against
 #: an older web keeps its claims and is simply not credited with it) — never recorded on the run.
@@ -257,10 +268,12 @@ WORKER_CAPABILITY_LAYOUT_FEATURE = "layout_feature"
 WORKER_CAPABILITY_POST_ART = "post_art"
 WORKER_CAPABILITY_LOOK_V23 = "look_v23"
 WORKER_CAPABILITY_THEME_ANGLES = "theme_angles"
+WORKER_CAPABILITY_VIDEO_V3 = "video_v3"
 WORKER_CAPABILITIES: Tuple[str, ...] = (WORKER_CAPABILITY_POST_IMAGE, WORKER_CAPABILITY_NEWS_TEMPLATES,
                                         WORKER_CAPABILITY_LAYOUTS_2B, WORKER_CAPABILITY_VIDEO_V2,
                                         WORKER_CAPABILITY_LAYOUT_FEATURE, WORKER_CAPABILITY_POST_ART,
-                                        WORKER_CAPABILITY_LOOK_V23, WORKER_CAPABILITY_THEME_ANGLES)
+                                        WORKER_CAPABILITY_LOOK_V23, WORKER_CAPABILITY_THEME_ANGLES,
+                                        WORKER_CAPABILITY_VIDEO_V3)
 #: The template image layouts only a WORKER_CAPABILITY_LAYOUTS_2B worker draws (template_onscreen.LAYOUTS
 #: members; pinned ⊆ template_onscreen.SHIPPED_LAYOUTS and the worker's cards.SHIPPED_LAYOUTS by the tests).
 WORKER_LAYOUTS_2B: Tuple[str, ...] = ("pair", "grid")
@@ -291,18 +304,17 @@ RUN_WORKER_CAPABILITIES_KEY = "worker_capabilities"
 #: bounds how many posts that caption can become — and the Phase-5 adapters read the same map.
 #: A platform missing here has no Phase-2 copy and is refused anyway.
 #:
-#: The caption's AI disclaimer is composed per PLATFORM, not per format (`post_copy.disclaimer_for`):
-#: TikTok, YouTube and Instagram say "Script and narration generated with AI", Facebook and
-#: LinkedIn "Written with AI assistance", X/Threads/Bluesky "AI-assisted". So the server — not the
-#: worker — allows only the pairs whose disclaimer fits (review 2026-09-29): a narrated video on
-#: Facebook/LinkedIn would under-disclose, an Instagram image carousel would claim narration it does
-#: not have. Re-open facebook/linkedin video and instagram carousel only with a per-FORMAT disclaimer
-#: (tests/test_marketing_run_service.py pins the agreement).
+#: Until news-v25 the caption's AI disclaimer was composed per PLATFORM, not per format
+#: (`post_copy.disclaimer_for`): TikTok, YouTube and Instagram said "Script and narration generated with AI",
+#: Facebook and LinkedIn "Written with AI assistance", X/Threads/Bluesky "AI-assisted" — so the server allowed
+#: only the pairs whose disclaimer fit (review 2026-09-29). Since news-v26 (owner 2026-11-28: "i just want
+#: "Educational, impersonal information — not investment advice." And Date. that's all.") every caption ends
+#: with that one sentence and the date, and the platforms' AI flags carry the disclosure where a platform has
+#: one ("Keep them on (Recommended)"); the map below is unchanged (tests/test_marketing_run_service.py pins it).
 #:
 #: `image` (drop 1, 2026-10-09) on the five text platforms: the post is that platform's EXISTING
 #: caption plus the day's image card (title + 2-4 paragraphs from the accepted output, rendered by
-#: the worker). The caption's "Written with AI assistance" / "AI-assisted" is true for an AI-written
-#: lesson image, and nothing in it is narrated. Which of `text` / `image` a run's post takes is not
+#: the worker). Nothing in an image post is narrated. Which of `text` / `image` a run's post takes is not
 #: the worker's choice: it is frozen per run into the accepted output's `post_formats` at write time
 #: (`script_service`), and `create_posts` refuses any other — an `image` post without frozen formats
 #: (a script accepted before this change) is refused too. Video platforms are unchanged.
@@ -512,8 +524,20 @@ AUDIO_TAIL_SLACK_SECONDS = 0.5
 #: owner decision 6's "Search Caydex on the App Store" (post_copy.SEARCH_LINE without its full stop —
 #: pinned equal by tests/test_marketing_run_service.py), drawn only while the run's accepted output says
 #: the app is on the store (store state live or preorder: `script_service.end_card_cta`).
+#: VIDEO_DOWNLOAD_CTA (news-v26, owner decision 2026-12-03, on the short end card: "for the last screen. change
+#: "Search" to "Download". change for all") is what EVERY video's last screen draws in its place while the store
+#: state is LIVE — the short end card and the plain disclaimer card alike; the END_CARD_VOICE line of that state
+#: without its full stop (post_copy.DOWNLOAD_LINE, since "change the YouTube description and first comment too" also
+#: the live YouTube description's and first comment's store line — pinned equal). Sent in the read-back's
+#: `end_card_cta` ONLY to a holder that declared
+#: WORKER_CAPABILITY_VIDEO_V3 (`script_service.end_card_cta`): an older worker does not know the string and would
+#: draw VIDEO_LEGACY_CTA instead, so it keeps getting VIDEO_END_CARD_CTA. A pre-order cannot be downloaded: that
+#: state keeps VIDEO_END_CARD_CTA ("Search …"); prelaunch keeps VIDEO_LEGACY_CTA.
 VIDEO_LEGACY_CTA = "caydexinvest.com"
 VIDEO_END_CARD_CTA = "Search Caydex on the App Store"
+VIDEO_DOWNLOAD_CTA = "Download Caydex on the App Store"
+#: The two App Store CTAs (the ones a store line or the download icon may stand beside).
+VIDEO_STORE_CTAS: Tuple[str, ...] = (VIDEO_END_CARD_CTA, VIDEO_DOWNLOAD_CTA)
 #: Phase 4 (§12.8): the ONLY text a rendered video may draw besides the accepted script's own
 #: card titles/bodies and its disclaimer card — the code-owned end card. The worker declares every
 #: string it drew (`metadata.onscreen_text` of the `video` asset) and the server refuses anything
@@ -521,8 +545,9 @@ VIDEO_END_CARD_CTA = "Search Caydex on the App Store"
 #: Burned captions are not listed: they are the audio asset's timed words, already checked against
 #: the script (`_check_timed_words`), and the video names that asset (`metadata.voice_asset_id`).
 #: Batch 2 (2026-10-19) made it a SUPERSET — the wordmark, the legacy CTA (an older worker, a rollback)
-#: and the new one — so neither deploy order can turn the end card into a 422.
-VIDEO_BRAND_TEXT: Tuple[str, ...] = ("Caydex", VIDEO_LEGACY_CTA, VIDEO_END_CARD_CTA)
+#: and the new one — so neither deploy order can turn the end card into a 422. news-v26 (2026-12-03) APPENDS
+#: VIDEO_DOWNLOAD_CTA and keeps every earlier CTA (a worker against an older web, a holder without video_v3).
+VIDEO_BRAND_TEXT: Tuple[str, ...] = ("Caydex", VIDEO_LEGACY_CTA, VIDEO_END_CARD_CTA, VIDEO_DOWNLOAD_CTA)
 #: The BRAND ROW (restyle news-v23, owner-approved 2026-11-19 — owner: "add our LOGO and 'Caydex' some where on top
 #: of the image (or video)"): the word the worker draws beside the Caydex logo tile, top-left of every post picture
 #: and of every video card. A small top mark, never a brand card — a video still OPENS on its content (owner
@@ -566,16 +591,56 @@ ONSCREEN_TEXT_MAX_CHARS = 600
 #:   push_in   — card 0 zooms in slowly (draws no string).
 #: The server ALLOWS the strings a frozen feature draws (`run_service._check_onscreen_text`), never
 #: requires them: a worker that cannot fit a hook card or a data card falls back to today's card.
+#:
+#: news-v26 (2026-11-28, owner decisions on Alphabet's 13F spotlight video — "13F posts first (Recommended)", "One
+#: line per row (Recommended)", "Every video (Recommended)"), two more, both only for a holder that ALSO declared
+#: WORKER_CAPABILITY_VIDEO_V3:
+#:   build_up  — a 13F video (BUILD_UP_SERIES) opens on its cover's title and FIRST row, then adds one row per
+#:               narration line (the composed `video_build_up` block: the cover's spoken title, one line per row —
+#:               "Qualcomm: a new holding of 3 million shares." — and `rows`, the rows each line's frame shows); its
+#:               frames draw a SUBSET of the opening card's strings, so the allow-list needs nothing new. Frozen only
+#:               beside a block `template_onscreen.build_up_problem` accepts; push_in is never frozen beside it;
+#:   short_end — EVERY video (both kinds) ends on the short end card: the store CTA with a DRAWN download icon, the one
+#:               sentence END_CARD_NOTE and the date (the frozen `end_card` block, `post_copy.end_card`), its voice
+#:               line ("Download Caydex on the App Store." — live only; "Pre-order …" in pre-order; none in
+#:               prelaunch) narrated over it. The note and the date stand in for the disclaimer card on screen; every
+#:               caption ends with the same sentence and the date (owner 2026-11-28, `post_copy.disclaimer_text`).
 VIDEO_FEATURE_HOOK_CARD = "hook_card"
 VIDEO_FEATURE_DATA_CARD = "data_card"
 VIDEO_FEATURE_PUSH_IN = "push_in"
-VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN)
+VIDEO_FEATURE_BUILD_UP = "build_up"
+VIDEO_FEATURE_SHORT_END = "short_end"
+VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN,
+                                   VIDEO_FEATURE_BUILD_UP, VIDEO_FEATURE_SHORT_END)
 #: Which features a script of each kind may carry: a template already opens on its code-owned opening
-#: card (so no hook card), and only a template has an `image_spec` to draw as a data card.
-LESSON_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_PUSH_IN)
-TEMPLATE_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN)
+#: card (so no hook card), and only a template has an `image_spec` to draw as a data card, or a list cover to build up.
+LESSON_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_SHORT_END)
+TEMPLATE_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_BUILD_UP,
+                                            VIDEO_FEATURE_SHORT_END)
+#: The features only a WORKER_CAPABILITY_VIDEO_V3 holder draws (news-v26).
+VIDEO_V3_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_BUILD_UP, VIDEO_FEATURE_SHORT_END)
+#: The template series whose video may build up (owner: "13F posts first (Recommended)" — other list posts later).
+BUILD_UP_SERIES: Tuple[str, ...] = ("thirteen_f", "thirteen_f_spotlight")
 #: `output.video_features` — the frozen list (sorted; absent = [] = today's video).
 VIDEO_FEATURES_KEY = "video_features"
+#: `output.video_build_up` — composed by `news_templates` for a 13F list (and compared by `revalidate`):
+#: {"hook": str, "video_script": [str, …], "rows": [int, …]}. Sent as the read-back's `build_up` only while the
+#: feature is frozen and the holder declares video_v3.
+BUILD_UP_KEY = "video_build_up"
+#: `output.end_card` — frozen at write time beside `short_end` (`post_copy.end_card`): {"note", "date", "voice",
+#: "icon"}. Sent as the read-back's `end_card` only while the feature is frozen and the holder declares video_v3.
+END_CARD_KEY = "end_card"
+#: What a VIDEO asset declares about its timeline (news-v26; the worker's metadata, each optional, absent = False /
+#: None — every video before news-v26): `build_up` (a bool) — its narration is the build-up's and its frames build
+#: the list up; `build_up_fallback` (None or one of BUILD_UP_FALLBACK_REASONS) — a build-up narration whose frames
+#: could not draw the list (the plain opening card under every line, aligned by construction); `end_line` (a bool) —
+#: its narration ends with the frozen store line, spoken over the end card's own segment (DESIGN_REVIEW_1 R1-3: the
+#: server fences on this declaration, never on which end card was drawn). `run_service._check_onscreen_text` fences
+#: each against the narration the video names.
+ASSET_METADATA_BUILD_UP = "build_up"
+ASSET_METADATA_BUILD_UP_FALLBACK = "build_up_fallback"
+ASSET_METADATA_END_LINE = "end_line"
+BUILD_UP_FALLBACK_REASONS: Tuple[str, ...] = ("missing_glyphs", "no_fit")
 
 
 def validate_onscreen_text(entries: Any) -> None:
@@ -751,9 +816,9 @@ class RunClaimRequest(BaseModel):
     # value is a 422 — but an UNKNOWN string is dropped with a WARNING, never a 422: a newer worker
     # (one that declares a capability this web does not know yet) must not lose every claim to a web
     # rollback; it is simply not credited with what this web cannot use. news-v23 phase 3 (2026-11-20): the
-    # worker now declares EIGHT (theme_angles) — exactly the bound of every web before this one (8), so it still
-    # claims against them; the bound here is 16, so the NEXT capability can be declared once this web is live
-    # (deploy the web first for a ninth).
+    # worker declared EIGHT (theme_angles) — exactly the bound of every web before that one (8); the bound here is
+    # 16. news-v26 (2026-11-28): the worker declares NINE (video_v3), which only a 16-bound web (live since news-v23
+    # phase 3) accepts — never roll the web back past that build while a nine-capability worker runs.
     capabilities: List[str] = Field(default_factory=list, max_length=16)
 
     @field_validator("capabilities")
@@ -918,6 +983,23 @@ class AssetRegisterRequest(BaseModel):
             if value is not None and not (isinstance(value, str) and len(value) == _SHA256_HEX_LEN
                                           and all(c in "0123456789abcdef" for c in value)):
                 raise ValueError(f"metadata.{key} must be null or 64 lower-case hex characters")
+        # news-v26: a video's timeline declarations — on a video only, typed; whether each matches the narration the
+        # video names is the service's check (`run_service._check_onscreen_text`, 422)
+        for key in (ASSET_METADATA_BUILD_UP, ASSET_METADATA_END_LINE):
+            if key in self.metadata:
+                if self.kind != "video":
+                    raise ValueError(f"only a video carries metadata.{key}")
+                if not isinstance(self.metadata[key], bool):
+                    raise ValueError(f"metadata.{key} must be a bool")
+        if ASSET_METADATA_BUILD_UP_FALLBACK in self.metadata:
+            if self.kind != "video":
+                raise ValueError(f"only a video carries metadata.{ASSET_METADATA_BUILD_UP_FALLBACK}")
+            reason = self.metadata[ASSET_METADATA_BUILD_UP_FALLBACK]
+            if reason is not None and not (isinstance(reason, str) and reason in BUILD_UP_FALLBACK_REASONS):
+                raise ValueError(f"metadata.{ASSET_METADATA_BUILD_UP_FALLBACK} must be null or one of "
+                                 f"{BUILD_UP_FALLBACK_REASONS}")
+            if reason is not None and self.metadata.get(ASSET_METADATA_BUILD_UP) is not True:
+                raise ValueError(f"metadata.{ASSET_METADATA_BUILD_UP_FALLBACK} explains a build-up video only")
         return self
 
 
@@ -1060,7 +1142,9 @@ class WorkerScript(BaseModel):
     #: read-back can carry: [] for every run frozen without them, and for any script accepted before.
     video_features: List[str] = Field(default_factory=list)
     #: The end card's CTA — one of VIDEO_BRAND_TEXT: VIDEO_END_CARD_CTA while the accepted output's store
-    #: state is live or preorder, else VIDEO_LEGACY_CTA (owner decision 6). None only from an older web.
+    #: state is live or preorder, else VIDEO_LEGACY_CTA (owner decision 6) — and, news-v26 (owner 2026-12-03),
+    #: VIDEO_DOWNLOAD_CTA in its place while the state is LIVE and the holder declared video_v3
+    #: (`script_service.end_card_cta`). None only from an older web.
     end_card_cta: Optional[str] = None
     #: The DATA CARD's slot (Batch 2 fix CARDS-B2-1, 2026-10-20; add-only): the 0-based index into `cards` —
     #: the script's own content cards, never the code-owned opening card or the disclaimer card — of the ONE
@@ -1079,6 +1163,18 @@ class WorkerScript(BaseModel):
     #: news-v23 (2026-11-19; add-only): READBACK_LOOK on every read-back of this web — the look's own strings are
     #: allowed (see READBACK_LOOK). None only from an older web: the worker then draws without them.
     look: Optional[str] = None
+    #: news-v26 (2026-11-28; add-only): the 13F BUILD-UP block — {"hook": str, "video_script": [str, …], "rows":
+    #: [int, …]} (BUILD_UP_KEY, `template_onscreen.build_up_problem` against THIS read-back's `opening_card`) — set
+    #: exactly when `video_features` carries build_up (frozen, a BUILD_UP_SERIES template, a holder declaring video_v3);
+    #: None otherwise and absent from an older web's read-back. The worker narrates the block's hook and lines in place
+    #: of `hook` / `video_script` (which stay today's) and draws one frame per line: the cover's list up to `rows[i]`.
+    build_up: Optional[Dict[str, Any]] = None
+    #: news-v26: the SHORT END CARD — {"note": END_CARD_NOTE, "date": "Nov 28, 2026", "voice": str | None, "icon":
+    #: bool} (END_CARD_KEY, `post_copy.end_card`, frozen with the run's store state) — set exactly when `video_features`
+    #: carries short_end; None otherwise. The worker draws `end_card_cta` (with the download icon only when `icon`),
+    #: then the note and the date, and narrates `voice` (when not None) LAST, over the end card; `disclaimer_card`
+    #: stays in every read-back (the fallback end card).
+    end_card: Optional[Dict[str, Any]] = None
 
 
 class ScriptKickResponse(BaseModel):

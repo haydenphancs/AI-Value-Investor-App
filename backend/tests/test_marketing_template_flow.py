@@ -2221,8 +2221,8 @@ async def test_batch3_a_template_day_with_extras_from_build_to_create_posts(twor
     `news_templates.extra_video_problems` against the record's fact sheet), the stored output still re-checks
     clean (`revalidate`, as create_posts runs it) with the keys present, the worker's read-back never carries them,
     and create_posts — given the worker's PRIMARY specs only — appends the three video posts on the run's video:
-    pending review, made with AI (the narration), TEMPLATE_NOTE_VIDEO + NON_AFFILIATION, never an AI-written
-    line."""
+    pending review, made with AI (the narration's platform flag), its caption the accepted one (news-v26: one
+    sentence and the date under every caption), never an AI-written line."""
     sb, runs = tworld
     rec, day = _every_case(series)
     monkeypatch.setattr(mrs.settings, "MARKETING_NEWS_SERIES", EVERY_SERIES)
@@ -2269,8 +2269,8 @@ async def test_batch3_a_template_day_with_extras_from_build_to_create_posts(twor
     for p in extra:
         assert p["status"] == "pending_review" and p["asset_ids"] == [video] and p["title"] is None
         assert p["caption"] == out["video_posts"][p["platform"]]["caption"]
-        note = post_copy.TEMPLATE_NOTE_VIDEO if p["platform"] != "threads" else "Narration voiced with AI."
-        assert note in p["caption"] and p["caption"].count(post_copy.NON_AFFILIATION) == 1
+        assert p["caption"] == out["posts"][p["platform"]]["caption"]          # news-v26: the same caption
+        assert p["caption"].endswith(post_copy.disclaimer_text(day)) and "Not affiliated" not in p["caption"]
         assert not any(line.casefold() in p["caption"].casefold() for line in post_copy.AI_DISCLOSURES)
         md = p["metadata"]
         assert md["made_with_ai"] is True
@@ -2644,7 +2644,7 @@ async def test_news_v22_each_spotlight_series_builds_draws_and_records_end_to_en
     row = _script(sb, rid)
     out = row["output"]
     assert row["lane"] == "spotlight" and row["fact_sheet"]["selection"]["chain"][0] == series
-    assert out["template_version"] == news_templates.TEMPLATE_VERSION == "news-v25"
+    assert out["template_version"] == news_templates.TEMPLATE_VERSION == "news-v26"
     # owner decisions 2026-11-20 ("3 - 5 companies at once"): the insider LIST — a `rows` picture of three companies
     assert out["series"] == series and out["content_class"] == "C" and out["image_spec"]["layout"] == "rows"
     assert len(out["image_spec"]["sections"][0]["rows"]) == len(rec.companies) >= 3
@@ -4246,3 +4246,162 @@ async def test_replacement_a_money_map_from_the_build_to_create_posts_is_a_fresh
         assert (p["metadata"]["series"], p["metadata"]["content_class"]) == ("money_map", "F")
     # nothing was recorded for the replaced run
     assert not [p for p in sb.tables[mrs.POSTS].rows if p["run_id"] == gen0]
+
+
+# ══ news-v26 (owner decisions 2026-11-28): a 13F day with the BUILD-UP and the SHORT END CARD, build to create_posts ═
+
+
+@pytest.mark.parametrize("narration, declared, end_drawn, note", [
+    ("build_up+end", {"build_up": True, "build_up_fallback": None, "end_line": True}, True, ["build_up", "short_end"]),
+    ("build_up", {"build_up": True, "build_up_fallback": "no_fit"}, True, ["short_end"]),
+    ("base", {}, False, None),               # a worker that rendered today's video: nothing it did not show is noted
+])
+@pytest.mark.asyncio
+async def test_news_v26_a_13f_build_up_day_from_build_to_create_posts(tworld, monkeypatch, narration, declared,
+                                                                      end_drawn, note):
+    """MARKETING_VIDEO_FEATURES=build_up,short_end,push_in at write time and a `video_v3` holder: the REAL build freezes
+    build_up and short_end (never push_in beside a build-up), writes the code-owned end card, re-checks clean, and
+    the read-back carries both blocks. The server accepts the build-up narration with the store line, the video that
+    declares that timeline and draws only the cover's strings and the end card, and create_posts notes on each video
+    post what the VERIFIED video showed (DESIGN_REVIEW_2 L8)."""
+    import test_marketing_news_templates as NT
+
+    sb, runs = tworld
+    rec, day = NT.f13s_list5(), NT.SPOT_SAT
+    _open_spotlight_lane(monkeypatch)
+    monkeypatch.setattr(mrs.settings, "MARKETING_NEWS_SERIES", EVERY_SERIES)
+    monkeypatch.setattr(ss.settings, "MARKETING_VIDEO_FEATURES", "build_up,short_end,push_in")
+    _today(monkeypatch, day)
+    svc = _svc(runs, FakeNews({"thirteen_f_spotlight": cands("thirteen_f_spotlight", rec)}))
+    rid = _run(sb, day, lane="spotlight", caps=[*FEATURE_CAPS, "video_v2", "look_v23", "video_v3"])
+    state = await svc.kick(rid, claim=_claim(sb, rid))
+    await _drain(svc)
+    assert state["status"] == "accepted"
+    row = _script(sb, rid)
+    out = row["output"]
+    assert out["video_features"] == ["build_up", "short_end"]
+    assert out["end_card"] == post_copy.end_card(day, "live")
+    assert news_templates.revalidate(out, fact_sheet=row["fact_sheet"], run_date=day) == []
+    sent = json.loads(WorkerScript(**state["script"]).model_dump_json())
+    assert sent["video_features"] == ["build_up", "short_end"]
+    assert sent["build_up"] == out["video_build_up"] and sent["end_card"] == out["end_card"]
+    assert (sent["hook"], sent["video_script"]) == (out["hook"], out["video_script"])     # today's, for an older worker
+    block = out["video_build_up"]
+    words = {"build_up+end": [*block["hook"].split(), *" ".join(block["video_script"]).split(),
+                              *"Download Caydex on the App Store.".split()],
+             "build_up": [*block["hook"].split(), *" ".join(block["video_script"]).split()],
+             "base": [*out["hook"].split(), *" ".join(out["video_script"]).split()]}[narration]
+    await runs._check_timed_words(rid, [{"w": w, "s": i, "e": i + 0.5} for i, w in enumerate(words)], day)
+    voice = _ready(sb, rid, "audio", metadata={"words": [{"w": w, "s": i, "e": i + 0.5} for i, w in enumerate(words)]})
+    drawn = list(onscreen.opening_strings(out["opening_card"], out["logos"]))
+    if not declared.get("build_up"):
+        drawn += [c[k] for c in out["cards"] for k in ("title", "body")]
+    drawn += ([post_copy.END_CARD_NOTE, post_copy.end_card_date(day)] if end_drawn else [out["disclaimer_card"]])
+    drawn.append("Search Caydex on the App Store")
+    meta = {"onscreen_text": list(dict.fromkeys(drawn)), "voice_asset_id": voice, **declared}
+    await runs._check_onscreen_text(_run_row(sb, rid), meta)
+    video, card = _ready(sb, rid, "video", metadata=meta), _ready(sb, rid, "card", image_role="post_image")
+    _run_row(sb, rid)["metadata"].update({"video_asset_id": video, "image_asset_id": card})
+    specs_in = [{"platform": p, "format": f, **({"asset_ids": [video if f == "video" else card]} if f != "text" else {})}
+                for p, f in sorted(out["post_formats"].items())]
+    posts = await runs.create_posts(rid, specs_in, claim=_claim(sb, rid))
+    assert posts and {p["status"] for p in posts} == {"pending_review"}
+    for p in posts:
+        assert p["metadata"].get("video_features") == (note if p["format"] == "video" else None)
+        assert p["caption"].endswith(post_copy.disclaimer_text(day))
+
+
+# ══ news-v26 slice 4 (owner 2026-12-03: "change the YouTube description and first comment too") ═══════════════════
+#
+# A template day's YouTube description is composed at WRITE time (`news_templates.compose` → `post_copy.compose`) with
+# the store line of the run's store state, and `create_posts` stamps the first comment from that same stored state:
+# LIVE → "Download Caydex on the App Store." (the end card's live line, ONE constant), PRE-ORDER → "Search Caydex on
+# the App Store.", PRELAUNCH → no store line and no comment — on the main lane and the spotlight lane alike. No other
+# caption says either line. TEMPLATE_VERSION does not move: an output composed by news-v25 (the "Search …" live line)
+# is refused `template_changed` before any caption compare (pinned by the version tests); news-v26 is unreleased.
+
+@pytest.mark.parametrize("lane, series", [("main", "ceo_buys"), ("main", "money_map"), ("spotlight", "money_map")])
+@pytest.mark.parametrize("state", ["live", "preorder", "prelaunch"])
+@pytest.mark.asyncio
+async def test_news_v26_slice4_a_template_days_youtube_description_and_first_comment_follow_the_store_state(
+        tworld, monkeypatch, lane, series, state):
+    sb, runs = tworld
+    if lane == "spotlight":
+        _open_spotlight_lane(monkeypatch)
+    monkeypatch.setattr(mrs.settings, "MARKETING_FIRST_COMMENT_PLATFORMS",
+                        "youtube,tiktok,instagram,facebook,linkedin,threads")
+    day = TUE
+    rec = ceo_week(day) if series == "ceo_buys" else costco()
+    out = news_templates.compose(rec, run_date=day, store_state=state, allow_x_url=False)
+    out["logos"] = [{"key": r["key"], "name": r["name"], "url": None, "sha256": None, "bytes": None,
+                     "width": None, "height": None} for r in news_templates.logo_refs(out)]
+    out = json.loads(json.dumps(ss.freeze_post_formats(out, day, image_posts=True, x_images=False, run_id="r")))
+    assert out["store_state"] == state and out["series"] == series
+    rid = _run(sb, day, **({"lane": "spotlight"} if lane == "spotlight" else {}))
+    sb.tables[mrs.SCRIPTS].rows.append({
+        "run_id": rid, "run_date": day.isoformat(), "status": "accepted", "source_ref": R.ledger_key(rec),
+        "template_id": series, "output": out, "fact_sheet": _sheet(rec), "generation_id": "g", "generations": 0,
+        "tokens_used": 0, "violations": [], **({"lane": "spotlight"} if lane == "spotlight" else {})})
+    video, card = _ready(sb, rid, "video"), _ready(sb, rid, "card", image_role="post_image")
+    _run_row(sb, rid)["metadata"].update({"video_asset_id": video, "image_asset_id": card})
+    specs = [{"platform": p, "format": f, **({"asset_ids": [video]} if f == "video" else
+                                             {"asset_ids": [card]} if f == "image" else {})}
+             for p, f in out["post_formats"].items()]
+    posts = await runs.create_posts(rid, specs, claim=_claim(sb, rid))
+    assert {p["platform"] for p in posts} == set(out["post_formats"]) and "youtube" in out["post_formats"]
+    prefix = f"{day.isoformat()}:spotlight:" if lane == "spotlight" else f"{day.isoformat()}:"
+    assert all(p["idempotency_key"].startswith(prefix) for p in posts)
+    want = post_copy.store_line(state)
+    assert want == {"live": post_copy.DOWNLOAD_LINE, "preorder": post_copy.SEARCH_LINE}.get(state)
+    for p in posts:
+        caption, comment = p["caption"], p["metadata"].get("first_comment")
+        if p["platform"] == "youtube":
+            if want is None:
+                assert "App Store" not in caption and f"\n\n{post_copy.value_line(state)}\n\n" in caption
+            else:   # the claim-free product line, then the state's store line — once
+                assert f"\n\n{post_copy.PRODUCT_LINE} {want}\n\n" in caption and caption.count(want) == 1
+        for line in (post_copy.DOWNLOAD_LINE, post_copy.SEARCH_LINE):
+            assert (line in caption) is (p["platform"] == "youtube" and line == want), (p["platform"], line)
+        assert caption.lower().count("download") == (1 if p["platform"] == "youtube" and state == "live" else 0)
+        listed = p["platform"] in mrs.settings.MARKETING_FIRST_COMMENT_PLATFORMS.split(",")
+        assert comment == (want if listed else None), (p["platform"], comment)
+
+
+def _with_the_search_line(out: Dict[str, Any]) -> None:
+    """Write the pre-slice-4 live YouTube store line back into a composed live output (what news-v25 stored)."""
+    yt = out["posts"]["youtube"]
+    assert yt["caption"].count(post_copy.DOWNLOAD_LINE) == 1
+    yt["caption"] = yt["caption"].replace(post_copy.DOWNLOAD_LINE, post_copy.SEARCH_LINE)
+
+
+@pytest.mark.parametrize("version, codes", [
+    # an output a news-v25 server accepted: refused by its version FIRST — no caption compare, no crash
+    ("news-v25", [("template_version", "template_changed")]),
+    # a news-v26 output with the old line hand-written in: the YouTube caption is "not its caption composed by
+    # post_copy" (the live store line moved) and the recomposed posts differ — refused for both
+    ("news-v26", [("posts", "field_mismatch"), ("posts.youtube", "caption_invalid")]),
+])
+@pytest.mark.asyncio
+async def test_news_v26_slice4_a_template_output_with_the_old_live_line_is_refused_cleanly(tworld, caplog, version,
+                                                                                          codes):
+    """Compatibility: a template output composed before slice 4 says "Search …" in its live YouTube description. Every
+    such output was composed by news-v25 (production) — news-v26 is unreleased — so `revalidate` refuses it
+    `template_changed` before it compares a single caption, and create_posts answers the clean 409
+    (`MARKETING_TEMPLATE_REFUSED` → the worker skips the day `template_refused`), recording nothing. No TEMPLATE_VERSION
+    bump is needed for slice 4: a news-v26 output always carries the line it was composed with."""
+    sb, runs = tworld
+
+    def tamper(out):
+        _with_the_search_line(out)
+        out["template_version"] = version
+
+    rid = await _template_run(sb, runs, tamper=tamper)
+    out = _script(sb, rid)["output"]
+    got = [(v["field"], v["code"]) for v in news_templates.revalidate(out, fact_sheet=_script(sb, rid)["fact_sheet"],
+                                                                     run_date=MON)]
+    assert got == codes, got
+    with caplog.at_level(logging.ERROR, logger=mrs.logger.name):
+        with pytest.raises(mrs.MarketingTemplateRefused) as ei:
+            await runs.create_posts(rid, [{"platform": "x", "format": "text"}], claim=_claim(sb, rid))
+    assert classify_exception(ei.value) == (ErrorCode.MARKETING_TEMPLATE_REFUSED, 409)
+    assert sb.tables[mrs.POSTS].rows == []

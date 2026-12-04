@@ -15,8 +15,9 @@ adapter is built around it (verified against the atproto lexicons and the refere
 
 Links are clickable only through a link FACET with UTF-8 BYTE offsets (Bluesky does not detect
 them); the caption's only link is the code-owned `/go/bluesky` smart link, and any other URL is
-refused. Bluesky has no AI-content flag or self-label for posts: the caption's disclaimer
-("AI-assisted") is the disclosure (rules/marketing.md §1).
+refused. Bluesky has no AI-content flag or self-label for posts: until news-v25 the caption's disclaimer
+("AI-assisted") was the disclosure; since news-v26 (owner 2026-11-28) every caption ends with the one sentence and
+the date, so a Bluesky post carries no AI line (rules/marketing.md §1 — the main session amends it).
 
 Sessions: createSession is limited to 30 per 5 minutes and 300 per day per account, so the session
 is kept in memory, refreshed once on `ExpiredToken`, logins are capped locally, and a refused login

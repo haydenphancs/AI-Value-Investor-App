@@ -1577,7 +1577,8 @@ async def test_e2e_an_image_post_without_its_card_is_refused_before_any_claim(pe
 
 # ── Batch 1 (2026-10-15): the App Store first comment and the answer's warnings ───────────────
 #
-# A post `create_posts` stamped with `metadata.first_comment` (the code-owned search line) sends it as
+# A post `create_posts` stamped with `metadata.first_comment` (the code-owned store line: "Download …" live since
+# news-v26 slice 4, 2026-12-03; "Search …" pre-order — and on every post created before the deploy) sends it as
 # `<platform>_first_comment` on whichever route it takes; Upload-Post's answer may carry `warnings`
 # (a refused comment, an ignored field — "the first comment never fails the publish") and
 # `first_comment_posted`, both kept on the post through the publisher's fenced merge.
@@ -1588,6 +1589,10 @@ from app.schemas import marketing as schemas  # noqa: E402
 from test_marketing_publisher import _review_meta  # noqa: E402
 
 SEARCH = post_copy.SEARCH_LINE
+DOWNLOAD = post_copy.DOWNLOAD_LINE
+#: Both code-owned texts a stamped post can carry: the live store line (news-v26 slice 4) and the search line — the
+#: pre-order line, and the LEGACY live comment of every post created before the deploy, which must still send.
+STORE_TEXTS = (DOWNLOAD, SEARCH)
 
 
 def _commented(platform: str, text: Any = SEARCH, base: Optional[Dict[str, Any]] = None, **over: Any) -> Dict[str, Any]:
@@ -1597,33 +1602,42 @@ def _commented(platform: str, text: Any = SEARCH, base: Optional[Dict[str, Any]]
 
 
 def test_the_outlet_sends_only_the_code_owned_comment_on_platforms_that_take_one():
-    assert oup.FIRST_COMMENT_TEXTS == frozenset({"Search Caydex on the App Store."})
+    # news-v26 slice 4 (owner 2026-12-03: "change the YouTube description and first comment too"): the live line is
+    # "Download …"; "Search …" stays accepted — the pre-order line, and every live post stamped before the deploy.
+    assert oup.FIRST_COMMENT_TEXTS == frozenset({"Download Caydex on the App Store.", "Search Caydex on the App Store."})
+    assert oup.FIRST_COMMENT_TEXTS == frozenset(post_copy.STORE_LINES.values())   # never a text the module never wrote
     assert set(oup.PLATFORMS) == set(schemas.FIRST_COMMENT_PLATFORMS)    # every Upload-Post outlet takes one
 
 
+@pytest.mark.parametrize("text", STORE_TEXTS)
 @pytest.mark.parametrize("platform", oup.PLATFORMS)
-def test_a_stamped_first_comment_rides_as_the_platforms_own_field(creds, platform):
+def test_a_stamped_first_comment_rides_as_the_platforms_own_field(creds, platform, text):
     plain = oup.platform_fields(platform, _post(platform))
-    fields = oup.platform_fields(platform, _commented(platform))
-    assert fields == {**plain, f"{platform}_first_comment": SEARCH}
+    fields = oup.platform_fields(platform, _commented(platform, text))
+    assert fields == {**plain, f"{platform}_first_comment": text}
     assert "first_comment" not in fields                                   # never the generic fallback field
-    prepared = oup.UploadPostAdapter(platform).prepare(_commented(platform))
+    prepared = oup.UploadPostAdapter(platform).prepare(_commented(platform, text))
     assert prepared.payload["fields"] == fields and "first_comment=1" in prepared.summary
     # no stamp: exactly the fields pinned above, and no marker in the summary
     assert "first_comment=1" not in oup.UploadPostAdapter(platform).prepare(_post(platform)).summary
 
 
+@pytest.mark.parametrize("text", STORE_TEXTS)
 @pytest.mark.parametrize("platform", PHOTO)
-def test_a_picture_post_carries_its_first_comment_too(creds, platform):
-    post = _commented(platform, base=_img_post(platform))
+def test_a_picture_post_carries_its_first_comment_too(creds, platform, text):
+    post = _commented(platform, text, base=_img_post(platform))
     fields = oup.photo_fields(platform, post, ALT)
-    assert fields[f"{platform}_first_comment"] == SEARCH and fields[f"{platform}_alt_text"] == ALT
+    assert fields[f"{platform}_first_comment"] == text and fields[f"{platform}_alt_text"] == ALT
     assert oup.UploadPostAdapter(platform).prepare(post).payload["fields"] == fields
 
 
 @pytest.mark.parametrize("text", ["Download Caydex now — free!", "", "search caydex on the app store.",
                                   " Search Caydex on the App Store.", "Search Caydex on the App Store. https://x.co",
-                                  42, True, ["Search Caydex on the App Store."], {"t": SEARCH}])
+                                  42, True, ["Search Caydex on the App Store."], {"t": SEARCH},
+                                  # news-v26 slice 4: the live line's near-misses are refused exactly like the old one's
+                                  "download caydex on the app store.", "Download Caydex on the App Store",
+                                  "Download Caydex on the App Store.\n", "Download Caydex on the App Store. Free!",
+                                  "Pre-order Caydex on the App Store.", ["Download Caydex on the App Store."]])
 def test_a_first_comment_that_is_not_the_code_owned_line_is_never_sent(creds, caplog, text):
     """Nothing scans a comment at runtime: a stamp that is not EXACTLY the pinned line (a hand-edited row)
     sends no comment at all — logged at ERROR — and never stops the post."""
@@ -1652,15 +1666,65 @@ def test_a_platform_that_takes_no_comment_never_gets_one(creds, caplog):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("text", STORE_TEXTS)
 @pytest.mark.parametrize("platform", oup.PLATFORMS)
-async def test_the_first_comment_is_on_the_request_actually_sent(up, ledger, platform):
+async def test_the_first_comment_is_on_the_request_actually_sent(up, ledger, platform, text):
+    """Both texts reach the wire: the live "Download …" and — on a post created before news-v26 slice 4 — the legacy
+    "Search …", which must still SEND after the deploy (dropping it would quietly lose the comment)."""
     path = "/upload" if platform in VIDEO else "/upload_text"
     up.answer(path, _ack(_rid(platform)))
-    outcome, _prepared = await _send(platform, metadata={"dry_run": False, "first_comment": SEARCH})
+    outcome, _prepared = await _send(platform, metadata={"dry_run": False, "first_comment": text})
     assert outcome.kind == SUBMITTED
     parts = _parts(up.uploads[0])
-    assert dict(parts)[f"{platform}_first_comment"] == SEARCH
+    assert dict(parts)[f"{platform}_first_comment"] == text
     assert [name for name, _ in parts].count(f"{platform}_first_comment") == 1
+
+
+from pathlib import Path  # noqa: E402
+
+#: The first-comment allow-list of the web live before news-v26 (6fe1d1be, `outlet_upload_post.py`:
+#: `FIRST_COMMENT_TEXTS = frozenset({SEARCH_LINE})`), hard-coded: a rollback runs THAT code, never this module.
+_PRE_NEWS_V26_FIRST_COMMENT_TEXTS = frozenset({"Search Caydex on the App Store."})
+_REPO = Path(__file__).resolve().parents[2]
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())          # the docs wrap at ~120 columns, mid-sentence
+
+
+def _design_doc_news_v26_rollback_bullet() -> str:
+    text = (_REPO / "documents" / "System Design" / "SYSTEM_DESIGN_GUIDELINES.md").read_text(encoding="utf-8")
+    start = text.index("\n### 12.26 ")
+    ends = [i for i in (text.find("\n### ", start + 1), text.find("\n## ", start + 1)) if i != -1]
+    section = text[start:min(ends)]
+    head = section.index("\n- **Deploy and rollback.**")
+    tail = section.find("\n- **", head + 1)
+    return _flat(section[head:tail if tail != -1 else len(section)])
+
+
+def _owner_tasks_news_v26_rollback() -> str:
+    lines = (_REPO / "documents" / "OWNER_TASKS.md").read_text(encoding="utf-8").splitlines()
+    entry = [line for line in lines if line.lstrip().startswith("- **news-v26:")]
+    assert len(entry) == 1                                               # anti-vacuity: exactly the one entry
+    head = entry[0].index("**Rollback:**")
+    tail = entry[0].find("**", head + len("**Rollback:**"))
+    return _flat(entry[0][head:tail if tail != -1 else len(entry[0])])
+
+
+def test_news_v26_slice4_a_web_rollback_drops_the_download_comment_and_the_rollback_notes_say_so():
+    """Slice 4 is compatible FORWARD only (review 2026-12-03): the new web still sends a pre-deploy "Search …" comment,
+    but a web rolled back below news-v26 knows "Search …" alone, so a post the new web recorded with the live
+    "Download …" comment and the old web then publishes goes out WITHOUT it (one ERROR each; its review message no
+    longer names it). No code can fix the old web, so both rollback notes must say it where the owner reads them."""
+    assert _PRE_NEWS_V26_FIRST_COMMENT_TEXTS <= oup.FIRST_COMMENT_TEXTS           # forward: every old stamp sends
+    assert post_copy.store_line("live") not in _PRE_NEWS_V26_FIRST_COMMENT_TEXTS  # backward: the live stamp is lost
+    assert post_copy.store_line("preorder") in _PRE_NEWS_V26_FIRST_COMMENT_TEXTS  # …a pre-order day's survives
+    for where, note in (("SYSTEM_DESIGN_GUIDELINES §12.26 'Deploy and rollback'", _design_doc_news_v26_rollback_bullet()),
+                        ("OWNER_TASKS news-v26 'Rollback:'", _owner_tasks_news_v26_rollback())):
+        assert note.startswith(("- **Deploy and rollback.**", "**Rollback:**")), where   # anti-vacuity: bound
+        assert post_copy.DOWNLOAD_LINE in note, where
+        assert "first comment" in note and "WITHOUT" in note, where
+        assert all(status in note for status in ("pending_review", "approved", "queued")), where
 
 
 _WARN = "A first comment on TikTok needs a reconnected TikTok account. The post was published without it."

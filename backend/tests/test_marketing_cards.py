@@ -193,26 +193,41 @@ def _words(s: str) -> List[str]:
 
 def test_brand_text_mirrors_the_server_allow_list():
     """Batch 2: VIDEO_BRAND_TEXT is a SUPERSET — the wordmark, the legacy CTA (older workers, rollbacks) and
-    the App Store one (owner decision 6: post_copy.SEARCH_LINE without its full stop)."""
-    assert cards.BRAND_TEXT == sch.VIDEO_BRAND_TEXT == (cards.WORDMARK, cards.LEGACY_CTA, cards.CTA)
+    the App Store one (owner decision 6: post_copy.SEARCH_LINE without its full stop). news-v26 (owner
+    2026-12-03, "change "Search" to "Download""): the live last screen's CTA is APPENDED — the live voice line
+    without its full stop — and every older string stays, so no deploy order refuses a video."""
+    assert cards.BRAND_TEXT == sch.VIDEO_BRAND_TEXT == (cards.WORDMARK, cards.LEGACY_CTA, cards.CTA,
+                                                        cards.DOWNLOAD_CTA)
     assert cards.CTA == sch.VIDEO_END_CARD_CTA == post_copy.SEARCH_LINE.rstrip(".") == "Search Caydex on the App Store"
+    assert (cards.DOWNLOAD_CTA == sch.VIDEO_DOWNLOAD_CTA
+            == post_copy.END_CARD_VOICE[post_copy.STORE_LIVE].rstrip(".") == "Download Caydex on the App Store")
+    # the pre-order store line (YouTube description / first comment); live, those say DOWNLOAD_LINE (news-v26 slice 4)
+    assert post_copy.SEARCH_LINE == "Search Caydex on the App Store." == post_copy.store_line(post_copy.STORE_PREORDER)
+    assert post_copy.DOWNLOAD_LINE == cards.DOWNLOAD_CTA + "." == post_copy.store_line(post_copy.STORE_LIVE)
     assert cards.LEGACY_CTA == sch.VIDEO_LEGACY_CTA == "caydexinvest.com"
-    assert cards.END_CARD_CTAS == (cards.LEGACY_CTA, cards.CTA) and set(cards.END_CARD_CTAS) < set(cards.BRAND_TEXT)
+    assert cards.STORE_CTAS == sch.VIDEO_STORE_CTAS == (cards.CTA, cards.DOWNLOAD_CTA)
+    assert cards.END_CARD_CTAS == (cards.LEGACY_CTA, cards.CTA, cards.DOWNLOAD_CTA)
+    assert set(cards.END_CARD_CTAS) < set(cards.BRAND_TEXT)
+    assert set(cards.DISCLAIMER_CTA_STYLES) == set(cards.END_CTA_STYLES) == set(cards.STORE_CTAS)
     assert cards.MAX_STRING_CHARS == sch.ONSCREEN_TEXT_MAX_CHARS
     assert cards.ONSCREEN_TEXT_MAX == sch.ONSCREEN_TEXT_MAX
 
 
 def test_the_video_features_mirror_the_server():
-    assert cards.VIDEO_FEATURES == sch.VIDEO_FEATURES == ("hook_card", "data_card", "push_in")
-    assert cards.LESSON_VIDEO_FEATURES == sch.LESSON_VIDEO_FEATURES == ("hook_card", "push_in")
-    assert cards.TEMPLATE_VIDEO_FEATURES == sch.TEMPLATE_VIDEO_FEATURES == ("data_card", "push_in")
-    assert (cards.VIDEO_FEATURE_HOOK_CARD, cards.VIDEO_FEATURE_DATA_CARD, cards.VIDEO_FEATURE_PUSH_IN) == (
-        sch.VIDEO_FEATURE_HOOK_CARD, sch.VIDEO_FEATURE_DATA_CARD, sch.VIDEO_FEATURE_PUSH_IN)
+    # news-v26 (owner decisions 2026-11-28): build_up (13F only) and short_end (every video) appended
+    assert cards.VIDEO_FEATURES == sch.VIDEO_FEATURES == ("hook_card", "data_card", "push_in", "build_up", "short_end")
+    assert cards.LESSON_VIDEO_FEATURES == sch.LESSON_VIDEO_FEATURES == ("hook_card", "push_in", "short_end")
+    assert cards.TEMPLATE_VIDEO_FEATURES == sch.TEMPLATE_VIDEO_FEATURES == ("data_card", "push_in", "build_up",
+                                                                            "short_end")
+    assert (cards.VIDEO_FEATURE_HOOK_CARD, cards.VIDEO_FEATURE_DATA_CARD, cards.VIDEO_FEATURE_PUSH_IN,
+            cards.VIDEO_FEATURE_BUILD_UP, cards.VIDEO_FEATURE_SHORT_END) == (
+        sch.VIDEO_FEATURE_HOOK_CARD, sch.VIDEO_FEATURE_DATA_CARD, sch.VIDEO_FEATURE_PUSH_IN,
+        sch.VIDEO_FEATURE_BUILD_UP, sch.VIDEO_FEATURE_SHORT_END)
     # the read-back's own field names (WorkerScript declares them: Pydantic drops undeclared keys)
     assert sch.VIDEO_FEATURES_KEY == "video_features"
-    assert {"video_features", "end_card_cta"} <= set(sch.WorkerScript.model_fields)
-    assert cards.KINDS == ("brand", "text", "stat", "disclaimer", "opening", "hook", "data")
-    assert cards.HOOK_CARD_KINDS == ("opening", "hook") and cards.CARD_RENDER_VERSION == "cards/v6"
+    assert {"video_features", "end_card_cta", "build_up", "end_card"} <= set(sch.WorkerScript.model_fields)
+    assert cards.KINDS == ("brand", "text", "stat", "disclaimer", "opening", "hook", "data", "frame", "end")
+    assert cards.HOOK_CARD_KINDS == ("opening", "hook") and cards.CARD_RENDER_VERSION == "cards/v7"
 
 
 def test_the_brand_row_and_lesson_mirrors_are_the_servers():
@@ -738,6 +753,10 @@ _KINDS_TO_RENDER = {
     # Batch 2: the App Store end card and the lesson hook card
     "disclaimer (App Store CTA, logo)": (cards.CardSpec("disclaimer", body=DISCLAIMER, cta=cards.CTA), LOGO),
     "disclaimer (App Store CTA, no logo)": (cards.CardSpec("disclaimer", body=DISCLAIMER, cta=cards.CTA), None),
+    # news-v26 (owner 2026-12-03): the live last screen's "Download Caydex on the App Store"
+    "disclaimer (Download CTA, logo)": (cards.CardSpec("disclaimer", body=DISCLAIMER, cta=cards.DOWNLOAD_CTA), LOGO),
+    "disclaimer (Download CTA, no logo)": (cards.CardSpec("disclaimer", body=DISCLAIMER, cta=cards.DOWNLOAD_CTA),
+                                           None),
     "hook": (cards.CardSpec("hook", title=HOOK), None),
     "hook (writer max)": (cards.CardSpec("hook", title=MAX_HOOK), None),
 }
@@ -854,8 +873,11 @@ def test_render_cards_is_render_card_per_spec():
 
 
 def test_the_real_disclaimer_and_brand_text_have_every_glyph():
-    assert "—" in DISCLAIMER and "·" in DISCLAIMER
+    # news-v26 (owner 2026-11-28): the card is the one sentence and the date — its em dash is the glyph to prove; the
+    # "·" it lost is still drawn by every footer and kicker, and checked here explicitly
+    assert "—" in DISCLAIMER and DISCLAIMER == post_copy.disclaimer_text(date(2026, 9, 29))
     cards.check_glyphs(cards.cards_for_script(_script()), FONT)
+    cards.check_glyphs([cards.CardSpec("text", title="Caydex · Sep 29, 2026", body=post_copy.END_CARD_NOTE)], FONT)
     cards.check_glyphs([cards.CardSpec("text", title="It’s “quoted” – 5% of €1…", body="£ ¥ × ÷ ± ° é ü ñ ©")], FONT)
 
 
@@ -1001,6 +1023,7 @@ base = look.canvas(look.VIDEO_FRAME)
 specs = [cards.CardSpec("brand"), cards.CardSpec("text", title=sys.argv[4], body=sys.argv[5]),
          cards.CardSpec("stat", figure="$6.9 billion", label="Deal value", body="As filed.", badge="Sample data"),
          cards.CardSpec("disclaimer", body=D), cards.CardSpec("disclaimer", body=D, cta=cards.CTA),
+         cards.CardSpec("disclaimer", body=D, cta=cards.DOWNLOAD_CTA),
          cards.CardSpec("hook", title=sys.argv[4])]
 for s in specs:
     a = cards.render_card(s, font_path=F, logo_path=L, layout_engine="raqm")
@@ -1101,8 +1124,8 @@ def test_the_post_image_constants_mirror_the_server():
     q = cards.JPEG_QUALITIES
     assert list(q) == sorted(set(q), reverse=True) and all(1 <= v <= 95 for v in q)
     # v4: Batch 2; v5 (2026-11-15): the `feature` image + the art (C); v6 (news-v23, 2026-11-19): the approved look
-    # on every card and picture
-    assert cards.CARD_RENDER_VERSION == "cards/v6"
+    # on every card and picture; v7 (news-v26, 2026-11-28): the build-up's frame cards and the short end card
+    assert cards.CARD_RENDER_VERSION == "cards/v7"
 
 
 def test_image_for_script_reads_the_worker_script_verbatim():
@@ -1505,12 +1528,14 @@ def _red_logo(path: Path) -> str:
 
 
 def test_the_opening_kind_and_the_template_mirrors():
-    assert "opening" in cards.KINDS and cards.CARD_RENDER_VERSION == "cards/v6"
+    assert "opening" in cards.KINDS and cards.CARD_RENDER_VERSION == "cards/v7"
     assert cards.LAYOUTS == tos.LAYOUTS and cards.OPENING_KEYS == tos.OPENING_KEYS
     assert cards.MAX_OPENING_LOGOS == tos.MAX_OPENING_LOGOS == 2
     assert cards.TEMPLATE_AUTHORSHIP == sch.TEMPLATE_AUTHORSHIP and cards.VIDEO_LAYOUT_PER_LINE == sch.VIDEO_LAYOUT_PER_LINE
-    # the template disclaimer card is the template wording (D8), not the writer's
-    assert "fixed template" in TEMPLATE_DISCLAIMER and "Written with AI" not in TEMPLATE_DISCLAIMER
+    # the template disclaimer card never says an AI wrote it (D8); since news-v26 (owner 2026-11-28) it is the one
+    # sentence and the date, the same as a lesson's
+    assert "Written with AI" not in TEMPLATE_DISCLAIMER and "AI-assisted" not in TEMPLATE_DISCLAIMER
+    assert TEMPLATE_DISCLAIMER == post_copy.disclaimer_text(date(2026, 11, 16))
 
 
 @pytest.mark.parametrize("kwargs", [
@@ -1888,6 +1913,10 @@ def test_video_features_refuses_only_what_is_not_a_script():
     ({"end_card_cta": None}, cards.LEGACY_CTA, False),
     ({"end_card_cta": cards.LEGACY_CTA}, cards.LEGACY_CTA, False),   # the web says prelaunch
     ({"end_card_cta": cards.CTA}, cards.CTA, False),            # the web says the app is on the store
+    ({"end_card_cta": cards.DOWNLOAD_CTA}, cards.DOWNLOAD_CTA, False),   # news-v26: live, to a video_v3 holder
+    ({"end_card_cta": cards.DOWNLOAD_CTA + "."}, cards.LEGACY_CTA, True),
+    ({"end_card_cta": "download Caydex on the App Store"}, cards.LEGACY_CTA, True),
+    ({"end_card_cta": "Pre-order Caydex on the App Store"}, cards.LEGACY_CTA, True),
     ({"end_card_cta": "Caydex"}, cards.LEGACY_CTA, True),       # brand text, but not a CTA
     ({"end_card_cta": "Download Caydex now"}, cards.LEGACY_CTA, True),
     ({"end_card_cta": cards.CTA + "."}, cards.LEGACY_CTA, True),
@@ -1910,10 +1939,15 @@ def test_the_end_card_draws_the_read_backs_cta_or_the_legacy_one(over, expected,
 
 
 def test_every_cta_the_web_can_name_is_one_the_worker_draws():
+    """Every CTA the web can name is one this worker draws (END_CARD_CTAS) — and an OLDER holder (no
+    video_v3) is never named the news-v26 string, which its END_CARD_CTAS does not hold."""
     ss = importlib.import_module("app.services.marketing.script_service")
-    named = {ss.end_card_cta({"store_state": state}) for state in ("live", "preorder", "prelaunch", None, "bogus")}
-    named.add(ss.end_card_cta(None))
+    states = ("live", "preorder", "prelaunch", None, "bogus", "LIVE")
+    named = {ss.end_card_cta({"store_state": state}, video_v3=v3) for state in states for v3 in (False, True)}
+    named |= {ss.end_card_cta(None), ss.end_card_cta(None, video_v3=True)}
     assert named == set(cards.END_CARD_CTAS)
+    older = {ss.end_card_cta({"store_state": state}) for state in states} | {ss.end_card_cta(None)}
+    assert older == {cards.LEGACY_CTA, cards.CTA} and cards.DOWNLOAD_CTA not in older
 
 
 def test_the_app_store_cta_is_one_line_at_every_step_where_the_legacy_size_would_wrap():
@@ -2298,11 +2332,13 @@ def test_a_one_line_template_with_data_card_frozen_draws_the_picture_as_its_only
     assert set(_declared(specs)) <= _server_allowed(script) and _TPL_CARDS[0]["title"] not in _declared(specs)
 
 
-@pytest.mark.parametrize("state, cta", [("live", cards.CTA), ("preorder", cards.CTA), ("prelaunch", cards.LEGACY_CTA)])
+@pytest.mark.parametrize("state, cta", [("live", cards.DOWNLOAD_CTA), ("preorder", cards.CTA),
+                                        ("prelaunch", cards.LEGACY_CTA)])
 def test_the_webs_own_read_back_draws_the_frozen_feature_cards(state, cta):
     """Contract: an accepted output with features frozen, sent through the web's own read-back
     (script_service.worker_script → the WorkerScript response model → JSON), is drawn by the worker with
-    its feature card and the end card the web named for the output's store state."""
+    its feature card and the end card the web named for the output's store state. No holder named
+    (capabilities None = the spec as stored, the newest): a live day names "Download …" (news-v26)."""
     ss = importlib.import_module("app.services.marketing.script_service")
 
     def sent(output):
@@ -3010,3 +3046,707 @@ def test_the_video_brand_row_has_the_covers_sizes():
     assert layout.brand == (88, 140, 144, 196) and layout.pill[3] - layout.pill[1] == 46 and layout.pill[2] == 992
     title = [ln for ln in layout.lines if ln.field == "title"]
     assert title[0].x == layout.brand[0]                                     # the mark and the headline line up
+
+
+# ── news-v26 (owner decisions 2026-11-28): the 13F BUILD-UP's frames and the SHORT END CARD ─────────────────────────
+#
+# "for the video, do like this: 1/ first, it show the title and the first row … 2/ keep the title and everything with
+# the first row, then add one more row … 3/ then, add one more row and so on." ("One line per row (Recommended)") and
+# "for the final screen, keep it simple like use only "educational,...... not investment advice" sentence and date …
+# and move this sentence below. AI only read "Download Caydex on the App Store" only" ("Every video (Recommended)"),
+# "add a download icon". The worker's ONE reader of each block (`cards.build_up`, `cards.end_card`), the cards they
+# draw, the end card's layout and icon, and the narration plan that decides what is spoken (DESIGN_REVIEW_1 R1-3/R1-4).
+
+from app.services.marketing import company_news_rules as _R26  # noqa: E402
+from app.services.marketing import news_templates as _T26  # noqa: E402
+
+_V26_DAY = date(2026, 11, 28)
+
+
+def _alphabet_record(n_moves: int = 4):
+    """Alphabet's 13F spotlight as the owner watched it (2026-11-28): Qualcomm +3M new, Ethos Technologies −3.1M
+    reduced to 572K, GitLab −2.7M closed out, Neutron Holdings +1.9M new — the cover draws three and "+1 more"."""
+    def mv(sym, name, kind, shares, prev, value):
+        return _R26.ThirteenFMove(company=_R26.CompanyRef(sym, name), move=kind, shares=shares, prev_shares=prev,
+                                  value_usd=value if kind != "no_longer_reported" else None,
+                                  prev_value_usd=value if kind == "no_longer_reported" else None, listed_on=None)
+    moves = [mv("QCOM", "Qualcomm", "newly_reported", 3_000_000.0, 0.0, 480e6),
+             mv("ETHO", "Ethos Technologies", "decreased", 572_000.0, 3_672_000.0, 30e6),
+             mv("GTLB", "GitLab", "no_longer_reported", 0.0, 2_700_000.0, 120e6),
+             mv("NTRN", "Neutron Holdings", "newly_reported", 1_900_000.0, 0.0, 20e6)][:n_moves]
+    ordered = tuple(sorted(moves, key=_R26.thirteen_f_spotlight_order))
+    return _R26.ThirteenFSpotlight(series="thirteen_f_spotlight", filer_name="Alphabet", filer_cik="0001652044",
+                                   filer_symbol="GOOGL", period="2026-Q3", period_end=date(2026, 9, 30),
+                                   filed_on=date(2026, 11, 13), amended_on=None, moves=ordered,
+                                   eligible_moves=len(ordered), filing_moves=len(ordered),
+                                   filer_in_trillion_club=True)
+
+
+#: The CTA a news-v26 web names a `video_v3` holder per store state (script_service.end_card_cta(..., video_v3=True)):
+#: "Download …" on a live day (owner 2026-12-03), "Search …" in pre-order, the legacy CTA prelaunch.
+_V26_CTA = {"live": cards.DOWNLOAD_CTA, "preorder": cards.CTA, "prelaunch": cards.LEGACY_CTA}
+
+
+def _f13_readback(n_moves: int = 4, *, features=("build_up", "short_end"), state: str = "live", **over):
+    """A 13F spotlight read-back from a news-v26 web for a `video_v3` holder: the composed output's keys, the frozen
+    features, the build-up block (sent as `build_up`), the end card (`post_copy.end_card`), the CTA and the short
+    footer a frozen-format web sends."""
+    out = _T26.compose(_alphabet_record(n_moves), run_date=_V26_DAY, store_state=state, allow_x_url=False)
+    entries = [{"key": r["key"], "name": r["name"], "url": None, "sha256": None} for r in out["logo_refs"]]
+    s = {k: out[k] for k in ("hook", "video_script", "cards", "disclaimer_card", "authorship", "content_class",
+                             "series", "video_layout", "opening_card", "image_spec", "image_footer")}
+    s.update(logos=entries, look=cards.LOOK, video_features=sorted(features), carousel_slides=[],
+             end_card_cta=_V26_CTA[state],
+             build_up=out[sch.BUILD_UP_KEY] if "build_up" in features else None,
+             end_card=post_copy.end_card(_V26_DAY, state) if "short_end" in features else None)
+    s.update(over)
+    return s
+
+
+def _lesson_end(state: str = "live", **over):
+    """A lesson read-back from a news-v26 web with `short_end` frozen."""
+    kw = dict(video_features=["short_end"], end_card=post_copy.end_card(_V26_DAY, state),
+              end_card_cta=_V26_CTA[state],
+              disclaimer_card=post_copy.disclaimer_card(_V26_DAY))
+    kw.update(over)
+    return _script(**kw)
+
+
+def test_news_v26_the_build_up_and_end_card_mirrors_are_the_servers():
+    from marketing import preview
+
+    assert cards.BUILD_UP_SERIES == sch.BUILD_UP_SERIES == ("thirteen_f", "thirteen_f_spotlight")
+    assert cards.BUILD_UP_FALLBACK_REASONS == sch.BUILD_UP_FALLBACK_REASONS
+    assert cards.BUILD_UP_MAX_ROWS == tos.BUILD_UP_MAX_ROWS == _R26.THIRTEEN_F_COVER_ROWS == 3
+    assert cards.BUILD_UP_MAX_LINES == tos.BUILD_UP_MAX_LINES and cards.BUILD_UP_BLOCK_KEYS == tos.BUILD_UP_BLOCK_KEYS
+    assert cards.END_CARD_KEYS == post_copy.END_CARD_KEYS
+    assert max(len(v) for v in post_copy.END_CARD_VOICE.values()) <= cards.END_VOICE_MAX_CHARS
+    # the preview's demo end card is the code-owned one (`--demo-end`)
+    assert preview.DEMO_END_NOTE == post_copy.END_CARD_NOTE
+    assert preview.DEMO_END_VOICE == post_copy.END_CARD_VOICE
+    assert preview.DEMO_END_ICON_STATES == post_copy.END_CARD_ICON_STATES
+    ss = importlib.import_module("app.services.marketing.script_service")
+    assert set(preview.DEMO_END_CTA) == set(preview.DEMO_END_STATES)
+    for state in preview.DEMO_END_STATES:
+        demo = preview.demo_with_end(state, _V26_DAY)
+        assert demo["end_card"] == post_copy.end_card(_V26_DAY, state)
+        assert demo["disclaimer_card"] == post_copy.disclaimer_card(_V26_DAY)
+        # the CTA a news-v26 web names a video_v3 holder ("Download …" live, owner 2026-12-03)
+        assert demo["end_card_cta"] == preview.DEMO_END_CTA[state] == _V26_CTA[state]
+        assert demo["end_card_cta"] == ss.end_card_cta({"store_state": state}, video_v3=True)
+
+
+def _bu_cases():
+    good = _f13_readback()
+    block, card = good["build_up"], good["opening_card"]
+    rows3 = card["list"]["rows"]
+    return [
+        (block, card), (dict(block, rows=[1, 1, 2]), card), (dict(block, rows=[1, 2, 2]), card),
+        (dict(block, rows=[2, 3, 3]), card), (dict(block, rows=[1, 2]), card), (dict(block, rows=[1, 2, "3"]), card),
+        (dict(block, rows=[1, 2, True]), card), (dict(block, video_script=[*block["video_script"], "More words."],
+                                                      rows=[1, 2, 3, 3]), card),
+        (dict(block, video_script=[*block["video_script"], "More."], rows=[1, 2, 3, 4]), card),
+        (dict(block, hook=""), card), (dict(block, hook=" padded"), card), (dict(block, extra=1), card),
+        ({k: v for k, v in block.items() if k != "rows"}, card), (block, dict(card, list=dict(card["list"],
+                                                                                      rows=rows3[:1]))),
+        (dict(block, rows=[1, 2], video_script=block["video_script"][:2]), dict(card, list=dict(card["list"],
+                                                                                         rows=rows3[:2]))),
+        (block, {k: v for k, v in card.items() if k != "list"}), (block, None), (None, card), ("x", card),
+        (dict(block, video_script=[]), card), (dict(block, video_script=["a\nb", *block["video_script"][1:]]), card),
+        # a line on the full frame is fine; a 0-step BEFORE the list is complete never is
+        (dict(block, video_script=[*block["video_script"], "More words."], rows=[1, 1, 2, 3]), card),
+        (dict(block, video_script=[*block["video_script"], "More words."], rows=[1, 2, 2, 3]), card),
+        # a cover row that names no company (fix round 2026-12-03: the server refused these, no parity case did) —
+        # on the first row and on a later one
+        *[(block, _bu_card_with_row(card, j, bad)) for j in (0, 2) for bad in _BU_NAMELESS_ROWS],
+    ]
+
+
+#: Cover rows that name no company (`cells[0]` missing, blank, not a string; the row not an object).
+_BU_NAMELESS_ROWS = ({"cells": []}, {"cells": [""]}, {"cells": ["   "]}, {"cells": [3, "x"]}, {"cells": None},
+                     {"cells": "Qualcomm"}, {}, "Qualcomm", None)
+
+
+def _bu_card_with_row(card, j, row):
+    rows = [dict(r) for r in card["list"]["rows"]]
+    rows[j] = row
+    return dict(card, list=dict(card["list"], rows=rows))
+
+
+@pytest.mark.parametrize("i", range(len(_bu_cases())))
+def test_news_v26_the_workers_build_up_check_is_the_servers(i):
+    block, card = _bu_cases()[i]
+    mine, servers = cards.build_up_problem(block, card), tos.build_up_problem(block, card)
+    assert (mine is None) == (servers is None), (i, mine, servers)
+    if i == 0:
+        assert mine is None                                       # anti-vacuity: the real block passes both
+
+
+@pytest.mark.parametrize("j", [0, 1, 2])
+@pytest.mark.parametrize("bad", _BU_NAMELESS_ROWS, ids=lambda b: repr(b)[:24])
+def test_news_v26_a_cover_row_that_names_no_company_is_refused_by_both_checks_alike(j, bad):
+    """Every row the build-up reveals must name its company: the worker refuses exactly what the server refuses, with
+    the same reason naming the same row — never a block the worker would narrate and draw, then lose at registration
+    (fix round 2026-12-03: a worker mirror without the check survived every worker suite)."""
+    good = _f13_readback()
+    card = _bu_card_with_row(good["opening_card"], j, bad)
+    want = f"the opening card's list row {j} names no company"
+    assert cards.build_up_problem(good["build_up"], card) == tos.build_up_problem(good["build_up"], card) == want
+    # the reader the voice and the render share reads such a read-back as no build-up (today's video)
+    assert cards.build_up(dict(good, opening_card=card)) is None
+
+
+def test_news_v26_the_build_up_reader_fails_closed_to_todays_video(caplog):
+    good = _f13_readback()
+    got = cards.build_up(good)
+    assert got == cards.BuildUp(hook="Trillion Club: Alphabet's portfolio.", lines=(
+        "Qualcomm: a new holding of 3 million shares.", "Ethos Technologies: reduced by 3.1 million shares.",
+        "GitLab: closed out a holding of 2.7 million shares."), rows=(1, 2, 3))
+    assert got.narration == [got.hook, *got.lines] and got.frames == [1, 2, 3]
+    with caplog.at_level(logging.WARNING, logger="marketing.cards"):
+        assert cards.build_up(_f13_readback(features=("short_end",), build_up=good["build_up"])) is None
+    assert any("without a frozen build_up" in r.getMessage() for r in caplog.records)
+    for bad, why in [(dict(good, series="ceo_buys"), "only"), (dict(good, build_up=dict(good["build_up"], rows=[1, 1, 3])),
+                                                              "cannot be drawn"),
+                     (dict(good, build_up=None), "cannot be drawn")]:
+        caplog.clear()
+        with caplog.at_level(logging.ERROR, logger="marketing.cards"):
+            assert cards.build_up(bad) is None
+        assert any(why in r.getMessage() for r in caplog.records), why
+    # a lesson never builds up: its video_features would not read back (the kind's own only)
+    assert cards.build_up(_script(video_features=["build_up"], build_up=good["build_up"])) is None
+
+
+@pytest.mark.parametrize("state, voice, icon", [("live", "Download Caydex on the App Store.", True),
+                                                ("preorder", "Pre-order Caydex on the App Store.", False),
+                                                ("prelaunch", None, False)])
+def test_news_v26_the_end_card_reader_reads_each_store_state(state, voice, icon):
+    got = cards.end_card(_lesson_end(state))
+    assert got == cards.EndCard(note=post_copy.END_CARD_NOTE, date="Nov 28, 2026", voice=voice, icon=icon)
+
+
+@pytest.mark.parametrize("over", [
+    {"end_card": None}, {"end_card": "x"}, {"end_card": {"note": "n", "date": "d", "voice": None}},
+    {"end_card": dict(post_copy.end_card(_V26_DAY, "live"), extra=1)},
+    {"end_card": dict(post_copy.end_card(_V26_DAY, "live"), note="")},
+    {"end_card": dict(post_copy.end_card(_V26_DAY, "live"), date="Nov 28,\n2026")},
+    {"end_card": dict(post_copy.end_card(_V26_DAY, "live"), voice="x" * 65)},
+    {"end_card": dict(post_copy.end_card(_V26_DAY, "live"), icon="yes")},
+    {"end_card_cta": cards.LEGACY_CTA},                                  # a store line beside the legacy CTA
+    {"end_card": dict(post_copy.end_card(_V26_DAY, "prelaunch"), icon=True), "end_card_cta": cards.LEGACY_CTA},
+])
+def test_news_v26_the_end_card_reader_refuses_a_block_whole(over, caplog):
+    with caplog.at_level(logging.ERROR, logger="marketing.cards"):
+        assert cards.end_card(_lesson_end("live", **over)) is None
+    assert any("end card is unusable" in r.getMessage() for r in caplog.records)
+    # and the video ends on its disclaimer card, the store line never spoken
+    specs = _cards(_lesson_end("live", **over))
+    assert specs[-1].kind == "disclaimer"
+    assert cards.narration_plan(_lesson_end("live", **over), font_path=FONT).end_voice is None
+
+
+def test_news_v26_the_frame_and_end_card_rules():
+    end = cards.CardSpec("end", cta=cards.CTA, body="A sentence.", label="Nov 28, 2026", pill="13F FILING", icon=True)
+    assert end.end_cta == cards.CTA
+    assert cards.onscreen_strings(end) == [cards.CTA, "A sentence.", "Nov 28, 2026", "13F FILING", "Caydex"]
+    with pytest.raises(ValueError, match="needs its CTA"):
+        cards.CardSpec("end", cta=cards.CTA, body="A sentence.")
+    with pytest.raises(ValueError, match="needs its CTA"):
+        cards.CardSpec("end", body="A sentence.", label="Nov 28, 2026")
+    with pytest.raises(ValueError, match="download icon"):
+        cards.CardSpec("end", cta=cards.LEGACY_CTA, body="A sentence.", label="Nov 28, 2026", icon=True)
+    with pytest.raises(ValueError, match="download icon"):
+        cards.CardSpec("disclaimer", body="Text.", cta=cards.CTA, icon=True)
+    with pytest.raises(ValueError, match="no footer"):
+        cards.CardSpec("end", cta=cards.CTA, body="A sentence.", label="Nov 28, 2026", footer="Not investment advice")
+    with pytest.raises(ValueError, match="draws no title"):
+        cards.CardSpec("end", cta=cards.CTA, body="A sentence.", label="Nov 28, 2026", title="x")
+    with pytest.raises(TypeError):
+        cards.CardSpec("end", cta=cards.CTA, body="A sentence.", label="Nov 28, 2026", icon=1)
+    script = _f13_readback()
+    table = cards.logo_table(script)
+    cover, problem = cards.build_up_cover(script, font_path=FONT, layout_engine="basic")
+    assert problem is None and cover.image is not None and cover.image.reveal is None
+    from marketing import news_layouts as nl
+
+    frame = nl.cover_frame(cover.image, 1)
+    spec = cards.CardSpec("frame", badge=cover.badge, title=cover.title, label=cover.label, logos=cover.logos,
+                          image=frame)
+    assert not cards.opens_on_hook_card([spec]) and "frame" not in cards.HOOK_CARD_KINDS
+    with pytest.raises(ValueError, match="a frame card's picture must be a build-up frame"):
+        cards.CardSpec("frame", badge=cover.badge, title=cover.title, logos=cover.logos, image=cover.image)
+    with pytest.raises(ValueError, match="draws every row"):
+        cards.CardSpec("opening", badge=cover.badge, title=cover.title, logos=cover.logos, image=frame)
+    with pytest.raises(ValueError, match="no kicker pill"):
+        cards.CardSpec("frame", badge=cover.badge, title=cover.title, logos=cover.logos, pill="X")
+    assert table
+
+
+# ── the end card: layout, icon, pixels ───────────────────────────────────────────────────────────────────────────
+
+
+def _end_spec(state: str = "live", pill: str = cards.LESSON_KICKER, **over) -> cards.CardSpec:
+    block = post_copy.end_card(_V26_DAY, state)
+    kw = dict(cta=_V26_CTA[state], body=block["note"],
+              label=block["date"], pill=pill, icon=block["icon"])
+    kw.update(over)
+    return cards.CardSpec("end", **kw)
+
+
+@pytest.mark.parametrize("engine", ["basic"] + (["raqm"] if cards.raqm_available() else []))
+@pytest.mark.parametrize("state", ["live", "preorder", "prelaunch"])
+def test_news_v26_the_end_card_draws_the_cta_row_above_the_captions_and_the_sentence_below_them(state, engine):
+    spec = _end_spec(state)
+    layout = cards.layout_card(spec, font_path=FONT, layout_engine=engine)
+    assert layout.step == 0                                                   # every real end card at its start sizes
+    cta = [ln for ln in layout.lines if ln.field == "cta"]
+    note = [ln for ln in layout.lines if ln.field == "note"]
+    date_ = [ln for ln in layout.lines if ln.field == "date"]
+    assert [ln.text for ln in cta] == [spec.cta]                              # ONE line, never wrapped
+    assert " ".join(ln.text for ln in note) == spec.body and [ln.text for ln in date_] == [spec.label]
+    zone = (cards.SAFE_X[0], cards.TEXT_ZONE_Y[0], cards.SAFE_X[1], cards.TEXT_ZONE_Y[1])
+    assert cards._within(cta[0].ink, zone)
+    band = (cards.SAFE_X[0], cards.CAPTION_BAND_Y[1], cards.SAFE_X[1], look.VIDEO_SAFE_BOTTOM)
+    for ln in note + date_:
+        assert cards._within(ln.ink, band), (ln.field, ln.ink)                # under the captions, above the safe bottom
+    assert max(ln.ink[3] for ln in note) < min(ln.ink[1] for ln in date_)    # the sentence, then the date alone
+    assert date_[0].y + (date_[0].ink[3] - date_[0].y) <= look.VIDEO_FRAME.footer_bottom + 1
+    assert {ln.fill for ln in cta} == {look.GOLD} and {ln.fill for ln in note} == {look.SUB}
+    assert {ln.fill for ln in date_} == {look.GREY}
+    if state == "live":
+        (icon,) = layout.icons
+        x0, y0, x1, y1 = icon.box
+        assert x1 - x0 == y1 - y0 == round(cards.END_ICON_RATIO * cards.END_CTA_STYLES[spec.cta].start)
+        assert x1 <= cta[0].ink[0] and cards._within(icon.box, zone)          # left of the text, in the content zone
+        cap_mid = cta[0].y + (cta[0].ink[1] - cta[0].y) / 2
+        assert abs((y0 + y1) / 2 - cap_mid) <= 2                              # on the CTA's cap-height middle
+        row_mid = (x0 + cta[0].ink[2]) / 2
+        assert abs(row_mid - cards.WIDTH / 2) <= 4                            # the row centred
+    else:
+        assert layout.icons == ()                                             # L4: no download glyph in pre-order
+    im = _png(cards.render_card(spec, font_path=FONT, layout_engine=engine))
+    for name in ("above the brand row (the platforms' top chrome)", "caption band", "the safe bottom",
+                 "between the content zone and the caption band", "left margin", "right margin"):
+        assert _pure_page(im, _OUTSIDE_ZONE[name]), name
+    assert _off_look(im, exclude=[_brand_tile()]) == []
+
+
+def test_news_v26_the_download_icon_is_drawn_whole_its_glyph_over_its_disc():
+    """DESIGN_REVIEW_1 R1-1: the glyph is drawn ON the gold disc (one atomic primitive after the discs) — the shaft's
+    middle is NAVY_CHIP, the disc's rim GOLD; every part symmetric about the middle (R1-10)."""
+    layout = cards.layout_card(_end_spec("live"), font_path=FONT, layout_engine="basic")
+    (icon,) = layout.icons
+    im = _png(cards.render_card(_end_spec("live"), font_path=FONT, layout_engine="basic"))
+    x0, y0, x1, y1 = icon.box
+    side = x1 - x0
+    shaft = (x0 + side // 2, y0 + int(0.34 * side))
+    assert im.getpixel(shaft) == look.NAVY_CHIP, im.getpixel(shaft)
+    tray = (x0 + side // 2, y0 + int(0.78 * side))
+    assert im.getpixel(tray) == look.NAVY_CHIP
+    disc = (x0 + int(0.14 * side), y0 + side // 2)                            # inside the disc, beside the glyph
+    assert im.getpixel(disc) == look.GOLD
+    for kind, coords, _r in look._icon_parts(side):
+        xs = coords[0::2]
+        n = side * cards._AA
+        if kind == "rect" and xs[0] < n / 2 < xs[1]:
+            assert xs[0] + xs[1] == n, (kind, coords)                         # centred on the middle
+        if kind == "poly":
+            assert xs[0] + xs[1] == n and xs[2] == n // 2
+    # mutation-checked by hand: drawing the glyph as page rectangles BEFORE the ellipses paints it under the disc
+
+
+def test_news_v26_the_end_card_bytes_are_deterministic_and_other_cards_keep_theirs():
+    spec = _end_spec("live")
+    a = cards.render_card(spec, font_path=FONT, layout_engine="basic")
+    b = cards.render_card(spec, font_path=FONT, layout_engine="basic")
+    assert a == b and _png_chunks(a) == _png_chunks(b)
+    assert cards.render_card(_end_spec("preorder"), font_path=FONT, layout_engine="basic") != a
+    # a card that draws neither the icon nor a frame keeps its v6 bytes: the drop-1 goldens pass unchanged
+    # (test_a_lesson_card_and_picture_are_pinned) — here, the icon-free canvas is the canvas
+    layout = cards.layout_card(cards.CardSpec("text", title="T", body="B"), font_path=FONT, layout_engine="basic")
+    assert layout.icons == ()
+
+
+def test_news_v26_an_end_card_that_cannot_fit_keeps_the_disclaimer_card(caplog):
+    long_note = " ".join(["Educational"] * 40)
+    script = _lesson_end("live", end_card=dict(post_copy.end_card(_V26_DAY, "live"), note=long_note))
+    report: Dict = {}
+    with caplog.at_level(logging.WARNING, logger="marketing.cards"):
+        specs = cards.cards_for_script(script, font_path=FONT, layout_engine="basic", report=report)
+    assert specs[-1].kind == "disclaimer" and specs[-1].body == script["disclaimer_card"]
+    assert "CardOverflow" in report["end_card_skipped"]
+    assert any("cannot be drawn" in r.getMessage() for r in caplog.records)
+    # the store line is still spoken (the server fences on the declaration, never on which end card was drawn)
+    assert cards.narration_plan(script, font_path=FONT).end_voice == "Download Caydex on the App Store."
+
+
+@pytest.mark.parametrize("state", ["live", "preorder", "prelaunch"])
+def test_news_v26_every_video_ends_on_the_short_end_card_and_only_when_frozen(state):
+    lesson = _cards(_lesson_end(state))
+    assert [s.kind for s in lesson] == ["text", "text", "text", "end"]
+    end = lesson[-1]
+    assert (end.body, end.label, end.pill) == (post_copy.END_CARD_NOTE, "Nov 28, 2026", cards.LESSON_KICKER)
+    assert end.icon is (state == "live") and end.end_cta == _V26_CTA[state]
+    hooked = _cards(_lesson_end(state, video_features=["hook_card", "short_end"]))
+    assert [s.kind for s in hooked] == ["hook", "text", "text", "text", "end"]
+    template = _cards(_f13_readback(features=("short_end",), state=state))
+    assert [s.kind for s in template] == ["opening", "text", "text", "text", "text", "end"]
+    assert template[-1].pill == "13F FILING"
+    # never without the frozen feature: the disclaimer card, as before news-v26 (a block sent anyway is ignored)
+    today = _cards(_lesson_end(state, video_features=[]))
+    assert today[-1].kind == "disclaimer" and today[-1].body == post_copy.disclaimer_card(_V26_DAY)
+    # the server allows exactly these strings (its own readers: end_card_block)
+    rs = _rs()
+    for script, specs in ((_lesson_end(state), lesson), (_f13_readback(features=("short_end",), state=state),
+                                                         template)):
+        out = dict(script, run_date=_V26_DAY.isoformat(), store_state=state)
+        block = rs.end_card_block(out, _V26_DAY)
+        assert block is not None and {block["note"], block["date"]} <= set(_declared(specs))
+
+
+# ── news-v26: "Download Caydex on the App Store" on the last screen (owner 2026-12-03) ─────────────────────────────
+
+_CTA_ENGINES = ["basic"] + (["raqm"] if cards.raqm_available() else [])
+
+
+@pytest.mark.parametrize("engine", _CTA_ENGINES)
+def test_news_v26_the_download_cta_is_one_line_at_every_ramp_step_on_both_last_screens(engine):
+    """Owner 2026-12-03 ("for the last screen. change "Search" to "Download". change for all"): "Download Caydex on
+    the App Store" is wider than "Search …", so it has its OWN sizes — cards.DOWNLOAD_CTA_STYLE alone on the disclaimer
+    card, cards.END_DOWNLOAD_CTA_STYLE beside the icon on the short end card. Laid out by the REAL placer at EVERY
+    ramp step: one line (never wrapped), inside the column (never clipped), GOLD, at its style's size and ≥ 22 px.
+    Anti-vacuity: at the Search CTA's own start sizes it would NOT fit — the reason the styles exist. Runs under
+    basic on the Mac and under raqm in the container (caydex-videotest:bookworm)."""
+    column = cards.SAFE_X[1] - cards.SAFE_X[0]
+
+    def width(size: int) -> float:
+        return cards._font(FONT, size, engine).getlength(cards.DOWNLOAD_CTA)
+
+    def row(size: int) -> float:
+        return round(cards.END_ICON_RATIO * size) + round(cards.END_ICON_GAP_RATIO * size) + width(size)
+
+    assert width(cards.STORE_CTA_STYLE.start) > column and row(cards.END_CTA_STYLE.start) > column   # anti-vacuity
+    zone = (cards.SAFE_X[0], cards.TEXT_ZONE_Y[0], cards.SAFE_X[1], cards.TEXT_ZONE_Y[1])
+    disclaimer = cards.CardSpec("disclaimer", body=DISCLAIMER, cta=cards.DOWNLOAD_CTA, pill=cards.LESSON_KICKER)
+    for spec, style in ((disclaimer, cards.DOWNLOAD_CTA_STYLE),
+                        (dataclasses.replace(disclaimer, body=TEMPLATE_DISCLAIMER, pill="13F FILING"),
+                         cards.DOWNLOAD_CTA_STYLE),
+                        (_end_spec("live"), cards.END_DOWNLOAD_CTA_STYLE),
+                        (_end_spec("live", pill="13F FILING"), cards.END_DOWNLOAD_CTA_STYLE)):
+        assert spec.end_cta == cards.DOWNLOAD_CTA and spec.icon is (spec.kind == "end")
+        for step in range(cards.RAMP_STEPS + 1):
+            layout = cards._place(spec, step, FONT, engine, True)
+            cta = [ln for ln in layout.lines if ln.field == "cta"]
+            assert [ln.text for ln in cta] == [cards.DOWNLOAD_CTA], (engine, spec.kind, step)
+            assert cta[0].size == style.size(step) >= 22 and cta[0].fill == look.GOLD, (engine, spec.kind, step)
+            assert cards._within(cta[0].ink, zone), (engine, spec.kind, step, cta[0].ink)
+            if spec.kind == "end":
+                (icon,) = layout.icons
+                assert cards._within(icon.box, zone) and icon.box[2] <= cta[0].ink[0], (engine, step)
+        assert cards.layout_card(spec, font_path=FONT, layout_engine=engine).step == 0   # a real card: its start size
+
+
+@pytest.mark.parametrize("cta", [cards.CTA, cards.DOWNLOAD_CTA])
+def test_news_v26_the_worker_draws_either_app_store_cta_with_the_icon(cta):
+    """Compatibility (the WORKER deploys first): a web from before 2026-12-03 still names "Search …" — with the icon on
+    a live short end card — and this worker draws it exactly as before; the new web's "Download …" gets the same icon.
+    The icon is never beside the legacy CTA and never on a disclaimer card."""
+    script = _lesson_end("live", end_card_cta=cta)
+    assert cards.end_card(script) == cards.EndCard(note=post_copy.END_CARD_NOTE, date="Nov 28, 2026",
+                                                   voice="Download Caydex on the App Store.", icon=True)
+    lesson = _cards(script)
+    assert lesson[-1].kind == "end" and lesson[-1].end_cta == cta and lesson[-1].icon is True
+    template = _cards(_f13_readback(features=("short_end",), end_card_cta=cta))
+    assert template[-1].kind == "end" and template[-1].end_cta == cta and template[-1].icon is True
+    plain = _cards(_lesson_end("live", end_card_cta=cta, video_features=[]))        # short_end off
+    assert plain[-1].kind == "disclaimer" and plain[-1].end_cta == cta and not plain[-1].icon
+    assert cards.CardSpec("end", cta=cta, body="A sentence.", label="Nov 28, 2026", icon=True).end_cta == cta
+    with pytest.raises(ValueError, match="download icon"):
+        cards.CardSpec("disclaimer", body="Text.", cta=cta, icon=True)
+    for engine in _CTA_ENGINES:
+        for spec in (lesson[-1], template[-1], plain[-1]):
+            layout = cards.layout_card(spec, font_path=FONT, layout_engine=engine)
+            assert layout.step == 0 and layout.field_lines("cta") == [cta], (engine, spec.kind)
+            assert len(layout.icons) == (1 if spec.kind == "end" else 0)
+    for kind in ("end", "disclaimer"):                       # both strings are allowed by every web
+        assert set(cards.onscreen_strings(lesson[-1] if kind == "end" else plain[-1])) <= (
+            set(sch.VIDEO_BRAND_TEXT) | {post_copy.END_CARD_NOTE, "Nov 28, 2026", script["disclaimer_card"],
+                                         cards.LESSON_KICKER})
+
+
+def test_news_v26_the_search_and_legacy_last_screens_keep_their_sizes():
+    """Only "Download …" got new sizes: "Search …" keeps STORE_CTA_STYLE / END_CTA_STYLE and the legacy CTA keeps
+    CTA_STYLE, so those cards keep their bytes (also checked, on both engines, against a copy of the worker from
+    before the change — BUILD_LOG "Slice 3"). No CARD_RENDER_VERSION bump: a new string is a new render key."""
+    assert cards.DISCLAIMER_CTA_STYLES[cards.CTA] is cards.STORE_CTA_STYLE == cards._Style(56, 40, 1.2)
+    assert cards.END_CTA_STYLES[cards.CTA] is cards.END_CTA_STYLE == cards._Style(50, 32, 1.2)
+    assert cards.LEGACY_CTA not in cards.DISCLAIMER_CTA_STYLES and cards.LEGACY_CTA not in cards.END_CTA_STYLES
+    for engine in _CTA_ENGINES:
+        for spec, size in ((cards.CardSpec("disclaimer", body=DISCLAIMER, cta=cards.CTA), cards.STORE_CTA_STYLE.start),
+                           (cards.CardSpec("disclaimer", body=DISCLAIMER), cards.CTA_STYLE.start),
+                           (_end_spec("live", cta=cards.CTA), cards.END_CTA_STYLE.start),
+                           (_end_spec("preorder"), cards.END_CTA_STYLE.start),
+                           (_end_spec("prelaunch"), cards.CTA_STYLE.start),
+                           (cards.CardSpec("disclaimer", body=DISCLAIMER, cta=cards.DOWNLOAD_CTA),
+                            cards.DOWNLOAD_CTA_STYLE.start),
+                           (_end_spec("live"), cards.END_DOWNLOAD_CTA_STYLE.start)):
+            layout = cards.layout_card(spec, font_path=FONT, layout_engine=engine)
+            assert {ln.size for ln in layout.lines if ln.field == "cta"} == {size}, (engine, spec.kind, spec.cta)
+            assert layout.field_lines("cta") == [spec.end_cta]
+    # the Download card is a new picture, never a re-render of the Search one
+    a = cards.render_card(_end_spec("live", cta=cards.CTA), font_path=FONT, layout_engine="basic")
+    assert cards.render_card(_end_spec("live"), font_path=FONT, layout_engine="basic") != a
+
+
+# ── the 13F build-up's frames ─────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_news_v26_the_build_up_draws_one_frame_per_row_then_the_end_card():
+    script = _f13_readback()
+    report: Dict = {}
+    specs = cards.cards_for_script(script, font_path=FONT, layout_engine="basic", report=report, build_up=True)
+    assert [s.kind for s in specs] == ["frame", "frame", "frame", "end"] and report == {}
+    rows = script["opening_card"]["list"]["rows"]
+    for k, frame in enumerate(specs[:-1], start=1):
+        strings = cards.onscreen_strings(frame)
+        assert frame.image.reveal == k
+        for j, row in enumerate(rows):
+            assert (row["cells"][0] in strings) is (j < k), (k, j)            # rows 1..k only
+        assert ("+1 more change in the caption" in strings) is (k == len(rows))   # "+N more" on the last frame only
+        for keep in ("13F FILING", "Trillion Club: Alphabet's portfolio", "Change in shares"):
+            assert keep in strings                                            # the title block on every frame
+    cover = cards.cards_for_script(dict(script, video_features=["short_end"], build_up=None), font_path=FONT,
+                                   layout_engine="basic")[0]
+    assert cover.kind == "opening" and cover.image is not None
+    assert cards.onscreen_strings(specs[2])[:-1] == cards.onscreen_strings(cover)[:-1]   # the last frame IS the cover
+    assert all(set(cards.onscreen_strings(f)) <= set(cards.onscreen_strings(cover)) for f in specs[:-1])
+    # the server's allow-list needs nothing new: every frame string is an opening string
+    allowed = set(tos.opening_strings(script["opening_card"], script["logos"])) | {_T26.__name__} | {
+        script["image_footer"], cards.BRAND_ROW_WORD}
+    assert set(_declared(specs[:-1])) <= allowed
+    # no text card, no data card, no push-in card
+    assert not {"text", "data", "opening"} & {s.kind for s in specs}
+
+
+@pytest.mark.parametrize("why, over, expected", [
+    ("no footer (an older web's read-back)", {"image_footer": None}, "no_fit"),
+    ("the render's timeline", {}, "no_fit"),
+])
+def test_news_v26_a_build_up_whose_frames_cannot_be_drawn_falls_back_to_the_plain_opening_card(why, over, expected,
+                                                                                               caplog):
+    script = _f13_readback(**over)
+    report: Dict = {}
+    kw = {"build_up_fallback": "no_fit"} if why == "the render's timeline" else {}
+    with caplog.at_level(logging.ERROR, logger="marketing.cards"):
+        specs = cards.cards_for_script(script, font_path=FONT, layout_engine="basic", report=report, build_up=True,
+                                       **kw)
+    assert [s.kind for s in specs] == ["frame", "end"] and specs[0].image is None
+    assert report["build_up_fallback"] == expected
+    assert specs[0].title == "Trillion Club: Alphabet's portfolio" and specs[0].badge == "13F FILING"
+    assert any("plain opening card under every line" in r.getMessage() for r in caplog.records)
+    cards.layout_card(specs[0], font_path=FONT, layout_engine="basic")         # the plain frame lays out
+
+
+def test_news_v26_frames_that_would_declare_too_many_strings_fall_back_to_the_plain_card(monkeypatch):
+    """The ONSCREEN_TEXT_MAX bound (the server refuses a video declaring more): frames whose strings with the end card's
+    would pass it are drawn as the plain opening card (`build_up_fallback` "no_fit"), never a refused video."""
+    # the real frames declare 23 strings with the end card (the cover's own walk is capped first, so the bound is
+    # reached only through a future change): the check itself answers "too many" here
+    monkeypatch.setattr(cards, "_too_many_strings",
+                        lambda specs: "the video would declare 65 on-screen strings (max 64)" if len(specs) > 2 else None)
+    report: Dict = {}
+    specs = cards.cards_for_script(_f13_readback(), font_path=FONT, layout_engine="basic", report=report,
+                                   build_up=True)
+    assert [s.kind for s in specs] == ["frame", "end"] and specs[0].image is None
+    assert report["build_up_fallback"] == "no_fit"
+
+
+@pytest.mark.parametrize("kind", ["lesson", "template"])
+def test_news_v26_a_short_end_card_past_the_string_cap_ends_on_the_disclaimer_card(monkeypatch, caplog, kind):
+    """`_end_within_bound` (both per-line paths): the short end card declares ONE string more than the disclaimer card
+    (its note and date in place of the disclaimer text). A video it would take past ONSCREEN_TEXT_MAX (the server
+    refuses more: a 422 at registration that loses the render) ends on today's disclaimer card instead — WARNING,
+    `report["end_card_skipped"]` — and at the cap exactly it keeps the end card. Fix round 2026-12-03: no test reached
+    the bound (a no-op `_end_within_bound` survived every worker suite)."""
+    caplog.set_level(logging.WARNING, logger="marketing.cards")
+    script = _lesson_end("live") if kind == "lesson" else _f13_readback(features=("short_end",))
+    with_end = _declared(_cards(script))
+    plain = _declared(_cards(dict(script, video_features=[])))
+    assert set(with_end) - set(plain) == {post_copy.END_CARD_NOTE, post_copy.end_card_date(_V26_DAY)}
+    assert set(plain) - set(with_end) == {script["disclaimer_card"]} and len(with_end) == len(plain) + 1
+    monkeypatch.setattr(cards, "ONSCREEN_TEXT_MAX", len(with_end) - 1)          # one string short of the end card
+    report: Dict = {}
+    specs = _cards(script, report=report)
+    assert specs[-1].kind == "disclaimer" and specs[-1].body == script["disclaimer_card"]
+    assert specs[-1].end_cta == script["end_card_cta"]
+    assert [s.kind for s in specs[:-1]] == [s.kind for s in _cards(dict(script, video_features=[]))[:-1]]
+    assert sorted(_declared(specs)) == sorted(plain) and len(_declared(specs)) <= cards.ONSCREEN_TEXT_MAX
+    assert report["end_card_skipped"] == (f"the video would declare {len(with_end)} on-screen strings "
+                                          f"(max {len(with_end) - 1})")
+    assert any("no short end card" in r.getMessage() and "on-screen strings" in r.getMessage()
+               for r in caplog.records)
+    monkeypatch.setattr(cards, "ONSCREEN_TEXT_MAX", len(with_end))              # exactly at the cap: drawn
+    report = {}
+    assert _cards(script, report=report)[-1].kind == "end" and "end_card_skipped" not in report
+
+
+def test_news_v26_a_build_up_is_drawn_only_for_a_block_that_reads():
+    with pytest.raises(ValueError, match="does not read"):
+        cards.cards_for_script(_f13_readback(features=("short_end",)), font_path=FONT, layout_engine="basic",
+                               build_up=True)
+    with pytest.raises(ValueError, match="explains a build-up"):
+        cards.cards_for_script(_f13_readback(), font_path=FONT, layout_engine="basic", build_up_fallback="no_fit")
+    with pytest.raises(ValueError, match="needs the render's font_path"):
+        cards.cards_for_script(_f13_readback())
+
+
+# ── what the voice says: the narration plan (one reader with the render, DESIGN_REVIEW_1 R1-3 / R1-4) ─────────────
+
+
+def test_news_v26_a_script_without_the_features_is_planned_as_today():
+    from marketing import timings
+
+    for script in (_script(), _template_script(), _hook_script(), _data_script()):
+        plan = cards.narration_plan(script, font_path=FONT)
+        assert list(plan.lines) == timings.narrated_lines(script)
+        assert not plan.build_up and plan.end_voice is None and plan.build_up_skipped is None
+        assert cards.narration_variants(script) == [("base", False, tuple(timings.narrated_lines(script)))]
+
+
+@pytest.mark.parametrize("state, voice", [("live", "Download Caydex on the App Store."),
+                                          ("preorder", "Pre-order Caydex on the App Store."), ("prelaunch", None)])
+def test_news_v26_the_plan_narrates_the_build_up_then_the_store_line(state, voice):
+    script = _f13_readback(state=state)
+    plan = cards.narration_plan(script, font_path=FONT, layout_engine="basic")
+    block = script["build_up"]
+    assert plan.build_up and plan.end_voice == voice
+    assert list(plan.content_lines) == [block["hook"], *block["video_script"]]
+    assert list(plan.lines) == [block["hook"], *block["video_script"], *([voice] if voice else [])]
+    variants = cards.narration_variants(script)
+    assert [(n, e) for n, e, _l in variants] == ([("base", False), ("base", True), ("build_up", False),
+                                                  ("build_up", True)] if voice else [("base", False),
+                                                                                     ("build_up", False)])
+    assert ("build_up", voice is not None, plan.lines) in variants
+
+
+@pytest.mark.parametrize("why, over, skipped", [
+    ("no footer: the cover is not the list", {"image_footer": None}, "no_fit"),
+    ("a glyph the face lacks in a line", {}, "missing_glyphs"),
+])
+def test_news_v26_a_build_up_whose_cover_cannot_be_drawn_is_not_narrated(why, over, skipped, caplog):
+    script = _f13_readback(**over)
+    if skipped == "missing_glyphs":
+        script["build_up"] = dict(script["build_up"], video_script=[
+            "Qualcomm: a new holding of 3 million shares 漢.", *script["build_up"]["video_script"][1:]])
+    with caplog.at_level(logging.WARNING, logger="marketing.cards"):
+        plan = cards.narration_plan(script, font_path=FONT, layout_engine="basic")
+    assert not plan.build_up and plan.build_up_skipped == skipped
+    from marketing import timings
+
+    assert list(plan.content_lines) == timings.narrated_lines(script)          # today's narration
+    assert plan.end_voice == "Download Caydex on the App Store."              # the end card is independent
+    assert any("cannot be drawn here" in r.getMessage() for r in caplog.records)
+    # no font to check the cover with: never narrated on a guess
+    assert not cards.narration_plan(_f13_readback(), font_path=None).build_up
+
+
+# ── the local preview plans and draws a news-v26 day as the stages do (DESIGN_REVIEW_2 M6, DESIGN_REVIEW_1 R1-6) ────
+
+
+def _run_preview_v26(monkeypatch, tmp_path, argv, *, line_seconds: float = 2.0):
+    """`marketing.preview.main(argv)` with the synthesis (both fitters), the encode, the render and the probe faked:
+    (the produce_video calls' keywords, report.json, the synthesis calls)."""
+    from marketing import preview, render, timings, voice
+
+    calls: List[Dict] = []
+    synth: List[Tuple[str, List[str]]] = []
+    monkeypatch.setenv("MARKETING_PREVIEW_REEXEC", "1")
+    monkeypatch.setattr(preview.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+    def narration(lines):
+        per_line = [(timings.proportional(line.split(), 0.0, line_seconds), line_seconds) for line in lines]
+        words = timings.as_table(timings.assemble(list(lines), per_line))
+        d = len(lines) * line_seconds + (len(lines) - 1) * timings.LINE_PAUSE_SECONDS
+        (tmp_path / "n.wav").write_bytes(b"wav")
+        return voice.Narration(tmp_path / "n.wav", words, d, 1.0, len(lines))
+
+    def fitting(lines, **_k):
+        synth.append(("fitting", list(lines)))
+        return narration(lines)
+
+    def with_store(content, store_line, **_k):
+        synth.append(("store", [*content, store_line]))
+        return narration([*content, store_line]), True
+
+    def produce(**kw):
+        calls.append(kw)
+        return b"mp4", kw["narration_seconds"] + voice.DISCLAIMER_CARD_SECONDS, list(range(len(kw["specs"])))
+
+    durations: List[float] = []
+
+    def encode(wav, out):
+        out.write_bytes(b"m4a")
+        return b"m4a", synth and narration(synth[-1][1]).duration
+
+    monkeypatch.setattr(voice, "synthesize_fitting", fitting)
+    monkeypatch.setattr(voice, "synthesize_with_store_line", with_store)
+    monkeypatch.setattr(voice, "encode_m4a", encode)
+    monkeypatch.setattr(render, "produce_video", produce)
+    monkeypatch.setattr(preview, "_ffprobe", lambda path: {"format": {"duration": str(durations[-1])}}
+                        if durations else {})
+    out = tmp_path / "out"
+    assert preview.main([*argv, "--out", str(out)]) == 0
+    report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+    durations.append(report.get("narration_s") or 0.0)
+    return calls, report, synth
+
+
+@pytest.mark.parametrize("state", ["live", "preorder", "prelaunch"])
+def test_news_v26_the_lesson_preview_ends_on_the_short_end_card(monkeypatch, tmp_path, state):
+    from marketing import preview
+
+    calls, report, synth = _run_preview_v26(monkeypatch, tmp_path, ["--demo-end", state])
+    (kw,) = calls
+    voice = preview.DEMO_END_VOICE.get(state)
+    assert [s.kind for s in kw["specs"]][-1] == "end" and kw["specs"][-1].icon is (state == "live")
+    assert synth[-1][0] == ("store" if voice else "fitting") and (synth[-1][1][-1] == voice if voice else True)
+    assert (kw.get("end_line") is not None) is (voice is not None) and "hook_card" not in kw
+    assert report["store_line"] == voice and report["declarations"] == {"end_line": voice is not None}
+    assert preview.DEMO_END_NOTE in report["onscreen_text"]
+
+
+def test_news_v26_the_preview_of_a_13f_build_up_draws_its_frames(monkeypatch, tmp_path):
+    script = _f13_readback()
+    path = tmp_path / "script.json"
+    path.write_text(json.dumps(script), encoding="utf-8")
+    calls, report, synth = _run_preview_v26(monkeypatch, tmp_path, [str(path)])
+    (kw,) = calls
+    assert [s.kind for s in kw["specs"]] == ["frame", "frame", "frame", "end"]
+    assert kw["build_up_rows"] == [1, 2, 3] and kw["end_line"] == 4
+    assert synth[-1][1][0] == script["build_up"]["hook"] and report["narrated_build_up"] is True
+    assert report["declarations"] == {"build_up": True, "end_line": True}
+
+
+def test_news_v26_the_preview_splits_voice_and_render_across_two_hosts(monkeypatch, tmp_path):
+    """DESIGN_REVIEW_1 R1-6: the Mac's ffmpeg has no libass and the production-like image has no voice model — so
+    `--voice-only` stops after narration.m4a + words.json, and `--narration DIR` renders over them (no synthesis)."""
+    from marketing import preview
+
+    calls, report, synth = _run_preview_v26(monkeypatch, tmp_path, ["--demo-end", "live", "--voice-only"])
+    assert calls == [] and len(synth) == 1 and report["store_line"] is True
+    voice_dir = tmp_path / "out"
+    assert (voice_dir / "narration.m4a").is_file() and (voice_dir / "words.json").is_file()
+    words = json.loads((voice_dir / "words.json").read_text(encoding="utf-8"))
+    monkeypatch.setattr(preview, "_ffprobe", lambda path: {"format": {"duration": str(report["narration_s"])}})
+    from marketing import render
+
+    seen: List[Dict] = []
+    monkeypatch.setattr(render, "produce_video", lambda **kw: (seen.append(kw) or (b"mp4", 1.0, [0])))
+    out2 = tmp_path / "render"
+    assert preview.main(["--demo-end", "live", "--narration", str(voice_dir), "--out", str(out2)]) == 0
+    (kw,) = seen
+    assert kw["words"] == words and kw["specs"][-1].kind == "end" and kw["end_line"] == len(preview.DEMO["video_script"]) + 1
+    with pytest.raises(SystemExit):
+        preview.main(["--demo-end", "live", "--voice-only", "--narration", str(voice_dir)])
+    with pytest.raises(ValueError, match="no narration.m4a"):
+        preview.read_narration(tmp_path / "nowhere")

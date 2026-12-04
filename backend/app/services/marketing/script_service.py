@@ -111,9 +111,15 @@ from app.schemas.marketing import (
     TEMPLATE_AUTHORSHIP,
     TEMPLATE_VIDEO_FEATURES,
     THREADS_VIDEO_CAPTION_MAX_BYTES,
+    BUILD_UP_SERIES,
+    END_CARD_KEY,
+    VIDEO_DOWNLOAD_CTA,
     VIDEO_END_CARD_CTA,
+    VIDEO_FEATURE_BUILD_UP,
     VIDEO_FEATURE_DATA_CARD,
     VIDEO_FEATURE_HOOK_CARD,
+    VIDEO_FEATURE_PUSH_IN,
+    VIDEO_FEATURE_SHORT_END,
     VIDEO_FEATURES,
     VIDEO_FEATURES_KEY,
     VIDEO_LAYOUT_PER_LINE,
@@ -127,6 +133,8 @@ from app.schemas.marketing import (
     WORKER_CAPABILITY_POST_IMAGE,
     WORKER_CAPABILITY_THEME_ANGLES,
     WORKER_CAPABILITY_VIDEO_V2,
+    WORKER_CAPABILITY_VIDEO_V3,
+    VIDEO_V3_FEATURES,
     WORKER_LAYOUTS_2B,
     WORKER_LAYOUTS_FEATURE,
     image_post_problem,
@@ -155,8 +163,10 @@ from app.services.marketing.run_service import (
     MarketingRunNotHeld,
     MarketingRunService,
     MarketingRequestInvalid,
+    build_up_block,
     claim_problem,
     data_card_strings,
+    end_card_block,
     frozen_post_formats,
     frozen_video_features,
     get_marketing_run_service,
@@ -658,7 +668,12 @@ def worker_script(output: Dict[str, Any], *, run_id: Optional[str] = None,
     stored) — strips the look's ticker chips (and, owner decision 2026-11-20, a Money Map loss year's costs card) from
     the picture spec of a holder without WORKER_CAPABILITY_LOOK_V23 (`_without_look_chips`), and its costs cover
     (`_without_costs_cover`), its list cover (`_without_list_cover`) and its figure label with the figure it explains
-    (`_without_figure_label`) from the opening card."""
+    (`_without_figure_label`) from the opening card.
+
+    news-v26 (owner decisions 2026-11-28) adds `build_up` (the frozen 13F build-up block) and `end_card` (the frozen
+    short end card) — each set only beside its video feature (`worker_video_fields`), and neither, nor their
+    features, for a holder that did not declare WORKER_CAPABILITY_VIDEO_V3 (an older worker re-claiming a run a newer
+    one froze: it gets today's video, never a feature token its closed reader would refuse whole)."""
     try:
         formats = frozen_post_formats(output)
     except ValueError as e:
@@ -691,7 +706,7 @@ def worker_script(output: Dict[str, Any], *, run_id: Optional[str] = None,
     if capabilities is not None and WORKER_CAPABILITY_THEME_ANGLES not in capabilities:
         script["image_spec"], script["opening_card"] = _without_theme_angles(
             script.get("image_spec"), script.get("opening_card"), output.get("series"), run_id)
-    script.update(worker_video_fields(output, script, run_id=run_id))
+    script.update(worker_video_fields(output, script, run_id=run_id, capabilities=capabilities))
     return script
 
 
@@ -800,18 +815,31 @@ def _without_theme_angles(spec: Any, card: Any, series: Any, run_id: Optional[st
     return out_spec, out_card
 
 
-def end_card_cta(output: Any) -> str:
+def end_card_cta(output: Any, *, video_v3: bool = False) -> str:
     """The CTA the video's end card draws (owner decision 6, 2026-10-15): VIDEO_END_CARD_CTA ("Search Caydex
     on the App Store") only while the accepted output's store state — the one its captions were worded
-    with, frozen at write time — says the app is on the store (live or preorder: `post_copy.search_line`,
-    the same predicate as the YouTube description's search line and the first comment); VIDEO_LEGACY_CTA
-    otherwise (prelaunch — now a mistyped store URL — or an output without a store state). Pure."""
+    with, frozen at write time — says the app is on the store (live or preorder: `post_copy.store_line`
+    is not None, the same predicate as the YouTube description's store line and the first comment);
+    VIDEO_LEGACY_CTA otherwise (prelaunch — now a mistyped store URL — or an output without a store state).
+
+    news-v26 (owner decision 2026-12-03, "for the last screen. change "Search" to "Download". change for all"):
+    VIDEO_DOWNLOAD_CTA in place of VIDEO_END_CARD_CTA while the state is exactly LIVE (`post_copy.STORE_LIVE`, the
+    one state the end card's voice says "Download" in) AND `video_v3` — the holder declared
+    WORKER_CAPABILITY_VIDEO_V3, the one worker that knows the string (an older worker would draw VIDEO_LEGACY_CTA in
+    its place). Every video's last screen: the short end card and the plain disclaimer card alike, whether or not
+    short_end is frozen. A pre-order cannot be downloaded: that state keeps VIDEO_END_CARD_CTA. The default
+    (`video_v3=False`) is the CTA every holder knows. Pure."""
     state = output.get("store_state") if isinstance(output, dict) else None
-    return VIDEO_END_CARD_CTA if post_copy.search_line(state) is not None else VIDEO_LEGACY_CTA
+    if post_copy.store_line(state) is None:
+        return VIDEO_LEGACY_CTA
+    if video_v3 and post_copy.normalize_store_state(state) == post_copy.STORE_LIVE:
+        return VIDEO_DOWNLOAD_CTA
+    return VIDEO_END_CARD_CTA
 
 
 def worker_video_fields(output: Dict[str, Any], sent: Mapping[str, Any], *,
-                        run_id: Optional[str] = None) -> Dict[str, Any]:
+                        run_id: Optional[str] = None,
+                        capabilities: Optional[Collection[str]] = None) -> Dict[str, Any]:
     """Batch 2's read-back fields: `video_features` — the run's frozen features
     (`run_service.frozen_video_features`, read with the output's own kind), minus any the read-back
     `sent` cannot carry: a hook card without a hook that can stand alone (`hook_card_text`: not one drawable
@@ -823,9 +851,30 @@ def worker_video_fields(output: Dict[str, Any], sent: Mapping[str, Any], *,
     0-based index into `sent["cards"]` of the ONE card the data card replaces
     (`template_onscreen.data_card_slot` on the read-back's own series and cards and the picture's strings: a
     fact card the picture already shows, never a hedge card), set exactly when `video_features` carries
-    data_card, else None. Never raises for a dict output."""
+    data_card, else None. Never raises for a dict output.
+
+    news-v26 (owner decisions 2026-11-28): `build_up` — the frozen 13F build-up block, re-checked against the opening
+    card this read-back SENDS (`run_service.build_up_block(output, sent["opening_card"])`, DESIGN_REVIEW_2 M1: a look
+    strip can remove the list it reveals; a missing or malformed block is dropped, never a KeyError) — and `end_card`
+    — the frozen short end card (`run_service.end_card_block`: the code-owned block for the output's own day and
+    store state) — each set exactly when its feature is sent, else None (a drop logged ERROR). For a holder that did
+    not declare WORKER_CAPABILITY_VIDEO_V3 (`capabilities` given and without it: an older worker re-claiming a run a
+    newer one froze) both features are dropped FIRST, with a WARNING — that worker's closed reader would refuse
+    the token whole; it renders today's video. `end_card_cta` is VIDEO_DOWNLOAD_CTA on a live day only for a holder
+    that declared WORKER_CAPABILITY_VIDEO_V3 (owner 2026-12-03; `end_card_cta`) — any other holder is named the
+    CTA it knows. `capabilities` None (no holder known: a preview, a test) reads as the newest holder, as for the
+    features; production always passes the run's own (`run_worker_capabilities`)."""
     template = output.get("authorship") == TEMPLATE_AUTHORSHIP
     features = list(frozen_video_features(output, template=template, run_id=run_id))
+    # the holder knows video_v3 (None: no holder known — a preview or a test — the read-back as stored, the newest)
+    video_v3 = capabilities is None or WORKER_CAPABILITY_VIDEO_V3 in capabilities
+    if not video_v3:
+        stripped = [f for f in features if f in VIDEO_V3_FEATURES]
+        if stripped:
+            logger.warning("marketing script run_id=%s: the run's holder did not declare %s — its read-back is sent "
+                           "without %s (today's video: an older worker re-claimed a run a newer one froze)", run_id,
+                           WORKER_CAPABILITY_VIDEO_V3, ",".join(stripped))
+            features = [f for f in features if f not in VIDEO_V3_FEATURES]
     if VIDEO_FEATURE_HOOK_CARD in features and hook_card_text(output) is None:
         logger.error("marketing script run_id=%s: hook_card is frozen but the accepted hook %s — the worker is "
                      "not sent it (today's opening)", run_id, hook_card_problem(output))
@@ -844,7 +893,35 @@ def worker_video_fields(output: Dict[str, Any], sent: Mapping[str, Any], *,
                          "a data card may replace (series %s) — the worker is not sent it (today's text cards)",
                          run_id, str(sent.get("series"))[:40])
             features.remove(VIDEO_FEATURE_DATA_CARD)
-    return {"video_features": features, "end_card_cta": end_card_cta(output), "data_card_slot": slot}
+    build_up: Optional[Dict[str, Any]] = None
+    if VIDEO_FEATURE_BUILD_UP in features:
+        build_up = build_up_block(output, sent.get("opening_card"))
+        if build_up is None:
+            logger.error("marketing script run_id=%s: build_up is frozen but the stored block cannot be drawn over "
+                         "the opening card this read-back sends (series %s) — the worker is not sent it (today's "
+                         "video)", run_id, str(output.get("series"))[:40])
+            features.remove(VIDEO_FEATURE_BUILD_UP)
+    end_card: Optional[Dict[str, Any]] = None
+    if VIDEO_FEATURE_SHORT_END in features:
+        end_card = end_card_block(output, _output_day(output))
+        if end_card is None:
+            logger.error("marketing script run_id=%s: short_end is frozen but the stored end card is not the code-owned "
+                         "one for its day and store state — the worker is not sent it (today's disclaimer card)",
+                         run_id)
+            features.remove(VIDEO_FEATURE_SHORT_END)
+    return {"video_features": features, "end_card_cta": end_card_cta(output, video_v3=video_v3),
+            "data_card_slot": slot,
+            "build_up": dict(build_up) if build_up is not None else None,
+            "end_card": dict(end_card) if end_card is not None else None}
+
+
+def _output_day(output: Any) -> Optional[date]:
+    """The accepted output's own `run_date` (an ISO day string, stored by both kinds) as a date, or None. Pure."""
+    raw = output.get("run_date") if isinstance(output, dict) else None
+    try:
+        return date.fromisoformat(raw) if isinstance(raw, str) else None
+    except ValueError:
+        return None
 
 
 #: The keys of an `output.logos` entry the worker reads (`marketing/logos.py`), and nothing else.
@@ -1237,7 +1314,16 @@ def freeze_video_features(output: Dict[str, Any], *, switch: Iterable[str], hold
     (`run_service.data_card_strings`) and a content card it may replace (`template_onscreen.data_card_slot`,
     CARDS-B2-1) — else it is left out (WARNING, naming why) and the video keeps today's card.
     A switch entry outside VIDEO_FEATURES is ignored (the setting's readers drop it first). Pure but for
-    logging; never raises for a dict output. A string `switch` (not a collection) is a ValueError."""
+    logging; never raises for a dict output. A string `switch` (not a collection) is a ValueError.
+
+    news-v26 (owner decisions 2026-11-28; `switch` is already cut to what the holder can draw —
+    `_holder_video_features`: both need WORKER_CAPABILITY_VIDEO_V3): `build_up` is frozen only for a template of
+    BUILD_UP_SERIES (the two 13F series, owner: "13F posts first (Recommended)" — any other series leaves it out
+    with an INFO, never a WARNING every day: DESIGN_REVIEW_2 L7) whose stored block draws over its own cover
+    (`run_service.build_up_block`, else WARNING); beside it `push_in` is left out (a zoomed frame 1 then an
+    unzoomed frame 2 would make every row jump) and so is `data_card` (a build-up draws no text card to replace),
+    each with an INFO. `short_end` applies to every video, both kinds (owner: "Every video (Recommended)"); its
+    block is written by `_frozen_output` beside it."""
     if isinstance(switch, (str, bytes)):
         raise ValueError("switch is a collection of video feature names, not one string")
     wanted = frozenset(f for f in switch if isinstance(f, str) and f in VIDEO_FEATURES)
@@ -1262,6 +1348,23 @@ def freeze_video_features(output: Dict[str, Any], *, switch: Iterable[str], hold
                        "template's cards is one a data card may replace (series %s) — no data card this run "
                        "(the text cards stay)", run_id, str(output.get("series"))[:40])
         features.remove(VIDEO_FEATURE_DATA_CARD)
+    if VIDEO_FEATURE_BUILD_UP in features:
+        series = output.get("series")
+        if series not in BUILD_UP_SERIES:
+            logger.info("marketing script run_id=%s: MARKETING_VIDEO_FEATURES lists build_up — a %s video never builds "
+                        "up (13F only)", run_id, str(series)[:40])
+            features.remove(VIDEO_FEATURE_BUILD_UP)
+        elif build_up_block(output) is None:
+            logger.warning("marketing script run_id=%s: MARKETING_VIDEO_FEATURES lists build_up, but the %s output "
+                           "carries no build-up block that draws over its cover (none composed: its narration did not "
+                           "fit) — no build-up this run, today's video", run_id, str(series)[:40])
+            features.remove(VIDEO_FEATURE_BUILD_UP)
+    if VIDEO_FEATURE_BUILD_UP in features:
+        for other in (VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_DATA_CARD):
+            if other in features:
+                logger.info("marketing script run_id=%s: no %s on a build-up video (its frames build the list up)",
+                            run_id, other)
+                features.remove(other)
     return features
 
 
@@ -4016,6 +4119,19 @@ class MarketingScriptService:
             stored[VIDEO_FEATURES_KEY] = features
             logger.info("marketing script: video features frozen run_id=%s generation=%s features=%s", run_id,
                         gen_id, ",".join(features))
+        # news-v26: the short end card's block, written ONLY beside its frozen feature — from the run's day and the
+        # store state the captions were worded with (`post_copy.end_card`), never a copied one
+        stored.pop(END_CARD_KEY, None)
+        if VIDEO_FEATURE_SHORT_END in features:
+            try:
+                stored[END_CARD_KEY] = post_copy.end_card(run_date, stored.get("store_state"))
+            except Exception as e:  # noqa: BLE001 — an end card must never cost a paid, accepted package
+                logger.error("marketing script: could not write the end card run_id=%s generation=%s (%s: %s) — "
+                             "short_end left out (today's disclaimer card)", run_id, gen_id, type(e).__name__, e,
+                             exc_info=True)
+                stored[VIDEO_FEATURES_KEY] = [f for f in features if f != VIDEO_FEATURE_SHORT_END]
+                if not stored[VIDEO_FEATURES_KEY]:
+                    stored.pop(VIDEO_FEATURES_KEY)
         stored.pop(EXTRA_FORMATS_KEY, None)   # this freeze's own decision, never a copied one
         stored.pop(VIDEO_POSTS_KEY, None)
         extra_platforms = video_extra_platforms_setting()
@@ -4047,7 +4163,9 @@ class MarketingScriptService:
         `data_card` — the template's post image drawn into the video — also what drawing that picture needs
         (WORKER_CAPABILITY_NEWS_TEMPLATES, plus `layout_capabilities(image_layout)`: WORKER_CAPABILITY_LAYOUTS_2B
         for a drop-2b layout, WORKER_CAPABILITY_LAYOUT_FEATURE for `feature` — which is never a data card anyway,
-        `run_service.data_card_strings`), as the post image itself does (`_holder_image_block`). () — no video
+        `run_service.data_card_strings`), as the post image itself does (`_holder_image_block`). news-v26: `build_up`
+        and `short_end` also need WORKER_CAPABILITY_VIDEO_V3, and `build_up` the list cover's news_templates + look_v23
+        (each loss logged WARNING, costing only those features). () — no video
         feature this run: the video stays
         today's, which every worker renders — when the holder lacks video_v2 or the run cannot be read; each
         loss logged WARNING naming the worker, or the read that failed (a ledger blip is never blamed on the
@@ -4072,6 +4190,24 @@ class MarketingScriptService:
                            WORKER_CAPABILITY_VIDEO_V2)
             return ()
         can = tuple(wanted)
+        # news-v26 (owner decisions 2026-11-28): the build-up frames and the short end card are drawn only by a
+        # worker that declared video_v3 (the ninth capability); the build-up also draws the 13F list cover, which
+        # needs news_templates and look_v23. A missing one costs only those features.
+        v3 = [f for f in can if f in VIDEO_V3_FEATURES]
+        if v3 and WORKER_CAPABILITY_VIDEO_V3 not in declared:
+            logger.warning("marketing script: MARKETING_VIDEO_FEATURES lists %s, but the worker holding run_id=%s "
+                           "(worker_version=%r) did not declare %r on its claim — none of them this run, today's video "
+                           "(deploy the video_v3 marketing worker)", ",".join(v3), run_id,
+                           str(run.get("worker_version") or "")[:64], WORKER_CAPABILITY_VIDEO_V3)
+            can = tuple(f for f in can if f not in VIDEO_V3_FEATURES)
+        if VIDEO_FEATURE_BUILD_UP in can:
+            missing = [c for c in (WORKER_CAPABILITY_NEWS_TEMPLATES, WORKER_CAPABILITY_LOOK_V23) if c not in declared]
+            if missing:
+                logger.warning("marketing script: the worker holding run_id=%s (worker_version=%r) declared %r but not "
+                               "%s — it cannot draw the 13F list cover; no build-up this run", run_id,
+                               str(run.get("worker_version") or "")[:64], WORKER_CAPABILITY_VIDEO_V3,
+                               " + ".join(repr(c) for c in missing))
+                can = tuple(f for f in can if f != VIDEO_FEATURE_BUILD_UP)
         if VIDEO_FEATURE_DATA_CARD in can:
             needed = [WORKER_CAPABILITY_NEWS_TEMPLATES, *layout_capabilities(image_layout)]
             missing = [c for c in needed if c not in declared]

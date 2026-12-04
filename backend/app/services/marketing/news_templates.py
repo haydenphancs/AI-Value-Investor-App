@@ -92,8 +92,8 @@ The rules every output obeys (`validate_package`, run at the end of `compose` an
   (`over_budget`). Fewer than
   `NEWS_MIN_OUTLETS` survivors → `too_few_outlets`.
 * **Extra video posts** (Batch 3, 2026-10-20) — Facebook / LinkedIn / Threads may also post the day's
-  video, captioned with the platform's own accepted caption under the narrated-video disclaimer
-  (`post_copy.extra_video_caption`). `extra_video_problems` re-checks such a caption with this
+  video, captioned with the platform's own accepted caption under the video post's disclaimer
+  (`post_copy.extra_video_caption`; since news-v26 the same one sentence and date, so the same caption). `extra_video_problems` re-checks such a caption with this
   module's own rules (the word scan, placement, the members-elect window) at write time and again at
   create_posts; `compose`, `revalidate`, `COMPARED_FIELDS` and TEMPLATE_VERSION are untouched by it.
   B3-LIVE-1: a Form 4 ROUNDUP's Facebook / LinkedIn / Threads caption speaks of the picture's rows ("The
@@ -117,7 +117,7 @@ from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from app.schemas.marketing import AUDIO_WORD_MAX_CHARS, image_post_problem
+from app.schemas.marketing import AUDIO_WORD_MAX_CHARS, BUILD_UP_KEY, BUILD_UP_SERIES, image_post_problem
 from app.services._earnings_common import eps_digit_shift_suspect
 from app.services.marketing import company_news_rules as rules
 from app.services.marketing import post_copy
@@ -355,8 +355,9 @@ logger = logging.getLogger(__name__)
 #: 2026" (an amended filing: "amended <date>"), "… · Source: company financial statements · fiscal 2025",
 #: "… · Source: company results and analyst consensus", "… · Source: congressional disclosures · November 2026",
 #: "… · Source: company filings" (stakes, themes). "Educational only", the brand (now the picture's top row) and
-#: "Not affiliated with anyone named" leave the PICTURE; every caption keeps its full disclaimer, the template note
-#: and NON_AFFILIATION, and the alt text keeps its "Source: {source}. {as_of}." line (`alt.source`), unchanged.
+#: "Not affiliated with anyone named" leave the PICTURE; every caption kept its full disclaimer, the template note
+#: and the non-affiliation line (until news-v26: the one sentence and date), and the alt text keeps its "Source:
+#: {source}. {as_of}." line (`alt.source`), unchanged.
 #: news-v23, the 13F content (RESTYLE_SPEC §2 items 1-2, owner 2026-11-19 — "i need more companies, similar with
 #: Berkshire hathaway latest 13F. and remove what users don't care such as quarter before, quarter ended" / "the range
 #: from 2 to 6 are okay"; the same release, so the same version; lexicon re-pinned): both 13F series draw ONE list
@@ -407,13 +408,39 @@ logger = logging.getLogger(__name__)
 #: from its existing rule (`look.two_tone`: after "Trillion Club:"; a fund's title one block) — no worker change;
 #: READBACK_LOOK stays news-v23. Deploy the web outside a lane's build-to-posts window (a news-v24 day not yet through
 #: create_posts is skipped `template_changed`).
-TEMPLATE_VERSION = "news-v25"
+#: news-v26 (owner decisions 2026-11-28, watching Alphabet's 13F spotlight video: "for the video, do like this: 1/
+#: first, it show the title and the first row … 2/ keep the title and everything with the first row, then add one
+#: more row … 3/ then, add one more row and so on."; "13F posts first (Recommended)"; "One line per row
+#: (Recommended)"): both 13F series compose the BUILD-UP narration `video_build_up` (`_pick_build_up`: the cover's
+#: title as frame 1 draws it, spoken — "Trillion Club: Alphabet's portfolio." — then one line per cover row,
+#: "Qualcomm: a new holding of 3 million shares.", `f13s.bu.*`), compared by `revalidate`; a video_v3 worker narrates it
+#: only while the `build_up` video feature is frozen (script_service). The same version carries the owner's CAPTION
+#: decision of 2026-11-28 ("i just want "Educational, impersonal information — not investment advice." And Date.
+#: that's all."): every caption of every series ends with that one sentence and the run's date
+#: (`post_copy.disclaimer_text`) — no "Caydex ·", no risk or "not a recommendation" clause, no template / AI line, no
+#: "Not affiliated with anyone named" — and so does the stored `disclaimer_card`. A shorter X / Threads / Bluesky
+#: suffix leaves those bodies more room (`post_copy.body_budget`), so a body that did not fit before may now carry its
+#: longer headline (the before/after compose diff in the build log names every one). Every other key — every card,
+#: narration line, picture and cover string — is unchanged byte for byte (TEMPLATE_VERSION aside); lexicon re-pinned
+#: with the five entries added. news-v25 is live (main 70899a20, deployed 2026-11-28): a news-v25 day not yet through
+#: create_posts when this web deploys is skipped `template_changed` — deploy the web outside a lane's build-to-posts
+#: window.
+TEMPLATE_VERSION = "news-v26"
 AUTHORSHIP = post_copy.AUTHORSHIP_TEMPLATE
 NEWS_SCRIPT_LINES = 4
 HOOK_WORDS: Tuple[int, int] = (5, 14)
 LINE_WORDS: Tuple[int, int] = (8, 20)
 #: hook + the four lines: ~21-34 s of narration at Kokoro's pace.
 NARRATION_WORDS: Tuple[int, int] = (45, 75)
+#: news-v26: the 13F BUILD-UP narration's OWN bounds (`video_build_up`; the stored hook / video_script above are
+#: unchanged — an older worker and every caption still use them). The hook is the cover's title ("Inside Pershing
+#: Square's portfolio." is 4 words; "Trillion Club: Alphabet's portfolio." 4); a row line names its company and one
+#: figure (rules: every 13F narration line ≥ 4 words; "IBM: reduced by 2 million shares." is 6); the whole at most
+#: today's NARRATION_WORDS ceiling (DESIGN_REVIEW_2 L6: never a longer 13F video than today's widest — 14 + 3 × 20
+#: = 74). A record whose block does not fit composes none (INFO): its video stays today's, never a refused post.
+F13_BU_HOOK_WORDS: Tuple[int, int] = (3, 14)
+F13_BU_LINE_WORDS: Tuple[int, int] = (4, 20)
+F13_BU_NARRATION_WORDS: Tuple[int, int] = (10, NARRATION_WORDS[1])
 NEWS_MIN_OUTLETS = 3
 CARD_TITLE_MAX_WORDS = 8
 CARD_BODY_MAX_WORDS = 28
@@ -1757,6 +1784,20 @@ LEXICON: Dict[str, str] = {
     "f13s.list.alt.rows": "{items}.",
     "f13s.list.alt.more.one": "1 more change is listed in the caption.",
     "f13s.list.alt.more.many": "{k} more changes are listed in the caption.",
+    # news-v26 (owner decisions 2026-11-28, watching Alphabet's 13F spotlight video: "first, it show the title and the
+    # first row … then add one more row"; "One line per row (Recommended)" — "Each row appears exactly as the voice
+    # names it, e.g. "Qualcomm: a new holding of 3 million shares." then "Ethos Technologies: reduced by 3.1 million
+    # shares." Opens with the title line, ends with "Download Caydex on the App Store.""): the BUILD-UP narration
+    # (`video_build_up`, read only by a video_v3 worker with the `build_up` feature frozen) — the cover's own title,
+    # spoken, then ONE line per cover row in its order, each naming the row's company and the figure the row draws:
+    # a new holding its shares, a more / fewer holding the CHANGE (the drawn "+5.6M" / "−3.1M"), a closed-out one its
+    # previous shares (the drawn "−2.7M"). The HOLDING at two quarter ends, never a trade ("reduced by", never "sold");
+    # the series' honest rounding ("about 3.1 million"). The store line is the end card's (`post_copy.END_CARD_VOICE`)
+    "f13s.bu.hook": "{title}.",
+    "f13s.bu.row.new": "{co}: a new holding of {shares_w} {share_noun}.",
+    "f13s.bu.row.more": "{co}: increased by {diff_w} {diff_noun}.",
+    "f13s.bu.row.fewer": "{co}: reduced by {diff_w} {diff_noun}.",
+    "f13s.bu.row.gone": "{co}: closed out a holding of {prev_w} {prev_noun}.",
 }
 
 
@@ -2451,6 +2492,11 @@ class _Parts:
     #: stored alt text describes every picture of this record. Composed into `image_post_pre_v23`; the publisher picks
     #: the one that describes the REGISTERED picture (`picture_alt`).
     alt_paragraphs_pre_v23: Optional[List[str]] = None
+    #: news-v26 (owner decisions 2026-11-28): the 13F BUILD-UP narration — (the hook: the cover's title, spoken; one
+    #: line per cover row, in its order; the rows each line's frame shows) — or None (every other series, and a 13F
+    #: record whose cover title cannot be spoken back). Composed into `video_build_up` only when it fits its bounds
+    #: (`_pick_build_up`).
+    build_up: Optional[Tuple[str, List[str], List[int]]] = None
 
 
 def _row_chip(symbol: str) -> Dict[str, str]:
@@ -3463,6 +3509,29 @@ def _f13_titles(rec: Any, old: str) -> Tuple[str, str]:
     return out[0], out[1]
 
 
+def _f13_title_spoken(rec: Any, drawn: str, old: str, old_sp: str) -> Optional[str]:
+    """The video COVER's headline `drawn` (`_f13_titles`' choice) as the build-up hook SPEAKS it (news-v26): the same
+    lexicon entry re-filled with the filer's spoken name (`spoken_company`) — "Trillion Club: Alphabet's portfolio",
+    "Inside Pershing Square's portfolio" — and the old title `old` as `old_sp` ("Berkshire Hathaway's latest 13F").
+    DESIGN_REVIEW_2 M3: the hook says what frame 1 draws, never the picture's longer title. None when `drawn` is none of
+    the entries this record can write (never a guessed title: no build-up narration then). Pure."""
+    if drawn == old:
+        return old_sp
+    filer = rec.filer_name
+    poss = possessive(filer)
+    filer_sp = spoken_company(filer)
+    poss_sp = possessive(filer_sp)
+    form = "of" if poss is None else "poss"
+    if form == "poss" and poss_sp is None:
+        return None
+    club = rec.filer_in_trillion_club is True
+    ids = [f"f13s.title.{'club.' if club else ''}{form}"] + ([f"f13s.title.club.{form}.short"] if club else [])
+    for entry in ids:
+        if _t(entry, filer=filer, filer_s=poss) == drawn:
+            return _t(entry, filer=filer_sp, filer_s=poss_sp)
+    return None
+
+
 def _thirteen_f_parts(rec: rules.ThirteenFFiling, run_date: date) -> _Parts:
     """The main lane's 13F roundup (a `THIRTEEN_F_LEAD_FILERS` filer first: Berkshire): the ONE 13F list design
     (`_f13_list_parts`, news-v23). Its moves are ranked by dollar size here (`_f13_by_value`); its counts are never
@@ -3531,9 +3600,12 @@ def _f13_list_parts(rec: Any, run_date: date, *, moves: Sequence[rules.ThirteenF
     alt_rows: List[str] = []
     listed_paras: List[str] = []
     rounded: List[bool] = []
+    # news-v26: the build-up narration's line per row — its company spoken, the figure the row draws
+    bu_lines: List[str] = []
     said_before = False
     for mv in moves:
         kind, co, sym = _F13_SHORT[mv.move], mv.company.name, mv.company.symbol
+        co_sp = spoken_company(co)
         by.setdefault(kind, []).append(mv)
         if kind == "gone":
             prev_w, prev_s, prev_noun = _share_figure(mv.prev_shares, "previous")
@@ -3542,6 +3614,7 @@ def _f13_list_parts(rec: Any, run_date: date, *, moves: Sequence[rules.ThirteenF
             fig_id = "f13s.list.fig.minus"
             row_paras.append(_t("f13s.list.p.gone", co=co, sym=sym, prev_w=prev_w, prev_noun=prev_noun))
             alt_rows.append(_t("f13s.list.alt.row.gone", co=co, prev_s=prev_s, prev_noun=prev_noun))
+            bu_lines.append(_t("f13s.bu.row.gone", co=co_sp, prev_w=prev_w, prev_noun=prev_noun))
         elif kind == "new":
             shares_w, shares_s, share_noun = _share_figure(mv.shares, "reported")
             fig, r1 = _bare_figure(shares_s)
@@ -3549,12 +3622,13 @@ def _f13_list_parts(rec: Any, run_date: date, *, moves: Sequence[rules.ThirteenF
             fig_id = "f13s.list.fig.plus"
             row_paras.append(_t("f13s.list.p.new", co=co, sym=sym, shares_w=shares_w, share_noun=share_noun))
             alt_rows.append(_t("f13s.list.alt.row.new", co=co, shares_s=shares_s, share_noun=share_noun))
+            bu_lines.append(_t("f13s.bu.row.new", co=co_sp, shares_w=shares_w, share_noun=share_noun))
             if mv.listed_on is not None:
                 listed_paras.append(_t("f13.p.listed", co=co, month_cap=month_words(mv.listed_on)))
         else:
             shares_w, shares_s, share_noun = _share_figure(mv.shares, "reported")
             prev_w, prev_s, _prev_noun = _share_figure(mv.prev_shares, "previous")
-            _diff_w, diff_s, _diff_noun = _share_figure(float(abs(_dec(mv.shares) - _dec(mv.prev_shares))), "change")
+            diff_w, diff_s, diff_noun = _share_figure(float(abs(_dec(mv.shares) - _dec(mv.prev_shares))), "change")
             fig, r1 = _bare_figure(diff_s)
             latest, r2 = _bare_figure(shares_s)
             status = _t(f"f13s.list.row.{kind}", shares_s=latest, share_noun=share_noun)
@@ -3564,6 +3638,7 @@ def _f13_list_parts(rec: Any, run_date: date, *, moves: Sequence[rules.ThirteenF
             said_before = True
             alt_rows.append(_t(f"f13s.list.alt.row.{kind}", co=co, shares_s=shares_s, share_noun=share_noun,
                                prev_s=prev_s))
+            bu_lines.append(_t(f"f13s.bu.row.{kind}", co=co_sp, diff_w=diff_w, diff_noun=diff_noun))
         rounded.append(r1 or r2)
         rows.append({"logo": sym, **_row_chip(sym), "cells": [co, status, _t(fig_id, diff_s=fig)]})
     kinds = list(by)
@@ -3607,6 +3682,18 @@ def _f13_list_parts(rec: Any, run_date: date, *, moves: Sequence[rules.ThirteenF
                                "list": cover_list}
     if rec.filer_symbol is not None:
         opening["chip"] = rec.filer_symbol
+    # news-v26 (owner decisions 2026-11-28): the BUILD-UP narration — the cover's title as frame 1 draws it, spoken
+    # (DESIGN_REVIEW_2 M3: never the picture's longer title), then one line per COVER row; no explainer line (the
+    # owner's chosen option: "Opens with the title line, ends with 'Download Caydex on the App Store.'" —
+    # DESIGN_REVIEW_2 L3); the frame of line i shows rows 1..i+1, the last also the cover's "+N more" line
+    cover_spoken = _f13_title_spoken(rec, cover_title, subj, subj_sp[0])
+    build_up: Optional[Tuple[str, List[str], List[int]]] = None
+    if cover_spoken is None:
+        logger.info("news template %s: cik=%s %s — the cover's title %r is not one this record can speak back; no "
+                    "build-up narration (the video stays today's)", rec.series, rec.filer_cik, rec.period, cover_title)
+    else:
+        build_up = (_t("f13s.bu.hook", title=cover_spoken), bu_lines[:len(cover_rows)],
+                    list(range(1, len(cover_rows) + 1)))
 
     # the hook, the DIRECTION first: the filing's own counts with their verbs ("it reduced 2 holdings, increased 1, and
     # closed out 1"); else the rows' counts ("5 of the holding changes in …: 2 reduced, 1 new, …"); then, past
@@ -3735,7 +3822,7 @@ def _f13_list_parts(rec: Any, run_date: date, *, moves: Sequence[rules.ThirteenF
                   after_prefix=dict(zip(heads, after)), paragraph_limit=len(paras),
                   field_paragraphs=field_paragraphs, field_required=field_required, field_fallbacks=field_fallbacks,
                   video_promise=tuple(cover_rest), footer_when=_f13_footer_when(rec), text_paragraphs=list(row_paras),
-                  alt_paragraphs_pre_v23=alt_pre_v23)
+                  alt_paragraphs_pre_v23=alt_pre_v23, build_up=build_up)
 
 
 # ── Money Map ─────────────────────────────────────────────────────────────────
@@ -5873,6 +5960,42 @@ def _pick_script(hook: Sequence[str], lines: Sequence[Sequence[str]]) -> Tuple[s
     return chosen[0], chosen[1:]
 
 
+def _build_up_bound_problem(hook: Any, lines: Any) -> Optional[str]:
+    """Why a build-up narration (the hook and its lines) is outside its word bounds (F13_BU_*), or carries a word the
+    timing table cannot hold (AUDIO_WORD_MAX_CHARS), or None. Pure."""
+    if not isinstance(hook, str) or not isinstance(lines, list) or not all(isinstance(x, str) for x in lines):
+        return "not a hook and a list of lines"
+    if not F13_BU_HOOK_WORDS[0] <= _words(hook) <= F13_BU_HOOK_WORDS[1]:
+        return f"the hook is {_words(hook)} words (range {F13_BU_HOOK_WORDS})"
+    for i, line in enumerate(lines):
+        if not F13_BU_LINE_WORDS[0] <= _words(line) <= F13_BU_LINE_WORDS[1]:
+            return f"line {i} is {_words(line)} words (range {F13_BU_LINE_WORDS})"
+    total = _words(hook) + sum(_words(x) for x in lines)
+    if not F13_BU_NARRATION_WORDS[0] <= total <= F13_BU_NARRATION_WORDS[1]:
+        return f"the narration is {total} words (range {F13_BU_NARRATION_WORDS})"
+    if any(len(tok) > AUDIO_WORD_MAX_CHARS for text in [hook, *lines] for tok in text.split()):
+        return f"a word over {AUDIO_WORD_MAX_CHARS} characters"
+    return None
+
+
+def _pick_build_up(parts: "_Parts", opening: Mapping[str, Any], *, series: str,
+                   source_ref: str) -> Optional[Dict[str, Any]]:
+    """The composed `video_build_up` block of `parts` (news-v26) — {"hook", "video_script", "rows"} — or None: no
+    build-up parts (every series but the two 13F ones), a block outside its bounds (`_build_up_bound_problem`) or one
+    `template_onscreen.build_up_problem` refuses against the cover (INFO, the reason: the video stays today's — never a
+    refused post). Deterministic."""
+    if parts.build_up is None:
+        return None
+    hook, lines, rows = parts.build_up
+    block = {"hook": hook, "video_script": list(lines), "rows": list(rows)}
+    problem = _build_up_bound_problem(hook, block["video_script"]) or onscreen.build_up_problem(block, opening)
+    if problem is not None:
+        logger.info("news template %s: source_ref=%s — no build-up narration fits (%s); the video stays today's",
+                    series, source_ref, problem)
+        return None
+    return block
+
+
 def _breaking_fresh(record: Any, run_date: date) -> bool:
     """May this record's caption say BREAKING (news-v22)? Only an insider spotlight whose LEAD's last Form 4 filing
     falls at most BREAKING_MAX_BUSINESS_DAYS federal business days before the run date — (source, run_date] counted on
@@ -5952,7 +6075,8 @@ def _caption_bodies(parts: _Parts, spec: SeriesSpec, run_date: date, store_state
         # Threads: a prefixed caption over the picture post's byte cap would freeze Threads as TEXT — the prefix
         # gives way first (the plain headline is tried next). A body carrying the 13F spotlight list's rows
         # (`rows`) gives way to fewer rows the same way, and also when the EXTRA video post's caption — the same
-        # caption with the longer narrated disclaimer (`post_copy.extra_video_caption`) — would pass Threads' limit
+        # caption under the video post's disclaimer (`post_copy.extra_video_caption`; until news-v25 a longer one,
+        # since news-v26 the same one sentence and date) — would pass Threads' limit
         if f != "threads":
             return False
         composed = post_copy.compose(f, {f: body}, category=spec.category, run_date=run_date,
@@ -6135,6 +6259,9 @@ def _compose_once(record: Any, spec: SeriesSpec, run_date: date, store_state: st
     pre_v23 = ({"image_post_pre_v23": {"title": parts.alt_title,
                                        "paragraphs": [*parts.alt_paragraphs_pre_v23[:3], source_line]}}
                if parts.alt_paragraphs_pre_v23 else {})
+    # news-v26: the 13F build-up narration, only where it fits (absent otherwise — every other series byte for byte)
+    block = _pick_build_up(parts, parts.opening, series=spec.series, source_ref=rules.ledger_key(record))
+    build_up = {BUILD_UP_KEY: block} if block is not None else {}
     return {
         "hook": hook,
         "video_script": lines,
@@ -6151,6 +6278,9 @@ def _compose_once(record: Any, spec: SeriesSpec, run_date: date, store_state: st
         "image_footer": footer,
         "image_spec": image_spec,
         "video_layout": VIDEO_LAYOUT,
+        # news-v26: the 13F build-up narration (`_pick_build_up`) — read only by a video_v3 worker, only while the
+        # `build_up` video feature is frozen (script_service)
+        **build_up,
         "authorship": AUTHORSHIP,
         "content_class": spec.content_class,
         "series": spec.series,
@@ -6389,6 +6519,21 @@ def _person_patterns(person: str, company_tokens: FrozenSet[str]) -> List["re.Pa
     return [re.compile(r"(?<![a-z0-9])" + re.escape(f) + r"(?![a-z0-9])") for f in uniq]
 
 
+def _build_up_strings(output: Mapping[str, Any]) -> List[Tuple[str, str]]:
+    """(field, text) of the build-up narration (`video_build_up`, news-v26): its hook and each line, the strings only
+    (a malformed block is `_validate_build_up`'s violation, never a crash here); [] without one."""
+    block = output.get(BUILD_UP_KEY) if isinstance(output, Mapping) else None
+    if not isinstance(block, dict):
+        return []
+    out: List[Tuple[str, str]] = []
+    if isinstance(block.get("hook"), str):
+        out.append((f"{BUILD_UP_KEY}.hook", block["hook"]))
+    lines = block.get("video_script")
+    if isinstance(lines, list):
+        out += [(f"{BUILD_UP_KEY}.video_script[{i}]", x) for i, x in enumerate(lines) if isinstance(x, str)]
+    return out
+
+
 def _restricted_strings(output: Mapping[str, Any]) -> List[Tuple[str, str]]:
     """A7: every place a person may NOT appear — the whole video (hook, narration lines, cards,
     opening card: owner decision 2026-10-09 "Role-only video") and every image / headline string."""
@@ -6396,6 +6541,8 @@ def _restricted_strings(output: Mapping[str, Any]) -> List[Tuple[str, str]]:
     # every narration line: each narrated word is burned as a caption on a video frame
     script = output.get("video_script") if isinstance(output.get("video_script"), list) else []
     out += [(f"video_script[{i}]", s) for i, s in enumerate(script) if isinstance(s, str)]
+    # news-v26 (DESIGN_REVIEW_2 L2): the build-up narration is narrated and burned too
+    out += _build_up_strings(output)
     out += _drawn_strings(output.get("opening_card") or {}, "opening_card")
     out += _drawn_strings(output.get("image_spec") or {}, "image_spec")
     for key in ALT_TEXT_KEYS:               # review of 2026-11-26: the older worker's alt text too
@@ -6488,6 +6635,9 @@ def _public_strings(output: Mapping[str, Any]) -> List[Tuple[str, str, bool]]:
     out: List[Tuple[str, str, bool]] = [("hook", output.get("hook") or "", True)]
     out += [(f"video_script[{i}]", s, True) for i, s in enumerate(output.get("video_script") or ())
             if isinstance(s, str)]
+    # news-v26: the build-up narration — every scan reads it (banned, forecast, news-banned words, the class-C verbs,
+    # Congress names, %, links, the withheld names)
+    out += [(f, s, True) for f, s in _build_up_strings(output)]
     for i, c in enumerate(output.get("cards") or ()):
         if isinstance(c, dict):
             out += [(f"cards[{i}].{k}", c.get(k), True) for k in ("title", "body") if isinstance(c.get(k), str)]
@@ -6587,6 +6737,7 @@ def _validate(output: Any, record: Any, v: Callable[..., None]) -> None:
             v("source_ref", "provenance", "not the record's ledger key")
 
     _validate_script(output, v)
+    _validate_build_up(output, spec, v)
     persons = _validate_persons(output, v)
     # news-v19 (owner decision 4, 2026-10-15): the members-elect window names NO ONE — not through
     # `persons`, and no Form 4 person of the record written anywhere public (a code path that bypassed
@@ -6686,6 +6837,32 @@ def _validate_script(output: Mapping[str, Any], v: Callable[..., None]) -> None:
             problem = onscreen.drawable_problem(c[k])
             if problem:
                 v(f"cards[{i}].{k}", "script_shape", problem)
+
+
+def _validate_build_up(output: Mapping[str, Any], spec: SeriesSpec, v: Callable[..., None]) -> None:
+    """The 13F BUILD-UP narration (news-v26), when the output carries one (`video_build_up`; absent is fine): only on a
+    BUILD_UP_SERIES output (DESIGN_REVIEW_2 L2), the shape and the cover rules (`template_onscreen.build_up_problem`
+    against the output's own opening card), its word bounds (`_build_up_bound_problem`), and each line that adds a row
+    SPEAKS that row — it starts with the row's company as narration reads it, then ":" (a frame never shows a row
+    another line names). Each a `script_shape` violation."""
+    if BUILD_UP_KEY not in output:
+        return
+    block = output[BUILD_UP_KEY]
+    if spec.series not in BUILD_UP_SERIES:
+        v(BUILD_UP_KEY, "script_shape", f"a {spec.series} video never builds up")
+        return
+    problem = onscreen.build_up_problem(block, output.get("opening_card"))
+    if problem is not None:
+        v(BUILD_UP_KEY, "script_shape", problem)
+        return
+    problem = _build_up_bound_problem(block["hook"], block["video_script"])
+    if problem is not None:
+        v(BUILD_UP_KEY, "script_shape", problem)
+    cover_rows = output["opening_card"]["list"]["rows"]
+    for i, j in onscreen.build_up_revealing_lines(block):
+        company = spoken_company(cover_rows[j]["cells"][0])
+        if not block["video_script"][i].startswith(f"{company}:"):
+            v(f"{BUILD_UP_KEY}.video_script[{i}]", "script_shape", f"does not speak the row it reveals (row {j + 1})")
 
 
 def _validate_persons(output: Mapping[str, Any], v: Callable[..., None]) -> List[str]:
@@ -6948,6 +7125,7 @@ def _validate_cost_placement(output: Mapping[str, Any], record: Any, v: Callable
                     costs.add(f"${_q(abs(_dec(x)), 2):,.2f}")
     places: List[Tuple[str, Any]] = [("hook", output.get("hook"))]
     places += [(f"video_script[{i}]", s) for i, s in enumerate(output.get("video_script") or ())]
+    places += _build_up_strings(output)          # news-v26 (DESIGN_REVIEW_2 L2): narrated and burned, a video string
     for i, c in enumerate(output.get("cards") or ()):
         if isinstance(c, Mapping):
             places += [(f"cards[{i}].{k}", c.get(k)) for k in ("title", "body")]
@@ -7020,6 +7198,8 @@ COMPARED_FIELDS: Tuple[str, ...] = (
     "first_line_prefix",
     # review 2026-11-20: the pictured outlets written as text posts (`picture_outlets` is an input, like allow_x_url)
     "text_outlets",
+    # news-v26: the 13F build-up narration (absent == absent)
+    BUILD_UP_KEY,
 )
 
 
@@ -7131,8 +7311,8 @@ def extra_video_problems(output: Any, *, fact_sheet: Any, run_date: Any, platfor
     by create_posts, after `revalidate` passed on the output itself. Never raises.
 
     The record is re-derived from the stored fact sheet (as `revalidate` does). The caption must be exactly
-    the platform's own accepted caption under the narrated-video disclaimer (`post_copy.extra_video_caption`
-    of `output.posts[platform]`, template authorship) — else `caption_invalid`. B3-LIVE-1 (2026-10-20): that
+    the platform's own accepted caption under the video post's disclaimer (`post_copy.extra_video_caption`
+    of `output.posts[platform]`, template authorship; since news-v26 the same caption) — else `caption_invalid`. B3-LIVE-1 (2026-10-20): that
     caption is built from the PICTURE parts, and a Form 4 roundup's picture parts speak of the rows only its
     picture shows ("The purchases: …", "The largest of these: …") while the video is about the lead row — so a
     picture-bound record (`_picture_bound`) is `picture_caption` unless the caller says the video draws the
@@ -7179,7 +7359,7 @@ def extra_video_problems(output: Any, *, fact_sheet: Any, run_date: Any, platfor
             v(f"posts.{name}", "caption_invalid", str(e))
             return out
         if caption != derived:
-            v(f"posts.{name}", "caption_invalid", "not its accepted caption under the narrated-video disclaimer")
+            v(f"posts.{name}", "caption_invalid", "not its accepted caption under the video post's disclaimer")
             return out
         probe = {**output, "posts": {platform: {"platform": platform, "title": None, "caption": caption}}}
         persons = _validate_persons(probe, lambda *_a, **_k: None)
@@ -7255,4 +7435,6 @@ __all__ = [
     # news-v22 (2026-11-15): the closed first-line prefixes ("Loosen caption hype words")
     "FIRST_LINE_PREFIXES", "PREFIX_IDS_BY_SERIES", "BREAKING_PREFIX_IDS", "BREAKING_MAX_BUSINESS_DAYS",
     "THREADS_PICTURE_CAPTION_MAX_BYTES",
+    # news-v26 (owner decisions 2026-11-28): the 13F build-up narration's bounds
+    "F13_BU_HOOK_WORDS", "F13_BU_LINE_WORDS", "F13_BU_NARRATION_WORDS",
 ]

@@ -1744,12 +1744,13 @@ class Settings(BaseSettings):
     # else logs ERROR once and falls back (services/marketing/smart_link.py). A VALID URL also
     # switches every new caption's code-owned value line from the claim-free "Caydex: AI research on
     # public companies." to "… — on the App Store." (post_copy.value_line, read at WRITE time) — all but
-    # the YouTube description, which keeps that claim-free line and adds "Search Caydex on the App Store."
-    # (post_copy.cta_for; Batch 1 review F7: "on the App Store" once, and no link Shorts cannot tap).
+    # the YouTube description, which keeps that claim-free line and adds the store line: "Download Caydex on
+    # the App Store." (news-v26, owner 2026-12-03; "Search Caydex on the App Store." during a pre-order —
+    # post_copy.cta_for / store_line; Batch 1 review F7: "on the App Store" once, and no link Shorts cannot tap).
     MARKETING_APP_STORE_URL: str = ""
     # True while the App Store page is a PRE-ORDER: the landing button reads "Pre-order Caydex for
     # iPhone" and new captions say "pre-order on the App Store" (not the YouTube description: its
-    # search line finds the pre-order page). Honoured ONLY while
+    # store line, "Search Caydex on the App Store.", finds the pre-order page). Honoured ONLY while
     # MARKETING_APP_STORE_URL is valid (smart_link.store_state); it never changes where /go points.
     # Read at WRITE time — an accepted caption keeps its words until its post expires (run day + 1,
     # ET). Set it False on release day. Fail-closed. Web only (the worker never composes captions).
@@ -2035,9 +2036,12 @@ class Settings(BaseSettings):
         return ",".join(sorted(tokens & set(known)))
 
     # ── Batch 1 (2026-10-15): the App Store FIRST COMMENT (owner decision 6) ──────────────────────
-    # Which platforms' posts carry the automatic first comment "Search Caydex on the App Store."
-    # (post_copy.SEARCH_LINE), sent through Upload-Post (`<platform>_first_comment`; it "never fails the
-    # publish" — a refused comment comes back as an Upload-Post warning). Members: youtube, instagram,
+    # Which platforms' posts carry the automatic first comment — the store line (post_copy.store_line):
+    # "Download Caydex on the App Store." while the app is live (news-v26, owner 2026-12-03: "change the
+    # YouTube description and first comment too"), "Search Caydex on the App Store." during a pre-order; a
+    # post created before news-v26 keeps (and still sends) its "Search …" comment. Sent through Upload-Post
+    # (`<platform>_first_comment`; it "never fails the publish" — a refused comment comes back as an
+    # Upload-Post warning). Members: youtube, instagram,
     # facebook, threads, linkedin, tiktok (schemas.marketing.FIRST_COMMENT_PLATFORMS; TikTok posts it only
     # once the account was reconnected with the comments capability). "x" (a comment is another billed
     # post) and "bluesky" (direct, and its caption already carries a tappable link) are refused, an
@@ -2085,6 +2089,13 @@ class Settings(BaseSettings):
     # script (a lesson: hook_card, push_in; a template: data_card, push_in), and only when the worker
     # holding the run declared `video_v2` on its claim (an older worker gets none and renders today's
     # video). Empty (the default) = no feature: today's video. Deploy the web first, then the worker.
+    # news-v26 (2026-11-28, owner decisions on Alphabet's 13F spotlight video): build_up (a 13F video opens on its
+    # cover's title and first row, then adds one row per narration line) and short_end (every video ends on the
+    # short end card — the store CTA with a drawn download icon, the one disclaimer sentence and the date, the store
+    # line spoken over it), each only for a holder that ALSO declared `video_v3`. For these two the WORKER deploys
+    # first (a look change), then the web, then the tokens one at a time in the morning ET. The last screen's
+    # "Download Caydex on the App Store" (owner 2026-12-03, in place of "Search …" on a live day) needs no token: the
+    # read-back names it to every `video_v3` holder (script_service.end_card_cta), short_end or not.
     MARKETING_VIDEO_FEATURES: str = ""
 
     @field_validator("MARKETING_VIDEO_FEATURES", mode="before")
@@ -2096,7 +2107,7 @@ class Settings(BaseSettings):
         — the fail-closed side)."""
         import logging
 
-        known = ("hook_card", "data_card", "push_in")
+        known = ("hook_card", "data_card", "push_in", "build_up", "short_end")
         if not isinstance(value, str):
             logging.getLogger(__name__).error(
                 "MARKETING_VIDEO_FEATURES: not a string (%s) — no video feature", type(value).__name__)

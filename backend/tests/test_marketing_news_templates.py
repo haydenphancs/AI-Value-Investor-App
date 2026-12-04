@@ -1121,7 +1121,8 @@ GOLDEN = {
                    {'key': 'SBUX', 'name': 'Starbucks'},
                    {'key': 'NEE', 'name': 'NextEra Energy'}],
      'source_ref': 'news:ceo_buys:2026-11-09',
-     'x': "At least 3 CEOs disclosed buying their own company's stock in Form 4s filed Nov 9-15.",
+     'x': ("At least 3 CEOs disclosed buying their own company's stock in Form 4s filed Nov 9-15. The largest of "
+           "these: Lowe's, $2.3 million."),
      'bluesky': "At least 3 CEOs disclosed buying their own company's stock in Form 4s filed Nov 9-15.",
      'threads': "At least 3 CEOs disclosed buying their own company's stock in Form 4s filed Nov 9-15. The largest "
                 "of these: Lowe's, $2.3 million.",
@@ -1358,7 +1359,14 @@ GOLDEN = {
                 'Citigroup (C): closed out, from about 14.6 million shares the quarter before.\n'
                 '\n'
                 'Nu Holdings (NU): closed out, from about 40.2 million shares the quarter before.',
-      'youtube_title': "Berkshire Hathaway's latest 13F: 5 of its holding changes"},
+      'youtube_title': "Berkshire Hathaway's latest 13F: 5 of its holding changes",
+                      'video_build_up': {'hook': "Berkshire Hathaway's latest 13F.",
+                                          'rows': [1, 2, 3],
+                                          'video_script': ['Constellation Brands: a new holding of about 5.6 '
+                                                           'million shares.',
+                                                           "Domino's Pizza: a new holding of about 1.3 million "
+                                                           'shares.',
+                                                           'Lennar: a new holding of about 1.8 million shares.']}},
     'pershing_13f': {'hook': "3 of Pershing Square Capital Management's holding changes: 1 increased, 1 reduced, 1 new.",
       'video_script': ['Compared with the quarter before, it increased its Uber holding.',
                        'Compared with the quarter before, it also reduced its Chipotle Mexican Grill holding.',
@@ -1405,7 +1413,12 @@ GOLDEN = {
                 '1 new.\n'
                 '\n'
                 'Uber (UBER): increased to 40 million shares, from 30.2 million the quarter before.',
-      'youtube_title': "Pershing Square Capital Management's latest 13F: 3 of its holding changes"},
+      'youtube_title': "Pershing Square Capital Management's latest 13F: 3 of its holding changes",
+                     'video_build_up': {'hook': "Pershing Square Capital Management's latest 13F.",
+                                         'rows': [1, 2, 3],
+                                         'video_script': ['Uber: increased by 9.8 million shares.',
+                                                          'Chipotle Mexican Grill: reduced by 6 million shares.',
+                                                          'CoreWeave: a new holding of 900,000 shares.']}},
     'costco_money_map': {'hook': 'For every $100 of revenue in fiscal 2025, Costco kept $2.94 as net income.',
      'video_script': ['Costco reported revenue of $275.2 billion in fiscal 2025.',
                       'The United States made up 73% of revenue, and Canada made up 14% of revenue.',
@@ -1793,7 +1806,8 @@ GOLDEN_2B = {
       'source_ref': 'news:congress_count:2026-11',
       'x': '3 members of Congress disclosed purchases of Accenture stock in November 2026, 2 of Contoso and 2 of '
            'Northwind.',
-      'bluesky': 'Members of Congress disclosed purchases of Accenture, Contoso and Northwind stock in November 2026.',
+      'bluesky': ('3 members of Congress disclosed purchases of Accenture stock in November 2026, 2 of Contoso and 2 '
+                  'of Northwind.'),
       'linkedin': '3 members of Congress disclosed purchases of Accenture stock in November 2026, 2 of Contoso and 2 '
                   'of Northwind.\n'
                   '\n'
@@ -2274,9 +2288,10 @@ GOLDEN_2B = {
       'persons': [],
       'logo_refs': [{'key': 'NWFT', 'name': 'Northwind Fitness'}, {'key': 'CTSO', 'name': 'Contoso'}],
       'source_ref': 'news:earnings:NWFT:2026-11-05+CTSO:2026-11-05',
-      'x': "2 companies reported results against analyst estimates; an estimate's basis can differ from the official "
-           'accounts.',
-      'bluesky': 'Northwind Fitness and Contoso reported results against analyst estimates.',
+      'x': ("Northwind Fitness and Contoso reported results against analyst estimates; an estimate's basis can "
+            'differ from the official accounts.'),
+      'bluesky': ("2 companies reported results against analyst estimates; an estimate's basis can differ from the "
+                  'official accounts.'),
       'linkedin': "Northwind Fitness and Contoso reported results against analyst estimates; an estimate's basis can "
                   'differ from the official accounts.\n'
                   '\n'
@@ -2353,7 +2368,8 @@ GOLDEN_2B = {
       'source_ref': 'news:earnings:FBKM:2026-11-10+CTSO:2026-11-10',
       'x': "Fabrikam and Contoso reported results against analyst estimates; an estimate's basis can differ from the "
            'official accounts.',
-      'bluesky': 'Fabrikam and Contoso reported results against analyst estimates.',
+      'bluesky': ("2 companies reported results against analyst estimates; an estimate's basis can differ from the "
+                  'official accounts.'),
       'linkedin': "Fabrikam and Contoso reported results against analyst estimates; an estimate's basis can differ "
                   'from the official accounts.\n'
                   '\n'
@@ -2476,7 +2492,11 @@ GOLDEN_2B = {
                     {'key': 'SNPS', 'name': 'Synopsys'},
                     {'key': 'CDNS', 'name': 'Cadence Design Systems'}],
       'source_ref': 'news:theme_explainer:ai-chips:2026-11-01',
-      'x': 'AI chips: where 14 companies get their revenue.\n\nLam Research: Systems, 66% of FY2025 revenue\n\nKLA',
+      'x': ('AI chips: where 14 companies get their revenue, by largest revenue line.\n'
+            '\n'
+            'Lam Research: Systems, 66% of FY2025 revenue\n'
+            '\n'
+            'KLA'),
       'bluesky': 'AI chips: where 14 companies get their revenue.\n'
                  '\n'
                  'Lam Research: Systems, 66% of FY2025 revenue\n'
@@ -3024,7 +3044,9 @@ GOLDEN_2B = {
       'x': 'Silicon Rush: revenue growth and profit at 12 of its 21 companies.\n'
            '\n'
            'NVIDIA: revenue +114%, $56 profit per $100',
-      'bluesky': 'Silicon Rush: revenue growth and profit at 12 of its 21 companies, each in its latest fiscal year.',
+      'bluesky': ('Silicon Rush: revenue growth and profit at 12 of its 21 companies.\n'
+                  '\n'
+                  'NVIDIA: revenue +114%, $56 profit per $100'),
       'linkedin': 'Silicon Rush: revenue growth and profit at 12 of its 21 companies, each in its latest fiscal '
                   'year.\n'
                   '\n'
@@ -3264,9 +3286,10 @@ GOLDEN_2B = {
                     {'key': 'GD', 'name': 'General Dynamics'},
                     {'key': 'KTOS', 'name': 'Kratos'}],
       'source_ref': 'news:theme_explainer:modern-battlefield:congress:2026-11-25',
-      'x': 'Modern Battlefield: stock purchases disclosed by members of Congress in October 2026.\n'
-           '\n'
-           'Palantir: 6 members',
+      'x': ('Modern Battlefield: stock purchases disclosed by members of Congress in October 2026, company by '
+            'company.\n'
+            '\n'
+            'Palantir: 6 members'),
       'bluesky': 'Modern Battlefield: stock purchases disclosed by members of Congress in October 2026.\n'
                  '\n'
                  'Palantir: 6 members',
@@ -3423,11 +3446,13 @@ GOLDEN_2B = {
            'NextEra Energy: $152B\n'
            '\n'
            'Eaton: $134B',
-      'bluesky': 'Power the Machine: 14 of its 16 companies by market value.\n'
-                 '\n'
-                 'GE Vernova: $171B\n'
-                 '\n'
-                 'NextEra Energy: $152B',
+      'bluesky': ('Power the Machine: 14 of its 16 companies by market value.\n'
+                  '\n'
+                  'GE Vernova: $171B\n'
+                  '\n'
+                  'NextEra Energy: $152B\n'
+                  '\n'
+                  'Eaton: $134B'),
       'linkedin': 'Power the Machine: 14 of its 16 companies by market value, as of Nov 24.\n'
                   '\n'
                   'GE Vernova: about $171 billion.\n'
@@ -3553,10 +3578,11 @@ GOLDEN_SPOTLIGHT = {
      'source_ref': 'news:insider_spotlight:CTSO+LTW+PRSW:2026-11-17',
      'x': "Insiders at 3 companies disclosed buying their own company's stock in Form 4s filed Nov 17-18.",
      'bluesky': "Insiders at 3 companies disclosed buying their own company's stock in Form 4s filed Nov 17-18.",
-     'threads': "Insiders at 3 companies disclosed buying their own company's stock in Form 4s filed Nov 17-18.\n"
-                '\n'
-                'Contoso (CTSO): the CEO and at least 2 other insiders disclosed buying $2.7 million of stock, about '
-                '19,000 shares at $141.38 to $143.85 a share, as filed.',
+     'threads': ("Insiders at 3 companies disclosed buying their own company's stock in Form 4s filed Nov 17-18. The "
+                 'largest total: Contoso (CTSO), $2.7 million.\n'
+                 '\n'
+                 'Contoso (CTSO): the CEO and at least 2 other insiders disclosed buying $2.7 million of stock, '
+                 'about 19,000 shares at $141.38 to $143.85 a share, as filed.'),
      'facebook': "Insiders at 3 companies disclosed buying their own company's stock in Form 4s filed Nov 17-18. The "
                  'largest total: Contoso (CTSO), $2.7 million.\n'
                  '\n'
@@ -3674,11 +3700,13 @@ GOLDEN_SPOTLIGHT = {
      'source_ref': 'news:insider_spotlight:FBKM+LTW+PRSW:2026-11-14',
      'x': "Insiders at 3 companies disclosed buying their own company's stock in Form 4s filed Nov 16.",
      'bluesky': "Insiders at 3 companies disclosed buying their own company's stock in Form 4s filed Nov 16.",
-     'threads': "Insiders at 3 companies disclosed buying their own company's stock in Form 4s filed Nov 16. The "
-                'largest total: Fabrikam (FBKM), $612,500.\n'
-                '\n'
-                'Fabrikam (FBKM): the CFO disclosed buying $612,500 of stock, 25,000 shares at $24.10 to $24.90 a '
-                'share, as filed.',
+     'threads': ("Insiders at 3 companies disclosed buying their own company's stock.\n"
+                 '\n'
+                 'Fabrikam (FBKM): the CFO disclosed buying $612,500 of stock, 25,000 shares at $24.10 to $24.90 a '
+                 'share, as filed.\n'
+                 '\n'
+                 'Litware (LTW): a director disclosed buying $140,000 of stock, 3,500 shares at $40.00 a share, as '
+                 'filed.'),
      'facebook': "Insiders at 3 companies disclosed buying their own company's stock in Form 4s filed Nov 16. The "
                  'largest total: Fabrikam (FBKM), $612,500.\n'
                  '\n'
@@ -3805,10 +3833,11 @@ GOLDEN_SPOTLIGHT = {
      'source_ref': 'news:insider_spotlight:NWND+LTW+PRSW:2026-11-19',
      'x': "Insiders at 3 companies disclosed buying their own company's stock in Form 4s filed Nov 19-20.",
      'bluesky': "Insiders at 3 companies disclosed buying their own company's stock in Form 4s filed Nov 19-20.",
-     'threads': "Insiders at 3 companies disclosed buying their own company's stock in Form 4s filed Nov 19-20.\n"
-                '\n'
-                'Northwind (NWND): a director and at least one other insider disclosed buying $1.6 million of stock, '
-                '62,000 shares at $25.00 a share, as filed.',
+     'threads': ("Insiders at 3 companies disclosed buying their own company's stock in Form 4s filed Nov 19-20. The "
+                 'largest total: Northwind (NWND), $1.6 million.\n'
+                 '\n'
+                 'Northwind (NWND): a director and at least one other insider disclosed buying $1.6 million of '
+                 'stock, 62,000 shares at $25.00 a share, as filed.'),
      'facebook': "Insiders at 3 companies disclosed buying their own company's stock in Form 4s filed Nov 19-20. The "
                  'largest total: Northwind (NWND), $1.6 million.\n'
                  '\n'
@@ -3938,7 +3967,8 @@ GOLDEN_SPOTLIGHT = {
      'source_ref': 'news:insider_spotlight:TLSP+LTW+PRSW:2026-12-30',
      'x': "Insiders at 3 companies disclosed buying their own company's stock in Form 4s filed Dec 31, 2026-Jan 4, "
           '2027.',
-     'bluesky': "Insiders at 3 companies disclosed buying their own company's stock.",
+     'bluesky': ("Insiders at 3 companies disclosed buying their own company's stock in Form 4s filed Dec 31, "
+                 '2026-Jan 4, 2027.'),
      'threads': "Insiders at 3 companies disclosed buying their own company's stock in Form 4s filed Dec 31, "
                 '2026-Jan 4, 2027.\n'
                 '\n'
@@ -4116,7 +4146,11 @@ GOLDEN_SPOTLIGHT = {
                              "A 13F lists U.S. stock holdings at a quarter's end and is due about 45 days later; it "
                              'does not show when shares changed hands.\n'
                              '\n'
-                             'What do you look at first in a 13F: new holdings, or changes in share counts?'},
+                             'What do you look at first in a 13F: new holdings, or changes in share counts?',
+                   'video_build_up': {'hook': "Fabrikam Capital's latest 13F.",
+                                       'rows': [1, 2],
+                                       'video_script': ['Northwind: reduced by 18.1 million shares.',
+                                                        'Litware: increased by 4.5 million shares.']}},
     'f13s_list5': {'hook': "5 of Fabrikam Capital's holding changes, including 2 reduced and 1 new.",
       'video_script': ['Compared with the quarter before, it reduced its holdings of Northwind and Contoso.',
                        'Compared with the quarter before, it also reported a new Adventure Works holding.',
@@ -4276,7 +4310,12 @@ GOLDEN_SPOTLIGHT = {
                              "A 13F lists U.S. stock holdings at a quarter's end and is due about 45 days later; it "
                              'does not show when shares changed hands.\n'
                              '\n'
-                             'What do you look at first in a 13F: new holdings, or changes in share counts?'},
+                             'What do you look at first in a 13F: new holdings, or changes in share counts?',
+                   'video_build_up': {'hook': "Fabrikam Capital's latest 13F.",
+                                       'rows': [1, 2, 3],
+                                       'video_script': ['Northwind: reduced by 18.1 million shares.',
+                                                        'Adventure Works: a new holding of 5.6 million shares.',
+                                                        'Litware: increased by 4.5 million shares.']}},
     'f13s_list_truncated': {'hook': "5 of Fabrikam Capital's holding changes: 3 reduced, 1 new, 1 increased.",
       'video_script': ['Compared with the quarter before, it reduced its holdings of Northwind, Tailspin Toys and '
                        'Wide World Importers.',
@@ -4431,7 +4470,13 @@ GOLDEN_SPOTLIGHT = {
                              "A 13F lists U.S. stock holdings at a quarter's end and is due about 45 days later; it "
                              'does not show when shares changed hands.\n'
                              '\n'
-                             'What do you look at first in a 13F: new holdings, or changes in share counts?'},
+                             'What do you look at first in a 13F: new holdings, or changes in share counts?',
+                            'video_build_up': {'hook': "Fabrikam Capital's latest 13F.",
+                                                'rows': [1, 2, 3],
+                                                'video_script': ['Northwind: reduced by 18.1 million shares.',
+                                                                 'Adventure Works: a new holding of 5.6 million '
+                                                                 'shares.',
+                                                                 'Litware: increased by 4.5 million shares.']}},
     'f13s_list_amended': {'hook': "Fabrikam Capital's latest 13F: it reported 1 new holding and closed out 2.",
       'video_script': ['Compared with the quarter before, it reported a new Adventure Works holding.',
                        'Compared with the quarter before, it also closed out its holdings of Woodgrove Bank and '
@@ -4487,12 +4532,16 @@ GOLDEN_SPOTLIGHT = {
       'x': "Fabrikam Capital's latest 13F: 1 new holding, 2 closed out.\n"
            '\n'
            'Adventure Works (ADVW): a new holding of 5.6 million shares.',
-      'bluesky': "Fabrikam Capital's latest 13F: 1 new holding, 2 closed out.",
-      'threads': "Fabrikam Capital's latest 13F: 1 new holding, 2 closed out.\n"
-                 '\n'
-                 'Adventure Works (ADVW): a new holding of 5.6 million shares.\n'
-                 '\n'
-                 'Woodgrove Bank (WGB): closed out, from 4.3 million shares the quarter before.',
+      'bluesky': ("Fabrikam Capital's latest 13F: 3 holding changes.\n"
+                  '\n'
+                  'Adventure Works (ADVW): a new holding of 5.6 million shares.'),
+      'threads': ("Fabrikam Capital's latest 13F: 1 new holding, 2 closed out.\n"
+                  '\n'
+                  'Adventure Works (ADVW): a new holding of 5.6 million shares.\n'
+                  '\n'
+                  'Woodgrove Bank (WGB): closed out, from 4.3 million shares the quarter before.\n'
+                  '\n'
+                  'Fourth Coffee (FRCO): closed out, from about 1.3 million shares the quarter before.'),
       'facebook': "Fabrikam Capital's latest 13F: 1 new holding, 2 closed out.\n"
                   '\n'
                   'Adventure Works (ADVW): a new holding of 5.6 million shares.\n'
@@ -4561,7 +4610,15 @@ GOLDEN_SPOTLIGHT = {
                              "A 13F lists U.S. stock holdings at a quarter's end and is due about 45 days later; it "
                              'does not show when shares changed hands.\n'
                              '\n'
-                             'What do you look at first in a 13F: new holdings, or changes in share counts?'},
+                             'What do you look at first in a 13F: new holdings, or changes in share counts?',
+                          'video_build_up': {'hook': "Fabrikam Capital's latest 13F.",
+                                              'rows': [1, 2, 3],
+                                              'video_script': ['Adventure Works: a new holding of 5.6 million '
+                                                               'shares.',
+                                                               'Woodgrove Bank: closed out a holding of 4.3 million '
+                                                               'shares.',
+                                                               'Fourth Coffee: closed out a holding of about 1.3 '
+                                                               'million shares.']}},
     'f13s_list_rounded': {'hook': "3 of Proseware Advisors' holding changes: 1 reduced, 1 increased, 1 closed out.",
       'video_script': ['Compared with the quarter before, it reduced its Northwind holding.',
                        'Compared with the quarter before, it also increased its Litware holding.',
@@ -4615,11 +4672,13 @@ GOLDEN_SPOTLIGHT = {
       'source_ref': 'news:thirteen_f_spotlight:0009999902:2026-Q3:NWT',
       'x': "3 of the holding changes in Proseware Advisors' latest 13F: 1 reduced, 1 increased, 1 closed out.",
       'bluesky': "3 of the holding changes in Proseware Advisors' latest 13F: 1 reduced, 1 increased, 1 closed out.",
-      'threads': "3 of the holding changes in Proseware Advisors' latest 13F.\n"
-                 '\n'
-                 'Northwind (NWT): reduced to about 41.9 million shares, from about 60.1 million the quarter before.\n'
-                 '\n'
-                 'Litware (LTW): increased to about 12.5 million shares, from about 8 million.',
+      'threads': ("3 of the holding changes in Proseware Advisors' latest 13F: 1 reduced, 1 increased, 1 closed "
+                  'out.\n'
+                  '\n'
+                  'Northwind (NWT): reduced to about 41.9 million shares, from about 60.1 million the quarter '
+                  'before.\n'
+                  '\n'
+                  'Litware (LTW): increased to about 12.5 million shares, from about 8 million.'),
       'facebook': "3 of the holding changes in Proseware Advisors' latest 13F: 1 reduced, 1 increased, 1 closed out.\n"
                   '\n'
                   'Northwind (NWT): reduced to about 41.9 million shares, from about 60.1 million the quarter '
@@ -4685,7 +4744,13 @@ GOLDEN_SPOTLIGHT = {
                              "A 13F lists U.S. stock holdings at a quarter's end and is due about 45 days later; it "
                              'does not show when shares changed hands.\n'
                              '\n'
-                             'What do you look at first in a 13F: new holdings, or changes in share counts?'},
+                             'What do you look at first in a 13F: new holdings, or changes in share counts?',
+                          'video_build_up': {'hook': "Inside Proseware Advisors' portfolio.",
+                                              'rows': [1, 2, 3],
+                                              'video_script': ['Northwind: reduced by about 18.2 million shares.',
+                                                               'Litware: increased by about 4.5 million shares.',
+                                                               'Woodgrove Bank: closed out a holding of about 4.3 '
+                                                               'million shares.']}},
     'f13s_list_listed': {'hook': "Fabrikam Holdings' 13F: 1 reduced, 1 new, 1 closed out.",
       'video_script': ['Compared with the quarter before, it reduced its Northwind holding.',
                        'Compared with the quarter before, it also reported a new Adventure Works holding.',
@@ -4740,11 +4805,13 @@ GOLDEN_SPOTLIGHT = {
       'source_ref': 'news:thirteen_f_spotlight:0009999902:2026-Q3:NWT',
       'x': "Fabrikam Holdings' latest 13F: 1 holding reduced, 1 new, 1 closed out.",
       'bluesky': "Fabrikam Holdings' latest 13F: 1 holding reduced, 1 new, 1 closed out.",
-      'threads': "Fabrikam Holdings' latest 13F: 1 holding reduced, 1 new, 1 closed out.\n"
-                 '\n'
-                 'Northwind (NWT): reduced to 41.9 million shares, from 60 million the quarter before.\n'
-                 '\n'
-                 'Adventure Works (ADVW): a new holding of 5.6 million shares.',
+      'threads': ("Fabrikam Holdings' latest 13F: 1 holding reduced, 1 new, 1 closed out.\n"
+                  '\n'
+                  'Northwind (NWT): reduced to 41.9 million shares, from 60 million the quarter before.\n'
+                  '\n'
+                  'Adventure Works (ADVW): a new holding of 5.6 million shares.\n'
+                  '\n'
+                  'Woodgrove Bank (WGB): closed out, from 4.3 million shares the quarter before.'),
       'facebook': "Fabrikam Holdings' latest 13F: 1 holding reduced, 1 new, 1 closed out.\n"
                   '\n'
                   'Northwind (NWT): reduced to 41.9 million shares, from 60 million the quarter before.\n'
@@ -4812,7 +4879,14 @@ GOLDEN_SPOTLIGHT = {
                              "A 13F lists U.S. stock holdings at a quarter's end and is due about 45 days later; it "
                              'does not show when shares changed hands.\n'
                              '\n'
-                             'What do you look at first in a 13F: new holdings, or changes in share counts?'},
+                             'What do you look at first in a 13F: new holdings, or changes in share counts?',
+                         'video_build_up': {'hook': "Fabrikam Holdings' latest 13F.",
+                                             'rows': [1, 2, 3],
+                                             'video_script': ['Northwind: reduced by 18.1 million shares.',
+                                                              'Adventure Works: a new holding of 5.6 million '
+                                                              'shares.',
+                                                              'Woodgrove Bank: closed out a holding of 4.3 million '
+                                                              'shares.']}},
     # news-v25 (owner decision 2026-11-28): a Trillion Club member — the club title on the PICTURE; the cover's full
     # title would drop under the plate (fix round 2026-11-28), so it takes the SHORT club title (owner decision
     # 2026-11-28, "Short title on the cover (Recommended)")
@@ -4873,15 +4947,17 @@ GOLDEN_SPOTLIGHT = {
                     {'key': 'ADVW', 'name': 'Adventure Works'},
                     {'key': 'WGB', 'name': 'Woodgrove Bank'}],
       'source_ref': 'news:thirteen_f_spotlight:0009999902:2026-Q3:NWT',
-      'x': "Alphabet's latest 13F: 1 holding reduced, 1 new, 1 closed out.",
+      'x': ("Alphabet's latest 13F: 3 holding changes.\n"
+            '\n'
+            'Northwind (NWT): reduced to 41.9 million shares, from 60 million the quarter before.'),
       'bluesky': "Alphabet's latest 13F: 1 holding reduced, 1 new, 1 closed out.",
-      'threads': "Alphabet's latest 13F: 3 holding changes.\n"
-                 '\n'
-                 'Northwind (NWT): reduced to 41.9 million shares, from 60 million the quarter before.\n'
-                 '\n'
-                 'Adventure Works (ADVW): a new holding of 5.6 million shares.\n'
-                 '\n'
-                 'Woodgrove Bank (WGB): closed out, from 4.3 million shares the quarter before.',
+      'threads': ("Alphabet's latest 13F: 1 holding reduced, 1 new, 1 closed out.\n"
+                  '\n'
+                  'Northwind (NWT): reduced to 41.9 million shares, from 60 million the quarter before.\n'
+                  '\n'
+                  'Adventure Works (ADVW): a new holding of 5.6 million shares.\n'
+                  '\n'
+                  'Woodgrove Bank (WGB): closed out, from 4.3 million shares the quarter before.'),
       'facebook': "Alphabet's latest 13F: 1 holding reduced, 1 new, 1 closed out.\n"
                   '\n'
                   'Northwind (NWT): reduced to 41.9 million shares, from 60 million the quarter before.\n'
@@ -4954,7 +5030,13 @@ GOLDEN_SPOTLIGHT = {
                              'days later; it does not show when shares changed hands.\n'
                              '\n'
                              'What do you look at first in a 13F: new holdings, or changes in share '
-                             'counts?'}
+                             'counts?',
+                       'video_build_up': {'hook': "Trillion Club: Alphabet's portfolio.",
+                                           'rows': [1, 2, 3],
+                                           'video_script': ['Northwind: reduced by 18.1 million shares.',
+                                                            'Adventure Works: a new holding of 5.6 million shares.',
+                                                            'Woodgrove Bank: closed out a holding of 4.3 million '
+                                                            'shares.']}}
 }
 
 
@@ -4999,7 +5081,7 @@ def test_every_sample_composes_a_valid_deterministic_json_package(name, factory,
                                         "detail": "BREAKING needs its record: its freshness cannot be shown"}]
                                       if breaking else [])
     assert a["authorship"] == "template" and a["video_layout"] == "per_line"
-    assert a["template_version"] == T.TEMPLATE_VERSION == "news-v25"
+    assert a["template_version"] == T.TEMPLATE_VERSION == "news-v26"
     assert a["content_class"] == R.SERIES_CLASS[a["series"]] == selection.SERIES_BY_ID[a["series"]].content_class
     assert a["source_ref"] == R.ledger_key(factory())
     assert a["carousel_slides"] == [] and a["dropped_outlets"] == {}
@@ -5015,7 +5097,7 @@ def test_the_lexicon_is_pinned_verbatim_and_versioned():
     # news-v22: the closed first-line prefixes are pinned beside the lexicon, under their own key (kept out of
     # LEXICON, so the lexicon's word scan needs no exemption for "BREAKING" / "alert" / an emoji)
     assert set(doc) == {"_about", "version", "entries", "first_line_prefixes"}
-    assert doc["version"] == T.TEMPLATE_VERSION == "news-v25"
+    assert doc["version"] == T.TEMPLATE_VERSION == "news-v26"
     assert doc["entries"] == T.LEXICON
     assert list(doc["entries"]) == list(T.LEXICON)
     assert doc["first_line_prefixes"] == T.FIRST_LINE_PREFIXES
@@ -5093,7 +5175,9 @@ NEUTRAL = dict(
 )
 #: The 13F subjects are the filer's latest 13F, not a person (their own neutral fills; the 13F spotlight's subject is
 #: the filer itself since the owner's feedback of 2026-11-19 — "{filer} reduced its {co} holding" — so it needs none).
-NEUTRAL_13F = dict(NEUTRAL, subj="Northwind Capital's latest 13F", subj_sp="Northwind Capital's latest 13F")
+NEUTRAL_13F = dict(NEUTRAL, subj="Northwind Capital's latest 13F", subj_sp="Northwind Capital's latest 13F",
+                   # news-v26: the build-up narration's spoken title and a row's spoken change
+                   title="Northwind Capital's latest 13F", diff_w="about 3.1 million", diff_noun="shares")
 
 
 def neutral(entry_id):
@@ -5920,10 +6004,12 @@ def test_form4_names_a_person_only_where_placement_allows(factory):
     assert out["cards"][0]["body"] in ("The CEO of GameStop", "The CFO of GameStop", "A director of GameStop")
     assert "Ryan Cohen" in out["captions"]["linkedin"].split("\n\n", 1)[1]
     assert "Ryan Cohen" in out["captions"]["youtube_description"].split("\n\n", 1)[1]
-    # the post as a whole names someone: every template caption keeps the code-owned line
+    # news-v26 (owner 2026-11-28: "i just want "Educational, impersonal information — not investment advice." And
+    # Date. that's all."): the old non-affiliation line left every caption — even a post that names a person
     for platform in ("linkedin", "youtube", "tiktok", "instagram"):
-        assert post_copy.NON_AFFILIATION in out["posts"][platform]["caption"], platform
-    assert post_copy.NON_AFFILIATION in out["disclaimer_card"]
+        assert out["posts"][platform]["caption"].endswith(post_copy.disclaimer_text(MON)), platform
+        assert "Not affiliated" not in out["posts"][platform]["caption"], platform
+    assert out["disclaimer_card"] == post_copy.disclaimer_text(MON)
     for platform in ("x", "bluesky", "threads"):
         assert "Cohen" not in out["posts"][platform]["caption"]
     for f in ("hook", "opening_card", "image_spec", "image_post", "image_footer"):
@@ -6712,8 +6798,10 @@ def test_compared_fields_cover_every_public_field():
     inputs = {"run_date", "store_state", "allow_x_url", "first_line_prefix_on", "picture_outlets"}
     # review of 2026-11-26: `image_post_pre_v23` (an older worker's picture's alt text) is written only where that
     # picture differs — a loss year carries it, compared like every other field
-    assert set(T.COMPARED_FIELDS) | inputs == set(out) | {"image_post_pre_v23"}
-    assert set(T.COMPARED_FIELDS) | inputs == set(compose(rivian(), THU))
+    # news-v26: `video_build_up` (the 13F build-up narration) is written only for a 13F list, compared likewise
+    assert set(T.COMPARED_FIELDS) | inputs == set(out) | {"image_post_pre_v23", "video_build_up"}
+    assert set(T.COMPARED_FIELDS) | inputs == set(compose(rivian(), THU)) | {"video_build_up"}
+    assert set(T.COMPARED_FIELDS) | inputs == set(compose(f13s_list2(), SPOT_SAT)) | {"image_post_pre_v23"}
     assert "first_line_prefix" in T.COMPARED_FIELDS and not inputs & set(T.COMPARED_FIELDS)
     assert "text_outlets" in T.COMPARED_FIELDS
 
@@ -6899,10 +6987,11 @@ def test_restyle_every_sample_burns_its_familys_short_footer_and_its_kicker_ride
         assert footer == RESTYLE_FOOTERS[name]
     for gone in ("Educational only", "Caydex", "Not affiliated", "Quarter ended", "Fiscal ", "Filed "):
         assert gone not in footer, (name, gone)
-    # ... while every CAPTION keeps the full template disclaimer and the non-affiliation line
+    # ... and every CAPTION ends with the one sentence and the date (news-v26, owner 2026-11-28) — the template note
+    # and the non-affiliation line left the captions too
     for platform, post in out["posts"].items():
-        if platform != "youtube":
-            assert post_copy.NON_AFFILIATION in post["caption"], platform
+        assert post["caption"].endswith(f"\n\n{post_copy.disclaimer_text(run_date)}"), platform
+        assert "Not affiliated" not in post["caption"] and "fixed template" not in post["caption"], platform
     # the worker's contract: the right kicker pill on every VIDEO card is the opening card's, and it is the picture's
     assert out["opening_card"]["kicker"] == out["image_spec"]["kicker"]
     # the picture's strings are exactly the spec's (the brand word is the server's PICTURE_BRAND_TEXT, never a spec
@@ -10615,13 +10704,21 @@ def test_batch3_extra_video_problems_refuse_a_caption_that_is_not_the_derivation
     out = compose(rec, MON)
     good = _video_caption(out, platform, MON)
     assert _problems(out, rec, MON, platform, good) == []
-    ai = post_copy.disclaimer_for(platform, MON, "ai", video=True)
+    # news-v26: the extra video's caption IS the text post's own caption (one disclaimer for both formats)
+    assert good == out["posts"][platform]["caption"]
+    news_v25 = {"facebook": ("Caydex · Educational, impersonal information — not investment advice, not a "
+                             "recommendation, not an offer. Investing involves risk, including loss of principal. "
+                             "Built by a fixed template from public data; narration voiced with AI. Not affiliated "
+                             "with anyone named. Nov 16, 2026."),
+                "threads": ("Educational only, not investment advice. Narration voiced with AI. Not affiliated with "
+                            "anyone named. Caydex")}
+    news_v25["linkedin"] = news_v25["facebook"]
     for label, caption in [
-        ("the text post's own caption", out["posts"][platform]["caption"]),
         ("one character more", good + "."),
         ("another body", good.replace(out["captions"][platform], "Another body.", 1)),
-        ("the ai narrated disclaimer",
-         good[:len(good) - len(post_copy.disclaimer_for(platform, MON, "template", video=True))] + ai),
+        ("the news-v25 narrated disclaimer",
+         good[:len(good) - len(post_copy.disclaimer_text(MON))] + news_v25[platform]),
+        ("the disclaimer twice", good + "\n\n" + post_copy.disclaimer_text(MON)),
         ("None", None),
     ]:
         codes = {(v["field"], v["code"]) for v in _problems(out, rec, MON, platform, caption)}
@@ -10634,11 +10731,10 @@ def test_batch3_extra_video_problems_refuse_a_caption_that_is_not_the_derivation
     del gone["posts"][platform]
     assert {v["code"] for v in T.extra_video_problems(gone, fact_sheet=sheet(rec), run_date=MON, platform=platform,
                                                       caption=good)} == {"caption_invalid"}
-    # another run day: the long disclaimer is dated, so a Facebook / LinkedIn caption does not re-derive; the short
-    # one is undated (the output's own run date is `revalidate`'s to check, and create_posts runs it first)
+    # another run day: since news-v26 every disclaimer is dated, so no caption re-derives on another day
     other_day = {v["code"] for v in T.extra_video_problems(out, fact_sheet=sheet(rec), run_date=MON + timedelta(days=1),
                                                            platform=platform, caption=good)}
-    assert ("caption_invalid" in other_day) is (platform != "threads"), other_day
+    assert "caption_invalid" in other_day, other_day
 
 
 @pytest.mark.parametrize("output, fact_sheet, run_date, platform, caption, code", [
@@ -11504,7 +11600,8 @@ GOLDEN_PREFIXED = {
     "ceo_roundup": {
         "first_line_prefix": ALERT,
         "x": f"{ALERT} At least 3 CEOs disclosed buying their own company's stock in Form 4s filed Nov 9-15.",
-        "bluesky": "At least 3 CEOs disclosed buying their own company's stock in Form 4s filed Nov 9-15.",
+        # news-v26: the one-sentence disclaimer leaves Bluesky the room for the prefix too
+        "bluesky": f"{ALERT} At least 3 CEOs disclosed buying their own company's stock in Form 4s filed Nov 9-15.",
     },
     # C0 (2026-11-16): reported Tue Nov 10, read Thu Nov 12 — Veterans Day is a trading day, so the report is two
     # sessions old on the exchange's calendar: no prefix (the same record read Wednesday is BREAKING, below)
@@ -11721,7 +11818,7 @@ def test_news_v22_revalidate_recomposes_from_the_frozen_switch_never_todays():
     assert [x["code"] for x in T.revalidate(v21, fact_sheet=sheet(rec), run_date=SPOT_THU)] == ["template_changed"]
 
 
-@pytest.mark.parametrize("factory, run_date, prefix", [(isp_fresh, SPOT_THU, BREAKING), (f13s_list2, SPOT_SAT,
+@pytest.mark.parametrize("factory, run_date, prefix", [(isp_named, SPOT_JAN, BREAKING), (f13s_list2, SPOT_SAT,
                                                                                             F13_FILING),
                                                         (ceo_roundup, MON, ALERT)], ids=["isp", "f13s", "roundup"])
 @pytest.mark.parametrize("platform", _EXTRA_FIELDS)
@@ -11747,17 +11844,24 @@ def test_news_v22_the_prefix_never_costs_threads_its_picture(monkeypatch):
     (`script_service.THREADS_IMAGE_CAPTION_MAX_BYTES`, mirrored and pinned equal); the prefix's emoji is 4 bytes. A
     prefixed Threads caption that would pass the cap gives way to the plain headline — the picture is content, the
     prefix is not — while the other outlets keep the prefix. Shown by lowering the cap to one byte under the
-    prefixed caption (no real sample sits that close: every sample keeps its prefix on Threads)."""
+    prefixed caption. news-v26: the one-sentence disclaimer leaves Threads more room, so a spotlight whose row
+    paragraph now fits spends it on the row (content first: the prefix gives way before a paragraph does) — isp_fresh
+    below; isp_named still keeps its prefix and shows the cap rule."""
     from app.services.marketing import script_service as ss
 
     assert T.THREADS_PICTURE_CAPTION_MAX_BYTES == ss.THREADS_IMAGE_CAPTION_MAX_BYTES == 500
-    rec = isp_fresh()
-    honest = compose_on(rec, SPOT_THU)
+    fresh = compose_on(isp_fresh(), SPOT_THU)
+    assert not fresh["captions"]["threads"].startswith(BREAKING) and "\n\n" in fresh["captions"]["threads"]
+    assert fresh["captions"]["facebook"].startswith(f"{BREAKING} ")
+    assert len(fresh["posts"]["threads"]["caption"].encode("utf-8")) <= 500
+    rec = isp_named()
+    honest = compose_on(rec, SPOT_JAN)
     threads = honest["posts"]["threads"]["caption"]
     assert threads.startswith(f"{BREAKING} ") and len(threads.encode("utf-8")) <= 500
     monkeypatch.setattr(T, "THREADS_PICTURE_CAPTION_MAX_BYTES", len(threads.encode("utf-8")) - 1)
-    out = compose_on(rec, SPOT_THU)
-    assert out["captions"]["threads"] == honest["captions"]["threads"][len(BREAKING) + 1:]   # the same headline, plain
+    out = compose_on(rec, SPOT_JAN)
+    assert not out["captions"]["threads"].startswith(BREAKING)                              # the prefix gave way
+    assert len(out["posts"]["threads"]["caption"].encode("utf-8")) < len(threads.encode("utf-8"))
     assert out["captions"]["facebook"] == honest["captions"]["facebook"]                     # the others keep it
     assert out["captions"]["x"] == honest["captions"]["x"]
     assert T.validate_package(out, record=rec) == []
@@ -13431,7 +13535,7 @@ def test_v24_a_profit_year_never_says_costs_after_other_items():
 
 
 def test_v24_the_lexicon_carries_the_new_label_and_its_alt_twins_and_the_version_moved():
-    assert T.TEMPLATE_VERSION == "news-v25"                     # news-v25 (2026-11-28) moved it again: the 13F title
+    assert T.TEMPLATE_VERSION == "news-v26"                     # news-v25 / v26 (2026-11-28) moved it again
     assert T.LEXICON["mm.cost.total"] == "Costs and expenses"                      # unchanged: still the default
     assert T.LEXICON["mm.cost.total.after"] == "Costs, after other items"
     assert T.LEXICON["mm.alt.costs.after"].replace("costs after other items", "costs and expenses") == T.LEXICON[
@@ -13508,7 +13612,9 @@ def test_loss_the_words_agree_with_the_picture():
 # "TRILLION CLUB: INSIDE ALPHABET'S PORTFOLIO (Recommended)"): ONLY the 13F picture's title, the cover's headline and
 # the alt text's title (which states the picture's) change ═══════════════════════════════════════════════════════════
 
-_V25_TITLE_FIELDS = {".image_spec.title", ".opening_card.headline", ".image_post.title", ".image_post_pre_v23.title"}
+_V25_TITLE_FIELDS = {".image_spec.title", ".opening_card.headline", ".image_post.title", ".image_post_pre_v23.title",
+                     # news-v26: the build-up narration's hook SPEAKS the cover's headline, so it moves with it
+                     ".video_build_up.hook"}
 
 
 def _v25_diff(a, b, path=""):
@@ -13542,7 +13648,7 @@ def test_v25_the_club_flag_changes_only_the_title_and_the_headline(name, factory
         moved |= {".image_spec.title", ".image_post.title"} | (
             {".image_post_pre_v23.title"} if "image_post_pre_v23" in club else set())
     if want[True][1] != want[False][1]:
-        moved |= {".opening_card.headline"}
+        moved |= {".opening_card.headline"} | ({".video_build_up.hook"} if "video_build_up" in club else set())
     assert set(_v25_diff(club, fund)) == moved <= _V25_TITLE_FIELDS
     for out, flag in ((club, True), (fund, False)):
         r = replace(rec, filer_in_trillion_club=flag)
@@ -13552,7 +13658,7 @@ def test_v25_the_club_flag_changes_only_the_title_and_the_headline(name, factory
         assert out["image_spec"]["kicker"] == out["opening_card"]["kicker"] == "13F FILING"
         assert "portfolio" not in json.dumps({k: v for k, v in out.items()
                                               if k not in ("image_spec", "opening_card", "image_post",
-                                                           "image_post_pre_v23")})
+                                                           "image_post_pre_v23", "video_build_up")})
 
 
 @pytest.mark.parametrize("filer, club, title", [
@@ -13999,3 +14105,192 @@ def test_v25_short_a_junk_or_absent_flag_never_yields_trillion_club(monkeypatch,
         del absent["record"]["filer_in_trillion_club"]
         assert compose(R.record_from_fact_sheet(absent), TUE) == fund, filer
         assert "Trillion Club" not in json.dumps(fund), filer
+
+
+# ══ news-v26 (owner decisions 2026-11-28, watching Alphabet's 13F spotlight video: "first, it show the title and the
+# first row … then add one more row … and so on."; "One line per row (Recommended)" — "Each row appears exactly as the
+# voice names it … Opens with the title line, ends with "Download Caydex on the App Store.""): both 13F series compose
+# the BUILD-UP narration `video_build_up` — the cover's title spoken, then ONE line per cover row ═════════════════════
+
+_F13_BU = [("berkshire_13f", berkshire, TUE), ("pershing_13f", pershing, TUE)] + [
+    s for s in SAMPLES if s[0].startswith("f13s_")] + [("f13s_list8", f13s_list8, SPOT_SAT)]
+
+
+def test_news_v26_the_build_up_lexicon_and_bounds_are_pinned():
+    assert T.LEXICON["f13s.bu.hook"] == "{title}."
+    assert T.LEXICON["f13s.bu.row.new"] == "{co}: a new holding of {shares_w} {share_noun}."
+    assert T.LEXICON["f13s.bu.row.more"] == "{co}: increased by {diff_w} {diff_noun}."
+    assert T.LEXICON["f13s.bu.row.fewer"] == "{co}: reduced by {diff_w} {diff_noun}."
+    assert T.LEXICON["f13s.bu.row.gone"] == "{co}: closed out a holding of {prev_w} {prev_noun}."
+    assert T.F13_BU_HOOK_WORDS == (3, 14) and T.F13_BU_LINE_WORDS == (4, 20)
+    # DESIGN_REVIEW_2 L6: never a longer 13F narration than today's widest
+    assert T.F13_BU_NARRATION_WORDS == (10, T.NARRATION_WORDS[1]) == (10, 75)
+    assert "video_build_up" in T.COMPARED_FIELDS
+
+
+def test_news_v26_alphabets_build_up_speaks_the_covers_title_then_one_line_per_row():
+    """The owner's own example, on the Alphabet-shaped sample: the hook is the COVER's drawn title, spoken
+    (DESIGN_REVIEW_2 M3: "Trillion Club: Alphabet's portfolio." — the short club title frame 1 draws, never the
+    picture's longer one), then each cover row in its order, its figure the one the row draws; no explainer line
+    (DESIGN_REVIEW_2 L3: the owner's chosen shape ends on the store line)."""
+    out = compose(f13s_list_club(), SPOT_SAT)
+    assert out["opening_card"]["headline"] == "Trillion Club: Alphabet's portfolio"
+    assert out["video_build_up"] == {
+        "hook": "Trillion Club: Alphabet's portfolio.",
+        "video_script": ["Northwind: reduced by 18.1 million shares.",
+                         "Adventure Works: a new holding of 5.6 million shares.",
+                         "Woodgrove Bank: closed out a holding of 4.3 million shares."],
+        "rows": [1, 2, 3]}
+    # every caption, card, narration line and picture string is today's: only the new key was added
+    assert T.validate_package(out, record=f13s_list_club()) == []
+
+
+@pytest.mark.parametrize("name, factory, run_date", _F13_BU, ids=[s[0] for s in _F13_BU])
+def test_news_v26_every_13f_sample_builds_up_its_cover_rows(name, factory, run_date):
+    rec = factory()
+    out = compose(rec, run_date)
+    block = out["video_build_up"]
+    cover = out["opening_card"]["list"]["rows"]
+    assert 2 <= len(cover) <= onscreen.BUILD_UP_MAX_ROWS == T.F13_COVER_ROWS
+    assert onscreen.build_up_problem(block, out["opening_card"]) is None
+    assert block["rows"] == list(range(1, len(cover) + 1))                 # one line per row, no explainer
+    assert block["hook"] == T.spoken_company(out["opening_card"]["headline"]) + "."
+    for line, row in zip(block["video_script"], cover):
+        assert line.startswith(T.spoken_company(row["cells"][0]) + ": ")
+        assert T.F13_BU_LINE_WORDS[0] <= len(line.split()) <= T.F13_BU_LINE_WORDS[1]
+        figure = row["cells"][2]                                           # "+5.6M" / "−18.1M" / "+900K"
+        digits = re.sub(r"[^0-9.]", "", figure.rstrip("MK"))
+        assert digits in line.replace(",", ""), (line, figure)
+        for word in ("sold", "bought", "exited", "%", "$", "price", "trade"):
+            assert word not in line.lower(), (line, word)
+    # a record with more changes than the cover shows still reveals only the cover's rows ("+N more" on the last frame)
+    if len(rec.moves) > len(cover):
+        assert out["opening_card"]["list"]["more"].startswith(f"+{len(rec.moves) - len(cover)} more")
+    assert T.validate_package(out, record=rec) == []
+    assert T.revalidate(_jsonb(out), fact_sheet=_jsonb(sheet(rec)), run_date=run_date) == []
+
+
+@pytest.mark.parametrize("surface_kept_old", [False, True], ids=["club title", "old title kept on the cover"])
+def test_news_v26_an_all_caps_filer_is_drawn_as_written_and_spoken_as_a_word(monkeypatch, surface_kept_old):
+    """A real Trillion Club 13F filer is written in capitals ("NVIDIA"): the cover DRAWS the display name, the build-up
+    hook SPEAKS it as narration reads it ("Nvidia" — `spoken_company`; Kokoro spells "NVIDIA" letter by letter), on
+    both of `_f13_title_spoken`'s paths: the club title, and the old "…'s latest 13F" a cover keeps when no new title
+    fits. A name of four capitals or fewer ("AMD") is spoken as written. Fix round 2026-12-03: every build-up sample
+    was mixed case, so a hook filled with the display name passed every test."""
+    if surface_kept_old:
+        widths = dict(T.F13_TITLE_COLUMN_W)
+        widths["cover"] = 185                    # "PORTFOLIO" never fits: the cover keeps the old title
+        monkeypatch.setattr(T, "F13_TITLE_COLUMN_W", widths)
+    rec = berkshire(filer_name="NVIDIA", filer_symbol="NVDA")
+    out = compose(rec, TUE)
+    drawn = "NVIDIA's latest 13F" if surface_kept_old else "Trillion Club: inside NVIDIA's portfolio"
+    assert out["opening_card"]["headline"] == drawn
+    spoken = drawn.replace("NVIDIA", "Nvidia") + "."
+    assert out["video_build_up"]["hook"] == spoken and "NVIDIA" not in json.dumps(out["video_build_up"])
+    assert T.validate_package(out, record=rec) == []
+    assert T.revalidate(_jsonb(out), fact_sheet=_jsonb(sheet(rec)), run_date=TUE) == []
+    short = compose(berkshire(filer_name="AMD", filer_symbol="AMD"), TUE)
+    assert short["video_build_up"]["hook"] == short["opening_card"]["headline"] + "."
+
+
+def test_news_v26_no_other_series_composes_a_build_up():
+    for name, factory, run_date in SAMPLES:
+        if name.startswith(("f13s_", "berkshire", "pershing")):
+            continue
+        assert "video_build_up" not in compose(factory(), run_date), name
+
+
+def test_news_v26_a_build_up_that_does_not_fit_composes_none_and_the_post_still_goes(monkeypatch, caplog):
+    """A record whose build-up narration cannot fit its bounds composes NO block (INFO, the reason) — its video stays
+    today's; never a refused post."""
+    monkeypatch.setattr(T, "F13_BU_NARRATION_WORDS", (10, 12))
+    with caplog.at_level(logging.INFO, logger="app.services.marketing.news_templates"):
+        out = compose(f13s_list5(), SPOT_SAT)
+    assert "video_build_up" not in out
+    assert any("no build-up narration fits" in r.getMessage() for r in caplog.records)
+    assert T.validate_package(out, record=f13s_list5()) == []
+
+
+def test_news_v26_a_long_filer_name_and_an_amended_filing_still_build_up():
+    long_filer = "Wwwwwww Wwwwwwwww Wwwwwwww Wwwwwwww Wwwwwww Capital Partners"
+    rec = replace(f13s_list5(), filer_name=long_filer)
+    out = compose(rec, SPOT_SAT)
+    block = out.get("video_build_up")
+    if block is not None:                       # a title that does not fit its words is no block, never a refusal
+        assert T.F13_BU_HOOK_WORDS[0] <= len(block["hook"].split()) <= T.F13_BU_HOOK_WORDS[1]
+    assert T.validate_package(out, record=rec) == []
+    amended = compose(f13s_list_amended(), SPOT_THU)
+    assert amended["video_build_up"]["rows"] == [1, 2, 3]
+
+
+def _bu_tampered(out, **kw):
+    bad = copy.deepcopy(out)
+    bad["video_build_up"].update(kw)
+    return bad
+
+
+def test_news_v26_validate_refuses_a_build_up_that_breaks_a_rule():
+    rec = f13s_list5()
+    out = compose(rec, SPOT_SAT)
+    lines = out["video_build_up"]["video_script"]
+
+    def codes(o):
+        return {(v["field"], v["code"]) for v in T.validate_package(o, record=rec)}
+
+    # a line that does not speak the row it reveals
+    swapped = _bu_tampered(out, video_script=[lines[1], lines[0], lines[2]])
+    assert ("video_build_up.video_script[0]", "script_shape") in codes(swapped)
+    # the shape (rows that skip one), and a block over a series that never builds up
+    assert ("video_build_up", "script_shape") in codes(_bu_tampered(out, rows=[1, 3, 3]))
+    insider = compose(ceo_roundup(), MON)
+    insider["video_build_up"] = copy.deepcopy(out["video_build_up"])
+    assert ("video_build_up", "script_shape") in {(v["field"], v["code"])
+                                                  for v in T.validate_package(insider, record=ceo_roundup())}
+    # a word outside the bounds
+    long_line = lines[0][:-1] + " " + " ".join(["and"] * 20) + "."
+    assert ("video_build_up", "script_shape") in codes(_bu_tampered(out, video_script=[long_line, *lines[1:]]))
+
+
+@pytest.mark.parametrize("bad, ok", [
+    ("Northwind: sold 18.1 million shares.", "Northwind: reduced by 18.1 million shares."),
+    ("Northwind: exited a holding of 18.1 million shares.", "Northwind: reduced by 18.1 million shares."),
+    ("Northwind: reduced by 18.1 million shares, a 30% cut.", "Northwind: reduced by 18.1 million shares."),
+    ("Northwind: reduced by 18.1 million shares. Buy now.", "Northwind: reduced by 18.1 million shares."),
+])
+def test_news_v26_every_scan_reads_the_build_up_lines_must_reject_twins(bad, ok):
+    """The build-up lines are narrated and burned as captions: the public-string scans read them (the class-C verbs,
+    the news-banned words, %, directives) — a must-reject line beside its honest twin."""
+    rec = f13s_list5()
+    out = compose(rec, SPOT_SAT)
+    lines = out["video_build_up"]["video_script"]
+    assert lines[0] == ok
+    refused = T.validate_package(_bu_tampered(out, video_script=[bad, *lines[1:]]), record=rec)
+    assert any(v["field"].startswith("video_build_up.video_script[0]") for v in refused), refused
+    assert T.validate_package(_bu_tampered(out, video_script=[ok, *lines[1:]]), record=rec) == []
+
+
+def test_news_v26_a_person_in_a_build_up_line_is_a_placement_violation():
+    """DESIGN_REVIEW_2 L2: the build-up lines are in `_restricted_strings` (a whole video is role-only) — shown on a
+    Form 4 output carrying a hand-made block that names its person."""
+    rec = ceo_roundup()
+    out = compose(rec, MON)
+    out["video_build_up"] = {"hook": "Insiders at three companies.", "rows": [1, 2],
+                             "video_script": ["Ryan Cohen disclosed buying GameStop stock.", "Lowe's: a purchase."]}
+    found = {(v["field"], v["code"]) for v in T.validate_package(out, record=rec)}
+    assert ("video_build_up.video_script[0]", "placement") in found, found
+
+
+def test_news_v26_revalidate_catches_a_hand_edited_build_up():
+    rec = f13s_list2()
+    out = compose(rec, SPOT_SAT)
+    edited = _bu_tampered(out, hook="Fabrikam Capital's big 13F.")
+    got = {(v["field"], v["code"]) for v in T.revalidate(_jsonb(edited), fact_sheet=_jsonb(sheet(rec)),
+                                                         run_date=SPOT_SAT)}
+    assert ("video_build_up", "field_mismatch") in got
+    dropped = copy.deepcopy(out)
+    dropped.pop("video_build_up")
+    assert ("video_build_up", "field_mismatch") in {(v["field"], v["code"]) for v in T.revalidate(
+        _jsonb(dropped), fact_sheet=_jsonb(sheet(rec)), run_date=SPOT_SAT)}
+    v25 = copy.deepcopy(out)
+    v25["template_version"] = "news-v25"
+    assert [x["code"] for x in T.revalidate(v25, fact_sheet=sheet(rec), run_date=SPOT_SAT)] == ["template_changed"]

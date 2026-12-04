@@ -877,3 +877,28 @@ def test_the_canary_check_is_not_vacuous():
                  {"x": "https://images.financialmodelingprep.com/symbol/GME.png"}, {"x": "a" * 64}):
         with pytest.raises(AssertionError):
             _assert_clean({"record": {"company": {"symbol": rec.symbol}}, **leak})
+
+
+# ── news-v26 (owner decisions 2026-11-28): the 13F BUILD-UP narration carries only the record's own words ─────────────
+
+
+@pytest.mark.asyncio
+async def test_news_v26_a_13f_build_up_narration_leaks_no_canary_price_percent_or_person():
+    """The build-up lines (`video_build_up`: the cover's title spoken, one line per cover row) are composed from the
+    record alone — narrated and burned as captions, so no canary, no price, no % move and no person may reach them."""
+    from app.services.marketing import news_templates as NT
+
+    whales = [T.whale(T.SOROS, "Soros Fund Management", name="George ZQXWHALEPERSON",
+                      avatar_url="https://zqx.example/ZQXAVATAR.png", description="ZQXWHALEDESC",
+                      portfolio_value=9191919191919.0)]
+    fmp = T.FakeFMP(profiles=_thirteen_f_profiles(), extracts=_canary_book(T.SOROS), dates={T.SOROS: T.DATES_Q3_Q2})
+    got = await A.candidates("thirteen_f_spotlight", run_date=T.RUN, exclude=frozenset(), limit=5,
+                             deadline=time.monotonic() + 60.0,
+                             deps=A.NewsDeps(fmp=fmp, sb=T.FakeSB({"whales": whales}), actions=T.SplitActions()))
+    (rec,) = got.records
+    out = NT.compose(rec, run_date=T.RUN, store_state="live", allow_x_url=False)
+    block = out["video_build_up"]
+    assert block["rows"] and len(block["video_script"]) == len(out["opening_card"]["list"]["rows"])  # anti-vacuity
+    _assert_clean(block)
+    text = " ".join([block["hook"], *block["video_script"]])
+    assert "$" not in text and "%" not in text and "George" not in text and "price" not in text.lower()

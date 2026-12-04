@@ -171,6 +171,7 @@ from app.services.marketing.script_service import (  # noqa: E402
     IMAGE_FALLBACK_KEY,
     MarketingScriptService,
     _art_day_surfaces,
+    end_card_cta,
     image_platforms_setting,
     lead_company,
     lead_keys,
@@ -1039,7 +1040,21 @@ def post_markdown(stored: Dict[str, Any], *, series: str, ref: str, run_date: da
         lines.append(f"{i}. 🔊 {text}")
         if card:
             lines.append(f"   🟦 **{card.get('title', '')}** — {card.get('body', '')}")
-    lines += ["", f"_Last card:_ {stored.get('disclaimer_card')}", "", "## Post image", ""]
+    # news-v26 (owner decisions 2026-11-28): what a `video_v3` worker narrates and draws instead, when frozen
+    block = stored.get("video_build_up")
+    if "build_up" in features and isinstance(block, dict):
+        lines += ["", "**Build-up narration (frozen: the cover's list, one row per line):**", "",
+                  f"0. 🔊 {block.get('hook')}  — frame: the title and row 1"]
+        for i, (text, rows) in enumerate(zip(block.get("video_script") or [], block.get("rows") or []), 1):
+            lines.append(f"{i}. 🔊 {text}  — frame: rows 1-{rows}")
+    end = stored.get("end_card")
+    # the CTA the last screen draws for the worker holding the run (today's: video_v3 — owner 2026-12-03, "Download …"
+    # on a live day)
+    cta = end_card_cta(stored, video_v3=True)
+    if "short_end" in features and isinstance(end, dict):
+        lines += ["", f"_End card:_ “{cta}”{' with the download icon' if end.get('icon') else ''}, then "
+                      f"{end.get('note')} / {end.get('date')} · 🔊 {end.get('voice') or '(no spoken line)'}"]
+    lines += ["", f"_Last card:_ {stored.get('disclaimer_card')} · “{cta}”", "", "## Post image", ""]
     spec = stored.get("image_spec")
     lines += ["```json", json.dumps(spec, indent=1, ensure_ascii=False)[:4000], "```",
               f"_Footer:_ {stored.get('image_footer')}", "", "## Captions", ""]

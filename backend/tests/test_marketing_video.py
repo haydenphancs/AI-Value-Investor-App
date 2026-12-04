@@ -1350,7 +1350,8 @@ def test_the_push_in_anchor_is_the_text_zones_centre_and_keeps_card_text_above_t
     assert 1.0 < z <= 1.05 and vid.PUSH_IN_FRAMES == 45 and vid.PUSH_IN_UPSCALE >= 2
     # the pipeline version names the push-in's parameters (they change the bytes)
     assert f"push{z:g}x{vid.PUSH_IN_FRAMES}up{vid.PUSH_IN_UPSCALE}" in vid.VIDEO_RENDER_VERSION
-    assert vid.VIDEO_RENDER_VERSION.endswith("/v2")
+    # v3 (news-v26): the end card may start at the spoken store line; the build-up's one-frame-per-line timeline
+    assert vid.VIDEO_RENDER_VERSION.endswith("/v3")
 
 
 def test_the_render_leaves_the_hook_captions_out_only_under_a_hook_card(monkeypatch, tmp_path):
@@ -1606,3 +1607,208 @@ def test_a_real_template_video_opens_on_its_art_cover(tmp_path):
     assert not all(abs(g - c) <= 6 for g, c in zip(rgb(frames["plain"], *probe_xy), (200, 30, 30)))  # no art there
     for name, frame in frames.items():          # the top corner stays dark on either cover (the scrim over the art)
         assert max(frame[(20 * w + 20) * 3:(20 * w + 20) * 3 + 3]) < 60, name
+
+
+# ── news-v26 (owner decisions 2026-11-28): the end card at the spoken store line; the 13F build-up's frames ─────────
+#
+# "AI only read "Download Caydex on the App Store" only" — the store line is the narration's LAST line, spoken OVER the
+# end card: `timeline(end_line=)` starts the end card at its first word (E) and `end_card_tail` keeps the card on screen
+# ≥ DISCLAIMER_CARD_SECONDS in all and ≥ END_CARD_HOLD_SECONDS after the line. "first, it show the title and the first
+# row … then add one more row": `build_up_timeline` gives each frame EXACTLY its narration line (DESIGN_REVIEW_1 R1-7),
+# refusing instead of regrouping.
+
+
+def test_news_v26_the_end_card_tail_rule():
+    assert vid.END_CARD_HOLD_SECONDS == 1.5
+    assert vid.end_card_tail(20.0, 18.0, card_seconds=4.0) == 2.0            # 2 s line → on screen 4 s in all
+    assert vid.end_card_tail(20.0, 17.0, card_seconds=4.0) == 1.5            # 3 s line → 1.5 s after its last word
+    assert vid.end_card_tail(20.0, 19.9, card_seconds=4.0) == pytest.approx(3.9)
+    for d, e in ((20.0, 20.0), (20.0, 0.0), (20.0, 21.0), (0.0, -1.0), (float("nan"), 1.0), (20.0, True)):
+        with pytest.raises(ValueError):
+            vid.end_card_tail(d, e, card_seconds=4.0)
+    # the end card's whole screen time is never under the disclaimer card's, nor its tail past 4 s
+    for line in (0.5, 1.0, 2.0, 2.5, 3.0, 6.0):
+        tail = vid.end_card_tail(30.0, 30.0 - line, card_seconds=4.0)
+        assert line + tail >= 4.0 and 1.5 <= tail <= 4.0
+
+
+@pytest.mark.parametrize("hook_card", [False, True])
+def test_news_v26_without_an_end_line_the_timeline_is_todays(hook_card):
+    rnd = random.Random(2611)
+    for _ in range(200):
+        lines = rnd.randint(1, 8)
+        starts = sorted(round(rnd.uniform(0.05, 30.0), 3) for _ in range(lines))
+        starts = [0.0] + [s for i, s in enumerate(starts) if i == 0 or s > starts[i - 1]]
+        narration = starts[-1] + rnd.uniform(0.7, 4.0)
+        n = rnd.randint(2, 9)
+        words = _table(starts)
+        assert (vid.timeline(words, n, narration, 4.0, hook_card=hook_card)
+                == vid.timeline(words, n, narration, 4.0, hook_card=hook_card, end_line=None))
+
+
+@pytest.mark.parametrize("hook_card, n_cards", [(False, 4), (True, 6)])
+def test_news_v26_the_end_card_starts_at_the_store_line(hook_card, n_cards):
+    starts = [0.0, 3.1, 8.4, 13.9, 19.2, 24.8]          # hook + lines 1..4 + the store line (5)
+    narration, end_line = 27.0, 5
+    words = _table(starts)
+    tail = vid.end_card_tail(narration, 24.8, card_seconds=4.0)
+    segs = vid.timeline(words, n_cards, narration, tail, hook_card=hook_card, end_line=end_line)
+    assert segs[-1] == S(n_cards - 1, 24.8, narration + tail)               # the end card from the line's first word
+    assert segs[-2].end == 24.8 and segs[0].start == 0.0
+    for a, b in zip(segs, segs[1:]):
+        assert a.end == b.start
+    content = segs[:-1]
+    assert all(s.end - s.start >= vid.MIN_SEGMENT_SECONDS for s in content)
+    # the content cards share the time BEFORE the line exactly as today's timeline shares D (E in its place)
+    today = vid.timeline(_table(starts[:-1]), n_cards, 24.8, tail, hook_card=hook_card)
+    assert [(s.card, s.start, s.end) for s in today[:-1]] == [(s.card, s.start, s.end) for s in content]
+    assert vid._check_segments(segs)                                        # renderable
+
+
+def test_news_v26_a_short_content_still_keeps_the_minimum_and_drops_trailing_cards():
+    starts = [0.0, 0.8, 1.6, 2.5]                        # hook, 2 lines, the store line at 2.5 s
+    segs = vid.timeline(_table(starts), 4, 4.5, 2.0, hook_card=False, end_line=3)
+    assert segs[-1] == S(3, 2.5, 6.5)
+    assert all(s.end - s.start >= vid.MIN_SEGMENT_SECONDS for s in segs[:-1])
+
+
+@pytest.mark.parametrize("end_line, match", [(2, "not the narration's last line"), (9, "has no words"),
+                                             (0, "int >= 1"), (True, "int >= 1"), ("3", "int >= 1")])
+def test_news_v26_the_end_line_must_be_the_last_line_with_words(end_line, match):
+    with pytest.raises(ValueError, match=match):
+        vid.timeline(_table([0.0, 1.5, 3.0, 4.5]), 4, 6.0, 2.0, hook_card=False, end_line=end_line)
+
+
+def test_news_v26_the_build_up_gives_each_frame_exactly_its_line():
+    starts = [0.0, 2.3, 5.0, 7.6, 10.1]                  # the title, three row lines, the store line
+    narration = 12.0
+    words = _table(starts)
+    tail = vid.end_card_tail(narration, 10.1, card_seconds=4.0)
+    segs = vid.build_up_timeline(words, [1, 2, 3], narration, tail, end_line=4)
+    # frame 1 over the title AND row 1's line; frame 2 from row 2's line; frame 3 from row 3's; the end card from
+    # the store line
+    assert segs == [S(0, 0.0, 5.0), S(1, 5.0, 7.6), S(2, 7.6, 10.1), S(3, 10.1, narration + tail)]
+    assert vid._check_segments(segs)
+    # without the store line: the last frame to D, the end card's tail after it
+    segs = vid.build_up_timeline(_table(starts[:-1]), [1, 2, 3], 10.0, 4.0)
+    assert segs == [S(0, 0.0, 5.0), S(1, 5.0, 7.6), S(2, 7.6, 10.0), S(3, 10.0, 14.0)]
+    # an explainer line on the full frame (a 0-step): frame 3 stays over it
+    segs = vid.build_up_timeline(_table([0.0, 2.3, 5.0, 7.6, 10.1]), [1, 2, 3, 3], 13.0, 4.0)
+    assert segs == [S(0, 0.0, 5.0), S(1, 5.0, 7.6), S(2, 7.6, 13.0), S(3, 13.0, 17.0)]
+    # two rows
+    assert vid.build_up_timeline(_table([0.0, 2.0, 4.5]), [1, 2], 7.0, 4.0) == [S(0, 0.0, 4.5), S(1, 4.5, 7.0),
+                                                                                  S(2, 7.0, 11.0)]
+
+
+@pytest.mark.parametrize("starts, rows, narration, end_line, match", [
+    ([0.0, 2.3, 5.0, 5.7], [1, 2, 3], 10.0, None, "on screen 700 ms"),          # row 2's line is 0.7 s: refused
+    ([0.0, 2.3, 5.0, 7.6, 9.0], [1, 2, 3], 10.0, None, "not the hook and the build-up's 3"),
+    ([0.0, 2.3, 5.0], [1, 2, 3], 7.0, None, "not the hook and the build-up's 3"),
+    ([0.0, 2.3, 5.0, 7.6], [2, 3, 3], 10.0, None, "one row per step"),
+    ([0.0, 2.3, 5.0, 7.6], [1, 3, 3], 10.0, None, "one row per step"),
+    ([0.0, 2.3, 5.0, 7.6], [], 10.0, None, "non-empty"),
+    ([0.0, 2.3, 5.0, 7.6, 9.0], [1, 2, 3], 10.0, 3, "not the narration's last line"),
+    ([0.0, 2.3, 5.0, 7.6, 8.1], [1, 2, 3], 10.0, 4, "on screen 500 ms"),        # the last frame squeezed by the line
+])
+def test_news_v26_the_build_up_refuses_instead_of_regrouping(starts, rows, narration, end_line, match):
+    with pytest.raises(ValueError, match=match):
+        vid.build_up_timeline(_table(starts), rows, narration, 4.0, end_line=end_line)
+
+
+def test_news_v26_the_argv_still_pads_and_never_cuts_with_an_end_line():
+    segs = vid.timeline(_table([0.0, 2.3, 5.0, 7.6, 10.1]), 4, 12.0, 2.0, hook_card=False, end_line=4)
+    argv = _argv(segs)
+    graph = _graph(argv)
+    total = segs[-1].end
+    assert "-shortest" not in argv and "shortest" not in graph and "-loop" not in argv
+    assert f"apad=whole_dur={total:.3f}" in graph and _opt(argv, "-t") == f"{total:.3f}"
+
+
+def test_news_v26_render_video_probes_the_narration_against_its_own_length(monkeypatch, tmp_path):
+    """With the end card starting at the store line, the narration (D) runs PAST the last segment's start (E): the
+    probe is compared with `narration_seconds`, never with E — and without it (every video before news-v26) with the
+    last segment's start, as before."""
+    segs = [S(0, 0.0, 1.5), S(1, 1.5, 4.0)]                  # the end card from 1.5 s; the narration lasts 2.0 s
+    kw = _workdir(tmp_path, segs)
+    calls = _fake_render(monkeypatch, tmp_path, out_bytes=_MOOV_FIRST, out_probe=_good_probe(duration=4.0))
+    data, _probe = vid.render_video(**kw, narration_seconds=2.0)
+    assert data == _MOOV_FIRST and calls[0] == "narration.m4a"
+    with pytest.raises(vid.RenderFailed, match="was built for at 1.500s|narration is 2.000s"):
+        vid.render_video(**kw, narration_seconds=1.5)
+    with pytest.raises(vid.RenderFailed, match="starts the closing card at 1.500s"):
+        vid.render_video(**kw)                                # today's comparison: 2.0 vs the end card's 1.5 → refused
+
+
+def test_news_v26_produce_video_passes_the_new_keywords_only_when_in_play(monkeypatch, tmp_path):
+    """render.produce_video: no build-up rows and no store line → today's timeline call and today's render call,
+    keyword for keyword; a store line → `end_line` and the narration's length to the probe; the build-up's rows →
+    `build_up_timeline`."""
+    from marketing import cards
+    from marketing import render as rd
+
+    seen = []
+
+    def fake_render(**kw):
+        seen.append(kw)
+        return b"mp4", vid.ProbeResult(duration=kw["segments"][-1].end)
+
+    monkeypatch.setattr(vid, "render_video", fake_render)
+    words = [W("Hello", 0.2, 0.6, 0), W("there.", 0.7, 1.1, 0), W("Line", 1.4, 1.8, 1), W("one.", 1.9, 2.4, 1),
+             W("Line", 3.0, 3.4, 2), W("two.", 3.5, 4.0, 2), W("Download", 4.4, 4.9, 3), W("it.", 5.0, 5.6, 3)]
+    kw = dict(words=words, narration_seconds=6.0, audio_file="a.m4a", fonts_dir=str(_FONT.parent), logo_path=None,
+              threads=2, heartbeat=None, run_id="r", max_seconds=75.0, layout_engine="basic")
+    end = cards.CardSpec("end", cta=cards.CTA, body="Educational, impersonal information — not investment advice.",
+                         label="Nov 28, 2026")
+    (tmp_path / "a").mkdir()
+    rd.produce_video(workdir=tmp_path / "a", specs=_lesson_specs(2)[:-1] + [end], **kw, end_line=3)
+    assert seen[-1]["narration_seconds"] == 6.0 and seen[-1]["segments"][-1].start == 4.4
+    assert seen[-1]["segments"][-1].end == pytest.approx(6.0 + vid.end_card_tail(6.0, 4.4, card_seconds=4.0))
+    (tmp_path / "b").mkdir()
+    rd.produce_video(workdir=tmp_path / "b", specs=_lesson_specs(3), words=words[:6], narration_seconds=4.2,
+                     **{k: v for k, v in kw.items() if k not in ("words", "narration_seconds")})
+    assert "narration_seconds" not in seen[-1] and seen[-1]["segments"][-1].start == 4.2
+    frames = [cards.CardSpec("frame", badge="13F FILING", title="Trillion Club: Alphabet's portfolio",
+                             logos=(cards.LogoArt("GOOGL", "Alphabet"),)) for _ in range(2)]
+    (tmp_path / "c").mkdir()
+    with pytest.raises(ValueError, match="build_up_rows"):        # rows that are not the frames + the end card
+        rd.produce_video(workdir=tmp_path / "c", specs=frames + [end], **kw, build_up_rows=[1, 2, 3], end_line=3)
+    rd.produce_video(workdir=tmp_path / "c", specs=frames + [end], **kw, build_up_rows=[1, 2], end_line=3)
+    assert [(s.card, s.start) for s in seen[-1]["segments"]] == [(0, 0.0), (1, 3.0), (2, 4.4)]
+
+
+@_needs_render_ffmpeg
+def test_news_v26_a_real_build_up_render_reveals_one_frame_per_line_and_ends_at_the_store_line(tmp_path):
+    """Through the real ffmpeg + libass (the production-like image): frame 1 over the title and row 1's line, frame 2
+    from row 2's line, frame 3 from row 3's, the END card from the store line's first word — while the narration
+    still runs — the audio padded to D + tail (never `-shortest`), CFR 30, and bit-exact."""
+    colours = {0: (30, 35, 48), 1: (59, 130, 246), 2: (200, 200, 200), 3: (246, 196, 69)}
+    for i, c in colours.items():
+        _png(tmp_path / f"card{i:02d}.png", colour=c)
+    narration = 8.6
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    f"sine=frequency=440:sample_rate=48000:duration={narration}", "-ac", "2", "-c:a", "aac",
+                    "-b:a", "160k", "-fflags", "+bitexact", "-flags:a", "+bitexact",
+                    str(tmp_path / "narration.m4a")], check=True, capture_output=True, timeout=30)
+    words = [W("Trillion", 0.0, 0.5, 0), W("Club.", 0.5, 1.0, 0), W("Qualcomm:", 1.3, 1.9, 1), W("new.", 1.9, 2.5, 1),
+             W("Ethos:", 2.8, 3.4, 2), W("reduced.", 3.4, 4.3, 2), W("GitLab:", 4.6, 5.2, 3), W("closed.", 5.2, 6.1, 3),
+             W("Download", 6.4, 7.0, 4), W("Caydex.", 7.0, 8.6, 4)]
+    (tmp_path / "captions.ass").write_text(cap.build_ass(words), encoding="utf-8")
+    (tmp_path / "fonts").mkdir()
+    shutil.copyfile(_FONT, tmp_path / "fonts" / "Inter-Bold.ttf")
+    tail = vid.end_card_tail(narration, 6.4, card_seconds=4.0)
+    segs = vid.build_up_timeline(words, [1, 2, 3], narration, tail, end_line=4)
+    assert segs == [S(0, 0.0, 2.8), S(1, 2.8, 4.6), S(2, 4.6, 6.4), S(3, 6.4, narration + tail)]
+    total = narration + tail
+    kw = dict(workdir=str(tmp_path), card_files=[f"card{s.card:02d}.png" for s in segs], segments=segs,
+              audio_file="narration.m4a", ass_file="captions.ass", fonts_dir="fonts", threads=2,
+              run_id="bu", max_seconds=75.0, narration_seconds=narration)
+    data, probe = vid.render_video(**kw)
+    vid.check_probe(probe, expected_seconds=total, max_seconds=75.0, max_bytes=10 ** 9)
+    assert probe.r_frame_rate == "30/1" and probe.avg_frame_rate == "30/1"
+    assert total - 1.0 / vid.FPS <= probe.duration <= total + vid.CONTAINER_SLACK_SECONDS
+    for at, colour in ((0.5, colours[0]), (2.5, colours[0]), (3.5, colours[1]), (5.5, colours[2]),
+                       (7.0, colours[3]), (total - 0.3, colours[3])):
+        got = _pixel(tmp_path / "video.mp4", at)
+        assert all(abs(g - c) <= 6 for g, c in zip(got, colour)), (at, tuple(got), colour)
+    again, _ = vid.render_video(**{**kw, "out_file": "video2.mp4"})
+    assert again == data

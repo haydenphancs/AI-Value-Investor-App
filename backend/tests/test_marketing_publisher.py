@@ -2332,8 +2332,9 @@ async def test_the_composed_captions_open_exactly_the_link_bearing_campaigns(env
     facebook, linkedin and threads carry their own /go link and open their window; TikTok and Instagram
     say "Link in bio."; X opens one only when its caption was composed with allow_x_url. YouTube's
     description carries NO link since Batch 1 (owner decision 6, 2026-10-15: "Search Caydex on the App
-    Store." replaced the untappable link, and only while the app is on the store), so it opens none. The
-    value line's store state changes nothing else."""
+    Store." replaced the untappable link, and only while the app is on the store — on a LIVE day "Download
+    Caydex on the App Store." since news-v26 slice 4, 2026-12-03), so it opens none. The value line's store
+    state changes nothing else."""
     for platform in ("tiktok", "youtube", "instagram", "facebook", "threads", "linkedin"):
         _up_adapter(env, monkeypatch, platform)
     for platform in post_copy.PLATFORMS:
@@ -2342,7 +2343,10 @@ async def test_the_composed_captions_open_exactly_the_link_bearing_campaigns(env
         env.seed(platform=platform, caption=composed.caption, title=composed.title)
         if platform == "youtube":
             assert "/go/" not in composed.caption and not post_copy.carries_go_link("youtube", composed.caption)
-            assert (post_copy.SEARCH_LINE in composed.caption) is (store_state in ("preorder", "live"))
+            line = post_copy.store_line(store_state)
+            assert (line is not None and line in composed.caption) is (store_state in ("preorder", "live"))
+            assert (post_copy.DOWNLOAD_LINE in composed.caption) is (store_state == "live")
+            assert (post_copy.SEARCH_LINE in composed.caption) is (store_state == "preorder")
     t0 = time.time()
     counters = await pub.publish_cycle()
     t1 = time.time()

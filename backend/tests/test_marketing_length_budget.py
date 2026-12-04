@@ -397,9 +397,10 @@ def test_the_store_state_reaches_the_x_ask():
     chars = {s: wp.caption_target("x", post_copy.body_budget("x", item.category, RUN_DATE, store_state=s))[1]
              for s in STATES}
     # The longest line (preorder) leaves the least room, the shortest (the claim-free prelaunch line,
-    # 2026-10-07) the most. By hand: int(budget × 0.75) of foundation's 162 / 133 / 143.
+    # 2026-10-07) the most. By hand: int(budget × 0.75) of foundation's 149 / 120 / 130 (news-v26: the one-sentence
+    # disclaimer is 13 characters longer than the old short one; 162 / 133 / 143 before).
     assert chars["preorder"] < chars["live"] < chars["prelaunch"], chars
-    assert chars == {"prelaunch": 121, "preorder": 99, "live": 107}
+    assert chars == {"prelaunch": 111, "preorder": 90, "live": 97}
     asks = {s: _spec_line(wp._output_spec(item, RUN_DATE, False, store_state=s), "  - x:") for s in STATES}
     assert len(set(asks.values())) == len(STATES)
     # No state = prelaunch, and anything unknown is prelaunch too (the line that claims least).
@@ -433,7 +434,9 @@ def test_every_items_prompts_ask_for_its_own_categorys_budgets_in_the_runs_state
 
 
 def test_the_value_line_leaves_x_and_bluesky_a_usable_ask():
-    """The value line eats ~65 characters of X's and Bluesky's budget; the asks must stay usable."""
+    """The value line eats ~65 characters of X's and Bluesky's budget; the asks must stay usable. news-v26 (owner
+    2026-11-28): the one-sentence disclaimer takes 13 more — production's LIVE state keeps every ask at 13 words or more;
+    the unused pre-order state's Bluesky ask falls to 11 (12 before) and its X ask to 12 (14 before)."""
     cats = sorted({content_pool.get_item(k).category for k in content_pool.eligible_keys()})
     assert len(cats) >= 5
     asks = {}
@@ -442,9 +445,9 @@ def test_the_value_line_leaves_x_and_bluesky_a_usable_ask():
             for f in ("x", "bluesky"):
                 words, _chars = wp.caption_target(f, post_copy.body_budget(f, cat, RUN_DATE, store_state=state))
                 asks[(f, cat, state)] = words
-                assert words >= 12, (f, cat, state, words)
-    assert min(v for (f, _c, _s), v in asks.items() if f == "bluesky") == 13   # preorder
-    assert min(v for (f, _c, _s), v in asks.items() if f == "x") == 14         # mastery, preorder
+                assert words >= (11 if state == post_copy.STORE_PREORDER else 13), (f, cat, state, words)
+    assert min(v for (f, _c, _s), v in asks.items() if f == "bluesky") == 11   # analysis, preorder
+    assert min(v for (f, _c, _s), v in asks.items() if f == "x") == 12         # mastery, preorder
 
 
 # ── repair details: the hard limit and the cut, once ──────────────────────────────────────────
@@ -594,8 +597,9 @@ def test_validation_uses_the_runs_store_state_budget(tight, loose):
     """One X body, two store states: it fits the looser state's budget and is too long for the
     tighter one — so the validator really enforces the state it was given, not a default."""
     budget = {s: post_copy.body_budget("x", _item().category, RUN_DATE, store_state=s) for s in STATES}
-    # foundation, by hand: 280 − (hashtag + 2 + line + 2 + 60); lines 40 / 69 / 59 (prelaunch 280 − 118)
-    assert budget == {"prelaunch": 162, "preorder": 133, "live": 143}
+    # foundation, by hand: 280 − (hashtag + 2 + line + 2 + 73: news-v26's one-sentence disclaimer, 60 before); lines
+    # 40 / 69 / 59 (prelaunch 280 − 131)
+    assert budget == {"prelaunch": 149, "preorder": 120, "live": 130}
     body = _x_body_between(budget[tight], budget[loose])
     n = post_copy.measured_length("x", body)
 

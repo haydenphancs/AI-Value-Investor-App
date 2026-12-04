@@ -372,10 +372,12 @@ def test_the_script_read_back_declares_art_as_an_optional_object():
 def test_post_art_is_a_known_capability_appended_last_and_never_dropped(caplog):
     import logging
 
-    assert sch.WORKER_CAPABILITY_POST_ART == "post_art" and sch.WORKER_CAPABILITIES[-3] == "post_art"
-    assert sch.WORKER_CAPABILITIES[-2] == sch.WORKER_CAPABILITY_LOOK_V23 == "look_v23"   # news-v23, appended after it
+    assert sch.WORKER_CAPABILITY_POST_ART == "post_art" and sch.WORKER_CAPABILITIES[-4] == "post_art"
+    assert sch.WORKER_CAPABILITIES[-3] == sch.WORKER_CAPABILITY_LOOK_V23 == "look_v23"   # news-v23, appended after it
     # news-v23 phase 3 (the weekly theme post's angles), appended after that
-    assert sch.WORKER_CAPABILITIES[-1] == sch.WORKER_CAPABILITY_THEME_ANGLES == "theme_angles"
+    assert sch.WORKER_CAPABILITIES[-2] == sch.WORKER_CAPABILITY_THEME_ANGLES == "theme_angles"
+    # news-v26 (2026-11-28: the 13F build-up and the short end card), the ninth, appended LAST
+    assert sch.WORKER_CAPABILITIES[-1] == sch.WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
     assert sch.POST_METADATA_ART == "art"
     body = {"run_date": "2026-11-17", "worker_version": "c", "claim_nonce": "ab" * 16,
             "capabilities": list(sch.WORKER_CAPABILITIES)}
@@ -384,3 +386,33 @@ def test_post_art_is_a_known_capability_appended_last_and_never_dropped(caplog):
     assert not [r for r in caplog.records if "does not know" in r.getMessage()]
     # the claim's bound still holds every capability this web knows
     assert len(sch.WORKER_CAPABILITIES) <= sch.RunClaimRequest.model_fields["capabilities"].metadata[0].max_length
+
+
+
+# ── news-v26 (owner decisions 2026-11-28): the read-back's two new blocks ─────────────────────────────────────────────
+
+
+def test_news_v26_the_worker_script_declares_build_up_and_end_card():
+    """Pydantic DROPS undeclared keys from a response model: both blocks are declared, default None (absent from an
+    older web's read-back, None on every read-back without their feature)."""
+    base = {"hook": "h", "video_script": ["l"], "cards": [], "carousel_slides": [], "disclaimer_card": "d"}
+    assert sch.WorkerScript.model_validate(base).build_up is None
+    assert sch.WorkerScript.model_validate(base).end_card is None
+    block = {"hook": "Trillion Club: Alphabet's portfolio.", "video_script": ["Qualcomm: a new holding of 3 million "
+                                                                              "shares.", "GitLab: closed out it."],
+             "rows": [1, 2]}
+    end = {"note": "Educational, impersonal information — not investment advice.", "date": "Nov 28, 2026",
+           "voice": "Download Caydex on the App Store.", "icon": True}
+    got = json.loads(sch.WorkerScript.model_validate({**base, "build_up": block, "end_card": end}).model_dump_json())
+    assert got["build_up"] == block and got["end_card"] == end
+
+
+def test_news_v26_an_older_web_drops_the_ninth_capability_with_a_warning_and_this_one_keeps_it(caplog):
+    import logging
+
+    body = {"run_date": "2026-11-28", "worker_version": "v3", "claim_nonce": "ab" * 16,
+            "capabilities": [*sch.WORKER_CAPABILITIES, "video_v4"]}
+    with caplog.at_level(logging.WARNING):
+        got = sch.RunClaimRequest.model_validate(body).capabilities
+    assert "video_v3" in got and "video_v4" not in got
+    assert [r for r in caplog.records if "video_v4" in r.getMessage()]

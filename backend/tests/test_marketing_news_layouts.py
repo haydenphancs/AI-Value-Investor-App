@@ -6974,3 +6974,156 @@ def test_v25_the_basic_engine_alone_would_have_allowed_six_lines():
     fails = _v25_fails(7, "basic")
     assert fails and all(surface == "cover" for _b, _c, surface in fails)
     assert {b for b, _c, _s in fails} <= {"n8_listed", "roundup_listed", "n2_listed"}
+
+
+# ── news-v26 (owner decisions 2026-11-28): the 13F BUILD-UP's frames ────────────────────────────────────────────────
+#
+# "first, it show the title and the first row … keep the title and everything with the first row, then add one more
+# row … then, add one more row and so on." A frame (`nl.cover_frame`) is the FULL cover — every size, the step and every
+# position computed from all its rows and its "+N more" line — with the rows it does not reveal yet left out (and "+N
+# more" until the last frame). So the static parts never move between frames: only the new row appears. Laid out here
+# on every composed 13F record of `_F13L_OUTPUTS` (the real samples and the widest records the templates compose) on
+# both engines (raqm in the production-like image).
+
+
+import dataclasses  # noqa: E402
+
+
+def _frame_walk(spec: Dict[str, Any], k: int, logos) -> List[Any]:
+    """The walk of `spec` cut to its first k list rows, "+N more" only at k == its rows — what frame k draws."""
+    sec = dict(spec["sections"][0])
+    n = len(sec["rows"])
+    sec["rows"] = list(sec["rows"][:k])
+    if k < n:
+        sec.pop("more", None)
+    return nl.walk(dict(spec, sections=[sec]), logos)
+
+
+@pytest.mark.parametrize("engine", _F13_ENGINES)
+@pytest.mark.parametrize("name", sorted(_F13L_OUTPUTS))
+def test_news_v26_every_13f_cover_frame_reveals_its_rows_on_the_covers_own_layout(engine, name):
+    out = _F13L_OUTPUTS[name]
+    spec, full = _f13l_cover(out, engine)
+    assert spec.image is not None and full.step <= _F13L_CEILING
+    rows = spec.image.spec["sections"][0]["rows"]
+    n = len(rows)
+    assert 2 <= n <= cards.BUILD_UP_MAX_ROWS                                   # the build-up reveals the cover's rows
+    more = spec.image.spec["sections"][0].get("more")
+    full_lines = {(ln.field, ln.text, ln.x, ln.y, ln.ink) for ln in full.lines}
+    undrawn = ("header.name",) if "header" in spec.image.spec else ()
+    for k in range(1, n + 1):
+        frame = nl.cover_frame(spec.image, k)
+        # what frame k DECLARES is exactly what it draws: the cover's walk cut to its first k rows
+        assert list(frame.strings) == nl._strings(_frame_walk(spec.image.spec, k, spec.image.logos), spec.image.logos,
+                                                  every_name=False), (name, k)
+        layout = nl.layout_data_card(frame, font_path=FONT, layout_engine=engine, cover=True)
+        assert layout.step == full.step, (name, k)                            # the full cover's step: nothing resizes
+        _assert_draws_exactly_its_strings(frame, layout, undrawn=undrawn,
+                                          items=_frame_walk(spec.image.spec, k, spec.image.logos))
+        # every element of the frame IS the full cover's, at the same place — only later rows are missing
+        lines = {(ln.field, ln.text, ln.x, ln.y, ln.ink) for ln in layout.lines}
+        assert lines <= full_lines, (name, k)
+        assert set(layout.rects) <= set(full.rects) and set(layout.discs) <= set(full.discs)
+        hidden = [ln for ln in full.lines if (ln.field, ln.text, ln.x, ln.y, ln.ink) not in lines]
+        for ln in hidden:
+            assert (ln.field.startswith(tuple(f"sections[0].rows[{j}]" for j in range(k, n)))
+                    or ln.field == "sections[0].more" or look.is_logo_standin(ln.field)), (name, k, ln.field)
+        drew_more = any(ln.field == "sections[0].more" for ln in layout.lines)
+        assert drew_more is (k == n and more is not None), (name, k)
+        content = [ln for ln in layout.lines if ln.field not in ("brand", "kicker", "footer")
+                   and not look.is_logo_standin(ln.field)]
+        assert max(ln.ink[3] for ln in content) <= cards.CAPTION_BAND_Y[0], (name, k)
+        assert set(frame.strings) <= set(spec.image.strings)
+    last = nl.cover_frame(spec.image, n)
+    assert list(last.strings) == list(spec.image.strings)                    # the last frame IS the cover
+    assert {(ln.field, ln.text, ln.x, ln.y, ln.ink) for ln in nl.layout_data_card(
+        last, font_path=FONT, layout_engine=engine, cover=True).lines} == full_lines
+
+
+def test_news_v26_a_frame_is_cut_only_from_a_13f_list_cover():
+    out = _F13L_OUTPUTS["f13s_list_club"]
+    spec, _full = _f13l_cover(out)
+    with pytest.raises(ValueError, match="k must be"):
+        nl.cover_frame(spec.image, 0)
+    with pytest.raises(ValueError, match="k must be"):
+        nl.cover_frame(spec.image, len(spec.image.spec["sections"][0]["rows"]) + 1)
+    with pytest.raises(ValueError, match="k must be"):
+        nl.cover_frame(spec.image, True)
+    with pytest.raises(ValueError, match="13F LIST cover"):
+        nl.cover_frame(nl.cover_frame(spec.image, 1), 1)                       # a frame is never re-cut
+    picture = _composed_image(out)                                             # the picture, not a cover
+    with pytest.raises(ValueError, match="13F LIST cover"):
+        nl.cover_frame(picture, 1)
+    # a frame of any other placer is contract drift, never a silently full picture
+    forged = dataclasses.replace(_composed_image(_F13L_OUTPUTS["f13s_list_club"]), reveal=1)
+    with pytest.raises(ValueError, match="13F list cover"):
+        nl.layout_data_card(forged, font_path=FONT, layout_engine="basic", cover=True)
+    rows_image = _image(_rows_spec(4), _table())
+    with pytest.raises(ValueError):
+        nl._place(dataclasses.replace(rows_image, reveal=1), 0, FONT, "basic")
+    assert nl.full_frame(spec.image) and not nl.full_frame(nl.cover_frame(spec.image, 1))
+
+
+def test_news_v26_page_drop_forgets_exactly_its_ranges():
+    page = look.Page(look.VIDEO_FRAME, 0, FONT, "basic")
+    page.rect((0, 0, 10, 10), 0, look.CARD)
+    a = page.mark()
+    page.rect((0, 20, 10, 30), 0, look.CARD)
+    page.line("x", "one", 30, 100, 300, "la", look.WHITE, (0, 0, 1080, 1920))
+    b = page.mark()
+    page.rect((0, 40, 10, 50), 0, look.CARD)
+    c = page.mark()
+    page.ellipse((0, 60, 10, 70), look.GOLD)
+    d = page.mark()
+    page.drop([(c, d), (a, b)])
+    assert [r.box for r in page.rects] == [(0, 0, 10, 10), (0, 40, 10, 50)] and page.lines == [] and page.ellipses == []
+    with pytest.raises(ValueError, match="overlap"):
+        page.drop([((0, 0, 0, 0, 0, 0), (1, 2, 0, 0, 0, 0)), ((0, 1, 0, 0, 0, 0), (0, 2, 0, 0, 0, 0))])
+
+
+#: The MEASUREMENT behind BUILD_UP_MAX_ROWS = 3 (DESIGN §1.2): three rows fit above the burned captions for every record
+#: shape on both engines (the test above); FOUR fit the widest unlisted roundup only under the basic engine — under raqm
+#: (production) its four-row cover does not fit at all, so a build-up that revealed four would fall back to plain frames.
+#: A future "four" must re-measure here, with the cover's own row count (company_news_rules.THIRTEEN_F_COVER_ROWS).
+@pytest.mark.skipif(not cards.raqm_available(), reason="the four-row failure is raqm's (production) — the docker image")
+def test_news_v26_four_rows_do_not_fit_the_widest_roundup_under_raqm():
+    out = _F13L_OUTPUTS["roundup_worst_unlisted"]
+    rows = out["image_spec"]["sections"][0]["rows"]
+    card = dict(out["opening_card"], list=dict(out["opening_card"]["list"], rows=list(rows[:4]),
+                                               more=f"+{len(rows) - 4 + 2} more changes in the caption"))
+    script = _f13l_script(dict(out, opening_card=card))
+    table = cards.logo_table(script, {})
+    image = nl.cover_image(card, table, footer=out["image_footer"], series=out["series"])
+    with pytest.raises(cards.CardOverflow):
+        nl.layout_data_card(image, font_path=FONT, layout_engine="raqm", cover=True)
+    assert cards.BUILD_UP_MAX_ROWS == 3 == R.THIRTEEN_F_COVER_ROWS
+
+
+def _bu_readback(out: Dict[str, Any], state: str = "live") -> Dict[str, Any]:
+    """`out` as a news-v26 web's read-back for a video_v3 holder with build_up + short_end frozen."""
+    script = _f13l_script(out)
+    script.update(video_features=["build_up", "short_end"], build_up=out[sch.BUILD_UP_KEY],
+                  end_card=post_copy.end_card(date(2026, 11, 28), state), end_card_cta=cards.CTA)
+    return script
+
+
+@pytest.mark.parametrize("engine", _F13_ENGINES)
+@pytest.mark.parametrize("name", sorted(_F13L_OUTPUTS))
+def test_news_v26_every_composed_13f_build_up_is_narrated_and_drawn(engine, name):
+    """Every 13F record the templates compose — two rows, the cover's three of eight, amended, the 60-character filer,
+    the old ".of" title — carries a build-up block the worker reads (its check agrees with the server's), whose cover it
+    can draw with the production font on both engines, so the voice stage narrates the block (`narration_plan`) and
+    the render draws one frame per row step: never a plain fallback for a record the web composes today."""
+    out = _F13L_OUTPUTS[name]
+    script = _bu_readback(out)
+    block = out[sch.BUILD_UP_KEY]
+    assert tos.build_up_problem(block, out["opening_card"]) is None
+    assert cards.build_up_problem(block, script["opening_card"]) is None
+    plan = cards.narration_plan(script, font_path=FONT, layout_engine=engine)
+    assert plan.build_up and plan.build_up_skipped is None, (name, plan.build_up_skipped)
+    assert list(plan.lines) == [block["hook"], *block["video_script"], "Download Caydex on the App Store."]
+    assert len(" ".join(plan.content_lines).split()) <= 75                  # DESIGN_REVIEW_2 L6: today's bound
+    report: Dict[str, Any] = {}
+    specs = cards.cards_for_script(script, font_path=FONT, layout_engine=engine, report=report, build_up=True)
+    rows = len(out["opening_card"]["list"]["rows"])
+    assert [s.kind for s in specs] == ["frame"] * rows + ["end"] and report == {}, (name, report)

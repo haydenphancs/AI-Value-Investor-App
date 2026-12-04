@@ -4,10 +4,14 @@ Code-owned parts of every public post: hashtags, call to action, disclaimer (§1
 The writer produces only the BODY of each caption. Everything that carries legal or commercial
 weight is appended here, by code, from constants a test can pin — never trusted to a model:
 
-* **Disclaimer** on every caption (long where there is room, short on X/Threads/Bluesky) and on
-  the card burned into the end of every video. Publisher is `Caydex` — the developer is an Apple
-  Individual account and `app/templates/legal/terms.html` says "operated by Caydex"; there is no
-  "Caydex Inc.", so writing one would be a false statement of identity.
+* **Disclaimer** on every caption and on the card burned into the end of every video: since news-v26
+  (owner 2026-11-28, "i just want "Educational, impersonal information — not investment advice." And
+  Date. that's all.") ONE sentence and the run's date, the same on every platform, format and
+  authorship (`disclaimer_text`). The short END CARD of a `short_end` video (`end_card`) draws that
+  sentence and the date apart, under the store CTA, and its voice says the store line. Publisher is
+  `Caydex` (the value line, the brand row) — the developer is an Apple Individual account and
+  `app/templates/legal/terms.html` says "operated by Caydex"; there is no "Caydex Inc.", so writing
+  one would be a false statement of identity.
 * **Call to action** per platform, opened by ONE code-owned VALUE LINE saying what Caydex is
   ("Caydex: AI research on public companies — on the App Store.", "… — pre-order on the App
   Store." during a pre-order, and the claim-free "Caydex: AI research on public companies." while
@@ -16,11 +20,14 @@ weight is appended here, by code, from constants a test can pin — never truste
   makes an X post cost $0.20 instead of $0.015); the YouTube description carries no link since
   2026-10-15 (a Shorts description link cannot be tapped) — while the app is on the store (live or
   pre-order), the claim-free PRODUCT LINE ("Caydex: AI research on public companies.") then the
-  code-owned SEARCH LINE ("Search Caydex on the App Store.", owner decision 6), which says where on
-  its own, so "on the App Store" is said once (review F7, 2026-10-16); in prelaunch the value line
-  alone; everything else carries its own `/go/<platform>` smart link so arrivals are attributable.
-  The same search line is the automatic FIRST COMMENT `create_posts` stamps for the Upload-Post
-  platforms the owner lists. Nothing scans this copy at runtime, so tests pin it.
+  code-owned STORE LINE (`store_line`), which says where on its own, so "on the App Store" is said
+  once (review F7, 2026-10-16): "Download Caydex on the App Store." while the app is live (news-v26,
+  owner 2026-12-03: "change the YouTube description and first comment too" — the end card's live
+  line, one constant) and "Search Caydex on the App Store." (owner decision 6) during a pre-order,
+  which cannot be downloaded; in prelaunch the value line alone; everything else carries its own
+  `/go/<platform>` smart link so arrivals are attributable. The same store line is the automatic
+  FIRST COMMENT `create_posts` stamps for the Upload-Post platforms the owner lists. Nothing scans
+  this copy at runtime, so tests pin it.
 * **Hashtags** from a curated list (a model-written hashtag is how tickers and names get in).
 
 Order is fixed: body → hashtags → CTA → disclaimer, and `check_composed` asserts the result ENDS
@@ -28,24 +35,20 @@ with the disclaimer, fits the platform and carries no character the platform ref
 is ever sliced to fit, and nothing is stripped at publish time.
 
 **Authorship** (drop 2, owner decision 4 of 2026-10-09): every disclaimer function, the budget and
-the composer take `authorship` — "ai" (the default: the class-A lesson writer; every Learn call
-site is unchanged, byte for byte) or "template" (the code-owned news templates of classes C/F,
-whose words come from a fixed template filled with public data). Template copy never says
-"Written with AI assistance" / "AI-assisted": it says "Built by a fixed template from public
-data." (+ "; narration voiced with AI." wherever a video is narrated) and always carries
-NON_AFFILIATION. An unknown authorship raises ValueError — never a disclaimer that drops (or
-invents) an AI line.
+the composer take `authorship` — "ai" (the default: the class-A lesson writer) or "template" (the
+code-owned news templates of classes C/F, whose words come from a fixed template filled with public
+data). Until news-v25 it chose the disclaimer's AI / template line and NON_AFFILIATION; since news-v26
+it changes no caption word, decides the platform AI flag (`made_with_ai`) and the picture footer, and a
+template caption that SAYS an AI line is still refused (`authorship_mismatch`). An unknown authorship
+raises ValueError.
 
-**Per-FORMAT disclaimer** (Batch 3, 2026-10-20; owner decision 2 of 2026-10-15): a caption's disclaimer
-is composed per PLATFORM (`disclaimer_for`: the video platforms say the narration is AI), so Facebook,
-LinkedIn and Threads — whose PRIMARY post is a picture or text — may also post the day's narrated video
-only under the narrated-video disclaimer. `disclaimer_for(..., video=True)` words it (the long form's
-"Script and narration generated with AI." / the template's narration note; the short form's new
-narrated variants), and `extra_video_caption` makes such an EXTRA post's caption from the platform's
-OWN accepted caption by swapping ONLY that code-owned disclaimer: the body, hashtags, value line and
-link are the accepted ones, character for character, so no new model text and no judge call — and the
-names-placement rules hold by construction. `video=None` (the default everywhere) is exactly the
-per-platform rule above, byte for byte.
+**Per-FORMAT disclaimer** (Batch 3, 2026-10-20; owner decision 2 of 2026-10-15): Facebook, LinkedIn and
+Threads — whose PRIMARY post is a picture or text — may also post the day's narrated video, as an EXTRA
+post whose caption `extra_video_caption` makes from the platform's OWN accepted caption by swapping ONLY
+the code-owned disclaimer (`disclaimer_for(..., video=True)`). Until news-v25 that swap put in the
+narrated-video wording; since news-v26 both disclaimers are the one sentence and date, so the extra
+caption is the accepted caption, character for character — no new model text and no judge call, and the
+names-placement rules hold by construction.
 
 Pure; stdlib only (plus the Violation type).
 """
@@ -54,7 +57,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.services.marketing.compliance import Violation
@@ -136,23 +139,17 @@ def _date_label(run_date: date) -> str:
 
 
 #: Who wrote a post's words (drop 2, owner decision 4 of 2026-10-09). "ai": the class-A writer's
-#: lesson — every disclaimer says AI wrote it. "template": the code-owned news templates (classes
-#: C/F) — the words come from a fixed template filled with public data, so the copy says exactly
-#: that, and only a narrated video discloses AI (its Kokoro voice). Mirrors
+#: lesson. "template": the code-owned news templates (classes C/F) — the words come from a fixed template
+#: filled with public data. Until news-v25 the disclaimer was worded per authorship; since news-v26 (owner
+#: 2026-11-28) every caption ends with the same one sentence and date, and the authorship decides the
+#: platform AI flag (`made_with_ai`), the picture footer and the `authorship_mismatch` check. Mirrors
 #: `schemas.marketing.TEMPLATE_AUTHORSHIP`; the default is "ai" everywhere.
 AUTHORSHIP_AI = "ai"
 AUTHORSHIP_TEMPLATE = "template"
 AUTHORSHIPS: Tuple[str, ...] = (AUTHORSHIP_AI, AUTHORSHIP_TEMPLATE)
-#: Template copy carries it ALWAYS (deterministic, and true for a company too): the disclaimer
-#: of every caption and the video's disclaimer card. Since the restyle (news-v23, owner 2026-11-19) it
-#: is no longer on the picture's footer — a picture never names a person; the caption still says it.
-NON_AFFILIATION = "Not affiliated with anyone named."
-#: What a template disclaimer says instead of an AI line (owner wording, 2026-10-09): the text
-#: note on text/image captions, the video note wherever a narrated video is described.
-TEMPLATE_NOTE_TEXT = "Built by a fixed template from public data."
-TEMPLATE_NOTE_VIDEO = "Built by a fixed template from public data; narration voiced with AI."
-#: The AI lines of "ai" copy. A template caption carrying one is an authorship mismatch
-#: (`check_composed`): it would claim an AI wrote words a template wrote.
+#: The AI lines of "ai" copy before news-v26. A template caption carrying one is an authorship mismatch
+#: (`check_composed`): it would claim an AI wrote words a template wrote. No caption composed since news-v26 carries
+#: one (the owner's one-sentence disclaimer, below); the check stays, so a template caption that SAYS one is refused.
 AI_DISCLOSURES: Tuple[str, ...] = (
     "Written with AI assistance", "AI-assisted", "Script and narration generated with AI",
 )
@@ -166,43 +163,40 @@ def _authorship(value: Any, where: str) -> str:
     raise ValueError(f"{where}: unknown authorship {str(value)[:40]!r} (one of {AUTHORSHIPS})")
 
 
-def disclaimer_long(run_date: date, *, video: bool = False, authorship: str = AUTHORSHIP_AI) -> str:
-    if _authorship(authorship, "disclaimer_long") == AUTHORSHIP_TEMPLATE:
-        note = f"{TEMPLATE_NOTE_VIDEO if video else TEMPLATE_NOTE_TEXT} {NON_AFFILIATION}"
-    else:
-        note = "Script and narration generated with AI." if video else "Written with AI assistance."
-    return (
-        f"{PUBLISHER} · Educational, impersonal information — not investment advice, "
-        f"not a recommendation, not an offer. Investing involves risk, including loss of "
-        f"principal. {note} {_date_label(run_date)}."
-    )
+# ── the ONE disclaimer (news-v26, owner decisions 2026-11-28) ──────────────────────────────────────
+#
+# Owner, 2026-11-28, asked what the end of every caption should keep (until news-v25: "Caydex · Educational,
+# impersonal information — not investment advice, not a recommendation, not an offer. Investing involves risk,
+# including loss of principal." + the AI / template line + "Not affiliated with anyone named." + the date, and the
+# short variants on X / Threads / Bluesky): "i just want "Educational, impersonal information — not investment
+# advice." And Date. that's all." — and, of the platforms' AI labels, "Keep them on (Recommended)". So EVERY caption
+# (every platform and format, every template series and the lesson, the narrated and extra-video variants, the
+# YouTube description) ends with exactly DISCLAIMER_SENTENCE and the run's date, and the video's last card draws the
+# same (`disclaimer_card`; the short end card, `end_card`, draws the sentence and the date apart). The platform AI
+# flags (`made_with_ai` and the outlets' own), the picture footer, the value line, the hashtags, the YouTube search
+# line and the first comment are unchanged. `authorship` and `video` are still validated wherever they are taken
+# (a caller bug stays a ValueError), but they no longer change a word.
+
+#: The one disclaimer sentence (pinned verbatim by tests/test_marketing_post_copy.py with its public-copy-scan
+#: findings): the first sentence of every disclaimer this module ever wrote, word for word.
+DISCLAIMER_SENTENCE = "Educational, impersonal information — not investment advice."
 
 
-def disclaimer_short(authorship: str = AUTHORSHIP_AI, *, video: bool = False) -> str:
-    """The short disclaimer (X / Threads / Bluesky). `video` (Batch 3): the NARRATED-video variant a
-    Threads extra video post carries — an "ai" lesson says its script and narration are AI, a template
-    says its narration is voiced with AI (its words are a template's) and keeps NON_AFFILIATION. Off,
-    today's strings, byte for byte."""
-    if _authorship(authorship, "disclaimer_short") == AUTHORSHIP_TEMPLATE:
-        if video:
-            return f"Educational only, not investment advice. Narration voiced with AI. {NON_AFFILIATION} {PUBLISHER}"
-        return f"Educational only, not investment advice. {NON_AFFILIATION} {PUBLISHER}"
-    if video:
-        return f"Educational only, not investment advice. Script and narration generated with AI. {PUBLISHER}"
-    return f"Educational only, not investment advice. AI-assisted. {PUBLISHER}"
+def disclaimer_text(run_date: date) -> str:
+    """The disclaimer every caption ends with and the video's last card draws (news-v26): DISCLAIMER_SENTENCE, a space
+    and the run's date — "Educational, impersonal information — not investment advice. Nov 28, 2026". ValueError for a
+    `run_date` that is not a date (a datetime included) — never a disclaimer dated by a guess."""
+    if not isinstance(run_date, date) or isinstance(run_date, datetime):
+        raise ValueError(f"disclaimer_text: run_date must be a date, not {type(run_date).__name__}")
+    return f"{DISCLAIMER_SENTENCE} {_date_label(run_date)}"
 
 
 def disclaimer_card(run_date: date, authorship: str = AUTHORSHIP_AI) -> str:
-    """The text Phase 4 burns into the last video card (returned to the worker verbatim). A video
-    is always narrated (Kokoro), so the template card carries the video note."""
-    if _authorship(authorship, "disclaimer_card") == AUTHORSHIP_TEMPLATE:
-        note = f"{TEMPLATE_NOTE_VIDEO} {NON_AFFILIATION}"
-    else:
-        note = "Script and narration generated with AI."
-    return (
-        "Educational, impersonal information — not investment advice. Investing involves "
-        f"risk. {note} {PUBLISHER} · {_date_label(run_date)}"
-    )
+    """The text the worker burns into the video's last card (returned to it verbatim as `disclaimer_card`): since
+    news-v26 the caption's own disclaimer (`disclaimer_text`) — the owner's "keep it simple" final screen, whatever
+    the worker or the video features. `authorship` is validated (ValueError for an unknown one) and changes nothing."""
+    _authorship(authorship, "disclaimer_card")
+    return disclaimer_text(run_date)
 
 
 #: Who wrote an image's words: "ai" — the class-A writer's lesson (drop 1). "template" — the
@@ -217,8 +211,8 @@ IMAGE_AUTHORSHIPS: Tuple[str, ...] = AUTHORSHIPS
 # with anyone named"). Since the restyle a picture burns ONE short grey line per family (RESTYLE_SPEC §1):
 # "Educational only" and the brand leave the picture (the brand is now its top row: `schemas.marketing.
 # BRAND_ROW_WORD`), and so do the AI line and "Not affiliated with anyone named" (a picture never names a
-# person). The CAPTION is unchanged: every caption still carries the full disclaimer, the AI line (or the
-# template note) and NON_AFFILIATION, and the platform AI flags are unchanged (`made_with_ai`).
+# person). The CAPTION then still carried the full disclaimer; since news-v26 (owner 2026-11-28) it ends with the
+# one sentence and the date (`disclaimer_text`). The platform AI flags are unchanged (`made_with_ai`).
 
 #: Every picture footer opens with it; a LESSON picture's footer is exactly this.
 IMAGE_FOOTER_HEAD = "Not investment advice"
@@ -369,26 +363,28 @@ def made_with_ai(authorship: str, fmt: str, *, ai_art: bool = False) -> bool:
     return fmt == "video" or (fmt == "image" and ai_art)
 
 
-#: The caption fields whose every post is a narrated video (the PRIMARY format map's video platforms):
-#: `disclaimer_for` words them with the narrated-video disclaimer unless told otherwise.
+#: The caption fields whose every post is a narrated video (the PRIMARY format map's video platforms): until
+#: news-v25 `disclaimer_for` worded them with the narrated-video disclaimer; it still refuses `video=False` on them.
 NARRATED_FIELDS: Tuple[str, ...] = ("tiktok", "youtube_description", "instagram")
 #: The caption fields an EXTRA video post may be captioned from (Batch 3, 2026-10-20) — the platforms whose
 #: primary post is a picture or text and that may also post the day's video. Mirrors
 #: `schemas.marketing.EXTRA_VIDEO_PLATFORMS` (a test pins them equal): never x (X never posts two formats),
 #: never bluesky (its video is deferred), never a narrated field (its primary post already is the video).
 EXTRA_VIDEO_FIELDS: Tuple[str, ...] = ("facebook", "linkedin", "threads")
-#: The fields `video=True` can never word: a 280-character X post never carries the narrated video, and the
-#: YouTube title carries no disclaimer at all.
+#: The fields `video=True` is refused on: an X post never carries the narrated video (X never posts two formats),
+#: and the YouTube title carries no disclaimer at all.
 _NEVER_NARRATED = frozenset({"x", "youtube_title"})
 
 
 def disclaimer_for(field: str, run_date: date, authorship: str = AUTHORSHIP_AI, *,
                    video: Optional[bool] = None) -> Optional[str]:
-    """The disclaimer a caption FIELD ends with. `video` (Batch 3): None — the per-platform rule, exactly as
-    before (the narrated-video wording on NARRATED_FIELDS, the text wording elsewhere); True — the
-    narrated-video wording on any field that can carry the video (an EXTRA video post's caption); False —
-    the text wording. ValueError for `video` that is not None or a bool, for True on X or the YouTube title,
-    and for False on a narrated field (it would under-disclose the narration) — never a guessed line."""
+    """The disclaimer a caption FIELD ends with: `disclaimer_text(run_date)` — the same one sentence and date on every
+    field since news-v26 (owner 2026-11-28) — and None for the YouTube title (the description carries it; a 100-char
+    title cannot). `authorship` and `video` (Batch 3: None — the per-platform rule; True — an EXTRA video post's
+    caption; False — a text or picture post) no longer change a word, but are still checked: ValueError for an
+    unknown authorship, for `video` that is not None or a bool, for True on X or the YouTube title (never a narrated
+    video post) and for False on a narrated field (every such post is the video) — a caller bug, never a guessed
+    line."""
     _authorship(authorship, "disclaimer_for")
     if video is not None and not isinstance(video, bool):
         raise ValueError(f"disclaimer_for: video must be None or a bool, not {type(video).__name__}")
@@ -398,10 +394,7 @@ def disclaimer_for(field: str, run_date: date, authorship: str = AUTHORSHIP_AI, 
         raise ValueError(f"disclaimer_for: every {str(field)[:40]!r} post is a narrated video")
     if field == "youtube_title":
         return None  # the description carries it; a 100-char title cannot
-    narrated = field in NARRATED_FIELDS if video is None else video
-    if field in _COMPUTED_BUDGET:
-        return disclaimer_short(authorship, video=narrated)
-    return disclaimer_long(run_date, video=narrated, authorship=authorship)
+    return disclaimer_text(run_date)
 
 
 def hashtags_for(field: str, category: str) -> List[str]:
@@ -424,7 +417,7 @@ STORE_LIVE = "live"
 STORE_STATES: Tuple[str, ...] = (STORE_PRELAUNCH, STORE_PREORDER, STORE_LIVE)
 #: The one sentence every caption but the YouTube title carries about what Caydex is (owner wording,
 #: 2026-10-05) — the YouTube description carries the claim-free PRODUCT_LINE in its place while its
-#: search line says where (`cta_for`). Nothing scans code-owned copy at runtime — compliance, grounding
+#: store line says where (`cta_for`). Nothing scans code-owned copy at runtime — compliance, grounding
 #: and the judge read only model text — so tests/test_marketing_post_copy.py pins every line verbatim
 #: and runs it through the public-copy scan. "on the App Store" stays true on a pre-order page too, so a
 #: forgotten flag never makes a false claim; it never says "now", "available", "download" or "free".
@@ -434,7 +427,7 @@ STORE_STATES: Tuple[str, ...] = (STORE_PRELAUNCH, STORE_PREORDER, STORE_LIVE)
 VALUE_PRODUCT = "Caydex: AI research on public companies"
 #: The claim-free PRODUCT LINE: what Caydex is, and nothing about where or when. It is the prelaunch value
 #: line, and the line the YouTube description's CTA opens with in EVERY state (review F7, 2026-10-16): there
-#: the search line that follows says where to find the app, so the live / pre-order value line before it
+#: the store line that follows says where to find the app, so the live / pre-order value line before it
 #: would say "on the App Store" twice in one breath.
 PRODUCT_LINE = f"{VALUE_PRODUCT}."
 _VALUE_LINES: Dict[str, str] = {
@@ -455,26 +448,106 @@ def value_line(store_state: Any = STORE_PRELAUNCH) -> str:
     return _VALUE_LINES[normalize_store_state(store_state)]
 
 
-#: The App Store SEARCH LINE (owner decision 6, 2026-10-15): where a link cannot be tapped, the post
-#: tells the reader what to search for instead — Apple: most downloads follow a search. Code-owned and
-#: pinned verbatim like the value line (tests/test_marketing_post_copy.py runs it through the public-copy
-#: scan: the brand is all it may find). Owner wording rule: never "now", "available", "download" or
-#: "free". Two places carry it, and only while the store state is live or preorder (SEARCH_LINE_STATES —
-#: a pre-order page is found by the same search; prelaunch means an unset or mistyped store URL, so
-#: nothing points at the store then): the YouTube description's CTA (`cta_for`: after the claim-free
-#: PRODUCT_LINE, never after a value line that already says "on the App Store" — review F7, 2026-10-16)
-#: and the automatic first comment `run_service.create_posts` stamps for the platforms in
-#: MARKETING_FIRST_COMMENT_PLATFORMS (`schemas.marketing.POST_METADATA_FIRST_COMMENT`; `outlet_upload_post`
-#: sends it). As a comment it must fit the tightest comment limit of those platforms (TikTok's 150
-#: characters; a test pins it).
+#: The App Store STORE LINE (owner decision 6, 2026-10-15; its live wording owner 2026-12-03): where a link cannot
+#: be tapped, the post tells the reader where to get the app instead — Apple: most downloads follow a search.
+#: Code-owned and pinned verbatim like the value line (tests/test_marketing_post_copy.py runs each through the
+#: public-copy scan). Two places carry it, and only while the store state is live or preorder (STORE_LINE_STATES;
+#: prelaunch means an unset or mistyped store URL, so nothing points at the store then): the YouTube description's
+#: CTA (`cta_for`: after the claim-free PRODUCT_LINE, never after a value line that already says "on the App Store"
+#: — review F7, 2026-10-16) and the automatic first comment `run_service.create_posts` stamps for the platforms in
+#: MARKETING_FIRST_COMMENT_PLATFORMS (`schemas.marketing.POST_METADATA_FIRST_COMMENT`; `outlet_upload_post` sends
+#: it). As a comment each must fit the tightest comment limit of those platforms (TikTok's 150 characters; a test
+#: pins it). Per state (`store_line`):
+#: * LIVE — DOWNLOAD_LINE, "Download Caydex on the App Store." (news-v26, owner 2026-12-03: "change the YouTube
+#:   description and first comment too", after "for the last screen. change "Search" to "Download""): the end card's
+#:   live voice line, the ONE constant (END_CARD_VOICE reads it; schemas.marketing.VIDEO_DOWNLOAD_CTA is it without
+#:   the full stop, pinned equal). The owner's word overrides the old wording rule ("never 'download'") for THIS line
+#:   only, and only while it is true — the app is live; the value line keeps that rule.
+#: * PRE-ORDER — SEARCH_LINE, "Search Caydex on the App Store." (owner decision 6; never "now", "available",
+#:   "download" or "free"): a pre-order cannot be downloaded, and its page is found by the same search. It is also
+#:   what a live day's YouTube description and first comment said before news-v26, so a post created then still
+#:   carries it (`outlet_upload_post.FIRST_COMMENT_TEXTS` keeps sending it).
 SEARCH_LINE = "Search Caydex on the App Store."
-SEARCH_LINE_STATES: Tuple[str, ...] = (STORE_PREORDER, STORE_LIVE)
+DOWNLOAD_LINE = "Download Caydex on the App Store."
+STORE_LINES: Dict[str, str] = {STORE_PREORDER: SEARCH_LINE, STORE_LIVE: DOWNLOAD_LINE}
+STORE_LINE_STATES: Tuple[str, ...] = (STORE_PREORDER, STORE_LIVE)
 
 
-def search_line(store_state: Any = STORE_PRELAUNCH) -> Optional[str]:
-    """SEARCH_LINE while `store_state` is live or preorder; None in prelaunch — and for anything that is
-    not one of the three exact names, which reads as prelaunch (`normalize_store_state`)."""
-    return SEARCH_LINE if normalize_store_state(store_state) in SEARCH_LINE_STATES else None
+def store_line(store_state: Any = STORE_PRELAUNCH) -> Optional[str]:
+    """The store line of `store_state` — DOWNLOAD_LINE while live, SEARCH_LINE during a pre-order — or None in
+    prelaunch and for anything that is not one of the three exact names, which reads as prelaunch
+    (`normalize_store_state`). `store_line(s) is None` is THE predicate "nothing points at the store": the YouTube
+    CTA, the first comment, the end card's App Store CTA (`script_service.end_card_cta`) and its off-store warning
+    (`run_service`) all read it."""
+    return STORE_LINES.get(normalize_store_state(store_state))
+
+
+#: The SHORT END CARD of every video (news-v26 — owner decisions 2026-11-28, on Alphabet's 13F spotlight video: "for
+#: the final screen, keep it simple like use only "educational,...... not investment advice" sentence and date Nov 28,
+#: 2026 only. and move this sentence below. AI only read "Download Caydex on the App Store" only, no need to read the
+#: whole disclaim." and, of the CTA, "add a download icon"; then "Every video (Recommended)" — "All company posts and
+#: the weekly lesson end the same way. ...") — the captions' own wording then changed too (owner 2026-11-28: the one
+#: sentence and the date, `disclaimer_text`). Drawn only by a `video_v3` worker for a run that froze the `short_end`
+#: video feature (`script_service`); every other video ends on the disclaimer card (`disclaimer_card`: the same
+#: sentence and date in one paragraph, under today's CTA). Code-owned and pinned verbatim
+#: (tests/test_marketing_post_copy.py, with the public-copy scan's findings for each line).
+#: The one sentence the end card draws under the CTA: DISCLAIMER_SENTENCE, the captions' own.
+END_CARD_NOTE = DISCLAIMER_SENTENCE
+#: The line the end card's VOICE says, per store state (the owner's explicit 2026-11-28 wording: the value line and
+#: SEARCH_LINE keep their rule — never "now", "available", "download" or "free"). "Download" is true only while the
+#: app is live; a pre-order page is pre-ordered from, so that state says so; prelaunch (an unset or mistyped store
+#: URL) speaks NO line — the end card then draws the claim-free CTA silently. Since the owner's 2026-12-03 decision
+#: ("for the last screen. change "Search" to "Download". change for all") every video's last screen also DRAWS the
+#: live line, without its full stop (schemas.marketing.VIDEO_DOWNLOAD_CTA, pinned equal) — for a video_v3 holder only
+#: (`script_service.end_card_cta`); and since "change the YouTube description and first comment too" (2026-12-03)
+#: the live line is also the live STORE LINE of the YouTube description and the first comment — DOWNLOAD_LINE, one
+#: constant for all four. A pre-order's store line stays SEARCH_LINE (its spoken line says "Pre-order").
+END_CARD_VOICE: Dict[str, str] = {
+    STORE_LIVE: DOWNLOAD_LINE,
+    STORE_PREORDER: "Pre-order Caydex on the App Store.",
+}
+#: The store states whose end card draws the DOWNLOAD icon beside its CTA (DESIGN_REVIEW_2 L4: a download glyph on a
+#: pre-order page would say what the spoken line was reworded to avoid).
+END_CARD_ICON_STATES: Tuple[str, ...] = (STORE_LIVE,)
+END_CARD_KEYS: Tuple[str, ...] = ("note", "date", "voice", "icon")
+
+
+def end_card_date(run_date: date) -> str:
+    """The date the end card draws, alone: "Nov 28, 2026" (the captions' own date form, `disclaimer_text`)."""
+    return _date_label(run_date)
+
+
+def end_card_voice(store_state: Any = STORE_PRELAUNCH) -> Optional[str]:
+    """The store line the end card's voice says in `store_state` — None in prelaunch, and for anything that is not
+    one of the three exact names (`normalize_store_state`: the state that claims least)."""
+    return END_CARD_VOICE.get(normalize_store_state(store_state))
+
+
+def end_card(run_date: date, store_state: Any = STORE_PRELAUNCH) -> Dict[str, Any]:
+    """The frozen end-card block (`output.end_card`, sent as the read-back's `end_card`): {"note": END_CARD_NOTE,
+    "date": "Nov 28, 2026", "voice": the state's store line or None, "icon": the state draws the download icon}.
+    Deterministic and pure; `run_date` must be a date (TypeError otherwise)."""
+    if not isinstance(run_date, date) or isinstance(run_date, datetime):
+        raise TypeError("end_card: run_date must be a date")
+    state = normalize_store_state(store_state)
+    return {"note": END_CARD_NOTE, "date": end_card_date(run_date), "voice": end_card_voice(state),
+            "icon": state in END_CARD_ICON_STATES}
+
+
+def end_card_problem(stored: Any, run_date: Any, store_state: Any) -> Optional[str]:
+    """Why `stored` is not exactly the end-card block of `run_date` and `store_state` (`end_card`), or None when it
+    is: not an object, other keys, a note, date, voice or icon other than the code-owned ones. Pure; never raises."""
+    if not isinstance(stored, dict):
+        return "not an object"
+    if set(stored) != set(END_CARD_KEYS):
+        return "not exactly the keys note, date, voice, icon"
+    if not isinstance(run_date, date) or isinstance(run_date, datetime):
+        return "no run date to check its date against"
+    want = end_card(run_date, store_state)
+    for key in END_CARD_KEYS:
+        if stored[key] != want[key] or type(stored[key]) is not type(want[key]):
+            return f"its {key} is not the code-owned one for this day and store state"
+    return None
 
 
 def cta_for(field: str, *, allow_x_url: bool = False, store_state: Any = STORE_PRELAUNCH) -> Optional[str]:
@@ -482,10 +555,11 @@ def cta_for(field: str, *, allow_x_url: bool = False, store_state: Any = STORE_P
     Instagram captions are not clickable ("Link in bio."); X is link-free unless `allow_x_url` (a URL
     makes an X post cost $0.20 instead of $0.015); the YouTube description carries NO link (a Shorts
     description link cannot be tapped, 2026-10-15): while the store state is live or preorder, the
-    claim-free PRODUCT_LINE then SEARCH_LINE — the search line alone says where, so "on the App Store"
-    is said once (review F7, 2026-10-16) — and in prelaunch the value line alone (that state's value line
-    IS the product line), with no search line; everything else carries its own `/go/<platform>` smart
-    link. The YouTube title carries none (the description does)."""
+    claim-free PRODUCT_LINE then the state's store line (`store_line`: DOWNLOAD_LINE live since news-v26,
+    SEARCH_LINE pre-order) — the store line alone says where, so "on the App Store" is said once (review F7,
+    2026-10-16) — and in prelaunch the value line alone (that state's value line IS the product line), with
+    no store line; everything else carries its own `/go/<platform>` smart link. The YouTube title carries
+    none (the description does)."""
     if field == "youtube_title":
         return None
     line = value_line(store_state)
@@ -494,8 +568,8 @@ def cta_for(field: str, *, allow_x_url: bool = False, store_state: Any = STORE_P
     if field == "x":
         return f"{line} {go_link('x')}" if allow_x_url else line
     if field == "youtube_description":
-        search = search_line(store_state)
-        return f"{PRODUCT_LINE} {search}" if search else line
+        where = store_line(store_state)
+        return f"{PRODUCT_LINE} {where}" if where else line
     return f"{line} Learn more: {go_link(field)}"
 
 
@@ -513,7 +587,7 @@ def carries_go_link(platform: Any, caption: Any) -> bool:
     slug character, so `/go/x` is never `/go/xyz`? Pure; False for a non-string caption or an empty or
     non-string platform. Link-bearing today: bluesky, facebook, linkedin and threads; X only when its
     caption was composed with `allow_x_url`. TikTok and Instagram say "Link in bio.", and the YouTube
-    description has carried the App Store search line instead of `/go/youtube` since 2026-10-15 — a
+    description has carried the App Store line (`store_line`) instead of `/go/youtube` since 2026-10-15 — a
     YouTube caption composed before that still carries the link and still reads True here. The
     publisher opens a campaign's /go early window (`publish_clock`) only for such a post, so a new
     YouTube post opens none: nothing in it can be tapped, so no scanner fetches a link of it."""
@@ -706,12 +780,11 @@ def _forbidden_chars(field: str, text: Optional[str]) -> List[Violation]:
 
 def check_composed(post: ComposedPost, run_date: date, authorship: str = AUTHORSHIP_AI, *,
                    video: Optional[bool] = None) -> List[Violation]:
-    """The composed caption ends with its disclaimer (the one `authorship` words) exactly once,
-    fits the platform, and carries no character the platform's API refuses (`FORBIDDEN_CHARS`).
-    A template post also must not carry an AI line ("authorship_mismatch"): it would claim an AI
-    wrote what a template wrote. The "ai" checks are unchanged. `video` (Batch 3) picks the
-    disclaimer as `disclaimer_for` does — None, the per-platform rule (every caller before Batch 3);
-    True, the narrated-video one an EXTRA video post ends with."""
+    """The composed caption ends with its disclaimer (`disclaimer_for`: since news-v26 the one sentence and the run's
+    date, whatever the authorship or format) exactly once, fits the platform, and carries no character the
+    platform's API refuses (`FORBIDDEN_CHARS`). A template post also must not carry an AI line
+    ("authorship_mismatch"): it would claim an AI wrote what a template wrote. `video` (Batch 3) is checked as
+    `disclaimer_for` checks it — None, the per-platform rule; True, an EXTRA video post's caption."""
     who = _authorship(authorship, "check_composed")
     out: List[Violation] = []
     field = "youtube_description" if post.platform == "youtube" else post.platform
@@ -738,25 +811,26 @@ def check_composed(post: ComposedPost, run_date: date, authorship: str = AUTHORS
 
 def extra_video_caption(platform: str, caption: str, run_date: date, authorship: str = AUTHORSHIP_AI) -> str:
     """The caption of `platform`'s EXTRA video post (Batch 3, 2026-10-20): its OWN accepted `caption` — the one
-    `compose` wrote and `check_composed` passed — with ONLY the code-owned disclaimer at its end swapped for the
-    narrated-video one (`disclaimer_for(..., video=True)`). The body, hashtags, value line and link are kept
-    character for character: no new model text, nothing for the judge to read, and the first line (where the
-    template rules forbid a person's name) is the accepted one.
+    `compose` wrote and `check_composed` passed — with the code-owned disclaimer at its end swapped for the one an
+    extra VIDEO post ends with (`disclaimer_for(..., video=True)`). Since news-v26 (owner 2026-11-28: one sentence and
+    the date on every caption) the two are the same, so the extra caption IS the accepted caption, character for
+    character: no new model text, nothing for the judge to read, and the first line (where the template rules forbid
+    a person's name) is the accepted one.
 
     ValueError — never a guessed caption — when `platform` is not one of EXTRA_VIDEO_FIELDS; when `caption` is
-    not a string ending, exactly once, with the disclaimer `authorship` words for `run_date` (a caption this
-    module did not compose, another day's, the other authorship's); or when the swapped caption fails
-    `check_composed(video=True)` (the codes are named: a Threads caption the longer disclaimer pushes over its
-    500 characters is `over_platform_limit`). Pure; the messages never carry caption text."""
+    not a string ending, exactly once, with the disclaimer of `run_date` (a caption this module did not compose,
+    another day's, or one composed before news-v26 with the old per-authorship wording); for an unknown authorship;
+    or when the caption fails `check_composed(video=True)` (the codes are named). Pure; the messages never carry
+    caption text."""
     who = _authorship(authorship, "extra_video_caption")
     if not isinstance(platform, str) or platform not in EXTRA_VIDEO_FIELDS:
         raise ValueError(f"extra_video_caption: {str(platform)[:40]!r} takes no extra video post "
                          f"(one of {EXTRA_VIDEO_FIELDS})")
-    if not isinstance(run_date, date):
+    if not isinstance(run_date, date) or isinstance(run_date, datetime):
         raise ValueError(f"extra_video_caption: run_date must be a date, not {type(run_date).__name__}")
     text = disclaimer_for(platform, run_date, who)
     if not isinstance(caption, str) or not text or not caption.endswith(text) or caption.count(text) != 1:
-        raise ValueError(f"extra_video_caption: the {platform} caption does not end, once, with its {who} "
+        raise ValueError(f"extra_video_caption: the {platform} caption does not end, once, with its "
                          f"disclaimer of {run_date.isoformat()}")
     out = caption[:len(caption) - len(text)] + disclaimer_for(platform, run_date, who, video=True)
     problems = check_composed(ComposedPost(platform, None, out), run_date, who, video=True)

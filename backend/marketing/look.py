@@ -279,6 +279,33 @@ class Disc:
     solid_ring: bool = False
 
 
+#: The DOWNLOAD icon of the short end card (news-v26 — owner 2026-11-28: "for search Caydex on the app store, add a
+#: download icon or download emoji for this"): drawn from SHAPES, never a glyph (an emoji is never drawn on a card,
+#: rules marketing.md §5, and Inter has none). Its parts as fractions of the icon's side S, inside its box (x, y, S, S)
+#: — the gold disc, then on it in NAVY_CHIP (≈ 11:1 on GOLD): the shaft (a rounded rectangle), the arrowhead (a
+#: triangle) and the tray (a base and two posts, rounded). Every horizontal pair is symmetric about the box's middle by
+#: construction (`_icon_parts`: the right edge is S − the left edge, rounded once in supersampled space, DESIGN_REVIEW_1
+#: R1-10), so the arrow never sits half a pixel off-centre.
+ICON_SHAFT = (0.44, 0.18, 0.50, 0.06)            # x0 (x1 = 1 − x0), y0, y1, corner radius
+ICON_ARROW = (0.28, 0.44, 0.68)                  # left x (right = 1 − it), the base's y, the tip's y
+ICON_TRAY_BASE = (0.24, 0.74, 0.82, 0.04)        # x0 (x1 = 1 − x0), y0, y1, radius
+ICON_TRAY_POST = (0.24, 0.32, 0.60, 0.82, 0.04)  # left post x0, x1 (the right post mirrors it), y0, y1, radius
+
+
+@dataclass(frozen=True)
+class Icon:
+    """A drawn ICON (news-v26: the end card's download icon, `kind` "download"): a `box` (a square, whole pixels), the
+    disc's colour and the glyph's. Drawn ATOMICALLY by `draw_icon` — the disc, then the glyph's parts on it, each an
+    anti-aliased mask built at cards._AA× and box-reduced — after every disc of the page (`draw_page`), so no other
+    primitive can fall between the disc and its glyph (DESIGN_REVIEW_1 R1-1: a glyph drawn as page rectangles would
+    have been painted UNDER the disc). It draws no string."""
+
+    box: Box
+    kind: str = "download"
+    disc: RGB = GOLD
+    glyph: RGB = NAVY_CHIP
+
+
 # ── fonts, words, cases ───────────────────────────────────────────────────────
 
 
@@ -585,8 +612,16 @@ class Page:
         self.ellipses: List[Ellipse] = []
         self.stacks: List[Stack] = []
         self.discs: List[Disc] = []
+        #: news-v26: drawn icons (the end card's download icon, `Icon`) — drawn after the discs, before the text.
+        self.icons: List[Icon] = []
         #: news-v23 phase 3: a theme picture's decoration (`marketing.theme_art.Icon`), set by its placer; None — none.
         self.icon: Any = None
+        #: news-v26 (the 13F BUILD-UP): the marks around each list row a placer laid out (`(before, after)`, in row
+        #: order) and around its "+N more" line (None: none), so a FRAME that reveals only the first rows can `drop`
+        #: the others after the whole list was sized and checked (`news_layouts._place`). Only the 13F list placer sets
+        #: them.
+        self.reveal_rows: List[Tuple[Tuple[int, ...], Tuple[int, ...]]] = []
+        self.reveal_more: Optional[Tuple[Tuple[int, ...], Tuple[int, ...]]] = None
 
     # sizes and fonts
     def px(self, style: _Style) -> int:
@@ -617,18 +652,37 @@ class Page:
         return Text(tuple(lines), size, pitch, (len(lines) - 1) * pitch + asc + desc, widest)
 
     # placing
-    def mark(self) -> Tuple[int, int, int, int, int]:
-        return len(self.lines), len(self.rects), len(self.ellipses), len(self.stacks), len(self.discs)
+    def mark(self) -> Tuple[int, ...]:
+        return (len(self.lines), len(self.rects), len(self.ellipses), len(self.stacks), len(self.discs),
+                len(self.icons))
 
-    def rollback(self, mark: Tuple[int, int, int, int, int]) -> None:
+    def rollback(self, mark: Tuple[int, ...]) -> None:
         """Forget everything added since `mark` (a placer re-laying a block another way)."""
-        a, b, c, d, e = mark
+        a, b, c, d, e, f = mark
         del self.lines[a:], self.bounds[a:], self.rects[b:], self.ellipses[c:], self.stacks[d:], self.discs[e:]
+        del self.icons[f:]
 
-    def shift(self, mark: Tuple[int, int, int, int, int], dy: int) -> None:
+    def drop(self, ranges: Sequence[Tuple[Tuple[int, ...], Tuple[int, ...]]]) -> None:
+        """Forget what was added between each (before, after) pair of marks — a 13F build-up FRAME's rows it does not
+        reveal yet (news-v26, `news_layouts._place`). Every other element keeps its place: the frame is the full list's
+        layout with those rows left out, never re-laid. The ranges may come in any order but must not overlap (each a
+        block laid out on its own); deleted from the last to the first so the earlier marks stay valid. Pure."""
+        ordered = sorted(ranges, key=lambda r: r[0])
+        for (before, after), nxt in zip(ordered, ordered[1:] + [None]):
+            if len(before) != 6 or len(after) != 6 or any(b > a for b, a in zip(before, after)):
+                raise ValueError(f"page.drop: {before} → {after} is not a range of marks")
+            if nxt is not None and any(a > n for a, n in zip(after, nxt[0])):
+                raise ValueError("page.drop: two ranges overlap")
+        for before, after in reversed(ordered):
+            a0, b0, c0, d0, e0, f0 = before
+            a1, b1, c1, d1, e1, f1 = after
+            del self.lines[a0:a1], self.bounds[a0:a1], self.rects[b0:b1], self.ellipses[c0:c1]
+            del self.stacks[d0:d1], self.discs[e0:e1], self.icons[f0:f1]
+
+    def shift(self, mark: Tuple[int, ...], dy: int) -> None:
         if not dy:
             return
-        a, b, c, d, e = mark
+        a, b, c, d, e, f = mark
 
         def mv(box: Box) -> Box:
             return box[0], box[1] + dy, box[2], box[3] + dy
@@ -641,6 +695,7 @@ class Page:
         self.ellipses[c:] = [Ellipse(mv(el.box), el.fill, el.outline, el.width) for el in self.ellipses[c:]]
         self.stacks[d:] = [dataclasses.replace(s, box=mv(s.box)) for s in self.stacks[d:]]
         self.discs[e:] = [Disc(mv(dc.box), dc.art, dc.ring, dc.cutout, dc.solid_ring) for dc in self.discs[e:]]
+        self.icons[f:] = [dataclasses.replace(ic, box=mv(ic.box)) for ic in self.icons[f:]]
 
     def line(self, field_name: str, text: str, size: int, x: float, y: float, anchor: str, fill: RGB,
              bound: Box) -> DrawnLine:
@@ -692,7 +747,7 @@ class Page:
             if not _within(ln.ink, bound) or not _within(ln.ink, canvas):
                 raise _NoFit(f"{ln.field}: the ink of {ln.text[:40]!r} at {ln.size}px leaves its area")
         for shape in (*[r.box for r in self.rects], *[e.box for e in self.ellipses], *[s.box for s in self.stacks],
-                      *[d.box for d in self.discs]):
+                      *[d.box for d in self.discs], *[ic.box for ic in self.icons]):
             if not _within(shape, canvas):
                 raise _NoFit("a shape leaves the canvas")
 
@@ -1446,9 +1501,69 @@ def draw_text(img, lines: Sequence[DrawnLine], font_path: str, engine: str) -> N
         draw.text((ln.x, ln.y), ln.text, font=_font(font_path, ln.size, engine), fill=ln.fill, anchor=ln.anchor)
 
 
+def _icon_parts(side: int) -> Tuple[Tuple[str, Tuple[int, ...], int], ...]:
+    """The DOWNLOAD icon's glyph parts in SUPERSAMPLED pixels (side × cards._AA): ("rect", box, radius) and ("poly",
+    points, 0). Each coordinate is rounded ONCE in that space, and each right edge is the side less its left edge, so
+    every part is symmetric about the middle (DESIGN_REVIEW_1 R1-10). Pure."""
+    n = side * cards._AA
+
+    def at(f: float) -> int:
+        return int(round(f * n))
+
+    sx0, sy0, sy1, sr = ICON_SHAFT
+    ax, ay, at_ = ICON_ARROW
+    bx0, by0, by1, br = ICON_TRAY_BASE
+    px0, px1, py0, py1, pr = ICON_TRAY_POST
+    return (
+        ("rect", (at(sx0), at(sy0), n - at(sx0), at(sy1)), at(sr)),
+        ("poly", (at(ax), at(ay), n - at(ax), at(ay), n // 2, at(at_)), 0),
+        ("rect", (at(bx0), at(by0), n - at(bx0), at(by1)), at(br)),
+        ("rect", (at(px0), at(py0), at(px1), at(py1)), at(pr)),
+        ("rect", (n - at(px1), at(py0), n - at(px0), at(py1)), at(pr)),
+    )
+
+
+def draw_icon(img, icon: Icon) -> None:
+    """Draw `icon` (news-v26): its disc, then its glyph ON it — two anti-aliased masks built at cards._AA× and
+    box-reduced (deterministic bytes for the same box), pasted in that order, so the glyph is always over the disc."""
+    from PIL import Image, ImageDraw
+
+    if icon.kind != "download":
+        raise ValueError(f"draw_icon: unknown icon kind {icon.kind!r}")
+    x0, y0, x1, y1 = icon.box
+    side = x1 - x0
+    if side <= 0 or y1 - y0 != side:
+        raise ValueError(f"draw_icon: the icon's box {icon.box} is not a square")
+    a = cards._AA
+    n = side * a
+    disc = Image.new("L", (n, n), 0)
+    ImageDraw.Draw(disc).ellipse((0, 0, n - 1, n - 1), fill=255)
+    img.paste(Image.new("RGB", (side, side), icon.disc), (x0, y0), disc.reduce(a))
+    glyph = Image.new("L", (n, n), 0)
+    draw = ImageDraw.Draw(glyph)
+    for kind, coords, radius in _icon_parts(side):
+        if kind == "rect":
+            draw.rounded_rectangle((coords[0], coords[1], coords[2] - 1, coords[3] - 1), radius=radius, fill=255)
+        else:
+            draw.polygon(list(zip(coords[0::2], coords[1::2])), fill=255)
+    img.paste(Image.new("RGB", (side, side), icon.glyph), (x0, y0), glyph.reduce(a))
+
+
+def download_icon(page: "Page", x: float, y: float, side: int) -> Box:
+    """Add the end card's DOWNLOAD icon (GOLD disc, NAVY_CHIP glyph) to `page` with its top-left at (x, y) and side
+    `side` (whole pixels). Returns its box; it draws no string."""
+    if isinstance(side, bool) or not isinstance(side, int) or side < 8:
+        raise ValueError(f"download_icon: side must be an int >= 8, not {side!r}")
+    x0, y0 = int(round(x)), int(round(y))
+    box: Box = (x0, y0, x0 + side, y0 + side)
+    page.icons.append(Icon(box, "download", GOLD, NAVY_CHIP))
+    return box
+
+
 def draw_page(img, page_like: Any, frame: Frame, font_path: str, engine: str, *, brand: bool = True) -> None:
     """Everything a laid-out surface holds, in order: rectangles (cards, pills, tiles, rules), stacked bars,
-    ellipses (dots, rings), logo discs, the brand tile, then every text line."""
+    ellipses (dots, rings), logo discs, icons (news-v26: the end card's download icon, each drawn whole —
+    `draw_icon`), the brand tile, then every text line."""
     for r in page_like.rects:
         draw_rect(img, r)
     for s in getattr(page_like, "stacks", ()):
@@ -1457,6 +1572,8 @@ def draw_page(img, page_like: Any, frame: Frame, font_path: str, engine: str, *,
         draw_ellipse(img, e)
     for dc in getattr(page_like, "discs", ()):
         draw_disc(img, dc, frame)
+    for ic in getattr(page_like, "icons", ()):
+        draw_icon(img, ic)
     if brand:
         draw_brand_tile(img, frame)
     draw_text(img, page_like.lines, font_path, engine)

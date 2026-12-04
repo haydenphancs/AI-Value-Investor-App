@@ -724,6 +724,11 @@ class TemplateImage:
     #: Owner decisions 2026-11-20: the image is a template video's list COVER (`cover_image`) — a Form 4 list's cover is
     #: drawn compact (`_lay_insider_list`, insider_multi5_cover_alt_all5.jpg), never as its picture or data card is.
     cover: bool = False
+    #: news-v26 (the 13F BUILD-UP, owner decisions 2026-11-28): how many of the list's rows this FRAME draws (`cover_frame`)
+    #: — the full list is still laid out (every size from ALL its rows), then the later rows and, until the last frame,
+    #: the "+N more" line are left out (`_place`), so every frame sits on the full cover's step and positions and only
+    #: the new row appears. None — every row (every image before news-v26).
+    reveal: Optional[int] = None
 
     @property
     def footer(self) -> str:
@@ -841,6 +846,34 @@ def cover_image(card: Mapping[str, Any], logos: Mapping[str, LogoArt], *, footer
                          allowed=tuple(_strings(items, logos, every_name=True)),
                          series=series if isinstance(series, str) and len(series) <= 40 else None, look=look,
                          sub_break=sub_break, cover=True)
+
+
+def cover_frame(image: TemplateImage, k: int) -> TemplateImage:
+    """Frame `k` of a 13F BUILD-UP video (news-v26): the 13F LIST cover `image` (`cover_image`, `_is_f13_list`) drawing
+    its title block, its plate, its column label and rows 1..k only — and the "+N more" line only when k is the list's
+    length (the last frame IS the cover). The spec is the cover's, whole (the layout sizes every row from all of them);
+    `reveal` = k; `strings` / `allowed` are exactly what the frame draws: the walk of the cover's spec cut to its first
+    k rows (and without "+N more" before the last frame) — a SUBSET of the cover's, so the server's allow-list needs
+    nothing new. ValueError for an image that is not a 13F list cover or a k outside 1..its rows."""
+    if not isinstance(image, TemplateImage) or not image.cover or image.reveal is not None or not _is_f13_list(image):
+        raise ValueError("cover_frame: the build-up reveals a 13F LIST cover's rows (news_layouts.cover_image)")
+    rows = image.spec["sections"][0]["rows"]
+    if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= len(rows):
+        raise ValueError(f"cover_frame: k must be an int 1..{len(rows)}, not {k!r}")
+    sec = {key: value for key, value in image.spec["sections"][0].items() if key != "more" or k == len(rows)}
+    sec["rows"] = list(rows[:k])
+    cut = dict(image.spec, sections=[sec])
+    items = walk(cut, image.logos)
+    return dataclasses.replace(image, strings=tuple(_strings(items, image.logos, every_name=False)),
+                               allowed=tuple(_strings(items, image.logos, every_name=True)), reveal=k)
+
+
+def full_frame(image: TemplateImage) -> bool:
+    """Whether `image` draws every row of its list: not a build-up frame, or its last one."""
+    if image.reveal is None:
+        return True
+    sections = image.spec.get("sections") or ()
+    return bool(sections) and image.reveal == len(sections[0].get("rows") or ())
 
 
 def _picture_sub_break(picture: Any, heading: Any) -> Optional[int]:
@@ -1433,6 +1466,7 @@ def _lay_f13_list(page: look.Page, image: TemplateImage, top: int, bottom: int) 
     nlh = int(round(ns * 1.12))
     for j, (row, lines, fig) in enumerate(zip(rows, names, figs)):
         path = f"sections[0].rows[{j}]"
+        row_mark = page.mark()                 # news-v26: a build-up frame leaves the later rows out (`_place`)
         box = look.card(page, (x0, yy, x1, yy + row_h))
         cy = yy + row_h / 2
         page.disc(x0 + pad + r, cy, r, logos[row["logo"]])
@@ -1460,13 +1494,16 @@ def _lay_f13_list(page: look.Page, image: TemplateImage, top: int, bottom: int) 
                       bound=box)
         sbase = base + (len(lines) - 1) * nlh + status_gap + cap_s
         page.line(f"{path}.cells[1]", row["cells"][1], ss, tx, sbase, "ls", look.INK2, box)
+        page.reveal_rows.append((row_mark, page.mark()))
         yy += row_h + gap
     yy -= gap
     if more_t is not None:
         # its INK top 20 px under the last card (the mock: `y + 20 − textbbox[1]`)
         ink_top = page.font(label_px).getbbox(more_t.lines[0], anchor="ma")[1]
+        more_mark = page.mark()
         page.put("sections[0].more", more_t, (x0 + x1) / 2, yy + _gap(page, 20, 8) - ink_top, "ma", look.GREY,
                  page.frame.area)
+        page.reveal_more = (more_mark, page.mark())
         yy += _gap(page, 20, 8) + more_t.height
     if yy > bottom + 0.5:
         raise _NoFit(f"13F list: the rows end at {int(yy)}px, room to {bottom}px")
@@ -4740,6 +4777,9 @@ def _place(image: TemplateImage, step: int, font_path: str, engine: str,
            bars_level: Optional[Tuple[int, bool]] = None) -> TemplateLayout:
     """`image` laid out on `frame` at ramp `step` (_NoFit when it does not fit there). `head_px` / `bars_level`: a
     `bars` picture's HEAD LADDER size and card LEVEL (`_lay_bars`); None everywhere else."""
+    if image.reveal is not None and not (image.cover and _is_f13_list(image)):
+        # news-v26: only the 13F list placer records the rows a build-up frame can leave out
+        raise ValueError(f"a build-up frame reveals the rows of a 13F list cover, not of a {image.layout} picture")
     if image.layout == "feature":
         return _place_feature(image, step, font_path, engine, frame, min_px)
     page = look.Page(frame, step, font_path, engine, min_px)
@@ -4763,6 +4803,19 @@ def _place(image: TemplateImage, step: int, font_path: str, engine: str,
     for ln, bound in zip(page.lines, page.bounds):
         if ln.field not in ("brand", "kicker", "footer") and not _within(ln.ink, (0, top - 8, frame.canvas[0], bottom)):
             raise _NoFit(f"{ln.field}: leaves the content area")
+    if image.reveal is not None:
+        # news-v26, a 13F BUILD-UP frame: the WHOLE list was sized, placed and checked above (so every frame lands on
+        # the full cover's step and positions); now the rows it does not reveal yet, and the "+N more" line until the
+        # last frame, are left out
+        n = len(page.reveal_rows)
+        if not _is_f13_list(image) or not image.cover or not 1 <= image.reveal <= n \
+                or n != len(image.spec["sections"][0]["rows"]):
+            raise ValueError(f"a build-up frame reveals the rows of a 13F list cover (reveal={image.reveal!r}, "
+                             f"{n} rows laid out)")
+        hidden = list(page.reveal_rows[image.reveal:])
+        if image.reveal < n and page.reveal_more is not None:
+            hidden.append(page.reveal_more)
+        page.drop(hidden)
     return TemplateLayout(kind=f"{frame.name}:{image.layout}", step=step, engine=engine, panel=panel,
                           rects=tuple(page.rects), tiles=tuple((d.box, d.art) for d in page.discs),
                           lines=tuple(page.lines), ellipses=tuple(page.ellipses), stacks=tuple(page.stacks),

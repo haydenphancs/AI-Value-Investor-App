@@ -89,6 +89,19 @@ Why each piece is shaped the way it is:
   or offered (`image_render_key(art=)`, `render_key(opening_art=)`); `worst_case_seconds` counts the one
   download (`art.ART_WORST_CASE_SECONDS`).
 
+* **The 13F build-up and the short end card** (news-v26, owner decisions 2026-11-28; the frozen `build_up` /
+  `short_end`, drawn only by a `video_v3` worker): the render first matches the narration's word table against every
+  narration the read-back allows (`cards.narration_variants`: today's hook + lines or the build-up block's, each with or
+  without the end card's store line LAST) — none matches: RenderInputError ("the narration is not the read-back's":
+  a web rollback or a re-claim mid-run fails loudly, never a picture over another narration). The cards then FOLLOW
+  that narration (DESIGN_REVIEW_1 R1-3/R1-4, DESIGN_REVIEW_2 M2): build-up words → one `frame` card per row step
+  (`cards.cards_for_script(build_up=True)`), timed one frame per line (`video.build_up_timeline`, R1-7) — or, when
+  the cover cannot be drawn here or the frames cannot be timed, the plain opening card under every line
+  (`metadata.build_up_fallback`); today's words → today's cards. A spoken store line starts the end card
+  (`video.timeline(end_line=)`, `video.end_card_tail`). The video DECLARES both (`metadata.build_up` while build_up is
+  frozen, `metadata.end_line` while short_end is) and the server fences each against the narration — never which end
+  card was drawn. No push-in on a build-up (WARNING: a zoomed frame 1 would make every row jump).
+
 Heavy imports (Pillow via cards.py) live inside the functions. Nothing here imports app.*
 (tests/test_marketing_worker.py scans it). `skip`, `uploader` and `hasher` are injected from
 main.py for the same reason voice.py takes them.
@@ -157,7 +170,9 @@ RENDER_THREADS_MAX = 4
 #: v7 (news-v23, 2026-11-19, the approved look — cards/v6): every card and picture is redrawn; a template's keys
 #: also carry its `series` (it picks the figures' colours: look.figure_tone), and every key the read-back's `look`
 #: (`cards.new_look`: whether the look's own strings are drawn).
-RENDER_STAGE_VERSION = "render/v7"
+#: v8 (news-v26, 2026-11-28): the narration fence, the 13F build-up's frames and their one-frame-per-line timeline,
+#: the short end card and the end card starting at the spoken store line.
+RENDER_STAGE_VERSION = "render/v8"
 #: The values the server freezes into an accepted script's `post_formats` (mirrors
 #: app.schemas.marketing.FROZEN_POST_FORMATS; tests/test_marketing_worker.py pins them equal).
 FROZEN_FORMATS: Tuple[str, ...] = ("video", "image", "text")
@@ -326,7 +341,8 @@ def render_key(*, audio_sha256: str, words: Sequence[Dict[str, Any]], card_texts
                layout_engine: str, logos: Optional[Sequence[Sequence[Any]]] = None, image_spec: Any = None,
                opening_card: Any = None, video_layout: Any = None, video_features: Sequence[str] = (),
                card_kinds: Optional[Sequence[str]] = None, data_card_slot: Optional[int] = None,
-               opening_art: Optional[str] = None, series: Any = None, look: Any = None) -> str:
+               opening_art: Optional[str] = None, series: Any = None, look: Any = None,
+               timeline: Optional[Dict[str, Any]] = None) -> str:
     """Identity of a render: everything that decides its bytes — including Pillow's text layout
     engine (raqm and basic measure, wrap and draw differently; the cards AND the caption phrase
     splits depend on it), (drop 2a) the logos drawn, the opening card and the video layout, and
@@ -335,7 +351,8 @@ def render_key(*, audio_sha256: str, words: Sequence[Dict[str, Any]], card_texts
     data card's slot (`cards.applied_data_card_slot`: which text card it replaced; None — none drawn).
     A push-in fallback is keyed with the features it really rendered (the frozen ones minus push_in).
     Workstream C: `opening_art` — the sha256 of the per-post art the opening card DRAWS (None: today's
-    opening card)."""
+    opening card). news-v26: `timeline` — how the cards follow the narration ({"build_up_rows": [...] | None,
+    "end_line": int | None}); None (no build-up drawn, no store line spoken) adds nothing to the payload."""
     if isinstance(video_features, (str, bytes)):
         raise ValueError("video_features is a collection of feature names, not one string")
     if data_card_slot is not None and (isinstance(data_card_slot, bool) or not isinstance(data_card_slot, int)):
@@ -352,7 +369,35 @@ def render_key(*, audio_sha256: str, words: Sequence[Dict[str, Any]], card_texts
         "card_kinds": None if card_kinds is None else [str(k) for k in card_kinds],
         "data_card_slot": data_card_slot, "opening_art": opening_art,
     }
+    if timeline is not None:
+        payload["timeline"] = timeline
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def narration_match(script: Dict[str, Any], words: Sequence[Dict[str, Any]],
+                    features: Optional[Tuple[str, ...]] = None) -> Optional[Tuple[str, bool, Tuple[str, ...]]]:
+    """(variant, speaks the store line, its lines) of the narration whose word table `words` is — every word, on its
+    own line, in order: exactly the whitespace words of one of `cards.narration_variants(script)` — or None when it is
+    none of them (news-v26: the render's narration fence). Pure but for the readers' logging."""
+    from marketing import cards
+
+    got = [(w.get("line"), w.get("w")) if isinstance(w, dict) else (None, None) for w in words]
+    for name, spoke_end, lines in cards.narration_variants(script, features):
+        want = [(i, word) for i, line in enumerate(lines) for word in line.split()]
+        if got == want:
+            return name, spoke_end, lines
+    return None
+
+
+def end_line_tail(words: Sequence[Dict[str, Any]], narration_seconds: float, end_line: int) -> float:
+    """The end card's tail when the store line (`end_line`) is spoken over it (`video.end_card_tail` from its first
+    word). ValueError when the line has no words."""
+    from marketing import video, voice
+
+    starts = [float(w["s"]) for w in words if isinstance(w, dict) and w.get("line") == end_line]
+    if not starts:
+        raise ValueError(f"the store line {end_line} has no words")
+    return video.end_card_tail(narration_seconds, min(starts), card_seconds=voice.DISCLAIMER_CARD_SECONDS)
 
 
 def image_render_key(*, texts: Sequence[str], card_version: str, layout_engine: str, max_bytes: int,
@@ -467,7 +512,9 @@ def produce_video(*, workdir: Path, specs: Sequence[Any], words: Sequence[Dict[s
                   narration_seconds: float, audio_file: str, fonts_dir: str, logo_path: Optional[str],
                   threads: int, heartbeat: Optional[Callable[[], None]], run_id: str,
                   max_seconds: float, layout_engine: str, hook_card: Optional[bool] = None,
-                  push_in: bool = False, ffmpeg_timeout: Optional[float] = None) -> Tuple[bytes, float, List[int]]:
+                  push_in: bool = False, ffmpeg_timeout: Optional[float] = None,
+                  build_up_rows: Optional[Sequence[int]] = None,
+                  end_line: Optional[int] = None) -> Tuple[bytes, float, List[int]]:
     """Cards → PNGs, words → captions.ass, then ONE ffmpeg call. Returns (mp4 bytes, duration from
     ffprobe, the card indices the timeline actually shows). `audio_file` is relative to workdir.
     `ffmpeg_timeout` (the push-in fallback's share of the stage's ffmpeg budget) bounds the ffmpeg run;
@@ -480,7 +527,13 @@ def produce_video(*, workdir: Path, specs: Sequence[Any], words: Sequence[Dict[s
     otherwise, never a timeline that disagrees with its cards. Under a HOOK card the hook line's
     burned captions are left out while it shows (`captions.without_hook_card_words`: the card says
     the same words); an opening card shows other words, so the hook stays captioned under it.
-    `push_in` (Batch 2) zooms card 0 (`video.push_in_filters`)."""
+    `push_in` (Batch 2) zooms card 0 (`video.push_in_filters`).
+
+    news-v26: `build_up_rows` (the 13F build-up's `rows`, given only when `specs` are its frames + the end card) times
+    ONE frame per row step (`video.build_up_timeline`); `end_line` (the store line's index in `words`, given only when
+    the narration speaks it) starts the end card at that line (`video.timeline(end_line=)` / the build-up's, with
+    `end_line_tail`) and has the narration probed against its full length. Neither given: the timeline is today's,
+    keyword for keyword."""
     from marketing import captions, cards, video, voice
 
     opens_alone = cards.opens_on_hook_card(specs)
@@ -499,8 +552,17 @@ def produce_video(*, workdir: Path, specs: Sequence[Any], words: Sequence[Dict[s
     # A lesson without a hook card (hook_card=False): the first content card opens the video at
     # frame 0 (drop 1) — no brand card. A template's opening card (drop 2a) or a lesson's hook card
     # (Batch 2) is shown alone over the hook (hook_card=True).
-    segments = video.timeline(words, len(specs), narration_seconds, voice.DISCLAIMER_CARD_SECONDS,
-                              hook_card=hook_card)
+    tail = voice.DISCLAIMER_CARD_SECONDS if end_line is None else end_line_tail(words, narration_seconds, end_line)
+    if build_up_rows is not None:
+        rows = list(build_up_rows)
+        if (not rows or len(specs) != max(rows) + 1 or any(getattr(sp, "kind", None) != "frame" for sp in specs[:-1])
+                or hook_card):
+            raise ValueError(f"build_up_rows {rows} need the build-up's frames + the end card, not "
+                             f"{[getattr(sp, 'kind', '?') for sp in specs]}")
+        segments = video.build_up_timeline(words, rows, narration_seconds, tail, end_line=end_line)
+    else:
+        segments = video.timeline(words, len(specs), narration_seconds, tail, hook_card=hook_card,
+                                  **({} if end_line is None else {"end_line": end_line}))
     shown = sorted({seg.card for seg in segments})
     names: Dict[int, str] = {}
     for i in shown:
@@ -519,8 +581,120 @@ def produce_video(*, workdir: Path, specs: Sequence[Any], words: Sequence[Dict[s
         audio_file=audio_file, ass_file="captions.ass", fonts_dir="fonts", threads=threads,
         heartbeat=heartbeat, run_id=run_id, max_seconds=max_seconds, max_bytes=VIDEO_MAX_BYTES,
         push_in=push_in, **({} if ffmpeg_timeout is None else {"timeout": ffmpeg_timeout}),
+        **({} if end_line is None else {"narration_seconds": narration_seconds}),
     )
     return data, float(probe.duration or 0.0), shown
+
+
+# ── the video's plan: the cards follow the narration (news-v26) ───────────────
+
+
+class VideoPlan:
+    """What the video draws over the narration it was given (`plan_video`): the `specs`, the FROZEN `features` (the
+    read-back's) and the ones it RENDERS (`rendered`: push_in left out on a build-up), `produce_video`'s keywords beyond
+    drop 1's (`opening`: hook_card / push_in / build_up_rows / end_line, each only when in play), and what the video
+    declares — `build_up` (None while build_up is not frozen; else whether the narration is the build-up's),
+    `build_up_fallback` (the plain opening card under every line, why) and `end_line` (None while short_end is not
+    frozen; else whether the store line is spoken) — plus the render key's `timeline` (None: today's)."""
+
+    def __init__(self, *, specs: List[Any], features: Tuple[str, ...], rendered: Tuple[str, ...],
+                 opening: Dict[str, Any], push_in: bool, build_up: Optional[bool], build_up_fallback: Optional[str],
+                 end_line: Optional[bool], timeline: Optional[Dict[str, Any]]) -> None:
+        self.specs, self.features, self.rendered, self.opening = specs, features, rendered, opening
+        self.push_in, self.build_up, self.build_up_fallback = push_in, build_up, build_up_fallback
+        self.end_line, self.timeline = end_line, timeline
+
+    def declarations(self) -> Dict[str, Any]:
+        """The video's timeline declarations (app.schemas.marketing ASSET_METADATA_BUILD_UP / _BUILD_UP_FALLBACK /
+        _END_LINE): each only while its feature is frozen, so a video of a run that froze neither carries none (the
+        server reads absent as False)."""
+        out: Dict[str, Any] = {}
+        if self.build_up is not None:
+            out["build_up"] = self.build_up
+            if self.build_up and self.build_up_fallback is not None:
+                out["build_up_fallback"] = self.build_up_fallback
+        if self.end_line is not None:
+            out["end_line"] = self.end_line
+        return out
+
+
+def plan_video(script: Dict[str, Any], words: Sequence[Dict[str, Any]], *, narration_seconds: float,
+               table: Dict[str, Any], font: str, engine: str, art_image: Any = None,
+               report: Optional[Dict[str, Any]] = None, run_id: Any = "?") -> VideoPlan:
+    """The video's cards and timing for `script` over the narration `words` (news-v26; every earlier video is planned
+    exactly as before). The narration FENCE first (`narration_match`): words that are none of the read-back's
+    narrations are a RenderInputError — a web rollback or a re-claim mid-run fails loudly, never a picture over
+    another narration. The cards then follow the narration: the build-up's words → its frames
+    (`cards.cards_for_script(build_up=True)`), unless `video.build_up_timeline` cannot give each frame its line
+    (`build_up_fallback` "no_fit": the plain opening card under every line); a spoken store line → the end card starts
+    at it (`end_line`). ValueError from the cards (a malformed script) is a RenderInputError too. CardOverflow /
+    MissingGlyphs / CardAssetError propagate (the stage's own handling)."""
+    from marketing import cards, video, voice
+
+    try:
+        features = cards.video_features(script)
+        match = narration_match(script, words, features)
+        if match is None:
+            raise RenderInputError(
+                f"run {run_id}: the narration is not the read-back's — its words are none of the script's allowed "
+                f"narrations (today's, or the build-up's, each with or without the store line): a web rollback or a "
+                f"re-claim mid-run; never drawn over")
+        variant, spoke_end, lines = match
+        end_line = len(lines) - 1 if spoke_end else None
+        spoken_build_up = variant == cards.NARRATION_BUILD_UP
+        rep_: Dict[str, Any] = {} if report is None else report
+        kwargs: Dict[str, Any] = {}
+        if art_image is not None:
+            kwargs.update(art=art_image, report=rep_)
+        elif cards.VIDEO_FEATURE_SHORT_END in features or spoken_build_up:
+            kwargs["report"] = rep_
+        block = None
+        if spoken_build_up:
+            block = cards.build_up(script, features)
+            fallback = None
+            tail = (voice.DISCLAIMER_CARD_SECONDS if end_line is None
+                    else end_line_tail(words, narration_seconds, end_line))
+            try:
+                video.build_up_timeline(words, block.rows, narration_seconds, tail, end_line=end_line)  # type: ignore[union-attr]
+            except ValueError as e:
+                fallback = "no_fit"
+                logger.error("render run_id=%s: the build-up's frames cannot be timed one row per line (%s) — the "
+                             "plain opening card under every line", run_id, str(e)[:200])
+            kwargs.update(build_up=True, build_up_fallback=fallback)
+        specs = cards.cards_for_script(script, logos=table, font_path=font, layout_engine=engine, **kwargs)
+    except ValueError as e:
+        # The server always supplies the disclaimer card; a script without one must not render.
+        raise RenderInputError(f"run {run_id}: {e}") from e
+    frames_drawn = spoken_build_up and bool(specs) and specs[0].kind == "frame" and specs[0].image is not None
+    push_in = cards.VIDEO_FEATURE_PUSH_IN in features
+    if push_in and spoken_build_up:
+        logger.warning("render run_id=%s: push_in is frozen beside the build-up — not drawn (a zoomed frame 1 would "
+                       "make every row jump)", run_id)
+        push_in = False
+    rendered = tuple(f for f in features if f != cards.VIDEO_FEATURE_PUSH_IN or push_in)
+    opening: Dict[str, Any] = {}
+    if cards.opens_on_hook_card(specs):
+        opening["hook_card"] = True
+    if push_in:
+        opening["push_in"] = True
+    if frames_drawn:
+        opening["build_up_rows"] = list(block.rows)  # type: ignore[union-attr]
+    if end_line is not None:
+        opening["end_line"] = end_line
+    timeline = ({"build_up_rows": opening.get("build_up_rows"), "end_line": end_line}
+                if frames_drawn or end_line is not None else None)
+    fallback_reason = rep_.get("build_up_fallback") if spoken_build_up else None
+    if spoken_build_up or end_line is not None:
+        logger.info("render run_id=%s: the narration is %s%s — %s, ending on the %s card", run_id, variant,
+                    " + the store line" if end_line is not None else "",
+                    f"{len(specs) - 1} build-up frame(s)" if frames_drawn else
+                    ("the plain opening card (build_up_fallback=" + str(fallback_reason) + ")" if spoken_build_up
+                     else "today's cards"), specs[-1].kind)
+    return VideoPlan(specs=specs, features=features, rendered=rendered, opening=opening, push_in=push_in,
+                     build_up=spoken_build_up if cards.VIDEO_FEATURE_BUILD_UP in features else None,
+                     build_up_fallback=fallback_reason,
+                     end_line=(end_line is not None) if cards.VIDEO_FEATURE_SHORT_END in features else None,
+                     timeline=timeline)
 
 
 # ── the stages ────────────────────────────────────────────────────────────────
@@ -770,19 +944,18 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
             # Workstream C: the opening card draws the art when it can (one company, it fits, it reads); the plain
             # opening card otherwise (`art_report` says why). A day without art calls with today's keywords.
             cover_art = {"art": art_image, "report": art_report}
-        try:
-            # Batch 2: the run's frozen video features, read through cards' ONE reader — the cards
-            # below draw from the same reading, so what is drawn, what moves and what is keyed agree.
-            features = cards.video_features(script)
-            # The feature cards (a hook card, a data card) are checked with THIS stage's font and
-            # layout engine; one that cannot be drawn is left out there (today's card, never a skip).
-            specs = cards.cards_for_script(script, logos=table, font_path=font, layout_engine=engine, **cover_art)
-        except ValueError as e:
-            # The server always supplies the disclaimer card; a script without one must not render.
-            raise RenderInputError(f"run {run_id}: {e}") from e
+        # Batch 2: the run's frozen video features, read through cards' ONE reader — the cards below draw from the
+        # same reading, so what is drawn, what moves and what is keyed agree. The feature cards (a hook card, a data
+        # card, news-v26's end card and build-up frames) are checked with THIS stage's font and layout engine; one
+        # that cannot be drawn is left out there (today's card, never a skip). news-v26: the cards FOLLOW the
+        # narration the voice stage spoke (`plan_video`: the narration fence, the build-up's frames, the store line).
+        plan = plan_video(script, words, narration_seconds=float(voice_row["duration_seconds"]), table=table,
+                          font=font, engine=engine, art_image=cover_art.get("art"), report=art_report,
+                          run_id=run_id)
+        features, specs = plan.features, plan.specs
         per_line = script.get("video_layout") == cards.VIDEO_LAYOUT_PER_LINE
         hook_card = cards.opens_on_hook_card(specs)
-        push_in = cards.VIDEO_FEATURE_PUSH_IN in features
+        push_in = plan.push_in
         data_slot = cards.applied_data_card_slot(specs)
         if specs and specs[0].kind == "opening" and specs[0].art is not None:
             opening_art = specs[0].art.sha256
@@ -795,14 +968,15 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
                 max_seconds=limit, layout_engine=engine, video_features=rendered_features,
                 card_kinds=[s.kind for s in specs], data_card_slot=data_slot, **extra_key,
                 **({"opening_art": opening_art} if opening_art else {}),
+                **({"timeline": plan.timeline} if plan.timeline is not None else {}),
             )
 
-        video_key = key_for(features)
+        video_key = key_for(plan.rendered)
         video_reuse = _reusable(listing, video_key)
         if push_in:
             # The push-in fallback's own key (the features it really renders): an earlier attempt's
             # fallback video IS this render — never a second failing push-in, never a second object.
-            fallback_key = key_for([f for f in features if f != cards.VIDEO_FEATURE_PUSH_IN])
+            fallback_key = key_for([f for f in plan.rendered if f != cards.VIDEO_FEATURE_PUSH_IN])
             if not video_reuse:
                 video_reuse = _reusable(listing, fallback_key)
                 if video_reuse:
@@ -843,13 +1017,10 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
                 logger.warning("render heartbeat failed run_id=%s: %s: %s", run_id, type(e).__name__, e)
 
         # Only a video whose card 0 is shown alone over the hook (a template's opening card, a
-        # lesson's hook card) passes hook_card, and only a frozen push-in passes push_in: a lesson
-        # without features calls with drop 1's keywords, keyword for keyword.
-        opening: Dict[str, Any] = {}
-        if hook_card:
-            opening["hook_card"] = True
-        if push_in:
-            opening["push_in"] = True
+        # lesson's hook card) passes hook_card, and only a frozen push-in passes push_in (news-v26: only a
+        # build-up's frames pass build_up_rows, only a spoken store line end_line): a lesson without features calls
+        # with drop 1's keywords, keyword for keyword.
+        opening: Dict[str, Any] = dict(plan.opening)
         with tempfile.TemporaryDirectory(prefix="render-") as tmp:
             work = Path(tmp)
             audio = download(str(voice_row["public_url"]), max_bytes=AUDIO_MAX_BYTES,
@@ -943,7 +1114,10 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
                         # card a data card replaced, and whether card 0 really pushes in (a fallback says why
                         # it does not although the run froze it).
                         "video_features": list(features), "card_kinds": [specs[i].kind for i in shown],
-                        "data_card_slot": data_slot, "push_in": push_in}
+                        "data_card_slot": data_slot, "push_in": push_in,
+                        # news-v26: the timeline the video DECLARES (each only while its feature is frozen) — the
+                        # server fences each against the narration (run_service._check_declared_timeline)
+                        **plan.declarations()}
             if push_in_fallback is not None:
                 metadata["push_in_fallback"] = push_in_fallback
             if per_line:

@@ -8,7 +8,10 @@ The video: N card PNGs (1080×1920 — the content cards, the first of them on s
 through the hook (drop 1: no brand card opens a video any more), the LAST one the disclaimer
 card), the narration m4a (AAC 48 kHz stereo) of duration D, and
 captions.ass timed on the narration's absolute clock. The output lasts D + tail: the disclaimer
-card fills [D, D + tail] and the audio is PADDED with silence (`apad`) to the same length.
+card fills [D, D + tail] and the audio is PADDED with silence (`apad`) to the same length. news-v26: when the
+narration's last line is the end card's spoken STORE line, the end card fills [E, D + tail] instead — E its first
+word, the tail `end_card_tail` (≥ 4 s on screen in all, ≥ 1.5 s after the line) — and a 13F build-up's frames each
+start exactly on their own line (`build_up_timeline`).
 
 Why each piece is shaped the way it is:
 
@@ -111,8 +114,13 @@ HEARTBEAT_SECONDS = 60
 CARD_RENDER_SECONDS = 30
 #: Bump on ANY argv or encoding change: part of the render's reuse key and written into the file
 #: (`comment`), so a new pipeline is a new object, never a silent mismatch. v2 (Batch 2): the
-#: push-in on card 0 (`push_in_filters`; its parameters are named in the string).
-VIDEO_RENDER_VERSION = "x264-high-crf20-bf3-bt709/aac160k-48k/xfade0.3/push1.03x45up2/v2"
+#: push-in on card 0 (`push_in_filters`; its parameters are named in the string). v3 (news-v26, owner
+#: decisions 2026-11-28): the timeline may start the end card at the spoken store line (`timeline(end_line=)`,
+#: `end_card_tail`) and a 13F build-up maps one frame to one narration line (`build_up_timeline`).
+VIDEO_RENDER_VERSION = "x264-high-crf20-bf3-bt709/aac160k-48k/xfade0.3/push1.03x45up2/v3"
+#: news-v26: the end card stays on screen at least this long AFTER the store line's last word ("Download Caydex on the
+#: App Store." is spoken OVER the end card; `end_card_tail`).
+END_CARD_HOLD_SECONDS = 1.5
 #: The push-in (Batch 2, the frozen video feature `push_in`): card 0 zooms from 1.00 to PUSH_IN_ZOOM
 #: over its first PUSH_IN_FRAMES frames (1.5 s at 30 fps), then holds. A gentle 3 %: enough to read as
 #: motion on the first frames a viewer decides on, small enough that card text never reaches the
@@ -272,8 +280,87 @@ def _split_line_starts(lines: List[int], starts: Dict[int, int], k: int, end_ms:
     return out
 
 
+def end_card_tail(narration_seconds: float, end_start: float, *, card_seconds: float) -> float:
+    """The end card's screen time AFTER the narration when the store line is spoken over it (news-v26): the end card
+    starts at the store line (`end_start`, its first word, seconds) and stays at least `card_seconds` (the disclaimer
+    card's screen time, voice.DISCLAIMER_CARD_SECONDS) in all, and at least END_CARD_HOLD_SECONDS after the line's last
+    word: max(END_CARD_HOLD_SECONDS, card_seconds − (D − E)). PURE. ValueError for a non-finite input, a D ≤ 0, or a
+    start outside (0, D)."""
+    narration = _finite("narration_seconds", narration_seconds)
+    start = _finite("end_start", end_start)
+    card = _finite("card_seconds", card_seconds)
+    if narration <= 0 or card <= 0:
+        raise ValueError(f"narration_seconds and card_seconds must be > 0, got {narration}, {card}")
+    if not 0 < start < narration:
+        raise ValueError(f"the store line starts at {start:.3f}s, outside the {narration:.3f}s narration")
+    return max(END_CARD_HOLD_SECONDS, card - (narration - start))
+
+
+def _end_line_start(starts: Dict[int, int], end_line: Any) -> int:
+    """The spoken store line's first word (ms) — the end card's start — when `end_line` is the narration's LAST line
+    with words; ValueError otherwise."""
+    if isinstance(end_line, bool) or not isinstance(end_line, int) or end_line < 1:
+        raise ValueError(f"end_line must be an int >= 1 (the store line's index), got {end_line!r}")
+    if end_line not in starts:
+        raise ValueError(f"the store line {end_line} has no words")
+    if end_line != max(starts):
+        raise ValueError(f"the store line {end_line} is not the narration's last line ({max(starts)})")
+    return starts[end_line]
+
+
+def build_up_timeline(words: Sequence[Mapping[str, Any]], rows: Sequence[int], narration_seconds: float,
+                      tail_seconds: float, *, end_line: Optional[int] = None) -> List[Segment]:
+    """The 13F BUILD-UP's timeline (news-v26, DESIGN_REVIEW_1 R1-7): EXACTLY one frame per row step, never regrouped.
+    PURE.
+
+    `rows[i]` is the frame script line i + 1 is spoken over (line 0, the hook, shares rows[0]'s); the frames are
+    1 … rows[-1], cards 0 … rows[-1] − 1, the end card is card rows[-1]. Card 0 opens at 0; card f − 1 (f ≥ 2) starts at
+    the first word of the first line that shows frame f; the last frame ends where the end card starts — the store
+    line's first word when `end_line` names it (`timeline`'s rule), else D. The end card is [that, D + tail].
+
+    ValueError — never a boundary moved off its line — when a segment would be shorter than MIN_SEGMENT_SECONDS, when
+    the script lines with words are not exactly 1 … len(rows) (then the store line), for a malformed `rows` (rows[0] != 1,
+    a step other than 0 or 1), and for everything `timeline` refuses. The render then draws the plain opening card
+    under every line instead (render.py: aligned by construction)."""
+    narration = _finite("narration_seconds", narration_seconds)
+    tail = _finite("tail_seconds", tail_seconds)
+    if narration <= 0 or tail <= 0:
+        raise ValueError(f"narration_seconds and tail_seconds must be > 0, got {narration}, {tail}")
+    if (isinstance(rows, (str, bytes)) or not rows or not all(isinstance(r, int) and not isinstance(r, bool)
+                                                                  for r in rows)):
+        raise ValueError(f"rows must be a non-empty sequence of ints, got {rows!r}")
+    rows = list(rows)
+    if rows[0] != 1 or any(b - a not in (0, 1) for a, b in zip(rows, rows[1:])):
+        raise ValueError(f"rows {rows} do not reveal one row per step from the first")
+    starts = _line_starts(words, narration)
+    content_end_ms = int(math.floor(narration * 1000.0 + 1e-6))
+    content_end = narration
+    script_lines = [ln for ln in sorted(starts) if ln >= 1]
+    if end_line is not None:
+        content_end_ms = _end_line_start(starts, end_line)
+        content_end = content_end_ms / 1000.0
+        script_lines = [ln for ln in script_lines if ln < end_line]
+    if 0 not in starts or script_lines != list(range(1, len(rows) + 1)):
+        raise ValueError(f"the narration's lines {sorted(starts)} are not the hook and the build-up's {len(rows)} "
+                         "lines" + (" then the store line" if end_line is not None else ""))
+    bounds = [0]
+    for frame in range(2, rows[-1] + 1):
+        first = rows.index(frame)               # script line first + 1 shows frame `frame` first
+        bounds.append(starts[first + 1])
+    bounds.append(content_end_ms)
+    min_ms = _ms(MIN_SEGMENT_SECONDS)
+    for i, (a, b) in enumerate(zip(bounds, bounds[1:])):
+        if b - a < min_ms:
+            raise ValueError(f"frame {i + 1} would be on screen {b - a} ms (< {min_ms} ms): the build-up cannot be "
+                             "timed one row per line")
+    segments = [Segment(i, bounds[i] / 1000.0, bounds[i + 1] / 1000.0) for i in range(len(bounds) - 2)]
+    segments.append(Segment(len(bounds) - 2, bounds[-2] / 1000.0, content_end))
+    segments.append(Segment(rows[-1], content_end, narration + tail))
+    return segments
+
+
 def timeline(words: Sequence[Mapping[str, Any]], n_cards: int, narration_seconds: float,
-             tail_seconds: float, *, hook_card: bool = True) -> List[Segment]:
+             tail_seconds: float, *, hook_card: bool = True, end_line: Optional[int] = None) -> List[Segment]:
     """Which card is on screen when. PURE.
 
     `n_cards` INCLUDES the disclaimer card (index n_cards − 1). `words` is the narration's word
@@ -307,6 +394,10 @@ def timeline(words: Sequence[Mapping[str, Any]], n_cards: int, narration_seconds
       alone over [0, D] (shorter than MIN when D is).
     * The disclaimer segment is exactly [D, D + tail] — `tail` is the caller's (the disclaimer
       card's screen time); `build_argv` needs it ≥ XFADE_SECONDS.
+    * news-v26: `end_line` (None — all of the above, byte for byte) names the spoken STORE line ("Download Caydex on
+      the App Store."), which must be the narration's last line with words: the end card then starts at its FIRST
+      word, E — [E, D + tail] (the caller's tail: `end_card_tail`) — and the content cards are grouped, clamped and
+      dropped exactly as above over the lines before it, with E in place of D.
 
     Segments are contiguous (each end IS the next start), strictly increasing, and cover
     [0, D + tail] exactly. Internal boundaries are whole milliseconds; D is kept exact.
@@ -327,6 +418,12 @@ def timeline(words: Sequence[Mapping[str, Any]], n_cards: int, narration_seconds
     lines = [ln for ln in sorted(starts) if ln >= 1]
     min_ms = _ms(MIN_SEGMENT_SECONDS)
     end_ms = int(math.floor(narration * 1000.0 + 1e-6))        # never past D
+    content_end = narration
+    if end_line is not None:
+        # news-v26: the end card starts at the spoken store line; the content cards share the time before it
+        end_ms = _end_line_start(starts, end_line)
+        content_end = end_ms / 1000.0
+        lines = [ln for ln in lines if ln < end_line]
     # `chosen` = the switch times after card 0 (card i+1 starts at chosen[i]). Every shown card
     # needs ≥ MIN inside D — that is the ONLY reason a card is dropped; the two clamps below
     # always succeed within it.
@@ -365,8 +462,8 @@ def timeline(words: Sequence[Mapping[str, Any]], n_cards: int, narration_seconds
         t = b / 1000.0
         segments.append(Segment(card, prev_t, t))
         prev_t = t
-    segments.append(Segment(len(chosen), prev_t, narration))
-    segments.append(Segment(n_cards - 1, narration, narration + tail))
+    segments.append(Segment(len(chosen), prev_t, content_end))
+    segments.append(Segment(n_cards - 1, content_end, narration + tail))
     return segments
 
 
@@ -850,7 +947,8 @@ def render_video(*, workdir: str, card_files: Sequence[str], segments: Sequence[
                  threads: int, ffmpeg: Optional[str] = None, ffprobe: Optional[str] = None,
                  heartbeat: Optional[Callable[[], None]] = None, run_id: str = "?",
                  max_seconds: float, max_bytes: int = DEFAULT_MAX_BYTES,
-                 push_in: bool = False, timeout: float = RENDER_TIMEOUT_SECONDS) -> Tuple[bytes, ProbeResult]:
+                 push_in: bool = False, timeout: float = RENDER_TIMEOUT_SECONDS,
+                 narration_seconds: Optional[float] = None) -> Tuple[bytes, ProbeResult]:
     """Render, probe, gate; return (mp4 bytes, probe). Every file name is relative to `workdir`.
 
     Before ffmpeg runs: the tools exist, every input is there (each card a 1080×1920 PNG, the
@@ -861,7 +959,11 @@ def render_video(*, workdir: str, card_files: Sequence[str], segments: Sequence[
     `push_in` (Batch 2) zooms the first segment's card (`build_argv`). `timeout` bounds the ffmpeg
     run (RenderTimeout past it): RENDER_TIMEOUT_SECONDS, or less for a push-in fallback that shares
     one budget with the failed render before it (render.py). ValueError (from build_argv, or a
-    `timeout` that is not a positive finite number) means the caller broke the contract."""
+    `timeout` that is not a positive finite number) means the caller broke the contract.
+
+    news-v26: `narration_seconds` — the narration's length D, given whenever the end card starts BEFORE it (the
+    store line spoken over the end card, `timeline(end_line=)`): the probe is then compared with D, never with the last
+    segment's start. None (every video before news-v26): the last segment starts at D, as before."""
     if (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout)
             or timeout <= 0):
         raise ValueError(f"timeout must be a positive number of seconds, got {timeout!r}")
@@ -894,13 +996,13 @@ def render_video(*, workdir: str, card_files: Sequence[str], segments: Sequence[
         raise RenderFailed(f"run {run_id}: fonts dir {fonts_dir} holds no .ttf/.otf face")
 
     narration = _probe(ffprobe_exe, audio_file, cwd=workdir, run_id=run_id)
-    speech_end = segments[-1].start
+    speech_end = segments[-1].start if narration_seconds is None else _finite("narration_seconds", narration_seconds)
     if narration.audio_codec is None or narration.duration is None:
         raise RenderFailed(f"run {run_id}: narration {audio_file} has no readable audio stream")
     if abs(narration.duration - speech_end) > DURATION_TOLERANCE_SECONDS:
         raise RenderFailed(f"run {run_id}: narration is {narration.duration:.3f}s but the timeline "
-                           f"starts the closing card at {speech_end:.3f}s — not this narration's "
-                           f"timeline")
+                           f"{'starts the closing card' if narration_seconds is None else 'was built for'} at "
+                           f"{speech_end:.3f}s — not this narration's timeline")
 
     out_path = at(out_file)
     try:

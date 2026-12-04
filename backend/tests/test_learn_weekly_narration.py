@@ -1397,7 +1397,7 @@ async def test_a_draft_changed_under_the_job_is_not_merged(fake, caplog):
 async def test_a_first_failure_requeues_the_job(fake, alerts):
     piece, job = _media_pending(fake)
     wire, claim = await _claimed(fake)
-    out = await narration.fail(wire["id"], claim, code="block_gate", detail="block 3 at 1.2 w/s", now=NOW)
+    out = await narration.fail(wire["id"], claim, code="render_timeout", detail="render child ran over 1800 s", now=NOW)
     assert out == {"ok": True, "status": c.JOB_QUEUED, "worker_failures": 1}
     assert fake.row(ledger.PIECES, piece["id"])["status"] == c.MEDIA_PENDING
     assert alerts.calls == []
@@ -1508,15 +1508,16 @@ async def test_after_job_failed_is_idempotent_and_ignores_a_piece_on_another_job
 # the render is seeded per block and encoded bitexact, so every retry of the same job is the same
 # file, ~1.5 h of 4 vCPU each.
 
-#: Every code the worker reports that is NOT judged on the finished file: kills, timeouts, the
-#: upload, the API, a bug, a block gate, a refused call. Each keeps the retry path.
+#: Every code the worker reports that a retry of the same job may NOT repeat: kills, timeouts, the
+#: upload, the API, a bug, a refused call. Each keeps the retry path. (`block_gate` left this list on
+#: 2026-12-04: a seeded block fails the same gate on every retry — see contracts.py.)
 _RETRIED_CODES = ("render_oom", "render_part_oom", "render_timeout", "render_failed", "render_part_failed",
                   "align_oom", "align_timeout", "align_failed", "encode_failed", "upload_failed", "api_error",
-                  "worker_error", "request_refused", "block_gate", "weights_missing", "job_invalid")
+                  "worker_error", "request_refused", "weights_missing", "job_invalid")
 
 
-def test_the_deterministic_codes_are_the_two_judged_on_the_finished_file():
-    assert c.DETERMINISTIC_FAIL_CODES == frozenset({"voice_out_of_band", "timings_invalid"})
+def test_the_deterministic_codes_are_the_finished_file_checks_and_the_seeded_block_gate():
+    assert c.DETERMINISTIC_FAIL_CODES == frozenset({"voice_out_of_band", "timings_invalid", "block_gate"})
     assert not c.DETERMINISTIC_FAIL_CODES & set(_RETRIED_CODES)
 
 

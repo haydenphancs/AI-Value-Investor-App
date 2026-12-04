@@ -2383,18 +2383,24 @@ def _child_codes() -> set:
 def test_the_servers_deterministic_codes_are_the_workers_finished_file_checks():
     """The server fails a job at its first report, and opens no round that would render the same file,
     for a code in `DETERMINISTIC_FAIL_CODES` (2026-10-30: the same 12,888 B/s file, refused twice).
-    That is only safe for a check of the FINISHED render, which a retry repeats exactly — never a
-    child's kill, timeout or crash. And a renamed worker code would silently fall back to the retries."""
+    That is only safe for a check a retry repeats exactly: the FINISHED render's checks, and the seeded
+    per-block gate (`block_gate`, 2026-12-04: W49's block 23 failed identically on three renders) —
+    never a child's kill, timeout or crash. And a renamed worker code would silently fall back to the
+    retries."""
     codes = _server_deterministic_codes()
     sites = _job_failure_sites()
-    assert codes == {"voice_out_of_band", "timings_invalid"}
-    for code in codes:
+    assert codes == {"voice_out_of_band", "timings_invalid", "block_gate"}
+    for code in codes - {"block_gate"}:
         assert sites.get(code), f"the worker never reports {code!r}"
         assert sites[code] <= {"process", "build_timings"}, f"{code!r} is raised before the render: {sites[code]}"
         assert m.fail_code(code) == code
     child = _child_codes()
     assert {"block_gate", "render_oom", "render_part_oom", "render_timeout", "align_failed"} <= child
-    assert not codes & child
+    assert codes & child == {"block_gate"}           # the ONE child code: seeded, so a retry repeats it
+    # …and it is the typed gate's own code (child._classify), never a kill, timeout or crash
+    from learn_narrator import child as ch
+    assert ch._classify(cb.BlockGateFailed(23, "3.99 spoken words/s"))["code"] == "block_gate"
+    assert ch._classify(MemoryError())["code"] != "block_gate"
 
 
 @pytest.mark.parametrize("case", ["timings_invalid", "voice_out_of_band"])

@@ -96,8 +96,13 @@ JOB_LEASE_SECONDS = 600
 #: queues no automatic round with the same render inputs after it (another engine may get one).
 #: Every other code — an OOM kill, a timeout, an upload, the API, a bug, an asset mismatch — keeps the
 #: retry path. The worker holds no copy: `test_learn_narrator_worker.py` pins every code here to a
-#: `JobFailure("<code>", …)` the worker raises after the render, and to no child-process code.
-DETERMINISTIC_FAIL_CODES = frozenset({"voice_out_of_band", "timings_invalid"})
+#: `JobFailure("<code>", …)` the worker raises after the render — except `block_gate`, the ONE child
+#: code here: a block's calls are seeded (SEED + i, re-render seed + 1000), so the same job renders the
+#: same block audio and fails the same gate. On 2026-12-04 the W49 Deep Dive failed block 23 at 3.99,
+#: then 3.68 w/s, identical on all three renders of two rounds (~45 min of 4 vCPU each), and W45 did the
+#: same on 2026-11-06. A worker that re-renders such a call differently (pipeline v3's `fast_split`)
+#: still fails it the same way on every retry of one job, so the alert ("fix the cause") comes at once.
+DETERMINISTIC_FAIL_CODES = frozenset({"voice_out_of_band", "timings_invalid", "block_gate"})
 
 
 def fail_code_of(error: Any) -> Optional[str]:

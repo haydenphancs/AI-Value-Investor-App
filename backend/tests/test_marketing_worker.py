@@ -4352,18 +4352,19 @@ def _v26_runner(line_seconds: float = 2.5):
     return run, encode
 
 
-def _v26_day(m, monkeypatch, script: Dict[str, Any]):
+def _v26_day(m, monkeypatch, script: Dict[str, Any], *, source_ref: str = "news:thirteen_f_spotlight:GOOGL",
+             template_id: str = "thirteen_f_spotlight", line_seconds: float = 2.5):
     """A day of `script` through the worker's stages (claim → voiced → rendered → posts) on `_v26_runner`'s narration:
     (backend, produce_video's keywords, the video's metadata, the audio's metadata)."""
     from marketing import render as rd
     from marketing import voice as vc
 
-    be = FakeBackend(script_states=[{"status": "accepted", "source_ref": "news:thirteen_f_spotlight:GOOGL",
-                                     "template_id": "thirteen_f_spotlight", "script": script}])
+    be = FakeBackend(script_states=[{"status": "accepted", "source_ref": source_ref,
+                                     "template_id": template_id, "script": script}])
     seen: List[Dict[str, Any]] = []
     _wire(m, monkeypatch, be)
     monkeypatch.setattr(rd, "produce_video", _v26_spy(seen))
-    run, encode = _v26_runner()
+    run, encode = _v26_runner(line_seconds)
     monkeypatch.setattr(vc, "run_child", run)
     monkeypatch.setattr(vc, "encode_m4a", encode)
     assert m.main() == 0, be.patches[-1:]
@@ -4576,3 +4577,101 @@ def test_the_worker_declares_video_v3_only_because_it_draws_both(m):
     for fn in (cards.build_up, cards.end_card, cards.narration_plan, video.build_up_timeline, video.end_card_tail,
                voice.synthesize_with_store_line, rd.plan_video):
         assert callable(fn)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# PRODUCTION'S VIDEO SWITCH (2026-12-03). The owner: "turn on short_end now", then set the web's
+# MARKETING_VIDEO_FEATURES = hook_card,data_card,push_in,short_end,build_up — of which a LESSON freezes hook_card +
+# push_in + short_end. Here: the writer-sized lesson read-back the web sends under it, through the worker's stages —
+# what it narrates, draws and declares (fenced by the server's own timeline check), and the end card's TIMING with each
+# of `video.end_card_tail`'s two rules binding in turn. The whole chain against the REAL app — the web's own read-back,
+# the server's on-screen and timeline checks, the posts — for one day of each kind (lesson, Form 4 roundup, Money Map,
+# both 13F build-ups, earnings, Congress, stakes, theme, both lanes, a replacement) is
+# test_marketing_first_tick_e2e.py's test_production_video_switch_…; what the web freezes from the string,
+# test_marketing_script_flow.py's.
+# --------------------------------------------------------------------------------------------------------------------
+
+#: A lesson at the writer's maximum: the hook, six 13-word lines (narration lines are 11-13 words), three cards.
+_PROD_LESSON: Dict[str, Any] = {
+    "hook": "Meet your moody business partner.",
+    "video_script": [
+        "Picture a business partner who offers to buy or sell your share daily.",
+        "Some days he is cheerful and names a price far above the business.",
+        "Other days he is gloomy and names a price far below its worth.",
+        "His mood changes every day, while the business itself barely changes at all.",
+        "You never have to trade with him when his price makes no sense.",
+        "His offers serve you; they never tell you what the business is worth.",
+    ],
+    "cards": [{"title": "The partner", "body": "He names a price every day."},
+              {"title": "His moods", "body": "Cheerful one day, gloomy the next."},
+              {"title": "The lesson", "body": "His mood is not the business."}],
+    "carousel_slides": [],
+    "outlets": ["tiktok", "x"],
+}
+
+
+@pytest.mark.parametrize("line_seconds, binds", [(1.8, "card_seconds"), (3.0, "hold")],
+                         ids=["the_card_seconds_bind", "the_hold_binds"])
+def test_production_features_a_writer_sized_lesson_opens_on_its_hook_and_ends_on_the_download_card(
+        m, monkeypatch, env, line_seconds, binds):
+    import os
+    from datetime import date
+
+    from app.schemas.marketing import AssetRegisterRequest
+    from app.services.marketing import post_copy
+    from app.services.marketing import run_service as mrs
+    from marketing import cards
+    from marketing import video as vd
+    from marketing import voice as vc
+
+    day = date.fromisoformat(os.environ["MARKETING_RUN_DATE"])              # the run the worker claims
+    end_card = post_copy.end_card(day, "live")
+    assert end_card["voice"] == "Download Caydex on the App Store." and end_card["icon"] is True
+    script = dict(_PROD_LESSON, video_features=["hook_card", "push_in", "short_end"], end_card_cta=cards.DOWNLOAD_CTA,
+                  look=cards.LOOK, end_card=end_card, disclaimer_card=post_copy.disclaimer_card(day))
+    be, (kw,), md, audio_md = _v26_day(m, monkeypatch, script, source_ref="journey:mr_market",
+                                       template_id="case_story", line_seconds=line_seconds)
+    assert be.run["run_date"] == day.isoformat()
+    n = len(script["video_script"])
+    # the narration: the hook, every line, then the store line LAST
+    lines = [script["hook"], *script["video_script"], end_card["voice"]]
+    assert [w["w"] for w in audio_md["words"]] == [w for line in lines for w in line.split()]
+    assert audio_md["narrated_store_line"] is True and audio_md.get("narrated_build_up") is not True
+    # the cards: the hook card alone over the hook, the three text cards (lines 1-2, 3-4, 5-6), the end card
+    assert [s.kind for s in kw["specs"]] == ["hook", "text", "text", "text", "end"]
+    assert kw["specs"][0].title == script["hook"] and kw["hook_card"] is True and kw["push_in"] is True
+    assert "build_up_rows" not in kw and kw["end_line"] == n + 1
+    end = kw["specs"][-1]
+    assert end.icon is True and end.end_cta == cards.DOWNLOAD_CTA
+    starts: Dict[int, float] = {}
+    for w in audio_md["words"]:
+        starts[w["line"]] = min(starts.get(w["line"], w["s"]), w["s"])
+    segs = kw["segments"]
+    assert [(s.card, s.start) for s in segs] == [(0, 0.0), (1, starts[1]), (2, starts[3]), (3, starts[5]),
+                                                  (4, starts[n + 1])]
+    # the end card's timing (video.end_card_tail): it starts AT the store line and the video runs on after the
+    # narration for max(the hold, the card's own seconds − the store line's length) — each case binds its own rule
+    d = kw["narration_seconds"]
+    card_rule = vc.DISCLAIMER_CARD_SECONDS - (d - starts[n + 1])
+    assert ("card_seconds" if card_rule > vd.END_CARD_HOLD_SECONDS else "hold") == binds
+    assert segs[-1].end == pytest.approx(d + max(vd.END_CARD_HOLD_SECONDS, card_rule))
+    assert segs[-1].end - segs[-1].start >= vc.DISCLAIMER_CARD_SECONDS - 1e-9
+    assert segs[-1].end - max(w["e"] for w in audio_md["words"]) >= vd.END_CARD_HOLD_SECONDS - 1e-9
+    # what the video declares and draws
+    assert md["video_features"] == ["hook_card", "push_in", "short_end"] and md["push_in"] is True
+    assert md["end_line"] is True and "build_up" not in md and "push_in_fallback" not in md
+    assert md["card_kinds"] == ["hook", "text", "text", "text", "end"] and md["data_card_slot"] is None
+    drawn = set(md["onscreen_text"])
+    assert {script["hook"], cards.DOWNLOAD_CTA, post_copy.END_CARD_NOTE, end_card["date"]} <= drawn
+    assert {c[k] for c in script["cards"] for k in ("title", "body")} <= drawn
+    assert not {script["disclaimer_card"], cards.CTA, cards.LEGACY_CTA} & drawn
+    # the SERVER's own timeline fence, on the run the worker held and the output the read-back came from
+    out = dict(script, run_date=day.isoformat(), store_state="live")         # the stored output's own fields
+    mrs.MarketingRunService._check_declared_timeline(be.run["id"], dict(be.run), out, md, audio_md,
+                                                     md["onscreen_text"], None)
+    with pytest.raises(mrs.MarketingRequestInvalid):                        # anti-vacuity: a lie about the store line
+        mrs.MarketingRunService._check_declared_timeline(be.run["id"], dict(be.run), out, {**md, "end_line": False},
+                                                         audio_md, md["onscreen_text"], None)
+    for reg in be.registered:
+        AssetRegisterRequest.model_validate(reg)
+    assert be.run["status"] == "media_ready"

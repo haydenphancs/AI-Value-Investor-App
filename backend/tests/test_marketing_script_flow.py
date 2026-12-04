@@ -7636,3 +7636,67 @@ async def test_news_v26_the_kick_names_download_only_to_the_runs_video_v3_holder
     flipped = {_DOWNLOAD: _SEARCH, _SEARCH: _DOWNLOAD if state == "live" else _SEARCH, _LEGACY: _LEGACY}[expected]
     assert again["end_card_cta"] == flipped
     assert "end_card_cta" not in _script_row(sb, rid)["output"]
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# PRODUCTION'S VIDEO SWITCH (2026-12-03). The owner: "turn on short_end now", then set the web's
+# MARKETING_VIDEO_FEATURES to exactly this string. What it freezes for each kind of day — through the real write path
+# (`_frozen_output`, the production worker's capabilities, a live store) and the real read-back (`worker_script`).
+# The worker half: test_marketing_first_tick_e2e.py's test_production_video_switch_… (every kind of day through the
+# REAL worker against the REAL app) and test_marketing_worker.py's test_production_features_… (the lesson's end-card
+# timing, each rule binding).
+# --------------------------------------------------------------------------------------------------------------------
+
+_PROD_VIDEO_SWITCH = "hook_card,data_card,push_in,short_end,build_up"
+
+
+def test_production_video_switch_names_every_feature_and_quotes_would_cost_two(caplog):
+    from app.config import Settings
+
+    # the deployed path: the Settings validator normalises the value (sorted), the web re-reads it at write time
+    stored = Settings._video_features_fail_closed(_PROD_VIDEO_SWITCH)
+    assert stored == "build_up,data_card,hook_card,push_in,short_end"
+    assert ss.parse_video_features(stored) == ss.parse_video_features(_PROD_VIDEO_SWITCH) == tuple(
+        schemas.VIDEO_FEATURES)
+    # the same value pasted WITH its quotes: the first and the last token are unknown words, dropped with an ERROR on
+    # both paths, never guessed — the hazard OWNER_TASKS warns about
+    quoted = f'"{_PROD_VIDEO_SWITCH}"'
+    with caplog.at_level(logging.ERROR):
+        assert Settings._video_features_fail_closed(quoted) == "data_card,push_in,short_end"
+        assert ss.parse_video_features(quoted) == ("data_card", "push_in", "short_end")
+    unknown = [r for r in caplog.records if r.levelno == logging.ERROR and "unknown feature" in r.getMessage()]
+    assert len(unknown) == 2 and all('"hook_card' in r.getMessage() and 'build_up"' in r.getMessage()
+                                     for r in unknown)
+
+
+@pytest.mark.parametrize("kind, expected", [
+    ("roundup", ["data_card", "push_in", "short_end"]),     # a Form 4 roundup: no build-up; its picture = data card
+    ("f13", ["build_up", "short_end"]),                     # push_in and data_card never beside a build-up
+    ("lesson", ["hook_card", "push_in", "short_end"]),      # a lesson's own three
+])
+@pytest.mark.asyncio
+async def test_production_video_switch_freezes_each_kind_and_the_read_back_ends_on_download(world, monkeypatch, kind,
+                                                                                         expected):
+    sb, runs = world
+    day = {"roundup": _B2_DAY, "f13": _F13_DAY, "lesson": POSTING_DAY}[kind]
+    monkeypatch.setattr(ss, "_today_et", lambda: day)
+    _image_switches(monkeypatch, images=True)
+    _video_switch(monkeypatch, _PROD_VIDEO_SWITCH)
+    svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
+    caps = list(schemas.WORKER_CAPABILITIES)                # the production worker's own nine
+    rid = _b2_run(sb, day, caps=caps)
+    pkg = {"roundup": _b2_composed, "f13": _f13_composed,
+           "lesson": lambda: {**_package(KEY), "store_state": "live", "run_date": day.isoformat()}}[kind]()
+    stored = json.loads(json.dumps(await svc._frozen_output(pkg, day, run_id=rid, gen_id="g", image_posts=True)))
+    assert stored[schemas.VIDEO_FEATURES_KEY] == expected
+    assert stored[schemas.END_CARD_KEY] == post_copy.end_card(day, "live")
+    assert stored[schemas.END_CARD_KEY]["voice"] == "Download Caydex on the App Store."
+    assert stored[schemas.END_CARD_KEY]["icon"] is True
+    if kind == "roundup":                                   # the template's own re-check (create_posts runs it again)
+        assert news_templates.revalidate(stored, fact_sheet=_b2_sheet(), run_date=day) == []
+    script = ss.worker_script(stored, run_id=rid, capabilities=caps)
+    assert script["video_features"] == expected and script["end_card_cta"] == _DOWNLOAD
+    assert script["end_card"] == stored[schemas.END_CARD_KEY]
+    assert script["data_card_slot"] == (1 if kind == "roundup" else None)
+    assert (script["build_up"] is not None) is (kind == "f13")
+    assert schemas.WorkerScript.model_validate(script).video_features == expected

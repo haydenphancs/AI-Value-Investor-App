@@ -1429,7 +1429,7 @@ class _FfmpegFake:
         assert (work / audio_file).read_bytes().startswith(b"e2e-m4a:")
         assert any(f.suffix == ".ttf" for f in (work / fonts_dir).iterdir())
         self.calls.append({"card_files": list(card_files), "segments": list(segments), "push_in": push_in,
-                           "ass": (work / ass_file).read_text(encoding="utf-8"),
+                           "ass": (work / ass_file).read_text(encoding="utf-8"), "run_id": run_id,
                            # news-v26: the narration's own length, given only when the end card starts at the store line
                            "narration_seconds": narration_seconds})
         return b"e2e-mp4:real-cards", vd.ProbeResult(duration=segments[-1].end)
@@ -3200,3 +3200,248 @@ def test_news_v26_with_the_switch_off_the_day_is_todays_video_keyword_for_keywor
     (video,) = _ready(world, "video")
     md = video["metadata"]
     assert md["card_kinds"][-1] == "disclaimer" and not {"build_up", "end_line", "build_up_fallback"} & set(md)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# PRODUCTION'S VIDEO SWITCH (2026-12-03). The owner: "turn on short_end now", then set the web's
+# MARKETING_VIDEO_FEATURES = hook_card,data_card,push_in,short_end,build_up. One day of each kind the app makes under
+# it — the lesson, a five-company Form 4 CEO roundup, a Money Map, the main 13F roundup's build-up, earnings, Congress,
+# stakes, theme, both lanes of an insider-spotlight day, the Saturday 13F spotlight's build-up and a replacement run
+# (main and spotlight) — through the REAL worker against the REAL app: the web's own freeze and
+# read-back, the server's timed-words, on-screen and timeline checks, create_posts and the extra video posts, on a
+# live day (the store URL set): every video ends on the short end card ("Download Caydex on the App Store" + the drawn
+# icon, the sentence and the date) with the store line spoken last. The value is set as the Settings validator leaves
+# it (sorted), exactly what production reads.
+# --------------------------------------------------------------------------------------------------------------------
+
+_PROD_VIDEO_SWITCH = "hook_card,data_card,push_in,short_end,build_up"
+_PROD_DOWNLOAD = "Download Caydex on the App Store"
+_PROD_TEMPLATE_DATA = ["data_card", "push_in", "short_end"]           # a template with a data card (Form 4, Money Map)
+_PROD_TEMPLATE_PLAIN = ["push_in", "short_end"]                      # a no-data-card series that never builds up
+_PROD_BUILD_UP = ["build_up", "short_end"]                           # a 13F: never push_in or data_card beside it
+
+
+def _prod_switches(monkeypatch) -> None:
+    from app.config import Settings
+
+    value = Settings._video_features_fail_closed(_PROD_VIDEO_SWITCH)  # what production's settings object holds
+    assert value == "build_up,data_card,hook_card,push_in,short_end"
+    monkeypatch.setattr(settings, "MARKETING_VIDEO_FEATURES", value)
+    monkeypatch.setattr(settings, "MARKETING_VIDEO_EXTRA_PLATFORMS", "facebook,linkedin")
+    monkeypatch.setattr(settings, "MARKETING_FIRST_COMMENT_PLATFORMS", "youtube")
+    monkeypatch.setattr(settings, "MARKETING_APP_STORE_URL", _STORE_URL)
+
+
+def _prod_wire(world) -> Dict[str, List[Any]]:
+    """Every accepted read-back the worker received, as it crossed the wire, with the run its kick named
+    (`POST …/runs/{run_id}/script`)."""
+    wire: Dict[str, List[Any]] = {"readbacks": []}
+
+    def after(request, response):
+        parts = request.url.path.rstrip("/").split("/")
+        if request.method == "POST" and parts[-1] == "script" and parts[-3] == "runs" and response.status_code == 200:
+            body = json.loads(response.content)
+            if body.get("status") == "accepted":
+                wire["readbacks"].append((parts[-2], body["script"]))
+        return response
+
+    world.after = after
+    return wire
+
+
+def _prod_check(world, run, wire, ffmpeg, *, kind: str, expect: List[str]):
+    """One run's day under the production switch: frozen and read back as `expect`, narrated with the store line
+    LAST, drawn with the short end card from that line, declared, accepted (media_ready) and posted for review.
+    Every read-back and render checked is THIS run's own (two runs of one day can draw identical timelines)."""
+    from app.services.marketing import post_copy
+
+    assert run["status"] == "media_ready" and run["stage"] == "assets_ready", (run["status"], run.get("last_error"))
+    script = next(s for s in world.fake.tables[mrs.SCRIPTS].rows if s["run_id"] == run["id"])
+    out = script["output"]
+    assert out["video_features"] == expect
+    assert out["end_card"] == post_copy.end_card(date.fromisoformat(run["run_date"]), "live")
+    readbacks = [r for rid, r in wire["readbacks"] if rid == str(run["id"])]
+    assert readbacks, "the worker received no accepted read-back for this run"
+    for rb in readbacks:                                              # every kick of this run read back the same
+        assert rb["video_features"] == expect and rb["end_card_cta"] == _PROD_DOWNLOAD
+        assert rb["end_card"] == out["end_card"] and rb["disclaimer_card"] == out["disclaimer_card"]
+        assert rb["end_card"]["voice"] == _PROD_DOWNLOAD + "." and rb["end_card"]["icon"] is True
+        assert bool(rb.get("build_up")) is (kind == "build_up")       # the key is always sent; None = no build-up
+    (audio,) = [a for a in _ready(world, "audio") if a["run_id"] == run["id"]]
+    words = audio["metadata"]["words"]
+    assert " ".join(w["w"] for w in words).endswith(_PROD_DOWNLOAD + ".")
+    (video,) = [a for a in _ready(world, "video") if a["run_id"] == run["id"]]
+    md = video["metadata"]
+    kinds = md["card_kinds"]
+    assert kinds[-1] == "end" and md["end_line"] is True and md["video_features"] == expect, kinds
+    first = {"lesson": "hook", "template": "opening", "build_up": "frame"}[kind]
+    assert kinds[0] == first, kinds
+    assert ("data" in kinds) is ("data_card" in expect), kinds
+    assert (md.get("build_up") is True) is (kind == "build_up")
+    if kind == "build_up":
+        assert set(kinds[:-1]) == {"frame"} and "build_up_fallback" not in md
+    drawn = set(md["onscreen_text"])
+    assert {post_copy.END_CARD_NOTE, out["end_card"]["date"], _PROD_DOWNLOAD} <= drawn
+    assert out["disclaimer_card"] not in drawn
+    (call,) = [c for c in ffmpeg.calls if c["run_id"] == run["id"]]    # this run's ONE render
+    segs = call["segments"]
+    store_line = max(w["line"] for w in words)
+    assert segs[-1].start == min(w["s"] for w in words if w["line"] == store_line)
+    assert call["push_in"] is ("push_in" in expect) and bool(md.get("push_in")) is ("push_in" in expect)
+    if kind == "lesson":                                              # the hook card alone over the hook
+        assert abs(segs[0].end - min(w["s"] for w in words if w["line"] == 1)) <= 0.001
+    posts = [p for p in world.posts() if p["run_id"] == run["id"]]
+    assert posts and all(p["status"] == "pending_review" for p in posts)
+    videos = [p for p in posts if p["format"] == "video"]
+    assert videos and all(p["metadata"].get("video_features") == expect for p in videos)
+    return out, posts, md
+
+
+def test_production_video_switch_a_lesson_day_through_the_real_app(monkeypatch):
+    pytest.importorskip("PIL")
+    import os
+
+    from app.services.marketing import post_copy
+    from test_marketing_run_service import _b3_posts
+
+    world = World(monkeypatch, dict(_LESSON), freeze_on_seed=True)
+    _prod_switches(monkeypatch)                     # World sets its own defaults: the production switch wins
+    run_date = date.fromisoformat(os.environ["MARKETING_RUN_DATE"])
+    world.package = {**_LESSON, "run_date": run_date.isoformat(),
+                     "disclaimer_card": post_copy.disclaimer_card(run_date),   # what the writer stores since news-v26
+                     "posts": _b3_posts(("tiktok", "x", "facebook", "linkedin", "youtube"), run_date=run_date)}
+    _v26_voice(monkeypatch)
+    ffmpeg = _real_render(world, monkeypatch)
+    wire = _prod_wire(world)
+    assert world.worker.main() == 0
+    _o, posts, md = _prod_check(world, world._run_row(), wire, ffmpeg, kind="lesson",
+                                expect=["hook_card", "push_in", "short_end"])
+    assert md["card_kinds"] == ["hook", "text", "text", "text", "end"]
+    assert {("facebook", "video"), ("linkedin", "video")} <= {(p["platform"], p["format"]) for p in posts}
+    (yt,) = [p for p in posts if p["platform"] == "youtube"]
+    assert yt["metadata"].get("first_comment") == _PROD_DOWNLOAD + "."
+
+
+def _prod_five_ceo_week() -> "_StubNews":
+    """A Form 4 CEO week of FIVE companies (production's 3-5, owner 2026-11-20)."""
+    import dataclasses
+    from datetime import timedelta
+
+    from app.services.marketing import company_news_rules as R
+
+    news = _StubNews(mrs.run_date_et(datetime.now(timezone.utc)))
+    end = news.week.window_end
+
+    def row(sym, name, amount, shares, days, holding, purchases):
+        return R.InsiderPurchase(company=R.CompanyRef(symbol=sym, name=name), role="ceo", person_name=None,
+                                 amount_usd=amount, shares=shares, purchases=purchases,
+                                 earliest_trade_date=end - timedelta(days=days),
+                                 latest_trade_date=end - timedelta(days=days),
+                                 filing_dates=(end - timedelta(days=days),), holding=holding, amended=False)
+
+    rows = (row("LOW", "Lowe's", 2_300_000.0, 9_812.0, 3, "indirect", 3),
+            row("SBUX", "Starbucks", 910_000.0, 14_850.0, 2, "indirect", 2),
+            row("NKE", "Nike", 750_000.0, 13_500.0, 1, "direct", 2),
+            row("ADBE", "Adobe", 510_000.0, 1_500.0, 2, "indirect", 1),
+            row("TGT", "Target", 260_000.0, 2_100.0, 1, "direct", 1))
+    news.week = dataclasses.replace(news.week, rows=rows)
+    news.answer.records = (news.week,)
+    return news
+
+
+@pytest.mark.parametrize("series", ["ceo_buys", "money_map", "thirteen_f", "earnings", "congress_count",
+                                    "company_stakes", "theme_explainer"])
+def test_production_video_switch_every_template_day_through_the_real_app(monkeypatch, series):
+    pytest.importorskip("PIL")
+    import test_marketing_news_templates as NT
+
+    if series == "ceo_buys":
+        world = TemplateWorld(monkeypatch, news=_prod_five_ceo_week())
+    elif series == "money_map":
+        world = TemplateWorld(monkeypatch, news=_StubNewsBySeries({"money_map": _costco_money_map()}))
+    elif series == "thirteen_f":
+        world = TemplateWorld(monkeypatch, news=_StubNews2b("thirteen_f", NT.pershing()), run_date=NT.TUE,
+                              news_series="ceo_buys,insider_buys,thirteen_f,money_map")
+    else:
+        record, day, _c, _l, _a = _2b_day(series)
+        world = TemplateWorld(monkeypatch, news=_StubNews2b(series, record), run_date=day, news_series=_EVERY_SERIES)
+        monkeypatch.setattr(settings, "MARKETING_POST_WEEKDAYS", "mon,tue,wed,thu,fri,sat,sun")   # production's
+    _prod_switches(monkeypatch)                     # TemplateWorld sets its own defaults: the production switch wins
+    _v26_voice(monkeypatch)
+    ffmpeg = _real_render(world, monkeypatch)
+    wire = _prod_wire(world)
+    assert world.worker.main() == 0
+    kind, expect = {"ceo_buys": ("template", _PROD_TEMPLATE_DATA), "money_map": ("template", _PROD_TEMPLATE_DATA),
+                    "thirteen_f": ("build_up", _PROD_BUILD_UP)}.get(series, ("template", _PROD_TEMPLATE_PLAIN))
+    out, posts, md = _prod_check(world, world._run_row(), wire, ffmpeg, kind=kind, expect=expect)
+    if series == "ceo_buys":                       # five companies, the data card in the slot the web named
+        five = ["LOW", "SBUX", "NKE", "ADBE", "TGT"]
+        assert [r["chip"] for r in out["image_spec"]["sections"][0]["rows"]] == five
+        assert [r["chip"] for r in out["opening_card"]["list"]["rows"]] == five
+        assert md["card_kinds"] == ["opening", "text", "data", "text", "text", "end"] and md["data_card_slot"] == 1
+        assert {("facebook", "video"), ("linkedin", "video")} <= {(p["platform"], p["format"]) for p in posts}
+
+
+def test_production_video_switch_both_lanes_of_a_spotlight_day_through_the_real_app(monkeypatch):
+    pytest.importorskip("PIL")
+    import test_marketing_news_templates as NT
+
+    day = NT.SPOT_THU
+    news = _StubNewsBySeries({"insider_spotlight": NT.isp_cluster(), "money_map": _costco_money_map()})
+    world = TemplateWorld(monkeypatch, news=news, run_date=day,
+                          news_series="ceo_buys,insider_buys,thirteen_f,money_map,insider_spotlight")
+    for name, value in (("MARKETING_SPOTLIGHT_ENABLED", True), ("MARKETING_SPOTLIGHT_WEEKDAYS", "tue,thu,sat")):
+        monkeypatch.setattr(settings, name, value)
+    _prod_switches(monkeypatch)
+    monkeypatch.delenv("MARKETING_FORCE")
+    monkeypatch.delenv("MARKETING_RUN_DATE")
+    _v26_voice(monkeypatch)
+    ffmpeg = _real_render(world, monkeypatch)
+    wire = _prod_wire(world)
+    assert _tick(world, monkeypatch, day, 10)[0] == 0
+    _prod_check(world, _rows_by_lane(world)["spotlight"], wire, ffmpeg, kind="template", expect=_PROD_TEMPLATE_PLAIN)
+    assert _tick(world, monkeypatch, day, 16)[0] == 0
+    _prod_check(world, _rows_by_lane(world)["main"], wire, ffmpeg, kind="template", expect=_PROD_TEMPLATE_DATA)
+    assert len(ffmpeg.calls) == 2                   # one render per lane
+
+
+def test_production_video_switch_the_saturday_13f_spotlight_builds_up_through_the_real_app(monkeypatch):
+    """The 13F season's last spotlight day leads with the 13F spotlight (one filer's latest 13F): under the
+    production switch its video builds up row by row — the spotlight lane's own claim, kick and read-back."""
+    pytest.importorskip("PIL")
+    import test_marketing_news_templates as NT
+
+    day = NT.SPOT_SAT
+    world = TemplateWorld(monkeypatch, news=_StubNewsBySeries({"thirteen_f_spotlight": NT.f13s_list5()}),
+                          run_date=day, news_series=_EVERY_SERIES + ",insider_spotlight,thirteen_f_spotlight")
+    for name, value in (("MARKETING_SPOTLIGHT_ENABLED", True), ("MARKETING_SPOTLIGHT_WEEKDAYS", "tue,thu,sat"),
+                        ("MARKETING_POST_WEEKDAYS", "mon,tue,wed,thu,fri,sat,sun")):
+        monkeypatch.setattr(settings, name, value)
+    _prod_switches(monkeypatch)
+    monkeypatch.delenv("MARKETING_FORCE")
+    monkeypatch.delenv("MARKETING_RUN_DATE")
+    _v26_voice(monkeypatch)
+    ffmpeg = _real_render(world, monkeypatch)
+    wire = _prod_wire(world)
+    assert _tick(world, monkeypatch, day, 10)[0] == 0
+    spot = _rows_by_lane(world)["spotlight"]
+    (script,) = [s for s in world.fake.tables[mrs.SCRIPTS].rows if s["run_id"] == spot["id"]]
+    assert script["template_id"] == "thirteen_f_spotlight"
+    out, _posts, md = _prod_check(world, spot, wire, ffmpeg, kind="build_up", expect=_PROD_BUILD_UP)
+    assert md["card_kinds"][-1] == "end" and len(md["card_kinds"]) >= 3
+
+
+@pytest.mark.parametrize("lane", ["main", "spotlight"])
+def test_production_video_switch_a_replacement_run_through_the_real_app(monkeypatch, lane):
+    pytest.importorskip("PIL")
+    day = _ReplacementDay(monkeypatch, lane, _costco_money_map(), _walmart_money_map())
+    _prod_switches(monkeypatch)
+    _v26_voice(monkeypatch)
+    ffmpeg = _real_render(day.world, monkeypatch)
+    wire = _prod_wire(day.world)
+    gen0 = day.day_run()
+    _prod_check(day.world, day.run(0), wire, ffmpeg, kind="template", expect=_PROD_TEMPLATE_DATA)
+    day.next_company(gen0)
+    assert day.tick(day.hour + 1)[0] == 0
+    _prod_check(day.world, day.run(1), wire, ffmpeg, kind="template", expect=_PROD_TEMPLATE_DATA)
+    assert len(ffmpeg.calls) == 2                   # one render per generation

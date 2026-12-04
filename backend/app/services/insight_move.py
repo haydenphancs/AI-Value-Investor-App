@@ -18,7 +18,9 @@ THE TAG. A move card's stored `trigger_reason` LEADS with ``move:<direction>:<ki
 and it is written AFTER every other prefixing step (``web_only + …``) so nothing pushes it back.
 The sweeper copies the same string into ``updates_insight_state.last_trigger_reason``.
 
-KINDS, ranked: ``company`` (3, a company development the judge found in the sources) > ``market``
+KINDS, ranked: ``company`` (3, a company development the judge found in the sources — since
+2026-12-04 also one at another company or across the stock's industry that a cited item itself
+names the stock as affected by, owner: "Yes, when articles tie it") > ``market``
 (2, a market story the code confirmed) > ``none`` (1, the honest no-cause card) > an untagged,
 general card (0). On the same ET day and in the same direction a card is never replaced by a
 lower kind (`is_move_downgrade`); a reversal or a new day always writes.
@@ -44,6 +46,15 @@ KIND_MARKET = "market"
 KIND_NONE = "none"
 MOVE_KINDS: Tuple[str, ...] = (KIND_COMPANY, KIND_MARKET, KIND_NONE)
 _RANK = {KIND_NONE: 1, KIND_MARKET: 2, KIND_COMPANY: 3}
+
+# A share-class tail is not part of a company's name: "CoreWeave, Inc. Class A Common Stock".
+# The jump search's query name and the move card's display name both strip it (2026-12-04: the
+# CRWV card read "No news yet explains CoreWeave Inc. Class A Common Stock's move").
+SHARE_CLASS_TAIL_RE = re.compile(
+    r"\s+(?:class\s+[a-z](?![a-z])|(?:common|ordinary|preferred)\s+(?:stock|shares?)(?![a-z])|"
+    r"american\s+depositary\s+(?:shares?|receipts?)(?![a-z])).*$",
+    re.IGNORECASE,
+)
 
 MOVE_TAG_PREFIX = "move:"
 _TAG_JOINER = " + "

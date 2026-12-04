@@ -184,12 +184,8 @@ _MIN_SYMBOL_MATCH_CHARS = 3
 # no URL, no email, no operator soup — at most 80 characters.
 _QUERY_NAME_RE = re.compile(r"[^\W_](?:[^\W_]|[ .&'\-]){0,79}")
 _SPACES_RE = re.compile(r"\s+")
-# A share-class tail is not part of a company's name: "CoreWeave, Inc. Class A Common Stock".
-_SHARE_CLASS_TAIL_RE = re.compile(
-    r"\s+(?:class\s+[a-z](?![a-z])|(?:common|ordinary|preferred)\s+(?:stock|shares?)(?![a-z])|"
-    r"american\s+depositary\s+(?:shares?|receipts?)(?![a-z])).*$",
-    re.IGNORECASE,
-)
+# A share-class tail is not part of a company's name (shared with the move card's display name).
+_SHARE_CLASS_TAIL_RE = insight_move.SHARE_CLASS_TAIL_RE
 # Slashed legal forms must reach the suffix list as its own tokens: "Novo Nordisk A/S" → "as",
 # "Anheuser-Busch InBev SA/NV" → "sa nv", "Sendas Distribuidora S/A" → "sa".
 _LEGAL_SLASH_RE = re.compile(r"(?<![^\W_])(?:SA/NV|S/A|N/V|A/S)(?![^\W_])", re.IGNORECASE)

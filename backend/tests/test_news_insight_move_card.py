@@ -933,6 +933,20 @@ def test_every_template_passes_the_price_net_the_lean_gate_and_the_catalyst_tagg
     ("ABCD", "   ", "ABCD"),
     ("ABCD", 42, "ABCD"),
     ("LNGX", "Northern Atlantic Regional Shipping and Logistics Partners", "LNGX"),
+    # The FMP share-class tail (2026-12-04: "No news yet explains CoreWeave Inc. Class A Common
+    # Stock's move").
+    ("CRWV", "CoreWeave, Inc. Class A Common Stock", "CoreWeave"),
+    ("GOOG", "Alphabet Inc. Class C Capital Stock", "Alphabet"),
+    ("BRK-B", "Berkshire Hathaway Inc. Class B", "Berkshire Hathaway"),
+    ("ABCD", "Example Holdings plc American Depositary Shares", "Example"),
+    ("ABCD", "Example Mining Limited Ordinary Shares", "Example Mining"),
+    ("ABCD", "Example Bancorp, Inc. Common Stock", "Example Bancorp"),
+    ("ABCD", "Class A Common Stock", "ABCD"),
+    ("ABCD", "First Class Group Inc.", "First Class"),
+    # A preferred share or note names its coupon: its ticker, never "Example Land 6.00%'s move".
+    ("EXLDO", "Example Land 6.00% Preferred Stock", "EXLDO"),
+    ("EXRYP", "Example Royalty 8.625% Series A Preferred Stock", "EXRYP"),
+    ("EXNTL", "Example Capital 7 % Notes due 2028", "EXNTL"),
 ])
 def test_display_names(scope, company, want):
     assert nis._display_name(scope, company) == want
@@ -1298,7 +1312,7 @@ async def test_the_judge_rules_on_the_new_development_line_beside_the_cause():
     await _run(_Svc(gem), move=_move("up"))
     judge_call = next(c for c in gem.calls if c["usage_tag"] == nis._USAGE_TAG_MOVE_JUDGE)
     prompt = judge_call["prompt"]
-    assert "\nN: The cited items report a specific, new development about CoreWeave" in prompt
+    assert "\nN: The cited items report a specific, new development — about CoreWeave itself" in prompt
     assert "since the previous market close" in prompt and "backlog" in prompt
     assert "Line N, when present, is a claim ABOUT the cited items themselves" in prompt
 
@@ -1381,3 +1395,251 @@ async def test_a_no_cause_card_leaves_out_price_chatter_about_the_subject():
     gem = _Gemini(cards=[answer])
     card = await _run(_Svc(gem), move=_move("up"))
     assert card["bullets"][:-1] == ["CoreWeave also opened a data center in Ohio."]
+
+
+
+# ── a cause at another company that the items tie to the stock (2026-12-04) ──────────────────
+# CRWV fell about 12% on reports that its largest customer was missing its revenue goals. The
+# card said "No news yet explains …": the prompt and the judge's line N accepted only a
+# development about the stock ITSELF, the writer led with "shares fall on …" twice, and the name
+# kept its share-class tail. Owner 2026-12-04: "Yes, when articles tie it (Recommended)".
+# Every string below is hand-written.
+
+RELATED_ARTICLES = [
+    {"headline": "Acme Labs is missing its revenue goals, a report says",
+     "article_url": "https://fmp.example/r0",
+     "summary": "Acme Labs is missing its internal revenue goals, a report said, a setback for "
+                "cloud providers such as CoreWeave, which counts Acme Labs as its largest customer.",
+     "source_name": "Example Wire", "published_at": _iso(1)},
+    {"headline": "CoreWeave opens a data center in Ohio", "article_url": "https://fmp.example/r1",
+     "summary": "CoreWeave also opened a data center in Ohio.", "source_name": "Example Wire",
+     "published_at": _iso(3)},
+]
+RELATED_ANSWER = {
+    "cause_kind": "company", "cause_refs": ["A0"], "market_story": "",
+    "headline": "CoreWeave faces fallout from Acme Labs' missed revenue goals",
+    "points": ["Acme Labs is missing its internal revenue goals, a report said, which the report "
+               "calls a setback for CoreWeave, whose largest customer it is.",
+               "CoreWeave also opened a data center in Ohio."],
+    "sentiment": "bearish",
+    "conclusion": "Weaker demand from its largest customer is a risk to CoreWeave's revenue.",
+}
+
+
+def test_the_move_prompt_admits_a_tied_development_at_another_company():
+    prompt, _ = _prompt(_move("down"), articles=RELATED_ARTICLES)
+    assert ("or about another named company or CRWV's own industry (a customer, supplier, "
+            "partner or competitor of CRWV, or a development across its industry) when that same "
+            "item names CRWV (by name or ticker) and says the development affects it." in prompt)
+    # ... and still refuses one no item ties to the stock.
+    assert "another company's story that no item ties to" in prompt
+    assert "never promote" in prompt and "or another company's story to the cause" not in prompt
+
+
+def test_the_move_prompt_says_a_group_story_is_not_market():
+    prompt, _ = _prompt(_move("down"), articles=RELATED_ARTICLES)
+    assert '"market" is not available here' in prompt
+    assert "a story about one industry or group of companies that an item ties to" in prompt
+
+
+def test_the_move_prompt_gives_the_headline_and_first_point_shape():
+    prompt, _ = _prompt(_move("down"), articles=RELATED_ARTICLES)
+    assert 'Never the words "shares" or "stock"' in prompt
+    assert 'not "CoreWeave shares fall on <the development>" but "CoreWeave hit by' in prompt
+    assert 'not "CoreWeave shares are falling due to <the development>"' in prompt
+    # The examples the prompt teaches pass every code check a real headline must pass.
+    terms = nis._move_terms("CRWV", "CoreWeave, Inc.", "CoreWeave")
+    for good in ("CoreWeave hit by Acme Labs' missed revenue goals",
+                 "CoreWeave faces fallout from Acme Labs' missed revenue goals"):
+        assert nis._move_headline_problem(good, "CRWV", "CoreWeave", terms, DAY) is None, good
+    bad = "CoreWeave shares fall on Acme Labs' missed revenue goals"
+    assert nis._move_headline_problem(bad, "CRWV", "CoreWeave", terms, DAY) is not None
+
+
+def test_the_prompt_uses_the_name_without_its_share_class_tail():
+    prompt, _ = _prompt(_move("down"), articles=RELATED_ARTICLES,
+                        company="CoreWeave, Inc. Class A Common Stock")
+    assert "Class A Common Stock" not in prompt
+    assert 'starts with "CoreWeave" or "CoreWeave\'s"' in prompt
+
+
+@pytest.mark.parametrize("coin", [False, True])
+def test_line_n_admits_only_a_development_a_cited_item_ties_to_the_stock(coin):
+    text = nis._move_cause_claim("CoreWeave", "down", "company", coin=coin)
+    assert "about CoreWeave itself, or about another company or CoreWeave's industry" in text
+    assert "that a cited item itself names CoreWeave as affected by" in text
+    assert "not background" in text
+    # the market line is untouched
+    market = nis._move_cause_claim("CoreWeave", "down", "market")
+    assert "another company" not in market and "market-wide event" in market
+
+
+@pytest.mark.asyncio
+async def test_a_tied_development_at_another_company_is_written_as_the_cause():
+    gem = _Gemini(cards=[RELATED_ANSWER], judges=[SUPPORTED])
+    svc = _Svc(gem)
+    card = await _run(svc, corpus=RELATED_ARTICLES, move=_move("down"),
+                      company="CoreWeave, Inc. Class A Common Stock",
+                      quote={"changePercentage": -12.0}, reason="floor (-12.00%)")
+    assert card["headline"] == RELATED_ANSWER["headline"]
+    assert card["sentiment"] == "Bearish" and card["move_tag"] == "move:down:company"
+    assert card["bullets"][0] == RELATED_ANSWER["points"][0]
+    outcome = svc.pop_move_outcome("CRWV")
+    assert (outcome.verdict, outcome.why) == (VERDICT_SUPPORTED, "supported")
+    # The judge read the widened line N and the tie rule, against the CITED item only.
+    judge = next(c for c in gem.calls if c["usage_tag"] == nis._USAGE_TAG_MOVE_JUDGE)["prompt"]
+    assert "names CoreWeave as affected by" in judge
+    assert "one that no cited item ties to this company does NOT" in judge
+    # Naming the other company never passes a line on its own: the stated effect on the stock
+    # must be in the items too (review 2026-12-04).
+    assert ("such a line is SUPPORTED only when the items name that company for that "
+            "development AND state every other fact in the line, including what it says that "
+            "development did to this company." in judge)
+    assert "SUPPORTED when the cited items name that company for that development." not in judge
+    # Line N is the development line H states, never another cited item's.
+    assert "and it is the development line H states." in judge
+    assert "fmp.example/r1" not in judge and "Ohio" not in judge.split("The lines")[0]
+    # The widget reads a company cause's headline as its lean.
+    assert usable_lean_headline(card["headline"], "CRWV", ["CRWV", "CoreWeave"], DAY)
+
+
+UNTIED_ARTICLES = [
+    {"headline": "Acme Labs is missing its revenue goals, a report says",
+     "article_url": "https://fmp.example/u0",
+     "summary": "Acme Labs is missing its internal revenue goals, a report said, a setback for "
+                "the cloud providers it rents computing power from.",
+     "source_name": "Example Wire", "published_at": _iso(1)},
+    {"headline": "CoreWeave opens a data center in Ohio", "article_url": "https://fmp.example/u1",
+     "summary": "CoreWeave also opened a data center in Ohio.", "source_name": "Example Wire",
+     "published_at": _iso(3)},
+]
+
+
+@pytest.mark.asyncio
+async def test_an_untied_development_at_another_company_is_refused_before_the_judge():
+    # The cited item never names CoreWeave or CRWV: no judge call, whatever a judge would say.
+    gem = _Gemini(cards=[RELATED_ANSWER], judges=[SUPPORTED])
+    svc = _Svc(gem)
+    card = await _run(svc, corpus=UNTIED_ARTICLES, move=_move("down"),
+                      quote={"changePercentage": -12.0}, reason="floor (-12.00%)")
+    assert card["headline"] == "No news yet explains CoreWeave's move"
+    assert card["sentiment"] == "Neutral" and card["move_tag"] == "move:down:none"
+    assert gem.tags() == [nis._USAGE_TAG_MOVE_CARD]
+    outcome = svc.pop_move_outcome("CRWV")
+    assert (outcome.verdict, outcome.why) == (VERDICT_UNSUPPORTED, "cause_untied")
+    # The refused cause point is not shown.
+    assert RELATED_ANSWER["points"][0] not in card["bullets"]
+
+
+@pytest.mark.asyncio
+async def test_a_cause_citing_an_item_that_names_the_stock_by_ticker_reaches_the_judge():
+    by_ticker = [dict(UNTIED_ARTICLES[0], summary=UNTIED_ARTICLES[0]["summary"]
+                      + " CRWV is among them.")]
+    gem = _Gemini(cards=[RELATED_ANSWER], judges=[SUPPORTED])
+    svc = _Svc(gem)
+    card = await _run(svc, corpus=by_ticker, move=_move("down"),
+                      quote={"changePercentage": -12.0}, reason="floor (-12.00%)")
+    assert card["move_tag"] == "move:down:company"
+    assert gem.tags() == [nis._USAGE_TAG_MOVE_CARD, nis._USAGE_TAG_MOVE_JUDGE]
+
+
+@pytest.mark.asyncio
+async def test_one_cited_item_naming_the_stock_is_enough_for_the_gate():
+    # The cause cites the untied item AND one that names CoreWeave: the gate passes, the judge
+    # (line N, bound to line H) decides the tie.
+    answer = dict(RELATED_ANSWER, cause_refs=["A0", "A1"])
+    gem = _Gemini(cards=[answer], judges=[SUPPORTED])
+    svc = _Svc(gem)
+    card = await _run(svc, corpus=UNTIED_ARTICLES, move=_move("down"),
+                      quote={"changePercentage": -12.0}, reason="floor (-12.00%)")
+    assert gem.tags() == [nis._USAGE_TAG_MOVE_CARD, nis._USAGE_TAG_MOVE_JUDGE]
+    assert card["move_tag"] == "move:down:company"
+
+
+def test_names_subject_never_counts_a_the_company_opener():
+    terms = nis._move_terms("CRWV", "CoreWeave, Inc.", "CoreWeave")
+    assert not nis._names_subject("The company missed its goals.", "CRWV", "CoreWeave", terms)
+    assert nis._mentions_subject("The company missed its goals.", "CRWV", "CoreWeave", terms)
+    assert nis._names_subject("a setback for CoreWeave", "CRWV", "CoreWeave", terms)
+    assert nis._names_subject("CRWV fell", "CRWV", "CoreWeave", terms)
+    assert not nis._names_subject("", "CRWV", "CoreWeave", terms)
+    assert not nis._names_subject(None, "CRWV", "CoreWeave", terms)
+
+
+@pytest.mark.asyncio
+async def test_a_judge_ruling_n_unsupported_on_a_tied_item_is_no_cause():
+    judge = {"verdicts": [{"id": "H", "supported": True}, {"id": "P1", "supported": True},
+                          {"id": "N", "supported": False}]}
+    gem = _Gemini(cards=[RELATED_ANSWER], judges=[judge])
+    svc = _Svc(gem)
+    card = await _run(svc, corpus=RELATED_ARTICLES, move=_move("down"),
+                      quote={"changePercentage": -12.0}, reason="floor (-12.00%)")
+    assert card["headline"] == "No news yet explains CoreWeave's move"
+    assert card["sentiment"] == "Neutral" and card["move_tag"] == "move:down:none"
+    assert svc.pop_move_outcome("CRWV").why == "judge_not_a_cause"
+
+
+@pytest.mark.asyncio
+async def test_a_market_answer_with_no_market_context_gets_one_repair():
+    group = dict(RELATED_ANSWER, cause_kind="market", headline="",
+                 market_story="a report on Acme Labs' revenue goals")
+    gem = _Gemini(cards=[group, RELATED_ANSWER], judges=[SUPPORTED])
+    svc = _Svc(gem)
+    card = await _run(svc, corpus=RELATED_ARTICLES, move=_move("down"),
+                      quote={"changePercentage": -12.0}, reason="floor (-12.00%)")
+    assert card["move_tag"] == "move:down:company"
+    assert gem.tags() == [nis._USAGE_TAG_MOVE_CARD, nis._USAGE_TAG_MOVE_CARD,
+                          nis._USAGE_TAG_MOVE_JUDGE]
+    repair = gem.calls[1]["prompt"]
+    assert '"market" is not available here. If an item says a development at another' in repair
+    # A second "market" answer is still refused, without a judge call.
+    gem = _Gemini(cards=[group, group])
+    svc = _Svc(gem)
+    card = await _run(svc, corpus=RELATED_ARTICLES, move=_move("down"),
+                      quote={"changePercentage": -12.0}, reason="floor (-12.00%)")
+    assert card["move_tag"] == "move:down:none"
+    assert gem.tags() == [nis._USAGE_TAG_MOVE_CARD, nis._USAGE_TAG_MOVE_CARD]
+    assert svc.pop_move_outcome("CRWV").why == "refs"
+
+
+@pytest.mark.asyncio
+async def test_a_price_talk_headline_repair_names_the_shape_and_refuses_a_repeat():
+    talk = dict(RELATED_ANSWER,
+                headline="CoreWeave shares fall on Acme Labs' missed revenue goals")
+    gem = _Gemini(cards=[talk, talk])
+    svc = _Svc(gem)
+    card = await _run(svc, corpus=RELATED_ARTICLES, move=_move("down"),
+                      quote={"changePercentage": -12.0}, reason="floor (-12.00%)")
+    repair = gem.calls[1]["prompt"]
+    assert "Do not write the same headline again" in repair
+    assert '"CoreWeave hit by <the development>"' in repair
+    # The same headline twice is still no cause (never a price headline on the card).
+    assert card["move_tag"] == "move:down:none"
+    assert svc.pop_move_outcome("CRWV").why == "lead"
+    # A repaired headline is written.
+    gem = _Gemini(cards=[talk, RELATED_ANSWER], judges=[SUPPORTED])
+    card = await _run(_Svc(gem), corpus=RELATED_ARTICLES, move=_move("down"),
+                      quote={"changePercentage": -12.0}, reason="floor (-12.00%)")
+    assert card["headline"] == RELATED_ANSWER["headline"]
+
+
+@pytest.mark.asyncio
+async def test_a_price_talk_first_point_repair_names_the_shape():
+    talk = dict(RELATED_ANSWER, points=[
+        "CoreWeave shares are falling due to a report on Acme Labs' revenue goals.",
+        "CoreWeave also opened a data center in Ohio."])
+    gem = _Gemini(cards=[talk, talk])
+    svc = _Svc(gem)
+    card = await _run(svc, corpus=RELATED_ARTICLES, move=_move("down"),
+                      quote={"changePercentage": -12.0}, reason="floor (-12.00%)")
+    repair = gem.calls[1]["prompt"]
+    assert "do not write the same point again" in repair
+    assert "how the item says it affects CoreWeave" in repair
+    assert card["move_tag"] == "move:down:none"
+    assert svc.pop_move_outcome("CRWV").why == "price_guard"
+
+
+def test_the_jump_search_and_the_move_card_share_one_share_class_rule():
+    from app.services import insight_move, jump_web_search_service
+
+    assert jump_web_search_service._SHARE_CLASS_TAIL_RE is insight_move.SHARE_CLASS_TAIL_RE

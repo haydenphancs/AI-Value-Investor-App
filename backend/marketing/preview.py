@@ -13,9 +13,9 @@ call and its ffprobe gate), so what you watch is what the `rendered` stage would
     #    "disclaimer_card": "..."}
     # Batch 2: add the read-back's "video_features" (a lesson: ["hook_card", "push_in"]; a template:
     # ["data_card", "push_in"] and the "data_card_slot" — the index into "cards" of the card the data card
-    # replaces; none, no data card) and "end_card_cta" ("Search Caydex on the App Store" |
-    # "caydexinvest.com") to preview a day the server froze them for — drawn exactly as the rendered
-    # stage draws them.
+    # replaces; none, no data card) and "end_card_cta" ("Download Caydex on the App Store" — a live day, news-v26 |
+    # "Search Caydex on the App Store" | "caydexinvest.com") to preview a day the server froze them for — drawn
+    # exactly as the rendered stage draws them.
     ./venv_marketing/bin/python -m marketing.preview path/to/script.json --logos-dir DIR --phonemes [--out DIR]
     # a Company Weekly TEMPLATE script (drop 2a). It is written by the WEB-side generator,
     # `./venv/bin/python scripts/marketing_news_preview.py --series <id> --fixture|--candidates`, whose
@@ -31,6 +31,21 @@ call and its ffprobe gate), so what you watch is what the `rendered` stage would
     # nothing and fetches nothing; report.json says where it was drawn and, when not, why. The web-side
     # generator makes such a file and passes it here itself: `scripts/marketing_news_preview.py --art --render`
     # (that flag SPENDS MONEY — the brief, the drawing and the picture check).
+
+    # news-v26 (owner decisions 2026-11-28): a read-back's "build_up" block (the 13F build-up — with "build_up" in
+    # "video_features") and "end_card" block (the short end card — with "short_end") are drawn and narrated exactly
+    # as the stages do: `cards.narration_plan` decides what is spoken, `render.plan_video` what is drawn over it.
+    # The news preview writes such a script with Railway's switches in front of it:
+    #   MARKETING_VIDEO_FEATURES=short_end,build_up ./venv/bin/python scripts/marketing_news_preview.py --series ...
+    ./venv_marketing/bin/python -m marketing.preview --demo-end live|preorder|prelaunch
+    # the built-in demo LESSON ending on the short end card of that store state (its store line spoken in live and
+    # pre-order, silent in prelaunch) — a lesson preview that spends nothing (DESIGN_REVIEW_2 M6).
+    ./venv_marketing/bin/python -m marketing.preview script.json --voice-only --out DIR      # the Mac: the voice only
+    python -m marketing.preview script.json --narration DIR --out DIR2      # the docker image: render that narration
+    # DESIGN_REVIEW_1 R1-6: this Mac's ffmpeg has no libass and the production-like image (caydex-videotest:bookworm)
+    # has no voice model — so voice on the Mac (venv_marketing, the weights in its HF cache, HF_HUB_OFFLINE=1), then
+    # render in the image from DIR's narration.m4a + words.json (offline, read-only mounts), through the same fence,
+    # timeline and cards. Also the route for the PIPELINE_VERSION re-run (rules §5).
 
 Needs ffmpeg with libass (Homebrew's and the image's both have it) and the Kokoro weights
 (downloaded to HF_HOME on first use locally; baked into the Railway image). A push-in render that fails
@@ -96,6 +111,53 @@ DEMO = {
     "image_footer": "Not investment advice",
     "look": "news-v23",
 }
+
+
+#: news-v26 — the demo LESSON's short end card per store state (`--demo-end`): the frozen `end_card` block, the
+#: read-back's `end_card_cta` and the disclaimer card a news-v26 web sends for that state — mirrors of
+#: app.services.marketing.post_copy.END_CARD_NOTE / END_CARD_VOICE / END_CARD_ICON_STATES (pinned equal by
+#: tests/test_marketing_cards.py; the worker never imports app.*).
+DEMO_END_NOTE = "Educational, impersonal information — not investment advice."
+DEMO_END_VOICE = {"live": "Download Caydex on the App Store.", "preorder": "Pre-order Caydex on the App Store."}
+DEMO_END_ICON_STATES = ("live",)
+DEMO_END_STATES = ("live", "preorder", "prelaunch")
+#: The read-back's `end_card_cta` a news-v26 web names to this (`video_v3`) worker per state — owner 2026-12-03:
+#: "Download …" on a live day, "Search …" in pre-order, the claim-free legacy CTA in prelaunch (mirrors
+#: app.services.marketing.script_service.end_card_cta(..., video_v3=True), pinned equal by tests).
+DEMO_END_CTA = {"live": "Download Caydex on the App Store", "preorder": "Search Caydex on the App Store",
+                "prelaunch": "caydexinvest.com"}
+
+
+def demo_with_end(state: str, day: "Any" = None) -> dict:
+    """The demo LESSON ending on the short end card of store `state` (live / preorder / prelaunch), dated `day` (a
+    date; today when None) — what a news-v26 web's read-back carries for a lesson frozen with `short_end`."""
+    import datetime as _dt
+
+    if state not in DEMO_END_STATES:
+        raise ValueError(f"--demo-end takes one of {DEMO_END_STATES}, not {state!r}")
+    day = day or _dt.date.today()
+    label = f"{day.strftime('%b')} {day.day}, {day.year}"
+    return dict(DEMO, video_features=["short_end"],
+                end_card={"note": DEMO_END_NOTE, "date": label, "voice": DEMO_END_VOICE.get(state),
+                          "icon": state in DEMO_END_ICON_STATES},
+                end_card_cta=DEMO_END_CTA[state],
+                disclaimer_card=f"{DEMO_END_NOTE} {label}")
+
+
+def read_narration(narration_dir: Path) -> "tuple":
+    """(the narration's length in seconds, its word table) from a `--voice-only` output directory: `narration.m4a`
+    (probed) and `words.json`. ValueError when either is missing or unreadable."""
+    audio, table = Path(narration_dir) / "narration.m4a", Path(narration_dir) / "words.json"
+    if not audio.is_file() or not table.is_file():
+        raise ValueError(f"{narration_dir} holds no narration.m4a + words.json (write them with --voice-only)")
+    words = json.loads(table.read_text(encoding="utf-8"))
+    try:
+        seconds = float(_ffprobe(audio)["format"]["duration"])
+    except (KeyError, TypeError, ValueError) as e:
+        raise ValueError(f"{audio}: no duration ({type(e).__name__}: {e})") from None
+    if not isinstance(words, list) or not words:
+        raise ValueError(f"{table}: not a word table")
+    return seconds, words
 
 
 def _ensure_raqm_env(argv: list) -> None:
@@ -278,10 +340,20 @@ def main(argv: list) -> int:
     ap.add_argument("--art-file", type=Path,
                     help="a local 16:9 JPEG drawn as the per-post art (a template script: the feature picture's "
                          "band and the opening card)")
+    ap.add_argument("--demo-end", choices=DEMO_END_STATES,
+                    help="news-v26: the built-in demo lesson ending on the short end card of this store state")
+    ap.add_argument("--voice-only", action="store_true",
+                    help="news-v26: write narration.m4a + words.json and stop (a host without libass)")
+    ap.add_argument("--narration", type=Path,
+                    help="news-v26: render over the narration a --voice-only run wrote into this directory")
     args = ap.parse_args(argv)
-    script = json.loads(args.script.read_text(encoding="utf-8")) if args.script else DEMO
+    if args.demo_end and args.script:
+        ap.error("--demo-end previews the built-in demo lesson: give no script")
+    if args.voice_only and args.narration:
+        ap.error("--voice-only writes a narration, --narration renders one: give one of them")
+    script = (json.loads(args.script.read_text(encoding="utf-8")) if args.script
+              else demo_with_end(args.demo_end) if args.demo_end else DEMO)
     template = is_template(script)
-    lines = timings.narrated_lines(script)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     out = args.out or (_OUT / stamp)
     out.mkdir(parents=True, exist_ok=True)
@@ -290,23 +362,49 @@ def main(argv: list) -> int:
     art_report: dict = {}
     if art is not None and not template:
         art_problem, art = "a lesson draws no art (only a template script does) — ignored", None
-    t0 = time.monotonic()
-    narration = voice.synthesize_fitting(lines, voice=voice.DEFAULT_VOICE, speed=1.0, workdir=out,
-                                         heartbeat=None, budget=voice.video_budget_seconds(),
-                                         runner=voice.run_child)
-    data, duration = voice.encode_m4a(narration.wav_path, out / "narration.m4a")
-    words = voice.clamp_to_duration(narration.words, duration)
-    (out / "words.json").write_text(json.dumps(words, indent=1), encoding="utf-8")
     font = str(_FONTS / "Inter-Bold.ttf")
     engine = cards.resolve_layout_engine(None)
+    # news-v26: what is narrated is the voice stage's own plan (`cards.narration_plan`: the 13F build-up's lines when its
+    # cover can be drawn here, then the end card's store line LAST)
+    plan = cards.narration_plan(script, font_path=font, layout_engine=engine)
+    lines = list(plan.lines)
+    t0 = time.monotonic()
+    speed, exact, spoke_end = None, None, plan.end_voice is not None
+    if args.narration is not None:
+        duration, words = read_narration(args.narration)
+        data = (args.narration / "narration.m4a").read_bytes()
+        if (out / "narration.m4a").resolve() != (args.narration / "narration.m4a").resolve():
+            (out / "narration.m4a").write_bytes(data)
+    else:
+        if plan.end_voice is None:
+            narration = voice.synthesize_fitting(lines, voice=voice.DEFAULT_VOICE, speed=1.0, workdir=out,
+                                                 heartbeat=None, budget=voice.video_budget_seconds(),
+                                                 runner=voice.run_child)
+        else:
+            narration, spoke_end = voice.synthesize_with_store_line(
+                list(plan.content_lines), plan.end_voice, voice=voice.DEFAULT_VOICE, speed=1.0, workdir=out,
+                heartbeat=None, max_seconds=voice.video_budget_seconds() + voice.DISCLAIMER_CARD_SECONDS,
+                runner=voice.run_child)
+        speed, exact = narration.speed, narration.exact_lines
+        data, duration = voice.encode_m4a(narration.wav_path, out / "narration.m4a")
+        words = voice.clamp_to_duration(narration.words, duration)
+        (out / "words.json").write_text(json.dumps(words, indent=1), encoding="utf-8")
+    if args.voice_only:
+        report = {"out": str(out), "lines": len(lines), "build_up": plan.build_up,
+                  "build_up_skipped": plan.build_up_skipped, "store_line": spoke_end, "words": len(words),
+                  "narration_s": round(duration, 2), "speed": speed, "exact_lines": exact,
+                  "phonemes": phoneme_report(lines) if args.phonemes else None}
+        (out / "report.json").write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8")
+        sys.stdout.write(json.dumps(report, indent=1, ensure_ascii=False) + "\n")
+        return 0
     # Batch 2: the script's frozen video features, read the worker's way (`cards.video_features`); the
     # feature cards (a lesson's hook card, a template's data card) are checked with this font and layout
-    # engine, as the rendered stage checks them — one that cannot be drawn is left out (a WARNING).
-    features = cards.video_features(script)
-    specs = cards.cards_for_script(script, logos=table if template else None, font_path=font,
-                                   layout_engine=engine,
-                                   **({"art": art, "report": art_report} if art is not None else {}))
-    push_in = cards.VIDEO_FEATURE_PUSH_IN in features
+    # engine, as the rendered stage checks them — one that cannot be drawn is left out (a WARNING). news-v26: the
+    # rendered stage's own plan over THIS narration (`render.plan_video`: the narration fence, the build-up's frames,
+    # the end card at the spoken store line).
+    vplan = render.plan_video(script, words, narration_seconds=duration, table=table if template else {},
+                              font=font, engine=engine, art_image=art, report=art_report, run_id="preview")
+    features, specs, push_in = vplan.features, vplan.specs, vplan.push_in
     missing = []
     try:
         cards.check_glyphs(specs, font, extra=[w["w"] for w in words])
@@ -314,13 +412,14 @@ def main(argv: list) -> int:
         missing = [str(e)]
     t_render = time.monotonic()
     # The opening follows the cards (`render.produce_video` derives hook_card from them: a template's
-    # opening card, a lesson's hook card); push-in only when frozen — the rendered stage's own call.
+    # opening card, a lesson's hook card); push-in only when frozen — the rendered stage's own call (news-v26: and the
+    # build-up's rows and the store line's index, only when in play).
     video, video_seconds, shown = render.produce_video(
         workdir=out, specs=specs, words=words, narration_seconds=duration, audio_file="narration.m4a",
         fonts_dir=str(_FONTS), logo_path=render.brand_logo_path(str(_FONTS)),
         threads=render.render_threads(), heartbeat=None, run_id="preview",
         max_seconds=render.max_video_seconds(), layout_engine=engine,
-        **({"push_in": True} if push_in else {}),
+        **{k: v for k, v in vplan.opening.items() if k != "hook_card"},
     )
     (out / "preview.mp4").write_bytes(video)
     onscreen = []
@@ -340,9 +439,12 @@ def main(argv: list) -> int:
                               "picture": bool(image_report and image_report.get("art_drawn")),
                               "picture_skipped": (image_report or {}).get("art_skipped")})
     report = {
-        "out": str(out), "lines": len(lines), "exact_lines": narration.exact_lines,
+        "out": str(out), "lines": len(lines), "exact_lines": exact,
         "words": len(words), "narration_s": round(duration, 2), "video_s": round(video_seconds, 2),
-        "speed": narration.speed, "m4a_bytes": len(data), "mp4_bytes": len(video),
+        "speed": speed, "m4a_bytes": len(data), "mp4_bytes": len(video),
+        # news-v26: what the video declares (build_up / build_up_fallback / end_line, each only while frozen)
+        "declarations": vplan.declarations(), "narrated_build_up": plan.build_up,
+        "build_up_skipped": plan.build_up_skipped, "store_line": plan.end_voice,
         "cards_shown": shown, "card_kinds": [specs[i].kind for i in shown],
         "video_features": list(features), "push_in": push_in, "end_card_cta": specs[-1].end_cta,
         "data_card_slot": cards.applied_data_card_slot(specs),

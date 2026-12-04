@@ -12,7 +12,8 @@ What a video shows, in order:
   burned captions — unless the run froze the video feature `hook_card` (below).
 * the closing DISCLAIMER card after the narration: the server-supplied disclaimer text verbatim,
   a small logo and the end card's CTA — "caydexinvest.com" (LEGACY_CTA), or "Search Caydex on the
-  App Store" (CTA) when the script read-back names it (`end_card_cta`, Batch 2).
+  App Store" (CTA) when the script read-back names it (`end_card_cta`, Batch 2), or — news-v26, owner
+  2026-12-03 — "Download Caydex on the App Store" (DOWNLOAD_CTA) in its place on a live day.
 * (the BRAND card — the logo and the wordmark "Caydex" — is drawn only when a script carries no
   text card at all, so the narration still has a card under it; the writer always emits three.)
 * ("stat" — a big figure, a label and an optional body — exists for the later reportorial class C
@@ -46,6 +47,14 @@ and each falls back to it — never a skipped day:
   cannot be drawn there legibly (a line under news_layouts.DATA_CARD_MIN_PX), lacks a glyph, or would take
   the video past ONSCREEN_TEXT_MAX strings.
 * `push_in` (either): card 0 zooms in slowly — the video's concern (video.py); it draws no string.
+* news-v26 (owner decisions 2026-11-28, both only from a `video_v3` worker): `build_up` (a 13F template) — the
+  video opens on its cover's title and FIRST row and adds one row per narration line: one `frame` card per row step
+  (`news_layouts.cover_frame`: the full cover with its later rows left out), over the read-back's build-up block, which
+  the voice stage narrates instead of today's lines (`narration_plan`) — never a text card, a data card or a push-in
+  beside it; `short_end` (every video) — the SHORT END CARD (`end`): the store CTA beside a DRAWN download icon (live
+  only), then the one disclaimer sentence and the date under the burned captions, its store line spoken over it. The
+  readers (`build_up`, `end_card`) refuse a malformed block WHOLE (today's video); a frame or an end card that cannot
+  be drawn falls back (the plain opening card / the disclaimer card) — never a skipped day.
 
 The server ALLOWS each feature card's strings only while the feature is frozen (`run_service.
 _check_onscreen_text`); a worker that drew them unfrozen would be refused (422).
@@ -150,14 +159,23 @@ WORDMARK = "Caydex"
 #: stop). Drawn only when the script read-back names it (`end_card_cta`): the web says so only while the
 #: run's accepted output has the app on the store, and only a web that allows it can name it.
 CTA = "Search Caydex on the App Store"
+#: news-v26 (owner decision 2026-12-03, "for the last screen. change "Search" to "Download". change for all"): the
+#: CTA every video's last screen draws in CTA's place on a LIVE day — the short end card and the disclaimer card
+#: alike (mirrors app.schemas.marketing.VIDEO_DOWNLOAD_CTA, pinned equal). Named by a news-v26 web only to a worker
+#: that declares `video_v3` (this one, main.py); a pre-order keeps CTA. Drawn on ONE line at its own sizes
+#: (DOWNLOAD_CTA_STYLE, END_DOWNLOAD_CTA_STYLE: it is wider than CTA), every other card keeping its bytes.
+DOWNLOAD_CTA = "Download Caydex on the App Store"
 #: …and the CTA every card drew before Batch 2: still drawn against a read-back that names no CTA (an
 #: older web, whose allow-list holds only this one) — and allowed by both webs, so it is the fallback.
 LEGACY_CTA = "caydexinvest.com"
-END_CARD_CTAS: Tuple[str, ...] = (LEGACY_CTA, CTA)
+#: The App Store CTAs — the ones a store line or the download icon may stand beside (mirrors
+#: app.schemas.marketing.VIDEO_STORE_CTAS). CTA stays: the web live today names it until the news-v26 web deploys.
+STORE_CTAS: Tuple[str, ...] = (CTA, DOWNLOAD_CTA)
+END_CARD_CTAS: Tuple[str, ...] = (LEGACY_CTA, CTA, DOWNLOAD_CTA)
 #: The only strings a card draws besides the script's own and a frozen feature's (mirrors
 #: app.schemas.marketing.VIDEO_BRAND_TEXT — a superset since Batch 2, so neither deploy order turns the
 #: end card into a 422; tests/test_marketing_cards.py pins them equal).
-BRAND_TEXT: Tuple[str, ...] = (WORDMARK, LEGACY_CTA, CTA)
+BRAND_TEXT: Tuple[str, ...] = (WORDMARK, LEGACY_CTA, CTA, DOWNLOAD_CTA)
 #: news-v23 (2026-11-19) — mirrors of app.schemas.marketing.BRAND_ROW_WORD / LESSON_KICKER and
 #: post_copy.IMAGE_FOOTER_HEAD (pinned equal by tests/test_marketing_cards.py): the brand row's word (on every
 #: card and picture), the lesson's kicker pill and the lesson's short footer (on every lesson card and picture).
@@ -179,12 +197,35 @@ def new_look(script: Any) -> bool:
 #: Batch 2 (2026-10-19) — mirrors of app.schemas.marketing (pinned equal by tests/test_marketing_cards.py):
 #: the video features the server may freeze into a run, and which a script of each kind may carry (a
 #: template already opens on its code-owned opening card; only a template has a picture to draw).
+#: news-v26 (owner decisions 2026-11-28, on Alphabet's 13F spotlight video) — two more, mirrored the same way and drawn
+#: only by a worker that declares `video_v3` (main.py): `build_up` (a 13F video opens on its cover's title and FIRST
+#: row, then adds one row per narration line — `build_up`) and `short_end` (every video ends on the SHORT END CARD: the
+#: store CTA with a drawn download icon, then the one disclaimer sentence and the date, the store line spoken over it
+#: — `end_card`).
 VIDEO_FEATURE_HOOK_CARD = "hook_card"
 VIDEO_FEATURE_DATA_CARD = "data_card"
 VIDEO_FEATURE_PUSH_IN = "push_in"
-VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN)
-LESSON_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_PUSH_IN)
-TEMPLATE_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN)
+VIDEO_FEATURE_BUILD_UP = "build_up"
+VIDEO_FEATURE_SHORT_END = "short_end"
+VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN,
+                                   VIDEO_FEATURE_BUILD_UP, VIDEO_FEATURE_SHORT_END)
+LESSON_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_SHORT_END)
+TEMPLATE_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_BUILD_UP,
+                                            VIDEO_FEATURE_SHORT_END)
+#: news-v26 — mirrors of app.schemas.marketing.BUILD_UP_SERIES / BUILD_UP_FALLBACK_REASONS and of
+#: template_onscreen.BUILD_UP_MAX_ROWS / BUILD_UP_MAX_LINES / BUILD_UP_BLOCK_KEYS (pinned equal by
+#: tests/test_marketing_cards.py): the series whose video may build up (owner: "13F posts first (Recommended)"), the
+#: reasons a build-up narration's frames fell back to the plain opening card, the most list rows a build-up reveals
+#: (the cover's own three), the most lines its block holds, and the block's keys.
+BUILD_UP_SERIES: Tuple[str, ...] = ("thirteen_f", "thirteen_f_spotlight")
+BUILD_UP_FALLBACK_REASONS: Tuple[str, ...] = ("missing_glyphs", "no_fit")
+BUILD_UP_MAX_ROWS = 3
+BUILD_UP_MAX_LINES = BUILD_UP_MAX_ROWS + 1
+BUILD_UP_BLOCK_KEYS: Tuple[str, ...] = ("hook", "video_script", "rows")
+#: news-v26 — mirror of post_copy.END_CARD_KEYS (pinned equal): the frozen end-card block's keys, and the longest store
+#: line this worker speaks (the web's are 33 and 34 characters; anything longer is not the code-owned line).
+END_CARD_KEYS: Tuple[str, ...] = ("note", "date", "voice", "icon")
+END_VOICE_MAX_CHARS = 64
 
 #: Part of the video's AND the post image's reuse keys: bump with any change to layout, sizes,
 #: colours, assets, the card set or the JPEG encoding. v2 (drop 1): the video lost its opening
@@ -201,9 +242,16 @@ TEMPLATE_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_DATA_CARD, VIDEO_FEATU
 #: card and post image (marketing/look.py: the gradient + glow, the brand row with its kicker pill, the two-tone
 #: headline, warm cards, logo discs — dark for a logo made for a dark background — the short footer, the
 #: green / red / gold figures). Every card and picture changes its bytes.
-CARD_RENDER_VERSION = "cards/v6"
+#: v7 (news-v26, 2026-11-28 — owner decisions on Alphabet's 13F spotlight video): the 13F BUILD-UP's `frame` cards
+#: (the cover's list revealed row by row: `news_layouts.cover_frame`) and the SHORT END CARD (`end`: the store CTA
+#: beside a DRAWN download icon — look.Icon — then the one disclaimer sentence and the date under the burned
+#: captions). Every card and picture that draws neither keeps its v6 bytes (the goldens in tests/ pin them).
+#: Not bumped for DOWNLOAD_CTA (owner 2026-12-03, the same unreleased news-v26): a card drawing it is a new string —
+#: a new render key (`render.render_key` holds every drawn string) — and every other card keeps its bytes.
+CARD_RENDER_VERSION = "cards/v7"
 
-KINDS: Tuple[str, ...] = ("brand", "text", "stat", "disclaimer", "opening", "hook", "data")
+#: news-v26 adds `frame` (one step of a 13F build-up: the cover with its first rows) and `end` (the short end card).
+KINDS: Tuple[str, ...] = ("brand", "text", "stat", "disclaimer", "opening", "hook", "data", "frame", "end")
 #: The kinds shown ALONE over the narrated hook as card 0 — `video.timeline(..., hook_card=True)`.
 HOOK_CARD_KINDS: Tuple[str, ...] = ("opening", "hook")
 
@@ -385,6 +433,32 @@ DISCLAIMER_STYLE = _Style(46, 28, 1.3)          # the end card's disclaimer text
 CTA_STYLE = _Style(60, 40, 1.2)                 # "caydexinvest.com" (GOLD)
 #: "Search Caydex on the App Store" (GOLD): 885 px at 56 px — ONE line in the 920 px column at every step.
 STORE_CTA_STYLE = _Style(56, 40, 1.2)
+#: news-v26 (owner 2026-12-03): "Download Caydex on the App Store" (GOLD) on the disclaimer card — wider than CTA (965
+#: px at 56 px would leave "Store" alone on a second line), so its own sizes: 896 px at 52 px under BASIC, 894 under
+#: RAQM — ONE line in the 920 px column at every step (CTA's card keeps STORE_CTA_STYLE and its bytes).
+DOWNLOAD_CTA_STYLE = _Style(52, 40, 1.2)
+#: The SHORT END CARD (news-v26, kind `end` — owner 2026-11-28: "keep it simple … use only "educational,...... not
+#: investment advice" sentence and date … and move this sentence below", and "add a download icon"): the store CTA in
+#: GOLD on ONE line (never wrapped: the icon belongs to it — "Search Caydex on the App Store" is 790 px at 50 px) with
+#: the DOWNLOAD icon left of it (side END_ICON_RATIO × the CTA's size, END_ICON_GAP_RATIO × it before the text: 70 + 18
+#: + 790 = 878 ≤ 920 at step 0), the row centred in the content area; then, BELOW the burned captions, the one sentence
+#: (SUB, ≤ 2 balanced lines — 851 px on one line at 28 px) and the date alone (GREY), the date's foot on the frame's
+#: footer line. The legacy CTA ("caydexinvest.com": prelaunch, nothing to download) keeps CTA_STYLE and draws no icon.
+END_CTA_STYLE = _Style(50, 32, 1.2)
+#: news-v26 (owner 2026-12-03): "Download Caydex on the App Store" beside the icon — at END_CTA_STYLE's 50 px its row
+#: would be 956 px; at 47 px it is 66 + 17 + 812 = 895 px under BASIC (891 under RAQM) ≤ 920, about the width of the
+#: "Search …" row (881 px), ONE line at every step. The icon keeps END_ICON_RATIO / END_ICON_GAP_RATIO of the CTA's
+#: size; the "Search …" end card keeps END_CTA_STYLE and its bytes.
+END_DOWNLOAD_CTA_STYLE = _Style(47, 32, 1.2)
+END_ICON_RATIO = 1.4
+END_ICON_GAP_RATIO = 0.36
+END_NOTE_STYLE = _Style(28, 22, 1.3)
+END_DATE_STYLE = _Style(28, 22, 1.3)
+END_NOTE_DATE_GAP = 8
+#: The size each App Store CTA is drawn at — on the disclaimer card (DISCLAIMER_CTA_STYLES) and on the short end card
+#: (END_CTA_STYLES); any other CTA (LEGACY_CTA) at CTA_STYLE. Read by card_layouts.
+DISCLAIMER_CTA_STYLES: Dict[str, _Style] = {CTA: STORE_CTA_STYLE, DOWNLOAD_CTA: DOWNLOAD_CTA_STYLE}
+END_CTA_STYLES: Dict[str, _Style] = {CTA: END_CTA_STYLE, DOWNLOAD_CTA: END_DOWNLOAD_CTA_STYLE}
 WORDMARK_STYLE = _Style(132, 96, 1.2)           # "Caydex" on the brand card (WHITE)
 BRAND_TILE_STYLE = _Style(360, 240, 1.0)        # the brand card's logo tile (side)
 CHIP_STYLE = _Style(30, 22, 1.0)                # a cover's chip in its gold pill; a text card's badge
@@ -559,6 +633,14 @@ class CardSpec:
       image, a news_layouts.TemplateImage (required) — drawn in the card's text zone in place of the
       text card the read-back names (`data_card_slot`), declaring exactly its strings
       (`TemplateImage.strings`).
+    * frame      — one step of a 13F BUILD-UP video (news-v26, the frozen `build_up`): the opening card's fields
+      (badge = kicker, title = headline, label = chip, figure, body, `logos`) and `image` = the cover with its first
+      rows (`news_layouts.cover_frame`: the full list's layout with the later rows left out) — or no image: the plain
+      opening card under every line (`build_up_fallback`). Never shown alone over the hook (not a HOOK_CARD_KINDS).
+    * end        — the SHORT END CARD (news-v26, the frozen `short_end`): `cta` (one of END_CARD_CTAS, required), body
+      = the one disclaimer sentence, label = the date (both required), `icon` — the DOWNLOAD icon beside the App Store
+      CTA (only beside one of STORE_CTAS); the kicker `pill`. Drawn: the CTA row in the content area, the sentence and the date under
+      the burned captions.
 
     `art` (workstream C, owner decision 2026-11-15 "Picture and video cover"): an OPENING card with ONE company
     may carry the run's per-post art (an ArtImage) — drawn as a band across the top, edge to edge (OPENING_ART_W ×
@@ -588,6 +670,9 @@ class CardSpec:
     #: news-v23: the figure's colour ("gain" GREEN, "loss" RED, "gold" GOLD_INK, "" neutral) — an opening or stat
     #: card's, from the script's series (look.figure_tone). Draws no string.
     tone: str = ""
+    #: news-v26: the end card draws the DOWNLOAD icon beside its CTA (only an `end` card, only beside an App Store CTA —
+    #: STORE_CTAS — the read-back's `end_card.icon`, live store state only: DESIGN_REVIEW_2 L4). Draws no string.
+    icon: bool = False
 
     def __post_init__(self) -> None:
         for name in ("kind", "title", "body", "figure", "label", "badge", "cta", "pill", "footer", "tone"):
@@ -596,6 +681,8 @@ class CardSpec:
                 raise TypeError(f"CardSpec.{name} must be a str, not {type(value).__name__}")
         if self.kind not in KINDS:
             raise ValueError(f"CardSpec.kind {self.kind!r} is not one of {KINDS}")
+        if not isinstance(self.icon, bool):
+            raise TypeError(f"CardSpec.icon must be a bool, not {type(self.icon).__name__}")
         allowed = {
             "brand": (),
             "text": ("title", "body", "badge"),
@@ -604,6 +691,8 @@ class CardSpec:
             "opening": ("title", "figure", "label", "badge", "body"),
             "hook": ("title",),
             "data": (),
+            "frame": ("title", "figure", "label", "badge", "body"),
+            "end": ("body", "label"),
         }[self.kind]
         stray = [n for n in ("title", "body", "figure", "label", "badge")
                  if n not in allowed and getattr(self, n)]
@@ -611,7 +700,7 @@ class CardSpec:
             raise ValueError(f"a {self.kind} card draws no {', '.join(stray)} (it would be silently dropped)")
         if not isinstance(self.logos, tuple) or not all(isinstance(a, LogoArt) for a in self.logos):
             raise TypeError("CardSpec.logos must be a tuple of LogoArt")
-        if self.logos and self.kind != "opening":
+        if self.logos and self.kind not in ("opening", "frame"):
             raise ValueError(f"a {self.kind} card draws no company logo")
         if self.kind == "text" and not (_present(self.title) or _present(self.body)):
             raise ValueError("a text card needs a title or a body")
@@ -619,35 +708,45 @@ class CardSpec:
             raise ValueError("a stat card needs a figure")
         if self.kind == "disclaimer" and not _present(self.body):
             raise ValueError("a disclaimer card needs its text (body)")
-        if self.cta and (self.kind != "disclaimer" or self.cta not in END_CARD_CTAS):
-            raise ValueError(f"only a disclaimer card draws a CTA, and only one of {END_CARD_CTAS} "
+        if self.kind == "end" and not (_present(self.body) and _present(self.label) and self.cta in END_CARD_CTAS):
+            raise ValueError(f"an end card needs its CTA (one of {END_CARD_CTAS}), its sentence (body) and its date "
+                             "(label)")
+        if self.cta and (self.kind not in ("disclaimer", "end") or self.cta not in END_CARD_CTAS):
+            raise ValueError(f"only a disclaimer or end card draws a CTA, and only one of {END_CARD_CTAS} "
                              f"(a {self.kind} card with cta {self.cta[:40]!r})")
+        if self.icon and (self.kind != "end" or self.cta not in STORE_CTAS):
+            raise ValueError(f"only an end card draws the download icon, and only beside an App Store CTA "
+                             f"{STORE_CTAS} (a {self.kind} card with cta {self.cta[:40]!r})")
         if self.kind == "hook" and not _present(self.title):
             raise ValueError("a hook card needs its hook (title)")
-        if self.kind == "data" or (self.kind == "opening" and self.image is not None):
+        if self.kind == "data" or (self.kind in ("opening", "frame") and self.image is not None):
             from marketing import news_layouts
 
             if not isinstance(self.image, news_layouts.TemplateImage):
                 raise TypeError(f"a {self.kind} card's picture must be a news_layouts.TemplateImage, "
                                 f"not {type(self.image).__name__}")
+            if self.kind == "frame" and self.image.reveal is None:
+                raise ValueError("a frame card's picture must be a build-up frame (news_layouts.cover_frame)")
+            if self.kind != "frame" and self.image.reveal is not None:
+                raise ValueError(f"a {self.kind} card's picture draws every row (a build-up frame is a frame card's)")
         elif self.image is not None:
             raise ValueError(f"a {self.kind} card draws no picture")
-        if self.kind == "opening":
+        if self.kind in ("opening", "frame"):
+            what = "an opening card" if self.kind == "opening" else "a frame card"
             if not (_present(self.badge) and _present(self.title)):
-                raise ValueError("an opening card needs its kicker (badge) and its headline (title)")
+                raise ValueError(f"{what} needs its kicker (badge) and its headline (title)")
             if _present(self.body) and not _present(self.figure):
-                raise ValueError("an opening card's figure label (body) explains a figure: it has none")
+                raise ValueError(f"{what}'s figure label (body) explains a figure: it has none")
             keys = [a.key for a in self.logos]
             if not 1 <= len(keys) <= MAX_OPENING_LOGOS or len(set(keys)) != len(keys):
-                raise ValueError(f"an opening card draws 1-{MAX_OPENING_LOGOS} distinct company logos, "
-                                 f"not {keys}")
+                raise ValueError(f"{what} draws 1-{MAX_OPENING_LOGOS} distinct company logos, not {keys}")
         for name in ("pill", "footer"):
             value = getattr(self, name)
             if value and not drawable_text(value):
                 raise ValueError(f"CardSpec.{name} must be one drawable string or empty")
-        if self.pill and self.kind in ("opening", "brand", "data"):
+        if self.pill and self.kind in ("opening", "brand", "data", "frame"):
             raise ValueError(f"a {self.kind} card draws no kicker pill of its own")
-        if self.footer and self.kind in ("brand", "disclaimer", "data"):
+        if self.footer and self.kind in ("brand", "disclaimer", "data", "end"):
             raise ValueError(f"a {self.kind} card draws no footer line")
         if self.tone not in ("", "gain", "loss", "gold"):
             raise ValueError(f"CardSpec.tone {self.tone!r} is not one of '', 'gain', 'loss', 'gold'")
@@ -668,8 +767,9 @@ class CardSpec:
 
     @property
     def end_cta(self) -> str:
-        """The CTA a disclaimer card draws (`cta`, else LEGACY_CTA); "" for every other kind."""
-        if self.kind != "disclaimer":
+        """The CTA a disclaimer card draws (`cta`, else LEGACY_CTA), or an end card's (`cta`, required); "" for every
+        other kind."""
+        if self.kind not in ("disclaimer", "end"):
             return ""
         return self.cta or LEGACY_CTA
 
@@ -843,9 +943,10 @@ def video_features(script: Any) -> Tuple[str, ...]:
 
 def end_card_cta(script: Any) -> str:
     """The CTA the end (disclaimer) card draws: the script read-back's `end_card_cta` (Batch 2: the web's
-    choice — CTA only while the run's accepted output has the app on the store, owner decision 6) when it
+    choice — CTA only while the run's accepted output has the app on the store, owner decision 6; news-v26,
+    owner 2026-12-03: DOWNLOAD_CTA in its place on a live day, named only to a `video_v3` worker) when it
     is one of END_CARD_CTAS; LEGACY_CTA when the read-back names none (an older web: it allows only that
-    one). Any other value is logged at ERROR and drawn as LEGACY_CTA — both webs allow it, so a bad value
+    one). Any other value is logged at ERROR and drawn as LEGACY_CTA — every web allows it, so a bad value
     costs the new CTA, never the day."""
     raw = script.get("end_card_cta") if isinstance(script, dict) else None
     if raw is None:
@@ -855,6 +956,278 @@ def end_card_cta(script: Any) -> str:
     logger.error("cards: the script's end_card_cta %r is not one of %s — the end card draws %r",
                  str(raw)[:40], END_CARD_CTAS, LEGACY_CTA)
     return LEGACY_CTA
+
+
+# ── news-v26: the 13F BUILD-UP and the SHORT END CARD — the worker's ONE reader of each, and the narration ──────────
+#
+# Owner decisions 2026-11-28 (on Alphabet's 13F spotlight video): "for the video, do like this: 1/ first, it show the
+# title and the first row … 2/ keep the title and everything with the first row, then add one more row … 3/ then, add
+# one more row and so on." — "One line per row (Recommended)"; "for the final screen, keep it simple … AI only read
+# "Download Caydex on the App Store" only" — "Every video (Recommended)". The read-back carries each block only beside
+# its frozen feature (`build_up`, `end_card`). DESIGN_REVIEW_1 R1-3 / DESIGN_REVIEW_2 M2: what the voice SPEAKS and what
+# the render DRAWS are decided from the SAME validated readers below (`narration_plan` for the voice stage,
+# `narration_variants` for the render's fence), never one from the raw block and the other from a checked one — so a
+# block this worker refuses is neither spoken nor drawn (today's video), and a narration the render cannot draw is a
+# loud RenderInputError, never cards that do not follow the voice.
+
+
+@dataclass(frozen=True)
+class BuildUp:
+    """The checked 13F BUILD-UP block (`build_up`): the cover's title spoken (`hook`), one line per revealed row
+    (`lines`) and `rows` — the frame each line is spoken over (rows[i] = how many list rows it shows; the hook shares
+    rows[0]'s frame)."""
+
+    hook: str
+    lines: Tuple[str, ...]
+    rows: Tuple[int, ...]
+
+    @property
+    def narration(self) -> List[str]:
+        """The lines spoken, in order: the hook, then one line per row."""
+        return [self.hook, *self.lines]
+
+    @property
+    def frames(self) -> List[int]:
+        """The distinct frames, in order (1 … the list's rows): one card each."""
+        return list(dict.fromkeys(self.rows))
+
+
+@dataclass(frozen=True)
+class EndCard:
+    """The checked SHORT END CARD block (`end_card`): the one disclaimer sentence (`note`) and the date (`date`) the
+    card draws under the burned captions, the store line its voice says (`voice`, None — prelaunch: none) and whether
+    its CTA carries the download icon (`icon`, live only)."""
+
+    note: str
+    date: str
+    voice: Optional[str]
+    icon: bool
+
+
+def _int_value(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def build_up_problem(block: Any, opening_card: Any) -> Optional[str]:
+    """Why `block` cannot be drawn over `opening_card` (the read-back's) — the worker's mirror of
+    template_onscreen.build_up_problem (the same rules, pinned against it by tests/test_marketing_cards.py): exactly
+    the keys hook / video_script / rows; drawable strings; 1-BUILD_UP_MAX_LINES lines; a card `list` of
+    2-BUILD_UP_MAX_ROWS rows each naming a company; one int per line, rows[0] == 1, each next one the same (only once
+    the list is complete) or one more, the last one the list's length. None when it can. Pure; never raises."""
+    if not isinstance(block, dict):
+        return "not an object"
+    if set(block) != set(BUILD_UP_BLOCK_KEYS):
+        return "not exactly the keys hook, video_script, rows"
+    hook, lines, rows = block["hook"], block["video_script"], block["rows"]
+    if not drawable_text(hook):
+        return "the hook is not one drawable string"
+    if not isinstance(lines, list) or not 1 <= len(lines) <= BUILD_UP_MAX_LINES:
+        return f"video_script is not a list of 1-{BUILD_UP_MAX_LINES} lines"
+    if not all(drawable_text(line) for line in lines):
+        return "a line is not one drawable string"
+    lst = opening_card.get("list") if isinstance(opening_card, dict) else None
+    cover_rows = lst.get("rows") if isinstance(lst, dict) else None
+    if not isinstance(cover_rows, list) or not 2 <= len(cover_rows) <= BUILD_UP_MAX_ROWS:
+        return f"the opening card carries no list of 2-{BUILD_UP_MAX_ROWS} rows"
+    for j, row in enumerate(cover_rows):
+        cells = row.get("cells") if isinstance(row, dict) else None
+        if not isinstance(cells, list) or not cells or not drawable_text(cells[0]):
+            return f"the opening card's list row {j} names no company"
+    n = len(cover_rows)
+    if not isinstance(rows, list) or len(rows) != len(lines) or not all(_int_value(r) for r in rows):
+        return "rows is not one int per line"
+    if rows[0] != 1:
+        return "the first line does not show the first row"
+    for i in range(1, len(rows)):
+        step = rows[i] - rows[i - 1]
+        if step not in (0, 1) or (step == 0 and rows[i - 1] != n):
+            return f"rows[{i}] does not add one row (or keep the full list)"
+    if rows[-1] != n:
+        return f"the last line shows {rows[-1]} of the list's {n} rows"
+    return None
+
+
+def build_up(script: Any, features: Optional[Tuple[str, ...]] = None) -> Optional[BuildUp]:
+    """The read-back's 13F BUILD-UP block, CHECKED — or None (today's video): the script did not freeze `build_up`
+    (`video_features`; a block sent anyway is ignored with a WARNING), its series is not a BUILD_UP_SERIES, or the
+    block cannot be drawn over the read-back's opening card (`build_up_problem` — ERROR: the web sends it only beside a
+    block that passes the same rules, `script_service.worker_video_fields`). ValueError only for a script that is not a
+    dict (or whose authorship is unknown). The worker's ONE reader of the block: the voice stage narrates it only through
+    `narration_plan`, the render draws it only after `narration_variants` matched its words. `features`: the script's
+    `video_features` when the caller already read them (a value that does not read back is logged once, there)."""
+    if not isinstance(script, dict):
+        raise ValueError(f"script must be a dict, not {type(script).__name__}")
+    raw = script.get("build_up")
+    if VIDEO_FEATURE_BUILD_UP not in (video_features(script) if features is None else features):
+        if raw is not None:
+            logger.warning("cards: the script carries a build_up block without a frozen build_up — ignored")
+        return None
+    if script.get("series") not in BUILD_UP_SERIES:
+        logger.error("cards: build_up is frozen for a %s video — only %s build up: today's video",
+                     str(script.get("series"))[:40], "/".join(BUILD_UP_SERIES))
+        return None
+    problem = build_up_problem(raw, script.get("opening_card"))
+    if problem is not None:
+        logger.error("cards: build_up is frozen but the read-back's block cannot be drawn (%s) — today's video", problem)
+        return None
+    return BuildUp(hook=raw["hook"], lines=tuple(raw["video_script"]), rows=tuple(raw["rows"]))
+
+
+def end_card(script: Any, features: Optional[Tuple[str, ...]] = None) -> Optional[EndCard]:
+    """The read-back's SHORT END CARD block, CHECKED — or None (today's disclaimer card, no store line): the script did
+    not freeze `short_end` (a block sent anyway is ignored, WARNING), or the block is not exactly {note, date, voice,
+    icon} with a drawable note and date, a voice that is None or one drawable line of at most END_VOICE_MAX_CHARS, a bool
+    icon — and a voice or an icon only beside an App Store CTA the read-back names (`end_card_cta` in STORE_CTAS:
+    the web sends both only while the app is on the store — DOWNLOAD_CTA from a news-v26 web on a live day, owner
+    2026-12-03; CTA from a web that does not know it) — ERROR, never half-trusted. ValueError only for a script that is not
+    a dict (or whose authorship is unknown). The ONE reader: the voice stage speaks the store line only through
+    `narration_plan`, the render draws the card only from here. `features`: as `build_up`'s."""
+    if not isinstance(script, dict):
+        raise ValueError(f"script must be a dict, not {type(script).__name__}")
+    raw = script.get("end_card")
+    if VIDEO_FEATURE_SHORT_END not in (video_features(script) if features is None else features):
+        if raw is not None:
+            logger.warning("cards: the script carries an end_card block without a frozen short_end — ignored")
+        return None
+    problem = None
+    if not isinstance(raw, dict) or set(raw) != set(END_CARD_KEYS):
+        problem = "not exactly the keys note, date, voice, icon"
+    elif not (drawable_text(raw["note"]) and drawable_text(raw["date"])):
+        problem = "its note or date is not one drawable string"
+    elif raw["voice"] is not None and not (drawable_text(raw["voice"]) and len(raw["voice"]) <= END_VOICE_MAX_CHARS):
+        problem = f"its voice is not one drawable line of at most {END_VOICE_MAX_CHARS} characters"
+    elif not isinstance(raw["icon"], bool):
+        problem = "its icon is not a bool"
+    elif (raw["voice"] is not None or raw["icon"]) and end_card_cta(script) not in STORE_CTAS:
+        problem = f"a store line or an icon beside the CTA {end_card_cta(script)!r} (only beside one of {STORE_CTAS})"
+    if problem is not None:
+        logger.error("cards: short_end is frozen but the read-back's end card is unusable (%s) — today's disclaimer "
+                     "card, no store line", problem)
+        return None
+    return EndCard(note=raw["note"], date=raw["date"], voice=raw["voice"], icon=raw["icon"])
+
+
+@dataclass(frozen=True)
+class NarrationPlan:
+    """What the voice stage narrates (`narration_plan`): the `lines` in order — the build-up block's (`build_up`) or
+    today's hook + script lines — then, when `end_voice` is not None, the store line LAST. `build_up_skipped`: why a
+    frozen, readable build-up block is NOT narrated ("missing_glyphs" / "no_fit": its cover cannot be drawn with this
+    stage's font and engine — DESIGN_REVIEW_1 R1-4: decided BEFORE narrating, so the render draws today's cards over
+    today's narration instead of plain frames under row lines)."""
+
+    lines: Tuple[str, ...]
+    build_up: bool
+    end_voice: Optional[str]
+    build_up_skipped: Optional[str] = None
+
+    @property
+    def content_lines(self) -> Tuple[str, ...]:
+        """The lines before the store line (all of them when none is spoken)."""
+        return self.lines[:-1] if self.end_voice is not None else self.lines
+
+
+def _template_footer(script: Dict[str, Any]) -> str:
+    """A template card's short footer: the read-back's `image_footer`, only from a news-v23 web (`new_look`)."""
+    raw = script.get("image_footer")
+    return raw if drawable_text(raw) and new_look(script) else ""
+
+
+def build_up_cover(script: Dict[str, Any], logos: Optional[Dict[str, LogoArt]] = None, *, font_path: str,
+                   layout_engine: Optional[str]) -> Tuple[Optional[CardSpec], Optional[str]]:
+    """(the FULL 13F list cover the build-up's frames are cut from, None) when it can be drawn with this font and
+    engine — its glyphs, and it lays out on the 9:16 frame (every frame is that layout with its later rows left out,
+    so every frame fits by construction) — else (None, why): "missing_glyphs" or "no_fit" (also a cover that is not a
+    13F list: no footer from an older web, a malformed card). `logos` is the render's verified table; None — the voice
+    stage's, every logo a wordmark (the widest strings: the fit does not depend on the logos, and a wordmark's name is
+    a glyph check a verified logo would skip). CardAssetError (an unreadable font) propagates."""
+    from marketing import news_layouts
+
+    table = logo_table(script) if logos is None else logos
+    try:
+        opening = opening_spec(script.get("opening_card"), table, footer=_template_footer(script),
+                               series=script.get("series"), look=new_look(script), image_spec=script.get("image_spec"))
+    except ValueError as e:
+        logger.error("cards: the build-up's cover cannot be read (%s)", str(e)[:200])
+        return None, "no_fit"
+    if opening.image is None or not news_layouts._is_f13_list(opening.image):
+        return None, "no_fit"
+    try:
+        check_glyphs([opening], font_path)
+    except MissingGlyphs:
+        return None, "missing_glyphs"
+    try:
+        layout_card(opening, font_path=font_path, layout_engine=layout_engine)
+    except CardOverflow:
+        return None, "no_fit"
+    return opening, None
+
+
+def narration_plan(script: Dict[str, Any], *, font_path: Optional[str] = None,
+                   layout_engine: Optional[str] = None) -> NarrationPlan:
+    """What the voice stage narrates for `script` (news-v26). Today's hook + script lines (`timings.narrated_lines`),
+    unless the read-back's build-up block reads (`build_up`) AND its cover can be drawn with this stage's font and
+    engine AND every word of the block is a glyph the face draws (its words are burned as captions) — then the
+    block's hook and lines. Then the end card's store line LAST when its block reads (`end_card`) and carries one. A
+    frozen build-up that is not narrated is logged WARNING with why (`build_up_skipped`): the video is today's. A
+    script with neither feature is planned exactly as before news-v26 (the same lines, so the same narration)."""
+    from marketing import timings
+
+    lines = list(timings.narrated_lines(script))
+    used, skipped = False, None
+    features = video_features(script)
+    block = build_up(script, features)
+    if block is not None:
+        if not font_path:
+            skipped = "no_fit"
+            logger.error("cards: the build-up block reads, but no font was given to check its cover — today's "
+                         "narration")
+        else:
+            _cover, skipped = build_up_cover(script, font_path=font_path, layout_engine=layout_engine)
+            if skipped is None:
+                try:
+                    check_glyphs([], font_path, extra=block.narration)
+                except MissingGlyphs:
+                    skipped = "missing_glyphs"
+        if skipped is None:
+            lines, used = block.narration, True
+        else:
+            logger.warning("cards: the build-up is frozen but its cover cannot be drawn here (%s) — the video narrates "
+                           "and draws today's script", skipped)
+    end = end_card(script, features)
+    voice = end.voice if end is not None else None
+    if voice is not None:
+        lines.append(voice)
+    return NarrationPlan(lines=tuple(lines), build_up=used, end_voice=voice, build_up_skipped=skipped)
+
+
+#: The narration variants a render accepts (`narration_variants`): today's hook + script lines, or the build-up block's.
+NARRATION_BASE = "base"
+NARRATION_BUILD_UP = "build_up"
+
+
+def narration_variants(script: Dict[str, Any],
+                       features: Optional[Tuple[str, ...]] = None) -> List[Tuple[str, bool, Tuple[str, ...]]]:
+    """Every narration the render may draw over, as (variant, speaks the store line, its lines): NARRATION_BASE (today's
+    hook + script lines) always; NARRATION_BUILD_UP (the checked block's) when `build_up` reads; each of them also with
+    the end card's store line LAST when `end_card` reads and carries one (the voice stage may leave the line out to fit
+    the budget, `voice.synthesize_with_store_line`). The render's narration fence: its words must be exactly one of
+    these (render.py) — the voice stage plans one of them from the same readers (`narration_plan`). Pure but for the
+    readers' logging. `features`: as `build_up`'s."""
+    from marketing import timings
+
+    features = video_features(script) if features is None else features
+    bases: List[Tuple[str, Tuple[str, ...]]] = [(NARRATION_BASE, tuple(timings.narrated_lines(script)))]
+    block = build_up(script, features)
+    if block is not None:
+        bases.append((NARRATION_BUILD_UP, tuple(block.narration)))
+    end = end_card(script, features)
+    voice = end.voice if end is not None else None
+    out: List[Tuple[str, bool, Tuple[str, ...]]] = []
+    for name, lines in bases:
+        out.append((name, False, lines))
+        if voice is not None:
+            out.append((name, True, lines + (voice,)))
+    return out
 
 
 def data_card_slot(script: Any) -> Optional[int]:
@@ -1061,7 +1434,8 @@ def _with_opening_art(specs: List[CardSpec], art: "ArtImage", font_path: str, la
 
 def cards_for_script(script: Dict[str, Any], logos: Optional[Dict[str, LogoArt]] = None, *,
                      font_path: Optional[str] = None, layout_engine: Optional[str] = None,
-                     art: Optional["ArtImage"] = None, report: Optional[Dict[str, Any]] = None) -> List[CardSpec]:
+                     art: Optional["ArtImage"] = None, report: Optional[Dict[str, Any]] = None,
+                     build_up: bool = False, build_up_fallback: Optional[str] = None) -> List[CardSpec]:
     """One text card per `script["cards"]` entry (title/body stripped; an entry with neither is
     skipped) + [disclaimer card, its text verbatim]. No brand card opens the video (drop 1): the
     first text card does, from frame 0 (`video.timeline(..., hook_card=False)`). Only when NO
@@ -1091,7 +1465,20 @@ def cards_for_script(script: Dict[str, Any], logos: Optional[Dict[str, LogoArt]]
     opening card draw the per-post art (`_with_opening_art`: one company only, checked here with the render's own
     font and engine, the plain opening card with a WARNING — and `report["opening_art_skipped"]` when a dict is
     passed — otherwise; `font_path` is then REQUIRED too). A lesson never draws art: art passed for one is ignored
-    with a WARNING."""
+    with a WARNING.
+
+    news-v26 (owner decisions 2026-11-28): with the frozen `short_end` (`end_card` reads) EVERY video — both kinds —
+    ends on the SHORT END CARD (kind `end`) instead of the disclaimer card, checked here with the render's font and
+    engine (its glyphs, its layout — the sentence and the date under the captions, DESIGN_REVIEW_1 R1-2 — and the
+    ONSCREEN_TEXT_MAX bound); one that cannot be drawn keeps the disclaimer card (WARNING, `report["end_card_skipped"]`)
+    — never a skipped day. `build_up` (the render passes it only when the narration it renders over IS the build-up
+    block's — `narration_variants`) makes a 13F TEMPLATE video [one `frame` card per distinct frame of the block —
+    the cover with its first rows, `news_layouts.cover_frame` — + the end card]: no text card, no data card, no art.
+    When the full cover cannot be drawn (`build_up_cover`), or the render says the frames cannot be timed
+    (`build_up_fallback`, one of BUILD_UP_FALLBACK_REASONS), the frames are ONE plain opening card (kind `frame`, no
+    picture) over every line — aligned by construction — logged ERROR (the voice stage checked the same cover before
+    narrating the block, so this is a voice/render disagreement) and `report["build_up_fallback"]` says why. ValueError
+    when `build_up` is passed for a script whose block does not read (the render never does)."""
     if not isinstance(script, dict):
         raise ValueError(f"script must be a dict, not {type(script).__name__}")
     if art is not None and not isinstance(art, ArtImage):
@@ -1114,22 +1501,38 @@ def cards_for_script(script: Dict[str, Any], logos: Optional[Dict[str, LogoArt]]
     if template and layout != VIDEO_LAYOUT_PER_LINE:
         raise ValueError(f"a template script needs video_layout {VIDEO_LAYOUT_PER_LINE!r}, not {layout!r}")
     features = video_features(script)
-    drawn = [f for f in features if f in (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_DATA_CARD)]
+    drawn = [f for f in features if f in (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_BUILD_UP,
+                                          VIDEO_FEATURE_SHORT_END)]
     if drawn and not font_path:
         raise ValueError(f"the script froze {drawn}: cards_for_script needs the render's font_path to check "
                          "that each feature card can be drawn")
+    if not isinstance(build_up, bool):
+        raise ValueError(f"build_up must be a bool, not {build_up!r}")
+    if build_up_fallback is not None and (not build_up or build_up_fallback not in BUILD_UP_FALLBACK_REASONS):
+        raise ValueError(f"build_up_fallback {build_up_fallback!r} explains a build-up's frames (one of "
+                         f"{BUILD_UP_FALLBACK_REASONS})")
+    if build_up and (layout != VIDEO_LAYOUT_PER_LINE or _read_build_up(script, features) is None):
+        raise ValueError("cards_for_script was asked for the build-up's frames, but the script's build-up block does "
+                         "not read")
     if layout == VIDEO_LAYOUT_PER_LINE:
         table = logo_table(script) if logos is None else logos
-        raw_footer = script.get("image_footer")
         # the short footer on every card only from a news-v23 web (`new_look`): an older one stored the long footer
         # and allows it on no video card (a 422 that loses the day)
-        footer = raw_footer if drawable_text(raw_footer) and new_look(script) else ""
+        footer = _template_footer(script)
         opening = opening_spec(script.get("opening_card"), table, footer=footer, series=script.get("series"),
                                look=new_look(script), image_spec=script.get("image_spec"))
+        pill = opening.badge
+        end = _end_spec(script, disclaimer, pill, font_path, layout_engine, report, features)
+        if build_up:
+            if art is not None:
+                logger.warning("cards: art was offered to a build-up video — not drawn (a 13F list: several "
+                               "companies)")
+                if report is not None:
+                    report["opening_art_skipped"] = "two_companies"
+            return _build_up_specs(script, table, opening, end, font_path, layout_engine,  # type: ignore[arg-type]
+                                   report, build_up_fallback, features)
         if opening.image is not None and font_path:
             opening = _cover_or_plain(opening, font_path, layout_engine)
-        pill = opening.badge
-        end = CardSpec("disclaimer", body=disclaimer, cta=end_card_cta(script), pill=pill)
         lines = script.get("video_script")
         if not isinstance(lines, list) or len(lines) != len(raw_cards) or not raw_cards:
             raise ValueError(f"a per-line video needs one card per narration line: {len(raw_cards)} card(s) "
@@ -1148,12 +1551,12 @@ def cards_for_script(script: Dict[str, Any], logos: Optional[Dict[str, LogoArt]]
             per_line = _with_opening_art(per_line, art, font_path, layout_engine, report)  # type: ignore[arg-type]
         if VIDEO_FEATURE_DATA_CARD in features:
             per_line = _with_data_card(script, table, per_line, font_path, layout_engine)  # type: ignore[arg-type]
-        return per_line
+        return _end_within_bound(per_line, script, disclaimer, pill, report)
     if art is not None:
         logger.warning("cards: art was given for a lesson script — ignored (only a template's opening card draws art)")
     # the lesson's kicker pill and short footer only from a news-v23 web (`new_look`): an older one refuses both
     pill, footer = (LESSON_KICKER, LESSON_FOOTER) if new_look(script) else ("", "")
-    end = CardSpec("disclaimer", body=disclaimer, cta=end_card_cta(script), pill=pill)
+    end = _end_spec(script, disclaimer, pill, font_path, layout_engine, report, features)
     specs: List[CardSpec] = []
     for i, entry in enumerate(raw_cards):
         if not isinstance(entry, dict):
@@ -1172,7 +1575,89 @@ def cards_for_script(script: Dict[str, Any], logos: Optional[Dict[str, LogoArt]]
     specs.append(end)
     if VIDEO_FEATURE_HOOK_CARD in features:
         specs = _with_hook_card(script, specs, font_path, layout_engine)  # type: ignore[arg-type]
-    return specs
+    return _end_within_bound(specs, script, disclaimer, pill, report)
+
+
+#: `cards_for_script` takes a `build_up` keyword: the module's reader, under a name the keyword does not shadow.
+def _read_build_up(script: Any, features: Optional[Tuple[str, ...]] = None) -> Optional[BuildUp]:
+    return build_up(script, features)
+
+
+def _disclaimer_spec(script: Dict[str, Any], disclaimer: str, pill: str) -> CardSpec:
+    """Today's end card: the server's disclaimer card text, the read-back's CTA, the kicker pill."""
+    return CardSpec("disclaimer", body=disclaimer, cta=end_card_cta(script), pill=pill)
+
+
+def _end_spec(script: Dict[str, Any], disclaimer: str, pill: str, font_path: Optional[str],
+              layout_engine: Optional[str], report: Optional[Dict[str, Any]],
+              features: Optional[Tuple[str, ...]] = None) -> CardSpec:
+    """The video's LAST card (news-v26): the SHORT END CARD when the read-back's `end_card` reads and the card can be
+    drawn with the render's font and engine (`_feature_card_problem`: its glyphs, and its layout — the CTA row in the
+    content area, the sentence and the date between the caption band and the safe bottom, DESIGN_REVIEW_1 R1-2); else
+    today's disclaimer card (a block that does not read was logged ERROR by `end_card`; one that cannot be drawn is
+    logged WARNING here and named in `report["end_card_skipped"]`) — never a skipped day."""
+    block = end_card(script, features)
+    if block is None:
+        return _disclaimer_spec(script, disclaimer, pill)
+    card = CardSpec("end", cta=end_card_cta(script), body=block.note, label=block.date, pill=pill, icon=block.icon)
+    problem = _feature_card_problem(card, font_path, layout_engine)  # type: ignore[arg-type]
+    if problem is not None:
+        logger.warning("cards: the short end card cannot be drawn (%s) — the video ends on its disclaimer card", problem)
+        if report is not None:
+            report["end_card_skipped"] = problem
+        return _disclaimer_spec(script, disclaimer, pill)
+    return card
+
+
+def _end_within_bound(specs: List[CardSpec], script: Dict[str, Any], disclaimer: str, pill: str,
+                      report: Optional[Dict[str, Any]]) -> List[CardSpec]:
+    """`specs` unchanged — unless they end on the short end card and would declare more than ONSCREEN_TEXT_MAX strings
+    with it: then they end on today's disclaimer card (WARNING, `report["end_card_skipped"]`)."""
+    if not specs or specs[-1].kind != "end":
+        return specs
+    problem = _too_many_strings(specs)
+    if problem is None:
+        return specs
+    logger.warning("cards: no short end card (%s) — the video ends on its disclaimer card", problem)
+    if report is not None:
+        report["end_card_skipped"] = problem
+    return [*specs[:-1], _disclaimer_spec(script, disclaimer, pill)]
+
+
+def _frame_spec(opening: CardSpec, image: Any) -> CardSpec:
+    """One build-up FRAME: the opening card's fields and `image` (a `news_layouts.cover_frame`, or None — the plain
+    opening card)."""
+    return CardSpec("frame", badge=opening.badge, title=opening.title, label=opening.label, figure=opening.figure,
+                    body=opening.body, logos=opening.logos, footer=opening.footer, tone=opening.tone, image=image)
+
+
+def _build_up_specs(script: Dict[str, Any], table: Dict[str, LogoArt], opening: CardSpec, end: CardSpec,
+                    font_path: str, layout_engine: Optional[str], report: Optional[Dict[str, Any]],
+                    fallback: Optional[str], features: Optional[Tuple[str, ...]] = None) -> List[CardSpec]:
+    """The 13F BUILD-UP video's cards (news-v26): one `frame` card per distinct frame of the block — the FULL cover
+    (`build_up_cover`, with the render's verified logos) with its first k rows (`news_layouts.cover_frame`) — then the
+    end card. The plain opening card ONCE (kind `frame`, no picture; logged ERROR, `report["build_up_fallback"]`) when
+    the cover cannot be drawn here or the render passed a `fallback` reason (its frames cannot be timed)."""
+    from marketing import news_layouts
+
+    block = _read_build_up(script, features)
+    if block is None:                          # cards_for_script checked it; never guessed around
+        raise ValueError("the script's build-up block does not read")
+    cover, reason = (None, fallback) if fallback is not None else build_up_cover(
+        script, table, font_path=font_path, layout_engine=layout_engine)
+    if cover is not None:
+        frames = [_frame_spec(cover, news_layouts.cover_frame(cover.image, k)) for k in block.frames]
+        specs = [*frames, end]
+        reason = "no_fit" if _too_many_strings(specs) is not None else None
+        if reason is None:
+            logger.info("cards: build_up — %d frames reveal the list's %d rows", len(frames), block.rows[-1])
+            return specs
+    logger.error("cards: the build-up's narration is spoken but its frames cannot be drawn here (%s) — the plain "
+                 "opening card under every line (aligned; the voice stage judged the cover drawable: a voice/render "
+                 "disagreement, or frames that cannot be timed)", reason)
+    if report is not None:
+        report["build_up_fallback"] = reason
+    return [_frame_spec(dataclasses.replace(opening, image=None), None), end]
 
 
 def onscreen_strings(spec: CardSpec) -> List[str]:
@@ -1186,23 +1671,29 @@ def onscreen_strings(spec: CardSpec) -> List[str]:
     footer, each wordmark's company name at its logo's place — a subset of the server's
     template_onscreen.image_strings); a disclaimer card its text and its CTA (`end_cta`). An opening card WITH
     art (workstream C) also returns ART_LABEL, last — the server allows it only beside the video's
-    `opening_art_sha256` declaration (template_onscreen.art_allowed)."""
+    `opening_art_sha256` declaration (template_onscreen.art_allowed). news-v26: a build-up FRAME returns its picture's
+    strings (the cover's, but only the rows it reveals) or, without a picture, the opening card's; an END card its CTA,
+    its sentence and its date — the server allows the last two only while short_end is frozen."""
     if spec.kind == "brand":
         fields = [WORDMARK]
     elif spec.kind == "text":
         fields = [spec.title, spec.body, spec.badge]
     elif spec.kind == "stat":
         fields = [spec.figure, spec.label, spec.body, spec.badge]
-    elif spec.kind == "opening" and spec.image is not None:
-        # news-v23: a 13F list cover declares its picture's strings (kicker … footer; each wordmark's name)
+    elif spec.kind in ("opening", "frame") and spec.image is not None:
+        # news-v23: a 13F list cover declares its picture's strings (kicker … footer; each wordmark's name); news-v26:
+        # a build-up frame, the strings of the rows it reveals (`news_layouts.cover_frame`) — a subset of the cover's
         fields = list(spec.image.strings)
-    elif spec.kind == "opening":
+    elif spec.kind in ("opening", "frame"):
         fields = [spec.badge, *[a.name for a in spec.logos if a.wordmark], spec.label, spec.figure, spec.body,
                   spec.title]
     elif spec.kind == "hook":
         fields = [spec.title]
     elif spec.kind == "data":
         fields = list(spec.image.strings)
+    elif spec.kind == "end":
+        # news-v26: the CTA, the one sentence, the date (the download icon draws no string)
+        fields = [spec.end_cta, spec.body, spec.label]
     else:  # disclaimer
         fields = [spec.body, spec.end_cta]
     # news-v23: the brand row's word (every card but the brand card, which draws WORDMARK — the same string), its
@@ -1333,6 +1824,8 @@ class CardLayout:
     brand: Optional[Box] = None
     pill: Optional[Box] = None
     footer_top: int = 0
+    #: news-v26: the drawn icons (look.Icon — the end card's download icon); () on every other card (its bytes unchanged).
+    icons: Tuple[Any, ...] = ()
 
     def field_lines(self, name: str) -> List[str]:
         return [ln.text for ln in self.lines if ln.field == name]
@@ -1508,14 +2001,14 @@ def layout_card(spec: CardSpec, *, font_path: str, with_logo: bool = True,
     CardOverflow (with the floor step's reason) when none does."""
     engine = resolve_layout_engine(layout_engine)
     _check_length(spec)
-    if spec.kind == "data" or (spec.kind == "opening" and spec.image is not None):
-        # The day's post image in the card's text zone (a data card), or a 13F list cover (news-v23) — its own
-        # placers, with a legibility floor (news_layouts.layout_data_card; a news_layouts.TemplateLayout, CardOverflow
-        # when not legible).
+    if spec.kind == "data" or (spec.kind in ("opening", "frame") and spec.image is not None):
+        # The day's post image in the card's text zone (a data card), or a 13F list cover (news-v23) or one of its
+        # build-up frames (news-v26) — its own placers, with a legibility floor (news_layouts.layout_data_card; a
+        # news_layouts.TemplateLayout, CardOverflow when not legible).
         from marketing import news_layouts
 
         return news_layouts.layout_data_card(spec.image, font_path=font_path, layout_engine=engine,  # type: ignore[return-value]
-                                             cover=spec.kind == "opening")
+                                             cover=spec.kind != "data")
     reason = ""
     for step in range(RAMP_STEPS + 1):
         try:
@@ -1579,16 +2072,18 @@ def render_card(spec: CardSpec, *, font_path: str, logo_path: Optional[str] = No
     uses_logo = spec.kind == "brand"
     if uses_logo and not logo_path:
         _warn_once("no_logo", "cards: no logo path — the brand card renders without its big logo tile")
-    if spec.kind == "data" or (spec.kind == "opening" and spec.image is not None):
-        # The day's post image in the card's text zone, or a 13F list cover (news_layouts draws it: its own panel,
-        # rows, plates).
+    if spec.kind == "data" or (spec.kind in ("opening", "frame") and spec.image is not None):
+        # The day's post image in the card's text zone, or a 13F list cover or one of its build-up frames (news_layouts
+        # draws it: its own panel, rows, plates).
         from marketing import news_layouts
 
         _check_length(spec)
         img, data_layout = news_layouts.draw_data_card(spec.image, font_path=font_path,
                                                        layout_engine=resolve_layout_engine(layout_engine),
-                                                       cover=spec.kind == "opening")
-        _warn_blank(spec, data_layout)
+                                                       cover=spec.kind != "data")
+        if spec.kind != "frame" or news_layouts.full_frame(spec.image):
+            # a build-up's blank discs are logged ONCE per video, on its full frame (DESIGN_REVIEW_1 R1-12)
+            _warn_blank(spec, data_layout)
         return _png_bytes(img, spec.kind, data_layout)
     layout = layout_card(spec, font_path=font_path, with_logo=bool(uses_logo and logo_path),
                          layout_engine=layout_engine)

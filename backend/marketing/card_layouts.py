@@ -15,6 +15,10 @@ styles, colors, words"; `marketing/look.py`). `cards.py` keeps the contract — 
 * `text`: the title as the two-tone headline, the body on a warm card after a gold dot; `hook`: the hook alone, big,
   two-tone, centred; `stat`: the figure, its label and body on a warm card; `disclaimer` (the end card): the
   disclaimer text and the end card's CTA in gold, centred; `brand`: the big tile and the wordmark, no brand row;
+* news-v26: `end` (the SHORT END CARD, owner 2026-11-28): the store CTA in gold on ONE line beside the drawn DOWNLOAD
+  icon (look.Icon; the legacy CTA without it; "Download Caydex on the App Store" on a live day, owner 2026-12-03), the row centred in the content area, then the one disclaimer sentence
+  (SUB) and the date (GREY) UNDER the burned-caption band, the date's foot on the frame's footer line; `frame` without
+  a picture (a build-up's plain fallback): the opening card's placer;
 * the lesson PICTURE (1080×1350, `look.POST_FRAME`): the brand row with LESSON_KICKER, the title two-tone, each
   paragraph on its own warm card after a gold dot joined by a gold rail (lesson.jpg), the footer.
 
@@ -39,6 +43,7 @@ OPENING_HEADLINE_STYLE, OPENING_DISC, OPENING_FIGURE_STYLE = (cards.OPENING_HEAD
 CHIP_STYLE = cards.CHIP_STYLE
 STAT_FIGURE_STYLE, STAT_LABEL_STYLE, STAT_BODY_STYLE = cards.FIGURE_STYLE, cards.LABEL_STYLE, cards.STAT_BODY_STYLE
 DISCLAIMER_STYLE, CTA_STYLE, STORE_CTA_STYLE = cards.DISCLAIMER_STYLE, cards.CTA_STYLE, cards.STORE_CTA_STYLE
+END_CTA_STYLE, END_NOTE_STYLE, END_DATE_STYLE = cards.END_CTA_STYLE, cards.END_NOTE_STYLE, cards.END_DATE_STYLE
 WORDMARK_STYLE, BRAND_TILE_STYLE = cards.WORDMARK_STYLE, cards.BRAND_TILE_STYLE
 OPENING_ART_H, OPENING_ART_DISC = cards.OPENING_ART_H, cards.OPENING_ART_DISC
 OPENING_ART_SCRIM_H = 330
@@ -272,14 +277,65 @@ def _disclaimer(page: look.Page, spec: CardSpec, top: int, bottom: int) -> None:
     mark = page.mark()
     body = page.measure(spec.body, page.px(DISCLAIMER_STYLE), x1 - x0, "body", leading=DISCLAIMER_STYLE.leading)
     cta = spec.end_cta
-    cstyle = STORE_CTA_STYLE if cta == cards.CTA else CTA_STYLE
-    ct = page.measure(cta, page.px(cstyle), x1 - x0, "cta", leading=cstyle.leading)
+    # an App Store CTA at its own size (cards.DISCLAIMER_CTA_STYLES — "Download …" is wider than "Search …", owner
+    # 2026-12-03) and on ONE line: _NoFit (the next ramp step) rather than a wrapped CTA; the legacy one at CTA_STYLE
+    cstyle = cards.DISCLAIMER_CTA_STYLES.get(cta, CTA_STYLE)
+    one_line = {"max_lines": 1} if cta in cards.STORE_CTAS else {}
+    ct = page.measure(cta, page.px(cstyle), x1 - x0, "cta", leading=cstyle.leading, **one_line)
     cx = (x0 + x1) / 2
     area = page.frame.area
     page.put("cta", ct, cx, top, "ma", look.GOLD, area)
     y = top + ct.height + _gap(page, 56)
     page.put("body", body, cx, y, "ma", look.SUB, area)
     _centre(page, mark, top, int(y + body.height), bottom)
+
+
+#: The region the end card's sentence and date are drawn in (news-v26, DESIGN_REVIEW_1 R1-2): the caption column, from
+#: the foot of the burned-caption band to the safe bottom (nothing is drawn below look.VIDEO_SAFE_BOTTOM) — never the
+#: content area, whose bottom (cards.TEXT_ZONE_Y[1]) the other lines keep.
+END_BAND: Box = (cards.SAFE_X[0], cards.CAPTION_BAND_Y[1], cards.SAFE_X[1], look.VIDEO_SAFE_BOTTOM)
+#: The end card's fields drawn in END_BAND (exempt from the content-zone rule, checked inside the band instead).
+END_BAND_FIELDS: Tuple[str, ...] = ("note", "date")
+
+
+def _end(page: look.Page, spec: CardSpec, top: int, bottom: int) -> None:
+    """The SHORT END CARD (news-v26): the CTA on ONE line — never wrapped, the icon belongs to it — in GOLD, with the
+    download icon `spec.icon` left of it (side cards.END_ICON_RATIO × the CTA's size, cards.END_ICON_GAP_RATIO × it
+    before the text, its middle on the CTA's cap-height middle), the row centred in [top, bottom] both ways — an App
+    Store CTA at its own size (cards.END_CTA_STYLES: "Search …" END_CTA_STYLE, "Download …" END_DOWNLOAD_CTA_STYLE,
+    owner 2026-12-03); the legacy CTA ("caydexinvest.com") at CTA_STYLE with no icon. Then the one sentence (SUB, ≤ 2 balanced lines) and the date
+    (GREY), centred, the date's foot on the frame's footer line, both inside END_BAND — _NoFit when the CTA row is wider
+    than the column or the sentence would reach the caption band."""
+    x0, _y0, x1, _y1 = page.frame.area
+    cta = spec.end_cta
+    style = cards.END_CTA_STYLES.get(cta, CTA_STYLE)        # "Download …" at its own size (owner 2026-12-03)
+    size = page.px(style)
+    page.legible(size, "cta")
+    width = page.length(cta, size)
+    side = int(round(cards.END_ICON_RATIO * size)) if spec.icon else 0
+    gap = int(round(cards.END_ICON_GAP_RATIO * size)) if spec.icon else 0
+    row_w = side + gap + width
+    if row_w > x1 - x0:
+        raise _NoFit(f"cta: the CTA row is {row_w:.0f}px wide at {size}px, wider than the {x1 - x0}px column")
+    cap = -page.font(size).getbbox("H", anchor="ls")[1]
+    mid = (top + bottom) / 2
+    baseline = mid + cap / 2
+    rx0 = (x0 + x1) / 2 - row_w / 2
+    if spec.icon:
+        look.download_icon(page, rx0, mid - side / 2, side)
+    page.line("cta", cta, size, rx0 + side + gap, baseline, "ls", look.GOLD, page.frame.area)
+    note = page.measure(spec.body, page.px(END_NOTE_STYLE), x1 - x0, "note", leading=END_NOTE_STYLE.leading,
+                        max_lines=2, balance=True)
+    date = page.measure(spec.label, page.px(END_DATE_STYLE), x1 - x0, "date", leading=END_DATE_STYLE.leading,
+                        max_lines=1)
+    cx = page.frame.canvas[0] / 2
+    date_top = page.frame.footer_bottom - date.height
+    note_top = date_top - _gap(page, cards.END_NOTE_DATE_GAP) - note.height
+    if note_top < END_BAND[1]:
+        raise _NoFit(f"note: the sentence and the date need {page.frame.footer_bottom - note_top}px under the caption "
+                     f"band, it holds {page.frame.footer_bottom - END_BAND[1]}px")
+    page.put("note", note, cx, note_top, "ma", look.SUB, END_BAND)
+    page.put("date", date, cx, date_top, "ma", look.GREY, END_BAND)
 
 
 def _brand(page: look.Page, top: int, bottom: int, with_logo: bool) -> Optional[Box]:
@@ -318,11 +374,12 @@ def place_card(spec: CardSpec, step: int, font_path: str, engine: str, with_logo
     if spec.kind == "brand":
         big_tile = _brand(page, top, bottom, with_logo)
     else:
-        kicker, kfield = (spec.badge, "badge") if spec.kind == "opening" else (spec.pill, "pill")
+        kicker, kfield = (spec.badge, "badge") if spec.kind in ("opening", "frame") else (spec.pill, "pill")
         tile, pill, bottom = _frame_top(page, spec, kicker=kicker, kicker_field=kfield)
         if spec.kind == "opening" and spec.art is not None:
             art_band, label = _opening_art(page, spec, bottom)
-        elif spec.kind == "opening":
+        elif spec.kind in ("opening", "frame"):
+            # news-v26: a build-up frame WITHOUT a picture is the plain opening card (its fallback)
             _opening(page, spec, top, bottom)
         elif spec.kind in ("text",):
             text_badge = _text(page, spec, top, bottom)
@@ -330,12 +387,16 @@ def place_card(spec: CardSpec, step: int, font_path: str, engine: str, with_logo
             text_badge = _stat(page, spec, top, bottom)
         elif spec.kind == "hook":
             _hook(page, spec, top, bottom)
+        elif spec.kind == "end":
+            _end(page, spec, top, bottom)
         else:   # disclaimer
             _disclaimer(page, spec, top, bottom)
     page.check()
     for ln in page.lines:
         if ln.field in ("brand", "badge", "pill", "footer") or look.is_logo_standin(ln.field):
             continue
+        if spec.kind == "end" and ln.field in END_BAND_FIELDS:
+            continue          # under the caption band, inside END_BAND (page.check bounds each line there)
         if art_band is not None and ln.ink[1] < art_band[3]:
             raise _NoFit(f"{ln.field}: drawn over the art band")
         if ln.ink[3] > cards.TEXT_ZONE_Y[1] or ln.ink[1] < frame.brand[1]:
@@ -343,11 +404,16 @@ def place_card(spec: CardSpec, step: int, font_path: str, engine: str, with_logo
     lines: List[DrawnLine] = list(page.lines)
     if label is not None:
         lines.append(cards.art_label_line(label, font_path, engine))
+    for ic in page.icons:
+        # the download icon sits in the content area, beside its CTA (news-v26)
+        if ic.box[3] > cards.TEXT_ZONE_Y[1] or ic.box[1] < frame.brand[1] or ic.box[0] < cards.SAFE_X[0] \
+                or ic.box[2] > cards.SAFE_X[1]:
+            raise _NoFit("cta: the download icon leaves the card's content zone")
     return CardLayout(kind=spec.kind, step=step, engine=engine, panel=None,
-                      badge=pill if spec.kind == "opening" else text_badge, logo=big_tile, lines=tuple(lines),
-                      tiles=tuple((d.box, d.art) for d in page.discs), art_box=art_band, label_box=label,
-                      rects=tuple(page.rects), ellipses=tuple(page.ellipses), discs=tuple(page.discs),
-                      brand=tile, pill=pill)
+                      badge=pill if spec.kind in ("opening", "frame") else text_badge, logo=big_tile,
+                      lines=tuple(lines), tiles=tuple((d.box, d.art) for d in page.discs), art_box=art_band,
+                      label_box=label, rects=tuple(page.rects), ellipses=tuple(page.ellipses),
+                      discs=tuple(page.discs), brand=tile, pill=pill, icons=tuple(page.icons))
 
 
 def draw_card(layout: CardLayout, spec: CardSpec, font_path: str, logo_path: Optional[str]):

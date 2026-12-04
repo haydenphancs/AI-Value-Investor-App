@@ -449,10 +449,20 @@ class BackendClient:
     #: "theme_angles" (2026-11-20, news-v23 phase 3 — the weekly theme post): this image draws the `ranked` picture
     #: (angle 2, a theme's members by market value), the theme grid's ticker chips, decoration and sub-line break, and
     #: the theme's list cover (the server sends none of them to a holder that does not declare it). Appended LAST.
+    #: "video_v3" (news-v26, 2026-11-28 — owner decisions on Alphabet's 13F spotlight video): this image draws the 13F
+    #: BUILD-UP (`build_up`: the cover's list revealed one row per narration line, `cards.cards_for_script(build_up=)`,
+    #: `video.build_up_timeline`) and the SHORT END CARD (`short_end`: the store CTA beside a drawn download icon, the
+    #: one disclaimer sentence and the date, `cards.end_card`), narrates the frozen store line LAST over it
+    #: (`voice.synthesize_with_store_line`), fences its narration against the read-back (`render.plan_video`) and
+    #: DECLARES its timeline on the video (`metadata.build_up` / `build_up_fallback` / `end_line`). The NINTH: only a
+    #: web whose claim takes 16 (live since news-v23 phase 3) accepts nine — an older web drops it with a WARNING and
+    #: freezes neither feature (today's video). Appended LAST, never required. It also draws "Download Caydex on the
+    #: App Store" (`cards.DOWNLOAD_CTA`, owner 2026-12-03), which a news-v26 web names in `end_card_cta` on a live day
+    #: only to a holder declaring this capability.
     #: Mirrors app.schemas.marketing.WORKER_CAPABILITIES (standalone: no `app.*` import);
     #: tests/test_marketing_worker.py pins the two equal.
     WORKER_CAPABILITIES = ("post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature", "post_art",
-                           "look_v23", "theme_angles")
+                           "look_v23", "theme_angles", "video_v3")
 
     def claim_run(
         self, run_date: date, worker_version: str, dry_run: bool, *,

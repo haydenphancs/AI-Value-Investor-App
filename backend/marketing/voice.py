@@ -21,6 +21,16 @@ Why each piece is shaped the way it is:
 * **Duration gate**: the narration must fit MARKETING_MAX_VIDEO_SECONDS minus the disclaimer
   card. Over it, the script is re-synthesised ONCE at the speed that fits (≤ MAX_SPEED); still
   over, the day is skipped (`narration_too_long`) rather than published clipped.
+* **What is narrated** (news-v26, owner decisions 2026-11-28) is planned by `cards.narration_plan` — the same
+  validated readers the render draws from (DESIGN_REVIEW_1 R1-3): a 13F BUILD-UP block's hook and one line per row
+  when its cover can be drawn with this stage's font and engine (decided BEFORE narrating, R1-4), else today's hook
+  and lines; then the SHORT END CARD's store line ("Download Caydex on the App Store.") LAST. The store line never
+  costs a day that fits without it, and never speeds a narration up more than today would
+  (`synthesize_with_store_line`, DESIGN_REVIEW_2 M5): with the line → the same audio CUT before the line (exact
+  sample counts, `cut_store_line`, R1-5) → a faster re-synthesis with the line at today's speed choice → its cut; the
+  video's end card is then on screen at least `voice.DISCLAIMER_CARD_SECONDS` and END_CARD_HOLD_SECONDS after the
+  line (`video.end_card_tail`). A plan without either feature is today's narration, byte for byte (the same lines,
+  the same `script_sha256`).
 
 Heavy imports (torch, kokoro, numpy) live inside the child functions only. Nothing here imports
 app.* (tests/test_marketing_worker.py scans it).
@@ -49,14 +59,22 @@ logger = logging.getLogger("marketing.voice")
 
 #: Bump whenever synthesis, grouping or encoding changes: it is part of the reuse key and is
 #: written into the m4a, so a new pipeline produces new bytes (a new object), never a silent
-#: mismatch between an old file and new timings.
-PIPELINE_VERSION = "kokoro-0.9.4+misaki-0.9.4/aac160k-48k/v1"
+#: mismatch between an old file and new timings. v2 (news-v26): the planned narration (the build-up's lines, the
+#: store line) and the store line's cut-before-speed-up fitting.
+PIPELINE_VERSION = "kokoro-0.9.4+misaki-0.9.4/aac160k-48k/v2"
 KOKORO_REPO = "hexgrad/Kokoro-82M"
 DEFAULT_VOICE = "af_heart"
 SEED = 20260926
 MAX_SPEED = 1.15
-#: The closing disclaimer card's screen time (the Phase 4 render shows it after the narration).
+#: The closing disclaimer card's screen time (the Phase 4 render shows it after the narration). news-v26: the short end
+#: card's too, counted from the store line spoken over it (`video.end_card_tail`).
 DISCLAIMER_CARD_SECONDS = 4.0
+#: news-v26: the narration plan's share of the voiced stage (`cards.narration_plan` lays the 13F cover out once with
+#: Pillow, ≤ ~0.5 s at the widest record on the Mac) — 10× that, for a slow vCPU; part of `worst_case_seconds`. NOT
+#: more: the template day + its two kicks + this stage's worst case must leave the render able to start
+#: (tests/test_marketing_template_flow.py::test_post_art_fits_the_workers_poll_and_never_defers_its_render — 955 of
+#: 960 s with 5; 15 overran it).
+NARRATION_PLAN_SECONDS = 5
 DEFAULT_MAX_VIDEO_SECONDS = 75
 #: The WHOLE synthesis budget of one stage — model load + synthesis, the first attempt and the
 #: faster retry TOGETHER (each used to get 8 min, so the stage's worst case outran the worker's
@@ -88,6 +106,11 @@ class Narration:
     duration: float            # seconds, from the WAV
     speed: float
     exact_lines: int           # lines whose engine tokens aligned exactly
+    #: news-v26: the lines synthesised, and each one's engine timing ([(w, s, e)], its audio's duration) — what
+    #: `cut_store_line` needs to drop the last line on exact sample counts. Empty from a runner that does not report
+    #: them (the store line is then re-synthesised away instead of cut).
+    lines: Tuple[str, ...] = ()
+    per_line: Tuple[Tuple[Tuple[tuple, ...], float], ...] = ()
 
 
 # ── configuration from the worker's environment ──────────────────────────────
@@ -124,10 +147,13 @@ def torch_threads() -> int:
     return 2
 
 
-def script_sha256(script: Dict[str, Any]) -> str:
-    """Identity of WHAT is narrated (hook + lines), for reuse."""
-    lines = tm.narrated_lines(script)
-    return hashlib.sha256(json.dumps(lines, ensure_ascii=False).encode("utf-8")).hexdigest()
+def script_sha256(script: Dict[str, Any], lines: Optional[List[str]] = None) -> str:
+    """Identity of WHAT is narrated (hook + lines), for reuse. news-v26: `lines` — the PLANNED narration
+    (`cards.narration_plan`: the build-up's lines, the store line), so a build-up or store-line narration is never
+    reused for today's script or the other way round (DESIGN_REVIEW_1 R1-13); None — today's hook + lines, the same
+    digest as before."""
+    planned = tm.narrated_lines(script) if lines is None else list(lines)
+    return hashlib.sha256(json.dumps(planned, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
 # ── the child: Kokoro synthesis ───────────────────────────────────────────────
@@ -210,11 +236,12 @@ def run_child(lines: List[str], *, voice: str, speed: float, out_dir: Path,
     wav_path = out_dir / "narration.wav"
     with wave.open(str(wav_path), "rb") as w:
         duration = w.getnframes() / float(w.getframerate())
-    words = tm.as_table(tm.assemble(lines, [([tuple(t) for t in timed], d) for timed, d, _e in per_line]))
+    timed_lines = tuple((tuple(tuple(t) for t in timed), float(d)) for timed, d, _e in per_line)
+    words = tm.as_table(tm.assemble(lines, [(list(timed), d) for timed, d in timed_lines]))
     exact = sum(1 for _t, _d, e in per_line if e)
     logger.info("narration synthesised lines=%d exact=%d duration=%.1fs wall=%.1fs speed=%.2f",
                 len(lines), exact, duration, time.monotonic() - t0, speed)
-    return Narration(wav_path, words, duration, speed, exact)
+    return Narration(wav_path, words, duration, speed, exact, lines=tuple(lines), per_line=timed_lines)
 
 
 # ── encoding ─────────────────────────────────────────────────────────────────
@@ -285,10 +312,11 @@ def _reusable(listing: Dict[str, Any], sha: str, voice: str) -> Optional[str]:
 
 
 def worst_case_seconds(upload_timeout: float) -> float:
-    """The longest the voiced stage can run: the shared synthesis budget, the encode, the probe
-    and one signed-upload PUT (the worker's timeout, passed in — this module never imports
-    main.py). tests/test_marketing_worker.py pins it inside STAGE_START_MARGIN_SECONDS."""
-    return VOICE_TIMEOUT_SECONDS + ENCODE_TIMEOUT_SECONDS + PROBE_TIMEOUT_SECONDS + upload_timeout
+    """The longest the voiced stage can run: the narration plan (news-v26), the shared synthesis budget, the encode,
+    the probe and one signed-upload PUT (the worker's timeout, passed in — this module never imports main.py).
+    tests/test_marketing_worker.py pins it inside STAGE_START_MARGIN_SECONDS."""
+    return (NARRATION_PLAN_SECONDS + VOICE_TIMEOUT_SECONDS + ENCODE_TIMEOUT_SECONDS + PROBE_TIMEOUT_SECONDS
+            + upload_timeout)
 
 
 def synthesize_fitting(lines: List[str], *, voice: str, speed: float, workdir: Path,
@@ -321,6 +349,137 @@ def synthesize_fitting(lines: List[str], *, voice: str, speed: float, workdir: P
     return second
 
 
+def store_line_fits(narration: Narration, max_seconds: float) -> bool:
+    """Does `narration` — whose LAST line is the store line, spoken over the end card — fit a video of `max_seconds`:
+    D + `video.end_card_tail(D, E)` ≤ max_seconds, E the store line's first word (the render's own timeline and its
+    probe gate use the same rule)? False when the table has no such line. Pure."""
+    from marketing import video
+
+    lines = [w.get("line") for w in narration.words if isinstance(w, dict)]
+    if not lines:
+        return False
+    last = max(lines)
+    starts = [float(w["s"]) for w in narration.words if w.get("line") == last]
+    try:
+        tail = video.end_card_tail(narration.duration, min(starts), card_seconds=DISCLAIMER_CARD_SECONDS)
+    except ValueError:
+        return False
+    return narration.duration + tail <= max_seconds
+
+
+def cut_store_line(narration: Narration, out_dir: Path) -> Optional[Narration]:
+    """`narration` with its LAST line (the store line) cut away (news-v26, DESIGN_REVIEW_1 R1-5): the WAV truncated at
+    the content's AUDIO end — the exact sample counts of every line before it and of the pauses between them (each
+    line is synthesised on its own seed, so these samples ARE the content-only narration, byte for byte) — and the
+    word table re-assembled from those lines' own timings (`timings.assemble`). Deterministic, pure PCM slicing (no
+    re-encode, no word's tail clipped). None when the narration does not carry its per-line timings (a runner that
+    does not report them): the caller re-synthesises the content instead."""
+    n = len(narration.lines)
+    if n < 2 or len(narration.per_line) != n:
+        return None
+    pause = int(tm.LINE_PAUSE_SECONDS * tm.SAMPLE_RATE)
+    keep = sum(int(round(d * tm.SAMPLE_RATE)) for _t, d in narration.per_line[:-1]) + pause * (n - 2)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cut_path = out_dir / "narration.wav"
+    with wave.open(str(narration.wav_path), "rb") as src:
+        params = src.getparams()
+        if src.getnframes() < keep or params.nchannels != 1 or params.sampwidth != 2:
+            logger.error("narration cut: the WAV holds %d frames (%d channel(s), %d-byte samples), the content needs "
+                         "%d mono 16-bit — not cut", src.getnframes(), params.nchannels, params.sampwidth, keep)
+            return None
+        frames = src.readframes(keep)
+    with wave.open(str(cut_path), "wb") as dst:
+        dst.setnchannels(1)
+        dst.setsampwidth(2)
+        dst.setframerate(params.framerate)
+        dst.writeframes(frames)
+    content = narration.lines[:-1]
+    timed = [(list(t), d) for t, d in narration.per_line[:-1]]
+    words = tm.as_table(tm.assemble(list(content), timed))
+    return Narration(cut_path, words, keep / float(params.framerate), narration.speed,
+                     min(narration.exact_lines, len(content)), lines=content,
+                     per_line=narration.per_line[:-1])
+
+
+def synthesize_with_store_line(content: List[str], store_line: str, *, voice: str, speed: float, workdir: Path,
+                               heartbeat: Optional[Callable[[], None]], max_seconds: float,
+                               runner: Callable[..., Narration],
+                               synth_budget: float = VOICE_TIMEOUT_SECONDS) -> Tuple[Narration, bool]:
+    """(the narration, whether it SPEAKS the store line) — news-v26, the end card's store line narrated LAST
+    (DESIGN_REVIEW_2 M5: the store line never costs a day that fits without it, and never speeds a narration up more
+    than today would). In order, inside ONE wall-clock `synth_budget` shared by every synthesis:
+
+    1. the content + the line at `speed`; it fits when D + `video.end_card_tail` ≤ `max_seconds` (`store_line_fits`);
+    2. else the SAME audio cut before the line (`cut_store_line`; a runner that reports no per-line timings: the
+       content re-synthesised at `speed`) — today's narration — when it fits today's budget (`max_seconds` −
+       DISCLAIMER_CARD_SECONDS); WARNING "the store line was left out";
+    3. else ONE faster re-synthesis of the content + the line at TODAY's speed choice (the content's duration over
+       today's budget, ≤ MAX_SPEED — `synthesize_fitting`'s rule), kept when it fits with the line;
+    4. else its cut, when it fits today's budget; else NarrationTooLong — exactly when today's narration would be.
+
+    VoiceFailed when the budget left cannot hold the next synthesis (the next tick retries the stage)."""
+    deadline = time.monotonic() + synth_budget
+    budget = max_seconds - DISCLAIMER_CARD_SECONDS
+
+    def left() -> float:
+        remaining = deadline - time.monotonic()
+        if remaining < 30:
+            raise VoiceFailed(f"the store-line narration needs another synthesis but only {max(remaining, 0):.0f}s of "
+                              f"the {synth_budget:.0f}s synthesis budget is left")
+        return remaining
+
+    def cut(narration: Narration, at: float, sub: str) -> Narration:
+        dest = workdir / sub
+        got = cut_store_line(narration, dest)
+        if got is not None:
+            return got
+        dest.mkdir(parents=True, exist_ok=True)
+        return runner(list(content), voice=voice, speed=at, out_dir=dest, heartbeat=heartbeat, timeout=left())
+
+    lines = [*content, store_line]
+    first = runner(lines, voice=voice, speed=speed, out_dir=workdir, heartbeat=heartbeat, timeout=synth_budget)
+    if store_line_fits(first, max_seconds):
+        return first, True
+    plain = cut(first, speed, "cut")
+    if plain.duration <= budget:
+        logger.warning("narration with the store line runs past %.1fs — the store line was left out (the end card "
+                       "shows without it; the narration is today's at speed %.2f)", max_seconds, speed)
+        return plain, False
+    faster = round(min(MAX_SPEED, speed * plain.duration / budget * 1.02), 3)
+    if faster <= speed:
+        raise NarrationTooLong(f"{plain.duration:.1f}s > {budget:.1f}s at the maximum speed")
+    logger.warning("narration %.1fs > budget %.1fs at speed %.2f — re-synthesising at %.2f (with the store line)",
+                   plain.duration, budget, speed, faster)
+    retry = workdir / "retry"
+    retry.mkdir(exist_ok=True)
+    second = runner(lines, voice=voice, speed=faster, out_dir=retry, heartbeat=heartbeat, timeout=left())
+    if store_line_fits(second, max_seconds):
+        return second, True
+    plain2 = cut(second, faster, "retry_cut")
+    if plain2.duration > budget:
+        raise NarrationTooLong(f"{plain2.duration:.1f}s > {budget:.1f}s even at speed {faster:.2f}")
+    logger.warning("narration at speed %.2f runs past %.1fs with the store line — the store line was left out",
+                   faster, max_seconds)
+    return plain2, False
+
+
+def _plan(script: Dict[str, Any], ctx: Dict[str, Any], run_id: Any) -> Any:
+    """The narration plan (`cards.narration_plan`) with this stage's font and layout engine (the render's own: the
+    worker image's Inter Bold and Pillow's engine). A context without a fonts dir plans without a font — a frozen
+    build-up is then not narrated (ERROR there)."""
+    from marketing import cards
+
+    fonts_dir = ctx.get("fonts_dir") if isinstance(ctx, dict) else None
+    font = str(Path(fonts_dir) / "Inter-Bold.ttf") if fonts_dir else None
+    engine = cards.resolve_layout_engine(None) if font else None
+    plan = cards.narration_plan(script, font_path=font, layout_engine=engine)
+    if plan.build_up or plan.end_voice is not None or plan.build_up_skipped is not None:
+        logger.info("narration plan run_id=%s: build_up=%s%s store_line=%s lines=%d", run_id, plan.build_up,
+                    f" (not narrated: {plan.build_up_skipped})" if plan.build_up_skipped else "",
+                    plan.end_voice is not None, len(plan.lines))
+    return plan
+
+
 def stage_voice(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *,
                 skip: Callable[[str], BaseException],
                 uploader: Callable[..., None],
@@ -350,12 +509,13 @@ def stage_voice(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *,
         logger.info("narration SKIPPED run_id=%s: no outlet needs the video (%s)", run["id"],
                     render.outlet_formats(script))
         return {}
-    lines = tm.narrated_lines(script)
-    if not lines:
+    plan = _plan(script, ctx, run["id"])
+    if not plan.content_lines:
         raise SkipRun("empty_narration")
+    lines = list(plan.lines)
     voice = os.environ.get("MARKETING_TTS_VOICE", DEFAULT_VOICE).strip() or DEFAULT_VOICE
     speed = min(max(env_float("MARKETING_TTS_SPEED", 1.0), 0.8), MAX_SPEED)
-    sha = script_sha256(script)
+    sha = script_sha256(script, lines)
     reuse = _reusable(api.list_assets(run["id"]), sha, voice)
     if reuse:
         logger.info("narration REUSED asset=%s (same script, pipeline and voice)", reuse)
@@ -369,22 +529,35 @@ def stage_voice(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *,
 
     with tempfile.TemporaryDirectory(prefix="voice-") as tmp:
         workdir = Path(tmp)
+        spoke_end = False
         try:
-            narration = synthesize_fitting(lines, voice=voice, speed=speed, workdir=workdir,
-                                           heartbeat=heartbeat, budget=video_budget_seconds(),
-                                           runner=runner)
+            if plan.end_voice is None:
+                narration = synthesize_fitting(lines, voice=voice, speed=speed, workdir=workdir,
+                                               heartbeat=heartbeat, budget=video_budget_seconds(),
+                                               runner=runner)
+            else:
+                narration, spoke_end = synthesize_with_store_line(
+                    list(plan.content_lines), plan.end_voice, voice=voice, speed=speed, workdir=workdir,
+                    heartbeat=heartbeat, max_seconds=video_budget_seconds() + DISCLAIMER_CARD_SECONDS,
+                    runner=runner)
         except NarrationTooLong as e:
             logger.warning("narration too long run_id=%s: %s — skipping the day", run["id"], e)
             raise SkipRun("narration_too_long") from e
         data, duration = encoder(narration.wav_path, workdir / "narration.m4a")
         words = clamp_to_duration(narration.words, duration)
+        metadata = {"words": words, "script_sha256": sha,
+                    "pipeline_version": PIPELINE_VERSION, "voice": voice,
+                    "speed": narration.speed, "seed": SEED, "sample_rate": OUTPUT_SAMPLE_RATE,
+                    "lines": len(lines) - (1 if plan.end_voice is not None and not spoke_end else 0),
+                    "exact_lines": narration.exact_lines}
+        if plan.build_up or plan.end_voice is not None:
+            # news-v26: what this narration is (diagnostics only — the server checks its words against the accepted
+            # script either way). Never the VIDEO's own declaration keys (build_up / end_line): the server refuses
+            # those on any other asset kind (AssetRegisterRequest).
+            metadata.update({"narrated_build_up": plan.build_up, "narrated_store_line": spoke_end})
         reg = api.register_asset(
             run["id"], kind="audio", ext="m4a", sha256=sha256_hex(data), bytes=len(data),
-            duration_seconds=round(duration, 3),
-            metadata={"words": words, "script_sha256": sha,
-                      "pipeline_version": PIPELINE_VERSION, "voice": voice,
-                      "speed": narration.speed, "seed": SEED, "sample_rate": OUTPUT_SAMPLE_RATE,
-                      "lines": len(lines), "exact_lines": narration.exact_lines},
+            duration_seconds=round(duration, 3), metadata=metadata,
         )
         asset = reg["asset"]
         if reg.get("upload"):

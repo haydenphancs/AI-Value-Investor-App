@@ -215,14 +215,19 @@ def test_brand_text_mirrors_the_server_allow_list():
 
 def test_the_video_features_mirror_the_server():
     # news-v26 (owner decisions 2026-11-28): build_up (13F only) and short_end (every video) appended
-    assert cards.VIDEO_FEATURES == sch.VIDEO_FEATURES == ("hook_card", "data_card", "push_in", "build_up", "short_end")
-    assert cards.LESSON_VIDEO_FEATURES == sch.LESSON_VIDEO_FEATURES == ("hook_card", "push_in", "short_end")
+    # 2026-12-05 (owner: "do first 2 second fix", "sound effects yes"): entrance and sfx (both kinds) appended
+    assert cards.VIDEO_FEATURES == sch.VIDEO_FEATURES == ("hook_card", "data_card", "push_in", "build_up", "short_end",
+                                                          "entrance", "sfx")
+    assert cards.LESSON_VIDEO_FEATURES == sch.LESSON_VIDEO_FEATURES == ("hook_card", "push_in", "short_end",
+                                                                        "entrance", "sfx")
     assert cards.TEMPLATE_VIDEO_FEATURES == sch.TEMPLATE_VIDEO_FEATURES == ("data_card", "push_in", "build_up",
-                                                                            "short_end")
+                                                                            "short_end", "entrance", "sfx")
     assert (cards.VIDEO_FEATURE_HOOK_CARD, cards.VIDEO_FEATURE_DATA_CARD, cards.VIDEO_FEATURE_PUSH_IN,
-            cards.VIDEO_FEATURE_BUILD_UP, cards.VIDEO_FEATURE_SHORT_END) == (
+            cards.VIDEO_FEATURE_BUILD_UP, cards.VIDEO_FEATURE_SHORT_END, cards.VIDEO_FEATURE_ENTRANCE,
+            cards.VIDEO_FEATURE_SFX) == (
         sch.VIDEO_FEATURE_HOOK_CARD, sch.VIDEO_FEATURE_DATA_CARD, sch.VIDEO_FEATURE_PUSH_IN,
-        sch.VIDEO_FEATURE_BUILD_UP, sch.VIDEO_FEATURE_SHORT_END)
+        sch.VIDEO_FEATURE_BUILD_UP, sch.VIDEO_FEATURE_SHORT_END, sch.VIDEO_FEATURE_ENTRANCE, sch.VIDEO_FEATURE_SFX)
+    assert sch.VIDEO_V4_FEATURES == (sch.VIDEO_FEATURE_ENTRANCE, sch.VIDEO_FEATURE_SFX)
     # the read-back's own field names (WorkerScript declares them: Pydantic drops undeclared keys)
     assert sch.VIDEO_FEATURES_KEY == "video_features"
     assert {"video_features", "end_card_cta", "build_up", "end_card"} <= set(sch.WorkerScript.model_fields)

@@ -114,6 +114,7 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -174,7 +175,9 @@ RENDER_THREADS_MAX = 4
 #: the short end card and the end card starting at the spoken store line.
 #: v9 (news-v27, 2026-12-04): the Money Map build-up's frames (cards/v8: the picture's three panels revealed one per
 #: narration line, the same `video.build_up_timeline` with rows [1, 2, 3]).
-RENDER_STAGE_VERSION = "render/v9"
+#: v10 (2026-12-05, owner: "do first 2 second fix", "sound effects yes"): card 0's ENTRANCE (`write_entrance`) and the
+#: SFX bed (`sfx` frozen), and the fallback dropping either; a video drawing neither changes only its key.
+RENDER_STAGE_VERSION = "render/v10"
 #: The values the server freezes into an accepted script's `post_formats` (mirrors
 #: app.schemas.marketing.FROZEN_POST_FORMATS; tests/test_marketing_worker.py pins them equal).
 FROZEN_FORMATS: Tuple[str, ...] = ("video", "image", "text")
@@ -187,6 +190,9 @@ IMAGE_RENDER_SECONDS = 40
 #: The push-in fallback (module doc) is not tried with less ffmpeg time than this left of the shared
 #: RENDER_TIMEOUT_SECONDS — a ~60 s video encodes in well under it; with less, the first failure stands.
 PUSH_IN_FALLBACK_MIN_SECONDS = 60.0
+#: The frozen effects a failed render drops in its ONE fallback (`_render_media`): the push-in (Batch 2) and, since
+#: 2026-12-05, the entrance and the SFX.
+FALLBACK_FEATURES: Tuple[str, ...] = ("push_in", "entrance", "sfx")
 
 
 class RenderInputError(RuntimeError):
@@ -516,7 +522,8 @@ def produce_video(*, workdir: Path, specs: Sequence[Any], words: Sequence[Dict[s
                   max_seconds: float, layout_engine: str, hook_card: Optional[bool] = None,
                   push_in: bool = False, ffmpeg_timeout: Optional[float] = None,
                   build_up_rows: Optional[Sequence[int]] = None,
-                  end_line: Optional[int] = None) -> Tuple[bytes, float, List[int]]:
+                  end_line: Optional[int] = None, entrance: bool = False, sfx: bool = False,
+                  effects: Optional[Dict[str, Any]] = None) -> Tuple[bytes, float, List[int]]:
     """Cards → PNGs, words → captions.ass, then ONE ffmpeg call. Returns (mp4 bytes, duration from
     ffprobe, the card indices the timeline actually shows). `audio_file` is relative to workdir.
     `ffmpeg_timeout` (the push-in fallback's share of the stage's ffmpeg budget) bounds the ffmpeg run;
@@ -535,8 +542,15 @@ def produce_video(*, workdir: Path, specs: Sequence[Any], words: Sequence[Dict[s
     ONE frame per row step (`video.build_up_timeline`); `end_line` (the store line's index in `words`, given only when
     the narration speaks it) starts the end card at that line (`video.timeline(end_line=)` / the build-up's, with
     `end_line_tail`) and has the narration probed against its full length. Neither given: the timeline is today's,
-    keyword for keyword."""
-    from marketing import captions, cards, video, voice
+    keyword for keyword.
+
+    2026-12-05 (owner: "do first 2 second fix", "sound effects yes"): `entrance` — card 0 opens on its ENTRANCE
+    (`write_entrance`: its body slides in over the first half second; with `push_in` the same frames carry the zoom,
+    so ffmpeg's zoompan is not used); a card with nothing that can move keeps the still card (and the zoompan push-in).
+    `sfx` — the SFX bed (sfx.py) mixed under the narration, one effect per card start on the render's own frame grid.
+    `effects` (a dict, given with either) receives what was really drawn: `entrance_frames` (0: none) and
+    `sfx_events`."""
+    from marketing import captions, cards, sfx as sfx_mod, video, voice
 
     opens_alone = cards.opens_on_hook_card(specs)
     if hook_card is None:
@@ -544,8 +558,9 @@ def produce_video(*, workdir: Path, specs: Sequence[Any], words: Sequence[Dict[s
     elif not isinstance(hook_card, bool) or hook_card != opens_alone:
         raise ValueError(f"hook_card={hook_card!r} but card 0 is a {getattr(specs[0], 'kind', '?') if specs else '?'} "
                          f"card (cards.opens_on_hook_card says {opens_alone}): the timeline must match the cards")
-    if not isinstance(push_in, bool):
-        raise ValueError(f"push_in must be a bool, got {push_in!r}")
+    for name, flag in (("push_in", push_in), ("entrance", entrance), ("sfx", sfx)):
+        if not isinstance(flag, bool):
+            raise ValueError(f"{name} must be a bool, got {flag!r}")
     font = str(Path(fonts_dir) / "Inter-Bold.ttf")
     # libass is given a RELATIVE fontsdir (no filtergraph escaping): the face is copied beside
     # the job.
@@ -578,14 +593,95 @@ def produce_video(*, workdir: Path, specs: Sequence[Any], words: Sequence[Dict[s
                     "under it", run_id, segments[0].end, len(words) - len(caption_words))
     (workdir / "captions.ass").write_text(captions.build_ass(caption_words, captions.font_measurer(font)),
                                           encoding="utf-8")
+    extra: Dict[str, Any] = {}
+    entrance_frames = 0
+    if entrance:
+        # an effect is never a gate (review 2026-12-05): anything the entrance's drawing raises costs only the
+        # entrance — the still card opens the video, as before — and leaves no frame behind
+        try:
+            entrance_frames = write_entrance(workdir, specs[segments[0].card], segments, font_path=font,
+                                             logo_path=logo_path, layout_engine=layout_engine, push_in=push_in,
+                                             run_id=run_id)
+        except Exception as e:  # noqa: BLE001 — logged with its stack; the video renders without the entrance
+            logger.warning("render run_id=%s: card 0's entrance could not be drawn (%s: %s) — NO entrance, the still "
+                           "card opens the video", run_id, type(e).__name__, e, exc_info=True)
+            clear_entrance(workdir)
+            entrance_frames = 0
+        if entrance_frames:
+            extra["entrance_frames"] = entrance_frames
+    n_events = 0
+    if sfx:
+        try:
+            starts = [f / video.FPS for f in video.start_frames(segments)[:-1]]
+            events = sfx_mod.events(starts, total=segments[-1].end,
+                                    ends_on_end_card=specs[segments[-1].card].kind in ("end", "disclaimer"))
+            if events:
+                sfx_mod.write_bed(str(workdir / "sfx.wav"), events, segments[-1].end)
+                extra["sfx_file"] = "sfx.wav"
+                n_events = len(events)
+            logger.info("render run_id=%s: the SFX bed — %s", run_id,
+                        ", ".join(f"{k}@{t:.2f}s" for t, k in events) or "no effect fits (no bed mixed)")
+        except Exception as e:  # noqa: BLE001 — logged with its stack; the video renders without the SFX
+            logger.warning("render run_id=%s: the SFX bed could not be made (%s: %s) — NO sound effect", run_id,
+                           type(e).__name__, e, exc_info=True)
+            extra.pop("sfx_file", None)
+            n_events = 0
+    if effects is not None:
+        effects.update({"entrance_frames": entrance_frames, "sfx_events": n_events})
     data, probe = video.render_video(
         workdir=str(workdir), card_files=[names[seg.card] for seg in segments], segments=segments,
         audio_file=audio_file, ass_file="captions.ass", fonts_dir="fonts", threads=threads,
         heartbeat=heartbeat, run_id=run_id, max_seconds=max_seconds, max_bytes=VIDEO_MAX_BYTES,
-        push_in=push_in, **({} if ffmpeg_timeout is None else {"timeout": ffmpeg_timeout}),
-        **({} if end_line is None else {"narration_seconds": narration_seconds}),
+        push_in=push_in and not entrance_frames, **({} if ffmpeg_timeout is None else {"timeout": ffmpeg_timeout}),
+        **({} if end_line is None else {"narration_seconds": narration_seconds}), **extra,
     )
     return data, float(probe.duration or 0.0), shown
+
+
+def clear_entrance(workdir: Path) -> int:
+    """Remove every entrance frame (`entranceNNN.png`, video.ENTRANCE_PATTERN's names) from `workdir`; returns how
+    many."""
+    gone = 0
+    for path in Path(workdir).glob("entrance*.png"):
+        if re.fullmatch(r"entrance\d{3}\.png", path.name):
+            path.unlink()
+            gone += 1
+    return gone
+
+
+def write_entrance(workdir: Path, spec: Any, segments: Sequence[Any], *, font_path: str, logo_path: Optional[str],
+                   layout_engine: str, push_in: bool, run_id: Any) -> int:
+    """Card 0's ENTRANCE (motion.py) written into `workdir` as video.ENTRANCE_PATTERN's frames; returns how many (0:
+    nothing of this card can move — an art band, a big logo, a page whose body cannot be cut into bands, or a first
+    segment too short to show the entrance whole — and the still card opens the video, as before). With `push_in`
+    the frames carry the zoom too (eased out, in Pillow)."""
+    from marketing import cards, motion, video
+
+    clear_entrance(workdir)      # a frame left by an earlier render into the same directory never joins this one
+    if spec.kind not in cards.ENTRANCE_KINDS:
+        return 0
+    frames = video.start_frames(segments)
+    count = frames[1] - frames[0] + (video.XFADE_FRAMES if len(segments) > 1 else 0)
+    img, layout, background = cards.draw_card_image(spec, font_path=font_path, logo_path=logo_path,
+                                                    layout_engine=layout_engine, with_background=True)
+    if background is None:
+        logger.info("render run_id=%s: card 0 (%s) draws art or a big logo — no entrance", run_id, spec.kind)
+        return 0
+    header = frozenset({"brand"}) if spec.kind == "hook" else motion.HEADER_FIELDS
+    boxes = motion.bands(layout, img.size, header_fields=header)
+    n = motion.frame_count(n_bands=len(boxes), push_in=push_in, push_in_frames=video.PUSH_IN_FRAMES, count=count)
+    if not boxes or not n:
+        logger.info("render run_id=%s: card 0 (%s) has %d band(s) and a %d-frame stream — no entrance", run_id,
+                    spec.kind, len(boxes), count)
+        return 0
+    t0 = _monotonic()
+    for k, frame in enumerate(motion.frames(img, background, boxes, n,
+                                            zoom=video.PUSH_IN_ZOOM if push_in else None,
+                                            zoom_frames=video.PUSH_IN_FRAMES, anchor=video.PUSH_IN_ANCHOR)):
+        frame.save(workdir / video.entrance_name(k), format="PNG", compress_level=1, optimize=False)
+    logger.info("render run_id=%s: card 0 (%s) enters in %d band(s) over %d frame(s)%s (%.1fs to draw)", run_id,
+                spec.kind, len(boxes), n, " with the push-in" if push_in else "", _monotonic() - t0)
+    return n
 
 
 # ── the video's plan: the cards follow the narration (news-v26) ───────────────
@@ -685,6 +781,10 @@ def plan_video(script: Dict[str, Any], words: Sequence[Dict[str, Any]], *, narra
         opening["build_up_rows"] = list(block.rows)  # type: ignore[union-attr]
     if end_line is not None:
         opening["end_line"] = end_line
+    if cards.VIDEO_FEATURE_ENTRANCE in features:
+        opening["entrance"] = True
+    if cards.VIDEO_FEATURE_SFX in features:
+        opening["sfx"] = True
     timeline = ({"build_up_rows": opening.get("build_up_rows"), "end_line": end_line}
                 if frames_drawn or end_line is not None else None)
     fallback_reason = rep_.get("build_up_fallback") if spoken_build_up else None
@@ -977,15 +1077,18 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
 
         video_key = key_for(plan.rendered)
         video_reuse = _reusable(listing, video_key)
-        if push_in:
-            # The push-in fallback's own key (the features it really renders): an earlier attempt's
-            # fallback video IS this render — never a second failing push-in, never a second object.
-            fallback_key = key_for([f for f in plan.rendered if f != cards.VIDEO_FEATURE_PUSH_IN])
+        # The effects a failed render may drop (the fallback below): the push-in, and (2026-12-05) the entrance and
+        # the SFX — never the cards, the timeline or the end card.
+        effects_on = [f for f in FALLBACK_FEATURES if f in plan.rendered]
+        if effects_on:
+            # The fallback's own key (the features it really renders): an earlier attempt's fallback video IS this
+            # render — never a second failing render, never a second object.
+            fallback_key = key_for([f for f in plan.rendered if f not in effects_on])
             if not video_reuse:
                 video_reuse = _reusable(listing, fallback_key)
                 if video_reuse:
-                    logger.warning("render run_id=%s: reusing an earlier attempt's push-in FALLBACK video %s (the "
-                                   "push-in render failed then)", run_id, video_reuse)
+                    logger.warning("render run_id=%s: reusing an earlier attempt's FALLBACK video %s (the render with "
+                                   "%s failed then)", run_id, video_reuse, ",".join(effects_on))
 
     # ── every glyph, before anything is drawn or uploaded ─────────────────────
     try:
@@ -1008,6 +1111,7 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
         image = _render_post_image(run_id, image_spec, font=font, engine=engine, skip=SkipRun, template=template)
     rendered_video: Optional[Tuple[bytes, float, List[int]]] = None
     push_in_fallback: Optional[str] = None
+    effects: Dict[str, Any] = {}
     if need_video and not video_reuse:
         logo: Optional[str] = brand_logo_path(fonts_dir)
         if not os.path.isfile(logo):
@@ -1039,25 +1143,41 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
                 fonts_dir=fonts_dir, logo_path=logo, threads=threads, heartbeat=heartbeat,
                 run_id=str(run_id), max_seconds=limit, layout_engine=engine,
             )
+            if opening.get("entrance") or opening.get("sfx"):
+                render_args["effects"] = effects
             started = _monotonic()
             try:
                 rendered_video = _produce(render_args, opening, run_id=run_id, skip=SkipRun)
             except (video.RenderFailed, video.RenderRejected) as e:
-                if not push_in or isinstance(e, (video.RenderTimeout, video.RenderOOM)):
+                # review 2026-12-05: fall back only from an effect the failed render really carried — a frozen
+                # entrance that drew no frame, or an SFX day with no effect that fits, put nothing in that argv, so
+                # rendering it again would only repeat the failure and blame an effect that was never there
+                tried = [f for f in effects_on
+                         if (f == "push_in" and opening.get("push_in"))
+                         or (f == "entrance" and int(effects.get("entrance_frames") or 0) > 0)
+                         or (f == "sfx" and int(effects.get("sfx_events") or 0) > 0)]
+                if not tried or isinstance(e, (video.RenderTimeout, video.RenderOOM)):
                     raise
-                # B2-PUSHIN-NO-FALLBACK: the frozen push-in must not cost the day. ONE more render, card 0
-                # still, inside what is left of the shared ffmpeg budget (module doc).
+                effects_on = tried
+                # B2-PUSHIN-NO-FALLBACK: a frozen effect (the push-in; the entrance and the SFX since 2026-12-05) must
+                # not cost the day. ONE more render, card 0 still and no effect, inside what is left of the shared
+                # ffmpeg budget (module doc).
                 left = video.RENDER_TIMEOUT_SECONDS - (_monotonic() - started)
                 if left < PUSH_IN_FALLBACK_MIN_SECONDS:
-                    logger.error("render run_id=%s: the push-in render failed (%s: %s) and only %.0fs of the ffmpeg "
+                    logger.error("render run_id=%s: the render with %s failed (%s: %s) and only %.0fs of the ffmpeg "
                                  "budget is left (the fallback needs %.0fs) — NO fallback: the render fails", run_id,
-                                 type(e).__name__, str(e)[:300], left, PUSH_IN_FALLBACK_MIN_SECONDS)
+                                 ",".join(effects_on), type(e).__name__, str(e)[:300], left,
+                                 PUSH_IN_FALLBACK_MIN_SECONDS)
                     raise
                 push_in_fallback = f"{type(e).__name__}: {str(e)[:200]}"
-                logger.error("render run_id=%s: the push-in render failed (%s) — FALLBACK: rendering ONCE more "
-                             "WITHOUT the push-in (card 0 still; the run froze push_in, this video will not move; "
-                             "%.0fs of ffmpeg budget left)", run_id, push_in_fallback, left)
-                opening.pop("push_in")
+                logger.error("render run_id=%s: the render with %s failed (%s) — FALLBACK: rendering ONCE more "
+                             "WITHOUT them (card 0 still, no sound effect; the run froze them, this video will not "
+                             "move; %.0fs of ffmpeg budget left)", run_id, ",".join(effects_on), push_in_fallback,
+                             left)
+                for key in ("push_in", "entrance", "sfx"):
+                    opening.pop(key, None)
+                render_args.pop("effects", None)
+                effects.clear()
                 push_in = False
                 video_key = fallback_key
                 rendered_video = _produce(dict(render_args, ffmpeg_timeout=left), opening, run_id=run_id,
@@ -1122,8 +1242,15 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
                         # news-v26: the timeline the video DECLARES (each only while its feature is frozen) — the
                         # server fences each against the narration (run_service._check_declared_timeline)
                         **plan.declarations()}
+            if cards.VIDEO_FEATURE_ENTRANCE in features:
+                # 2026-12-05: how many frames card 0's entrance really drew (0: none — nothing could move, or the
+                # fallback), and how many sound effects the bed carries
+                metadata["entrance_frames"] = int(effects.get("entrance_frames", 0))
+            if cards.VIDEO_FEATURE_SFX in features:
+                metadata["sfx_events"] = int(effects.get("sfx_events", 0))
             if push_in_fallback is not None:
                 metadata["push_in_fallback"] = push_in_fallback
+                metadata["effects_fallback"] = ",".join(effects_on)
             if per_line:
                 metadata["video_layout"] = cards.VIDEO_LAYOUT_PER_LINE
             if template:

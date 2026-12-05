@@ -523,6 +523,14 @@ def _fake_narration_runner(lines, *, voice, speed, out_dir, heartbeat=None, time
 
     per_line = [(tm.proportional(line.split(), 0.0, 1.0), 1.0) for line in lines]
     words = tm.as_table(tm.assemble(lines, per_line))
+    import wave
+
+    # the child's WAV (silent, 1 s a line + the pauses): what a frozen voice shape (2026-12-05) reads and rewrites
+    with wave.open(str(Path(out_dir) / "narration.wav"), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(tm.SAMPLE_RATE)
+        w.writeframes(bytes(2 * int(round((len(lines) + tm.LINE_PAUSE_SECONDS * (len(lines) - 1)) * tm.SAMPLE_RATE))))
     return vc.Narration(Path(out_dir) / "narration.wav", words, 1.0 * len(lines), speed, len(lines))
 
 
@@ -1402,8 +1410,9 @@ def test_the_worker_readme_maps_every_module_and_names_every_capability(m):
     rows = {match.group(1): match.group(2) for match in re.finditer(r"^\| `([^`|]+)` \| (.*) \|$", text, flags=re.M)}
     assert "main.py" in rows and "cards.py" in rows                     # anti-vacuity: the table parses
     declared = ", ".join(f"`{cap}`" for cap in m.BackendClient.WORKER_CAPABILITIES)
-    # news-v26 (2026-11-28): nine — `video_v3` appended last; news-v27 (2026-12-04): ten — `build_up_bars` last
-    assert len(m.BackendClient.WORKER_CAPABILITIES) == 10 and f"({declared}" in rows["main.py"]
+    # news-v26 (2026-11-28): nine — `video_v3` appended last; news-v27 (2026-12-04): ten — `build_up_bars` last;
+    # 2026-12-05: eleven — `video_v4` (the entrance and the SFX) last
+    assert len(m.BackendClient.WORKER_CAPABILITIES) == 11 and f"({declared}" in rows["main.py"]
     modules = sorted(p.name for p in _PKG.glob("*.py") if p.name != "__init__.py")
     assert {"look.py", "card_layouts.py", "theme_art.py"} <= set(modules)
     assert [name for name in modules if name not in rows] == []
@@ -2320,7 +2329,7 @@ def test_the_worker_mirrors_the_servers_image_contract():
     # data card's slot, the push-in fallback); v6 (2026-11-15): the `feature` image + the per-post art, bumped once;
     # v7 (news-v23, 2026-11-19): the approved look (cards/v6), the series in the template keys; v8 (news-v26,
     # 2026-11-28): the narration fence, the 13F build-up's frames and timeline, the short end card at the store line
-    assert rd.RENDER_STAGE_VERSION == "render/v9"
+    assert rd.RENDER_STAGE_VERSION == "render/v10"
     from marketing import logos
 
     from marketing import art
@@ -2625,21 +2634,22 @@ def test_every_claim_declares_the_post_image_capability_the_server_accepts(m, mo
     # news-v26 (2026-11-28): `video_v3` (the 13F build-up and the short end card) appended LAST — the NINTH, which only
     # a 16-bound claim web (live since news-v23 phase 3) takes (test_the_worker_declares_video_v3_*); news-v27
     # (2026-12-04): `build_up_bars` (the Money Map build-up) appended LAST — the TENTH
-    # (test_news_v27_the_worker_declares_build_up_bars_only_because_it_draws_the_money_map_build_up)
+    # (test_news_v27_the_worker_declares_build_up_bars_only_because_it_draws_the_money_map_build_up); 2026-12-05:
+    # `video_v4` (the entrance and the SFX) appended LAST — the ELEVENTH (test_video_v4_*)
     assert m.BackendClient.WORKER_CAPABILITIES == WORKER_CAPABILITIES == (
         "post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature", "post_art", "look_v23",
-        "theme_angles", "video_v3", "build_up_bars")
+        "theme_angles", "video_v3", "build_up_bars", "video_v4")
     be = FakeBackend()
     _wire(m, monkeypatch, be)
     assert m.main() == 0
     (body,) = be.claim_bodies
     assert body["capabilities"] == ["post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature",
-                                    "post_art", "look_v23", "theme_angles", "video_v3", "build_up_bars"]
+                                    "post_art", "look_v23", "theme_angles", "video_v3", "build_up_bars", "video_v4"]
     with caplog.at_level(logging.WARNING):
         assert RunClaimRequest.model_validate(body).capabilities == ["build_up_bars", "layout_feature", "layouts_2b",
                                                                      "look_v23", "news_templates", "post_art",
                                                                      "post_image", "theme_angles", "video_v2",
-                                                                     "video_v3"]
+                                                                     "video_v3", "video_v4"]
     assert not [r for r in caplog.records if "does not know" in r.getMessage()]
 
 
@@ -2663,9 +2673,9 @@ def test_the_worker_declares_layout_feature_only_because_its_cards_draw_the_feat
 
     assert WORKER_CAPABILITY_LAYOUT_FEATURE in m.BackendClient.WORKER_CAPABILITIES
     # appended last when it shipped; `post_art` (workstream C), `look_v23`, `theme_angles`, `video_v3` (news-v26) and
-    # `build_up_bars` (news-v27) came after it
-    assert m.BackendClient.WORKER_CAPABILITIES[-6:] == (WORKER_CAPABILITY_LAYOUT_FEATURE, "post_art", "look_v23",
-                                                        "theme_angles", "video_v3", "build_up_bars")
+    # `build_up_bars` (news-v27) and `video_v4` (2026-12-05) came after it
+    assert m.BackendClient.WORKER_CAPABILITIES[-7:] == (WORKER_CAPABILITY_LAYOUT_FEATURE, "post_art", "look_v23",
+                                                        "theme_angles", "video_v3", "build_up_bars", "video_v4")
     assert set(WORKER_LAYOUTS_FEATURE) <= set(cards.SHIPPED_LAYOUTS) == set(news_layouts._LAYOUTS)
     assert not set(WORKER_LAYOUTS_FEATURE) & set(cards.DATA_CARD_LAYOUTS)
 
@@ -2679,8 +2689,8 @@ def test_the_worker_declares_theme_angles_only_because_it_draws_the_ranked_layou
     from app.services.marketing import template_onscreen as tos
     from marketing import cards, news_layouts, theme_art
 
-    # video_v3 (news-v26), then build_up_bars (news-v27), after it
-    assert WORKER_CAPABILITY_THEME_ANGLES == "theme_angles" == m.BackendClient.WORKER_CAPABILITIES[-3]
+    # video_v3 (news-v26), then build_up_bars (news-v27) and video_v4 (2026-12-05), after it
+    assert WORKER_CAPABILITY_THEME_ANGLES == "theme_angles" == m.BackendClient.WORKER_CAPABILITIES[-4]
     # 2026-11-20: the theme's last three angles draw under the same capability (they ship in the same release)
     assert WORKER_LAYOUTS_THEME == ("ranked", "figures", "ledger", "tally")
     assert all(layout_capabilities(lay) == (WORKER_CAPABILITY_THEME_ANGLES,) for lay in WORKER_LAYOUTS_THEME)
@@ -3311,8 +3321,9 @@ def test_the_worker_declares_post_art_only_because_it_draws_the_art(m):
     from marketing import art, cards, news_layouts
     from marketing import render as rd
 
-    # look_v23, then theme_angles (news-v23 phase 3), video_v3 (news-v26) and build_up_bars (news-v27), after it
-    assert m.BackendClient.WORKER_CAPABILITIES[-5] == WORKER_CAPABILITY_POST_ART == "post_art"
+    # look_v23, then theme_angles (news-v23 phase 3), video_v3 (news-v26), build_up_bars (news-v27) and video_v4
+    # (2026-12-05), after it
+    assert m.BackendClient.WORKER_CAPABILITIES[-6] == WORKER_CAPABILITY_POST_ART == "post_art"
     assert callable(art.resolve_art) and callable(rd._art_image) and callable(cards.art_tile)
     assert cards.ART_LABEL == tos.ART_LABEL
     assert news_layouts.ART_LAYOUTS == WORKER_LAYOUTS_FEATURE == ("feature",)
@@ -3819,7 +3830,7 @@ def test_a_lesson_day_draws_its_frozen_hook_card_and_push_in_and_declares_both(m
     assert cards.LEGACY_CTA not in md["onscreen_text"]
     assert set(md["onscreen_text"]) <= _lesson_allowed(script)
     assert md["video_features"] == ["hook_card", "push_in"]
-    assert md["card_kinds"] == ["hook", "text", "text", "disclaimer"] and md["render_version"] == "render/v9"
+    assert md["card_kinds"] == ["hook", "text", "text", "disclaimer"] and md["render_version"] == "render/v10"
     assert md["push_in"] is True and "push_in_fallback" not in md and md["data_card_slot"] is None
     for reg in be.registered:
         AssetRegisterRequest.model_validate(reg)
@@ -4154,7 +4165,7 @@ def test_a_failed_push_in_render_falls_back_once_to_a_still_card_0(m, monkeypatc
     for reg in be.registered:
         AssetRegisterRequest.model_validate(reg)
     errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
-    assert any("FALLBACK" in e and "WITHOUT the push-in" in e for e in errors), errors
+    assert any("FALLBACK" in e and "render with push_in failed" in e and "WITHOUT them" in e for e in errors), errors
     assert be.run["status"] == "media_ready"
 
 
@@ -4574,9 +4585,9 @@ def test_the_worker_declares_video_v3_only_because_it_draws_both(m):
     from marketing import cards, video, voice
     from marketing import render as rd
 
-    # the ninth; news-v27's build_up_bars (the tenth) after it
-    assert m.BackendClient.WORKER_CAPABILITIES[-2] == WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
-    assert len(m.BackendClient.WORKER_CAPABILITIES) == 10
+    # the ninth; news-v27's build_up_bars (the tenth) and 2026-12-05's video_v4 (the eleventh) after it
+    assert m.BackendClient.WORKER_CAPABILITIES[-3] == WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
+    assert len(m.BackendClient.WORKER_CAPABILITIES) == 11
     assert set(VIDEO_V3_FEATURES) <= set(cards.VIDEO_FEATURES) and cards.BUILD_UP_SERIES == BUILD_UP_SERIES
     assert {"frame", "end"} <= set(cards.KINDS)
     for fn in (cards.build_up, cards.end_card, cards.narration_plan, video.build_up_timeline, video.end_card_tail,
@@ -4696,9 +4707,9 @@ def test_news_v27_the_worker_declares_build_up_bars_only_because_it_draws_the_mo
     from marketing import cards, news_layouts
 
     caps = m.BackendClient.WORKER_CAPABILITIES
-    assert caps[-1] == WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"
+    assert caps[-2] == WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"   # video_v4 (2026-12-05) after it
     assert caps.index(WORKER_CAPABILITY_VIDEO_V3) < caps.index(WORKER_CAPABILITY_BUILD_UP_BARS)
-    assert len(caps) == 10 <= 16 and len(set(caps)) == len(caps)
+    assert len(caps) == 11 <= 16 and len(set(caps)) == len(caps)
     assert RunClaimRequest.model_validate({"run_date": "2026-12-04", "worker_version": "t", "dry_run": True,
                                            "claim_nonce": "a" * 32, "capabilities": list(caps)}
                                           ).capabilities == sorted(caps)
@@ -4762,3 +4773,122 @@ def test_news_v27_a_money_map_whose_frames_cannot_be_timed_keeps_its_whole_pictu
                | set(mrs.build_up_frame_strings(out)))
     assert set(drawn) <= allowed, set(drawn) - allowed
     assert set(mrs.build_up_frame_strings(out)) <= set(drawn)                   # every figure the voice names
+
+
+# ── 2026-12-05: the ENTRANCE and the SFX (video_v4; owner: "do first 2 second fix", "sound effects yes") ────────────
+
+
+def _effects_spy(seen: List[Dict[str, Any]], *, entrance_frames=45, sfx_events=4, fail_with=None):
+    """produce_video for an entrance + SFX day: records its keywords, reports what it 'drew' into `effects` like the
+    real one, and raises `fail_with` on a call that still carries the entrance (the fallback then renders)."""
+    spy = _feature_spy(seen)
+
+    def produce(**kw):
+        # like the real one: what was drawn is reported BEFORE ffmpeg runs (and so before it can fail)
+        if "effects" in kw:
+            kw["effects"].update({"entrance_frames": entrance_frames if kw.get("entrance") else 0,
+                                  "sfx_events": sfx_events if kw.get("sfx") else 0})
+        if fail_with is not None and kw.get("entrance"):
+            seen.append(kw)
+            raise fail_with
+        return spy(**kw)
+    return produce
+
+
+def _effects_day(m, monkeypatch, features, **spy_kw):
+    from marketing import render as rd
+
+    script = dict(_VIDEO_SCRIPT, video_features=list(features), end_card_cta="Search Caydex on the App Store")
+    be = FakeBackend(script_states=[{"status": "accepted", "source_ref": "journey:mr_market",
+                                     "template_id": "case_story", "script": script}])
+    seen: List[Dict[str, Any]] = []
+    _wire(m, monkeypatch, be)
+    monkeypatch.setattr(rd, "produce_video", _effects_spy(seen, **spy_kw))
+    be.exit_code = m.main()
+    return be, seen, script
+
+
+def test_video_v4_the_worker_declares_it_only_because_it_draws_the_entrance_and_the_sfx(m):
+    from app.schemas.marketing import VIDEO_V4_FEATURES, WORKER_CAPABILITY_VIDEO_V4
+    from marketing import cards, motion, sfx, video
+    from marketing import render as rd
+
+    assert m.BackendClient.WORKER_CAPABILITIES[-1] == WORKER_CAPABILITY_VIDEO_V4 == "video_v4"
+    assert set(VIDEO_V4_FEATURES) <= set(cards.LESSON_VIDEO_FEATURES) & set(cards.TEMPLATE_VIDEO_FEATURES)
+    assert "amix" in m.RENDER_FILTERS and "tpad" in m.RENDER_FILTERS
+    for fn in (rd.write_entrance, motion.bands, motion.frames, sfx.events, sfx.write_bed, video.start_frames):
+        assert callable(fn)
+    assert set(rd.FALLBACK_FEATURES) == {cards.VIDEO_FEATURE_PUSH_IN, *VIDEO_V4_FEATURES}
+
+
+def test_a_day_with_the_entrance_and_the_sfx_renders_them_and_declares_what_it_drew(m, monkeypatch, env):
+    from app.schemas.marketing import AssetRegisterRequest
+
+    be, (kw,), script = _effects_day(m, monkeypatch, ("entrance", "hook_card", "push_in", "sfx"))
+    assert be.exit_code == 0
+    assert kw["entrance"] is True and kw["sfx"] is True and kw["push_in"] is True and kw["hook_card"] is True
+    assert isinstance(kw["effects"], dict)
+    (video,) = [a for a in be.assets.values() if a["kind"] == "video"]
+    md = video["metadata"]
+    assert md["video_features"] == ["entrance", "hook_card", "push_in", "sfx"]
+    assert md["entrance_frames"] == 45 and md["sfx_events"] == 4 and "effects_fallback" not in md
+    assert set(md["onscreen_text"]) <= _lesson_allowed(script)          # the entrance draws no new string
+    for reg in be.registered:
+        AssetRegisterRequest.model_validate(reg)
+    (audio,) = [a for a in be.assets.values() if a["kind"] == "audio"]
+    assert audio["metadata"].get("voice_shape") == "trim+peak"
+    assert be.run["status"] == "media_ready"
+
+
+def test_without_the_entrance_or_the_sfx_produce_video_gets_todays_keywords(m, monkeypatch, env):
+    be, (kw,), _script = _effects_day(m, monkeypatch, ("hook_card", "push_in"))
+    assert be.exit_code == 0
+    assert "entrance" not in kw and "sfx" not in kw and "effects" not in kw
+    (video,) = [a for a in be.assets.values() if a["kind"] == "video"]
+    assert "entrance_frames" not in video["metadata"] and "sfx_events" not in video["metadata"]
+    (audio,) = [a for a in be.assets.values() if a["kind"] == "audio"]
+    assert "voice_shape" not in audio["metadata"]
+
+
+def test_a_failed_entrance_render_falls_back_once_without_any_effect(m, monkeypatch, env, caplog):
+    from marketing import video as vid
+
+    caplog.set_level(logging.ERROR, logger="marketing.render")
+    be, seen, _script = _effects_day(m, monkeypatch, ("entrance", "hook_card", "push_in", "sfx"),
+                                     fail_with=vid.RenderFailed("run run-1: No such filter: 'amix'"))
+    assert be.exit_code == 0
+    first, second = seen
+    assert first["entrance"] is True and first["sfx"] is True
+    assert not ({"entrance", "sfx", "push_in", "effects"} & set(second)) and second["hook_card"] is True
+    (video,) = [a for a in be.assets.values() if a["kind"] == "video"]
+    md = video["metadata"]
+    assert md["entrance_frames"] == 0 and md["sfx_events"] == 0 and md["push_in"] is False
+    assert md["effects_fallback"] == "push_in,entrance,sfx" and "amix" in md["push_in_fallback"]
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert any("FALLBACK" in e and "push_in,entrance,sfx" in e for e in errors), errors
+
+
+def test_a_failed_render_whose_effects_drew_nothing_fails_without_a_pointless_fallback(m, monkeypatch, env, caplog):
+    """Review 2026-12-05: the entrance and the SFX were frozen but nothing of them reached the argv (no band could move,
+    no effect fitted) and the push-in is not frozen — the failed render carried no effect, so it is NOT rendered
+    again under the same argv with an effect blamed for it; the failure stands, loudly."""
+    from marketing import video as vid
+
+    caplog.set_level(logging.ERROR, logger="marketing.render")
+    be, seen, _script = _effects_day(m, monkeypatch, ("entrance", "hook_card", "sfx"), entrance_frames=0,
+                                     sfx_events=0, fail_with=vid.RenderFailed("run run-1: something else broke"))
+    assert len(seen) == 1 and seen[0]["entrance"] is True
+    assert not [a for a in be.assets.values() if a["kind"] == "video"]
+    assert not any("FALLBACK" in r.getMessage() for r in caplog.records)
+
+
+def test_a_failed_render_falls_back_only_from_the_effects_it_carried(m, monkeypatch, env, caplog):
+    """The entrance drew no frame but the SFX did: the fallback blames the SFX alone."""
+    from marketing import video as vid
+
+    caplog.set_level(logging.ERROR, logger="marketing.render")
+    be, seen, _script = _effects_day(m, monkeypatch, ("entrance", "hook_card", "sfx"), entrance_frames=0,
+                                     fail_with=vid.RenderFailed("run run-1: No such filter: 'amix'"))
+    assert be.exit_code == 0 and len(seen) == 2
+    (video,) = [a for a in be.assets.values() if a["kind"] == "video"]
+    assert video["metadata"]["effects_fallback"] == "sfx"

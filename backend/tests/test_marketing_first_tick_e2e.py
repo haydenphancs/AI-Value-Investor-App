@@ -919,6 +919,30 @@ def test_a_template_day_goes_from_the_build_to_posts_held_for_review_through_the
                                      run_date=mrs.run_date_et(datetime.now(timezone.utc))) == []
 
 
+def test_a_template_day_whose_series_skips_platforms_posts_everywhere_else_through_the_real_app(monkeypatch):
+    """2026-12-05 (MARKETING_SERIES_SKIP_PLATFORMS; the plan: earnings off Instagram and YouTube — proved here on the
+    world's ceo_buys day): the build's own AS STORED re-check accepts the script, the worker renders and posts only
+    the outlets left, create_posts' revalidate accepts them, and nothing is recorded for a skipped platform."""
+    pytest.importorskip("PIL")
+    from app.services.marketing import news_templates
+
+    monkeypatch.setattr(settings, "MARKETING_SERIES_SKIP_PLATFORMS", "ceo_buys:instagram,ceo_buys:youtube")
+    world = TemplateWorld(monkeypatch)
+    assert world.worker.main() == 0
+    run = world._run_row()
+    assert run["status"] == "media_ready" and run["stage"] == "assets_ready"
+    (script,) = world.fake.tables[mrs.SCRIPTS].rows
+    out = script["output"]
+    assert script["status"] == "accepted" and out["skipped_outlets"] == ["instagram", "youtube"]
+    assert not {"instagram", "youtube"} & set(out["posts"]) and len(out["posts"]) >= news_templates.NEWS_MIN_OUTLETS
+    posts = {(p["platform"], p["format"]) for p in world.posts()}
+    assert posts == set(out["post_formats"].items()) and posts
+    assert not {"instagram", "youtube"} & {p for p, _ in posts}
+    assert {"facebook", "tiktok", "linkedin"} <= {p for p, _ in posts}
+    assert news_templates.revalidate(out, fact_sheet=script["fact_sheet"],
+                                     run_date=mrs.run_date_et(datetime.now(timezone.utc))) == []
+
+
 def test_a_template_day_switched_off_before_its_posts_is_skipped_template_refused(monkeypatch):
     """Rollback (contract D17): the class switch goes back to "A" after the template was accepted and
     rendered — create_posts refuses it 409 MARKETING_TEMPLATE_REFUSED and the real worker closes the day
@@ -1547,7 +1571,7 @@ def test_a_lesson_day_with_every_feature_on_opens_on_its_hook_card_through_the_r
     assert md["onscreen_text"] == [_LESSON["hook"], *_LESSON_CHROME,
                                    *[c[k] for c in _LESSON["cards"] for k in ("title", "body")],
                                    _LESSON["disclaimer_card"], _STORE_CTA]
-    assert md["render_version"] == "render/v9" and md["video_version"] == vd.VIDEO_RENDER_VERSION
+    assert md["render_version"] == "render/v10" and md["video_version"] == vd.VIDEO_RENDER_VERSION
     # What was APPLIED beside what was frozen: card 0 pushes in (no fallback), and a lesson has no data card.
     assert md["push_in"] is True and "push_in_fallback" not in md and md["data_card_slot"] is None
     assert not [r for r in caplog.records if "App Store end card" in r.getMessage()]   # on the store: no warning

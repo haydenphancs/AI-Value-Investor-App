@@ -465,10 +465,17 @@ class BackendClient:
     #: 1..k, one per narration line). The TENTH, inside the claim's 16 bound; an older web drops it with a WARNING, and
     #: a web freezes a Money Map build-up only for a holder that declares it beside video_v3. Appended LAST, never
     #: required: without it a Money Map video is today's.
+    #: "video_v4" (2026-12-05 — owner: "do first 2 second fix", "sound effects yes"): this image draws the frozen
+    #: video features `entrance` (card 0's body slides in over its first half second, the narration's leading silence
+    #: cut — motion.py, render.write_entrance, voice.shape_narration) and `sfx` (code-generated unpitched sound
+    #: effects mixed under the narration, the narration raised to a fixed peak — sfx.py). The ELEVENTH, inside the
+    #: claim's 16 bound; an older web drops it with a WARNING and freezes neither. Appended LAST, never required:
+    #: without it a video is today's (cards.video_features reads an unknown feature as NONE, so the web must never
+    #: name either to a holder that does not declare it).
     #: Mirrors app.schemas.marketing.WORKER_CAPABILITIES (standalone: no `app.*` import);
     #: tests/test_marketing_worker.py pins the two equal.
     WORKER_CAPABILITIES = ("post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature", "post_art",
-                           "look_v23", "theme_angles", "video_v3", "build_up_bars")
+                           "look_v23", "theme_angles", "video_v3", "build_up_bars", "video_v4")
 
     def claim_run(
         self, run_date: date, worker_version: str, dry_run: bool, *,
@@ -636,7 +643,9 @@ def voice_readiness(fonts_dir: str) -> Dict[str, Any]:
 #: `video.build_argv` can emit — the card chains, the crossfades, the captions, the padded audio and (Batch 2)
 #: the push-in's upscale → zoompan → tpad. tests/test_marketing_worker.py parses the filtergraph of a push-in
 #: render and fails on a name missing here (VR-1: a slimmed ffmpeg without zoompan passed this preflight).
-RENDER_FILTERS = ("setsar", "scale", "format", "loop", "setpts", "fps", "xfade", "ass", "apad", "zoompan", "tpad")
+#: 2026-12-05: `amix` mixes the SFX bed under the narration (`sfx`; bookworm's 5.1.9 has its `normalize` option).
+RENDER_FILTERS = ("setsar", "scale", "format", "loop", "setpts", "fps", "xfade", "ass", "apad", "zoompan", "tpad",
+                  "amix")
 
 
 def render_readiness(fonts_dir: str) -> Dict[str, Any]:

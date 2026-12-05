@@ -132,6 +132,9 @@ from app.schemas.marketing import (
     VIDEO_FEATURE_BUILD_UP,
     VIDEO_FEATURE_DATA_CARD,
     VIDEO_FEATURE_HOOK_CARD,
+    VIDEO_FEATURE_ENTRANCE,
+    VIDEO_FEATURE_PUSH_IN,
+    VIDEO_FEATURE_SFX,
     VIDEO_FEATURE_SHORT_END,
     VIDEO_FEATURES_KEY,
     VIDEO_POSTS_KEY,
@@ -1361,6 +1364,25 @@ def video_features_note(output: Any, *, template: bool, run_id: Any = None,
             logger.info("marketing create_posts run_id=%s: short_end was frozen, but the verified video ends on the "
                         "disclaimer card — not in its video_features note", run_id)
             shown.remove(VIDEO_FEATURE_SHORT_END)
+        # 2026-12-05 (review): the entrance and the SFX are named only when the video says it drew them — the
+        # worker declares `entrance_frames` / `sfx_events` (0: nothing of it reached the render) and, after a failed
+        # render, `effects_fallback` (the effects the second render left out)
+        dropped = str(meta.get("effects_fallback") or "").split(",")
+        # (fix-pass review) a fallback render also leaves the push-in out (render.FALLBACK_FEATURES) — and a
+        # video whose metadata says push_in False never moved — so the note never credits a push-in it lacks
+        if VIDEO_FEATURE_PUSH_IN in shown and (VIDEO_FEATURE_PUSH_IN in dropped or meta.get("push_in") is False):
+            logger.info("marketing create_posts run_id=%s: push_in was frozen, but the verified video did not draw "
+                        "it (push_in=%s, fallback=%s) — not in its video_features note", run_id,
+                        str(meta.get("push_in"))[:8], str(meta.get("effects_fallback"))[:40])
+            shown.remove(VIDEO_FEATURE_PUSH_IN)
+        for feature, key in ((VIDEO_FEATURE_ENTRANCE, "entrance_frames"), (VIDEO_FEATURE_SFX, "sfx_events")):
+            count = meta.get(key)
+            drew = isinstance(count, int) and not isinstance(count, bool) and count > 0 and feature not in dropped
+            if feature in shown and not drew:
+                logger.info("marketing create_posts run_id=%s: %s was frozen, but the verified video did not draw it "
+                            "(%s=%s, fallback=%s) — not in its video_features note", run_id, feature, key,
+                            str(count)[:12], str(meta.get("effects_fallback"))[:40])
+                shown.remove(feature)
         if VIDEO_FEATURE_SHORT_END in shown and meta.get(ASSET_METADATA_END_LINE) is not True:
             logger.info("marketing create_posts run_id=%s: the verified video shows the short end card without its "
                         "spoken store line (left out for the narration's budget, or prelaunch)", run_id)

@@ -81,7 +81,8 @@ def _posting_days(start: date, count: int) -> List[date]:
 
 
 def _eligible_ids(kind: str) -> List[str]:
-    return [t.id for t in TEMPLATES if kind in t.kinds]
+    """The templates the rotation can pick for `kind`: eligible and not retired (2026-12-05)."""
+    return [t.id for t in TEMPLATES if kind in t.kinds and t.id not in sel.RETIRED_TEMPLATE_IDS]
 
 
 # ── constants ─────────────────────────────────────────────────────────────────
@@ -416,17 +417,14 @@ def _pairings(pool: Sequence[str], count: int) -> Dict[str, set]:
 
 
 def test_item_and_template_rotations_are_independent(monkeypatch):
-    """Five Money Moves items and five templates: with independent salts each item meets
-    several templates over 40 cycles. The same pool under a SHARED salt pins every item to one
-    template forever — asserted below, which is what proves this test can fail."""
-    pool = _pool(5, "money_moves")
-    assert len(_eligible_ids("money_moves")) == len(pool)
-    pairs = _pairings(pool, 200)
-    assert set(pairs) == set(pool)
-    assert all(len(ts) >= 3 for ts in pairs.values()), pairs
-
-    monkeypatch.setattr(sel, "TEMPLATE_SALT", sel.ITEM_SALT)
-    locked = _pairings(pool, 200)
+    """Four Money Moves items against the three active templates (2026-12-05): each item meets every template over
+    the cycles. The twin that proves this can fail: a pool as long as the template rotation (three items) pins each
+    item to one template for good — equal-length rotations lock whatever the salts (the old five-and-five setup
+    relied on the shared salt for that)."""
+    assert len(_eligible_ids("money_moves")) == 3
+    pairs = _pairings(_pool(4, "money_moves"), 200)
+    assert len(pairs) == 4 and all(len(ts) == 3 for ts in pairs.values()), pairs
+    locked = _pairings(_pool(3, "money_moves"), 200)
     assert all(len(ts) == 1 for ts in locked.values()), locked
 
 
@@ -444,14 +442,15 @@ def test_selection_is_a_pure_function_of_the_set_of_inputs():
 
 
 #: Golden picks. Changing EPOCH, POST_WEEKDAYS, a salt or the template list reshuffles the
-#: public schedule for every future day — update these only when that is the intent.
+#: public schedule for every future day — update these only when that is the intent. 2026-12-05: re-pinned on
+#: purpose when checklist and question_hook were retired (RETIRED_TEMPLATE_IDS, owner decision).
 _GOLDEN_POOL = [f"journey:item{i:02d}" for i in range(10)] + [f"money_moves:case{i:02d}" for i in range(5)]
 _GOLDEN = {
-    date(2026, 9, 21): ("journey:item09", "question_hook", 0),
-    date(2026, 9, 22): ("money_moves:case01", "three_takeaways", 1),
+    date(2026, 9, 21): ("journey:item09", "myth_vs_fact", 0),
+    date(2026, 9, 22): ("money_moves:case01", "myth_vs_fact", 1),
     date(2026, 9, 24): ("journey:item02", "myth_vs_fact", 2),
     date(2026, 9, 26): ("journey:item06", "three_takeaways", 3),
-    date(2027, 1, 4): ("money_moves:case04", "question_hook", 60),
+    date(2027, 1, 4): ("money_moves:case04", "three_takeaways", 60),
     date(2025, 12, 29): ("journey:item06", "myth_vs_fact", -152),
 }
 
@@ -474,7 +473,7 @@ def test_template_wording_and_order_never_move_the_schedule(monkeypatch):
     assert [choose(_GOLDEN_POOL, d) for d in days] == before
     for d, (ref, template, ordinal) in _GOLDEN.items():
         assert choose(_GOLDEN_POOL, d) == Selection(False, ref, template, ordinal), d
-    monkeypatch.setattr(sel, "TEMPLATES", tuple(t for t in blank if t.id != "checklist"))
+    monkeypatch.setattr(sel, "TEMPLATES", tuple(t for t in blank if t.id != "three_takeaways"))
     assert [choose(_GOLDEN_POOL, d) for d in days] != before
 
 
@@ -553,7 +552,8 @@ def test_lesson_constants_match_the_content_pool_and_the_template_registry():
     assert set(sel.LESSON_TEMPLATE_IDS) <= set(sel.TEMPLATES_BY_ID)
     for kind in sel.LESSON_KINDS:
         fits = [t for t in sel.LESSON_TEMPLATE_IDS if kind in sel.TEMPLATES_BY_ID[t].kinds]
-        assert len(fits) >= 2, (kind, fits)  # or the weekly lesson's template would be a constant
+        # 2026-12-05 (owner): the weekly lesson IS a constant now — myth_vs_fact, the best lesson by reach and follows
+        assert fits == ["myth_vs_fact"], (kind, fits)
 
 
 # ── 13F season ────────────────────────────────────────────────────────────────
@@ -813,7 +813,7 @@ def test_choose_template_falls_back_when_nothing_allowed_fits(caplog):
         assert choose_template("journey", 3, ["case_story"]) == choose_template("journey", 3)
         assert choose_template("journey", 3, []) == choose_template("journey", 3)
     assert sum("no allowed template" in r.getMessage() for r in caplog.records) == 2
-    assert choose_template("journey", 5, "question_hook") == "question_hook"   # one id as a str
+    assert choose_template("journey", 5, "three_takeaways") == "three_takeaways"   # one id as a str
     with pytest.raises(IndexError):
         choose_template("podcast", 0, sel.LESSON_TEMPLATE_IDS)
 
@@ -2038,3 +2038,32 @@ def test_a_replacement_chain_never_holds_a_calendar_series_whatever_the_switches
             s for s in sel.spotlight_plan_for(d, weekdays=range(7)).chain}
         assert set(sel.replacement_chain(frozenset({"A", "C", "F"}), every)) & (calendar - {"money_map", sel.SKIP}) \
             == set(), d
+
+
+# ══ 2026-12-05: checklist and question_hook retired (owner: "retiring checklist and re-routing earnings and
+# question_hook: do what you need to … the goal is the have more users view and follow") ═══════════════════════
+
+def test_the_retired_templates_are_still_registered_but_never_picked():
+    """A stored row's template_id resolves for good (TEMPLATES_BY_ID, the class registry), but the rotation never
+    picks a retired template again — for every kind, every ordinal, narrowed or not, even when asked for by name."""
+    assert sel.RETIRED_TEMPLATE_IDS == {"checklist", "question_hook"}
+    assert sel.RETIRED_TEMPLATE_IDS <= set(sel.TEMPLATES_BY_ID)
+    for kind in ("money_moves", "journey"):
+        for o in range(-400, 400):
+            assert choose_template(kind, o) not in sel.RETIRED_TEMPLATE_IDS, (kind, o)
+            assert choose_template(kind, o, sel.LESSON_TEMPLATE_IDS) == "myth_vs_fact", (kind, o)
+            assert choose_template(kind, o, ["checklist", "question_hook"]) not in sel.RETIRED_TEMPLATE_IDS
+
+
+def test_with_a_news_class_on_every_weekly_lesson_is_a_myth_vs_fact():
+    assert sel.LESSON_TEMPLATE_IDS == ("myth_vs_fact",)
+    pool = _pool(7, "journey") + _pool(7, "money_moves")
+    picked = {choose(pool, d, templates=sel.LESSON_TEMPLATE_IDS).template_id
+              for d in _posting_days(EPOCH - timedelta(days=100), 300)}
+    assert picked == {"myth_vs_fact"}
+
+
+def test_retiring_falls_back_to_every_eligible_template_rather_than_none(monkeypatch):
+    """If a kind's only templates were all retired, the rotation still returns one that fits the kind."""
+    monkeypatch.setattr(sel, "RETIRED_TEMPLATE_IDS", frozenset(t.id for t in TEMPLATES))
+    assert choose_template("journey", 3) in {t.id for t in TEMPLATES if "journey" in t.kinds}

@@ -1,0 +1,171 @@
+{
+ "hook": "For every $100 of revenue in fiscal 2025, Contoso kept $23.58 as net income.",
+ "video_script": [
+  "Contoso reported revenue of $96.7 billion in fiscal 2025.",
+  "Cloud services made up 63% of revenue, and Devices made up 25% of revenue.",
+  "After the cost of sales, gross profit was $58.1 billion; after operating costs, operating profit was $29.4 billion.",
+  "After interest, taxes and everything else, net income was $22.8 billion."
+ ],
+ "cards": [
+  {
+   "title": "Revenue",
+   "body": "$96.7B in fiscal 2025"
+  },
+  {
+   "title": "Revenue mix",
+   "body": "Cloud services: 63% of revenue · Devices: 25% of revenue"
+  },
+  {
+   "title": "After costs",
+   "body": "Gross profit $58.1B · operating profit $29.4B"
+  },
+  {
+   "title": "Net income",
+   "body": "$22.8B in fiscal 2025"
+  }
+ ],
+ "carousel_slides": [],
+ "disclaimer_card": "Educational, impersonal information — not investment advice. Dec 7, 2026",
+ "outlets": [
+  "bluesky",
+  "facebook",
+  "instagram",
+  "linkedin",
+  "threads",
+  "tiktok",
+  "x",
+  "youtube"
+ ],
+ "post_formats": {
+  "bluesky": "image",
+  "facebook": "image",
+  "instagram": "video",
+  "linkedin": "image",
+  "threads": "image",
+  "tiktok": "video",
+  "x": "text",
+  "youtube": "video"
+ },
+ "image_post": {
+  "title": "How Contoso makes money",
+  "paragraphs": [
+   "Bars show how revenue broke down: Cloud services $61B; Devices $24.5B; Advertising $11.2B.",
+   "A second set of bars shows Revenue $96.7B; Gross profit $58.1B; Operating profit $29.4B; Net income $22.8B.",
+   "For every $100 of revenue, $23.58 was net income.",
+   "Source: company financial statements. Fiscal 2025, ended Dec 31, 2025."
+  ]
+ },
+ "image_footer": "Not investment advice · Source: company financial statements · fiscal 2025",
+ "content_class": "F",
+ "authorship": "template",
+ "series": "money_map",
+ "video_layout": "per_line",
+ "opening_card": {
+  "kicker": "MONEY MAP",
+  "logos": [
+   "ZQCT"
+  ],
+  "chip": "ZQCT",
+  "figure": "$23.58",
+  "figure_label": "of every $100 of revenue was net income",
+  "headline": "How Contoso makes money"
+ },
+ "image_spec": {
+  "layout": "bars",
+  "version": 1,
+  "kicker": "MONEY MAP",
+  "header": {
+   "logo": "ZQCT",
+   "name": "Contoso",
+   "chip": "ZQCT"
+  },
+  "title": "How Contoso makes money",
+  "subtitle": "Fiscal 2025 · annual results",
+  "segments": [
+   {
+    "label": "Cloud services",
+    "value": "$61B",
+    "ratio": 1.0,
+    "style": "fill"
+   },
+   {
+    "label": "Devices",
+    "value": "$24.5B",
+    "ratio": 0.4016,
+    "style": "fill"
+   },
+   {
+    "label": "Advertising",
+    "value": "$11.2B",
+    "ratio": 0.1836,
+    "style": "fill"
+   }
+  ],
+  "flow": [
+   {
+    "label": "Revenue",
+    "value": "$96.7B",
+    "ratio": 1.0,
+    "style": "fill"
+   },
+   {
+    "label": "Gross profit",
+    "value": "$58.1B",
+    "ratio": 0.6008,
+    "style": "fill"
+   },
+   {
+    "label": "Operating profit",
+    "value": "$29.4B",
+    "ratio": 0.304,
+    "style": "fill"
+   },
+   {
+    "label": "Net income",
+    "value": "$22.8B",
+    "ratio": 0.2358,
+    "style": "fill"
+   }
+  ],
+  "callout": "For every $100 of revenue, $23.58 was net income",
+  "footer": "Not investment advice · Source: company financial statements · fiscal 2025"
+ },
+ "logos": [
+  {
+   "key": "ZQCT",
+   "name": "Contoso",
+   "url": null,
+   "sha256": null,
+   "bytes": null,
+   "width": null,
+   "height": null
+  }
+ ],
+ "art": null,
+ "look": "news-v23",
+ "video_features": [
+  "build_up",
+  "short_end"
+ ],
+ "end_card_cta": "Download Caydex on the App Store",
+ "data_card_slot": null,
+ "build_up": {
+  "hook": "Do you know how Contoso makes money?",
+  "video_script": [
+   "In fiscal 2025, Contoso reported revenue of $96.7 billion: Cloud services brought in $61 billion and Devices $24.5 billion.",
+   "After costs, gross profit was $58.1 billion, operating profit $29.4 billion, and net income $22.8 billion.",
+   "So for every $100 of revenue, Contoso kept $23.58 as net income."
+  ],
+  "rows": [
+   1,
+   2,
+   3
+  ]
+ },
+ "end_card": {
+  "note": "Educational, impersonal information — not investment advice.",
+  "date": "Dec 7, 2026",
+  "voice": "Download Caydex on the App Store.",
+  "icon": true
+ }
+}

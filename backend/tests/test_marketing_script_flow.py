@@ -3589,7 +3589,7 @@ import json  # noqa: E402
 from app.services.marketing import company_news_rules as news_rules  # noqa: E402
 from app.services.marketing import news_templates  # noqa: E402
 
-_ALL_FEATURES = "hook_card,data_card,push_in,build_up,short_end"
+_ALL_FEATURES = "hook_card,data_card,push_in,build_up,short_end,entrance,sfx"
 #: The Batch 2 features alone — the switch the Batch 2 tests below freeze with (news-v26 appended `build_up` and
 #: `short_end`, whose own tests are in the news-v26 section at the end of this file).
 _B2_SWITCH = ("hook_card", "data_card", "push_in")
@@ -3704,7 +3704,8 @@ _LESSON_OUT = {"hook": "A calm idea.", "posts": {"tiktok": {"caption": "c"}}}
     ((), True, []),
     (_B2_SWITCH, False, []),                                  # an older worker holds the run: today's video
     (_B2_SWITCH, True, ["hook_card", "push_in"]),
-    (schemas.VIDEO_FEATURES, True, ["hook_card", "push_in", "short_end"]),   # news-v26: every lesson ends short
+    # news-v26: every lesson ends short; 2026-12-05: every lesson may enter and carry the SFX
+    (schemas.VIDEO_FEATURES, True, ["entrance", "hook_card", "push_in", "sfx", "short_end"]),
     (("push_in",), True, ["push_in"]),
     (("hook_card",), True, ["hook_card"]),
     (("data_card",), True, []),                               # a template feature on a lesson
@@ -4561,7 +4562,9 @@ def _reference(svc_run, pkg, run_date, *, images, features, template):
     ref = ss.freeze_post_formats(pkg, run_date, image_posts=images, x_images=False, run_id=svc_run,
                                  image_platforms=ss.image_platforms_setting(), image_blocked=None)
     kind = schemas.TEMPLATE_VIDEO_FEATURES if template else schemas.LESSON_VIDEO_FEATURES
-    switch = tuple(f for f in ss.parse_video_features(features) if f in kind and f not in schemas.VIDEO_V3_FEATURES)
+    # no video_v3 / video_v4 on the Batch 2 holder: news-v26's and 2026-12-05's features are never frozen for it
+    switch = tuple(f for f in ss.parse_video_features(features) if f in kind and f not in schemas.VIDEO_V3_FEATURES
+                   and f not in schemas.VIDEO_V4_FEATURES)
     ref.pop("video_features", None)
     feats = ss.freeze_video_features(ref, switch=switch, holder_v2=True, run_id=svc_run)
     if feats:
@@ -7393,12 +7396,12 @@ def test_news_v26_the_alphabet_shaped_13f_composes_its_build_up():
 
 
 @pytest.mark.parametrize("switch, kind, expected", [
-    (_ALL_FEATURES, "f13", ["build_up", "short_end"]),              # push_in and data_card never beside a build-up
+    (_ALL_FEATURES, "f13", ["build_up", "entrance", "sfx", "short_end"]),  # push_in and data_card never beside a build-up
     ("build_up", "f13", ["build_up"]),
     ("push_in,short_end", "f13", ["push_in", "short_end"]),
-    (_ALL_FEATURES, "roundup", ["push_in", "short_end"]),           # a non-13F template: never a build-up (and no
+    (_ALL_FEATURES, "roundup", ["entrance", "push_in", "sfx", "short_end"]),  # a non-13F template: never a build-up (and no
                                                                     # data card: this output froze no formats)
-    (_ALL_FEATURES, "lesson", ["hook_card", "push_in", "short_end"]),
+    (_ALL_FEATURES, "lesson", ["entrance", "hook_card", "push_in", "sfx", "short_end"]),
     ("short_end", "lesson", ["short_end"]),
 ])
 def test_news_v26_freeze_video_features(switch, kind, expected, caplog):
@@ -7656,8 +7659,10 @@ def test_production_video_switch_names_every_feature_and_quotes_would_cost_two(c
     # the deployed path: the Settings validator normalises the value (sorted), the web re-reads it at write time
     stored = Settings._video_features_fail_closed(_PROD_VIDEO_SWITCH)
     assert stored == "build_up,data_card,hook_card,push_in,short_end"
+    # every feature but 2026-12-05's two, which go on only after the video_v4 worker and web are deployed
+    # (test_the_next_video_switch_adds_the_entrance_and_the_sfx_to_every_kind)
     assert ss.parse_video_features(stored) == ss.parse_video_features(_PROD_VIDEO_SWITCH) == tuple(
-        schemas.VIDEO_FEATURES)
+        f for f in schemas.VIDEO_FEATURES if f not in schemas.VIDEO_V4_FEATURES)
     # the same value pasted WITH its quotes: the first and the last token are unknown words, dropped with an ERROR on
     # both paths, never guessed — the hazard OWNER_TASKS warns about
     quoted = f'"{_PROD_VIDEO_SWITCH}"'
@@ -7667,6 +7672,45 @@ def test_production_video_switch_names_every_feature_and_quotes_would_cost_two(c
     unknown = [r for r in caplog.records if r.levelno == logging.ERROR and "unknown feature" in r.getMessage()]
     assert len(unknown) == 2 and all('"hook_card' in r.getMessage() and 'build_up"' in r.getMessage()
                                      for r in unknown)
+
+
+#: The switch to set AFTER the video_v4 worker and its web are live (owner 2026-12-05: "do first 2 second fix",
+#: "sound effects yes"): production's + the entrance and the SFX.
+_NEXT_VIDEO_SWITCH = _PROD_VIDEO_SWITCH + ",entrance,sfx"
+
+
+@pytest.mark.parametrize("kind, expected", [
+    ("roundup", ["data_card", "entrance", "push_in", "sfx", "short_end"]),
+    ("f13", ["build_up", "entrance", "sfx", "short_end"]),      # the entrance beside a build-up: frame 1's row enters
+    ("lesson", ["entrance", "hook_card", "push_in", "sfx", "short_end"]),
+])
+@pytest.mark.asyncio
+async def test_the_next_video_switch_adds_the_entrance_and_the_sfx_to_every_kind(world, monkeypatch, kind, expected,
+                                                                                caplog):
+    sb, runs = world
+    day = {"roundup": _B2_DAY, "f13": _F13_DAY, "lesson": POSTING_DAY}[kind]
+    monkeypatch.setattr(ss, "_today_et", lambda: day)
+    _image_switches(monkeypatch, images=True)
+    _video_switch(monkeypatch, _NEXT_VIDEO_SWITCH)
+    assert ss.parse_video_features(_NEXT_VIDEO_SWITCH) == tuple(schemas.VIDEO_FEATURES)
+    svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
+    caps = list(schemas.WORKER_CAPABILITIES)
+    rid = _b2_run(sb, day, caps=caps)
+    pkg = {"roundup": _b2_composed, "f13": _f13_composed,
+           "lesson": lambda: {**_package(KEY), "store_state": "live", "run_date": day.isoformat()}}[kind]()
+    stored = json.loads(json.dumps(await svc._frozen_output(pkg, day, run_id=rid, gen_id="g", image_posts=True)))
+    assert stored[schemas.VIDEO_FEATURES_KEY] == expected
+    assert ss.worker_script(stored, run_id=rid, capabilities=caps)["video_features"] == expected
+    # an older (video_v3) worker re-claiming the run is sent neither — its closed reader would read the list as NONE
+    older = [c for c in caps if c != schemas.WORKER_CAPABILITY_VIDEO_V4]
+    with caplog.at_level(logging.WARNING, logger=ss.logger.name):
+        sent = ss.worker_script(stored, run_id=rid, capabilities=older)["video_features"]
+    assert sent == [f for f in expected if f not in schemas.VIDEO_V4_FEATURES]
+    assert any("video_v4" in r.getMessage() for r in caplog.records)
+    # and a run frozen for an older holder never carries them
+    rid2 = _b2_run(sb, day, caps=older)
+    stored2 = json.loads(json.dumps(await svc._frozen_output(pkg, day, run_id=rid2, gen_id="g2", image_posts=True)))
+    assert stored2[schemas.VIDEO_FEATURES_KEY] == [f for f in expected if f not in schemas.VIDEO_V4_FEATURES]
 
 
 @pytest.mark.parametrize("kind, expected", [
@@ -7734,7 +7778,7 @@ def test_news_v27_a_money_map_freezes_build_up_and_drops_push_in_and_data_card(m
     with caplog.at_level(logging.INFO, logger=ss.logger.name):
         got = ss.freeze_video_features(out, switch=ss.parse_video_features(_ALL_FEATURES), holder_v2=True,
                                        run_id="r-mm")
-    assert got == ["build_up", "short_end"]
+    assert got == ["build_up", "entrance", "sfx", "short_end"]   # 2026-12-05: entrance and sfx ride a build-up too
     assert not any("never builds up" in r.getMessage() for r in caplog.records)
     # a block the picture refuses (a hand-edited row) freezes no build-up, WARNING
     out[schemas.BUILD_UP_KEY]["rows"] = [1, 2, 2]
@@ -7853,3 +7897,87 @@ def test_news_v27_a_money_map_read_back_sending_no_image_spec_sends_no_block(mak
     assert script["image_spec"] is None
     assert script["build_up"] is None and script["video_features"] == ["short_end"]
     assert any("sends no image_spec" in r.getMessage() and "r-nospec" in r.getMessage() for r in caplog.records)
+
+
+# ══ 2026-12-05: a series' platforms (MARKETING_SERIES_SKIP_PLATFORMS — owner: "re-routing earnings … the goal is the
+# have more users view and follow"; the plan: earnings off Instagram and YouTube) ═══════════════════════════════════
+
+def _skip_switch(monkeypatch, raw: Any) -> None:
+    monkeypatch.setattr(ss.settings, "MARKETING_SERIES_SKIP_PLATFORMS", raw)
+
+
+def test_series_skip_platforms_parses_pairs_and_drops_anything_else(caplog):
+    with caplog.at_level(logging.ERROR, logger=ss.logger.name):
+        got = ss.parse_series_skip_platforms(" Earnings:Instagram , earnings:youtube,,ceo_buys:x ")
+        assert got == {"earnings": frozenset({"instagram", "youtube"}), "ceo_buys": frozenset({"x"})}
+        assert not caplog.records
+        assert ss.parse_series_skip_platforms("earnings:myspace,nope:x,earnings,lesson:x,earnings:tiktok") == {
+            "earnings": frozenset({"tiktok"})}
+    assert sum("ignored 4 pair(s)" in r.getMessage() for r in caplog.records) == 1
+    assert ss.parse_series_skip_platforms("") == {} and ss.parse_series_skip_platforms(None) == {}
+    with caplog.at_level(logging.ERROR, logger=ss.logger.name):
+        assert ss.parse_series_skip_platforms(["earnings:x"]) == {}
+    from app.config import Settings
+    assert Settings.model_fields["MARKETING_SERIES_SKIP_PLATFORMS"].default == ""   # the default = today
+
+
+def test_series_skip_platforms_drops_only_that_series_posts_and_keeps_the_minimum(caplog):
+    pkg = _b2_composed()                                           # a ceo_buys template, eight outlets
+    skip = {"ceo_buys": frozenset({"instagram", "youtube"}), "earnings": frozenset({"x"})}
+    out = ss.skip_series_platforms(pkg, skip, run_id="r")
+    assert sorted(out["posts"]) == ["bluesky", "facebook", "linkedin", "threads", "tiktok", "x"]
+    assert out["skipped_outlets"] == ["instagram", "youtube"]     # frozen: revalidate drops exactly these
+    assert out["captions"] == pkg["captions"]                     # captions stay: create_posts re-checks against them
+    assert {k: v for k, v in out.items() if k not in ("posts", "skipped_outlets")} == {
+        k: v for k, v in pkg.items() if k != "posts"} and "skipped_outlets" not in pkg
+    assert sorted(pkg["posts"]) == ["bluesky", "facebook", "instagram", "linkedin", "threads", "tiktok", "x",
+                                    "youtube"]                     # the input is never mutated
+    assert ss.skip_series_platforms(pkg, {"earnings": frozenset({"instagram"})}) is pkg   # another series: untouched
+    lesson = _b3_package()
+    assert ss.skip_series_platforms(lesson, {"ceo_buys": frozenset({"instagram"})}) is lesson
+    # a drop under the template minimum is not made — the day posts as today rather than failing at create_posts
+    keep_two = frozenset(p for p in pkg["posts"] if p not in ("x", "bluesky"))
+    with caplog.at_level(logging.WARNING, logger=ss.logger.name):
+        assert ss.skip_series_platforms(pkg, {"ceo_buys": keep_two}) is pkg
+    assert any("posting everywhere as today" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_series_skip_platforms_reach_the_stored_output_and_the_worker_read_back(world, monkeypatch):
+    sb, runs = world
+    svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
+    rid = _b2_run(sb, _B2_DAY)
+    _skip_switch(monkeypatch, "")
+    plain = await svc._frozen_output(_b2_composed(), _B2_DAY, run_id=rid, gen_id="g", image_posts=True,
+                                     fact_sheet=_b2_sheet())
+    _skip_switch(monkeypatch, "ceo_buys:instagram,ceo_buys:youtube,earnings:tiktok")
+    stored = await svc._frozen_output(_b2_composed(), _B2_DAY, run_id=rid, gen_id="g", image_posts=True,
+                                      fact_sheet=_b2_sheet())
+    gone = {"instagram", "youtube"}
+    assert set(plain["posts"]) - set(stored["posts"]) == gone and gone <= set(plain["posts"])
+    assert not gone & set(stored.get("post_formats") or {}) and set(stored["post_formats"]) == set(stored["posts"])
+    assert ss.worker_script(stored, run_id=rid)["outlets"] == sorted(stored["posts"])
+    assert {k: v for k, v in stored.items() if k not in ("posts", "post_formats", "skipped_outlets")} == \
+        {k: v for k, v in plain.items() if k not in ("posts", "post_formats")}
+    assert stored["skipped_outlets"] == ["instagram", "youtube"] and "skipped_outlets" not in plain
+    # review 2026-12-05: the stored output passes the template's own re-check (the build's AS STORED check and
+    # create_posts both run it) — and only because the skip is frozen: the same posts without the key are refused
+    rt = json.loads(json.dumps(stored))
+    assert news_templates.revalidate(rt, fact_sheet=_b2_sheet(), run_date=_B2_DAY) == []
+    unfrozen = {k: v for k, v in rt.items() if k != "skipped_outlets"}
+    assert [p["code"] for p in news_templates.revalidate(unfrozen, fact_sheet=_b2_sheet(), run_date=_B2_DAY)
+            ] == ["field_mismatch"]
+    for bad in (["youtube", "instagram"], ["instagram", "instagram"], [], ["myspace"], "instagram"):
+        got = news_templates.revalidate({**rt, "skipped_outlets": bad}, fact_sheet=_b2_sheet(), run_date=_B2_DAY)
+        assert [(p["field"], p["code"]) for p in got] == [("skipped_outlets", "provenance")], bad
+    # a skip that names a platform still posted is a mismatch, never a silent pass
+    more = {**rt, "skipped_outlets": ["instagram", "tiktok", "youtube"]}
+    assert "field_mismatch" in [p["code"] for p in news_templates.revalidate(more, fact_sheet=_b2_sheet(),
+                                                                             run_date=_B2_DAY)]
+    # the remaining outlets' formats are exactly the plain freeze's
+    assert {p: f for p, f in plain["post_formats"].items() if p not in gone} == stored["post_formats"]
+    # a lesson never skips
+    lesson_rid = _b2_run(sb, POSTING_DAY)
+    _skip_switch(monkeypatch, ",".join(f"{s}:instagram" for s in ss.selection.SERIES_BY_ID))
+    lesson = await svc._frozen_output(_b3_package(), POSTING_DAY, run_id=lesson_rid, gen_id="g", image_posts=False)
+    assert "instagram" in lesson["posts"]

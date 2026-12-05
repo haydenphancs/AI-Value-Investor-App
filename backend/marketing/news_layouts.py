@@ -5126,9 +5126,11 @@ def draw_data_card(image: TemplateImage, *, font_path: str, layout_engine: Optio
     return _draw(DATA_CARD_FRAME, layout, font_path), layout
 
 
-def _draw(frame: Frame, layout: TemplateLayout, font_path: str):
-    """`layout` drawn on a fresh canvas of `frame`: the art band (a `feature` with art), the cards, pills, tiles and
-    bars, the dots and rings, the logo discs, the brand tile, the art label's pill, then every line of text."""
+def page_background(frame: Frame, layout: TemplateLayout):
+    """The page `layout` is drawn on, with nothing of the layout on it yet: `frame`'s canvas (its glow moved under an
+    art band when the layout draws art) and the theme's decoration (news-v23 phase 3). `_draw` starts from exactly this
+    image; the video's opening entrance (motion.py, 2026-12-05) uses it as what lies under a band that has not arrived
+    yet."""
     gx0, gy0, gx1, gy1 = FEATURE_GLOW
     W = frame.canvas[0]
     img = look.canvas(frame, glow_box=((W + gx0, FEATURE_BAND_H + gy0, W + gx1, FEATURE_BAND_H + gy1)
@@ -5136,6 +5138,19 @@ def _draw(frame: Frame, layout: TemplateLayout, font_path: str):
     if layout.icon is not None:
         # news-v23 phase 3: the theme's decoration, composited before anything else (theme_family.Frame.art)
         img = theme_art.draw(img, layout.icon)
+    return img
+
+
+def data_card_background(layout: TemplateLayout):
+    """`page_background` of the 9:16 video data card (DATA_CARD_FRAME) — what `draw_data_card` draws `layout` on."""
+    return page_background(DATA_CARD_FRAME, layout)
+
+
+def _draw(frame: Frame, layout: TemplateLayout, font_path: str):
+    """`layout` drawn on a fresh canvas of `frame` (`page_background`): the art band (a `feature` with art), the cards,
+    pills, tiles and bars, the dots and rings, the logo discs, the brand tile, the art label's pill, then every line of
+    text."""
+    img = page_background(frame, layout)
     if layout.art is not None:
         _art_band(img, frame, layout.art)
     if layout.label is not None:

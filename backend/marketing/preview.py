@@ -385,6 +385,9 @@ def main(argv: list) -> int:
                 list(plan.content_lines), plan.end_voice, voice=voice.DEFAULT_VOICE, speed=1.0, workdir=out,
                 heartbeat=None, max_seconds=voice.video_budget_seconds() + voice.DISCLAIMER_CARD_SECONDS,
                 runner=voice.run_child)
+        # 2026-12-05: the voiced stage's own shaping (`voice.voice_shape`: the lead trimmed under `entrance`, the peak
+        # raised under `sfx`) — so what the preview plays is what the worker would upload
+        narration = voice.shape_narration(narration, voice.voice_shape(cards.video_features(script)))
         speed, exact = narration.speed, narration.exact_lines
         data, duration = voice.encode_m4a(narration.wav_path, out / "narration.m4a")
         words = voice.clamp_to_duration(narration.words, duration)

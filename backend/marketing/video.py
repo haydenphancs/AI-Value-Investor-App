@@ -117,7 +117,14 @@ CARD_RENDER_SECONDS = 30
 #: push-in on card 0 (`push_in_filters`; its parameters are named in the string). v3 (news-v26, owner
 #: decisions 2026-11-28): the timeline may start the end card at the spoken store line (`timeline(end_line=)`,
 #: `end_card_tail`) and a 13F build-up maps one frame to one narration line (`build_up_timeline`).
-VIDEO_RENDER_VERSION = "x264-high-crf20-bf3-bt709/aac160k-48k/xfade0.3/push1.03x45up2/v3"
+#: v4 (2026-12-05, owner: "do first 2 second fix", "sound effects yes"): card 0 may open on the ENTRANCE (`entrance_frames`:
+#: an image2 sequence of Pillow frames, motion.py — `entr15`) and the narration may be mixed with the SFX bed
+#: (`sfx_file`: `amix` with normalize=0, sfx.py — `sfx1`). A video drawing neither keeps v3's argv, but every file's
+#: `comment` (and so its bytes) changes with the string.
+VIDEO_RENDER_VERSION = "x264-high-crf20-bf3-bt709/aac160k-48k/xfade0.3/push1.03x45up2/entr15/sfx1/v4"
+#: The entrance's frames, written by the render as entrance000.png, entrance001.png, … — the ONE input name that may
+#: hold an image2 sequence pattern (`build_argv`; `_check_name` refuses '%' everywhere else).
+ENTRANCE_PATTERN = "entrance%03d.png"
 #: news-v26: the end card stays on screen at least this long AFTER the store line's last word ("Download Caydex on the
 #: App Store." is spoken OVER the end card; `end_card_tail`).
 END_CARD_HOLD_SECONDS = 1.5
@@ -555,9 +562,23 @@ def push_in_filters(count: int) -> str:
     return ",".join((upscale, zoom, to_420, hold))
 
 
+def start_frames(segments: Sequence[Segment]) -> List[int]:
+    """Each segment's start frame on the FPS grid, plus the total frame count (len(segments) + 1 values) — the frames
+    `build_argv` starts each card's crossfade on (ValueError for a timeline it would refuse). PURE."""
+    return _check_segments(segments)
+
+
+def entrance_name(k: int) -> str:
+    """The file name of the entrance's frame `k` (ENTRANCE_PATTERN filled in)."""
+    if isinstance(k, bool) or not isinstance(k, int) or k < 0 or k > 999:
+        raise ValueError(f"entrance frame index must be an int in [0, 999], got {k!r}")
+    return ENTRANCE_PATTERN % k
+
+
 def build_argv(*, ffmpeg: str, card_files: Sequence[str], segments: Sequence[Segment],
                audio_file: str, ass_file: str, fonts_dir: str, out_file: str,
-               threads: int, push_in: bool = False) -> List[str]:
+               threads: int, push_in: bool = False, entrance_frames: int = 0,
+               sfx_file: Optional[str] = None) -> List[str]:
     """The ONE ffmpeg command for the video. PURE and deterministic.
 
     `card_files[i]` is the PNG shown in `segments[i]` (parallel lists; one `-i` per segment, so a
@@ -566,13 +587,23 @@ def build_argv(*, ffmpeg: str, card_files: Sequence[str], segments: Sequence[Seg
     card (`push_in_filters`) — every other stream, and the whole filtergraph without it, is the
     drop-1 one. ValueError on any contract breach: a name outside the allow-list, a
     non-contiguous timeline, a segment under one frame, a non-first segment shorter than its
-    fade-in, a bad thread count, a `push_in` that is not a bool, or an output that is also an input."""
+    fade-in, a bad thread count, a `push_in` that is not a bool, or an output that is also an input.
+
+    2026-12-05 (v4): `entrance_frames` > 0 — the first segment's stream is the ENTRANCE: ENTRANCE_PATTERN's frames
+    0 … entrance_frames − 1 (motion.py; they carry the push-in themselves, so `push_in` must be False), then the last
+    one held (`tpad=stop_mode=clone`) for the rest of the segment; card_files[0] is not an input then. `sfx_file` — the
+    SFX bed (sfx.py, a WAV) mixed under the narration (`amix`, normalize=0: the narration keeps its level; duration
+    first: the padded narration's). Neither given: the v3 argv, byte for byte."""
     if not isinstance(ffmpeg, str) or not ffmpeg:
         raise ValueError("ffmpeg must be the executable's path")
     if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
         raise ValueError(f"threads must be an int >= 1, got {threads!r}")
     if not isinstance(push_in, bool):
         raise ValueError(f"push_in must be a bool, got {push_in!r}")
+    if isinstance(entrance_frames, bool) or not isinstance(entrance_frames, int) or entrance_frames < 0:
+        raise ValueError(f"entrance_frames must be an int >= 0, got {entrance_frames!r}")
+    if entrance_frames and push_in:
+        raise ValueError("entrance_frames carry the push-in themselves: push_in must be False beside them")
     if len(card_files) != len(segments):
         raise ValueError(f"{len(card_files)} card files for {len(segments)} segments "
                          f"(card_files[i] is segment i's card)")
@@ -581,7 +612,8 @@ def build_argv(*, ffmpeg: str, card_files: Sequence[str], segments: Sequence[Seg
     ass = _check_name("ass_file", ass_file)
     fonts = _check_name("fonts_dir", fonts_dir)
     out = _check_name("out_file", out_file)
-    if out in set(cards) | {audio, ass}:
+    sfx = None if sfx_file is None else _check_name("sfx_file", sfx_file)
+    if out in set(cards) | {audio, ass} | ({sfx} if sfx else set()):
         raise ValueError(f"out_file {out!r} is also an input")
     frames = _check_segments(segments)
     n = len(segments)
@@ -591,7 +623,11 @@ def build_argv(*, ffmpeg: str, card_files: Sequence[str], segments: Sequence[Seg
     for i in range(n):
         own = frames[i + 1] - frames[i]
         count = own + (XFADE_FRAMES if i + 1 < n else 0)
-        if i == 0 and push_in:
+        if i == 0 and entrance_frames:
+            if entrance_frames > count:
+                raise ValueError(f"{entrance_frames} entrance frames for a {count}-frame first stream")
+            body = f"{_PREP},tpad=stop_mode=clone:stop={count - entrance_frames}"
+        elif i == 0 and push_in:
             body = push_in_filters(count)
         else:
             body = f"{_PREP},loop=loop={count - 1}:size=1:start=0"
@@ -602,14 +638,23 @@ def build_argv(*, ffmpeg: str, card_files: Sequence[str], segments: Sequence[Seg
                       f":offset={_fmt(frames[i] / FPS)}[x{i}]")
         acc = f"x{i}"
     chains.append(f"[{acc}]ass=filename={ass}:fontsdir={fonts}[vout]")
-    chains.append(f"[{n}:a]apad=whole_dur={_fmt(total)}[aout]")
+    if sfx is None:
+        chains.append(f"[{n}:a]apad=whole_dur={_fmt(total)}[aout]")
+    else:
+        chains.append(f"[{n}:a]apad=whole_dur={_fmt(total)}[anar]")
+        chains.append(f"[anar][{n + 1}:a]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]")
 
     argv = [ffmpeg, "-nostdin", "-hide_banner", "-nostats", "-loglevel", "error", "-y",
             "-filter_complex_threads", str(threads)]
-    for card in cards:
-        argv += ["-framerate", str(FPS), "-i", card]
-    argv += ["-i", audio,
-             "-filter_complex", ";".join(chains),
+    for i, card in enumerate(cards):
+        if i == 0 and entrance_frames:
+            argv += ["-framerate", str(FPS), "-start_number", "0", "-i", ENTRANCE_PATTERN]
+        else:
+            argv += ["-framerate", str(FPS), "-i", card]
+    argv += ["-i", audio]
+    if sfx is not None:
+        argv += ["-i", sfx]
+    argv += ["-filter_complex", ";".join(chains),
              "-map", "[vout]", "-map", "[aout]",
              "-c:v", "libx264", "-profile:v", "high", "-preset", "veryfast", "-crf", "20",
              "-bf", "3", "-pix_fmt", "yuv420p", "-r", str(FPS), "-g", str(2 * FPS),
@@ -948,7 +993,8 @@ def render_video(*, workdir: str, card_files: Sequence[str], segments: Sequence[
                  heartbeat: Optional[Callable[[], None]] = None, run_id: str = "?",
                  max_seconds: float, max_bytes: int = DEFAULT_MAX_BYTES,
                  push_in: bool = False, timeout: float = RENDER_TIMEOUT_SECONDS,
-                 narration_seconds: Optional[float] = None) -> Tuple[bytes, ProbeResult]:
+                 narration_seconds: Optional[float] = None, entrance_frames: int = 0,
+                 sfx_file: Optional[str] = None) -> Tuple[bytes, ProbeResult]:
     """Render, probe, gate; return (mp4 bytes, probe). Every file name is relative to `workdir`.
 
     Before ffmpeg runs: the tools exist, every input is there (each card a 1080×1920 PNG, the
@@ -963,7 +1009,10 @@ def render_video(*, workdir: str, card_files: Sequence[str], segments: Sequence[
 
     news-v26: `narration_seconds` — the narration's length D, given whenever the end card starts BEFORE it (the
     store line spoken over the end card, `timeline(end_line=)`): the probe is then compared with D, never with the last
-    segment's start. None (every video before news-v26): the last segment starts at D, as before."""
+    segment's start. None (every video before news-v26): the last segment starts at D, as before.
+
+    2026-12-05: `entrance_frames` / `sfx_file` as in `build_argv`; each entrance frame must be there as a 1080×1920 PNG
+    and the one after the last must NOT (image2 would read it), the SFX bed a file."""
     if (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout)
             or timeout <= 0):
         raise ValueError(f"timeout must be a positive number of seconds, got {timeout!r}")
@@ -972,19 +1021,24 @@ def render_video(*, workdir: str, card_files: Sequence[str], segments: Sequence[
     ffprobe_exe = _tool("ffprobe", ffprobe, run_id)
     argv = build_argv(ffmpeg=ffmpeg_exe, card_files=card_files, segments=segments,
                       audio_file=audio_file, ass_file=ass_file, fonts_dir=fonts_dir,
-                      out_file=out_file, threads=threads, push_in=push_in)
+                      out_file=out_file, threads=threads, push_in=push_in, entrance_frames=entrance_frames,
+                      sfx_file=sfx_file)
 
     def at(name: str) -> str:
         return os.path.join(workdir, name)
 
-    for name in sorted(set(card_files)):
+    pictures = sorted(set(card_files[1:] if entrance_frames else card_files))
+    pictures += [entrance_name(k) for k in range(entrance_frames)]
+    if entrance_frames and os.path.exists(at(entrance_name(entrance_frames))):
+        raise RenderFailed(f"run {run_id}: a stray {entrance_name(entrance_frames)} would join the entrance")
+    for name in pictures:
         dims = _png_size(at(name))
         if dims is None:
             raise RenderFailed(f"run {run_id}: card {name} is missing or not a PNG")
         if dims != SIZE:
             raise RenderFailed(f"run {run_id}: card {name} is {dims[0]}x{dims[1]}, "
                                f"not {SIZE[0]}x{SIZE[1]}")
-    for label, name in (("narration", audio_file), ("captions", ass_file)):
+    for label, name in (("narration", audio_file), ("captions", ass_file)) + ((("sfx", sfx_file),) if sfx_file else ()):
         if not os.path.isfile(at(name)):
             raise RenderFailed(f"run {run_id}: {label} file {name} is missing")
     try:
@@ -1028,6 +1082,7 @@ def render_video(*, workdir: str, card_files: Sequence[str], segments: Sequence[
     with open(out_path, "rb") as f:
         data = f.read()
     logger.info("render video OK run_id=%s duration=%.3fs expected=%.3fs bytes=%d segments=%d "
-                "threads=%d push_in=%s wall=%.1fs", run_id, probe.duration or 0.0, expected, len(data),
-                len(segments), threads, push_in, _monotonic() - t0)
+                "threads=%d push_in=%s entrance=%d sfx=%s wall=%.1fs", run_id, probe.duration or 0.0, expected,
+                len(data), len(segments), threads, push_in, entrance_frames, sfx_file is not None,
+                _monotonic() - t0)
     return data, probe

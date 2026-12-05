@@ -1,0 +1,189 @@
+{
+ "hook": "Contoso's chief executive disclosed buying $12.4 million of the company's stock.",
+ "video_script": [
+  "The filings are by the company's chief executive and were filed from December 1st to December 2nd.",
+  "They report 2 purchases, 310,000 shares in total, for $12.4 million.",
+  "Officers and directors must file a Form 4 within two business days of a trade.",
+  "At least 2 more chief executives disclosed buying their own company's stock in the same week."
+ ],
+ "cards": [
+  {
+   "title": "Who filed",
+   "body": "The CEO of Contoso"
+  },
+  {
+   "title": "The purchases",
+   "body": "2 purchases · 310K shares · $12.4M"
+  },
+  {
+   "title": "What a Form 4 is",
+   "body": "Filed within two business days of an insider's trade"
+  },
+  {
+   "title": "Same week",
+   "body": "At least 2 more CEOs disclosed buying their own company's stock"
+  }
+ ],
+ "carousel_slides": [],
+ "disclaimer_card": "Educational, impersonal information — not investment advice. Dec 7, 2026",
+ "outlets": [
+  "bluesky",
+  "facebook",
+  "instagram",
+  "linkedin",
+  "threads",
+  "tiktok",
+  "x",
+  "youtube"
+ ],
+ "post_formats": {
+  "bluesky": "image",
+  "facebook": "image",
+  "instagram": "video",
+  "linkedin": "image",
+  "threads": "image",
+  "tiktok": "video",
+  "x": "text",
+  "youtube": "video"
+ },
+ "image_post": {
+  "title": "At least 3 CEOs disclosed buying their own company's stock",
+  "paragraphs": [
+   "The image lists each buyer's total by company, role and amount: Contoso, CEO, $12.4M; Fabrikam, CEO, $1.9M; Northwind Traders, CEO, $420K.",
+   "Some of the shares in these purchases are reported as held indirectly. The figures include an amended Form 4 (Form 4/A).",
+   "Source: SEC Form 4 filings. Filed Nov 30–Dec 6, 2026."
+  ]
+ },
+ "image_footer": "Not investment advice · Source: SEC Form 4 · filed Nov 30–Dec 6, 2026",
+ "content_class": "C",
+ "authorship": "template",
+ "series": "ceo_buys",
+ "video_layout": "per_line",
+ "opening_card": {
+  "kicker": "FILED LAST WEEK · FORM 4",
+  "logos": [
+   "ZQCT"
+  ],
+  "headline": "At least 3 CEOs disclosed buying their own company's stock",
+  "list": {
+   "rows": [
+    {
+     "logo": "ZQCT",
+     "chip": "ZQCT",
+     "cells": [
+      "Contoso",
+      "CEO",
+      "$12.4M"
+     ]
+    },
+    {
+     "logo": "ZQFB",
+     "chip": "ZQFB",
+     "cells": [
+      "Fabrikam",
+      "CEO",
+      "$1.9M"
+     ]
+    },
+    {
+     "logo": "ZQNW",
+     "chip": "ZQNW",
+     "cells": [
+      "Northwind Traders",
+      "CEO",
+      "$420K"
+     ]
+    }
+   ]
+  }
+ },
+ "image_spec": {
+  "layout": "rows",
+  "version": 1,
+  "kicker": "FILED LAST WEEK · FORM 4",
+  "title": "At least 3 CEOs disclosed buying their own company's stock",
+  "sections": [
+   {
+    "rows": [
+     {
+      "logo": "ZQCT",
+      "chip": "ZQCT",
+      "cells": [
+       "Contoso",
+       "CEO",
+       "$12.4M"
+      ]
+     },
+     {
+      "logo": "ZQFB",
+      "chip": "ZQFB",
+      "cells": [
+       "Fabrikam",
+       "CEO",
+       "$1.9M"
+      ]
+     },
+     {
+      "logo": "ZQNW",
+      "chip": "ZQNW",
+      "cells": [
+       "Northwind Traders",
+       "CEO",
+       "$420K"
+      ]
+     }
+    ]
+   }
+  ],
+  "notes": [
+   "Some of the shares in these purchases are reported as held indirectly.",
+   "The figures include an amended Form 4 (Form 4/A)."
+  ],
+  "footer": "Not investment advice · Source: SEC Form 4 · filed Nov 30–Dec 6, 2026"
+ },
+ "logos": [
+  {
+   "key": "ZQCT",
+   "name": "Contoso",
+   "url": null,
+   "sha256": null,
+   "bytes": null,
+   "width": null,
+   "height": null
+  },
+  {
+   "key": "ZQFB",
+   "name": "Fabrikam",
+   "url": null,
+   "sha256": null,
+   "bytes": null,
+   "width": null,
+   "height": null
+  },
+  {
+   "key": "ZQNW",
+   "name": "Northwind Traders",
+   "url": null,
+   "sha256": null,
+   "bytes": null,
+   "width": null,
+   "height": null
+  }
+ ],
+ "art": null,
+ "look": "news-v23",
+ "video_features": [
+  "data_card",
+  "push_in",
+  "short_end"
+ ],
+ "end_card_cta": "Download Caydex on the App Store",
+ "data_card_slot": 1,
+ "build_up": null,
+ "end_card": {
+  "note": "Educational, impersonal information — not investment advice.",
+  "date": "Dec 7, 2026",
+  "voice": "Download Caydex on the App Store.",
+  "icon": true
+ }
+}

@@ -207,11 +207,19 @@ VIDEO_FEATURE_DATA_CARD = "data_card"
 VIDEO_FEATURE_PUSH_IN = "push_in"
 VIDEO_FEATURE_BUILD_UP = "build_up"
 VIDEO_FEATURE_SHORT_END = "short_end"
+#: 2026-12-05 (owner: "do first 2 second fix", "sound effects yes") — two more, drawn only by a worker that declares
+#: `video_v4` (main.py): `entrance` (card 0's body slides in over its first half second, the narration's leading
+#: silence trimmed — motion.py, voice.py) and `sfx` (code-generated, unpitched sound effects under the narration, the
+#: narration raised to a fixed peak — sfx.py, voice.py).
+VIDEO_FEATURE_ENTRANCE = "entrance"
+VIDEO_FEATURE_SFX = "sfx"
 VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN,
-                                   VIDEO_FEATURE_BUILD_UP, VIDEO_FEATURE_SHORT_END)
-LESSON_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_SHORT_END)
+                                   VIDEO_FEATURE_BUILD_UP, VIDEO_FEATURE_SHORT_END, VIDEO_FEATURE_ENTRANCE,
+                                   VIDEO_FEATURE_SFX)
+LESSON_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_SHORT_END,
+                                          VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX)
 TEMPLATE_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_BUILD_UP,
-                                            VIDEO_FEATURE_SHORT_END)
+                                            VIDEO_FEATURE_SHORT_END, VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX)
 #: news-v26 — mirrors of app.schemas.marketing.BUILD_UP_SERIES / BUILD_UP_FALLBACK_REASONS and of
 #: template_onscreen.BUILD_UP_MAX_ROWS / BUILD_UP_MAX_LINES / BUILD_UP_BLOCK_KEYS (pinned equal by
 #: tests/test_marketing_cards.py): the series whose video may build up (owner: "13F posts first (Recommended)"), the
@@ -2163,6 +2171,22 @@ def render_card(spec: CardSpec, *, font_path: str, logo_path: Optional[str] = No
                 layout_engine: Optional[str] = None) -> bytes:
     """The card as deterministic PNG bytes (1080×1920 RGB, no metadata). CardOverflow when it
     cannot fit; CardAssetError when the font or logo is unreadable."""
+    img, layout, _bg = draw_card_image(spec, font_path=font_path, logo_path=logo_path, layout_engine=layout_engine)
+    return _png_bytes(img, spec.kind, layout)
+
+
+#: The card kinds whose first half second may move (`entrance_page`): the template's opening / build-up frame / data
+#: card (news_layouts), a lesson's hook card and its first text card (card_layouts). A brand, end or disclaimer card
+#: never opens a video.
+ENTRANCE_KINDS: Tuple[str, ...] = ("opening", "frame", "data", "hook", "text", "stat")
+
+
+def draw_card_image(spec: CardSpec, *, font_path: str, logo_path: Optional[str] = None,
+                    layout_engine: Optional[str] = None, with_background: bool = False):
+    """(the card as an RGB PIL image, its layout, the page under it or None): what `render_card` encodes — the same
+    pixels — plus, when `with_background`, the page the layout is drawn on with nothing of it yet (the entrance's
+    `motion.frames` shows it where a band has not arrived). The background is None for a card drawing an art band or
+    a big logo tile (nothing of those may move)."""
     uses_logo = spec.kind == "brand"
     if uses_logo and not logo_path:
         _warn_once("no_logo", "cards: no logo path — the brand card renders without its big logo tile")
@@ -2178,14 +2202,23 @@ def render_card(spec: CardSpec, *, font_path: str, logo_path: Optional[str] = No
         if spec.kind != "frame" or news_layouts.full_frame(spec.image):
             # a build-up's blank discs are logged ONCE per video, on its full frame (DESIGN_REVIEW_1 R1-12)
             _warn_blank(spec, data_layout)
-        return _png_bytes(img, spec.kind, data_layout)
+        bg = None
+        if with_background and data_layout.art is None and data_layout.label is None:
+            bg = news_layouts.data_card_background(data_layout)
+        return img, data_layout, bg
     layout = layout_card(spec, font_path=font_path, with_logo=bool(uses_logo and logo_path),
                          layout_engine=layout_engine)
     _warn_blank(spec, layout)
     from marketing import card_layouts
 
     img = card_layouts.draw_card(layout, spec, font_path, logo_path)
-    return _png_bytes(img, spec.kind, layout)
+    bg = None
+    if (with_background and layout.art_box is None and layout.label_box is None and layout.logo is None
+            and spec.kind != "brand"):
+        from marketing import look
+
+        bg = look.canvas(look.VIDEO_FRAME)
+    return img, layout, bg
 
 
 def _warn_blank(spec: CardSpec, layout: Any) -> None:

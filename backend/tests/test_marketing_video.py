@@ -19,11 +19,12 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 import pytest
 
 from marketing import captions as cap
+from marketing import motion, sfx
 from marketing import video as vid
 
 _FONT = Path(__file__).resolve().parents[1] / "marketing" / "assets" / "fonts" / "Inter-Bold.ttf"
@@ -1350,8 +1351,10 @@ def test_the_push_in_anchor_is_the_text_zones_centre_and_keeps_card_text_above_t
     assert 1.0 < z <= 1.05 and vid.PUSH_IN_FRAMES == 45 and vid.PUSH_IN_UPSCALE >= 2
     # the pipeline version names the push-in's parameters (they change the bytes)
     assert f"push{z:g}x{vid.PUSH_IN_FRAMES}up{vid.PUSH_IN_UPSCALE}" in vid.VIDEO_RENDER_VERSION
-    # v3 (news-v26): the end card may start at the spoken store line; the build-up's one-frame-per-line timeline
-    assert vid.VIDEO_RENDER_VERSION.endswith("/v3")
+    # v3 (news-v26): the end card may start at the spoken store line; the build-up's one-frame-per-line timeline.
+    # v4 (2026-12-05): the entrance (its frame count named) and the SFX bed (its version named)
+    assert vid.VIDEO_RENDER_VERSION.endswith("/v4")
+    assert f"entr{motion.ENTRANCE_FRAMES}" in vid.VIDEO_RENDER_VERSION and f"/{sfx.SFX_VERSION}/" in vid.VIDEO_RENDER_VERSION
 
 
 def test_the_render_leaves_the_hook_captions_out_only_under_a_hook_card(monkeypatch, tmp_path):
@@ -1850,3 +1853,358 @@ def test_news_v27_a_money_map_build_up_times_one_panel_per_line(monkeypatch, tmp
     # frame 1 over the hook AND the revenue line; frame 2 from the second panel's line; frame 3 from the third's
     assert segs == [S(0, 0.0, 9.1), S(1, 9.1, 15.0), S(2, 15.0, 19.3), S(3, 19.3, pytest.approx(narration + tail))]
     assert vid.build_up_timeline(_table(starts), [1, 2, 3], narration, tail, end_line=4)[:3] == segs[:3]
+
+
+# ── 2026-12-05: the ENTRANCE (motion.py) and the SFX bed (sfx.py) — owner: "do first 2 second fix", "sound effects
+# yes". Fixture scripts: tests/fixtures/marketing_entrance/ (fictional companies, the worker's read-back shape). ─────
+
+
+#: sfx.bed([open@0, swap@1, end@2], 3.0) — pinned: a change to how the effects sound is a deliberate SFX_VERSION bump.
+_SFX_BED_SHA = "ca65d650a48d58d7abefb7524c8a46edaacb7e15e9c179ebfee98f3669dbbe7a"
+_ENTRANCE_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "marketing_entrance"
+
+
+def _fixture_card0(series: str):
+    """(the fixture's card 0 spec, its drawn image, layout, background) — the opening / build-up frame the video opens on."""
+    import json
+
+    from marketing import cards
+
+    script = json.loads((_ENTRANCE_FIXTURES / f"{series}.json").read_text(encoding="utf-8"))
+    feats = cards.video_features(script)
+    bu = cards.VIDEO_FEATURE_BUILD_UP in feats and cards.build_up(script, feats) is not None
+    specs = cards.cards_for_script(script, logos=cards.logo_table(script), font_path=str(_FONT),
+                                   layout_engine="basic", build_up=bu, report={})
+    img, layout, bg = cards.draw_card_image(specs[0], font_path=str(_FONT), layout_engine="basic",
+                                            with_background=True)
+    return specs[0], img, layout, bg
+
+
+class _Line:
+    def __init__(self, field, ink):
+        self.field, self.ink = field, ink
+
+
+class _Prim:
+    def __init__(self, box):
+        self.box = box
+
+
+class _Layout:
+    def __init__(self, lines=(), rects=(), pill=None, footer_top=0):
+        self.lines, self.rects, self.pill, self.footer_top = tuple(lines), tuple(rects), pill, footer_top
+
+
+@pytest.mark.parametrize("series, kind, n_bands", [("ceo_buys", "opening", 3), ("earnings", "opening", 3),
+                                                    ("thirteen_f", "frame", 2), ("money_map", "frame", 1)])
+def test_the_entrance_moves_the_body_never_the_header_or_the_footer(series, kind, n_bands):
+    """Every band of a real card 0 lies strictly between its header (the brand row, the kicker, the title with the
+    company's name) and its footer; no header or footer line is inside a band; a wrapped string is never split across
+    two bands; and every band's TEXT, moved ENTRANCE_DX px right, still ends inside the frame."""
+    spec, img, layout, bg = _fixture_card0(series)
+    assert spec.kind == kind and bg is not None and bg.size == img.size == vid.SIZE
+    boxes = motion.bands(layout, img.size)
+    assert len(boxes) == n_bands                                                  # anti-vacuity: the body moves
+    assert boxes == sorted(boxes, key=lambda b: b[1])
+    assert all(a[3] <= b[1] for a, b in zip(boxes, boxes[1:]))                    # bands never overlap
+    for line in layout.lines:
+        inside = [b for b in boxes if b[1] <= line.ink[1] and line.ink[3] <= b[3]]
+        if line.field in motion.HEADER_FIELDS or line.field in motion.FOOTER_FIELDS or line.field == "brand":
+            assert not inside, (line.field, line.ink)
+        else:
+            touching = [b for b in boxes if not (line.ink[3] <= b[1] or line.ink[1] >= b[3])]
+            assert len(touching) <= 1, (line.field, touching)
+    for b in boxes:
+        texts = [ln.ink[2] for ln in layout.lines if b[1] <= ln.ink[1] and ln.ink[3] <= b[3]]
+        assert texts and max(texts) + motion.ENTRANCE_DX <= vid.SIZE[0] - motion.TEXT_EDGE_MARGIN
+
+
+def test_the_entrance_starts_with_the_header_and_ends_on_the_still_card_exactly():
+    """Frame 0: the header and the footer are the still card's own pixels and the first band is already arriving
+    (the body is never empty); every band is home by frame ENTRANCE_FRAMES − 1 — that frame and every later one IS
+    the still card, byte for byte (the platforms' pinned cover at 500 ms = frame 15 is always the whole card)."""
+    _spec, img, layout, bg = _fixture_card0("ceo_buys")
+    boxes = motion.bands(layout, img.size)
+    n = motion.frame_count(n_bands=len(boxes), push_in=False, push_in_frames=vid.PUSH_IN_FRAMES, count=60)
+    assert n == motion.ENTRANCE_FRAMES == 15
+    frames = list(motion.frames(img, bg, boxes, n))
+    assert len(frames) == n and all(f.size == img.size for f in frames)
+    top = boxes[0][1]
+    assert frames[0].crop((0, 0, vid.SIZE[0], top)).tobytes() == img.crop((0, 0, vid.SIZE[0], top)).tobytes()
+    bottom = boxes[-1][3]
+    assert frames[0].crop((0, bottom, *vid.SIZE)).tobytes() == img.crop((0, bottom, *vid.SIZE)).tobytes()
+    first = frames[0].crop(boxes[0])
+    assert first.tobytes() != img.crop(boxes[0]).tobytes()                        # still moving …
+    assert first.tobytes() != bg.crop(boxes[0]).tobytes()                         # … but already on screen
+    assert frames[1].tobytes() != frames[0].tobytes()                             # it moves from frame 0
+    assert frames[n - 1].tobytes() == img.tobytes()                               # home: the still card itself
+    assert max(motion.schedule(len(boxes))) <= motion.LAST_START
+    for k in range(n):
+        for s in motion.schedule(len(boxes)):
+            alpha, dx = motion.band_state(k, s)
+            assert 0.0 <= alpha <= 1.0 and 0 <= dx <= motion.ENTRANCE_DX
+    assert all(motion.band_state(n - 1, s) == (1.0, 0) for s in motion.schedule(motion.MAX_BANDS))
+
+
+def test_the_entrance_carries_the_push_in_eased_and_ends_at_its_zoom():
+    """With the push-in, the same frames zoom 1.00 → PUSH_IN_ZOOM over PUSH_IN_FRAMES, EASED OUT (more than half of
+    the zoom in the first third), about PUSH_IN_ANCHOR; frame 0 is unzoomed."""
+    assert motion.zoom_at(0, vid.PUSH_IN_ZOOM, vid.PUSH_IN_FRAMES) == 1.0
+    assert motion.zoom_at(vid.PUSH_IN_FRAMES - 1, vid.PUSH_IN_ZOOM, vid.PUSH_IN_FRAMES) == pytest.approx(vid.PUSH_IN_ZOOM)
+    assert motion.zoom_at(99, vid.PUSH_IN_ZOOM, vid.PUSH_IN_FRAMES) == pytest.approx(vid.PUSH_IN_ZOOM)
+    third = motion.zoom_at(vid.PUSH_IN_FRAMES // 3, vid.PUSH_IN_ZOOM, vid.PUSH_IN_FRAMES) - 1.0
+    assert third > 0.5 * (vid.PUSH_IN_ZOOM - 1.0)
+    zs = [motion.zoom_at(k, vid.PUSH_IN_ZOOM, vid.PUSH_IN_FRAMES) for k in range(vid.PUSH_IN_FRAMES)]
+    assert zs == sorted(zs)
+    _spec, img, layout, bg = _fixture_card0("ceo_buys")
+    boxes = motion.bands(layout, img.size)
+    n = motion.frame_count(n_bands=len(boxes), push_in=True, push_in_frames=vid.PUSH_IN_FRAMES, count=60)
+    assert n == vid.PUSH_IN_FRAMES
+    frames = list(motion.frames(img, bg, boxes, n, zoom=vid.PUSH_IN_ZOOM, zoom_frames=vid.PUSH_IN_FRAMES,
+                                anchor=vid.PUSH_IN_ANCHOR))
+    assert len(frames) == n and frames[-1].tobytes() != img.tobytes()            # held zoomed, as the push-in did
+    assert frames[0].crop((0, 0, vid.SIZE[0], boxes[0][1])).tobytes() == img.crop(
+        (0, 0, vid.SIZE[0], boxes[0][1])).tobytes()                              # frame 0: unzoomed
+
+
+@pytest.mark.parametrize("n_bands, push_in, count, expected", [
+    (0, False, 60, 0),                    # nothing moves: the still card, no frames
+    (0, True, 60, 45),                    # the push-in alone (only when the caller asks for it)
+    (3, False, 60, 15),
+    (3, True, 60, 45),
+    (3, True, 30, 30),                    # a short first stream: the zoom stops part-way, as zoompan's did
+    (3, False, 15, 0),                    # too short to show the entrance whole: the still card
+])
+def test_the_entrance_frame_count(n_bands, push_in, count, expected):
+    assert motion.frame_count(n_bands=n_bands, push_in=push_in, push_in_frames=45, count=count) == expected
+
+
+def test_the_entrance_refuses_a_page_it_cannot_move_safely():
+    """[] — no entrance, the still card — when a primitive straddles the header's edge, when nothing lies between the
+    header and the footer, when a band's text would reach the frame's edge moved ENTRANCE_DX px, and when the page has
+    no header at all."""
+    title = _Line("title", (80, 200, 900, 280))
+    row = _Line("sections[0].rows[0].name", (100, 500, 600, 540))
+    footer = _Line("footer", (80, 1400, 900, 1430))
+    ok = _Layout([title, row, footer], rects=[_Prim((76, 480, 1004, 560))])
+    assert motion.bands(ok, vid.SIZE) == [(72, 476, 1008, 564)]
+    straddle = _Layout([title, row, footer], rects=[_Prim((76, 250, 1004, 560))])
+    assert motion.bands(straddle, vid.SIZE) == []          # the card joins the header: nothing is left to move
+    assert motion.bands(_Layout([title, footer]), vid.SIZE) == []
+    wide = _Layout([title, _Line("sections[0].rows[0].name", (100, 500, 1000, 540)), footer])
+    assert motion.bands(wide, vid.SIZE) == []
+    assert motion.bands(_Layout([row, footer]), vid.SIZE) == []
+    # a lesson's HOOK card: only the brand row stays — its hook (field "title") is the body that enters
+    brand = _Line("brand", (80, 60, 300, 100))
+    hook = _Layout([brand, _Line("title", (100, 500, 900, 600)), _Line("title", (100, 610, 800, 700))])
+    assert motion.bands(hook, vid.SIZE) == []                                         # title = header by default
+    assert motion.bands(hook, vid.SIZE, header_fields=frozenset({"brand"})) == [(96, 496, 904, 704)]
+
+
+def test_the_entrance_argv_reads_its_frames_then_holds_the_last_and_never_zoompans():
+    argv = _argv(entrance_frames=15)
+    assert argv[argv.index("-i") - 4:argv.index("-i") + 2] == ["-framerate", "30", "-start_number", "0", "-i",
+                                                               vid.ENTRANCE_PATTERN]
+    graph = _graph(argv)
+    first = graph.split(";")[0]
+    own = round(2.5 * vid.FPS) + vid.XFADE_FRAMES
+    assert first == f"[0:v]{vid._PREP},tpad=stop_mode=clone:stop={own - 15},setpts=N/(30*TB),fps=30[v0]"
+    assert "zoompan" not in graph and "card00.png" not in argv
+    assert graph.split(";")[1:] == _graph(_argv()).split(";")[1:]                 # every other stream: today's
+    with pytest.raises(ValueError, match="push_in must be False"):
+        _argv(entrance_frames=15, push_in=True)
+    with pytest.raises(ValueError, match="entrance frames"):
+        _argv(entrance_frames=own + 1)
+    for bad in (-1, True, 1.5):
+        with pytest.raises(ValueError, match="entrance_frames"):
+            _argv(entrance_frames=bad)
+    assert _argv(entrance_frames=0) == _argv()                                    # off: v3's argv, byte for byte
+    assert vid.entrance_name(0) == "entrance000.png" and vid.entrance_name(44) == "entrance044.png"
+    with pytest.raises(ValueError):
+        _argv(card_files=["card%03d.png", "card01.png", "card02.png", "card03.png"])   # '%' only as THE pattern
+
+
+def test_the_sfx_argv_mixes_the_bed_under_the_narration_at_its_level():
+    argv = _argv(sfx_file="sfx.wav")
+    graph = _graph(argv)
+    assert argv[argv.index("narration.m4a") + 1:argv.index("narration.m4a") + 3] == ["-i", "sfx.wav"]
+    assert graph.endswith("[4:a]apad=whole_dur=13.000[anar];"
+                          "[anar][5:a]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]")
+    assert "shortest" not in graph
+    assert graph.split(";")[:-2] == _graph(_argv()).split(";")[:-1]               # the video graph is today's
+    assert _argv(sfx_file=None) == _argv()
+    for bad in ("../sfx.wav", "sfx%d.wav", "a b.wav", ""):
+        with pytest.raises(ValueError):
+            _argv(sfx_file=bad)
+    with pytest.raises(ValueError, match="also an input"):
+        _argv(sfx_file="video.mp4")
+
+
+def test_the_sfx_events_follow_the_cards_and_never_run_past_the_video():
+    from marketing import sfx
+
+    ev = sfx.events([0.0, 2.5, 6.25, 9.0], total=13.0, ends_on_end_card=True)
+    assert ev == [(0.0, sfx.OPEN), (2.5, sfx.SWAP), (6.25, sfx.SWAP), (9.0, sfx.END)]
+    assert sfx.events([0.0, 2.5], total=2.6, ends_on_end_card=True) == [(0.0, sfx.OPEN)]   # END would not finish
+    assert sfx.events([0.0, 2.5], total=9.0, ends_on_end_card=False)[-1] == (2.5, sfx.SWAP)
+    many = sfx.events([float(i) for i in range(40)], total=60.0, ends_on_end_card=True)
+    assert len(many) == sfx.MAX_EVENTS and many[0] == (0.0, sfx.OPEN)
+    for bad in ([], [0.5, 1.0], [0.0, 2.0, 2.0], [0.0, 3.0, 2.0]):
+        with pytest.raises(ValueError):
+            sfx.events(bad, total=9.0, ends_on_end_card=True)
+    with pytest.raises(ValueError):
+        sfx.events([0.0, 2.0], total=2.0, ends_on_end_card=True)
+
+
+def test_the_sfx_bed_is_quiet_exact_and_the_same_on_every_host():
+    """The bed is exactly `total` long, silent between effects, each effect at its fixed peak (dBFS), and its bytes
+    are pinned: pure-Python IEEE arithmetic and a seeded `random.Random` give the same bytes on any machine."""
+    import hashlib
+    import math as _m
+
+    from marketing import sfx
+
+    ev = [(0.0, sfx.OPEN), (1.0, sfx.SWAP), (2.0, sfx.END)]
+    data = sfx.bed(ev, 3.0)
+    assert len(data) == 3 * sfx.SAMPLE_RATE * sfx.CHANNELS * 2
+    assert data == sfx.bed(ev, 3.0)
+    assert hashlib.sha256(data).hexdigest() == _SFX_BED_SHA
+    for kind, db in ((sfx.OPEN, sfx.OPEN_PEAK_DBFS), (sfx.SWAP, sfx.SFX_PEAK_DBFS), (sfx.END, sfx.END_PEAK_DBFS)):
+        samples = sfx.effect(kind, 0)
+        assert len(samples) == round(sfx.duration(kind) * sfx.SAMPLE_RATE)
+        assert 20 * _m.log10(max(abs(v) for v in samples)) == pytest.approx(db, abs=1e-6)
+        assert abs(samples[0]) < 1e-3 and abs(samples[-1]) < 1e-3                  # no click at either edge
+    import array
+
+    pcm = array.array("h", data)
+    gap = pcm[2 * int(0.5 * sfx.SAMPLE_RATE):2 * int(0.95 * sfx.SAMPLE_RATE)]   # between the open and the swap
+    assert not any(gap)
+    assert max(abs(v) for v in pcm) <= round(10 ** (sfx.END_PEAK_DBFS / 20) * 32767) + 1
+    assert pcm[0::2] == pcm[1::2]                                                 # the same on both channels
+    with pytest.raises(ValueError):
+        sfx.bed(ev, 0)
+
+
+def test_the_sfx_are_noise_only_never_a_tone_a_sample_or_music():
+    """rules §5 (no music; licences on the media path): the effects are seeded noise through filters — no oscillator
+    (`sin`/`cos`), no audio file read, no sample shipped under marketing/assets. Comments are stripped first."""
+    import io
+    import tokenize
+
+    src = (Path(vid.__file__).parent / "sfx.py").read_text(encoding="utf-8")
+    code = [t.string for t in tokenize.generate_tokens(io.StringIO(src).readline)
+            if t.type not in (tokenize.COMMENT, tokenize.STRING)]
+    assert "random" in code and "Random" in code                                  # anti-vacuity: noise is made
+    for banned in ("sin", "cos", "tan", "pi", "read", "readframes", "load", "urlopen", "subprocess", "Path"):
+        assert banned not in code, banned
+    assets = Path(vid.__file__).parent / "assets"
+    audio = [p for p in assets.rglob("*") if p.suffix.lower() in (".wav", ".mp3", ".m4a", ".aac", ".ogg", ".flac")]
+    assert audio == []
+
+
+@_needs_render_ffmpeg
+def test_a_real_entrance_and_sfx_render_opens_moving_ends_on_the_card_and_is_bit_exact(tmp_path):
+    """Through the local ffmpeg: frame 0 differs from the still card only in its body (the header is there), the
+    frame after the entrance is the still card, the video is exactly its timeline long with every gate passed, the SFX
+    are heard where the narration is silent, and a second render is byte-identical (this host)."""
+    from marketing import render as rd
+    from marketing import sfx
+
+    spec, img, layout, bg = _fixture_card0("ceo_buys")
+    img.save(tmp_path / "card00.png")
+    _png(tmp_path / "card01.png", colour=(59, 130, 246))
+    narration = 2.0                                       # silent: what is heard is the bed
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "anullsrc=r=48000:cl=stereo", "-t", str(narration), "-c:a", "aac", "-b:a", "160k",
+                    "-fflags", "+bitexact", "-flags:a", "+bitexact", str(tmp_path / "narration.m4a")],
+                   check=True, capture_output=True, timeout=30)
+    (tmp_path / "captions.ass").write_text(cap.build_ass([]), encoding="utf-8")
+    (tmp_path / "fonts").mkdir()
+    shutil.copyfile(_FONT, tmp_path / "fonts" / "Inter-Bold.ttf")
+    segs = [S(0, 0.0, 2.0), S(1, 2.0, 3.2)]
+    n = rd.write_entrance(tmp_path, spec, segs, font_path=str(_FONT), logo_path=None, layout_engine="basic",
+                          push_in=False, run_id="entr")
+    assert n == motion.ENTRANCE_FRAMES and (tmp_path / vid.entrance_name(n - 1)).is_file()
+    assert not (tmp_path / vid.entrance_name(n)).exists()
+    starts = [f / vid.FPS for f in vid.start_frames(segs)[:-1]]
+    sfx.write_bed(str(tmp_path / "sfx.wav"), sfx.events(starts, total=3.2, ends_on_end_card=True), 3.2)
+    kw = dict(workdir=str(tmp_path), card_files=["card00.png", "card01.png"], segments=segs,
+              audio_file="narration.m4a", ass_file="captions.ass", fonts_dir="fonts", threads=2, run_id="entr",
+              max_seconds=75.0, entrance_frames=n, sfx_file="sfx.wav")
+    data, probe = vid.render_video(**kw)
+    vid.check_probe(probe, expected_seconds=3.2, max_seconds=75.0, max_bytes=10 ** 9)
+    again, _ = vid.render_video(**{**kw, "out_file": "video2.mp4"})
+    assert again == data
+    w = vid.SIZE[0]
+    f0, f15, f30 = _gray_frames(tmp_path / "video.mp4", [0, 15, 30])
+    top = motion.bands(layout, img.size)[0][1]
+
+    def diff(a: bytes, b: bytes, y0: int, y1: int) -> float:
+        return sum(abs(a[i] - b[i]) for i in range(y0 * w, y1 * w, 7)) / len(range(y0 * w, y1 * w, 7))
+
+    # frame 15 (the pinned cover) and frame 30 are the still card as encoded; frame 0 shares its header
+    assert diff(f15, f30, 0, vid.SIZE[1]) < 0.5
+    assert diff(f0, f15, 0, top - 4) < 1.0                                        # the header, from frame 0
+    assert diff(f0, f15, top, top + 300) > 4.0                                    # the body is moving in
+    loud = subprocess.run(["ffmpeg", "-v", "info", "-nostdin", "-i", str(tmp_path / "video.mp4"), "-t", "0.4",
+                           "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True, timeout=30)
+    peak = float(re.search(r"max_volume: (-?[\d.]+) dB", loud.stderr).group(1))
+    assert sfx.OPEN_PEAK_DBFS - 3 < peak < sfx.OPEN_PEAK_DBFS + 3                 # the whoosh, at its level
+
+
+def test_produce_video_wires_the_entrance_the_push_in_and_the_sfx_into_one_render(monkeypatch, tmp_path):
+    """Review 2026-12-05: the glue itself, not a rebuild of it — `render.produce_video` with entrance + push-in + SFX
+    on a lesson's hook card and on a template's opening card: the entrance's frames are on disk and named to the render
+    (the push-in then rides in them, so ffmpeg's zoompan is OFF), the bed is mixed, `effects` says what was drawn; an
+    entrance that raises costs only the entrance; a frame left by an earlier render is never picked up."""
+    from marketing import render as rd
+    from marketing import sfx
+
+    seen: Dict[str, Any] = {}
+
+    def fake_render(*, workdir, card_files, segments, push_in, **kw):
+        n = kw.get("entrance_frames", 0)
+        seen.update(push_in=push_in, entrance_frames=n, sfx_file=kw.get("sfx_file"), segments=segments,
+                    frames=sorted(p.name for p in Path(workdir).glob("entrance*.png")))
+        return b"mp4", vid.ProbeResult(duration=segments[-1].end)
+
+    monkeypatch.setattr(vid, "render_video", fake_render)
+    hook = "Meet your moody business partner."
+    lines = [hook] + [f"Line {i} keeps its own caption words." for i in range(1, 4)]
+    words, t = [], 0.05
+    for li, line in enumerate(lines):
+        for w in line.split():
+            words.append(W(w, round(t, 3), round(t + 0.3, 3), li))
+            t += 0.36
+        t += 0.28
+    kw = dict(words=words, narration_seconds=round(t, 3), audio_file="a.m4a", fonts_dir=str(_FONT.parent),
+              logo_path=None, threads=2, heartbeat=None, run_id="glue", max_seconds=75.0, layout_engine="basic")
+    opening = _fixture_card0("ceo_buys")[0]                              # a real template cover: rows below its header
+    for name, specs in (("hook", _lesson_specs(3, hook=hook)), ("template", [opening] + _lesson_specs(3))):
+        work = tmp_path / name
+        work.mkdir()
+        (work / vid.entrance_name(99)).write_bytes(b"stale")            # an earlier render's frame
+        effects: Dict[str, Any] = {}
+        rd.produce_video(workdir=work, specs=specs, push_in=True, entrance=True, sfx=True, effects=effects, **kw)
+        n = effects["entrance_frames"]
+        assert n > 0 and seen["entrance_frames"] == n, name
+        assert seen["push_in"] is False, name                              # the zoom rides in the entrance's frames
+        assert seen["frames"] == [vid.entrance_name(k) for k in range(n)], name      # the stale frame is gone
+        assert seen["sfx_file"] == "sfx.wav" and (work / "sfx.wav").is_file(), name
+        starts = [f / vid.FPS for f in vid.start_frames(seen["segments"])[:-1]]
+        evts = sfx.events(starts, total=seen["segments"][-1].end, ends_on_end_card=True)
+        assert effects["sfx_events"] == len(evts) > 0 and evts[0][1] == sfx.OPEN and evts[-1][1] == sfx.END, name
+
+    # an entrance that raises: logged, no entrance, no frame left — and the push-in goes back to ffmpeg
+    def boom(*a, **k):
+        (Path(a[0]) / vid.entrance_name(0)).write_bytes(b"half")
+        raise ValueError("a band the layout did not expect")
+
+    monkeypatch.setattr(rd, "write_entrance", boom)
+    work = tmp_path / "boom"
+    work.mkdir()
+    effects = {}
+    rd.produce_video(workdir=work, specs=[opening] + _lesson_specs(3), push_in=True, entrance=True, sfx=True,
+                     effects=effects, **kw)
+    assert effects["entrance_frames"] == 0 and seen["entrance_frames"] == 0 and seen["frames"] == []
+    assert seen["push_in"] is True and seen["sfx_file"] == "sfx.wav" and effects["sfx_events"] > 0

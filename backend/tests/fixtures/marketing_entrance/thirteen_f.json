@@ -1,0 +1,226 @@
+{
+ "hook": "4 of Litware Capital Management's holding changes, including 1 reduced and 1 increased.",
+ "video_script": [
+  "Compared with the quarter before, it reduced its Fabrikam holding.",
+  "Compared with the quarter before, it also increased its Contoso holding.",
+  "Compared with the quarter before, it also reported a new Proseware holding.",
+  "A 13F lists U.S. stock holdings at a quarter's end and is due about 45 days later."
+ ],
+ "cards": [
+  {
+   "title": "Reduced",
+   "body": "Fabrikam"
+  },
+  {
+   "title": "Increased",
+   "body": "Contoso"
+  },
+  {
+   "title": "New holding",
+   "body": "Proseware"
+  },
+  {
+   "title": "About 13F filings",
+   "body": "U.S. stock holdings, due about 45 days after the quarter"
+  }
+ ],
+ "carousel_slides": [],
+ "disclaimer_card": "Educational, impersonal information — not investment advice. Dec 8, 2026",
+ "outlets": [
+  "bluesky",
+  "facebook",
+  "instagram",
+  "linkedin",
+  "threads",
+  "tiktok",
+  "x",
+  "youtube"
+ ],
+ "post_formats": {
+  "bluesky": "image",
+  "facebook": "image",
+  "instagram": "video",
+  "linkedin": "image",
+  "threads": "image",
+  "tiktok": "video",
+  "x": "text",
+  "youtube": "video"
+ },
+ "image_post": {
+  "title": "Inside Litware Capital Management's portfolio",
+  "paragraphs": [
+   "It lists 4 of the filing's holding changes from the quarter before: 1 reduced, 1 increased, 1 new, 1 closed out.",
+   "Fabrikam, reduced to 4M shares from 6.6M; Contoso, increased to 12M shares from 9.5M; Proseware, a new holding of 1.9M shares; Northwind Traders, closed out, from 3.1M shares.",
+   "Source: SEC Form 13F. Quarter ended Sep 30, 2026 · filed Nov 13, 2026."
+  ]
+ },
+ "image_footer": "Not investment advice · Source: SEC Form 13F · filed Nov 13, 2026",
+ "content_class": "C",
+ "authorship": "template",
+ "series": "thirteen_f",
+ "video_layout": "per_line",
+ "opening_card": {
+  "kicker": "13F FILING",
+  "logos": [
+   "13F-FILER"
+  ],
+  "headline": "Litware Capital Management's latest 13F",
+  "list": {
+   "heading": "Change in shares",
+   "rows": [
+    {
+     "logo": "ZQFB",
+     "chip": "ZQFB",
+     "cells": [
+      "Fabrikam",
+      "Reduced to 4M shares",
+      "−2.6M"
+     ]
+    },
+    {
+     "logo": "ZQCT",
+     "chip": "ZQCT",
+     "cells": [
+      "Contoso",
+      "Increased to 12M shares",
+      "+2.5M"
+     ]
+    },
+    {
+     "logo": "ZQPW",
+     "chip": "ZQPW",
+     "cells": [
+      "Proseware",
+      "New holding",
+      "+1.9M"
+     ]
+    }
+   ],
+   "more": "+1 more change in the caption"
+  }
+ },
+ "image_spec": {
+  "layout": "rows",
+  "version": 1,
+  "kicker": "13F FILING",
+  "title": "Inside Litware Capital Management's portfolio",
+  "sections": [
+   {
+    "heading": "Change in shares",
+    "rows": [
+     {
+      "logo": "ZQFB",
+      "chip": "ZQFB",
+      "cells": [
+       "Fabrikam",
+       "Reduced to 4M shares",
+       "−2.6M"
+      ]
+     },
+     {
+      "logo": "ZQCT",
+      "chip": "ZQCT",
+      "cells": [
+       "Contoso",
+       "Increased to 12M shares",
+       "+2.5M"
+      ]
+     },
+     {
+      "logo": "ZQPW",
+      "chip": "ZQPW",
+      "cells": [
+       "Proseware",
+       "New holding",
+       "+1.9M"
+      ]
+     },
+     {
+      "logo": "ZQNW",
+      "chip": "ZQNW",
+      "cells": [
+       "Northwind Traders",
+       "Closed out",
+       "−3.1M"
+      ]
+     }
+    ]
+   }
+  ],
+  "footer": "Not investment advice · Source: SEC Form 13F · filed Nov 13, 2026"
+ },
+ "logos": [
+  {
+   "key": "ZQFB",
+   "name": "Fabrikam",
+   "url": null,
+   "sha256": null,
+   "bytes": null,
+   "width": null,
+   "height": null
+  },
+  {
+   "key": "ZQCT",
+   "name": "Contoso",
+   "url": null,
+   "sha256": null,
+   "bytes": null,
+   "width": null,
+   "height": null
+  },
+  {
+   "key": "ZQPW",
+   "name": "Proseware",
+   "url": null,
+   "sha256": null,
+   "bytes": null,
+   "width": null,
+   "height": null
+  },
+  {
+   "key": "ZQNW",
+   "name": "Northwind Traders",
+   "url": null,
+   "sha256": null,
+   "bytes": null,
+   "width": null,
+   "height": null
+  },
+  {
+   "key": "13F-FILER",
+   "name": "Litware Capital Management",
+   "url": null,
+   "sha256": null,
+   "bytes": null,
+   "width": null,
+   "height": null
+  }
+ ],
+ "art": null,
+ "look": "news-v23",
+ "video_features": [
+  "build_up",
+  "short_end"
+ ],
+ "end_card_cta": "Download Caydex on the App Store",
+ "data_card_slot": null,
+ "build_up": {
+  "hook": "Litware Capital Management's latest 13F.",
+  "video_script": [
+   "Fabrikam: reduced by 2.6 million shares.",
+   "Contoso: increased by 2.5 million shares.",
+   "Proseware: a new holding of 1.9 million shares."
+  ],
+  "rows": [
+   1,
+   2,
+   3
+  ]
+ },
+ "end_card": {
+  "note": "Educational, impersonal information — not investment advice.",
+  "date": "Dec 8, 2026",
+  "voice": "Download Caydex on the App Store.",
+  "icon": true
+ }
+}

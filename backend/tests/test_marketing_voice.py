@@ -938,3 +938,133 @@ def test_news_v26_a_stage_without_a_font_never_narrates_the_build_up():
     assert reg["metadata"]["narrated_build_up"] is False and reg["metadata"]["narrated_store_line"] is True
     words = [e["w"] for e in reg["metadata"]["words"]]
     assert words[:3] == script["hook"].split()[:3]                       # today's hook, not the block's
+
+
+# ── 2026-12-05: the voice's SHAPE (owner: "do first 2 second fix", "sound effects yes") ─────────────────────────────
+
+
+def _wav(path: Path, samples, rate: int = tm.SAMPLE_RATE) -> None:
+    import array as _array
+    import wave as _wave
+
+    with _wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(_array.array("h", samples).tobytes())
+
+
+def _read(path: Path):
+    import array as _array
+    import wave as _wave
+
+    with _wave.open(str(path), "rb") as w:
+        return _array.array("h", w.readframes(w.getnframes())), w.getframerate()
+
+
+def test_the_lead_cut_keeps_a_breath_before_the_first_sound_and_never_cuts_a_word():
+    rate = 1000
+    quiet = [0] * 400 + [50] * 10                         # under LEAD_SILENCE_LEVEL (327): still silence
+    loud = [3000] * 100
+    keep = int(vc.LEAD_KEEP_SECONDS * rate)
+    assert vc.lead_cut(quiet + loud, rate, None) == 410 - keep
+    assert vc.lead_cut(quiet + loud, rate, 0.30) == int((0.30 - vc.LEAD_KEEP_SECONDS) * rate)   # the word wins
+    assert vc.lead_cut(quiet + loud, rate, 0.01) == 0
+    assert vc.lead_cut([0] * 500, rate, 0.2) == 0                                  # no sound: nothing cut
+    assert vc.lead_cut(loud, rate, 0.0) == 0
+    assert vc.lead_cut([0] * 20 + loud, rate, None) == 0                           # inside the kept breath
+
+
+def test_the_peak_gain_raises_to_the_peak_by_at_most_max_gain_and_never_lowers():
+    target = 10 ** (vc.PEAK_DBFS / 20) * 32767
+    assert vc.peak_gain([1000, -10000]) == pytest.approx(target / 10000)
+    assert vc.peak_gain([10, -20]) == pytest.approx(10 ** (vc.MAX_GAIN_DB / 20))
+    assert vc.peak_gain([32767]) == 1.0 and vc.peak_gain([]) == 1.0 and vc.peak_gain([0, 0]) == 1.0
+
+
+def _shaped(tmp_path, shape):
+    rate = tm.SAMPLE_RATE
+    lead = int(0.4 * rate)
+    sound = [(4000 if (i // 40) % 2 else -4000) for i in range(int(0.6 * rate))]
+    _wav(tmp_path / "n.wav", [0] * lead + sound + [0] * int(0.28 * rate) + sound)
+    words = [{"w": "Meet", "s": 0.42, "e": 0.7, "line": 0}, {"w": "him.", "s": 0.7, "e": 1.0, "line": 0},
+             {"w": "Now.", "s": 1.28, "e": 1.88, "line": 1}]
+    per_line = (((("Meet", 0.42, 0.7), ("him.", 0.7, 1.0)), 1.0), ((("Now.", 0.0, 0.6),), 0.6))
+    n = vc.Narration(tmp_path / "n.wav", words, 1.88, 1.0, 2, lines=("Meet him.", "Now."), per_line=per_line)
+    return vc.shape_narration(n, shape), lead
+
+
+def test_trimming_moves_every_word_and_the_first_line_back_by_the_cut(tmp_path):
+    out, lead = _shaped(tmp_path, "trim")
+    cut = (lead - int(vc.LEAD_KEEP_SECONDS * tm.SAMPLE_RATE)) / tm.SAMPLE_RATE
+    assert out.duration == pytest.approx(1.88 - cut, abs=1e-4)
+    assert [w["s"] for w in out.words] == [round(0.42 - cut, 3), round(0.7 - cut, 3), round(1.28 - cut, 3)]
+    assert out.words[0]["s"] == pytest.approx(vc.LEAD_KEEP_SECONDS + 0.02, abs=0.002)
+    assert out.per_line[0][1] == pytest.approx(1.0 - cut) and out.per_line[1] == ((("Now.", 0.0, 0.6),), 0.6)
+    pcm, rate = _read(tmp_path / "n.wav")
+    assert rate == tm.SAMPLE_RATE and len(pcm) == round(out.duration * rate)
+    assert max(abs(v) for v in pcm) == 4000                                       # trim only: no gain
+    sch.validate_audio_words(out.words, duration_seconds=out.duration)
+
+
+def test_the_peak_shape_scales_the_samples_and_keeps_the_timings(tmp_path):
+    out, _lead = _shaped(tmp_path, "peak")
+    pcm, _ = _read(tmp_path / "n.wav")
+    assert max(abs(v) for v in pcm) == round(4000 * vc.peak_gain([4000]))
+    assert out.words[0]["s"] == 0.42 and out.duration == pytest.approx(1.88, abs=1e-4)
+
+
+def test_no_shape_is_the_narration_untouched(tmp_path):
+    rate = tm.SAMPLE_RATE
+    _wav(tmp_path / "n.wav", [0] * rate)
+    before = (tmp_path / "n.wav").read_bytes()
+    n = vc.Narration(tmp_path / "n.wav", [{"w": "a", "s": 0.4, "e": 0.9, "line": 0}], 1.0, 1.0, 1)
+    assert vc.shape_narration(n, "") is n and (tmp_path / "n.wav").read_bytes() == before
+    assert vc.voice_shape(()) == "" and vc.voice_shape(("push_in", "short_end")) == ""
+    assert vc.voice_shape(("entrance",)) == "trim" and vc.voice_shape(("sfx",)) == "peak"
+    assert vc.voice_shape(("sfx", "entrance", "hook_card")) == "trim+peak"
+
+
+def test_a_shaped_narration_is_reused_only_for_the_same_shape():
+    md = {"script_sha256": "s", "pipeline_version": vc.PIPELINE_VERSION, "voice": "v", "words": [{"w": "a"}]}
+    plain = {"assets": [{"id": "a1", "kind": "audio", "status": "ready", "metadata": md}]}
+    shaped_md = {**md, "pipeline_version": vc.pipeline_version_for("trim"), "voice_shape": "trim"}
+    shaped = {"assets": [{"id": "a2", "kind": "audio", "status": "ready", "metadata": shaped_md}]}
+    assert vc._reusable(plain, "s", "v") == "a1" and vc._reusable(plain, "s", "v", "trim") is None
+    assert vc._reusable(shaped, "s", "v", "trim") == "a2" and vc._reusable(shaped, "s", "v") is None
+    assert vc._reusable(shaped, "s", "v", "trim+peak") is None
+    # review 2026-12-05: a worker from before the shapes compares PIPELINE_VERSION alone — it must never match a
+    # shaped narration (its re-claim renders today's video, with today's audio)
+    assert vc.pipeline_version_for("") == vc.PIPELINE_VERSION
+    assert shaped_md["pipeline_version"] != vc.PIPELINE_VERSION
+    assert vc.pipeline_version_for("trim+peak") == vc.PIPELINE_VERSION + "/trim+peak"
+
+
+def test_the_stage_shapes_a_run_that_froze_the_entrance_and_the_sfx(tmp_path):
+    """The stage reads the run's frozen features (cards' ONE reader): `entrance` trims, `sfx` raises — and says so on
+    the asset (`voice_shape`), which the server accepts."""
+    rate = tm.SAMPLE_RATE
+
+    def run(lines, *, voice, speed, out_dir, heartbeat=None, timeout=None):
+        sound = [3000] * int(0.5 * rate)
+        _wav(Path(out_dir) / "n.wav", [0] * int(0.4 * rate) + sound)
+        per_line = [(tm.proportional(line.split(), 0.4, 0.9), 0.9) for line in lines[:1]]
+        words = tm.as_table(tm.assemble(lines[:1], per_line))
+        return vc.Narration(Path(out_dir) / "n.wav", words, 0.9, speed, 1)
+
+    api = _Api()
+    script = {**SCRIPT, "video_features": ["entrance", "sfx"]}
+    vc.stage_voice(api, {"id": "run-1"}, {"script": script}, skip=_Skip, uploader=lambda *a, **k: None,
+                   hasher=lambda b: "f" * 64, runner=run, encoder=lambda wav, out: (b"m4a", 0.55))
+    (reg,) = [f for k, f in api.calls if k == "register"]
+    md = reg["metadata"]
+    assert md["voice_shape"] == "trim+peak" and md["pipeline_version"] == vc.PIPELINE_VERSION + "/trim+peak"
+    assert md["words"][0]["s"] == pytest.approx(vc.LEAD_KEEP_SECONDS, abs=0.002)
+    sch.AssetRegisterRequest(kind="audio", ext="m4a", sha256="f" * 64, bytes=3, duration_seconds=0.55, metadata=md)
+    # a run without them: the v2 narration, no shape key
+    api2 = _Api()
+    vc.stage_voice(api2, {"id": "run-1"}, {"script": SCRIPT}, skip=_Skip, uploader=lambda *a, **k: None,
+                   hasher=lambda b: "f" * 64, runner=run, encoder=lambda wav, out: (b"m4a", 0.9))
+    (reg2,) = [f for k, f in api2.calls if k == "register"]
+    assert "voice_shape" not in reg2["metadata"] and reg2["metadata"]["words"][0]["s"] == pytest.approx(0.4)
+    assert reg2["metadata"]["pipeline_version"] == vc.PIPELINE_VERSION        # v2's audio, byte for byte

@@ -136,7 +136,9 @@ from app.schemas.marketing import (
     WORKER_CAPABILITY_THEME_ANGLES,
     WORKER_CAPABILITY_VIDEO_V2,
     WORKER_CAPABILITY_VIDEO_V3,
+    WORKER_CAPABILITY_VIDEO_V4,
     VIDEO_V3_FEATURES,
+    VIDEO_V4_FEATURES,
     WORKER_LAYOUTS_2B,
     WORKER_LAYOUTS_FEATURE,
     image_post_problem,
@@ -879,6 +881,15 @@ def worker_video_fields(output: Dict[str, Any], sent: Mapping[str, Any], *,
                            "without %s (today's video: an older worker re-claimed a run a newer one froze)", run_id,
                            WORKER_CAPABILITY_VIDEO_V3, ",".join(stripped))
             features = [f for f in features if f not in VIDEO_V3_FEATURES]
+    # 2026-12-05: the entrance and the SFX — only a video_v4 holder knows them (an older worker reads an unknown
+    # feature as NONE and would lose every other feature with it)
+    if capabilities is not None and WORKER_CAPABILITY_VIDEO_V4 not in capabilities:
+        stripped = [f for f in features if f in VIDEO_V4_FEATURES]
+        if stripped:
+            logger.warning("marketing script run_id=%s: the run's holder did not declare %s — its read-back is sent "
+                           "without %s (an older worker re-claimed a run a newer one froze)", run_id,
+                           WORKER_CAPABILITY_VIDEO_V4, ",".join(stripped))
+            features = [f for f in features if f not in VIDEO_V4_FEATURES]
     if VIDEO_FEATURE_HOOK_CARD in features and hook_card_text(output) is None:
         logger.error("marketing script run_id=%s: hook_card is frozen but the accepted hook %s — the worker is "
                      "not sent it (today's opening)", run_id, hook_card_problem(output))
@@ -1314,6 +1325,69 @@ def parse_video_features(raw: Any) -> Tuple[str, ...]:
         logger.error("marketing script: MARKETING_VIDEO_FEATURES ignored unknown feature(s) %s",
                      ",".join(t[:24] for t in unknown[:10]))
     return tuple(f for f in VIDEO_FEATURES if f in tokens)
+
+
+def parse_series_skip_platforms(raw: Any) -> Dict[str, FrozenSet[str]]:
+    """MARKETING_SERIES_SKIP_PLATFORMS as {series: platforms it does not post to} (2026-12-05). `series:platform`
+    pairs, comma-separated, case- and space-insensitive. A pair that names no series (`selection.SERIES_BY_ID`) or
+    no platform (`post_copy.PLATFORMS`), or is not a pair, is DROPPED and logged at ERROR (bounded) — a typo can only
+    leave a platform ON, never fail a write. A non-string or an empty value = {} (today). Pure but for logging."""
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return {}
+    if not isinstance(raw, str):
+        logger.error("MARKETING_SERIES_SKIP_PLATFORMS: not a string (%s) — no platform skipped", type(raw).__name__)
+        return {}
+    out: Dict[str, Set[str]] = {}
+    bad: List[str] = []
+    for token in raw.split(","):
+        t = token.strip().lower()
+        if not t:
+            continue
+        series, sep, platform = t.partition(":")
+        series, platform = series.strip(), platform.strip()
+        if not sep or series not in selection.SERIES_BY_ID or platform not in post_copy.PLATFORMS:
+            bad.append(t[:40])
+            continue
+        out.setdefault(series, set()).add(platform)
+    if bad:
+        logger.error("MARKETING_SERIES_SKIP_PLATFORMS: ignored %d pair(s) that name no series:platform %s",
+                     len(bad), ",".join(bad[:10]))
+    return {k: frozenset(v) for k, v in out.items()}
+
+
+def series_skip_platforms_setting() -> Dict[str, FrozenSet[str]]:
+    """MARKETING_SERIES_SKIP_PLATFORMS, read when called — at WRITE time."""
+    return parse_series_skip_platforms(settings.MARKETING_SERIES_SKIP_PLATFORMS)
+
+
+def skip_series_platforms(package: Dict[str, Any], skip: Mapping[str, FrozenSet[str]], *,
+                          run_id: Optional[str] = None) -> Dict[str, Any]:
+    """`package` without the posts of the platforms its series skips (`parse_series_skip_platforms`), those platforms
+    frozen as `skipped_outlets` (sorted — `news_templates.revalidate` drops exactly them from its re-composition), or
+    `package` itself when nothing applies — a lesson, a series with no entry, or a series none of whose posts are
+    listed. The captions stay (create_posts re-checks the posts that remain against them; `text_outlets` needs only a
+    caption).
+    A drop that would leave fewer than news_templates.NEWS_MIN_OUTLETS posts is NOT made (WARNING): the day posts as
+    today rather than failing `too_few_outlets` at create_posts. Pure but for logging; never raises for a dict."""
+    if package.get("authorship") != TEMPLATE_AUTHORSHIP:
+        return package
+    series = package.get("series")
+    drop = skip.get(series) if isinstance(series, str) else None
+    posts = package.get("posts") if isinstance(package.get("posts"), dict) else {}
+    gone = sorted(p for p in posts if drop and p in drop)
+    if not gone:
+        return package
+    kept = {p: v for p, v in posts.items() if p not in gone}
+    if len(kept) < news_templates.NEWS_MIN_OUTLETS:
+        logger.warning("marketing script: MARKETING_SERIES_SKIP_PLATFORMS would leave %s with %d outlet(s) "
+                       "(minimum %d) run_id=%s — posting everywhere as today", series, len(kept),
+                       news_templates.NEWS_MIN_OUTLETS, run_id)
+        return package
+    logger.info("marketing script: %s skips %s (MARKETING_SERIES_SKIP_PLATFORMS) run_id=%s — posting to %s",
+                series, ",".join(gone), run_id, ",".join(sorted(kept)))
+    # the skip is FROZEN beside the posts (news_templates.SKIPPED_OUTLETS_KEY): `revalidate` takes exactly these outlets
+    # out of its own re-composition, so the stored output still equals the template's (review 2026-12-05)
+    return {**package, "posts": kept, news_templates.SKIPPED_OUTLETS_KEY: gone}
 
 
 def video_features_setting() -> Tuple[str, ...]:
@@ -4092,6 +4166,9 @@ class MarketingScriptService:
         image_posts = bool(image_posts)
         x_images = bool(settings.MARKETING_X_IMAGES)
         platforms = image_platforms_setting()
+        # 2026-12-05: the platforms the day's series does not post to (MARKETING_SERIES_SKIP_PLATFORMS) leave the
+        # package FIRST, so every decision below — formats, pictures, extras — sees only the outlets that post
+        package = skip_series_platforms(package, series_skip_platforms_setting(), run_id=run_id)
         template = package.get("authorship") == TEMPLATE_AUTHORSHIP
         video_wanted = tuple(f for f in video_features_setting()
                              if f in (TEMPLATE_VIDEO_FEATURES if template else LESSON_VIDEO_FEATURES))
@@ -4223,6 +4300,14 @@ class MarketingScriptService:
                            "(deploy the video_v3 marketing worker)", ",".join(v3), run_id,
                            str(run.get("worker_version") or "")[:64], WORKER_CAPABILITY_VIDEO_V3)
             can = tuple(f for f in can if f not in VIDEO_V3_FEATURES)
+        v4 = [f for f in can if f in VIDEO_V4_FEATURES]
+        if v4 and WORKER_CAPABILITY_VIDEO_V4 not in declared:
+            # 2026-12-05: the entrance and the SFX are drawn only by a worker that declared video_v4
+            logger.warning("marketing script: MARKETING_VIDEO_FEATURES lists %s, but the worker holding run_id=%s "
+                           "(worker_version=%r) did not declare %r on its claim — none of them this run (deploy the "
+                           "video_v4 marketing worker)", ",".join(v4), run_id,
+                           str(run.get("worker_version") or "")[:64], WORKER_CAPABILITY_VIDEO_V4)
+            can = tuple(f for f in can if f not in VIDEO_V4_FEATURES)
         if VIDEO_FEATURE_BUILD_UP in can:
             missing = [c for c in (WORKER_CAPABILITY_NEWS_TEMPLATES, WORKER_CAPABILITY_LOOK_V23) if c not in declared]
             if missing:

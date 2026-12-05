@@ -281,11 +281,17 @@ WORKER_CAPABILITY_LOOK_V23 = "look_v23"
 WORKER_CAPABILITY_THEME_ANGLES = "theme_angles"
 WORKER_CAPABILITY_VIDEO_V3 = "video_v3"
 WORKER_CAPABILITY_BUILD_UP_BARS = "build_up_bars"
+#: "video_v4" (2026-12-05 — owner: "do first 2 second fix", "sound effects yes"): this worker draws VIDEO_V4_FEATURES
+#: (`entrance`, `sfx`). The eleventh, appended LAST; a web names either feature only to a holder declaring it
+#: (`script_service._holder_video_features`, `worker_video_fields` strips them otherwise — an older worker reads an
+#: unknown feature as NONE and would lose every other feature with it). NEVER required.
+WORKER_CAPABILITY_VIDEO_V4 = "video_v4"
 WORKER_CAPABILITIES: Tuple[str, ...] = (WORKER_CAPABILITY_POST_IMAGE, WORKER_CAPABILITY_NEWS_TEMPLATES,
                                         WORKER_CAPABILITY_LAYOUTS_2B, WORKER_CAPABILITY_VIDEO_V2,
                                         WORKER_CAPABILITY_LAYOUT_FEATURE, WORKER_CAPABILITY_POST_ART,
                                         WORKER_CAPABILITY_LOOK_V23, WORKER_CAPABILITY_THEME_ANGLES,
-                                        WORKER_CAPABILITY_VIDEO_V3, WORKER_CAPABILITY_BUILD_UP_BARS)
+                                        WORKER_CAPABILITY_VIDEO_V3, WORKER_CAPABILITY_BUILD_UP_BARS,
+                                        WORKER_CAPABILITY_VIDEO_V4)
 #: The template image layouts only a WORKER_CAPABILITY_LAYOUTS_2B worker draws (template_onscreen.LAYOUTS
 #: members; pinned ⊆ template_onscreen.SHIPPED_LAYOUTS and the worker's cards.SHIPPED_LAYOUTS by the tests).
 WORKER_LAYOUTS_2B: Tuple[str, ...] = ("pair", "grid")
@@ -632,15 +638,30 @@ VIDEO_FEATURE_DATA_CARD = "data_card"
 VIDEO_FEATURE_PUSH_IN = "push_in"
 VIDEO_FEATURE_BUILD_UP = "build_up"
 VIDEO_FEATURE_SHORT_END = "short_end"
+#:   entrance  — (2026-12-05, owner: "do first 2 second fix") EVERY video (both kinds): card 0's body slides in from
+#:               the right over the first half second (its header — the brand row, the kicker, the title with the
+#:               company's name — and its footer on screen, still, from frame 0), the push-in carried by the same
+#:               frames, and the narration's leading silence cut so the first word is heard at once. Draws no new
+#:               string (a band is a crop of the finished card, moved sideways); every band is home before the pinned
+#:               cover frame (500 ms).
+#:   sfx       — (2026-12-05, owner: "sound effects yes/no: yes") EVERY video: code-generated, unpitched sound effects
+#:               (a whoosh as it opens, a swish per card change, a thud on the end card — no sample, no music) mixed
+#:               ~18 dB under the narration, which is raised to a fixed peak.
+VIDEO_FEATURE_ENTRANCE = "entrance"
+VIDEO_FEATURE_SFX = "sfx"
 VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN,
-                                   VIDEO_FEATURE_BUILD_UP, VIDEO_FEATURE_SHORT_END)
+                                   VIDEO_FEATURE_BUILD_UP, VIDEO_FEATURE_SHORT_END, VIDEO_FEATURE_ENTRANCE,
+                                   VIDEO_FEATURE_SFX)
 #: Which features a script of each kind may carry: a template already opens on its code-owned opening
 #: card (so no hook card), and only a template has an `image_spec` to draw as a data card, or a list cover to build up.
-LESSON_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_SHORT_END)
+LESSON_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_SHORT_END,
+                                          VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX)
 TEMPLATE_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_BUILD_UP,
-                                            VIDEO_FEATURE_SHORT_END)
+                                            VIDEO_FEATURE_SHORT_END, VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX)
 #: The features only a WORKER_CAPABILITY_VIDEO_V3 holder draws (news-v26).
 VIDEO_V3_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_BUILD_UP, VIDEO_FEATURE_SHORT_END)
+#: The features only a WORKER_CAPABILITY_VIDEO_V4 holder draws (2026-12-05).
+VIDEO_V4_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX)
 #: The template series whose video may build up (owner: "13F posts first (Recommended)" — other list posts later): the
 #: 13F LIST build-up (news-v26: the cover's rows, one per line, checked against the opening card) and, news-v27
 #: (owner 2026-12-04), the Money Map BARS build-up (the picture's three panels, one per line, checked against the

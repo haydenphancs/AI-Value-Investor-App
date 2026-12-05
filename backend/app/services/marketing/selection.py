@@ -154,6 +154,12 @@ TEMPLATES: Sequence[Template] = (
     ),
 )
 TEMPLATES_BY_ID = {t.id: t for t in TEMPLATES}
+#: Templates out of the rotation (owner 2026-12-05, "retiring checklist and re-routing earnings and question_hook: do
+#: what you need to … the goal is the have more users view and follow"; the Oct 3 - Dec 5 metrics: checklist's median
+#: video reach 9, question_hook's 18, myth_vs_fact's 28 with the best lesson follows). They stay in TEMPLATES —
+#: stored `marketing_scripts.template_id`s name them for good — but `choose_template` never picks one again, unless
+#: nothing else fits the kind (never: myth_vs_fact fits every lesson kind).
+RETIRED_TEMPLATE_IDS: FrozenSet[str] = frozenset({"checklist", "question_hook"})
 
 
 @dataclass(frozen=True)
@@ -290,8 +296,12 @@ def choose_template(kind: str, ordinal: int, allowed: Optional[Sequence[str]] = 
     """The template for a `kind` item on posting day `ordinal`. `allowed` (drop 2: the weekly
     lesson's `LESSON_TEMPLATE_IDS` while a news class is on) narrows the rotation to those ids; when
     it leaves nothing eligible for `kind`, the full eligible list is used (logged WARNING) — a
-    lesson always gets a template that fits its kind. An unknown kind has none (IndexError)."""
+    lesson always gets a template that fits its kind. A RETIRED_TEMPLATE_IDS template is never picked while another
+    fits the kind (2026-12-05). An unknown kind has none (IndexError)."""
     eligible = [t.id for t in TEMPLATES if kind in t.kinds]
+    active = [tid for tid in eligible if tid not in RETIRED_TEMPLATE_IDS]
+    if active:
+        eligible = active
     if allowed is not None:
         wanted = {allowed} if isinstance(allowed, str) else set(allowed)
         narrowed = [tid for tid in eligible if tid in wanted]
@@ -339,8 +349,9 @@ SKIP = "skip"
 CHAIN_TERMINALS: FrozenSet[str] = frozenset({LESSON, SKIP})
 #: The `source_ref` prefixes of a lesson (pinned == content_pool.MONEY_MOVES / JOURNEY).
 LESSON_KINDS: Tuple[str, ...] = ("money_moves", "journey")
-#: The weekly lesson's templates while a news class is on (plan §3: myth-vs-fact / question-hook).
-LESSON_TEMPLATE_IDS: Tuple[str, ...] = ("myth_vs_fact", "question_hook")
+#: The weekly lesson's templates while a news class is on (plan §3: myth-vs-fact / question-hook; question-hook retired
+#: 2026-12-05 — RETIRED_TEMPLATE_IDS).
+LESSON_TEMPLATE_IDS: Tuple[str, ...] = ("myth_vs_fact",)
 
 
 @dataclass(frozen=True)

@@ -9729,6 +9729,64 @@ new worker capability, and the owner previews the videos before the deploy.
   build-up. Owner call still open, as for the 13F: the TikTok / Instagram cover pinned at 0.5 s is now frame 1 (the
   revenue card alone).
 
+### 12.28 The first two seconds: the entrance and the sound effects (owner decisions 2026-12-05)
+
+Worker and web built 2026-12-05 (no migration, no `TEMPLATE_VERSION` change; the worker's render/v10 and
+`VIDEO_RENDER_VERSION` …/entr15/sfx1/v4; `voice.PIPELINE_VERSION` unchanged, a shaped narration's stored
+`pipeline_version` is `PIPELINE_VERSION/<shape>`); nothing deployed. The owner, after the
+metrics read of 2026-12-05 (most views are lost in the first two seconds: a still card under ~0.4 s of silence): "do
+first 2 second fix" and "sound effects yes/no: yes" — "the goal is the have more users view and follow".
+
+- **`entrance` (motion from frame 0).** Card 0's BODY bands (its rows, figures and chips) slide in from the right by
+  `motion.ENTRANCE_DX` (96 px), eased, staggered, all done by frame `ENTRANCE_FRAMES` (15 = 0.5 s); the header (brand,
+  kicker, title — the company name) and the footer are on screen, still, from frame 0. Only what the card itself draws moves: each band (a row's panel and its text) is
+  pasted through a mask taken from its difference with the card's own page background (`cards.draw_card_image(...,
+  with_background=True)`), fading in as it slides, so nothing is drawn that the final card does not draw. A card
+  whose text would reach the frame's edge, carries art, a label or a logo plate, or is a brand card gets NO entrance
+  (`motion.bands` → []) and plays as today. With `push_in` the zoom runs in Pillow over the same frames (eased out,
+  45 frames) and ffmpeg's zoompan is skipped. The frames go to the one ffmpeg call as an image2 sequence padded by
+  `tpad=stop_mode=clone`; the Upload-Post cover pinned at 0.5 s is the first frame after the entrance (the whole card).
+- **`sfx` (code-generated, unpitched).** A whoosh as the video opens, a swish at each later card's start (exactly on
+  its crossfade), a thud when the short end card lands (`marketing/sfx.py`): seeded noise, one-pole filters and an
+  envelope, pure stdlib — no sample file, no oscillator, no melody, so rules §5's "no music" holds and no platform's
+  music matcher can claim it (`test_the_sfx_are_noise_only_never_a_tone_a_sample_or_music`). Each effect peaks at
+  −20 dBFS (open −17, end −16) — ~16 dB under the narration's ~−4 dBFS per channel (−1 mono, upmixed −3 dB; the open
+  ~13, the end ~12) — mixed UNDER the narration by `amix` with `normalize=0` (bookworm's ffmpeg 5.1.9 has
+  it); the bed's bytes are the same on every host (pinned by sha).
+- **The voice's shape.** With `entrance` the voiced stage trims Kokoro's leading silence to 0.05 s (`voice.lead_cut`,
+  words and line timings moved back with it) so the first word starts with the motion; with `sfx` it raises the
+  narration's peak to −1 dBFS (at most +12 dB) so the effects sit under it. The shape ("trim" / "peak" / "trim+peak")
+  is part of the voiced asset's reuse key and metadata (`voice_shape`); with neither feature the narration is byte for
+  byte today's.
+- **Frozen and sent only to a worker that draws it.** Both are `MARKETING_VIDEO_FEATURES` tokens frozen at write time
+  for every kind (lesson and template), only for a holder that declared the ELEVENTH capability `video_v4`
+  (`script_service._holder_video_features`); the read-back strips them from any other holder (`worker_video_fields`,
+  WARNING). With neither frozen the ffmpeg argv is byte for byte v3's. A render that fails WITH an effect renders once
+  more without the effects (`render.FALLBACK_FEATURES`, metadata `effects_fallback`) — never a lost day.
+- **Deploy and rollback.** Worker FIRST, then the web, then — in the morning ET, never between a lane's hour and its
+  `media_ready` — add `,entrance,sfx` to `MARKETING_VIDEO_FEATURES`. Rollback: remove the two tokens (the next day's
+  write freezes today's video); roll the worker back only after the day's `media_ready` on both lanes.
+- **The post note names only what was drawn.** `run_service.video_features_note` drops `entrance` / `sfx` unless the
+  stored asset says it drew them (`entrance_frames` / `sfx_events` a positive int, the feature not in
+  `effects_fallback`), so a fallback render is never credited with motion it did not carry.
+- **Lessons are myth_vs_fact only** (same decision, "retiring checklist … and question_hook: do what you need"; the
+  2026-12-05 read: checklist median reach 9, question_hook 18 against myth_vs_fact 28). `selection.RETIRED_TEMPLATE_IDS`
+  (`checklist`, `question_hook`) leave `choose_template`'s eligible list — a pool left with none of the live ones falls
+  back to all eligible, never to no lesson — and `LESSON_TEMPLATE_IDS = ("myth_vs_fact",)`. The templates and their
+  validators stay, so an older stored script still revalidates.
+- **A series can skip platforms** (`MARKETING_SERIES_SKIP_PLATFORMS`, default empty = today; `series:platform` pairs,
+  comma-separated, a bad pair logged at ERROR and ignored). Plan: `earnings:instagram,earnings:youtube` (earnings
+  median video reach 18, n=53; it stays on Facebook, LinkedIn, TikTok and the rest). Template series only;
+  `script_service.skip_series_platforms` runs inside `_frozen_output` and never cuts a post below
+  `news_templates.NEWS_MIN_OUTLETS` (WARNING, package unchanged). What it dropped is FROZEN in the output as
+  `skipped_outlets` (a sorted, distinct, non-empty subset of `post_copy.PLATFORMS`, else a provenance violation), and
+  `news_templates.revalidate` drops those outlets from its own recomposition before comparing `posts` — without that
+  the stored output fails `field_mismatch` and the whole series stops posting. An output without the key revalidates
+  as before (no `TEMPLATE_VERSION` bump). **Rollback:** set the switch back to empty, THEN roll the web back below this
+  release only after every run written while it was on has passed `create_posts` (that day's `media_ready` on both
+  lanes) — the switch changes only later writes, and the older web refuses any STORED output that carries
+  `skipped_outlets` (`field_mismatch` → `template_refused`: the whole day's post, not only the skipped outlets).
+
 ## Appendix A: Where things live
 
 ### iOS
@@ -9909,6 +9967,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-03 | news-v26, worker slice (not deployed): the `video_v3` worker (the ninth capability) narrates the planned narration (the 13F build-up's lines when its cover draws, then the store line LAST, cut before any speed-up), fences its narration against the read-back, draws one frame per row step timed one per line and the short end card with a shapes-drawn download icon from the store line, and declares its timeline (§12.26) | The owner, 2026-11-28 (§12.26); DESIGN_REVIEW_1 R1-1…R1-13 and DESIGN_REVIEW_2 M2, M5, M6 (the voice and the render from ONE reader; decide before narrating; cut the store line before speeding up) | A raw-block narration beside a checked-block render (two readers); plain frames under row lines when the cover is known undrawable before narrating; regrouping the build-up's frames when a line is short; speeding the whole narration up to keep the store line; an emoji or a font glyph for the download icon |
 | 2026-12-03 | news-v26, slice 4 (not deployed): a LIVE day's YouTube description store line and automatic first comment say "Download Caydex on the App Store." — ONE constant with the end card's live line (`post_copy.DOWNLOAD_LINE`, `store_line`); pre-order keeps "Search …", prelaunch none; the outlet still sends a pre-deploy "Search …" comment (§12.26) | The owner, 2026-12-03: "change the YouTube description and first comment too" | A TEMPLATE_VERSION bump (a news-v25 output is already refused `template_changed`; news-v26 is unreleased); refusing a pre-deploy lesson or a pre-deploy "Search …" comment (both are still true and would quietly lose a post or a comment); a second spelling of the live line; loosening the body scan's "download" |
 | 2026-12-04 | Updates Insights MOVE cards (§9b.10a) name a cause at another company or in the stock's industry when the cited item itself says it affects the stock (same `company` tag); the prompt and repair notes show the headline / first-point shape; a "market" answer with no market item offered gets the one repair; a company cause with no cited item naming the stock is refused in code (`cause_untied`); the display name drops the FMP share-class tail (owner: "Yes, when articles tie it (Recommended)", writer model "Measure, then I set it (Recommended)") | CRWV −12% on 2026-12-04 (reports that its largest customer, OpenAI, was missing revenue targets) got "No news yet explains CoreWeave Inc. Class A Common Stock's move": the production writer (2.5 Flash-Lite) proposed the cause but led with "…'s shares fall on …", the price guard refused it and the repair returned the same headline; 3.8 Flash answered "none" because the prompt banned "another company's story"; 3.5 Flash-Lite answered "market" (refused, no repair). Replays after the change (FMP news only, 3 samples): CRWV 12-04, NVDA 12-04 and ORCL 10-28 written with a judged cause on every model measured; PLUG 11-25 (a reversal) and CRWV 11-23 at 10:33 ET (only a sector price recap in the FMP corpus) stay "none" | A new `related` kind (every reader of the tag — widget, chat, materiality, an installed build — would need it); a code-composed headline rewrite of "shares fall on X" (fragile grammar); changing the default writer model in code (the owner sets `INSIGHT_JUMP_AI_MODEL`) |
+| 2026-12-05 | The first two seconds (§12.28): `entrance` (card 0's body slides in from frame 0 under a still header) and `sfx` (code-generated noise effects under the narration), both `MARKETING_VIDEO_FEATURES` tokens frozen for a `video_v4` holder (the eleventh capability); the narration's lead trimmed and its peak raised only while they are frozen | The owner, 2026-12-05: "do first 2 second fix", "sound effects yes/no: yes", "the goal is the have more users view and follow"; the 2026-12-05 metrics read (456 posts): videos lose most viewers in the opening still card and ~0.4 s of silence | A count-up of the figures (draws undeclared figures, video.py); sliding whole panels (draws boxes the card does not draw); licensed SFX samples or a music bed (rules §5, platform claims); ffmpeg-side motion (zoompan/overlay expressions differ between ffmpeg 5.1 and 9.1) |
 
 ---
 

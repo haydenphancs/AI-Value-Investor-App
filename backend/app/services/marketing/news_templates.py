@@ -7404,6 +7404,11 @@ def _validate_congress_wording(output: Mapping[str, Any], v: Callable[..., None]
 
 # ── revalidate (create_posts and the build's own re-check) ────────────────────
 
+#: 2026-12-05 (MARKETING_SERIES_SKIP_PLATFORMS, `script_service.skip_series_platforms`): the outlets the write froze
+#: OUT of a template's posts — a sorted list of distinct `post_copy.PLATFORMS`, an INPUT like `picture_outlets`.
+#: Absent (every output before it, and every day the switch names nothing) == none: the compare is byte for byte.
+SKIPPED_OUTLETS_KEY = "skipped_outlets"
+
 #: The fields `revalidate` re-composes and compares (everything compose writes but its inputs).
 COMPARED_FIELDS: Tuple[str, ...] = (
     "hook", "video_script", "cards", "opening_card", "carousel_slides", "captions", "posts",
@@ -7490,6 +7495,13 @@ def revalidate(output: Mapping[str, Any], *, fact_sheet: Mapping[str, Any], run_
         except NewsTemplateRefused as e:
             v("package", "recompose_refused", e.code)
             return out
+        skipped = output.get(SKIPPED_OUTLETS_KEY)
+        if skipped is not None:
+            if (not isinstance(skipped, list) or not skipped or not all(isinstance(p, str) for p in skipped)
+                    or skipped != sorted(set(skipped)) or not set(skipped) <= set(post_copy.PLATFORMS)):
+                v(SKIPPED_OUTLETS_KEY, "provenance", "the frozen skipped outlets are not sorted, distinct platforms")
+                return out
+            again = {**again, "posts": {p: x for p, x in again.get("posts", {}).items() if p not in skipped}}
         for key in COMPARED_FIELDS:
             if not _same(output.get(key), again.get(key)):
                 v(key, "field_mismatch", "differs from the template's own composition")

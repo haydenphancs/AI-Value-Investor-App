@@ -5418,8 +5418,10 @@ def test_phase3_the_claim_bound_is_sixteen_and_the_worker_still_fits_every_older
     with pytest.raises(ValidationError):
         schemas.RunClaimRequest.model_validate({**_CLAIM_BASE, "capabilities": ["post_image"] * 17})
     # news-v27 (2026-12-04): the tenth, `build_up_bars` (the Money Map build-up), still inside the same 16 bound
-    assert len(schemas.WORKER_CAPABILITIES) == 10 <= 16 and schemas.WORKER_CAPABILITIES[-1] == "build_up_bars"
-    assert schemas.WORKER_CAPABILITIES[-2] == "video_v3"
+    # and 2026-12-05 the eleventh, `video_v4` (the entrance and the sfx, §12.28), still inside it
+    assert len(schemas.WORKER_CAPABILITIES) == 11 <= 16 and schemas.WORKER_CAPABILITIES[-1] == "video_v4"
+    assert schemas.WORKER_CAPABILITIES[-2] == "build_up_bars"
+    assert schemas.WORKER_CAPABILITIES[-3] == "video_v3"
     import ast
     import pathlib
 
@@ -6491,10 +6493,12 @@ _B2_IMAGE_ONLY = ["FORM 4 · LAST WEEK", "GME", "Disclosed buying by its CEO", "
 
 def test_batch_2_constants_are_pinned():
     # news-v26 (owner decisions 2026-11-28) appended the 13F build-up (templates) and the short end card (both kinds)
-    assert schemas.VIDEO_FEATURES == ("hook_card", "data_card", "push_in", "build_up", "short_end")
-    assert schemas.LESSON_VIDEO_FEATURES == ("hook_card", "push_in", "short_end")
-    assert schemas.TEMPLATE_VIDEO_FEATURES == ("data_card", "push_in", "build_up", "short_end")
+    # 2026-12-05 (§12.28) appended the entrance and the sfx, both kinds, for a video_v4 holder
+    assert schemas.VIDEO_FEATURES == ("hook_card", "data_card", "push_in", "build_up", "short_end", "entrance", "sfx")
+    assert schemas.LESSON_VIDEO_FEATURES == ("hook_card", "push_in", "short_end", "entrance", "sfx")
+    assert schemas.TEMPLATE_VIDEO_FEATURES == ("data_card", "push_in", "build_up", "short_end", "entrance", "sfx")
     assert schemas.VIDEO_V3_FEATURES == ("build_up", "short_end")
+    assert schemas.VIDEO_V4_FEATURES == ("entrance", "sfx")
     # news-v27 (owner 2026-12-04): the Money Map builds up too — its BARS frames, drawn by a build_up_bars worker
     assert schemas.BUILD_UP_LIST_SERIES == ("thirteen_f", "thirteen_f_spotlight")
     assert schemas.BUILD_UP_BARS_SERIES == ("money_map",)
@@ -6533,9 +6537,10 @@ async def test_batch_2_adds_the_video_v2_capability_and_a_claim_records_it(svc):
     # append-only: 2026-11-15 added `layout_feature` (the spotlight series' `feature` picture) LAST, and 2026-11-16
     # `post_art` (workstream C, the per-post art) after it, then `look_v23` (the restyle) and `theme_angles` (news-v23
     # phase 3, the weekly theme post's angles), then `video_v3` (news-v26: the 13F build-up and the short end card),
-    # then `build_up_bars` (news-v27: the Money Map build-up)
+    # then `build_up_bars` (news-v27: the Money Map build-up), then `video_v4` (2026-12-05: the entrance and the sfx)
     assert schemas.WORKER_CAPABILITIES == ("post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature",
-                                           "post_art", "look_v23", "theme_angles", "video_v3", "build_up_bars")
+                                           "post_art", "look_v23", "theme_angles", "video_v3", "build_up_bars",
+                                           "video_v4")
     assert schemas.WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"
     assert schemas.WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
     req = schemas.RunClaimRequest.model_validate({**_CLAIM_BASE, "capabilities": list(schemas.WORKER_CAPABILITIES)})
@@ -11703,6 +11708,28 @@ def test_news_v26_the_video_timeline_metadata_is_typed(metadata, why):
 ])
 def test_news_v26_the_video_features_note_names_what_the_verified_video_showed(meta, expected):
     out = {schemas.VIDEO_FEATURES_KEY: ["build_up", "short_end"]}
+    asset = {"metadata": meta} if meta is not None else None
+    assert mrs.video_features_note(out, template=True, run_id="r", video_asset=asset) == expected
+
+
+@pytest.mark.parametrize("meta, expected", [
+    ({"entrance_frames": 15, "sfx_events": 4}, ["entrance", "push_in", "sfx"]),
+    ({"entrance_frames": 0, "sfx_events": 4}, ["push_in", "sfx"]),          # nothing of card 0 could move
+    ({"entrance_frames": 15, "sfx_events": 0}, ["entrance", "push_in"]),     # no effect fitted
+    ({"entrance_frames": 15, "sfx_events": 4, "effects_fallback": "push_in,entrance,sfx",
+      "push_in": False, "push_in_fallback": "RenderFailed: x"}, None),      # the second render left all three out
+    ({"entrance_frames": 15, "sfx_events": 4, "effects_fallback": "push_in,entrance,sfx"}, None),  # fallback alone
+    ({"entrance_frames": 15, "sfx_events": 4, "push_in": False}, ["entrance", "sfx"]),  # the video never pushed in
+    ({"entrance_frames": 15, "sfx_events": 4, "push_in": True}, ["entrance", "push_in", "sfx"]),
+    ({"entrance_frames": 15, "sfx_events": 4, "effects_fallback": "sfx"}, ["entrance", "push_in"]),
+    ({"entrance_frames": True, "sfx_events": "4"}, ["push_in"]),             # not counts: never named
+    ({}, ["push_in"]),
+    (None, ["entrance", "push_in", "sfx"]),                                  # no verified video: the frozen list
+])
+def test_the_video_features_note_names_an_entrance_and_sfx_only_when_the_video_drew_them(meta, expected):
+    """Review 2026-12-05: the note explains a video to the measure step — an entrance or SFX that never reached the
+    render (or that a fallback left out) is not credited with the video's views."""
+    out = {schemas.VIDEO_FEATURES_KEY: ["entrance", "push_in", "sfx"]}
     asset = {"metadata": meta} if meta is not None else None
     assert mrs.video_features_note(out, template=True, run_id="r", video_asset=asset) == expected
 

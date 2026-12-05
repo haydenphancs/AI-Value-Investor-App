@@ -51,7 +51,7 @@ import time
 import wave
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from marketing import timings as tm
 
@@ -85,6 +85,16 @@ HEARTBEAT_SECONDS = 60
 ENCODE_TIMEOUT_SECONDS = 120
 PROBE_TIMEOUT_SECONDS = 30
 OUTPUT_SAMPLE_RATE = 48000
+#: 2026-12-05 (owner: "do first 2 second fix") — the voice's SHAPE, frozen with the run's video features and part of
+#: the reuse key (`voice_shape`): with `entrance` the narration's leading silence (Kokoro's ~0.4 s before the first
+#: word) is cut to LEAD_KEEP_SECONDS, so the first word is heard as the video opens; with `sfx` the whole narration is
+#: scaled to peak at PEAK_DBFS (it peaked near −9 dBFS, ~−26 LUFS — quiet next to the platforms' other videos, and the
+#: sound effects are levelled against it), never by more than MAX_GAIN_DB. A run with neither keeps v2's audio.
+LEAD_KEEP_SECONDS = 0.05
+#: |sample| at or above this (−40 dBFS) is sound: the leading silence ends at the first one.
+LEAD_SILENCE_LEVEL = 0.01
+PEAK_DBFS = -1.0
+MAX_GAIN_DB = 12.0
 
 
 class VoiceOOM(RuntimeError):
@@ -301,14 +311,102 @@ def clamp_to_duration(words: List[dict], duration: float) -> List[dict]:
     return out
 
 
-def _reusable(listing: Dict[str, Any], sha: str, voice: str) -> Optional[str]:
+def pipeline_version_for(shape: str) -> str:
+    """The `pipeline_version` a narration of `shape` is registered under: PIPELINE_VERSION itself for "" (byte for
+    byte v2's), PIPELINE_VERSION + "/" + shape for a shaped one — so a worker from before 2026-12-05, whose reuse check
+    compares PIPELINE_VERSION alone, never reuses a trimmed or raised narration (review 2026-12-05: a re-claim by an
+    older worker renders today's video and must get today's audio)."""
+    return f"{PIPELINE_VERSION}/{shape}" if shape else PIPELINE_VERSION
+
+
+def _reusable(listing: Dict[str, Any], sha: str, voice: str, shape: str = "") -> Optional[str]:
     for a in listing.get("assets") or []:
         md = a.get("metadata") or {}
         if (a.get("kind") == "audio" and a.get("status") == "ready" and md.get("script_sha256") == sha
-                and md.get("pipeline_version") == PIPELINE_VERSION and md.get("voice") == voice
-                and md.get("words")):
+                and md.get("pipeline_version") == pipeline_version_for(shape) and md.get("voice") == voice
+                and (md.get("voice_shape") or "") == shape and md.get("words")):
             return a.get("id")
     return None
+
+
+def voice_shape(features: Sequence[str]) -> str:
+    """The narration's shape for the run's frozen video features: "" (v2's audio), "trim", "peak" or "trim+peak"."""
+    parts = [name for name, feature in (("trim", "entrance"), ("peak", "sfx")) if feature in features]
+    return "+".join(parts)
+
+
+def lead_cut(samples: Sequence[int], sample_rate: int, first_word_start: Optional[float]) -> int:
+    """How many samples of leading silence to cut from 16-bit `samples`: up to LEAD_KEEP_SECONDS before the first one
+    at or above LEAD_SILENCE_LEVEL — never past the first word's start less LEAD_KEEP_SECONDS (a soft first consonant
+    under the level is never cut), never negative. PURE."""
+    level = int(LEAD_SILENCE_LEVEL * 32767)
+    first = next((i for i, v in enumerate(samples) if abs(v) >= level), None)
+    if first is None:
+        return 0
+    keep = int(round(LEAD_KEEP_SECONDS * sample_rate))
+    cut = max(0, first - keep)
+    if first_word_start is not None:
+        cut = min(cut, max(0, int(math.floor((float(first_word_start) - LEAD_KEEP_SECONDS) * sample_rate))))
+    return cut
+
+
+def peak_gain(samples: Sequence[int]) -> float:
+    """The linear gain that brings 16-bit `samples` to PEAK_DBFS, at most MAX_GAIN_DB up (and never down: a narration
+    already past it is left as it is). PURE."""
+    top = max((abs(v) for v in samples), default=0)
+    if top <= 0:
+        return 1.0
+    want = 10.0 ** (PEAK_DBFS / 20.0) * 32767.0
+    return max(1.0, min(want / top, 10.0 ** (MAX_GAIN_DB / 20.0)))
+
+
+def shape_narration(narration: "Narration", shape: str) -> "Narration":
+    """`narration` reshaped for `shape` (`voice_shape`), its WAV rewritten in place: "trim" cuts the leading silence
+    (`lead_cut`) and moves every word, the first line's timing and the duration back by it; "peak" scales every sample
+    by `peak_gain` (rounded, clamped). "" returns it unchanged. The words keep their order and stay inside the audio."""
+    if not shape:
+        return narration
+    import array as _array
+
+    with wave.open(str(narration.wav_path), "rb") as w:
+        if w.getsampwidth() != 2 or w.getnchannels() != 1:
+            raise VoiceFailed(f"narration WAV is not 16-bit mono ({w.getsampwidth()} bytes, {w.getnchannels()} ch)")
+        rate = w.getframerate()
+        pcm = _array.array("h", w.readframes(w.getnframes()))
+    if sys.byteorder != "little":
+        pcm.byteswap()
+    cut = 0
+    if "trim" in shape.split("+"):
+        first = min((float(x["s"]) for x in narration.words), default=None)
+        cut = lead_cut(pcm, rate, first)
+        if cut:
+            del pcm[:cut]
+    gain = 1.0
+    if "peak" in shape.split("+"):
+        gain = peak_gain(pcm)
+        if gain != 1.0:
+            pcm = _array.array("h", (max(-32768, min(32767, int(round(v * gain)))) for v in pcm))
+    out = _array.array("h", pcm)
+    if sys.byteorder != "little":
+        out.byteswap()
+    with wave.open(str(narration.wav_path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(out.tobytes())
+    shift = cut / float(rate)
+    duration = len(pcm) / float(rate)
+    words = [{**x, "s": round(max(0.0, float(x["s"]) - shift), 3), "e": round(max(0.0, float(x["e"]) - shift), 3)}
+             for x in narration.words]
+    per_line = narration.per_line
+    if cut and per_line:
+        timed0, d0 = per_line[0]
+        per_line = ((tuple((t[0], max(0.0, t[1] - shift), max(0.0, t[2] - shift)) for t in timed0), d0 - shift),) \
+            + tuple(per_line[1:])
+    logger.info("narration shaped %s: lead cut %.3fs, gain %.2f dB, duration %.3fs → %.3fs", shape, shift,
+                20.0 * math.log10(gain), narration.duration, duration)
+    return Narration(narration.wav_path, words, duration, narration.speed, narration.exact_lines,
+                     lines=narration.lines, per_line=per_line)
 
 
 def worst_case_seconds(upload_timeout: float) -> float:
@@ -516,7 +614,10 @@ def stage_voice(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *,
     voice = os.environ.get("MARKETING_TTS_VOICE", DEFAULT_VOICE).strip() or DEFAULT_VOICE
     speed = min(max(env_float("MARKETING_TTS_SPEED", 1.0), 0.8), MAX_SPEED)
     sha = script_sha256(script, lines)
-    reuse = _reusable(api.list_assets(run["id"]), sha, voice)
+    from marketing import cards
+
+    shape = voice_shape(cards.video_features(script))
+    reuse = _reusable(api.list_assets(run["id"]), sha, voice, shape)
     if reuse:
         logger.info("narration REUSED asset=%s (same script, pipeline and voice)", reuse)
         return {"voice_asset_id": reuse}
@@ -543,13 +644,16 @@ def stage_voice(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *,
         except NarrationTooLong as e:
             logger.warning("narration too long run_id=%s: %s — skipping the day", run["id"], e)
             raise SkipRun("narration_too_long") from e
+        narration = shape_narration(narration, shape)
         data, duration = encoder(narration.wav_path, workdir / "narration.m4a")
         words = clamp_to_duration(narration.words, duration)
         metadata = {"words": words, "script_sha256": sha,
-                    "pipeline_version": PIPELINE_VERSION, "voice": voice,
+                    "pipeline_version": pipeline_version_for(shape), "voice": voice,
                     "speed": narration.speed, "seed": SEED, "sample_rate": OUTPUT_SAMPLE_RATE,
                     "lines": len(lines) - (1 if plan.end_voice is not None and not spoke_end else 0),
                     "exact_lines": narration.exact_lines}
+        if shape:
+            metadata["voice_shape"] = shape
         if plan.build_up or plan.end_voice is not None:
             # news-v26: what this narration is (diagnostics only — the server checks its words against the accepted
             # script either way). Never the VIDEO's own declaration keys (build_up / end_line): the server refuses

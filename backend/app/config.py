@@ -2103,7 +2103,21 @@ class Settings(BaseSettings):
     # first (a look change), then the web, then the tokens one at a time in the morning ET. The last screen's
     # "Download Caydex on the App Store" (owner 2026-12-03, in place of "Search …" on a live day) needs no token: the
     # read-back names it to every `video_v3` holder (script_service.end_card_cta), short_end or not.
+    # 2026-12-05 (owner: "do first 2 second fix", "sound effects yes"): entrance (card 0's body slides in over the
+    # first half second; the narration's leading silence cut) and sfx (code-generated sound effects under the
+    # narration, the narration raised to a fixed peak), each only for a holder that declared `video_v4` — the WORKER
+    # deploys first, then the web, then the tokens in the morning ET.
     MARKETING_VIDEO_FEATURES: str = ""
+
+    # 2026-12-05 (owner: "retiring checklist and re-routing earnings and question_hook: do what you need to … the goal
+    # is the have more users view and follow"): the platforms a SERIES does not post to, as `series:platform` pairs,
+    # comma-separated (e.g. "earnings:instagram,earnings:youtube" — the plan: earnings stays on Facebook, LinkedIn,
+    # TikTok and the text outlets, off Instagram and YouTube). Read at WRITE time (script_service._frozen_output): a
+    # listed platform's post is left out of the stored output, so the worker never renders or posts for it and
+    # create_posts never records it. A pair naming an unknown series or platform is dropped and logged at ERROR; a drop
+    # that would leave a template under its minimum outlets (news_templates.NEWS_MIN_OUTLETS) is not made (WARNING).
+    # Empty (the default) = every series posts everywhere it does today. Lessons are never touched.
+    MARKETING_SERIES_SKIP_PLATFORMS: str = ""
 
     @field_validator("MARKETING_VIDEO_FEATURES", mode="before")
     @classmethod
@@ -2114,7 +2128,7 @@ class Settings(BaseSettings):
         — the fail-closed side)."""
         import logging
 
-        known = ("hook_card", "data_card", "push_in", "build_up", "short_end")
+        known = ("hook_card", "data_card", "push_in", "build_up", "short_end", "entrance", "sfx")
         if not isinstance(value, str):
             logging.getLogger(__name__).error(
                 "MARKETING_VIDEO_FEATURES: not a string (%s) — no video feature", type(value).__name__)

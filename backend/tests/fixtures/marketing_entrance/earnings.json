@@ -1,0 +1,235 @@
+{
+ "hook": "2 companies reported quarterly results against analyst estimates.",
+ "video_script": [
+  "Tailspin Toys reported $1.42 a share against an estimate of $1.30, and revenue of $1.28 billion against $1.25 billion.",
+  "Northwind Traders: negative $0.05 a share against negative $0.12; revenue $551.9 million against $543.6 million.",
+  "Each estimate is the analyst consensus; a reported figure can be on a different basis from the official accounts.",
+  "An analyst estimate is the average figure analysts published before the report."
+ ],
+ "cards": [
+  {
+   "title": "Tailspin Toys",
+   "body": "EPS $1.42 vs an estimate of $1.30 · revenue $1.28B vs $1.25B"
+  },
+  {
+   "title": "Northwind Traders",
+   "body": "EPS −$0.05 vs an estimate of −$0.12 · revenue $551.9M vs $543.6M"
+  },
+  {
+   "title": "About the figures",
+   "body": "The consensus basis can differ from the official accounts"
+  },
+  {
+   "title": "The estimate",
+   "body": "The average analyst figure published before the report"
+  }
+ ],
+ "carousel_slides": [],
+ "disclaimer_card": "Educational, impersonal information — not investment advice. Jan 14, 2027",
+ "outlets": [
+  "bluesky",
+  "facebook",
+  "instagram",
+  "linkedin",
+  "threads",
+  "tiktok",
+  "x",
+  "youtube"
+ ],
+ "post_formats": {
+  "bluesky": "image",
+  "facebook": "image",
+  "instagram": "video",
+  "linkedin": "image",
+  "threads": "image",
+  "tiktok": "video",
+  "x": "text",
+  "youtube": "video"
+ },
+ "image_post": {
+  "title": "Reported vs analyst estimates",
+  "paragraphs": [
+   "The image compares reported results with analyst estimates for 2 companies: EPS and revenue, each beside its estimate and the gap as a percentage of the estimate.",
+   "Tailspin Toys, EPS $1.42 vs an estimate of $1.30, revenue $1.28B vs $1.25B; Northwind Traders, EPS -$0.05 vs an estimate of -$0.12, revenue $551.9M vs $543.6M.",
+   "Source: company results and analyst consensus. Reported Jan 10–12, 2027."
+  ]
+ },
+ "image_footer": "Not investment advice · Source: company results and analyst consensus",
+ "content_class": "F",
+ "authorship": "template",
+ "series": "earnings",
+ "video_layout": "per_line",
+ "opening_card": {
+  "kicker": "EARNINGS VS ESTIMATES",
+  "logos": [
+   "ZQTT"
+  ],
+  "headline": "Reported vs analyst estimates",
+  "list": {
+   "columns": [
+    "Estimate",
+    "Reported",
+    "Surprise"
+   ],
+   "rows": [
+    {
+     "logo": "ZQTT",
+     "chip": "ZQTT",
+     "cells": [
+      "Tailspin Toys"
+     ],
+     "table": [
+      {
+       "cells": [
+        "EPS",
+        "$1.30",
+        "$1.42",
+        "+9.2%"
+       ]
+      },
+      {
+       "cells": [
+        "Revenue",
+        "$1.25B",
+        "$1.28B",
+        "+2.7%"
+       ]
+      }
+     ]
+    },
+    {
+     "logo": "ZQNW",
+     "chip": "ZQNW",
+     "cells": [
+      "Northwind Traders"
+     ],
+     "table": [
+      {
+       "cells": [
+        "EPS",
+        "−$0.12",
+        "−$0.05",
+        "+58.3%"
+       ]
+      },
+      {
+       "cells": [
+        "Revenue",
+        "$543.6M",
+        "$551.9M",
+        "+1.5%"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "image_spec": {
+  "layout": "rows",
+  "version": 1,
+  "kicker": "EARNINGS VS ESTIMATES",
+  "title": "Reported vs analyst estimates",
+  "subtitle": "Reported Jan 10–12, 2027",
+  "sections": [
+   {
+    "columns": [
+     "Estimate",
+     "Reported",
+     "Surprise"
+    ],
+    "rows": [
+     {
+      "logo": "ZQTT",
+      "chip": "ZQTT",
+      "cells": [
+       "Tailspin Toys"
+      ],
+      "table": [
+       {
+        "cells": [
+         "EPS",
+         "$1.30",
+         "$1.42",
+         "+9.2%"
+        ]
+       },
+       {
+        "cells": [
+         "Revenue",
+         "$1.25B",
+         "$1.28B",
+         "+2.7%"
+        ]
+       }
+      ]
+     },
+     {
+      "logo": "ZQNW",
+      "chip": "ZQNW",
+      "cells": [
+       "Northwind Traders"
+      ],
+      "table": [
+       {
+        "cells": [
+         "EPS",
+         "−$0.12",
+         "−$0.05",
+         "+58.3%"
+        ]
+       },
+       {
+        "cells": [
+         "Revenue",
+         "$543.6M",
+         "$551.9M",
+         "+1.5%"
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "notes": [
+   "The estimate is the analyst consensus; its basis can differ from the official accounts."
+  ],
+  "footer": "Not investment advice · Source: company results and analyst consensus"
+ },
+ "logos": [
+  {
+   "key": "ZQTT",
+   "name": "Tailspin Toys",
+   "url": null,
+   "sha256": null,
+   "bytes": null,
+   "width": null,
+   "height": null
+  },
+  {
+   "key": "ZQNW",
+   "name": "Northwind Traders",
+   "url": null,
+   "sha256": null,
+   "bytes": null,
+   "width": null,
+   "height": null
+  }
+ ],
+ "art": null,
+ "look": "news-v23",
+ "video_features": [
+  "push_in",
+  "short_end"
+ ],
+ "end_card_cta": "Download Caydex on the App Store",
+ "data_card_slot": null,
+ "build_up": null,
+ "end_card": {
+  "note": "Educational, impersonal information — not investment advice.",
+  "date": "Jan 14, 2027",
+  "voice": "Download Caydex on the App Store.",
+  "icon": true
+ }
+}

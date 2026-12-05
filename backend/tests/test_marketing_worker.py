@@ -1402,8 +1402,8 @@ def test_the_worker_readme_maps_every_module_and_names_every_capability(m):
     rows = {match.group(1): match.group(2) for match in re.finditer(r"^\| `([^`|]+)` \| (.*) \|$", text, flags=re.M)}
     assert "main.py" in rows and "cards.py" in rows                     # anti-vacuity: the table parses
     declared = ", ".join(f"`{cap}`" for cap in m.BackendClient.WORKER_CAPABILITIES)
-    # news-v26 (2026-11-28): nine — `video_v3` appended last
-    assert len(m.BackendClient.WORKER_CAPABILITIES) == 9 and f"({declared}" in rows["main.py"]
+    # news-v26 (2026-11-28): nine — `video_v3` appended last; news-v27 (2026-12-04): ten — `build_up_bars` last
+    assert len(m.BackendClient.WORKER_CAPABILITIES) == 10 and f"({declared}" in rows["main.py"]
     modules = sorted(p.name for p in _PKG.glob("*.py") if p.name != "__init__.py")
     assert {"look.py", "card_layouts.py", "theme_art.py"} <= set(modules)
     assert [name for name in modules if name not in rows] == []
@@ -2320,7 +2320,7 @@ def test_the_worker_mirrors_the_servers_image_contract():
     # data card's slot, the push-in fallback); v6 (2026-11-15): the `feature` image + the per-post art, bumped once;
     # v7 (news-v23, 2026-11-19): the approved look (cards/v6), the series in the template keys; v8 (news-v26,
     # 2026-11-28): the narration fence, the 13F build-up's frames and timeline, the short end card at the store line
-    assert rd.RENDER_STAGE_VERSION == "render/v8"
+    assert rd.RENDER_STAGE_VERSION == "render/v9"
     from marketing import logos
 
     from marketing import art
@@ -2623,20 +2623,23 @@ def test_every_claim_declares_the_post_image_capability_the_server_accepts(m, mo
     # 2026-11-16 (workstream C): this worker image draws the per-post art, so it declares `post_art` — appended LAST on
     # both sides, the two tuples equal again (test_the_worker_declares_post_art_only_because_it_draws_the_art).
     # news-v26 (2026-11-28): `video_v3` (the 13F build-up and the short end card) appended LAST — the NINTH, which only
-    # a 16-bound claim web (live since news-v23 phase 3) takes (test_the_worker_declares_video_v3_*)
+    # a 16-bound claim web (live since news-v23 phase 3) takes (test_the_worker_declares_video_v3_*); news-v27
+    # (2026-12-04): `build_up_bars` (the Money Map build-up) appended LAST — the TENTH
+    # (test_news_v27_the_worker_declares_build_up_bars_only_because_it_draws_the_money_map_build_up)
     assert m.BackendClient.WORKER_CAPABILITIES == WORKER_CAPABILITIES == (
         "post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature", "post_art", "look_v23",
-        "theme_angles", "video_v3")
+        "theme_angles", "video_v3", "build_up_bars")
     be = FakeBackend()
     _wire(m, monkeypatch, be)
     assert m.main() == 0
     (body,) = be.claim_bodies
     assert body["capabilities"] == ["post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature",
-                                    "post_art", "look_v23", "theme_angles", "video_v3"]
+                                    "post_art", "look_v23", "theme_angles", "video_v3", "build_up_bars"]
     with caplog.at_level(logging.WARNING):
-        assert RunClaimRequest.model_validate(body).capabilities == ["layout_feature", "layouts_2b", "look_v23",
-                                                                     "news_templates", "post_art", "post_image",
-                                                                     "theme_angles", "video_v2", "video_v3"]
+        assert RunClaimRequest.model_validate(body).capabilities == ["build_up_bars", "layout_feature", "layouts_2b",
+                                                                     "look_v23", "news_templates", "post_art",
+                                                                     "post_image", "theme_angles", "video_v2",
+                                                                     "video_v3"]
     assert not [r for r in caplog.records if "does not know" in r.getMessage()]
 
 
@@ -2659,10 +2662,10 @@ def test_the_worker_declares_layout_feature_only_because_its_cards_draw_the_feat
     from marketing import cards, news_layouts
 
     assert WORKER_CAPABILITY_LAYOUT_FEATURE in m.BackendClient.WORKER_CAPABILITIES
-    # appended last when it shipped; `post_art` (workstream C), `look_v23`, `theme_angles` and `video_v3` (news-v26)
-    # came after it
-    assert m.BackendClient.WORKER_CAPABILITIES[-5:] == (WORKER_CAPABILITY_LAYOUT_FEATURE, "post_art", "look_v23",
-                                                        "theme_angles", "video_v3")
+    # appended last when it shipped; `post_art` (workstream C), `look_v23`, `theme_angles`, `video_v3` (news-v26) and
+    # `build_up_bars` (news-v27) came after it
+    assert m.BackendClient.WORKER_CAPABILITIES[-6:] == (WORKER_CAPABILITY_LAYOUT_FEATURE, "post_art", "look_v23",
+                                                        "theme_angles", "video_v3", "build_up_bars")
     assert set(WORKER_LAYOUTS_FEATURE) <= set(cards.SHIPPED_LAYOUTS) == set(news_layouts._LAYOUTS)
     assert not set(WORKER_LAYOUTS_FEATURE) & set(cards.DATA_CARD_LAYOUTS)
 
@@ -2676,7 +2679,8 @@ def test_the_worker_declares_theme_angles_only_because_it_draws_the_ranked_layou
     from app.services.marketing import template_onscreen as tos
     from marketing import cards, news_layouts, theme_art
 
-    assert WORKER_CAPABILITY_THEME_ANGLES == "theme_angles" == m.BackendClient.WORKER_CAPABILITIES[-2]   # video_v3 last
+    # video_v3 (news-v26), then build_up_bars (news-v27), after it
+    assert WORKER_CAPABILITY_THEME_ANGLES == "theme_angles" == m.BackendClient.WORKER_CAPABILITIES[-3]
     # 2026-11-20: the theme's last three angles draw under the same capability (they ship in the same release)
     assert WORKER_LAYOUTS_THEME == ("ranked", "figures", "ledger", "tally")
     assert all(layout_capabilities(lay) == (WORKER_CAPABILITY_THEME_ANGLES,) for lay in WORKER_LAYOUTS_THEME)
@@ -3253,7 +3257,7 @@ def test_a_template_day_draws_logos_once_and_declares_only_what_the_server_allow
                | set(PICTURE_BRAND_TEXT))                                   # news-v23: the brand row's word
     assert set(img_md["onscreen_text"]) <= allowed and script["image_footer"] in img_md["onscreen_text"]
     assert not ({script["image_post"]["title"], *script["image_post"]["paragraphs"]} & set(img_md["onscreen_text"]))
-    assert img_md["image_layout"] == "rows" and img_md["card_version"] == cards.CARD_RENDER_VERSION == "cards/v7"
+    assert img_md["image_layout"] == "rows" and img_md["card_version"] == cards.CARD_RENDER_VERSION == "cards/v8"
     assert img_md["logos"] == [[e["key"], e["sha256"]] for e in script["logos"]]      # both drawn as logos
     # the video: brand text ∪ card titles/bodies ∪ disclaimer ∪ opening strings, disclaimer required
     vid_md = video["metadata"]
@@ -3307,8 +3311,8 @@ def test_the_worker_declares_post_art_only_because_it_draws_the_art(m):
     from marketing import art, cards, news_layouts
     from marketing import render as rd
 
-    # look_v23, then theme_angles (news-v23 phase 3) and video_v3 (news-v26), after it
-    assert m.BackendClient.WORKER_CAPABILITIES[-4] == WORKER_CAPABILITY_POST_ART == "post_art"
+    # look_v23, then theme_angles (news-v23 phase 3), video_v3 (news-v26) and build_up_bars (news-v27), after it
+    assert m.BackendClient.WORKER_CAPABILITIES[-5] == WORKER_CAPABILITY_POST_ART == "post_art"
     assert callable(art.resolve_art) and callable(rd._art_image) and callable(cards.art_tile)
     assert cards.ART_LABEL == tos.ART_LABEL
     assert news_layouts.ART_LAYOUTS == WORKER_LAYOUTS_FEATURE == ("feature",)
@@ -3815,7 +3819,7 @@ def test_a_lesson_day_draws_its_frozen_hook_card_and_push_in_and_declares_both(m
     assert cards.LEGACY_CTA not in md["onscreen_text"]
     assert set(md["onscreen_text"]) <= _lesson_allowed(script)
     assert md["video_features"] == ["hook_card", "push_in"]
-    assert md["card_kinds"] == ["hook", "text", "text", "disclaimer"] and md["render_version"] == "render/v8"
+    assert md["card_kinds"] == ["hook", "text", "text", "disclaimer"] and md["render_version"] == "render/v9"
     assert md["push_in"] is True and "push_in_fallback" not in md and md["data_card_slot"] is None
     for reg in be.registered:
         AssetRegisterRequest.model_validate(reg)
@@ -4570,8 +4574,9 @@ def test_the_worker_declares_video_v3_only_because_it_draws_both(m):
     from marketing import cards, video, voice
     from marketing import render as rd
 
-    assert m.BackendClient.WORKER_CAPABILITIES[-1] == WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
-    assert len(m.BackendClient.WORKER_CAPABILITIES) == 9
+    # the ninth; news-v27's build_up_bars (the tenth) after it
+    assert m.BackendClient.WORKER_CAPABILITIES[-2] == WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
+    assert len(m.BackendClient.WORKER_CAPABILITIES) == 10
     assert set(VIDEO_V3_FEATURES) <= set(cards.VIDEO_FEATURES) and cards.BUILD_UP_SERIES == BUILD_UP_SERIES
     assert {"frame", "end"} <= set(cards.KINDS)
     for fn in (cards.build_up, cards.end_card, cards.narration_plan, video.build_up_timeline, video.end_card_tail,
@@ -4675,3 +4680,85 @@ def test_production_features_a_writer_sized_lesson_opens_on_its_hook_and_ends_on
     for reg in be.registered:
         AssetRegisterRequest.model_validate(reg)
     assert be.run["status"] == "media_ready"
+
+
+# ── news-v27 (owner 2026-12-04): the Money Map build-up — `build_up_bars` ───────────────────────────────────────────
+
+
+def test_news_v27_the_worker_declares_build_up_bars_only_because_it_draws_the_money_map_build_up(m):
+    """`build_up_bars` is a promise about THIS image: the web freezes a Money Map build-up only for a holder that
+    declared it, so the worker must read a Money Map's block (`cards.build_up` → `cards.build_up_problem_for`), build
+    its cover from the picture's own spec (`news_layouts.bars_cover_image`) and cut its three frames
+    (`news_layouts.cover_frame`) — appended LAST (the tenth, inside the claim's 16), never required, after video_v3
+    (the feature it rides on)."""
+    from app.schemas.marketing import (BUILD_UP_BARS_SERIES, RunClaimRequest, WORKER_CAPABILITY_BUILD_UP_BARS,
+                                       WORKER_CAPABILITY_VIDEO_V3)
+    from marketing import cards, news_layouts
+
+    caps = m.BackendClient.WORKER_CAPABILITIES
+    assert caps[-1] == WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"
+    assert caps.index(WORKER_CAPABILITY_VIDEO_V3) < caps.index(WORKER_CAPABILITY_BUILD_UP_BARS)
+    assert len(caps) == 10 <= 16 and len(set(caps)) == len(caps)
+    assert RunClaimRequest.model_validate({"run_date": "2026-12-04", "worker_version": "t", "dry_run": True,
+                                           "claim_nonce": "a" * 32, "capabilities": list(caps)}
+                                          ).capabilities == sorted(caps)
+    assert cards.BUILD_UP_BARS_SERIES == BUILD_UP_BARS_SERIES and set(BUILD_UP_BARS_SERIES) <= set(
+        cards.BUILD_UP_SERIES)
+    assert news_layouts.BARS_PANELS == len(cards.MONEY_MAP_BUILD_UP_ROWS)
+    for fn in (cards.build_up_problem_for, cards.money_map_build_up_problem, news_layouts.bars_cover_image,
+               news_layouts.bars_build_up_problem, news_layouts.cover_frame):
+        assert callable(fn)
+
+
+@pytest.mark.parametrize("name", ["costco_money_map", "rivian_money_map"])
+def test_news_v27_a_money_map_whose_frames_cannot_be_timed_keeps_its_whole_picture_and_the_server_accepts(name,
+                                                                                                         monkeypatch,
+                                                                                                         caplog):
+    """Review 2026-12-04: a Money Map line too short for its frame — never regrouped, never the plain opening card
+    (it draws none of the figures the build-up voice speaks): the WHOLE picture (every panel) under every line, timed
+    as ONE card (no `build_up_rows`), declared `build_up_fallback` "no_fit" — and the server's own fence and allow-list
+    accept exactly what it drew (the panels are allowed on a declared build-up video)."""
+    import test_marketing_cards as TC
+    import test_marketing_news_templates as NT
+    from app.schemas.marketing import VIDEO_BRAND_TEXT
+    from app.services.marketing import news_templates as T
+    from app.services.marketing import post_copy
+    from app.services.marketing import run_service as mrs
+    from app.services.marketing import template_onscreen as tos
+    from marketing import cards, timings, video
+    from marketing import render as rd
+
+    script = TC._mm_readback(name)
+    plan = cards.narration_plan(script, font_path=TC.FONT, layout_engine="basic")
+    assert plan.build_up and len(plan.lines) == 5                               # hook, three panels, the store line
+    seconds = [2.5, 2.5, 2.5, 2.5, 2.0]
+    # a frame shorter than the floor (a Money Map's lines are long: the per-word minimum keeps each above 1.2 s, so
+    # the floor is raised here — the path is what is tested, not the threshold)
+    monkeypatch.setattr(video, "MIN_SEGMENT_SECONDS", 4.0)
+    words = timings.as_table(timings.assemble(list(plan.lines), [(timings.proportional(line.split(), 0.0, d), d)
+                                                                 for line, d in zip(plan.lines, seconds)]))
+    d = sum(seconds) + 4 * timings.LINE_PAUSE_SECONDS
+    with caplog.at_level(logging.ERROR):
+        vp = rd.plan_video(script, words, narration_seconds=d, table=cards.logo_table(script), font=TC.FONT,
+                           engine="basic", report={})
+    assert [s.kind for s in vp.specs] == ["frame", "end"] and vp.specs[0].image is not None
+    assert vp.specs[0].image.reveal == 3                                        # the whole picture
+    assert vp.declarations() == {"build_up": True, "build_up_fallback": "no_fit", "end_line": True}
+    assert vp.opening == {"end_line": 4} and vp.timeline == {"build_up_rows": None, "end_line": 4}
+    assert any("the whole picture under every line" in r.getMessage() for r in caplog.records)
+    # the server: its fence over the declared timeline, then its allow-list for a declared Money Map build-up
+    (_n, factory, run_date), = [s for s in NT.SAMPLES if s[0] == name]
+    out = T.compose(factory(), run_date=run_date, store_state="live", allow_x_url=False)
+    out.update(logos=script["logos"], video_features=list(script["video_features"]),
+               end_card=post_copy.end_card(run_date, "live"))
+    drawn = list(dict.fromkeys(t for s in vp.specs for t in cards.onscreen_strings(s)))
+    md = {**vp.declarations(), "onscreen_text": drawn}
+    mrs.MarketingRunService._check_declared_timeline("r-v27", {"id": "r-v27", "run_date": run_date.isoformat()}, out,
+                                                     md, {"words": words}, drawn, out["opening_card"])
+    end = mrs.end_card_block(out, run_date)
+    allowed = (set(VIDEO_BRAND_TEXT) | {c[k] for c in out["cards"] for k in ("title", "body")}
+               | {out["disclaimer_card"], out["image_footer"], end["note"], end["date"]}
+               | set(tos.opening_strings(out["opening_card"], out["logos"]))
+               | set(mrs.build_up_frame_strings(out)))
+    assert set(drawn) <= allowed, set(drawn) - allowed
+    assert set(mrs.build_up_frame_strings(out)) <= set(drawn)                   # every figure the voice names

@@ -111,6 +111,7 @@ from app.schemas.marketing import (
     TEMPLATE_AUTHORSHIP,
     TEMPLATE_VIDEO_FEATURES,
     THREADS_VIDEO_CAPTION_MAX_BYTES,
+    BUILD_UP_BARS_SERIES,
     BUILD_UP_SERIES,
     END_CARD_KEY,
     VIDEO_DOWNLOAD_CTA,
@@ -125,6 +126,7 @@ from app.schemas.marketing import (
     VIDEO_LAYOUT_PER_LINE,
     VIDEO_LEGACY_CTA,
     VIDEO_POSTS_KEY,
+    WORKER_CAPABILITY_BUILD_UP_BARS,
     WORKER_CAPABILITY_LAYOUT_FEATURE,
     WORKER_CAPABILITY_LAYOUTS_2B,
     WORKER_CAPABILITY_LOOK_V23,
@@ -855,7 +857,9 @@ def worker_video_fields(output: Dict[str, Any], sent: Mapping[str, Any], *,
 
     news-v26 (owner decisions 2026-11-28): `build_up` — the frozen 13F build-up block, re-checked against the opening
     card this read-back SENDS (`run_service.build_up_block(output, sent["opening_card"])`, DESIGN_REVIEW_2 M1: a look
-    strip can remove the list it reveals; a missing or malformed block is dropped, never a KeyError) — and `end_card`
+    strip can remove the list it reveals; a missing or malformed block is dropped, never a KeyError; news-v27: a Money
+    Map block against the `image_spec` it sends, and only for a holder that declared WORKER_CAPABILITY_BUILD_UP_BARS —
+    any other holder is sent today's video, WARNING) — and `end_card`
     — the frozen short end card (`run_service.end_card_block`: the code-owned block for the output's own day and
     store state) — each set exactly when its feature is sent, else None (a drop logged ERROR). For a holder that did
     not declare WORKER_CAPABILITY_VIDEO_V3 (`capabilities` given and without it: an older worker re-claiming a run a
@@ -894,12 +898,28 @@ def worker_video_fields(output: Dict[str, Any], sent: Mapping[str, Any], *,
                          run_id, str(sent.get("series"))[:40])
             features.remove(VIDEO_FEATURE_DATA_CARD)
     build_up: Optional[Dict[str, Any]] = None
+    if (VIDEO_FEATURE_BUILD_UP in features and output.get("series") in BUILD_UP_BARS_SERIES
+            and capabilities is not None and WORKER_CAPABILITY_BUILD_UP_BARS not in capabilities):
+        # news-v27: a Money Map build-up is drawn only by a worker that declared build_up_bars — an older video_v3
+        # worker re-claiming a run a newer one froze would draw the 13F list frames' reader over a picture it cannot
+        # build up: it gets today's video
+        logger.warning("marketing script run_id=%s: the run's holder did not declare %s — its Money Map read-back is "
+                       "sent without build_up (today's video)", run_id, WORKER_CAPABILITY_BUILD_UP_BARS)
+        features.remove(VIDEO_FEATURE_BUILD_UP)
+    if (VIDEO_FEATURE_BUILD_UP in features and output.get("series") in BUILD_UP_BARS_SERIES
+            and sent.get("image_spec") is None):
+        # news-v27: a Money Map build-up draws the picture this read-back SENDS; a read-back that sends none (the
+        # stored image_spec failed its validation against the worker's logos or footer) cannot carry the frames —
+        # `build_up_block` would fall back to the STORED spec and send a block the worker cannot draw
+        logger.error("marketing script run_id=%s: build_up is frozen but this Money Map read-back sends no image_spec "
+                     "— the worker is not sent it (today's video)", run_id)
+        features.remove(VIDEO_FEATURE_BUILD_UP)
     if VIDEO_FEATURE_BUILD_UP in features:
-        build_up = build_up_block(output, sent.get("opening_card"))
+        build_up = build_up_block(output, sent.get("opening_card"), sent.get("image_spec"))
         if build_up is None:
             logger.error("marketing script run_id=%s: build_up is frozen but the stored block cannot be drawn over "
-                         "the opening card this read-back sends (series %s) — the worker is not sent it (today's "
-                         "video)", run_id, str(output.get("series"))[:40])
+                         "the opening card (a Money Map: the picture) this read-back sends (series %s) — the worker "
+                         "is not sent it (today's video)", run_id, str(output.get("series"))[:40])
             features.remove(VIDEO_FEATURE_BUILD_UP)
     end_card: Optional[Dict[str, Any]] = None
     if VIDEO_FEATURE_SHORT_END in features:
@@ -1318,9 +1338,10 @@ def freeze_video_features(output: Dict[str, Any], *, switch: Iterable[str], hold
 
     news-v26 (owner decisions 2026-11-28; `switch` is already cut to what the holder can draw —
     `_holder_video_features`: both need WORKER_CAPABILITY_VIDEO_V3): `build_up` is frozen only for a template of
-    BUILD_UP_SERIES (the two 13F series, owner: "13F posts first (Recommended)" — any other series leaves it out
-    with an INFO, never a WARNING every day: DESIGN_REVIEW_2 L7) whose stored block draws over its own cover
-    (`run_service.build_up_block`, else WARNING); beside it `push_in` is left out (a zoomed frame 1 then an
+    BUILD_UP_SERIES (the two 13F series, owner: "13F posts first (Recommended)", and — news-v27, owner 2026-12-04 —
+    the Money Map, profit and loss years; any other series leaves it out with an INFO, never a WARNING every day:
+    DESIGN_REVIEW_2 L7) whose stored block draws over its own cover or picture (`run_service.build_up_block`, else
+    WARNING; a Money Map's `switch` was cut for a holder without build_up_bars by `_holder_video_features`); beside it `push_in` is left out (a zoomed frame 1 then an
     unzoomed frame 2 would make every row jump) and so is `data_card` (a build-up draws no text card to replace),
     each with an INFO. `short_end` applies to every video, both kinds (owner: "Every video (Recommended)"); its
     block is written by `_frozen_output` beside it."""
@@ -1352,12 +1373,12 @@ def freeze_video_features(output: Dict[str, Any], *, switch: Iterable[str], hold
         series = output.get("series")
         if series not in BUILD_UP_SERIES:
             logger.info("marketing script run_id=%s: MARKETING_VIDEO_FEATURES lists build_up — a %s video never builds "
-                        "up (13F only)", run_id, str(series)[:40])
+                        "up (13F and Money Map only)", run_id, str(series)[:40])
             features.remove(VIDEO_FEATURE_BUILD_UP)
         elif build_up_block(output) is None:
             logger.warning("marketing script run_id=%s: MARKETING_VIDEO_FEATURES lists build_up, but the %s output "
-                           "carries no build-up block that draws over its cover (none composed: its narration did not "
-                           "fit) — no build-up this run, today's video", run_id, str(series)[:40])
+                           "carries no build-up block that draws over its cover or picture (none composed: its "
+                           "narration did not fit) — no build-up this run, today's video", run_id, str(series)[:40])
             features.remove(VIDEO_FEATURE_BUILD_UP)
     if VIDEO_FEATURE_BUILD_UP in features:
         for other in (VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_DATA_CARD):
@@ -4087,7 +4108,8 @@ class MarketingScriptService:
         video_can: Tuple[str, ...] = ()
         holder_v2 = False
         if video_wanted:
-            video_can = self._holder_video_features(run_id, gen_id, holder, video_wanted, image_layout=image_layout)
+            video_can = self._holder_video_features(run_id, gen_id, holder, video_wanted, image_layout=image_layout,
+                                                    series=package.get("series") if template else None)
             holder_v2 = bool(video_can)
         try:
             stored = freeze_post_formats(
@@ -4156,7 +4178,7 @@ class MarketingScriptService:
             return None, e
 
     def _holder_video_features(self, run_id: str, gen_id: str, holder: Any, wanted: Tuple[str, ...], *,
-                               image_layout: Any = None) -> Tuple[str, ...]:
+                               image_layout: Any = None, series: Any = None) -> Tuple[str, ...]:
         """The features of `wanted` the worker that holds `run_id` can draw, from its claim's declaration (the
         server-owned `metadata.worker_capabilities`, replaced by every claim that takes the run), read at
         write time from `holder` (`_read_holder`): every one needs WORKER_CAPABILITY_VIDEO_V2, and a
@@ -4165,7 +4187,8 @@ class MarketingScriptService:
         for a drop-2b layout, WORKER_CAPABILITY_LAYOUT_FEATURE for `feature` — which is never a data card anyway,
         `run_service.data_card_strings`), as the post image itself does (`_holder_image_block`). news-v26: `build_up`
         and `short_end` also need WORKER_CAPABILITY_VIDEO_V3, and `build_up` the list cover's news_templates + look_v23
-        (each loss logged WARNING, costing only those features). () — no video
+        — news-v27: a Money Map's (`series` in BUILD_UP_BARS_SERIES) also WORKER_CAPABILITY_BUILD_UP_BARS, the worker
+        that draws the picture's panels as frames (each loss logged WARNING, costing only those features). () — no video
         feature this run: the video stays
         today's, which every worker renders — when the holder lacks video_v2 or the run cannot be read; each
         loss logged WARNING naming the worker, or the read that failed (a ledger blip is never blamed on the
@@ -4208,6 +4231,13 @@ class MarketingScriptService:
                                str(run.get("worker_version") or "")[:64], WORKER_CAPABILITY_VIDEO_V3,
                                " + ".join(repr(c) for c in missing))
                 can = tuple(f for f in can if f != VIDEO_FEATURE_BUILD_UP)
+        if (VIDEO_FEATURE_BUILD_UP in can and series in BUILD_UP_BARS_SERIES
+                and WORKER_CAPABILITY_BUILD_UP_BARS not in declared):
+            logger.warning("marketing script: the worker holding run_id=%s (worker_version=%r) did not declare %r — it "
+                           "cannot draw the Money Map's panels as build-up frames; no build-up this run, today's video "
+                           "(deploy the build_up_bars marketing worker)", run_id,
+                           str(run.get("worker_version") or "")[:64], WORKER_CAPABILITY_BUILD_UP_BARS)
+            can = tuple(f for f in can if f != VIDEO_FEATURE_BUILD_UP)
         if VIDEO_FEATURE_DATA_CARD in can:
             needed = [WORKER_CAPABILITY_NEWS_TEMPLATES, *layout_capabilities(image_layout)]
             missing = [c for c in needed if c not in declared]

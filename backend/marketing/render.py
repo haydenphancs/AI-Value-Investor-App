@@ -172,7 +172,9 @@ RENDER_THREADS_MAX = 4
 #: (`cards.new_look`: whether the look's own strings are drawn).
 #: v8 (news-v26, 2026-11-28): the narration fence, the 13F build-up's frames and their one-frame-per-line timeline,
 #: the short end card and the end card starting at the spoken store line.
-RENDER_STAGE_VERSION = "render/v8"
+#: v9 (news-v27, 2026-12-04): the Money Map build-up's frames (cards/v8: the picture's three panels revealed one per
+#: narration line, the same `video.build_up_timeline` with rows [1, 2, 3]).
+RENDER_STAGE_VERSION = "render/v9"
 #: The values the server freezes into an accepted script's `post_formats` (mirrors
 #: app.schemas.marketing.FROZEN_POST_FORMATS; tests/test_marketing_worker.py pins them equal).
 FROZEN_FORMATS: Tuple[str, ...] = ("video", "image", "text")
@@ -665,7 +667,9 @@ def plan_video(script: Dict[str, Any], words: Sequence[Dict[str, Any]], *, narra
     except ValueError as e:
         # The server always supplies the disclaimer card; a script without one must not render.
         raise RenderInputError(f"run {run_id}: {e}") from e
-    frames_drawn = spoken_build_up and bool(specs) and specs[0].kind == "frame" and specs[0].image is not None
+    # a fallback is never timed as frames — even a Money Map's, whose ONE frame is its whole picture (news-v27)
+    frames_drawn = (spoken_build_up and bool(specs) and specs[0].kind == "frame" and specs[0].image is not None
+                    and rep_.get("build_up_fallback") is None)
     push_in = cards.VIDEO_FEATURE_PUSH_IN in features
     if push_in and spoken_build_up:
         logger.warning("render run_id=%s: push_in is frozen beside the build-up — not drawn (a zoomed frame 1 would "

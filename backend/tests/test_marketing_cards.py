@@ -227,7 +227,7 @@ def test_the_video_features_mirror_the_server():
     assert sch.VIDEO_FEATURES_KEY == "video_features"
     assert {"video_features", "end_card_cta", "build_up", "end_card"} <= set(sch.WorkerScript.model_fields)
     assert cards.KINDS == ("brand", "text", "stat", "disclaimer", "opening", "hook", "data", "frame", "end")
-    assert cards.HOOK_CARD_KINDS == ("opening", "hook") and cards.CARD_RENDER_VERSION == "cards/v7"
+    assert cards.HOOK_CARD_KINDS == ("opening", "hook") and cards.CARD_RENDER_VERSION == "cards/v8"
 
 
 def test_the_brand_row_and_lesson_mirrors_are_the_servers():
@@ -1125,7 +1125,7 @@ def test_the_post_image_constants_mirror_the_server():
     assert list(q) == sorted(set(q), reverse=True) and all(1 <= v <= 95 for v in q)
     # v4: Batch 2; v5 (2026-11-15): the `feature` image + the art (C); v6 (news-v23, 2026-11-19): the approved look
     # on every card and picture; v7 (news-v26, 2026-11-28): the build-up's frame cards and the short end card
-    assert cards.CARD_RENDER_VERSION == "cards/v7"
+    assert cards.CARD_RENDER_VERSION == "cards/v8"
 
 
 def test_image_for_script_reads_the_worker_script_verbatim():
@@ -1528,7 +1528,7 @@ def _red_logo(path: Path) -> str:
 
 
 def test_the_opening_kind_and_the_template_mirrors():
-    assert "opening" in cards.KINDS and cards.CARD_RENDER_VERSION == "cards/v7"
+    assert "opening" in cards.KINDS and cards.CARD_RENDER_VERSION == "cards/v8"
     assert cards.LAYOUTS == tos.LAYOUTS and cards.OPENING_KEYS == tos.OPENING_KEYS
     assert cards.MAX_OPENING_LOGOS == tos.MAX_OPENING_LOGOS == 2
     assert cards.TEMPLATE_AUTHORSHIP == sch.TEMPLATE_AUTHORSHIP and cards.VIDEO_LAYOUT_PER_LINE == sch.VIDEO_LAYOUT_PER_LINE
@@ -3115,7 +3115,8 @@ def _lesson_end(state: str = "live", **over):
 def test_news_v26_the_build_up_and_end_card_mirrors_are_the_servers():
     from marketing import preview
 
-    assert cards.BUILD_UP_SERIES == sch.BUILD_UP_SERIES == ("thirteen_f", "thirteen_f_spotlight")
+    # news-v27 (2026-12-04): the Money Map joined (BUILD_UP_BARS_SERIES) — test_news_v27_* below
+    assert cards.BUILD_UP_SERIES == sch.BUILD_UP_SERIES == ("thirteen_f", "thirteen_f_spotlight", "money_map")
     assert cards.BUILD_UP_FALLBACK_REASONS == sch.BUILD_UP_FALLBACK_REASONS
     assert cards.BUILD_UP_MAX_ROWS == tos.BUILD_UP_MAX_ROWS == _R26.THIRTEEN_F_COVER_ROWS == 3
     assert cards.BUILD_UP_MAX_LINES == tos.BUILD_UP_MAX_LINES and cards.BUILD_UP_BLOCK_KEYS == tos.BUILD_UP_BLOCK_KEYS
@@ -3750,3 +3751,173 @@ def test_news_v26_the_preview_splits_voice_and_render_across_two_hosts(monkeypat
         preview.main(["--demo-end", "live", "--voice-only", "--narration", str(voice_dir)])
     with pytest.raises(ValueError, match="no narration.m4a"):
         preview.read_narration(tmp_path / "nowhere")
+
+
+# ── news-v27 (owner 2026-12-04): the MONEY MAP build-up — profit AND loss years ──────────────────────────────────────
+#
+# "can you do how a company make money video just like the way we did for insider bough or portfolio which is show step
+# by step, top down"; "make the loss years as the new idea for profit year too". The worker's half: the mirrors of the
+# web's series split and bars check, the ONE reader (`cards.build_up`) dispatching per series, the cover
+# (`cards.build_up_cover`: the picture's own `image_spec`, `news_layouts.bars_cover_image`), three `frame` cards then
+# the end card, the narration plan, and the same fallbacks as the 13F's. Layout detail: test_marketing_news_layouts.py.
+
+
+def _mm_readback(name: str = "costco_money_map", *, features=("build_up", "short_end"), state: str = "live", **over):
+    """A Money Map read-back from a news-v27 web for a `build_up_bars` holder: the composed sample's keys, the frozen
+    features, the build-up block (sent as `build_up`), the end card, the CTA and the short footer."""
+    import test_marketing_news_templates as NT
+
+    (_n, factory, run_date), = [s for s in NT.SAMPLES if s[0] == name]
+    out = _T26.compose(factory(), run_date=run_date, store_state=state, allow_x_url=False)
+    entries = [{"key": r["key"], "name": r["name"], "url": None, "sha256": None} for r in out["logo_refs"]]
+    s = {k: out[k] for k in ("hook", "video_script", "cards", "disclaimer_card", "authorship", "content_class",
+                             "series", "video_layout", "opening_card", "image_spec", "image_footer")}
+    s.update(logos=entries, look=cards.LOOK, video_features=sorted(features), carousel_slides=[],
+             end_card_cta=_V26_CTA[state],
+             build_up=out[sch.BUILD_UP_KEY] if "build_up" in features else None,
+             end_card=post_copy.end_card(run_date, state) if "short_end" in features else None)
+    s.update(over)
+    return s
+
+
+def test_news_v27_the_money_map_build_up_mirrors_are_the_servers():
+    assert cards.BUILD_UP_LIST_SERIES == sch.BUILD_UP_LIST_SERIES == ("thirteen_f", "thirteen_f_spotlight")
+    assert cards.BUILD_UP_BARS_SERIES == sch.BUILD_UP_BARS_SERIES == ("money_map",)
+    assert cards.BUILD_UP_SERIES == cards.BUILD_UP_LIST_SERIES + cards.BUILD_UP_BARS_SERIES == sch.BUILD_UP_SERIES
+    assert cards.MONEY_MAP_BUILD_UP_ROWS == tos.MONEY_MAP_BUILD_UP_ROWS == (1, 2, 3)
+    assert sch.WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"
+
+
+def test_news_v27_the_workers_build_up_check_agrees_with_the_servers_per_series():
+    mm = _mm_readback()
+    loss = _mm_readback("rivian_money_map")
+    f13 = _f13_readback()
+    block, lblock, fblock = mm["build_up"], loss["build_up"], f13["build_up"]
+    cases = [
+        ("money_map", block, mm["opening_card"], mm["image_spec"]),
+        ("money_map", lblock, loss["opening_card"], loss["image_spec"]),
+        ("money_map", dict(block, rows=[1, 2, 2]), None, mm["image_spec"]),
+        ("money_map", dict(block, rows=[1, 2, True]), None, mm["image_spec"]),
+        ("money_map", dict(block, video_script=block["video_script"][:2], rows=[1, 2]), None, mm["image_spec"]),
+        ("money_map", dict(block, extra=1), None, mm["image_spec"]),
+        ("money_map", dict(block, hook=""), None, mm["image_spec"]),
+        ("money_map", block, None, {k: v for k, v in loss["image_spec"].items() if k != "costs"}),
+        ("money_map", block, None, dict(mm["image_spec"], costs=loss["image_spec"]["costs"])),
+        ("money_map", block, None, None),
+        ("thirteen_f_spotlight", fblock, f13["opening_card"], None),           # the 13F: exactly news-v26's check
+        ("earnings", block, None, mm["image_spec"]),
+        (None, block, None, mm["image_spec"]),
+    ]
+    verdicts = []
+    for series, b, card, spec in cases:
+        mine = cards.build_up_problem_for(series, b, card, spec)
+        theirs = tos.build_up_problem_for(series, b, card, spec)
+        assert (mine is None) is (theirs is None), (series, b, mine, theirs)
+        verdicts.append(mine is None)
+    # anti-vacuity: the two Money Maps and the 13F read; every malformed case is refused on both sides
+    assert verdicts == [True, True] + [False] * 8 + [True, False, False]
+    assert cards.build_up_problem_for("thirteen_f", fblock, f13["opening_card"], None) == cards.build_up_problem(
+        fblock, f13["opening_card"])
+
+
+@pytest.mark.parametrize("name", ["costco_money_map", "comcast_money_map", "rivian_money_map"])
+def test_news_v27_a_money_map_build_up_draws_three_frames_then_the_end_card(name):
+    script = _mm_readback(name)
+    block = cards.build_up(script)
+    assert block is not None and block.rows == (1, 2, 3) and block.frames == [1, 2, 3]
+    report: Dict = {}
+    specs = _cards(script, report=report, build_up=True)
+    assert [s.kind for s in specs] == ["frame", "frame", "frame", "end"] and report == {}
+    assert [s.image.reveal for s in specs[:-1]] == [1, 2, 3] and all(s.image.panels for s in specs[:-1])
+    declared = [set(cards.onscreen_strings(s)) for s in specs[:-1]]
+    assert declared[0] < declared[1] < declared[2]                             # each frame keeps the one before
+    # the server's allow-list for a video that DECLARES its build-up: its own readers, plus the picture's panels
+    panels = set(tos.money_map_frame_strings(script["image_spec"], script["logos"], 3))
+    allowed = _server_allowed(script) | panels | {script["end_card"]["note"], script["end_card"]["date"]}
+    assert set(_declared(specs)) <= allowed
+    assert declared[2] - {script["image_footer"], cards.BRAND_ROW_WORD} == panels   # frame 3 = the whole picture
+    spec = script["image_spec"]
+    if spec.get("costs") is not None:                                          # a loss year: the costs card's callout
+        assert set(spec["costs"]["callout"]) <= declared[2] - declared[1]
+    else:
+        assert spec["callout"] in declared[2] - declared[1]
+    # no text card, no data card, no opening card: the frames carry the video
+    assert not {"text", "data", "opening"} & {s.kind for s in specs}
+    for frame in specs[:-1]:
+        cards.render_card(frame, font_path=FONT, layout_engine="basic")      # each frame renders
+    # without the feature: today's Money Map video, untouched
+    today = _cards(dict(script, video_features=["short_end"], build_up=None))
+    assert today[0].kind == "opening" and not any(s.kind == "frame" for s in today)
+
+
+@pytest.mark.parametrize("state, voice", [("live", "Download Caydex on the App Store."), ("prelaunch", None)])
+def test_news_v27_the_plan_narrates_the_money_map_block_then_the_store_line(state, voice):
+    for name in ("costco_money_map", "rivian_money_map"):
+        script = _mm_readback(name, state=state)
+        plan = cards.narration_plan(script, font_path=FONT, layout_engine="basic")
+        block = script["build_up"]
+        assert plan.build_up and plan.build_up_skipped is None and plan.end_voice == voice
+        assert list(plan.lines) == [block["hook"], *block["video_script"], *([voice] if voice else [])]
+        assert ("build_up", voice is not None, plan.lines) in cards.narration_variants(script)
+
+
+def test_news_v27_a_money_map_whose_picture_cannot_be_drawn_falls_back_like_the_13f(caplog):
+    script = _mm_readback("rivian_money_map", image_footer=None)          # no footer (an older web's read-back)
+    report: Dict = {}
+    with caplog.at_level(logging.ERROR, logger="marketing.cards"):
+        specs = _cards(script, report=report, build_up=True)
+    assert [s.kind for s in specs] == ["frame", "end"] and specs[0].image is None
+    assert report["build_up_fallback"] == "no_fit"
+    assert any("plain opening card under every line" in r.getMessage() for r in caplog.records)
+    cards.layout_card(specs[0], font_path=FONT, layout_engine="basic")         # the plain frame lays out
+    plan = cards.narration_plan(script, font_path=FONT, layout_engine="basic")  # the voice stage never narrates it
+    assert not plan.build_up and plan.build_up_skipped == "no_fit"
+
+
+@pytest.mark.parametrize("name", ["costco_money_map", "rivian_money_map"])
+def test_news_v27_a_money_map_whose_frames_cannot_be_timed_keeps_the_whole_picture(name, caplog):
+    """Review 2026-12-04: the render's timeline cannot give each frame its line (`build_up_fallback` "no_fit"), but the
+    picture itself draws — the narration names the picture's figures (revenue, segments, the flow or the costs card,
+    the callout), so the WHOLE picture (frame 3, every panel) stays under every line, never the plain opening card that
+    draws almost none of them. Every figure string of the picture is on screen; the 13F keeps its plain card."""
+    from app.services.marketing import template_onscreen as tos
+
+    script = _mm_readback(name)
+    report: Dict = {}
+    with caplog.at_level(logging.ERROR, logger="marketing.cards"):
+        specs = _cards(script, report=report, build_up=True, build_up_fallback="no_fit")
+    assert [s.kind for s in specs] == ["frame", "end"] and specs[0].image is not None
+    assert specs[0].image.panels and specs[0].image.reveal == nl.BARS_PANELS
+    assert report["build_up_fallback"] == "no_fit"
+    assert any("the whole picture under every line" in r.getMessage() for r in caplog.records)
+    drawn = cards.onscreen_strings(specs[0])
+    whole = tos.money_map_frame_strings(script["image_spec"], script["logos"], 3)
+    assert set(whole) <= set(drawn) <= set(whole) | {script["image_footer"]} | set(sch.VIDEO_BRAND_TEXT)
+    cards.layout_card(specs[0], font_path=FONT, layout_engine="basic")         # the whole frame lays out
+    # the 13F's timing fallback is unchanged: its plain opening card
+    f13 = _cards(_f13_readback(), report={}, build_up=True, build_up_fallback="no_fit")
+    assert [s.kind for s in f13] == ["frame", "end"] and f13[0].image is None
+
+
+def test_news_v27_a_money_map_block_that_does_not_read_is_todays_video(caplog):
+    # (shape only, like the server's: what each line SAYS is news_templates' — a block is checked whole there)
+    for bad in (dict(_mm_readback()["build_up"], rows=[1, 2, 2]),
+                dict(_mm_readback()["build_up"], rows=[1, 2])):
+        script = _mm_readback(build_up=bad)
+        with caplog.at_level(logging.ERROR, logger="marketing.cards"):
+            assert cards.build_up(script) is None
+        assert not cards.narration_plan(script, font_path=FONT, layout_engine="basic").build_up
+        with pytest.raises(ValueError, match="does not read"):
+            _cards(script, build_up=True)
+    # a loss read-back stripped of its costs card (an older holder's) is never drawn as a build-up
+    loss = _mm_readback("rivian_money_map")
+    stripped = dict(loss, image_spec={k: v for k, v in loss["image_spec"].items() if k != "costs"})
+    assert cards.build_up(stripped) is None
+
+
+def test_news_v27_art_offered_to_a_money_map_build_up_is_not_drawn(tmp_path):
+    report: Dict = {}
+    specs = _cards(_mm_readback(), report=report, build_up=True, art=_art(tmp_path))
+    assert [s.kind for s in specs] == ["frame", "frame", "frame", "end"]
+    assert all(s.art is None for s in specs) and report == {"opening_art_skipped": "no_fit"}
+    assert report["opening_art_skipped"] in cards.OPENING_ART_SKIP_REASONS

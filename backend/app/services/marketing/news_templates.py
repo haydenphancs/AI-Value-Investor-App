@@ -117,7 +117,8 @@ from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from app.schemas.marketing import AUDIO_WORD_MAX_CHARS, BUILD_UP_KEY, BUILD_UP_SERIES, image_post_problem
+from app.schemas.marketing import (AUDIO_WORD_MAX_CHARS, BUILD_UP_BARS_SERIES, BUILD_UP_KEY, BUILD_UP_SERIES,
+                                   image_post_problem)
 from app.services._earnings_common import eps_digit_shift_suspect
 from app.services.marketing import company_news_rules as rules
 from app.services.marketing import post_copy
@@ -425,7 +426,19 @@ logger = logging.getLogger(__name__)
 #: with the five entries added. news-v25 is live (main 70899a20, deployed 2026-11-28): a news-v25 day not yet through
 #: create_posts when this web deploys is skipped `template_changed` — deploy the web outside a lane's build-to-posts
 #: window.
-TEMPLATE_VERSION = "news-v26"
+#: news-v27 (owner 2026-12-04: "can you do how a company make money video just like the way we did for insider bough or
+#: portfolio which is show step by step, top down. and AI voice read follow each card"; "so we will have the order like:
+#: revenue break down car, then show the revenue/gross profit/..., and then every $100 of revenue... so, 3 steps here";
+#: "make the loss years as the new idea for profit year too as we are building this"): a MONEY MAP — a profit year AND a
+#: loss year — composes the BUILD-UP narration `video_build_up` too (`_money_map_build_up`, `mm.bu.*`): the hook "Do you
+#: know how {company} makes money?", then one line per panel of its picture — the revenue breakdown, the flow (a loss
+#: year: the costs card), the callout (a loss year: the costs card's callout) — each speaking only figures its frame
+#: draws, at the precision drawn (`_validate_build_up`). Read only by a worker declaring build_up_bars, only while the
+#: `build_up` video feature is frozen (script_service). Every caption, card, narration line, picture and cover string
+#: of every series is unchanged byte for byte (TEMPLATE_VERSION aside), and the 13F build-up with it; lexicon re-pinned
+#: with the mm.bu.* entries added. A news-v26 day not yet through create_posts when this web deploys is skipped
+#: `template_changed` — deploy the web outside a lane's build-to-posts window.
+TEMPLATE_VERSION = "news-v27"
 AUTHORSHIP = post_copy.AUTHORSHIP_TEMPLATE
 NEWS_SCRIPT_LINES = 4
 HOOK_WORDS: Tuple[int, int] = (5, 14)
@@ -441,6 +454,16 @@ NARRATION_WORDS: Tuple[int, int] = (45, 75)
 F13_BU_HOOK_WORDS: Tuple[int, int] = (3, 14)
 F13_BU_LINE_WORDS: Tuple[int, int] = (4, 20)
 F13_BU_NARRATION_WORDS: Tuple[int, int] = (10, NARRATION_WORDS[1])
+#: news-v27: the MONEY MAP build-up's own bounds. The hook "Do you know how {company} makes money?" (7 words for a
+#: one-word name); a line speaks one panel's figures — the revenue and two parts ("In fiscal 2025, Coca-Cola reported
+#: revenue of $47.8 billion: North America brought in $19.2 billion and Europe, Middle East and Africa $8.1 billion." is
+#: 23), or a loss year's costs bar and its three parts (24) — each line falling back to fewer figures, then to its
+#: panel's one required figure, when it does not fit; the whole at most today's NARRATION_WORDS ceiling (never a
+#: longer Money Map video than today's widest). A record whose block does not fit composes none (INFO): its video stays
+#: today's, never a refused post.
+MM_BU_HOOK_WORDS: Tuple[int, int] = (3, 14)
+MM_BU_LINE_WORDS: Tuple[int, int] = (4, 24)
+MM_BU_NARRATION_WORDS: Tuple[int, int] = (10, NARRATION_WORDS[1])
 NEWS_MIN_OUTLETS = 3
 CARD_TITLE_MAX_WORDS = 8
 CARD_BODY_MAX_WORDS = 28
@@ -1082,6 +1105,33 @@ LEXICON: Dict[str, str] = {
     "mm.alt.costs.after.bare": "A second set of bars compares revenue, {rev_s}, with costs after other items, "
                                "{costs_s}.",
     "mm.alt.costs.net": "The part of the costs bar past revenue is the net loss, {ni_s}.",
+    # news-v27 (owner 2026-12-04: "can you do how a company make money video just like the way we did for insider bough
+    # or portfolio which is show step by step, top down. and AI voice read follow each card"; "the first AI voice could
+    # be like "Do you know how Nike make money?" or similar, then show each card, step by step"; "make the loss years as
+    # the new idea for profit year too"): the Money Map BUILD-UP narration (`video_build_up`, read only by a worker
+    # declaring build_up_bars with the `build_up` feature frozen) — the hook over frame 1, then ONE line per panel,
+    # each speaking ONLY figures its frame draws, at the precision drawn (`_mm_spoken`): the revenue total and up to
+    # two named parts (never "Everything else"); a profit year's flow (gross, operating, net) or a loss year's costs
+    # card (its total under its own label, its parts, the other income's note); the callout. The store line is the end
+    # card's (`post_copy.END_CARD_VOICE`), unchanged.
+    "mm.bu.hook": "Do you know how {co_sp} makes money?",
+    "mm.bu.rev.two": "In fiscal {fy}, {co_sp} reported revenue of {rev}: {s1} brought in {v1} and {s2} {v2}.",
+    "mm.bu.rev.one": "In fiscal {fy}, {co_sp} reported revenue of {rev}: {s1} brought in {v1}.",
+    "mm.bu.rev.none": "In fiscal {fy}, {co_sp} reported revenue of {rev}.",
+    "mm.bu.flow.both": "After costs, gross {gp_word} was {gp}, operating {op_word} {op}, and net income {ni}.",
+    "mm.bu.flow.gross": "After the cost of sales, gross {gp_word} was {gp}, and net income was {ni}.",
+    "mm.bu.flow.operating": "After operating costs, operating {op_word} was {op}, and net income was {ni}.",
+    "mm.bu.flow.none": "After all its costs, net income was {ni}.",
+    "mm.bu.cost.two": "Costs and expenses came to {costs}: cost of sales {v1} and operating expenses {v2}.",
+    "mm.bu.cost.three": "Costs and expenses came to {costs}: cost of sales {v1}, operating expenses {v2}, and "
+                        "interest, tax and other items {v3}.",
+    "mm.bu.cost.total": "Costs and expenses came to {costs}.",
+    "mm.bu.cost.after.note": "Costs, after other items, came to {costs}: cost of sales {v1} and operating expenses "
+                             "{v2}, less {v3} of other items.",
+    "mm.bu.cost.after.two": "Costs, after other items, came to {costs}: cost of sales {v1} and operating expenses {v2}.",
+    "mm.bu.cost.after.total": "Costs, after other items, came to {costs}.",
+    "mm.bu.callout.profit": "So for every $100 of revenue, {co_sp} kept {per100} as net income.",
+    "mm.bu.callout.loss": "So for every $100 of revenue, costs were {c100}, and the net loss was {per100}.",
     # Congress Count (2b-1). A count of ≥ 2 distinct members who DISCLOSED purchases (never "bought"),
     # dated by the disclosure month; no member is named or narrowed (no chamber, party, state,
     # district, committee or title), no dollar figure. news-v23 (the restyle, owner 2026-11-19: "2-3 companies at
@@ -3880,6 +3930,8 @@ class _Costs:
     alt: str
     places: int
     adds_up: bool
+    #: news-v27: the costs per $100 of revenue as its callout draws it ("$166.38") — the build-up's line 3 speaks it
+    c100: str = ""
 
 
 def _money_map_costs(rev: Decimal, gp: Optional[Decimal], op: Optional[Decimal], ni: Decimal) -> _Costs:
@@ -3970,7 +4022,7 @@ def _money_map_costs(rev: Decimal, gp: Optional[Decimal], op: Optional[Decimal],
         if note_t is not None:
             alt += f" {block['note']}."
         alt += " " + _t("mm.alt.costs.net", ni_s=net_t[0])
-        plan = _Costs(block=block, alt=alt, places=places, adds_up=adds_up)
+        plan = _Costs(block=block, alt=alt, places=places, adds_up=adds_up, c100=c100)
         if adds_up:
             return plan
         logger.info("news template money_map: the costs card's figures do not add up at %d decimal(s) (%s − %s vs %s) — "
@@ -3979,6 +4031,78 @@ def _money_map_costs(rev: Decimal, gp: Optional[Decimal], op: Optional[Decimal],
     if plan is None:                             # MONEY_MAP_COSTS_PLACES is never empty
         raise ValueError("no costs-card precision to try")
     return plan
+
+
+def _money_map_build_up(spec: Mapping[str, Any], *, co_sp: str, fy: str, named: Sequence[Tuple[str, str]],
+                        has_gp: bool, has_op: bool, gp_word: str, op_word: str, per100: str,
+                        c100: str) -> Optional[Tuple[str, List[str], List[int]]]:
+    """The Money Map BUILD-UP narration (news-v27, owner 2026-12-04) of the picture `spec` — (hook, three lines,
+    rows [1, 2, 3]) — or None when the revenue total cannot be spoken at its drawn precision (`_mm_spoken`). Every
+    figure is the panel's DRAWN figure, spoken: line 1 the revenue total (`flow[0]`) and up to two of `named` — the
+    breakdown's NAMED parts in bar order, (running-text name, drawn value), never "Everything else" or the
+    eliminations; line 2 a profit year's flow — gross (`has_gp`), operating (`has_op`) and net, each step's word as
+    its label draws it — or a loss year's costs card: its total under its own label ("Costs and expenses" / "Costs,
+    after other items"), its parts, the other income's note figure; line 3 the callout's figures. Each line falls back
+    to fewer figures (never below its panel's one required figure) until the whole fits MM_BU_*; the first fitting
+    combination wins, else the most complete one is returned and `_pick_build_up` refuses it (INFO). Pure."""
+    flow = spec["flow"]
+    costs = spec.get("costs")
+    rev = _mm_spoken(flow[0]["value"])
+    if rev is None:
+        return None
+    hook = _t("mm.bu.hook", co_sp=co_sp)
+    spoken_parts: List[Tuple[str, str]] = []
+    for name, value in named[:2]:
+        v = _mm_spoken(value)
+        if v is None:
+            break
+        spoken_parts.append((name, v))
+    l1: List[str] = []
+    if len(spoken_parts) == 2:
+        (s1, v1), (s2, v2) = spoken_parts
+        l1.append(_t("mm.bu.rev.two", fy=fy, co_sp=co_sp, rev=rev, s1=s1, v1=v1, s2=s2, v2=v2))
+    if spoken_parts:
+        s1, v1 = spoken_parts[0]
+        l1.append(_t("mm.bu.rev.one", fy=fy, co_sp=co_sp, rev=rev, s1=s1, v1=v1))
+    l1.append(_t("mm.bu.rev.none", fy=fy, co_sp=co_sp, rev=rev))
+    l2: List[str] = []
+    if costs is None:
+        ni = _mm_spoken(flow[-1]["value"])
+        gp = _mm_spoken(flow[1]["value"]) if has_gp else None
+        op = _mm_spoken(flow[1 + int(has_gp)]["value"]) if has_op else None
+        if ni is None:
+            return None
+        if gp is not None and op is not None:
+            l2.append(_t("mm.bu.flow.both", gp_word=gp_word, gp=gp, op_word=op_word, op=op, ni=ni))
+        elif gp is not None and not has_op:
+            l2.append(_t("mm.bu.flow.gross", gp_word=gp_word, gp=gp, ni=ni))
+        elif op is not None and not has_gp:
+            l2.append(_t("mm.bu.flow.operating", op_word=op_word, op=op, ni=ni))
+        l2.append(_t("mm.bu.flow.none", ni=ni))
+        l3 = _t("mm.bu.callout.profit", co_sp=co_sp, per100=per100)
+    else:
+        total = _mm_spoken(costs["total"]["value"])
+        if total is None:
+            return None
+        parts = [_mm_spoken(p["value"]) for p in costs["parts"]]
+        after = costs["total"]["label"] == _t("mm.cost.total.after")
+        note = costs.get("note")
+        note_v = _mm_spoken(note.split(" ", 1)[0].lstrip("+")) if isinstance(note, str) else None
+        prefix = "mm.bu.cost.after" if after else "mm.bu.cost"
+        if all(p is not None for p in parts):
+            if len(parts) == 2 and note is not None and note_v is not None and after:
+                l2.append(_t("mm.bu.cost.after.note", costs=total, v1=parts[0], v2=parts[1], v3=note_v))
+            elif len(parts) == 2 and note is None:
+                l2.append(_t(f"{prefix}.two", costs=total, v1=parts[0], v2=parts[1]))
+            elif len(parts) == 3 and not after:
+                l2.append(_t("mm.bu.cost.three", costs=total, v1=parts[0], v2=parts[1], v3=parts[2]))
+        l2.append(_t(f"{prefix}.total", costs=total))
+        l3 = _t("mm.bu.callout.loss", c100=c100, per100=per100)
+    for a in l1:
+        for b in l2:
+            if _build_up_bound_problem(hook, [a, b, l3], "money_map") is None:
+                return hook, [a, b, l3], list(onscreen.MONEY_MAP_BUILD_UP_ROWS)
+    return hook, [l1[0], l2[0], l3], list(onscreen.MONEY_MAP_BUILD_UP_ROWS)
 
 
 def _money_map_parts(rec: rules.MoneyMap, run_date: date) -> _Parts:
@@ -4132,6 +4256,13 @@ def _money_map_parts(rec: rules.MoneyMap, run_date: date) -> _Parts:
         spec["costs"] = costs_card.block
         opening["subtitle"] = spec["subtitle"]
         opening["costs"] = copy.deepcopy(costs_card.block)
+    # news-v27 (owner 2026-12-04): the build-up narration — the hook, then one line per panel of THIS picture (its
+    # drawn figures, spoken), a profit year and a loss year alike
+    build_up = _money_map_build_up(
+        spec, co_sp=co_sp, fy=fy, named=[(said(s.name), bar["value"]) for s, bar in zip(segs, segments)],
+        has_gp=gp is not None, has_op=op is not None, gp_word=word[gp >= 0] if gp is not None else "",
+        op_word=word[op >= 0] if op is not None else "", per100=per100,
+        c100=costs_card.c100 if costs_card is not None else "")
     # captions
     seg_items = [_t("mm.item", name=said(s.name), value=money_words(s.value_usd)) for s in segs]
     if other > 0:
@@ -4176,7 +4307,7 @@ def _money_map_parts(rec: rules.MoneyMap, run_date: date) -> _Parts:
                   video_headlines=heads, video_paragraphs=paras,
                   youtube_titles=[_t("mm.yt", co=co, fy=fy), _t("mm.yt.short", co=co)],
                   persons=[], names={sym: co}, footer_when=_t("foot.fiscal", fy=fy),
-                  alt_paragraphs_pre_v23=alt_pre_v23)
+                  alt_paragraphs_pre_v23=alt_pre_v23, build_up=build_up)
 
 
 # ── drop 2b: shared helpers ───────────────────────────────────────────────────
@@ -5960,35 +6091,111 @@ def _pick_script(hook: Sequence[str], lines: Sequence[Sequence[str]]) -> Tuple[s
     return chosen[0], chosen[1:]
 
 
-def _build_up_bound_problem(hook: Any, lines: Any) -> Optional[str]:
-    """Why a build-up narration (the hook and its lines) is outside its word bounds (F13_BU_*), or carries a word the
-    timing table cannot hold (AUDIO_WORD_MAX_CHARS), or None. Pure."""
+def _build_up_bounds(series: Any) -> Tuple[Tuple[int, int], Tuple[int, int], Tuple[int, int]]:
+    """(hook, line, narration) word bounds of a series' build-up: a Money Map's MM_BU_* (news-v27), else the 13F's
+    F13_BU_* (news-v26, unchanged). Read at call time (a test may narrow them)."""
+    if series in BUILD_UP_BARS_SERIES:
+        return MM_BU_HOOK_WORDS, MM_BU_LINE_WORDS, MM_BU_NARRATION_WORDS
+    return F13_BU_HOOK_WORDS, F13_BU_LINE_WORDS, F13_BU_NARRATION_WORDS
+
+
+def _build_up_bound_problem(hook: Any, lines: Any, series: Any = None) -> Optional[str]:
+    """Why a build-up narration (the hook and its lines) is outside its series' word bounds (`_build_up_bounds`: the
+    13F's F13_BU_* by default, a Money Map's MM_BU_*), or carries a word the timing table cannot hold
+    (AUDIO_WORD_MAX_CHARS), or None. Pure."""
+    hook_b, line_b, total_b = _build_up_bounds(series)
     if not isinstance(hook, str) or not isinstance(lines, list) or not all(isinstance(x, str) for x in lines):
         return "not a hook and a list of lines"
-    if not F13_BU_HOOK_WORDS[0] <= _words(hook) <= F13_BU_HOOK_WORDS[1]:
-        return f"the hook is {_words(hook)} words (range {F13_BU_HOOK_WORDS})"
+    if not hook_b[0] <= _words(hook) <= hook_b[1]:
+        return f"the hook is {_words(hook)} words (range {hook_b})"
     for i, line in enumerate(lines):
-        if not F13_BU_LINE_WORDS[0] <= _words(line) <= F13_BU_LINE_WORDS[1]:
-            return f"line {i} is {_words(line)} words (range {F13_BU_LINE_WORDS})"
+        if not line_b[0] <= _words(line) <= line_b[1]:
+            return f"line {i} is {_words(line)} words (range {line_b})"
     total = _words(hook) + sum(_words(x) for x in lines)
-    if not F13_BU_NARRATION_WORDS[0] <= total <= F13_BU_NARRATION_WORDS[1]:
-        return f"the narration is {total} words (range {F13_BU_NARRATION_WORDS})"
+    if not total_b[0] <= total <= total_b[1]:
+        return f"the narration is {total} words (range {total_b})"
     if any(len(tok) > AUDIO_WORD_MAX_CHARS for text in [hook, *lines] for tok in text.split()):
         return f"a word over {AUDIO_WORD_MAX_CHARS} characters"
     return None
 
 
-def _pick_build_up(parts: "_Parts", opening: Mapping[str, Any], *, series: str,
-                   source_ref: str) -> Optional[Dict[str, Any]]:
+#: news-v27: a dollar figure as DRAWN ("$46.4B", "$5.84B", "$850", "$2.94", "+$110M", "−$4.3B") or as SPOKEN ("$46.4
+#: billion", "$110 million", "$100"): its digits (commas dropped) and its unit letter (K / M / B / T, the spoken word
+#: mapped to it; none for a plain amount). The Money Map build-up's figure check compares these, never the raw strings.
+_MONEY_TOKEN_RE = re.compile(r"\$(\d[\d,]*(?:\.\d+)?)(?:([KMBT])\b| (thousand|million|billion|trillion)\b)?")
+_UNIT_WORD_LETTER = {"thousand": "K", "million": "M", "billion": "B", "trillion": "T"}
+_UNIT_LETTER_WORD = {"M": "million", "B": "billion", "T": "trillion"}
+#: A drawn figure the build-up may speak: a magnitude, plain or in millions / billions / trillions.
+_DRAWN_MONEY_RE = re.compile(r"\$(\d[\d,]*(?:\.\d+)?)([MBT])?")
+
+
+def _money_tokens(text: Any) -> List[Tuple[str, str]]:
+    """Every dollar figure of `text` (`_MONEY_TOKEN_RE`), as (digits, unit letter or ""). Pure."""
+    if not isinstance(text, str):
+        return []
+    return [(m.group(1).replace(",", ""), m.group(2) or _UNIT_WORD_LETTER.get(m.group(3) or "", ""))
+            for m in _MONEY_TOKEN_RE.finditer(text)]
+
+
+def _mm_spoken(drawn: Any) -> Optional[str]:
+    """A Money Map panel's DRAWN figure as the build-up narration speaks it, at exactly the drawn precision: "$46.4B" →
+    "$46.4 billion" (what `money_words` says of the same value), "$5.84B" → "$5.84 billion" (a costs card at two
+    decimals), "$850" → "$850". None for anything else — a signed figure, a figure in thousands ("$410K": `money_words`
+    would say "$410,123", a figure the frame does not draw), not one figure — and the line that needs it falls back
+    to a variant without it (or no block). Pure."""
+    if not isinstance(drawn, str):
+        return None
+    m = _DRAWN_MONEY_RE.fullmatch(drawn)
+    if m is None:
+        return None
+    return f"${m.group(1)} {_UNIT_LETTER_WORD[m.group(2)]}" if m.group(2) else f"${m.group(1)}"
+
+
+def _money_map_build_up_problem(block: Mapping[str, Any], spec: Any, opening: Any) -> Optional[str]:
+    """What a Money Map build-up block (shape already accepted) SAYS against the picture its frames draw (news-v27), or
+    None: the hook names the company (as narration reads it) and speaks no figure frame 1 does not draw; each line j
+    speaks only figures frame j + 1 draws (`template_onscreen.money_map_frame_texts`, compared as `_money_tokens`) and
+    names its panel's own figure — line 1 the revenue total, line 2 the net income (a profit year) or the costs bar's
+    total (a loss year), line 3 the "per $100" figure (the cover's). Pure."""
+    texts = [onscreen.money_map_frame_texts(spec, k) for k in onscreen.MONEY_MAP_BUILD_UP_ROWS]
+    if not all(texts):
+        return "the picture's frames cannot be read"
+    co_sp = spoken_company(spec["header"]["name"])
+    if co_sp not in block["hook"]:
+        return "the hook does not name the company"
+    drawn = [{tok for t in frame for tok in _money_tokens(t)} for frame in texts]
+    if not set(_money_tokens(block["hook"])) <= drawn[0]:
+        return "the hook speaks a figure frame 1 does not draw"
+    costs = spec.get("costs")
+    figure = opening.get("figure") if isinstance(opening, Mapping) else None
+    required = [spec["flow"][0]["value"], spec["flow"][-1]["value"] if costs is None else costs["total"]["value"],
+                figure]
+    for j, line in enumerate(block["video_script"]):
+        got = _money_tokens(line)
+        if not set(got) <= drawn[j]:
+            return f"line {j} speaks a figure its frame does not draw"
+        need = _money_tokens(required[j])
+        if len(need) != 1 or need[0] not in got:
+            return f"line {j} does not speak its panel's own figure ({str(required[j])[:20]})"
+    return None
+
+
+def _pick_build_up(parts: "_Parts", opening: Mapping[str, Any], *, series: str, source_ref: str,
+                   image_spec: Any = None) -> Optional[Dict[str, Any]]:
     """The composed `video_build_up` block of `parts` (news-v26) — {"hook", "video_script", "rows"} — or None: no
-    build-up parts (every series but the two 13F ones), a block outside its bounds (`_build_up_bound_problem`) or one
-    `template_onscreen.build_up_problem` refuses against the cover (INFO, the reason: the video stays today's — never a
-    refused post). Deterministic."""
+    build-up parts (every series but the two 13F ones and — news-v27 — the Money Map), a block outside its bounds
+    (`_build_up_bound_problem`) or one `template_onscreen.build_up_problem_for` refuses against the cover (a 13F) or the
+    picture (a Money Map, whose lines must also speak only their frames' figures, `_money_map_build_up_problem`) — INFO,
+    the reason: the video stays today's, never a refused post. `image_spec`: the post's finished picture spec (its
+    footer set) — what the output stores. Deterministic."""
     if parts.build_up is None:
         return None
     hook, lines, rows = parts.build_up
     block = {"hook": hook, "video_script": list(lines), "rows": list(rows)}
-    problem = _build_up_bound_problem(hook, block["video_script"]) or onscreen.build_up_problem(block, opening)
+    problem = (_build_up_bound_problem(hook, block["video_script"], series)
+               or onscreen.build_up_problem_for(series, block, opening, image_spec))
+    if problem is None and series in BUILD_UP_BARS_SERIES:
+        problem = _money_map_build_up_problem(block, image_spec, opening)
     if problem is not None:
         logger.info("news template %s: source_ref=%s — no build-up narration fits (%s); the video stays today's",
                     series, source_ref, problem)
@@ -6259,8 +6466,10 @@ def _compose_once(record: Any, spec: SeriesSpec, run_date: date, store_state: st
     pre_v23 = ({"image_post_pre_v23": {"title": parts.alt_title,
                                        "paragraphs": [*parts.alt_paragraphs_pre_v23[:3], source_line]}}
                if parts.alt_paragraphs_pre_v23 else {})
-    # news-v26: the 13F build-up narration, only where it fits (absent otherwise — every other series byte for byte)
-    block = _pick_build_up(parts, parts.opening, series=spec.series, source_ref=rules.ledger_key(record))
+    # news-v26: the 13F build-up narration, only where it fits (absent otherwise — every other series byte for byte);
+    # news-v27: the Money Map's too, over its finished picture
+    block = _pick_build_up(parts, parts.opening, series=spec.series, source_ref=rules.ledger_key(record),
+                           image_spec=image_spec)
     build_up = {BUILD_UP_KEY: block} if block is not None else {}
     return {
         "hook": hook,
@@ -6840,24 +7049,31 @@ def _validate_script(output: Mapping[str, Any], v: Callable[..., None]) -> None:
 
 
 def _validate_build_up(output: Mapping[str, Any], spec: SeriesSpec, v: Callable[..., None]) -> None:
-    """The 13F BUILD-UP narration (news-v26), when the output carries one (`video_build_up`; absent is fine): only on a
-    BUILD_UP_SERIES output (DESIGN_REVIEW_2 L2), the shape and the cover rules (`template_onscreen.build_up_problem`
-    against the output's own opening card), its word bounds (`_build_up_bound_problem`), and each line that adds a row
-    SPEAKS that row — it starts with the row's company as narration reads it, then ":" (a frame never shows a row
-    another line names). Each a `script_shape` violation."""
+    """The BUILD-UP narration (news-v26: a 13F list; news-v27: a Money Map), when the output carries one
+    (`video_build_up`; absent is fine): only on a BUILD_UP_SERIES output (DESIGN_REVIEW_2 L2), the shape and the frame
+    rules (`template_onscreen.build_up_problem_for`: a 13F against the output's own opening card, a Money Map against
+    its own picture), its word bounds (`_build_up_bound_problem`, the series' own), and what it says — a 13F line that
+    adds a row SPEAKS that row (it starts with the row's company as narration reads it, then ":" — a frame never shows
+    a row another line names); a Money Map's hook names the company and each line speaks only figures its frame draws,
+    its panel's own figure among them (`_money_map_build_up_problem`). Each a `script_shape` violation."""
     if BUILD_UP_KEY not in output:
         return
     block = output[BUILD_UP_KEY]
     if spec.series not in BUILD_UP_SERIES:
         v(BUILD_UP_KEY, "script_shape", f"a {spec.series} video never builds up")
         return
-    problem = onscreen.build_up_problem(block, output.get("opening_card"))
+    problem = onscreen.build_up_problem_for(spec.series, block, output.get("opening_card"), output.get("image_spec"))
     if problem is not None:
         v(BUILD_UP_KEY, "script_shape", problem)
         return
-    problem = _build_up_bound_problem(block["hook"], block["video_script"])
+    problem = _build_up_bound_problem(block["hook"], block["video_script"], spec.series)
     if problem is not None:
         v(BUILD_UP_KEY, "script_shape", problem)
+    if spec.series in BUILD_UP_BARS_SERIES:
+        problem = _money_map_build_up_problem(block, output["image_spec"], output.get("opening_card"))
+        if problem is not None:
+            v(BUILD_UP_KEY, "script_shape", problem)
+        return
     cover_rows = output["opening_card"]["list"]["rows"]
     for i, j in onscreen.build_up_revealing_lines(block):
         company = spoken_company(cover_rows[j]["cells"][0])

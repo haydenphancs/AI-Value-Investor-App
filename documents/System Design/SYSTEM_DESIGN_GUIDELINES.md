@@ -9659,6 +9659,76 @@ reviews, BUILD_LOG.md).
   writing "Search …" back (`test_marketing_post_copy.py`, `_as_before_the_download_line`: 160 lesson rows, 100
   template rows).
 
+### 12.27 The Money Map build-up video, profit and loss years (news-v27, owner decisions 2026-12-04)
+
+Web and worker built 2026-12-04 (`news_templates.TEMPLATE_VERSION` news-v27, no migration; the worker's cards/v8 and
+render/v9, the video and voice pipelines unchanged); nothing deployed. The owner: "can you do how a company make money
+video just like the way we did for insider bough or portfolio which is show step by step, top down. and AI voice read
+follow each card", "so we will have the order like: revenue break down car, then show the revenue/gross profit/...,
+and then every $100 of revenue... so, 3 steps here", "make sure that the first card the revenue breakdown card; are
+still shown out, then the next card show, then third card. so, at the third card, users can see the whole thing.
+don't separate them." and, of the loss years first left out, "make the loss years as the new idea for profit year too
+as we are building this". Design: `~/.claude/plans/marketing-v2-design/money_map_build_up/DESIGN.md`. Defaults taken
+where the owner did not answer: it rides the EXISTING `build_up` token (on in production since 2026-12-03), gated by a
+new worker capability, and the owner previews the videos before the deploy.
+
+- **What the video shows.** The Money Map PICTURE's own `bars` spec laid out ONCE on the 9:16 frame
+  (`news_layouts.bars_cover_image`, at the largest legible ramp step, nothing under the 22 px floor, above the burned
+  captions); frame k (`cover_frame`) is that layout with the panels after k left out, so nothing resizes or moves and
+  frame 3 IS the whole picture. A PROFIT year's panels: the revenue breakdown, the flow (Revenue → Gross profit →
+  Operating profit → Net income, the steps the record has), the "For every $100 of revenue" callout. A LOSS year's: the
+  revenue breakdown, the costs card (§12.24: its bar under its own label, its parts, the other-items note), the costs
+  card's two-line callout — never the flow's later steps, never "gross loss" / "operating loss". A breakdown that cannot
+  stack (eliminations, a negative part: `_stackable` False) reveals its legend-only panel 1 exactly as the picture draws
+  it (decided 2026-12-04: never a stacked bar the picture does not draw). Every frame carries the header (kicker, logo
+  plate, chip, title, sub line) and the short footer that every template video card draws since news-v23; the frame
+  strings themselves (`template_onscreen.money_map_frame_strings`) never grant the footer. Then the short end card.
+- **What the voice says** (`video_build_up`, `mm.bu.*`, composed by `news_templates._money_map_build_up`): the hook
+  "Do you know how {company} makes money?" over frame 1, then ONE line per panel — the revenue total and up to two named
+  parts ("the United States" under its article, never "Everything else"); the flow's figures, or the costs card's
+  total, parts and note; the callout's figures — then the store line LAST (§12.26). Every spoken figure is the panel's
+  DRAWN figure at its drawn precision (`_mm_spoken`: "$5.84B" → "$5.84 billion"; a figure in thousands or a signed one
+  is never spoken, the line falls back to a variant without it). Bounds `MM_BU_HOOK_WORDS` (3, 14), `MM_BU_LINE_WORDS`
+  (4, 24), `MM_BU_NARRATION_WORDS` (10, 75 — never longer than today's widest); each line falls back to fewer figures
+  until the whole fits, and a record that cannot fit composes NO block (INFO "no build-up narration fits"): its video is
+  today's, never a refused post. `_money_map_build_up_problem` (in `_pick_build_up`, `validate_package` and so
+  `revalidate`) holds the block to its picture: the hook names the company, each line speaks only figures its own frame
+  draws and names its panel's own figure (revenue; net income or the costs total; the per-$100 figure).
+- **Frozen and sent only to a worker that draws it.** `BUILD_UP_SERIES` = the two 13F series (`BUILD_UP_LIST_SERIES`)
+  + `money_map` (`BUILD_UP_BARS_SERIES`). A Money Map build-up is frozen only for a holder that declared the TENTH
+  capability `build_up_bars` beside `video_v3`, `news_templates` and `look_v23`
+  (`script_service._holder_video_features`, WARNING otherwise), and the read-back strips it from any other holder
+  (`worker_video_fields`, WARNING): a news-v26 worker holding the run at write time gets today's Money Map video
+  (opening card, data card, push-in, short end); one re-claiming a day a newer worker froze gets the opening card and
+  today's text cards with the short end (push-in and the data card were never frozen beside the build-up). The read-back's block is re-checked against the `image_spec` it SENDS
+  (`run_service.build_up_block`): a loss picture whose costs card was stripped drops the block. The server allows the
+  panels' strings on a Money Map video only when it DECLARES its build-up (`_check_onscreen_text`), and a build-up video
+  still draws no text card of the script. The 13F build-up and every other series are byte for byte news-v26's
+  (`build_up_problem_for` dispatches a 13F to news-v26's `build_up_problem`).
+- **The worker (`build_up_bars`).** `cards.build_up_cover` is the Money Map's bars cover; the voice stage narrates the
+  block only when that cover lays out with its own font and engine (else today's narration, WARNING). A narrated block
+  whose frames cannot be TIMED one per line keeps the WHOLE picture (frame 3, every figure the voice names) under
+  every line (`build_up_fallback` "no_fit", review 2026-12-04 — a 13F keeps its plain opening card); one whose picture
+  cannot be drawn at render at all plays over the plain opening card, as a 13F's — an ACCEPTED RESIDUAL: its spoken
+  figures are then not on screen; the owner's review of every class C/F video is the gate, and refusing the render
+  would fail the day on every attempt (the narration is already the build-up's). Every frame also draws the run's
+  short footer, like every template video card (allowed for every template video; the frame strings never grant it).
+  Timing is
+  news-v26's `video.build_up_timeline` with rows [1, 2, 3]: frame 1 under the hook and line 1, frame 2 from line 2,
+  frame 3 from line 3, the end card from the store line. Pinned end to end by
+  `test_news_v27_a_money_map_day_builds_up_panel_by_panel_through_the_real_app` (Costco, and a Rivian-shaped loss year:
+  each frame keeps the previous frame's pixels and adds its panel below) and the production-switch tests in
+  `test_marketing_first_tick_e2e.py` (the Money Map day, both lanes, a replacement run on either lane, and a worker
+  without `build_up_bars` keeping today's video).
+- **Deploy and rollback.** Worker FIRST (the live web drops `build_up_bars` with a WARNING), then the web outside
+  10:00 / 16:00 ET until that day's `media_ready` (a news-v26 day not yet through create_posts is skipped
+  `template_changed`). Because `build_up` is already on, the WEB deploy itself starts the Money Map build-up — the owner
+  previews Costco, Coca-Cola, Nike and Rivian first (`marketing.preview` in the production-like image). Rolling back the
+  Money Map alone: roll the worker back to one without `build_up_bars` (after the day's `media_ready` on both lanes) —
+  the web then freezes today's Money Map video; removing `build_up` from `MARKETING_VIDEO_FEATURES` also stops the 13F
+  build-up. Owner call still open, as for the 13F: the TikTok / Instagram cover pinned at 0.5 s is now frame 1 (the
+  revenue card alone).
+
 ## Appendix A: Where things live
 
 ### iOS

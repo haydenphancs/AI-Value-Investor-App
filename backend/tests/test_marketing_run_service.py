@@ -5417,7 +5417,9 @@ def test_phase3_the_claim_bound_is_sixteen_and_the_worker_still_fits_every_older
     assert schemas.RunClaimRequest.model_validate({**_CLAIM_BASE, "capabilities": ["post_image"] * 16})
     with pytest.raises(ValidationError):
         schemas.RunClaimRequest.model_validate({**_CLAIM_BASE, "capabilities": ["post_image"] * 17})
-    assert len(schemas.WORKER_CAPABILITIES) == 9 <= 16 and schemas.WORKER_CAPABILITIES[-1] == "video_v3"
+    # news-v27 (2026-12-04): the tenth, `build_up_bars` (the Money Map build-up), still inside the same 16 bound
+    assert len(schemas.WORKER_CAPABILITIES) == 10 <= 16 and schemas.WORKER_CAPABILITIES[-1] == "build_up_bars"
+    assert schemas.WORKER_CAPABILITIES[-2] == "video_v3"
     import ast
     import pathlib
 
@@ -6493,7 +6495,10 @@ def test_batch_2_constants_are_pinned():
     assert schemas.LESSON_VIDEO_FEATURES == ("hook_card", "push_in", "short_end")
     assert schemas.TEMPLATE_VIDEO_FEATURES == ("data_card", "push_in", "build_up", "short_end")
     assert schemas.VIDEO_V3_FEATURES == ("build_up", "short_end")
-    assert schemas.BUILD_UP_SERIES == ("thirteen_f", "thirteen_f_spotlight")
+    # news-v27 (owner 2026-12-04): the Money Map builds up too — its BARS frames, drawn by a build_up_bars worker
+    assert schemas.BUILD_UP_LIST_SERIES == ("thirteen_f", "thirteen_f_spotlight")
+    assert schemas.BUILD_UP_BARS_SERIES == ("money_map",)
+    assert schemas.BUILD_UP_SERIES == ("thirteen_f", "thirteen_f_spotlight", "money_map")
     assert (schemas.BUILD_UP_KEY, schemas.END_CARD_KEY) == ("video_build_up", "end_card")
     assert (schemas.ASSET_METADATA_BUILD_UP, schemas.ASSET_METADATA_BUILD_UP_FALLBACK, schemas.ASSET_METADATA_END_LINE) \
         == ("build_up", "build_up_fallback", "end_line")
@@ -6527,9 +6532,11 @@ async def test_batch_2_adds_the_video_v2_capability_and_a_claim_records_it(svc):
     assert schemas.WORKER_CAPABILITY_VIDEO_V2 == "video_v2"
     # append-only: 2026-11-15 added `layout_feature` (the spotlight series' `feature` picture) LAST, and 2026-11-16
     # `post_art` (workstream C, the per-post art) after it, then `look_v23` (the restyle) and `theme_angles` (news-v23
-    # phase 3, the weekly theme post's angles), then `video_v3` (news-v26: the 13F build-up and the short end card)
+    # phase 3, the weekly theme post's angles), then `video_v3` (news-v26: the 13F build-up and the short end card),
+    # then `build_up_bars` (news-v27: the Money Map build-up)
     assert schemas.WORKER_CAPABILITIES == ("post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature",
-                                           "post_art", "look_v23", "theme_angles", "video_v3")
+                                           "post_art", "look_v23", "theme_angles", "video_v3", "build_up_bars")
+    assert schemas.WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"
     assert schemas.WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
     req = schemas.RunClaimRequest.model_validate({**_CLAIM_BASE, "capabilities": list(schemas.WORKER_CAPABILITIES)})
     assert req.capabilities == sorted(schemas.WORKER_CAPABILITIES)
@@ -9531,15 +9538,18 @@ async def test_restyle_a_template_output_whose_stored_footer_is_not_a_short_one_
 def test_final_stale_template_problem_names_any_version_but_this_codes():
     assert mrs.stale_template_problem({"template_version": _TPL_VERSION}) is None
     # news-v24 (2026-11-27): the shipped news-v23 is now another version too; news-v25 (2026-11-28): so is news-v24;
-    # news-v26 (2026-11-28): so is the shipped news-v25, and "news-v27" stands for a later one
+    # news-v26 (2026-11-28): so is the shipped news-v25; news-v27 (2026-12-04): so is news-v26, and "news-v28" stands
+    # for a later one
     for out in ({"template_version": "news-v21"}, {"template_version": "news-v23"}, {"template_version": "news-v24"},
-                {"template_version": "news-v25"}, {"template_version": "news-v27"}, {}, {"template_version": None},
+                {"template_version": "news-v25"}, {"template_version": "news-v26"}, {"template_version": "news-v28"},
+                {}, {"template_version": None},
                 {"template_version": 26}, None, "news-v26"):
         problem = mrs.stale_template_problem(out)
         assert problem is not None and _TPL_VERSION in problem, out
 
 
-@pytest.mark.parametrize("version", ["news-v21", "news-v22", "news-v23", "news-v24", "news-v25", None])   # each before v26
+@pytest.mark.parametrize("version", ["news-v21", "news-v22", "news-v23", "news-v24", "news-v25", "news-v26",
+                                     None])   # each before v27
 @pytest.mark.parametrize("kind", ["card", "video"])
 @pytest.mark.asyncio
 async def test_final_a_template_another_version_composed_registers_no_media_and_is_the_409_skip(svc, caplog, kind,
@@ -11705,3 +11715,138 @@ def test_news_v26_the_build_up_block_predicate_is_the_one_every_reader_uses():
     assert mrs.build_up_block({**out, "series": "money_map"}) is None     # a series that never builds up
     assert mrs.build_up_block({**out, "authorship": "ai"}) is None
     assert mrs.build_up_block(None) is None and mrs.build_up_block({}) is None
+
+
+# ══ news-v27 money map build-up (owner 2026-12-04: "revenue break down car, then show the revenue/gross profit/..., and
+# then every $100 of revenue... so, 3 steps here"; "make the loss years as the new idea for profit year too") ═════════
+# The ONE predicate (`build_up_block`) dispatches per series; a Money Map build-up video may draw its picture's three
+# panels (`build_up_frame_strings`, never the footer) — only while it DECLARES its build-up, which the timeline fence
+# holds to the narration it names.
+
+_V27_CAPS = (*_V26_CAPS, "build_up_bars")
+
+
+def _v27_output(make, features=("build_up", "short_end")):
+    import test_marketing_news_templates as NT
+    out = news_templates.compose(getattr(NT, make)(), run_date=_V26_DAY, store_state="live", allow_x_url=False)
+    out["logos"] = [{"key": r["key"], "name": r["name"], "url": None, "sha256": None, "bytes": None, "width": None,
+                     "height": None} for r in news_templates.logo_refs(out)]
+    out["post_formats"] = {"tiktok": "video", "x": "text"}
+    out["judge"] = {"mode": "enforce"}
+    if features:
+        out[schemas.VIDEO_FEATURES_KEY] = sorted(features)
+    if "short_end" in features:
+        out[schemas.END_CARD_KEY] = post_copy.end_card(_V26_DAY, "live")
+    return out
+
+
+async def _v27_run(svc, make="costco", features=("build_up", "short_end")):
+    row, _ = await svc.claim_run(_V26_DAY, worker_version="v4", dry_run=True, now=NOW, claim_nonce=_n(),
+                                 capabilities=_V27_CAPS)
+    rid = row["id"]
+    out = _v27_output(make, features)
+    _, ours = await svc.insert_script({"run_id": rid, "status": "accepted", "source_ref": out["source_ref"],
+                                       "template_id": "money_map", "generation_id": str(uuid.uuid4()),
+                                       "output": out})
+    assert ours
+    return rid
+
+
+@pytest.mark.parametrize("make", ["costco", "rivian"])
+def test_news_v27_build_up_block_and_frames_for_a_money_map(make):
+    out = _v27_output(make)
+    block = out[schemas.BUILD_UP_KEY]
+    assert mrs.build_up_block(out) == block
+    assert mrs.build_up_block(out, image_spec=out["image_spec"]) == block
+    frames = mrs.build_up_frame_strings(out)
+    assert frames == template_onscreen.money_map_frame_strings(out["image_spec"], out["logos"], 3)
+    assert frames and out["image_spec"]["footer"] not in frames
+    # a picture the block cannot be drawn over: no block, no frames
+    if make == "rivian":
+        stripped = template_onscreen.pre_v23_image_spec(out["image_spec"])
+        assert mrs.build_up_block(out, image_spec=stripped) is None
+    bad = copy.deepcopy(out)
+    bad[schemas.BUILD_UP_KEY]["rows"] = [1, 2]
+    assert mrs.build_up_block(bad) is None and mrs.build_up_frame_strings(bad) is None
+    assert mrs.build_up_frame_strings({**out, "logos": []}) is None              # the header logo unknown
+    assert mrs.build_up_frame_strings({**out, "authorship": "llm"}) is None
+    assert mrs.build_up_block({**out, "series": "earnings"}) is None
+    for junk in (None, 7, "x", [], {}):
+        assert mrs.build_up_block(junk) is None and mrs.build_up_frame_strings(junk) is None
+
+
+def test_news_v27_a_13f_has_no_frame_strings_and_its_block_is_news_v26s():
+    out = _v26_output(("build_up", "short_end"))
+    assert mrs.build_up_block(out) == out[schemas.BUILD_UP_KEY]
+    assert mrs.build_up_block(out, out["opening_card"], {"layout": "rows"}) == out[schemas.BUILD_UP_KEY]
+    assert mrs.build_up_frame_strings(out) is None
+
+
+def _v27_frames_drawn(out, *, extra=()):
+    drawn = [*template_onscreen.opening_strings(out["opening_card"], out["logos"]),
+             *mrs.build_up_frame_strings(out), *extra,
+             post_copy.END_CARD_NOTE, post_copy.end_card_date(_V26_DAY), schemas.VIDEO_DOWNLOAD_CTA]
+    return list(dict.fromkeys(drawn))
+
+
+@pytest.mark.parametrize("make", ["costco", "rivian"])
+@pytest.mark.asyncio
+async def test_news_v27_a_money_map_build_up_video_registers_its_panels(svc, make):
+    rid = await _v27_run(svc, make)
+    out = _script_output(svc, rid)
+    block = out[schemas.BUILD_UP_KEY]
+    voice = await _register_voice(svc, rid, _say(block["hook"], *block["video_script"], _VOICE_LIVE))
+    # what the worker's frames really draw: the panels AND the run's short footer (every frame draws it, like every
+    # template video card — allowed for every template video, never granted by the frame strings themselves)
+    assert out["image_footer"] == out["image_spec"]["footer"] not in mrs.build_up_frame_strings(out)
+    drawn = _v27_frames_drawn(out, extra=(out["image_footer"],))
+    # a card title that equals a panel label ("Revenue", "Net income" / "Net loss") is the frame's, never a text card
+    titles = {c["title"] for c in out["cards"]}
+    assert titles & set(mrs.build_up_frame_strings(out))
+    asset = await _register_v26_video(svc, rid, voice, drawn, build_up=True, end_line=True)
+    assert asset["kind"] == "video"
+
+
+@pytest.mark.asyncio
+async def test_news_v27_panel_strings_are_allowed_only_on_a_declared_build_up_video(svc):
+    """A Money Map video that does NOT declare its build-up (today's narration, today's cards) drawing a panel string
+    its cover and cards never hold: refused like any foreign string (422)."""
+    rid = await _v27_run(svc, "costco")
+    out = _script_output(svc, rid)
+    voice = await _register_voice(svc, rid, _say(out["hook"], *out["video_script"], _VOICE_LIVE))
+    cards = {c[k] for c in out["cards"] for k in ("title", "body")}
+    opening = set(template_onscreen.opening_strings(out["opening_card"], out["logos"]))
+    panel_only = [s for s in mrs.build_up_frame_strings(out) if s not in cards and s not in opening]
+    assert panel_only                                    # e.g. a segment's own label and value
+    today = list(dict.fromkeys([*opening, *[c[k] for c in out["cards"] for k in ("title", "body")],
+                                post_copy.END_CARD_NOTE, post_copy.end_card_date(_V26_DAY),
+                                schemas.VIDEO_DOWNLOAD_CTA]))
+    assert (await _register_v26_video(svc, rid, voice, today, end_line=True))["kind"] == "video"
+    with pytest.raises(mrs.MarketingRequestInvalid, match=_ALLOW_LIST_422):
+        await _register_v26_video(svc, rid, voice, [*today, panel_only[0]], end_line=True)
+
+
+@pytest.mark.asyncio
+async def test_news_v27_without_the_frozen_feature_no_panel_string_is_allowed(svc):
+    rid = await _v27_run(svc, "costco", features=("short_end",))
+    out = _script_output(svc, rid)
+    assert mrs.build_up_frame_strings(out) is not None        # the block is there; the feature is not frozen
+    voice = await _register_voice(svc, rid, _say(out["hook"], *out["video_script"], _VOICE_LIVE))
+    with pytest.raises(mrs.MarketingRequestInvalid):
+        await _register_v26_video(svc, rid, voice, _v27_frames_drawn(out), build_up=True, end_line=True)
+
+
+@pytest.mark.asyncio
+async def test_news_v27_a_money_map_build_up_video_draws_no_text_card_and_declares_its_timeline(svc):
+    rid = await _v27_run(svc, "rivian")
+    out = _script_output(svc, rid)
+    block = out[schemas.BUILD_UP_KEY]
+    voice = await _register_voice(svc, rid, _say(block["hook"], *block["video_script"], _VOICE_LIVE))
+    frames = set(mrs.build_up_frame_strings(out))
+    body = next(c["body"] for c in out["cards"] if c["body"] not in frames)
+    with pytest.raises(mrs.MarketingRequestInvalid, match="never the script's text cards"):
+        await _register_v26_video(svc, rid, voice, _v27_frames_drawn(out, extra=[body]), build_up=True,
+                                  end_line=True)
+    # frames over a build-up narration that does not declare it: refused (its timeline would not follow its voice)
+    with pytest.raises(mrs.MarketingRequestInvalid):
+        await _register_v26_video(svc, rid, voice, _v27_frames_drawn(out), end_line=True)

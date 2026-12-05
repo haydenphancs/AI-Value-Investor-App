@@ -459,10 +459,16 @@ class BackendClient:
     #: freezes neither feature (today's video). Appended LAST, never required. It also draws "Download Caydex on the
     #: App Store" (`cards.DOWNLOAD_CTA`, owner 2026-12-03), which a news-v26 web names in `end_card_cta` on a live day
     #: only to a holder declaring this capability.
+    #: "build_up_bars" (news-v27, 2026-12-04 — owner: "how a company make money video … step by step, top down"; loss
+    #: years too): this image draws the MONEY MAP build-up (`build_up` for a `money_map` script: the picture's own
+    #: `image_spec` laid out once on the video frame — `news_layouts.bars_cover_image` — frame k its header and panels
+    #: 1..k, one per narration line). The TENTH, inside the claim's 16 bound; an older web drops it with a WARNING, and
+    #: a web freezes a Money Map build-up only for a holder that declares it beside video_v3. Appended LAST, never
+    #: required: without it a Money Map video is today's.
     #: Mirrors app.schemas.marketing.WORKER_CAPABILITIES (standalone: no `app.*` import);
     #: tests/test_marketing_worker.py pins the two equal.
     WORKER_CAPABILITIES = ("post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature", "post_art",
-                           "look_v23", "theme_angles", "video_v3")
+                           "look_v23", "theme_angles", "video_v3", "build_up_bars")
 
     def claim_run(
         self, run_date: date, worker_version: str, dry_run: bool, *,

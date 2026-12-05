@@ -5081,7 +5081,7 @@ def test_every_sample_composes_a_valid_deterministic_json_package(name, factory,
                                         "detail": "BREAKING needs its record: its freshness cannot be shown"}]
                                       if breaking else [])
     assert a["authorship"] == "template" and a["video_layout"] == "per_line"
-    assert a["template_version"] == T.TEMPLATE_VERSION == "news-v26"
+    assert a["template_version"] == T.TEMPLATE_VERSION == "news-v27"
     assert a["content_class"] == R.SERIES_CLASS[a["series"]] == selection.SERIES_BY_ID[a["series"]].content_class
     assert a["source_ref"] == R.ledger_key(factory())
     assert a["carousel_slides"] == [] and a["dropped_outlets"] == {}
@@ -5097,7 +5097,7 @@ def test_the_lexicon_is_pinned_verbatim_and_versioned():
     # news-v22: the closed first-line prefixes are pinned beside the lexicon, under their own key (kept out of
     # LEXICON, so the lexicon's word scan needs no exemption for "BREAKING" / "alert" / an emoji)
     assert set(doc) == {"_about", "version", "entries", "first_line_prefixes"}
-    assert doc["version"] == T.TEMPLATE_VERSION == "news-v26"
+    assert doc["version"] == T.TEMPLATE_VERSION == "news-v27"
     assert doc["entries"] == T.LEXICON
     assert list(doc["entries"]) == list(T.LEXICON)
     assert doc["first_line_prefixes"] == T.FIRST_LINE_PREFIXES
@@ -5172,6 +5172,8 @@ NEUTRAL = dict(
     # owner decision 2026-11-20 (the Money Map loss year's costs card): the costs figure, the other income's figure and
     # the costs per $100 of revenue
     costs_s="$9.7B", other_s="$110M", c100="$166.38",
+    # news-v27 (owner 2026-12-04, the Money Map build-up): the costs bar's total as the narration speaks it
+    costs="$9.7 billion",
 )
 #: The 13F subjects are the filer's latest 13F, not a person (their own neutral fills; the 13F spotlight's subject is
 #: the filer itself since the owner's feedback of 2026-11-19 — "{filer} reduced its {co} holding" — so it needs none).
@@ -13535,7 +13537,7 @@ def test_v24_a_profit_year_never_says_costs_after_other_items():
 
 
 def test_v24_the_lexicon_carries_the_new_label_and_its_alt_twins_and_the_version_moved():
-    assert T.TEMPLATE_VERSION == "news-v26"                     # news-v25 / v26 (2026-11-28) moved it again
+    assert T.TEMPLATE_VERSION == "news-v27"                     # news-v25 / v26 (2026-11-28), v27 moved it again
     assert T.LEXICON["mm.cost.total"] == "Costs and expenses"                      # unchanged: still the default
     assert T.LEXICON["mm.cost.total.after"] == "Costs, after other items"
     assert T.LEXICON["mm.alt.costs.after"].replace("costs after other items", "costs and expenses") == T.LEXICON[
@@ -14197,6 +14199,8 @@ def test_news_v26_no_other_series_composes_a_build_up():
     for name, factory, run_date in SAMPLES:
         if name.startswith(("f13s_", "berkshire", "pershing")):
             continue
+        if factory().series == "money_map":      # news-v27 (owner 2026-12-04): the Money Map builds up too
+            continue
         assert "video_build_up" not in compose(factory(), run_date), name
 
 
@@ -14294,3 +14298,316 @@ def test_news_v26_revalidate_catches_a_hand_edited_build_up():
     v25 = copy.deepcopy(out)
     v25["template_version"] = "news-v25"
     assert [x["code"] for x in T.revalidate(v25, fact_sheet=sheet(rec), run_date=SPOT_SAT)] == ["template_changed"]
+
+
+# ══ news-v27 money map build-up (owner 2026-12-04: "can you do how a company make money video just like the way we did
+# for insider bough or portfolio which is show step by step, top down. and AI voice read follow each card"; "revenue
+# break down car, then show the revenue/gross profit/..., and then every $100 of revenue... so, 3 steps here"; "make the
+# loss years as the new idea for profit year too"): a Money Map — profit AND loss years — composes the BUILD-UP
+# narration `video_build_up`: the hook, then ONE line per panel of its own picture, each speaking only its frame's
+# drawn figures ═══════════════════════════════════════════════════════════════════════════════════════════════════════
+
+#: The composed blocks, pinned verbatim (THU; store live; no X URL). New in news-v27: every other key of these samples
+#: is unchanged (their goldens above still hold).
+GOLDEN_MM_BUILD_UP = {
+    "costco": {
+        "hook": "Do you know how Costco makes money?",
+        "video_script": [
+            "In fiscal 2025, Costco reported revenue of $275.2 billion: the United States brought in $200 billion and "
+            "Canada $38.5 billion.",
+            "After costs, gross profit was $35.4 billion, operating profit $10.4 billion, and net income $8.1 billion.",
+            "So for every $100 of revenue, Costco kept $2.94 as net income."],
+        "rows": [1, 2, 3]},
+    "coca_cola": {
+        "hook": "Do you know how Coca-Cola makes money?",
+        "video_script": [
+            "In fiscal 2025, Coca-Cola reported revenue of $47.8 billion: North America brought in $19.2 billion and "
+            "Europe, Middle East and Africa $8.1 billion.",
+            "After costs, gross profit was $29.3 billion, operating profit $13.1 billion, and net income $12.1 billion.",
+            "So for every $100 of revenue, Coca-Cola kept $25.31 as net income."],
+        "rows": [1, 2, 3]},
+    "mcdonalds": {
+        "hook": "Do you know how McDonald's makes money?",
+        "video_script": [
+            "In fiscal 2025, McDonald's reported revenue of $26.9 billion: International Operated Markets brought in "
+            "$13.6 billion and the United States $10.8 billion.",
+            "After costs, gross profit was $15.1 billion, operating profit $12.3 billion, and net income $8.5 billion.",
+            "So for every $100 of revenue, McDonald's kept $31.62 as net income."],
+        "rows": [1, 2, 3]},
+    "amazon": {
+        "hook": "Do you know how Amazon makes money?",
+        "video_script": [
+            "In fiscal 2025, Amazon reported revenue of $717 billion: Online Stores brought in $270 billion and "
+            "Third-Party Seller Services $170 billion.",
+            "After costs, gross profit was $360 billion, operating profit $80 billion, and net income $77 billion.",
+            "So for every $100 of revenue, Amazon kept $10.74 as net income."],
+        "rows": [1, 2, 3]},
+    "comcast": {
+        "hook": "Do you know how Comcast makes money?",
+        "video_script": [
+            "In fiscal 2025, Comcast reported revenue of $123.7 billion: Connectivity and Platforms brought in $82 "
+            "billion and Content and Experiences $43.4 billion.",
+            "After operating costs, operating profit was $23.3 billion, and net income was $16.2 billion.",
+            "So for every $100 of revenue, Comcast kept $13.10 as net income."],
+        "rows": [1, 2, 3]},
+    # the LOSS year: line 2 is the costs card (its own label, its parts, the other income's note), line 3 its callout
+    "rivian": {
+        "hook": "Do you know how Rivian Automotive makes money?",
+        "video_script": [
+            "In fiscal 2025, Rivian Automotive reported revenue of $5.8 billion: Automotive brought in $4.6 billion and "
+            "Software and services $1.2 billion.",
+            "Costs, after other items, came to $9.7 billion: cost of sales $5.9 billion and operating expenses $3.9 "
+            "billion, less $110 million of other items.",
+            "So for every $100 of revenue, costs were $166.38, and the net loss was $66.38."],
+        "rows": [1, 2, 3]},
+}
+_MM_BU_FACTORIES = {"costco": costco, "coca_cola": coca_cola, "mcdonalds": mcdonalds, "amazon": amazon,
+                    "comcast": comcast, "rivian": rivian}
+
+
+def test_news_v27_the_money_map_build_up_lexicon_and_bounds_are_pinned():
+    assert T.TEMPLATE_VERSION == "news-v27"
+    assert T.LEXICON["mm.bu.hook"] == "Do you know how {co_sp} makes money?"
+    assert T.LEXICON["mm.bu.callout.profit"] == "So for every $100 of revenue, {co_sp} kept {per100} as net income."
+    assert T.LEXICON["mm.bu.callout.loss"] == ("So for every $100 of revenue, costs were {c100}, and the net loss was "
+                                               "{per100}.")
+    assert T.MM_BU_HOOK_WORDS == (3, 14) and T.MM_BU_LINE_WORDS == (4, 24)
+    assert T.MM_BU_NARRATION_WORDS == (10, T.NARRATION_WORDS[1]) == (10, 75)   # never longer than today's widest
+    # the 13F bounds are unchanged
+    assert (T.F13_BU_HOOK_WORDS, T.F13_BU_LINE_WORDS, T.F13_BU_NARRATION_WORDS) == ((3, 14), (4, 20), (10, 75))
+    # no build-up entry ever says "Everything else", "gross loss" or "operating loss" (rules §1, the loss year)
+    for key, text in T.LEXICON.items():
+        if key.startswith("mm.bu."):
+            assert not re.search(r"everything else|gross loss|operating loss", text, re.I), key
+
+
+@pytest.mark.parametrize("name", sorted(GOLDEN_MM_BUILD_UP))
+def test_news_v27_every_money_map_golden_composes_its_build_up(name):
+    rec = _MM_BU_FACTORIES[name]()
+    out = compose(rec, THU)
+    assert out["video_build_up"] == GOLDEN_MM_BUILD_UP[name]
+    block, spec = out["video_build_up"], out["image_spec"]
+    assert onscreen.build_up_problem_for("money_map", block, out["opening_card"], spec) is None
+    # each line speaks only figures its own frame draws, at the drawn precision, and its panel's own figure
+    for j, line in enumerate(block["video_script"]):
+        drawn = {tok for t in onscreen.money_map_frame_texts(spec, j + 1) for tok in T._money_tokens(t)}
+        assert set(T._money_tokens(line)) <= drawn, (name, j, line)
+    assert T._money_tokens(spec["flow"][0]["value"])[0] in T._money_tokens(block["video_script"][0])
+    assert T._money_tokens(out["opening_card"]["figure"])[0] in T._money_tokens(block["video_script"][2])
+    assert "Everything else" not in json.dumps(block) and "everything else" not in json.dumps(block)
+    assert T.validate_package(out, record=rec) == []
+    assert T.revalidate(_jsonb(out), fact_sheet=_jsonb(sheet(rec)), run_date=THU) == []
+
+
+def test_news_v27_rivians_loss_block_speaks_the_costs_cards_own_figures():
+    """The loss year: line 2 speaks the costs card's total under its own label and the parts the card draws (and the
+    other income's note), line 3 the costs callout's two figures — never "gross loss" / "operating loss", never a
+    flow step the loss picture does not draw."""
+    out = compose(rivian(), THU)
+    costs = out["image_spec"]["costs"]
+    line2, line3 = out["video_build_up"]["video_script"][1:]
+    assert line2.startswith(costs["total"]["label"])                        # "Costs, after other items"
+    for figure in [costs["total"]["value"], *(p["value"] for p in costs["parts"]), costs["note"].split()[0][1:]]:
+        assert T._money_tokens(figure)[0] in T._money_tokens(line2), figure
+    assert [t for c in costs["callout"] for t in T._money_tokens(c)] == T._money_tokens(line3)
+    assert not re.search(r"gross loss|operating loss", json.dumps(out["video_build_up"]), re.I)
+    # the flow's later steps (never drawn on a loss picture) are never spoken
+    hidden = {t for bar in out["image_spec"]["flow"][1:-1] for t in T._money_tokens(bar["value"])}
+    assert not hidden & {t for line in out["video_build_up"]["video_script"] for t in T._money_tokens(line)}
+
+
+@pytest.mark.parametrize("make, line2", [
+    # interest, tax and other items a COST: the third part, under its label's words
+    (lambda: rivian(operating_profit_usd=-3_700_000_000.0),
+     "Costs and expenses came to $9.7 billion: cost of sales $5.9 billion, operating expenses $3.6 billion, and "
+     "interest, tax and other items $150 million."),
+    # no gross line: the undivided bar, its own label (other income: "after other items")
+    (lambda: rivian(gross_profit_usd=None), "Costs, after other items, came to $9.7 billion."),
+    # a costs card drawn at TWO decimals: spoken at two decimals
+    (_two_decimal_loss,
+     "Costs, after other items, came to $9.66 billion: cost of sales $5.88 billion and operating expenses $3.86 "
+     "billion, less $80 million of other items."),
+    # the loss as large as revenue: costs and expenses, no note
+    (lambda: rivian(net_income_usd=-5_800_000_000.0, operating_profit_usd=-5_800_000_000.0),
+     "Costs and expenses came to $11.6 billion: cost of sales $5.9 billion and operating expenses $5.7 billion."),
+], ids=["three_parts", "undivided", "two_decimals", "loss_equals_revenue"])
+def test_news_v27_every_loss_shape_builds_up_from_its_own_costs_card(make, line2):
+    rec = make()
+    out = compose(rec, THU)
+    block = out["video_build_up"]
+    assert block["video_script"][1] == line2
+    assert block["video_script"][0].startswith(f"In fiscal 2025, Rivian Automotive reported revenue of "
+                                               f"{T._mm_spoken(out['image_spec']['flow'][0]['value'])}")
+    assert T.validate_package(out, record=rec) == []
+    assert T.revalidate(_jsonb(out), fact_sheet=_jsonb(sheet(rec)), run_date=THU) == []
+
+
+@pytest.mark.parametrize("make, line2", [
+    (lambda: costco(gross_profit_usd=None, operating_profit_usd=None), "After all its costs, net income was $8.1 billion."),
+    (lambda: costco(operating_profit_usd=None),
+     "After the cost of sales, gross profit was $35.4 billion, and net income was $8.1 billion."),
+], ids=["no_steps", "gross_only"])
+def test_news_v27_a_profit_flow_speaks_exactly_the_steps_its_panel_draws(make, line2):
+    rec = make()
+    out = compose(rec, THU)
+    assert out["video_build_up"]["video_script"][1] == line2
+    assert T.validate_package(out, record=rec) == []
+
+
+def test_news_v27_mm_spoken_speaks_the_drawn_figure_or_nothing():
+    assert T._mm_spoken("$46.4B") == "$46.4 billion" == T.money_words(46_400_000_000)
+    assert T._mm_spoken("$5.84B") == "$5.84 billion" and T._mm_spoken("$5.80B") == "$5.80 billion"
+    assert T._mm_spoken("$143M") == "$143 million" == T.money_words(143_000_000)
+    assert T._mm_spoken("$1.2T") == "$1.2 trillion" and T._mm_spoken("$850") == "$850"
+    # a figure in thousands (money_words would say another figure), a signed one, junk: never spoken
+    for bad in ("$410K", "−$4.3B", "+$110M", "-$1B", "$4.3B more", "", None, 7):
+        assert T._mm_spoken(bad) is None, bad
+    assert T._money_tokens("For every $100 of revenue, $2.94 was net income") == [("100", ""), ("2.94", "")]
+    assert T._money_tokens("cost of sales $5.9 billion and $110 million") == [("5.9", "B"), ("110", "M")]
+    assert T._money_tokens("$5.9B and +$110M and $1,234") == [("5.9", "B"), ("110", "M"), ("1234", "")]
+
+
+def test_news_v27_a_segment_in_thousands_or_long_names_fall_back_to_fewer_parts():
+    # the second part drawn in thousands cannot be spoken at its drawn precision: one part only
+    small = compose(costco(segments=(R.Segment("United States", 275_199_600_000.0), R.Segment("Canada", 400_000.0))),
+                    THU)
+    assert small["video_build_up"]["video_script"][0] == ("In fiscal 2025, Costco reported revenue of $275.2 billion: "
+                                                          "the United States brought in $275.2 billion.")
+    # names too long for two parts inside the line's words: one part, then none
+    long_names = compose(costco(segments=(R.Segment("Warehouse Membership Sales North America",
+                                                    140_000_000_000.0),
+                                          R.Segment("Gasoline Pharmacy Optical Hearing Travel",
+                                                    135_200_000_000.0))), THU)
+    line1 = long_names["video_build_up"]["video_script"][0]
+    assert len(line1.split()) <= T.MM_BU_LINE_WORDS[1] and "Gasoline" not in line1
+    for out in (small, long_names):
+        assert onscreen.build_up_problem_for("money_map", out["video_build_up"], out["opening_card"],
+                                             out["image_spec"]) is None
+
+
+def test_news_v27_a_money_map_build_up_that_does_not_fit_composes_none_and_the_post_still_goes(monkeypatch, caplog):
+    monkeypatch.setattr(T, "MM_BU_NARRATION_WORDS", (10, 20))
+    with caplog.at_level(logging.INFO, logger="app.services.marketing.news_templates"):
+        out = compose(costco(), THU)
+    assert "video_build_up" not in out
+    assert any("no build-up narration fits" in r.getMessage() for r in caplog.records)
+    assert T.validate_package(out, record=costco()) == []
+    # the 13F's own bounds never decide a Money Map's (and the reverse)
+    monkeypatch.setattr(T, "MM_BU_NARRATION_WORDS", (10, 75))
+    monkeypatch.setattr(T, "F13_BU_NARRATION_WORDS", (10, 12))
+    assert compose(costco(), THU)["video_build_up"] == GOLDEN_MM_BUILD_UP["costco"]
+
+
+def _mm_tampered(out, *, line=None, text=None, **kw):
+    bad = copy.deepcopy(out)
+    if line is not None:
+        bad["video_build_up"]["video_script"][line] = text
+    bad["video_build_up"].update(kw)
+    return bad
+
+
+@pytest.mark.parametrize("name", ["costco", "rivian"])
+def test_news_v27_validate_and_revalidate_refuse_a_hand_edited_money_map_block(name):
+    rec = _MM_BU_FACTORIES[name]()
+    out = compose(rec, THU)
+    lines = out["video_build_up"]["video_script"]
+
+    def codes(o):
+        return {(v["field"], v["code"]) for v in T.validate_package(o, record=rec)}
+
+    bad_figure = lines[1].replace("$9.7 billion", "$9.8 billion").replace("$8.1 billion", "$8.2 billion")
+    assert bad_figure != lines[1]
+    for tampered in (
+            _mm_tampered(out, line=1, text=bad_figure),                         # a figure no frame draws
+            _mm_tampered(out, video_script=[lines[1], lines[0], lines[2]]),     # a figure before its frame shows it
+            _mm_tampered(out, hook="Do you know how this company makes money?"),   # the hook names no company
+            _mm_tampered(out, rows=[1, 2, 2]),                                  # the shape
+            _mm_tampered(out, video_script=lines[:2]),
+            _mm_tampered(out, line=2, text="So that was the year."),            # line 3 without its per-$100 figure
+            _mm_tampered(out, line=0, text=lines[0][:-1] + " " + " ".join(["and"] * 20) + "."),   # out of bounds
+            # its own figure kept, plus one only a LATER frame draws (the callout's), or one no frame draws
+            _mm_tampered(out, line=0, text=lines[0][:-1] + ", " + out["opening_card"]["figure"] + "."),
+            _mm_tampered(out, line=2, text=lines[2][:-1] + ", about $999.99."),
+    ):
+        assert ("video_build_up", "script_shape") in codes(tampered)
+        assert T.revalidate(_jsonb(tampered), fact_sheet=_jsonb(sheet(rec)), run_date=THU) != []
+    # a 13F block over a Money Map, and a Money Map block over a series that never builds up
+    f13 = compose(f13s_list5(), SPOT_SAT)
+    assert ("video_build_up", "script_shape") in codes({**out, "video_build_up": f13["video_build_up"]})
+    insider = compose(ceo_roundup(), MON)
+    insider["video_build_up"] = copy.deepcopy(out["video_build_up"])
+    assert ("video_build_up", "script_shape") in {(v["field"], v["code"])
+                                                  for v in T.validate_package(insider, record=ceo_roundup())}
+
+
+def test_news_v27_hardening_a_record_never_has_one_segment_and_one_speakable_part_reads_alone():
+    """The record holds 2-5 segments (a one-segment Money Map is refused before any template runs), so line 1 always
+    has a bar to speak; when only ONE part can be spoken at its drawn precision the line names that part alone, the
+    region under its article ("the United States")."""
+    with pytest.raises(ValueError, match="segments"):
+        costco(segments=(R.Segment("Warehouses", 275_200_000_000.0),))
+    out = compose(costco(segments=(R.Segment("United States", 275_199_600_000.0), R.Segment("Canada", 400_000.0))),
+                  THU)
+    line1 = out["video_build_up"]["video_script"][0]
+    assert line1.endswith(": the United States brought in $275.2 billion.") and "Canada" not in line1
+
+
+@pytest.mark.parametrize("make", [costco, rivian], ids=["profit", "loss"])
+def test_news_v27_hardening_a_six_word_company_falls_back_inside_every_bound(make):
+    """A six-word company name (the longest a 32-character name allows here) is spoken in the hook, line 1 and the
+    profit callout: line 1 falls back to fewer named parts so every line and the whole stay inside MM_BU_*, and the
+    block still checks out against its picture."""
+    six = co("ABCO", "Ace Big Cold Ice of Ohio")
+    rec = make(company=six)
+    out = compose(rec, THU)
+    block = out["video_build_up"]
+    assert block["hook"] == "Do you know how Ace Big Cold Ice of Ohio makes money?"
+    assert T._build_up_bound_problem(block["hook"], block["video_script"], "money_map") is None
+    assert all(T.MM_BU_LINE_WORDS[0] <= len(x.split()) <= T.MM_BU_LINE_WORDS[1] for x in block["video_script"])
+    assert " and " not in block["video_script"][0].split(":", 1)[1]           # one named part: the fallback
+    assert onscreen.build_up_problem_for("money_map", block, out["opening_card"], out["image_spec"]) is None
+    assert T.validate_package(out, record=rec) == []
+
+
+@pytest.mark.parametrize("bound, value", [("MM_BU_LINE_WORDS", (4, 8)), ("MM_BU_HOOK_WORDS", (3, 5))],
+                         ids=["line", "hook"])
+@pytest.mark.parametrize("make", [costco, rivian], ids=["profit", "loss"])
+def test_news_v27_hardening_figures_past_a_line_bound_compose_no_block(monkeypatch, caplog, make, bound, value):
+    """Lines (or a hook) that cannot fit even at their shortest variant: NO block (INFO, "no build-up narration
+    fits") — the post is today's Money Map, unchanged and valid, never refused."""
+    baseline = compose(make(), THU)
+    monkeypatch.setattr(T, bound, value)
+    with caplog.at_level(logging.INFO, logger="app.services.marketing.news_templates"):
+        out = compose(make(), THU)
+    assert "video_build_up" not in out
+    assert any("no build-up narration fits" in r.getMessage() for r in caplog.records)
+    assert {k: v for k, v in baseline.items() if k != "video_build_up"} == out
+    assert T.validate_package(out, record=make()) == []
+
+
+@pytest.mark.parametrize("kw", [dict(operating_profit_usd=None), dict(gross_profit_usd=None, operating_profit_usd=None)],
+                         ids=["no_operating", "no_gross_no_operating"])
+def test_news_v27_hardening_a_loss_without_an_operating_line_is_refused_as_today(kw):
+    """A loss year with no operating line cannot tell its other items apart: the costs card is refused as before
+    news-v27 (`costs_undivided`, owner 2026-11-27 "post the other one") — the build-up adds no way round it."""
+    with pytest.raises(T.NewsTemplateRefused) as e:
+        compose(rivian(**kw), THU)
+    assert e.value.code == "costs_undivided"
+
+
+def test_news_v27_the_13f_build_up_is_byte_for_byte_news_v26s():
+    """The 13F path through the generalised helpers: the same bounds, the same dispatch (`build_up_problem_for` on a 13F
+    series IS `build_up_problem`), the same block."""
+    out = compose(f13s_list_club(), SPOT_SAT)
+    assert out["video_build_up"] == {
+        "hook": "Trillion Club: Alphabet's portfolio.",
+        "video_script": ["Northwind: reduced by 18.1 million shares.",
+                         "Adventure Works: a new holding of 5.6 million shares.",
+                         "Woodgrove Bank: closed out a holding of 4.3 million shares."],
+        "rows": [1, 2, 3]}
+    block = out["video_build_up"]
+    for series in ("thirteen_f", "thirteen_f_spotlight"):
+        assert onscreen.build_up_problem_for(series, block, out["opening_card"], None) == onscreen.build_up_problem(
+            block, out["opening_card"]) is None
+    assert T._build_up_bound_problem(block["hook"], block["video_script"]) == T._build_up_bound_problem(
+        block["hook"], block["video_script"], "thirteen_f_spotlight") is None

@@ -152,6 +152,7 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.schemas.marketing import (  # noqa: E402
+    BUILD_UP_BARS_SERIES,
     EXTRA_FORMATS_KEY,
     EXTRA_VIDEO_PLATFORMS,
     IMAGE_FALLBACK_REASONS,
@@ -1042,7 +1043,17 @@ def post_markdown(stored: Dict[str, Any], *, series: str, ref: str, run_date: da
             lines.append(f"   🟦 **{card.get('title', '')}** — {card.get('body', '')}")
     # news-v26 (owner decisions 2026-11-28): what a `video_v3` worker narrates and draws instead, when frozen
     block = stored.get("video_build_up")
-    if "build_up" in features and isinstance(block, dict):
+    if "build_up" in features and isinstance(block, dict) and stored.get("series") in BUILD_UP_BARS_SERIES:
+        # news-v27: a Money Map reveals the PICTURE's panels (frame k = header + panels 1..k), not a list's rows
+        loss = isinstance(stored.get("image_spec"), dict) and stored["image_spec"].get("costs") is not None
+        panel = {1: "the header and the revenue breakdown",
+                 2: "+ the costs card" if loss else "+ the flow",
+                 3: "+ the callout (the whole picture)"}
+        lines += ["", "**Build-up narration (frozen: the picture's panels, one per line):**", "",
+                  f"0. 🔊 {block.get('hook')}  — frame: {panel[1]}"]
+        for i, (text, rows) in enumerate(zip(block.get("video_script") or [], block.get("rows") or []), 1):
+            lines.append(f"{i}. 🔊 {text}  — frame: {panel.get(rows, f'panels 1-{rows}')}")
+    elif "build_up" in features and isinstance(block, dict):
         lines += ["", "**Build-up narration (frozen: the cover's list, one row per line):**", "",
                   f"0. 🔊 {block.get('hook')}  — frame: the title and row 1"]
         for i, (text, rows) in enumerate(zip(block.get("video_script") or [], block.get("rows") or []), 1):

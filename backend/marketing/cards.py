@@ -217,7 +217,15 @@ TEMPLATE_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_DATA_CARD, VIDEO_FEATU
 #: tests/test_marketing_cards.py): the series whose video may build up (owner: "13F posts first (Recommended)"), the
 #: reasons a build-up narration's frames fell back to the plain opening card, the most list rows a build-up reveals
 #: (the cover's own three), the most lines its block holds, and the block's keys.
-BUILD_UP_SERIES: Tuple[str, ...] = ("thirteen_f", "thirteen_f_spotlight")
+#: news-v27 (owner 2026-12-04, "how a company make money video … step by step, top down"; loss years too): the series
+#: split — a 13F LIST build-up (the cover's rows) and the Money Map BARS build-up (the picture's three panels,
+#: `money_map_build_up_problem`; drawn only by this worker, which declares `build_up_bars` in main.py) — and the bars
+#: block's rows (one line per panel). Mirrors of app.schemas.marketing.BUILD_UP_LIST_SERIES / BUILD_UP_BARS_SERIES /
+#: BUILD_UP_SERIES and template_onscreen.MONEY_MAP_BUILD_UP_ROWS (pinned equal by tests/test_marketing_cards.py).
+BUILD_UP_LIST_SERIES: Tuple[str, ...] = ("thirteen_f", "thirteen_f_spotlight")
+BUILD_UP_BARS_SERIES: Tuple[str, ...] = ("money_map",)
+BUILD_UP_SERIES: Tuple[str, ...] = BUILD_UP_LIST_SERIES + BUILD_UP_BARS_SERIES
+MONEY_MAP_BUILD_UP_ROWS: Tuple[int, ...] = (1, 2, 3)
 BUILD_UP_FALLBACK_REASONS: Tuple[str, ...] = ("missing_glyphs", "no_fit")
 BUILD_UP_MAX_ROWS = 3
 BUILD_UP_MAX_LINES = BUILD_UP_MAX_ROWS + 1
@@ -248,7 +256,11 @@ END_VOICE_MAX_CHARS = 64
 #: captions). Every card and picture that draws neither keeps its v6 bytes (the goldens in tests/ pin them).
 #: Not bumped for DOWNLOAD_CTA (owner 2026-12-03, the same unreleased news-v26): a card drawing it is a new string —
 #: a new render key (`render.render_key` holds every drawn string) — and every other card keeps its bytes.
-CARD_RENDER_VERSION = "cards/v7"
+#: v8 (news-v27, 2026-12-04 — owner: "how a company make money video … step by step, top down"; loss years too): the
+#: Money Map BUILD-UP's `frame` cards (the picture's own `bars` spec laid out ONCE on the 9:16 frame —
+#: `news_layouts.bars_cover_image` / `_lay_bars_panels` — frame k the header and panels 1..k). Every card and picture
+#: that draws none of them keeps its v7 bytes (the goldens in tests/ pin them).
+CARD_RENDER_VERSION = "cards/v8"
 
 #: news-v26 adds `frame` (one step of a 13F build-up: the cover with its first rows) and `end` (the short end card).
 KINDS: Tuple[str, ...] = ("brand", "text", "stat", "disclaimer", "opening", "hook", "data", "frame", "end")
@@ -973,9 +985,9 @@ def end_card_cta(script: Any) -> str:
 
 @dataclass(frozen=True)
 class BuildUp:
-    """The checked 13F BUILD-UP block (`build_up`): the cover's title spoken (`hook`), one line per revealed row
+    """The checked BUILD-UP block (`build_up`): the cover's title spoken (`hook`), one line per revealed row
     (`lines`) and `rows` — the frame each line is spoken over (rows[i] = how many list rows it shows; the hook shares
-    rows[0]'s frame)."""
+    rows[0]'s frame). news-v27: a Money Map's rows are [1, 2, 3] — one line per panel of the picture."""
 
     hook: str
     lines: Tuple[str, ...]
@@ -1047,11 +1059,51 @@ def build_up_problem(block: Any, opening_card: Any) -> Optional[str]:
     return None
 
 
+def money_map_build_up_problem(block: Any, image_spec: Any) -> Optional[str]:
+    """Why `block` cannot be drawn as a Money Map BUILD-UP over `image_spec` (the read-back's) — the worker's mirror of
+    template_onscreen.money_map_build_up_problem (news-v27; pinned against it by tests/test_marketing_cards.py):
+    exactly the keys hook / video_script / rows; the hook and exactly len(MONEY_MAP_BUILD_UP_ROWS) lines drawable
+    strings; rows exactly MONEY_MAP_BUILD_UP_ROWS (ints); the spec a profit or a loss year's bars picture
+    (`news_layouts.bars_build_up_problem`; the closed walk runs where the cover is built, `build_up_cover`). None when
+    it can. Pure; never raises."""
+    from marketing import news_layouts
+
+    if not isinstance(block, dict):
+        return "not an object"
+    if set(block) != set(BUILD_UP_BLOCK_KEYS):
+        return "not exactly the keys hook, video_script, rows"
+    hook, lines, rows = block["hook"], block["video_script"], block["rows"]
+    if not drawable_text(hook):
+        return "the hook is not one drawable string"
+    n = len(MONEY_MAP_BUILD_UP_ROWS)
+    if not isinstance(lines, list) or len(lines) != n:
+        return f"video_script is not a list of {n} lines"
+    if not all(drawable_text(line) for line in lines):
+        return "a line is not one drawable string"
+    if (not isinstance(rows, list) or not all(_int_value(r) for r in rows)
+            or tuple(rows) != MONEY_MAP_BUILD_UP_ROWS):
+        return f"rows is not {list(MONEY_MAP_BUILD_UP_ROWS)}"
+    return news_layouts.bars_build_up_problem(image_spec)
+
+
+def build_up_problem_for(series: Any, block: Any, opening_card: Any, image_spec: Any) -> Optional[str]:
+    """`build_up_problem` per series (news-v27) — the worker's mirror of template_onscreen.build_up_problem_for: a 13F
+    list (BUILD_UP_LIST_SERIES) — `build_up_problem(block, opening_card)`, exactly as news-v26; a Money Map
+    (BUILD_UP_BARS_SERIES) — `money_map_build_up_problem(block, image_spec)`; any other series never builds up. Pure;
+    never raises."""
+    if series in BUILD_UP_LIST_SERIES:
+        return build_up_problem(block, opening_card)
+    if series in BUILD_UP_BARS_SERIES:
+        return money_map_build_up_problem(block, image_spec)
+    return f"a {str(series)[:40]} video never builds up"
+
+
 def build_up(script: Any, features: Optional[Tuple[str, ...]] = None) -> Optional[BuildUp]:
-    """The read-back's 13F BUILD-UP block, CHECKED — or None (today's video): the script did not freeze `build_up`
+    """The read-back's BUILD-UP block, CHECKED — or None (today's video): the script did not freeze `build_up`
     (`video_features`; a block sent anyway is ignored with a WARNING), its series is not a BUILD_UP_SERIES, or the
-    block cannot be drawn over the read-back's opening card (`build_up_problem` — ERROR: the web sends it only beside a
-    block that passes the same rules, `script_service.worker_video_fields`). ValueError only for a script that is not a
+    block cannot be drawn (`build_up_problem_for`: a 13F list's over the read-back's opening card, news-v27 a Money
+    Map's over its `image_spec` — ERROR: the web sends it only beside a block that passes the same rules,
+    `script_service.worker_video_fields`). ValueError only for a script that is not a
     dict (or whose authorship is unknown). The worker's ONE reader of the block: the voice stage narrates it only through
     `narration_plan`, the render draws it only after `narration_variants` matched its words. `features`: the script's
     `video_features` when the caller already read them (a value that does not read back is logged once, there)."""
@@ -1066,7 +1118,7 @@ def build_up(script: Any, features: Optional[Tuple[str, ...]] = None) -> Optiona
         logger.error("cards: build_up is frozen for a %s video — only %s build up: today's video",
                      str(script.get("series"))[:40], "/".join(BUILD_UP_SERIES))
         return None
-    problem = build_up_problem(raw, script.get("opening_card"))
+    problem = build_up_problem_for(script.get("series"), raw, script.get("opening_card"), script.get("image_spec"))
     if problem is not None:
         logger.error("cards: build_up is frozen but the read-back's block cannot be drawn (%s) — today's video", problem)
         return None
@@ -1137,7 +1189,9 @@ def build_up_cover(script: Dict[str, Any], logos: Optional[Dict[str, LogoArt]] =
     """(the FULL 13F list cover the build-up's frames are cut from, None) when it can be drawn with this font and
     engine — its glyphs, and it lays out on the 9:16 frame (every frame is that layout with its later rows left out,
     so every frame fits by construction) — else (None, why): "missing_glyphs" or "no_fit" (also a cover that is not a
-    13F list: no footer from an older web, a malformed card). `logos` is the render's verified table; None — the voice
+    13F list: no footer from an older web, a malformed card). news-v27: a Money Map's (BUILD_UP_BARS_SERIES) cover is
+    its picture's `image_spec`, whole (`news_layouts.bars_cover_image`: the header and the three panels laid out once;
+    frame k drops panels k+1.. — so every frame fits by construction too); a spec it refuses is "no_fit". `logos` is the render's verified table; None — the voice
     stage's, every logo a wordmark (the widest strings: the fit does not depend on the logos, and a wordmark's name is
     a glyph check a verified logo would skip). CardAssetError (an unreadable font) propagates."""
     from marketing import news_layouts
@@ -1149,7 +1203,17 @@ def build_up_cover(script: Dict[str, Any], logos: Optional[Dict[str, LogoArt]] =
     except ValueError as e:
         logger.error("cards: the build-up's cover cannot be read (%s)", str(e)[:200])
         return None, "no_fit"
-    if opening.image is None or not news_layouts._is_f13_list(opening.image):
+    if script.get("series") in BUILD_UP_BARS_SERIES:
+        # news-v27: a Money Map's build-up cover is its PICTURE's own `bars` spec laid out once on the 9:16 frame
+        # (`news_layouts.bars_cover_image`; the opening card's fields — pill, footer — ride with it as a frame's do)
+        try:
+            opening = dataclasses.replace(opening, image=news_layouts.bars_cover_image(
+                script.get("image_spec"), table, footer=_template_footer(script), series=script.get("series"),
+                look=new_look(script)))
+        except ValueError as e:
+            logger.error("cards: the Money Map build-up's cover cannot be read (%s)", str(e)[:200])
+            return None, "no_fit"
+    elif opening.image is None or not news_layouts._is_f13_list(opening.image):
         return None, "no_fit"
     try:
         check_glyphs([opening], font_path)
@@ -1524,7 +1588,13 @@ def cards_for_script(script: Dict[str, Any], logos: Optional[Dict[str, LogoArt]]
         pill = opening.badge
         end = _end_spec(script, disclaimer, pill, font_path, layout_engine, report, features)
         if build_up:
-            if art is not None:
+            if art is not None and script.get("series") in BUILD_UP_BARS_SERIES:
+                # news-v27: a Money Map build-up's frames are its picture's panels — no art slot on them
+                logger.warning("cards: art was offered to a Money Map build-up video — not drawn (its frames are the "
+                               "picture's panels)")
+                if report is not None:
+                    report["opening_art_skipped"] = "no_fit"
+            elif art is not None:
                 logger.warning("cards: art was offered to a build-up video — not drawn (a 13F list: several "
                                "companies)")
                 if report is not None:
@@ -1636,13 +1706,33 @@ def _build_up_specs(script: Dict[str, Any], table: Dict[str, LogoArt], opening: 
                     fallback: Optional[str], features: Optional[Tuple[str, ...]] = None) -> List[CardSpec]:
     """The 13F BUILD-UP video's cards (news-v26): one `frame` card per distinct frame of the block — the FULL cover
     (`build_up_cover`, with the render's verified logos) with its first k rows (`news_layouts.cover_frame`) — then the
-    end card. The plain opening card ONCE (kind `frame`, no picture; logged ERROR, `report["build_up_fallback"]`) when
-    the cover cannot be drawn here or the render passed a `fallback` reason (its frames cannot be timed)."""
+    end card. news-v27: a Money Map's the same way, frame k its picture's header and panels 1..k. The plain opening card ONCE (kind `frame`, no picture; logged ERROR, `report["build_up_fallback"]`) when
+    the cover cannot be drawn here or the render passed a `fallback` reason (its frames cannot be timed) — except a
+    Money Map whose frames cannot be timed but whose picture draws: its WHOLE picture (frame 3) under every line, the
+    same `build_up_fallback` declared (review 2026-12-04: its voice names the picture's figures)."""
     from marketing import news_layouts
 
     block = _read_build_up(script, features)
     if block is None:                          # cards_for_script checked it; never guessed around
         raise ValueError("the script's build-up block does not read")
+    bars = script.get("series") in BUILD_UP_BARS_SERIES
+    if bars and fallback is not None:
+        # news-v27 (review 2026-12-04): a Money Map whose frames cannot be TIMED one per line still has a drawable
+        # picture — its narration names the picture's figures, so the WHOLE picture (frame 3: every panel, every
+        # figure the voice speaks) stays under every line, never the plain opening card that draws almost none of them
+        cover, why = build_up_cover(script, table, font_path=font_path, layout_engine=layout_engine)
+        if cover is not None:
+            whole = [_frame_spec(cover, news_layouts.cover_frame(cover.image, news_layouts.BARS_PANELS)), end]
+            if _too_many_strings(whole) is None:
+                logger.error("cards: the Money Map build-up's frames cannot be timed one per line (%s) — the whole "
+                             "picture under every line", fallback)
+                if report is not None:
+                    report["build_up_fallback"] = fallback
+                return whole
+        # ACCEPTED RESIDUAL (review 2026-12-04): a picture the render cannot draw at all (the voice stage judged it
+        # drawable) falls to the plain opening card below, like the 13F — its narration's segment figures are then not
+        # on screen; the owner's review of every class C/F video is the gate (never auto-approved), and refusing the
+        # render would only fail the day on every attempt (the narration is already the build-up's)
     cover, reason = (None, fallback) if fallback is not None else build_up_cover(
         script, table, font_path=font_path, layout_engine=layout_engine)
     if cover is not None:
@@ -1650,7 +1740,11 @@ def _build_up_specs(script: Dict[str, Any], table: Dict[str, LogoArt], opening: 
         specs = [*frames, end]
         reason = "no_fit" if _too_many_strings(specs) is not None else None
         if reason is None:
-            logger.info("cards: build_up — %d frames reveal the list's %d rows", len(frames), block.rows[-1])
+            if script.get("series") in BUILD_UP_BARS_SERIES:
+                logger.info("cards: build_up — %d frames reveal the Money Map picture's %d panels", len(frames),
+                            block.rows[-1])
+            else:
+                logger.info("cards: build_up — %d frames reveal the list's %d rows", len(frames), block.rows[-1])
             return specs
     logger.error("cards: the build-up's narration is spoken but its frames cannot be drawn here (%s) — the plain "
                  "opening card under every line (aligned; the voice stage judged the cover drawable: a voice/render "

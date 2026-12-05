@@ -1812,3 +1812,41 @@ def test_news_v26_a_real_build_up_render_reveals_one_frame_per_line_and_ends_at_
         assert all(abs(g - c) <= 6 for g, c in zip(got, colour)), (at, tuple(got), colour)
     again, _ = vid.render_video(**{**kw, "out_file": "video2.mp4"})
     assert again == data
+
+
+# ── news-v27 (owner 2026-12-04): the Money Map build-up — the same timeline, rows [1, 2, 3] ─────────────────────────
+#
+# "show step by step, top down … at the third card, users can see the whole thing": the hook + the revenue line over
+# frame 1 (the revenue card), the flow (a loss year's costs) line over frame 2, the "per $100" line over frame 3, then
+# the end card from the store line — `build_up_timeline` and `render.produce_video` need nothing new.
+
+
+@pytest.mark.parametrize("name", ["costco_money_map", "rivian_money_map"])
+def test_news_v27_a_money_map_build_up_times_one_panel_per_line(monkeypatch, tmp_path, name):
+    import test_marketing_cards as TC
+    from marketing import cards
+    from marketing import render as rd
+
+    seen = []
+
+    def fake_render(**kw):
+        seen.append(kw)
+        return b"mp4", vid.ProbeResult(duration=kw["segments"][-1].end)
+
+    monkeypatch.setattr(vid, "render_video", fake_render)
+    script = TC._mm_readback(name)
+    specs = cards.cards_for_script(script, font_path=str(_FONT), layout_engine="basic", build_up=True)
+    assert [s.kind for s in specs] == ["frame", "frame", "frame", "end"]
+    block = cards.build_up(script)
+    assert list(block.rows) == list(cards.MONEY_MAP_BUILD_UP_ROWS)
+    starts = [0.0, 2.4, 9.1, 15.0, 19.3]                 # the hook, the three panel lines, the store line
+    words = [W("Word.", s, s + 0.6, i) for i, s in enumerate(starts)]
+    narration = 21.0
+    rd.produce_video(workdir=tmp_path, specs=specs, words=words, narration_seconds=narration, audio_file="a.m4a",
+                     fonts_dir=str(_FONT.parent), logo_path=None, threads=2, heartbeat=None, run_id="mm",
+                     max_seconds=75.0, layout_engine="basic", build_up_rows=list(block.rows), end_line=4)
+    segs = seen[-1]["segments"]
+    tail = vid.end_card_tail(narration, 19.3, card_seconds=4.0)
+    # frame 1 over the hook AND the revenue line; frame 2 from the second panel's line; frame 3 from the third's
+    assert segs == [S(0, 0.0, 9.1), S(1, 9.1, 15.0), S(2, 15.0, 19.3), S(3, 19.3, pytest.approx(narration + tail))]
+    assert vid.build_up_timeline(_table(starts), [1, 2, 3], narration, tail, end_line=4)[:3] == segs[:3]

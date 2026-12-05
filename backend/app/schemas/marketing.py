@@ -257,6 +257,17 @@ SERVER_OWNED_RUN_METADATA = ("claim_nonce", "closed", "worker_capabilities", "se
 #: neither feature for it, and strips both from the read-back of a run it re-claims, `_without_video_v3`). It also
 #: knows VIDEO_DOWNLOAD_CTA (owner 2026-12-03, "change "Search" to "Download""): the web names that CTA in the
 #: read-back's `end_card_cta` only to a holder declaring it — on a live day, whether or not short_end is frozen.
+#: WORKER_CAPABILITY_BUILD_UP_BARS (2026-12-04, news-v27 — owner: "can you do how a company make money video just like
+#: the way we did for insider bough or portfolio which is show step by step, top down", and "make sure that the first
+#: card the revenue breakdown card; are still shown out, then the next card show, then third card. so, at the third
+#: card, users can see the whole thing. don't separate them."): the worker draws the MONEY MAP build-up
+#: (BUILD_UP_BARS_SERIES) — the Money Map picture's three panels (the revenue breakdown, the flow, the "per $100"
+#: callout; a loss year's breakdown, costs card and costs callout — owner 2026-12-04, "make the loss years as the new
+#: idea for profit year too") laid out ONCE on the video canvas, frame k showing the header and panels 1..k, from the read-back's
+#: `build_up` block. It rides the EXISTING `build_up` video feature; a Money Map build-up is frozen only for a holder
+#: declaring this AND video_v3 + news_templates + look_v23 (`script_service._holder_video_features`), and the
+#: read-back strips it from any other holder (`script_service.worker_video_fields`: today's video). The tenth
+#: capability, appended LAST (the claim takes 16); an older web drops it with a WARNING. NEVER required.
 #: Mirrored by `marketing/main.py` WORKER_CAPABILITIES (pinned equal by tests/test_marketing_worker.py).
 #: Known values only: `RunClaimRequest` DROPS an unknown value with a WARNING (a newer worker against
 #: an older web keeps its claims and is simply not credited with it) — never recorded on the run.
@@ -269,11 +280,12 @@ WORKER_CAPABILITY_POST_ART = "post_art"
 WORKER_CAPABILITY_LOOK_V23 = "look_v23"
 WORKER_CAPABILITY_THEME_ANGLES = "theme_angles"
 WORKER_CAPABILITY_VIDEO_V3 = "video_v3"
+WORKER_CAPABILITY_BUILD_UP_BARS = "build_up_bars"
 WORKER_CAPABILITIES: Tuple[str, ...] = (WORKER_CAPABILITY_POST_IMAGE, WORKER_CAPABILITY_NEWS_TEMPLATES,
                                         WORKER_CAPABILITY_LAYOUTS_2B, WORKER_CAPABILITY_VIDEO_V2,
                                         WORKER_CAPABILITY_LAYOUT_FEATURE, WORKER_CAPABILITY_POST_ART,
                                         WORKER_CAPABILITY_LOOK_V23, WORKER_CAPABILITY_THEME_ANGLES,
-                                        WORKER_CAPABILITY_VIDEO_V3)
+                                        WORKER_CAPABILITY_VIDEO_V3, WORKER_CAPABILITY_BUILD_UP_BARS)
 #: The template image layouts only a WORKER_CAPABILITY_LAYOUTS_2B worker draws (template_onscreen.LAYOUTS
 #: members; pinned ⊆ template_onscreen.SHIPPED_LAYOUTS and the worker's cards.SHIPPED_LAYOUTS by the tests).
 WORKER_LAYOUTS_2B: Tuple[str, ...] = ("pair", "grid")
@@ -600,6 +612,16 @@ ONSCREEN_TEXT_MAX_CHARS = 600
 #:               "Qualcomm: a new holding of 3 million shares." — and `rows`, the rows each line's frame shows); its
 #:               frames draw a SUBSET of the opening card's strings, so the allow-list needs nothing new. Frozen only
 #:               beside a block `template_onscreen.build_up_problem` accepts; push_in is never frozen beside it;
+#:               news-v27 (2026-12-04, owner: "revenue break down car, then show the revenue/gross profit/..., and
+#:               then every $100 of revenue... so, 3 steps here"; "make the loss years as the new idea for profit
+#:               year too"): a MONEY MAP video — a profit year AND a loss year — builds up too
+#:               (BUILD_UP_BARS_SERIES) — its frames are the picture's own three panels (a loss year's: the breakdown,
+#:               the costs card, its callout), revealed one per narration line and kept ("don't separate them"; frame
+#:               3 = the whole picture), the hook "Do you know how {company} makes money?"; frozen only beside a block
+#:               `template_onscreen.build_up_problem_for`
+#:               accepts against the bars `image_spec`, and only for a WORKER_CAPABILITY_BUILD_UP_BARS holder; the
+#:               server allows the panels' strings (`template_onscreen.build_up_frame_strings`) on such a video
+#:               only; every frame also draws the short footer every template video card draws (allowed for all);
 #:   short_end — EVERY video (both kinds) ends on the short end card: the store CTA with a DRAWN download icon, the one
 #:               sentence END_CARD_NOTE and the date (the frozen `end_card` block, `post_copy.end_card`), its voice
 #:               line ("Download Caydex on the App Store." — live only; "Pre-order …" in pre-order; none in
@@ -619,11 +641,17 @@ TEMPLATE_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_DATA_CARD, VIDEO_FEATU
                                             VIDEO_FEATURE_SHORT_END)
 #: The features only a WORKER_CAPABILITY_VIDEO_V3 holder draws (news-v26).
 VIDEO_V3_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_BUILD_UP, VIDEO_FEATURE_SHORT_END)
-#: The template series whose video may build up (owner: "13F posts first (Recommended)" — other list posts later).
-BUILD_UP_SERIES: Tuple[str, ...] = ("thirteen_f", "thirteen_f_spotlight")
+#: The template series whose video may build up (owner: "13F posts first (Recommended)" — other list posts later): the
+#: 13F LIST build-up (news-v26: the cover's rows, one per line, checked against the opening card) and, news-v27
+#: (owner 2026-12-04), the Money Map BARS build-up (the picture's three panels, one per line, checked against the
+#: `image_spec`; drawn only by a WORKER_CAPABILITY_BUILD_UP_BARS holder).
+BUILD_UP_LIST_SERIES: Tuple[str, ...] = ("thirteen_f", "thirteen_f_spotlight")
+BUILD_UP_BARS_SERIES: Tuple[str, ...] = ("money_map",)
+BUILD_UP_SERIES: Tuple[str, ...] = BUILD_UP_LIST_SERIES + BUILD_UP_BARS_SERIES
 #: `output.video_features` — the frozen list (sorted; absent = [] = today's video).
 VIDEO_FEATURES_KEY = "video_features"
-#: `output.video_build_up` — composed by `news_templates` for a 13F list (and compared by `revalidate`):
+#: `output.video_build_up` — composed by `news_templates` for a 13F list and (news-v27) a Money Map, profit or loss year
+#: (and compared by `revalidate`):
 #: {"hook": str, "video_script": [str, …], "rows": [int, …]}. Sent as the read-back's `build_up` only while the
 #: feature is frozen and the holder declares video_v3.
 BUILD_UP_KEY = "video_build_up"
@@ -819,6 +847,7 @@ class RunClaimRequest(BaseModel):
     # worker declared EIGHT (theme_angles) — exactly the bound of every web before that one (8); the bound here is
     # 16. news-v26 (2026-11-28): the worker declares NINE (video_v3), which only a 16-bound web (live since news-v23
     # phase 3) accepts — never roll the web back past that build while a nine-capability worker runs.
+    # news-v27 (2026-12-04): TEN (build_up_bars), still inside the same 16 bound.
     capabilities: List[str] = Field(default_factory=list, max_length=16)
 
     @field_validator("capabilities")
@@ -1168,6 +1197,10 @@ class WorkerScript(BaseModel):
     #: exactly when `video_features` carries build_up (frozen, a BUILD_UP_SERIES template, a holder declaring video_v3);
     #: None otherwise and absent from an older web's read-back. The worker narrates the block's hook and lines in place
     #: of `hook` / `video_script` (which stay today's) and draws one frame per line: the cover's list up to `rows[i]`.
+    #: news-v27: a Money Map block (BUILD_UP_BARS_SERIES, rows [1, 2, 3], `template_onscreen.build_up_problem_for`
+    #: against THIS read-back's `image_spec`) is sent only to a holder that also declared build_up_bars; its frames
+    #: are the picture's panels up to `rows[i]` (header + revenue breakdown; + the flow, or a loss year's costs card;
+    #: + the callout, or the costs card's callout).
     build_up: Optional[Dict[str, Any]] = None
     #: news-v26: the SHORT END CARD — {"note": END_CARD_NOTE, "date": "Nov 28, 2026", "voice": str | None, "icon":
     #: bool} (END_CARD_KEY, `post_copy.end_card`, frozen with the run's store state) — set exactly when `video_features`

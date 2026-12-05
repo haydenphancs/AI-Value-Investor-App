@@ -7127,3 +7127,201 @@ def test_news_v26_every_composed_13f_build_up_is_narrated_and_drawn(engine, name
     specs = cards.cards_for_script(script, font_path=FONT, layout_engine=engine, report=report, build_up=True)
     rows = len(out["opening_card"]["list"]["rows"])
     assert [s.kind for s in specs] == ["frame"] * rows + ["end"] and report == {}, (name, report)
+
+
+# ── news-v27 (owner 2026-12-04): the Money Map BUILD-UP's frames — profit AND loss years ──────────────────────────────
+#
+# "so we will have the order like: revenue break down car, then show the revenue/gross profit/..., and then every $100
+# of revenue... so, 3 steps here"; "make sure that the first card the revenue breakdown card; are still shown out, then
+# the next card show, then third card. so, at the third card, users can see the whole thing. don't separate them.";
+# "make the loss years as the new idea for profit year too". The picture's own `bars` spec laid out ONCE on the 9:16
+# frame (`nl.bars_cover_image`, `_lay_bars_panels`); frame k (`nl.cover_frame`) is that layout with the panels after k
+# left out — a PROFIT year: the revenue card, the flow, the "per $100" callout; a LOSS year: the revenue card, the
+# costs card, the costs card's two-line callout. Mac has no RAQM: every layout here is "basic" (the production image's
+# raqm is exercised where available, `_F13_ENGINES`).
+
+_MM_PROFIT = ("costco_money_map", "amazon_money_map", "mcdonalds_money_map", "coca_cola_money_map", "comcast_money_map")
+#: Every field drawn on every frame (the header block): the brand row, the kicker, the title, the sub line, the chip,
+#: the plate's wordmark stand-in, the short footer.
+_MM_HEADER_FIELDS = ("brand", "kicker", "title", "subtitle", "header.chip", "footer")
+
+
+def _mm_outputs() -> Dict[str, Dict[str, Any]]:
+    outs = {name: _sample_output(name) for name in (*_MM_PROFIT, "rivian_money_map")}
+    outs.update({f"loss_{name}": _loss_out(name) for name in _loss_records()})
+    return outs
+
+
+_MM_OUTPUTS = _mm_outputs()
+
+
+def _mm_entries(out: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return [{"key": r["key"], "name": r["name"], "url": None, "sha256": None} for r in out["logo_refs"]]
+
+
+def _mm_cover(out: Dict[str, Any]) -> nl.TemplateImage:
+    table = cards.logo_table(dict(out, look=cards.LOOK, logos=_mm_entries(out)), {})
+    return nl.bars_cover_image(out["image_spec"], table, footer=out["image_footer"], series="money_map")
+
+
+def _mm_layout(image: nl.TemplateImage, engine: str = "basic"):
+    return nl.layout_data_card(image, font_path=FONT, layout_engine=engine, cover=True)
+
+
+def _mm_new_fields_ok(loss: bool, k: int, field: str) -> bool:
+    """Whether `field`, first drawn on frame k, belongs to panel k (or the header, on frame 1)."""
+    base = field.split("#")[0]
+    if k == 1:
+        return (field in _MM_HEADER_FIELDS or look.is_logo_standin(field) or field.startswith("segments[")
+                or (base.startswith("flow[0].") and ("#total" in field or loss)))
+    if k == 2:
+        if loss:
+            return field.startswith("costs.") and not field.startswith("costs.callout")
+        return field.startswith("flow[") and "#" not in field
+    return field.startswith("costs.callout[") if loss else field == "callout"
+
+
+def _mm_key(ln) -> Tuple[Any, ...]:
+    return (ln.field, ln.text, ln.size, ln.x, ln.y, ln.ink, ln.fill)
+
+
+@pytest.mark.parametrize("name", sorted(_MM_OUTPUTS))
+def test_news_v27_every_money_map_draws_three_frames_revealing_its_panels_on_one_layout(name):
+    out = _MM_OUTPUTS[name]
+    spec = out["image_spec"]
+    loss = spec.get("costs") is not None
+    assert loss is (name == "rivian_money_map" or name.startswith("loss_"))   # anti-vacuity: both kinds covered
+    assert out.get(sch.BUILD_UP_KEY) is not None and tuple(out[sch.BUILD_UP_KEY]["rows"]) == (1, 2, 3)
+    cover = _mm_cover(out)
+    full = _mm_layout(cover)
+    layouts = {k: _mm_layout(nl.cover_frame(cover, k)) for k in (1, 2, 3)}
+    assert all(lay.step == full.step for lay in layouts.values())             # one layout: nothing resizes
+    # frame 3 IS the whole picture laid out on the frame: every line, card, disc and stack where the cover draws it
+    assert [_mm_key(ln) for ln in layouts[3].lines] == [_mm_key(ln) for ln in full.lines]
+    assert (layouts[3].rects, layouts[3].discs, layouts[3].stacks, layouts[3].ellipses) == (
+        full.rects, full.discs, full.stacks, full.ellipses)
+    _assert_draws_exactly_its_strings(cover, layouts[3], undrawn=("header.name",))
+    entries = _mm_entries(out)
+    prev: set = set()
+    prev_fields: set = set()
+    for k in (1, 2, 3):
+        frame = nl.cover_frame(cover, k)
+        lay = layouts[k]
+        lines = {_mm_key(ln) for ln in lay.lines}
+        # every element frame k keeps sits exactly where frame 3 draws it; frame k − 1's are all still there
+        assert lines <= {_mm_key(ln) for ln in full.lines} and prev < lines, (name, k)
+        assert set(lay.rects) <= set(full.rects) and set(lay.discs) <= set(full.discs)
+        assert set(lay.stacks) <= set(full.stacks)
+        fields = {ln.field for ln in lay.lines}
+        new = fields - prev_fields
+        assert new and all(_mm_new_fields_ok(loss, k, f) for f in new), (name, k, sorted(new))
+        # never what the picture leaves out on a loss year: the flow's later steps, the one-line callout
+        if loss:
+            assert not any(f.startswith(("flow[1]", "flow[2]", "flow[3]")) or f == "callout" for f in fields)
+        # the strings: the server's frame helper exactly, plus the short footer every template video card draws
+        assert set(frame.allowed) - {out["image_footer"]} == set(tos.money_map_frame_strings(spec, entries, k))
+        assert set(frame.strings) <= set(frame.allowed) <= set(tos.image_strings(spec, entries)) | {
+            out["image_footer"]}
+        # legible: nothing under the video card's floor but a logo's stand-in name
+        assert all(ln.size >= nl.DATA_CARD_MIN_PX for ln in lay.lines if not look.is_logo_standin(ln.field)), name
+        # nothing in the burned-caption band: every content line above the text zone's bottom
+        content = [ln for ln in lay.lines if ln.field not in ("brand", "kicker", "footer")]
+        assert max(ln.ink[3] for ln in content) <= cards.TEXT_ZONE_Y[1] <= cards.CAPTION_BAND_Y[0], (name, k)
+        assert all(r.box[3] <= cards.TEXT_ZONE_Y[1] for r in lay.rects if r.box[1] >= nl.DATA_CARD_FRAME.area[1])
+        prev, prev_fields = lines, fields
+    assert nl.full_frame(nl.cover_frame(cover, 3)) and not nl.full_frame(nl.cover_frame(cover, 2))
+
+
+def test_news_v27_a_loss_year_reveals_the_breakdown_then_the_costs_card_then_its_callout():
+    """Rivian (owner: "make the loss years as the new idea for profit year too"): frame 1 the revenue card, frame 2 +
+    the costs card (revenue, net loss, the costs bar, its parts, the note), frame 3 + the costs card's two callout
+    lines — never the flow's later steps or a profit year's callout."""
+    out = _MM_OUTPUTS["rivian_money_map"]
+    cover = _mm_cover(out)
+    f1, f2, f3 = ({ln.field for ln in _mm_layout(nl.cover_frame(cover, k)).lines} for k in (1, 2, 3))
+    assert {"segments[0].label", "flow[0].value"} <= f1 and not any(f.startswith("costs.") for f in f1)
+    assert {"costs.revenue.value", "costs.net.value", "costs.total.value", "costs.parts[0].value",
+            "costs.note"} <= f2 and not any(f.startswith("costs.callout") for f in f2)
+    assert f3 - f2 == {"costs.callout[0]", "costs.callout[1]"}
+
+
+def test_news_v27_a_profit_year_reveals_the_breakdown_then_the_flow_then_the_callout():
+    out = _MM_OUTPUTS["costco_money_map"]
+    cover = _mm_cover(out)
+    f1, f2, f3 = ({ln.field for ln in _mm_layout(nl.cover_frame(cover, k)).lines} for k in (1, 2, 3))
+    assert {"segments[0].label", "flow[0].value#total"} <= f1 and not any(
+        f.startswith("flow[") and "#" not in f for f in f1)
+    assert {f"flow[{i}].value" for i in range(4)} <= f2 and "callout" not in f2
+    assert f3 - f2 == {"callout"}
+
+
+def test_news_v27_the_build_up_search_skips_only_what_cannot_fit(monkeypatch):
+    """`_lay_bars_panels` skips a head size whose SMALLEST card level has no room (`_NoRoom` — monotone in the level):
+    the layout it lands on is exactly the one the whole search finds (the voice stage's plan stays inside its budget,
+    voice.NARRATION_PLAN_SECONDS, and never picks another size)."""
+    pruned = {name: _mm_layout(_mm_cover(out)) for name, out in _MM_OUTPUTS.items()}
+    monkeypatch.setattr(nl, "_bars_level_no_room", lambda *a, **k: False)
+    for name, out in _MM_OUTPUTS.items():
+        assert _mm_layout(_mm_cover(out)) == pruned[name], name
+    # anti-vacuity: the picture's level path is reached at step 0 (Comcast), and the ramp past it (the rest)
+    assert pruned["comcast_money_map"].step == 0 and any(lay.step > 0 for lay in pruned.values())
+
+
+def test_news_v27_hardening_a_breakdown_that_cannot_stack_still_reveals_legend_only():
+    """Comcast's breakdown carries intersegment eliminations (an outline part): the picture draws its panel 1 as a
+    LEGEND, never a stacked bar (`_stackable` False — never a wrong bar). The build-up keeps that choice: frame 1 is the
+    legend-only revenue card, frames 2 and 3 add the flow and the callout on the same layout, and no frame draws a
+    stacked revenue bar the picture does not (decided 2026-12-04: legend-only still reveals)."""
+    out = _MM_OUTPUTS["comcast_money_map"]
+    assert not nl._stackable(out["image_spec"])
+    assert any(nl._stackable(o["image_spec"]) for o in _MM_OUTPUTS.values())          # anti-vacuity: both kinds
+    cover = _mm_cover(out)
+    full = _mm_layout(cover)
+    frames = [_mm_layout(nl.cover_frame(cover, k)) for k in (1, 2, 3)]
+    assert [_mm_key(ln) for ln in frames[2].lines] == [_mm_key(ln) for ln in full.lines]
+    f1 = {ln.field for ln in frames[0].lines}
+    assert {f"segments[{i}].label" for i in range(len(out["image_spec"]["segments"]))} <= f1
+    assert full.stacks == () and all(f.stacks == () for f in frames)            # legend only, on every frame
+    stacked = _mm_layout(nl.cover_frame(_mm_cover(_MM_OUTPUTS["costco_money_map"]), 1))
+    assert len(stacked.stacks) == 1                     # a stackable breakdown draws its bar from frame 1 (anti-vacuity)
+
+
+def test_news_v27_the_worker_mirrors_the_servers_bars_check():
+    assert nl.BARS_PANELS == tos.MONEY_MAP_BUILD_UP_ROWS[-1] == len(tos.MONEY_MAP_BUILD_UP_ROWS)
+    for name, out in _MM_OUTPUTS.items():
+        spec = out["image_spec"]
+        assert nl.bars_build_up_problem(spec) is None and tos._money_map_bars_problem(spec) is None, name
+    loss = _MM_OUTPUTS["rivian_money_map"]["image_spec"]
+    profit = _MM_OUTPUTS["costco_money_map"]["image_spec"]
+    stripped = {k: v for k, v in loss.items() if k != "costs"}               # an older holder's loss read-back
+    grafted = dict(profit, costs=loss["costs"])                              # a costs card beside a profit
+    for bad in (stripped, grafted, dict(profit, layout="rows"), None, []):
+        assert nl.bars_build_up_problem(bad) is not None
+        assert tos._money_map_bars_problem(bad) is not None
+
+
+def test_news_v27_a_bars_cover_is_built_and_cut_only_as_designed():
+    out = _MM_OUTPUTS["costco_money_map"]
+    cover = _mm_cover(out)
+    table = cover.logos
+    assert cover.panels and cover.cover and cover.reveal is None and cover.layout == "bars"
+    with pytest.raises(ValueError, match="short footer"):
+        nl.bars_cover_image(out["image_spec"], table, footer="Not investment advice", series="money_map")
+    with pytest.raises(ValueError, match="no short footer"):
+        nl.bars_cover_image(out["image_spec"], table, footer="", series="money_map")
+    loss = _MM_OUTPUTS["rivian_money_map"]["image_spec"]
+    with pytest.raises(ValueError, match="without its costs card"):
+        nl.bars_cover_image({k: v for k, v in loss.items() if k != "costs"}, table, footer=out["image_footer"])
+    for k in (0, 4, True, "1"):
+        with pytest.raises(ValueError, match="k must be"):
+            nl.cover_frame(cover, k)
+    with pytest.raises(ValueError, match="13F LIST cover"):
+        nl.cover_frame(nl.cover_frame(cover, 1), 1)                           # a frame is never re-cut
+    picture = _composed_image(out)                                            # the 4:5 picture is never cut
+    assert not picture.panels
+    with pytest.raises(ValueError, match="13F LIST cover"):
+        nl.cover_frame(picture, 1)
+    with pytest.raises(ValueError):
+        nl._place(dataclasses.replace(picture, reveal=1), 0, FONT, "basic")
+    # the 4:5 PICTURE of a Money Map is the picture it was (its goldens pin its bytes): no panel marks drive it
+    assert _mm_layout(cover) != nl.layout_template(picture, font_path=FONT, layout_engine="basic")

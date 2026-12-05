@@ -74,7 +74,8 @@ import math
 import re
 from typing import Any, Collection, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
-from app.schemas.marketing import ONSCREEN_TEXT_MAX, ONSCREEN_TEXT_MAX_CHARS
+from app.schemas.marketing import (BUILD_UP_BARS_SERIES, BUILD_UP_LIST_SERIES, ONSCREEN_TEXT_MAX,
+                                   ONSCREEN_TEXT_MAX_CHARS)
 from app.services.marketing.compliance import clean
 
 logger = logging.getLogger(__name__)
@@ -1254,3 +1255,154 @@ def build_up_revealing_lines(block: Any) -> List[Tuple[int, int]]:
             out.append((i, r - 1))
             shown = r
     return out
+
+
+# ── the Money Map BUILD-UP video (news-v27, owner 2026-12-04) ─────────────────────
+#
+# "so we will have the order like: revenue break down car, then show the revenue/gross profit/..., and then every $100
+# of revenue... so, 3 steps here" and "make sure that the first card the revenue breakdown card; are still shown out,
+# then the next card show, then third card. so, at the third card, users can see the whole thing. don't separate
+# them." The video draws the Money Map PICTURE's own three panels, laid out once: frame 1 = the header (kicker, logo
+# plate, chip, title, subtitle) + panel 1 (the revenue total and its breakdown), frame 2 = + panel 2, frame 3 = +
+# panel 3 — the whole picture. A PROFIT year's panel 2 is the flow (revenue → gross → operating → net) and panel 3 the
+# "per $100" callout; a LOSS year's ("make the loss years as the new idea for profit year too", 2026-12-04) panel 2 is
+# its COSTS card (revenue, the net loss, the costs bar, its parts and note) and panel 3 the costs card's two-line
+# callout — exactly what the loss picture draws in their place (the flow's later steps and the one-line callout are
+# never drawn on a loss picture, so never on its frames). Every frame also draws the run's short footer, like every
+# template video card since news-v23 (allowed on every template video by `run_service`, not by these frame strings,
+# which never grant it; the design preferred no footer on the frames — kept for one rule across every template card,
+# 2026-12-04). A legend-only panel 1 (a breakdown the worker cannot stack) reveals the same way:
+# its strings are the same.
+
+#: The rows of a Money Map build-up block: one line per panel, each frame keeping the ones before it.
+MONEY_MAP_BUILD_UP_ROWS: Tuple[int, ...] = (1, 2, 3)
+
+
+def _money_map_bars_problem(spec: Any) -> Optional[str]:
+    """Why `spec` (an output's or a read-back's `image_spec`) is not a Money Map picture whose three panels a build-up
+    can reveal, or None: a `bars` spec that validates (its own header logo the only key it may reference) and is
+    either a PROFIT year's (no `costs` card, the flow's last step — the net line — a profit) or a LOSS year's (its
+    `costs` card present — what panels 2 and 3 draw — and the flow's net line a loss). A loss spec stripped of its
+    costs card (an older holder's read-back) is refused: its frames would draw the flow a loss picture never shows.
+    Pure; never raises."""
+    if not isinstance(spec, dict) or spec.get("layout") != "bars":
+        return "the image_spec is not a bars picture"
+    header = spec.get("header")
+    logo = header.get("logo") if isinstance(header, dict) else None
+    try:
+        _walk_image_spec(spec, {logo} if isinstance(logo, str) else (), shipped=SHIPPED_LAYOUTS)
+    except _Walk.Invalid as e:
+        return f"the image_spec does not validate ({e})"
+    profit = spec["flow"][-1].get("style") == "fill"
+    if spec.get("costs") is not None:
+        return "a costs card beside a profit year's net line" if profit else None
+    return None if profit else "a loss year's picture without its costs card"
+
+
+def money_map_build_up_problem(block: Any, image_spec: Any) -> Optional[str]:
+    """Why `block` (an output's `video_build_up`) cannot be drawn as a Money Map build-up over `image_spec`, or None:
+    exactly the three keys; the hook and each of exactly len(MONEY_MAP_BUILD_UP_ROWS) lines one drawable string (burned
+    as captions); `rows` exactly [1, 2, 3] (ints); and the spec a profit or a loss year's bars picture
+    (`_money_map_bars_problem`). Shape only: what the lines SAY (each names its panel's own figures) is
+    `news_templates._validate_build_up`'s. Pure; never raises."""
+    if not isinstance(block, dict):
+        return "not an object"
+    if set(block) != set(BUILD_UP_BLOCK_KEYS):
+        return "not exactly the keys hook, video_script, rows"
+    hook, lines, rows = block["hook"], block["video_script"], block["rows"]
+    problem = drawable_problem(hook)
+    if problem is not None:
+        return f"hook: {problem}"
+    n = len(MONEY_MAP_BUILD_UP_ROWS)
+    if not isinstance(lines, list) or len(lines) != n:
+        return f"video_script is not a list of {n} lines"
+    for i, line in enumerate(lines):
+        problem = drawable_problem(line)
+        if problem is not None:
+            return f"video_script[{i}]: {problem}"
+    if (not isinstance(rows, list) or not all(_int_value(r) for r in rows)
+            or tuple(rows) != MONEY_MAP_BUILD_UP_ROWS):
+        return f"rows is not {list(MONEY_MAP_BUILD_UP_ROWS)}"
+    return _money_map_bars_problem(image_spec)
+
+
+def build_up_problem_for(series: Any, block: Any, opening_card: Any, image_spec: Any) -> Optional[str]:
+    """`build_up_problem` per series (news-v27): a 13F list (BUILD_UP_LIST_SERIES) — `build_up_problem(block,
+    opening_card)`, exactly as news-v26; a Money Map (BUILD_UP_BARS_SERIES) — `money_map_build_up_problem(block,
+    image_spec)`; any other series never builds up. The ONE dispatch the freeze, the read-back, the server's checks and
+    `news_templates` read. Pure; never raises."""
+    if series in BUILD_UP_LIST_SERIES:
+        return build_up_problem(block, opening_card)
+    if series in BUILD_UP_BARS_SERIES:
+        return money_map_build_up_problem(block, image_spec)
+    return f"a {str(series)[:40]} video never builds up"
+
+
+def _money_map_frame_items(spec: Dict[str, Any], k: int) -> List[Any]:
+    """Frame `k`'s draw order of a spec `_money_map_bars_problem` accepts — strings, and the header logo as a
+    ("logo", key) marker (its company name when drawn as a wordmark). Panel 1: the flow's first line (the revenue
+    total) and every segment's label and value. Panel 2: a profit year's flow (every line's label and value); a loss
+    year's costs card (revenue, net loss, the costs bar, each part, the note). Panel 3: a profit year's callout; a loss
+    year's two callout lines. Never the footer (the frames draw it, but it is granted elsewhere — see above)."""
+    header = spec["header"]
+    out: List[Any] = [spec["kicker"], ("logo", header["logo"]), header["name"]]
+    if header.get("chip") is not None:
+        out.append(header["chip"])
+    out += [spec["title"], spec["subtitle"], spec["flow"][0]["label"], spec["flow"][0]["value"]]
+    for bar in spec["segments"]:
+        out += [bar["label"], bar["value"]]
+    costs = spec.get("costs")
+    if k >= 2:
+        if costs is None:
+            for bar in spec["flow"]:
+                out += [bar["label"], bar["value"]]
+        else:
+            for key in ("revenue", "net", "total"):
+                out += [costs[key]["label"], costs[key]["value"]]
+            for part in costs["parts"]:
+                out += [part["label"], part["value"]]
+            if costs.get("note") is not None:
+                out.append(costs["note"])
+    if k >= 3:
+        out += [spec["callout"]] if costs is None else list(costs["callout"])
+    return out
+
+
+def money_map_frame_texts(image_spec: Any, k: Any) -> List[str]:
+    """The spec's OWN strings frame `k` (1..3) of a Money Map build-up draws, in draw order, de-duplicated — the logo's
+    company name aside (`money_map_frame_strings` adds it). What `news_templates` checks each narration line's figures
+    against (a line never speaks a figure its frame does not draw). [] for a spec `_money_map_bars_problem` refuses or
+    a `k` outside 1..3. Pure; never raises."""
+    if not _int_value(k) or k not in MONEY_MAP_BUILD_UP_ROWS or _money_map_bars_problem(image_spec) is not None:
+        return []
+    out: List[str] = []
+    for item in _money_map_frame_items(image_spec, k):
+        if isinstance(item, str) and item not in out:
+            out.append(item)
+    return out
+
+
+def money_map_frame_strings(image_spec: Any, logos: Any, k: Any) -> List[str]:
+    """Every string frame `k` (1..3) of a Money Map build-up may draw, in draw order, de-duplicated: the header — the
+    kicker, the logo's company name (its wordmark when the logo is missing), the plate's name and chip, the title, the
+    subtitle — then panel 1, panel 2 (from k = 2) and panel 3 (at k = 3), per `_money_map_frame_items` (a profit year's
+    flow and callout, a loss year's costs card and its callout). Never grants the footer, which every frame draws (the
+    run's short footer, allowed on every template video card by `run_service`). Each frame's strings are a
+    subset of the next one's and of `image_strings(image_spec, logos)`. [] for a spec `_money_map_bars_problem` refuses,
+    a header logo the run's `logos` cannot name, or a `k` outside 1..3 — fail closed. The worker's frame cover draws
+    exactly these (pinned by the worker's mirror). Pure; never raises."""
+    if not _int_value(k) or k not in MONEY_MAP_BUILD_UP_ROWS or _money_map_bars_problem(image_spec) is not None:
+        return []
+    names = _logo_names(logos)
+    if image_spec["header"]["logo"] not in names:
+        return []
+    return _resolve(_money_map_frame_items(image_spec, k), names)
+
+
+def build_up_frame_strings(series: Any, image_spec: Any, logos: Any, k: Any) -> Optional[List[str]]:
+    """What frame `k` of a `series` build-up draws BEYOND its opening card: a Money Map's panels
+    (`money_map_frame_strings`); None for a 13F list (its frames draw a subset of the opening card's strings) and for
+    any other series. Pure; never raises."""
+    if series in BUILD_UP_BARS_SERIES:
+        return money_map_frame_strings(image_spec, logos, k)
+    return None

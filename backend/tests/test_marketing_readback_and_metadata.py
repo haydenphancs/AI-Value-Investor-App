@@ -372,12 +372,14 @@ def test_the_script_read_back_declares_art_as_an_optional_object():
 def test_post_art_is_a_known_capability_appended_last_and_never_dropped(caplog):
     import logging
 
-    assert sch.WORKER_CAPABILITY_POST_ART == "post_art" and sch.WORKER_CAPABILITIES[-4] == "post_art"
-    assert sch.WORKER_CAPABILITIES[-3] == sch.WORKER_CAPABILITY_LOOK_V23 == "look_v23"   # news-v23, appended after it
+    assert sch.WORKER_CAPABILITY_POST_ART == "post_art" and sch.WORKER_CAPABILITIES[-5] == "post_art"
+    assert sch.WORKER_CAPABILITIES[-4] == sch.WORKER_CAPABILITY_LOOK_V23 == "look_v23"   # news-v23, appended after it
     # news-v23 phase 3 (the weekly theme post's angles), appended after that
-    assert sch.WORKER_CAPABILITIES[-2] == sch.WORKER_CAPABILITY_THEME_ANGLES == "theme_angles"
-    # news-v26 (2026-11-28: the 13F build-up and the short end card), the ninth, appended LAST
-    assert sch.WORKER_CAPABILITIES[-1] == sch.WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
+    assert sch.WORKER_CAPABILITIES[-3] == sch.WORKER_CAPABILITY_THEME_ANGLES == "theme_angles"
+    # news-v26 (2026-11-28: the 13F build-up and the short end card), the ninth
+    assert sch.WORKER_CAPABILITIES[-2] == sch.WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
+    # news-v27 (2026-12-04: the Money Map build-up), the tenth, appended LAST
+    assert sch.WORKER_CAPABILITIES[-1] == sch.WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"
     assert sch.POST_METADATA_ART == "art"
     body = {"run_date": "2026-11-17", "worker_version": "c", "claim_nonce": "ab" * 16,
             "capabilities": list(sch.WORKER_CAPABILITIES)}

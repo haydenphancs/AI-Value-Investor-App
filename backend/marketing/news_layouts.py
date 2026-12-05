@@ -729,6 +729,11 @@ class TemplateImage:
     #: the "+N more" line are left out (`_place`), so every frame sits on the full cover's step and positions and only
     #: the new row appears. None — every row (every image before news-v26).
     reveal: Optional[int] = None
+    #: news-v27 (the Money Map BUILD-UP, owner 2026-12-04): the image is a Money Map picture's three PANELS laid out once
+    #: on the 9:16 video frame (`bars_cover_image`) — the header, then the revenue breakdown, the flow (a loss year: its
+    #: costs card) and the callout (a loss year: the costs card's callout). A frame (`cover_frame`, `reveal` = k) draws
+    #: the header and panels 1..k at the full cover's positions. False — every other image.
+    panels: bool = False
 
     @property
     def footer(self) -> str:
@@ -848,13 +853,94 @@ def cover_image(card: Mapping[str, Any], logos: Mapping[str, LogoArt], *, footer
                          sub_break=sub_break, cover=True)
 
 
+# ── news-v27: the Money Map BUILD-UP cover (owner 2026-12-04) ─────────────────────────────────────────────────────
+#
+# "so we will have the order like: revenue break down car, then show the revenue/gross profit/..., and then every $100
+# of revenue... so, 3 steps here" and "make sure that the first card the revenue breakdown card; are still shown out,
+# then the next card show, then third card. so, at the third card, users can see the whole thing. don't separate
+# them."; "make the loss years as the new idea for profit year too". The Money Map PICTURE's own `bars` spec laid out
+# ONCE on the 9:16 video frame (`bars_cover_image`, `_lay_bars_panels`): the header (kicker pill, plate + chip, title,
+# subtitle), then panel 1 — the revenue total and its breakdown —, panel 2 — a profit year's flow, a loss year's costs
+# card — and panel 3 — the "per $100" callout, a loss year's two-line costs callout. Frame k (`cover_frame`) draws the
+# header and panels 1..k at exactly the full layout's positions (the later panels are dropped AFTER the whole was
+# sized and checked, `_place`), so nothing moves and frame 3 is the whole picture. Its strings are the server's
+# `template_onscreen.money_map_frame_strings` (pinned equal by tests/test_marketing_news_layouts.py) plus the run's
+# short footer, which every template video card draws under the burned captions (the server allows it on every
+# template video: `run_service._check_onscreen_text`).
+
+#: The panels a Money Map build-up reveals (mirrors template_onscreen.MONEY_MAP_BUILD_UP_ROWS' last value).
+BARS_PANELS = 3
+
+
+def _bars_panel(path: str) -> int:
+    """The panel of a `bars` walk item at `path` (`walk`'s draw order): 0 — drawn on every frame (the kicker, the
+    header, the title, the subtitle, the footer); 1 — the revenue card (the flow's first line, every segment); 2 — a
+    profit year's flow (its later lines), a loss year's costs card (revenue, net loss, the costs bar, its parts, the
+    note); 3 — the callout, a loss year's two callout lines. Pure."""
+    if path.startswith("segments[") or path.startswith("flow[0]."):
+        return 1
+    if path == "callout" or path.startswith("costs.callout"):
+        return 3
+    if path.startswith("flow[") or path.startswith("costs."):
+        return 2
+    return 0
+
+
+def bars_build_up_problem(spec: Any) -> Optional[str]:
+    """Why `spec` (a read-back's `image_spec`) is not a Money Map picture whose three panels a build-up reveals, or
+    None — the worker's mirror of template_onscreen._money_map_bars_problem (minus the walk, which `bars_cover_image`
+    runs with the run's logos): a `bars` spec, either a PROFIT year's (no `costs` card; the flow's last line, the net
+    line, a "fill") or a LOSS year's (its `costs` card; the net line not a "fill"). Pure; never raises."""
+    if not isinstance(spec, Mapping) or spec.get("layout") != "bars":
+        return "the image_spec is not a bars picture"
+    flow = spec.get("flow")
+    last = flow[-1] if isinstance(flow, list) and flow else None
+    if not isinstance(last, Mapping):
+        return "the image_spec has no flow"
+    profit = last.get("style") == "fill"
+    if spec.get("costs") is not None:
+        return "a costs card beside a profit year's net line" if profit else None
+    return None if profit else "a loss year's picture without its costs card"
+
+
+def bars_cover_image(spec: Any, logos: Mapping[str, LogoArt], *, footer: str, series: Any = None,
+                     look: bool = True) -> TemplateImage:
+    """The Money Map BUILD-UP cover (news-v27): the read-back's `image_spec` — the picture's own spec, whole — as a
+    TemplateImage drawn by `_lay_bars_panels` on the 9:16 frame (`panels` = True, `cover` = True), its `strings` /
+    `allowed` the picture's walk (the footer included: the run's short `footer`, which must be the spec's own). Frame k
+    is `cover_frame(image, k)`. ValueError for a spec `bars_build_up_problem` refuses, one the closed walk refuses, or a
+    footer that is not the spec's (an older web's read-back has none to draw) — never guessed."""
+    problem = bars_build_up_problem(spec)
+    if problem is not None:
+        raise ValueError(f"bars_cover_image: {problem}")
+    if not cards.drawable_text(footer):
+        raise ValueError("bars_cover_image: no short footer to draw (an older web's read-back)")
+    items = walk(spec, logos)
+    if spec["footer"] != footer:
+        raise ValueError("bars_cover_image: image_spec.footer is not the script's short footer")
+    return TemplateImage(layout="bars", spec=spec, logos=dict(logos),
+                         strings=tuple(_strings(items, logos, every_name=False)),
+                         allowed=tuple(_strings(items, logos, every_name=True)),
+                         series=series if isinstance(series, str) and len(series) <= 40 else None, look=look,
+                         cover=True, panels=True)
+
+
 def cover_frame(image: TemplateImage, k: int) -> TemplateImage:
     """Frame `k` of a 13F BUILD-UP video (news-v26): the 13F LIST cover `image` (`cover_image`, `_is_f13_list`) drawing
     its title block, its plate, its column label and rows 1..k only — and the "+N more" line only when k is the list's
     length (the last frame IS the cover). The spec is the cover's, whole (the layout sizes every row from all of them);
     `reveal` = k; `strings` / `allowed` are exactly what the frame draws: the walk of the cover's spec cut to its first
     k rows (and without "+N more" before the last frame) — a SUBSET of the cover's, so the server's allow-list needs
-    nothing new. ValueError for an image that is not a 13F list cover or a k outside 1..its rows."""
+    nothing new. ValueError for an image that is not a 13F list cover or a k outside 1..its rows.
+
+    news-v27: frame `k` (1..BARS_PANELS) of a Money Map BUILD-UP (`bars_cover_image`, `panels`): the header and panels
+    1..k — its strings the walk's items of those panels (`_bars_panel`) and the header's, the footer's."""
+    if isinstance(image, TemplateImage) and image.panels and image.cover and image.reveal is None:
+        if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= BARS_PANELS:
+            raise ValueError(f"cover_frame: k must be an int 1..{BARS_PANELS}, not {k!r}")
+        items = [it for it in walk(image.spec, image.logos) if _bars_panel(it[1]) <= k]
+        return dataclasses.replace(image, strings=tuple(_strings(items, image.logos, every_name=False)),
+                                   allowed=tuple(_strings(items, image.logos, every_name=True)), reveal=k)
     if not isinstance(image, TemplateImage) or not image.cover or image.reveal is not None or not _is_f13_list(image):
         raise ValueError("cover_frame: the build-up reveals a 13F LIST cover's rows (news_layouts.cover_image)")
     rows = image.spec["sections"][0]["rows"]
@@ -872,6 +958,8 @@ def full_frame(image: TemplateImage) -> bool:
     """Whether `image` draws every row of its list: not a build-up frame, or its last one."""
     if image.reveal is None:
         return True
+    if image.panels:
+        return image.reveal == BARS_PANELS
     sections = image.spec.get("sections") or ()
     return bool(sections) and image.reveal == len(sections[0].get("rows") or ())
 
@@ -957,6 +1045,13 @@ class TemplateLayout:
 
 
 _Illegible = look.Illegible
+
+
+class _NoRoom(_NoFit):
+    """news-v27: a Money Map card LEVEL (`_lay_bars_level`) taller than the room it is given — the one refusal that is
+    monotone in the level (every bigger level needs at least as much room: each BARS_LEVELS entry's sizes and gaps are
+    at most the one before it), so the build-up cover's search may skip a head size whose SMALLEST level has no room
+    (`_lay_bars_panels`). Caught as a _NoFit everywhere else."""
 
 
 def _gap(page: look.Page, px: int, floor: Optional[int] = None) -> int:
@@ -2910,7 +3005,14 @@ def _lay_bars(page: look.Page, image: TemplateImage, top: int, bottom: int, head
     LEVELS, mock_money_map.render's `hsize in (80, 72, 66)` × `LEVELS` × `tight`): the header at its step-0 sizes and
     the headline at `head_px`; the cards sized by the level (`_lay_bars_level`) — every size, the stacked bar, the
     legend, the gaps and the callout exactly as the mock draws them. None (the data card, and the picture's last
-    resort): everything steps together along the ramp."""
+    resort): everything steps together along the ramp.
+
+    news-v27: every panel's marks are recorded (`page.reveal_rows`: the revenue card, the flow or a loss year's costs
+    card, the callout) — read only for a Money Map BUILD-UP frame (`_place`); a `panels` image is laid out by
+    `_lay_bars_panels`."""
+    if image.panels:
+        _lay_bars_panels(page, image, top, bottom)
+        return
     if image.cover and image.spec.get("costs") is not None:
         # owner decision 2026-11-20: a Money Map loss year's video COVER (costs_cover_image)
         _lay_costs_cover(page, image, top, bottom)
@@ -2930,6 +3032,7 @@ def _lay_bars(page: look.Page, image: TemplateImage, top: int, bottom: int, head
     # 1 — the segments: ONE stacked bar under the flow's first line (the total), and its legend
     segs, total = spec["segments"], spec["flow"][0]
     card_top = cy
+    p0 = page.mark()                                   # news-v27: panel 1 (the revenue card) starts
     card_rects = len(page.rects)
     ix0, ix1 = x0 + pad_x, x1 - pad_x
     stacked = _stackable(spec)
@@ -2991,15 +3094,18 @@ def _lay_bars(page: look.Page, image: TemplateImage, top: int, bottom: int, head
     del rows
     card_bottom = int(leg_bottom + pad_y)
     page.rects.insert(card_rects, Rect((x0, card_top, x1, card_bottom), look.CARD_RADIUS, look.CARD))
+    p1 = page.mark()
     if spec.get("costs") is not None:
         # owner decision 2026-11-20: a loss year's costs card and its callout, at the ramp's step
         z = _costs_at_step(page, COSTS_PICTURE)
         y3 = _costs_card(page, spec["costs"], x0, x1, card_bottom + gap, z) + gap
+        p2 = page.mark()
         end = _costs_callout(page, spec["costs"], x0, x1, y3, z)
         if end > bottom:
             raise _NoFit(f"bars: the cards end at {end}px, room to {bottom}px")
         if bottom - end > 0:
             page.shift(mark, (bottom - end) // 2)
+        page.reveal_rows = [(p0, p1), (p1, p2), (p2, page.mark())]
         return
     # 2 — the flow: a stepped list, one bar per step; its last line GREEN for a profit, RED for a loss
     flow = spec["flow"]
@@ -3051,6 +3157,7 @@ def _lay_bars(page: look.Page, image: TemplateImage, top: int, bottom: int, head
                                                 look.BAR_TRACK))
     for dy, colour in dots:
         page.ellipse((rail_x - 9, dy - 9, rail_x + 9, dy + 9), colour)
+    p2 = page.mark()
     # 3 — the callout: its first clause (INK) over its figure clause in the net line's tone, a stripe of that tone
     cy = f_bottom + gap
     c_top = cy
@@ -3082,6 +3189,71 @@ def _lay_bars(page: look.Page, image: TemplateImage, top: int, bottom: int, head
     spare = bottom - end
     if spare > 0:
         page.shift(mark, spare // 2)
+    page.reveal_rows = [(p0, p1), (p1, p2), (p2, page.mark())]
+
+
+def _lay_bars_panels(page: look.Page, image: TemplateImage, top: int, bottom: int) -> None:
+    """A Money Map BUILD-UP cover (news-v27, `bars_cover_image`): the picture's header and three panels on the 9:16
+    frame, between `top` and `bottom` (the caption band's top: the burned captions never cross a panel), at the largest
+    legible size. At ramp step 0 the picture's own HEAD LADDER × card LEVELS (BARS_HEAD_PX × BARS_LEVELS, each legend
+    full then `tight` — `_lay_bars_level`, a loss year's costs card at COSTS_PICTURE: the frames ARE the picture's
+    panels), the first whose every line is at least the page's floor (DATA_CARD_MIN_PX on a video card); past them,
+    and at every later step, the ramp (`_lay_bars`'s data-card path). Each panel's marks are recorded
+    (`page.reveal_rows`), so a frame drops the panels it does not reveal yet AFTER the whole was laid out (`_place`)."""
+    reason = ""
+    if page.step == 0:
+        floor = max(DATA_CARD_MIN_PX, page.min_px)
+        for head_px in BARS_HEAD_PX:
+            # the header does not depend on the card level: laid once per head size (the search's cost is the
+            # narration plan's, voice.NARRATION_PLAN_SECONDS), each level then tried under it
+            head_mark = page.mark()
+            try:
+                y = _bars_header(page, image, top, head_px)
+            except (_NoFit, _Illegible) as e:
+                page.rollback(head_mark)
+                reason = str(e)
+                continue
+            # the SMALLEST level first, as a probe (both legends): when neither has the room (`_NoRoom`), no bigger
+            # level has it either — the next head without trying them (most records land on the ramp on the 9:16
+            # frame). Otherwise the levels are tried biggest first, as the picture does: the probe never changes which
+            # one wins, only how long a record that fits none takes (voice.NARRATION_PLAN_SECONDS)
+            last = len(BARS_LEVELS) - 1
+            no_room = all(_bars_level_no_room(page, image, y + 6, bottom, (last, tight)) for tight in (False, True))
+            levels = [] if no_room else [(lv, tight) for lv in range(len(BARS_LEVELS)) for tight in (False, True)]
+            for level in levels:
+                mark = page.mark()
+                try:
+                    _lay_bars_level(page, image, y + 6, bottom, level)
+                    small = [ln for ln in page.lines[head_mark[0]:]
+                             if ln.size < floor and not look.is_logo_standin(ln.field)]
+                    if small:
+                        raise _NoFit(f"{small[0].field}: drawn at {small[0].size}px, under {floor}px")
+                    return
+                except (_NoFit, _Illegible) as e:
+                    page.rollback(mark)
+                    reason = str(e)
+            if not levels:
+                reason = f"head {head_px}px: not even the smallest card level has the room"
+            page.rollback(head_mark)
+    if reason:
+        logger.debug("bars build-up cover: no head/level fits (%s) — the ramp at step %d", reason[:200], page.step)
+    _lay_bars(page, dataclasses.replace(image, panels=False, cover=False), top, bottom)
+
+
+def _bars_level_no_room(page: look.Page, image: TemplateImage, top: int, bottom: int,
+                        level: Tuple[int, bool]) -> bool:
+    """Whether `_lay_bars_level` at `level` is refused for ROOM (`_NoRoom`) — tried and rolled back: the page is left
+    as it was. Any other outcome (it fits, or another refusal) is False: the caller then searches every level."""
+    mark = page.mark()
+    try:
+        _lay_bars_level(page, image, top, bottom, level)
+        return False
+    except _NoRoom:
+        return True
+    except (_NoFit, _Illegible):
+        return False
+    finally:
+        page.rollback(mark)
 
 
 def _lay_bars_level(page: look.Page, image: TemplateImage, top: int, bottom: int, level: Tuple[int, bool]) -> None:
@@ -3158,12 +3330,13 @@ def _lay_bars_level(page: look.Page, image: TemplateImage, top: int, bottom: int
     need_h = h1 + h2 + h3 + 2 * base_gap
     avail = bottom - top
     if need_h > avail:
-        raise _NoFit(f"bars: level {level} needs {need_h}px, {avail}px are left")
+        raise _NoRoom(f"bars: level {level} needs {need_h}px, {avail}px are left")
     spare = avail - need_h
     gap = base_gap + min(gap_extra, spare // 3)
     y = top + max(0, avail - (need_h - 2 * base_gap + 2 * gap)) // 2
 
     # 1 — the stacked card: the total, the bar, the legend
+    p0 = page.mark()                                   # news-v27: panel 1 (the revenue card) starts
     box1 = look.card(page, (x0, y, x1, y + h1))
     base = y + pad + ta
     vw = page.length(total["value"], tot_v)
@@ -3195,12 +3368,15 @@ def _lay_bars_level(page: look.Page, image: TemplateImage, top: int, bottom: int
             page.line(f"segments[{i}].label", sg["label"], lz, tx, bl, "ls", look.INK, box1)
             page.line(f"segments[{i}].value", sg["value"], vsz, cx1, bl, "rs", look.INK, box1)
 
+    p1 = page.mark()
     if costs is not None:
         # 2 + 3 — a loss year: the costs card, then its callout
         y3 = _costs_card(page, costs, x0, x1, y + h1 + gap, COSTS_PICTURE) + gap
+        p2 = page.mark()
         end = _costs_callout(page, costs, x0, x1, y3, COSTS_PICTURE)
         if end > bottom:
             raise _NoFit(f"bars: the cards end at {end}px, room to {bottom}px")
+        page.reveal_rows = [(p0, p1), (p1, p2), (p2, page.mark())]
         return
 
     # 2 — the flow card: a rail of step dots, one bar per step (losses run LEFT from the axis, in red)
@@ -3246,6 +3422,7 @@ def _lay_bars_level(page: look.Page, image: TemplateImage, top: int, bottom: int
                                            look.BAR_TRACK))
     for dy, colour in dots:
         page.ellipse((rail_x - 9, dy - 9, rail_x + 9, dy + 9), colour)
+    p2 = page.mark()
 
     # 3 — the callout: its first clause (INK) over its figure clause in the net line's tone, a stripe of that tone
     y3 = y2 + h2 + gap
@@ -3265,6 +3442,7 @@ def _lay_bars_level(page: look.Page, image: TemplateImage, top: int, bottom: int
               cbox)
     if y3 + h3 > bottom:
         raise _NoFit(f"bars: the cards end at {y3 + h3}px, room to {bottom}px")
+    page.reveal_rows = [(p0, p1), (p1, p2), (p2, page.mark())]
 
 
 # ── the Money Map LOSS year: the costs card (owner decision 2026-11-20, "A: costs vs revenue") ─────────────────────
@@ -4777,8 +4955,9 @@ def _place(image: TemplateImage, step: int, font_path: str, engine: str,
            bars_level: Optional[Tuple[int, bool]] = None) -> TemplateLayout:
     """`image` laid out on `frame` at ramp `step` (_NoFit when it does not fit there). `head_px` / `bars_level`: a
     `bars` picture's HEAD LADDER size and card LEVEL (`_lay_bars`); None everywhere else."""
-    if image.reveal is not None and not (image.cover and _is_f13_list(image)):
-        # news-v26: only the 13F list placer records the rows a build-up frame can leave out
+    if image.reveal is not None and not (image.cover and (_is_f13_list(image) or image.panels)):
+        # news-v26: only the 13F list placer records the rows a build-up frame can leave out; news-v27: and the Money
+        # Map build-up's panels (`_lay_bars_panels`)
         raise ValueError(f"a build-up frame reveals the rows of a 13F list cover, not of a {image.layout} picture")
     if image.layout == "feature":
         return _place_feature(image, step, font_path, engine, frame, min_px)
@@ -4803,7 +4982,15 @@ def _place(image: TemplateImage, step: int, font_path: str, engine: str,
     for ln, bound in zip(page.lines, page.bounds):
         if ln.field not in ("brand", "kicker", "footer") and not _within(ln.ink, (0, top - 8, frame.canvas[0], bottom)):
             raise _NoFit(f"{ln.field}: leaves the content area")
-    if image.reveal is not None:
+    if image.reveal is not None and image.panels:
+        # news-v27, a Money Map BUILD-UP frame: the header and ALL three panels were sized, placed and checked above;
+        # now the panels it does not reveal yet are left out — every element it keeps sits where frame 3 draws it
+        n = len(page.reveal_rows)
+        if n != BARS_PANELS or not 1 <= image.reveal <= n:
+            raise ValueError(f"a Money Map build-up frame reveals 1..{BARS_PANELS} panels (reveal={image.reveal!r}, "
+                             f"{n} panels laid out)")
+        page.drop(list(page.reveal_rows[image.reveal:]))
+    elif image.reveal is not None:
         # news-v26, a 13F BUILD-UP frame: the WHOLE list was sized, placed and checked above (so every frame lands on
         # the full cover's step and positions); now the rows it does not reveal yet, and the "+N more" line until the
         # last frame, are left out

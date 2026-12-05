@@ -73,6 +73,7 @@ from app.schemas.marketing import (
     ASSET_METADATA_BUILD_UP_FALLBACK,
     ASSET_METADATA_END_LINE,
     ASSET_METADATA_OPENING_ART_SHA,
+    BUILD_UP_BARS_SERIES,
     BUILD_UP_KEY,
     BUILD_UP_SERIES,
     END_CARD_KEY,
@@ -1049,23 +1050,42 @@ def frozen_video_features(output: Any, *, template: bool, run_id: Any = None) ->
     return tuple(sorted(raw))
 
 
-def build_up_block(output: Any, opening_card: Any = None) -> Optional[Dict[str, Any]]:
-    """The 13F BUILD-UP block (news-v26, `output.video_build_up`: {"hook", "video_script", "rows"}) a video may narrate
-    and draw over `opening_card` — the read-back's card (`script_service.worker_video_fields`: what the worker is
-    actually sent, DESIGN_REVIEW_2 M1) or, when None, the output's own stored card (the freeze and the server's
-    narration check) — or None: not a template of BUILD_UP_SERIES, no block, or one `template_onscreen.build_up_problem`
-    refuses against that card (a malformed row; a card whose list was stripped for an older holder). The ONE
-    predicate: the freeze, the read-back and the narration check all read it here, so the server never accepts a
-    build-up narration the read-back would not send. Pure; never raises."""
+def build_up_block(output: Any, opening_card: Any = None, image_spec: Any = None) -> Optional[Dict[str, Any]]:
+    """The BUILD-UP block (news-v26: a 13F list; news-v27: a Money Map — `output.video_build_up`: {"hook",
+    "video_script", "rows"}) a video may narrate and draw over `opening_card` (a 13F) or `image_spec` (a Money Map) —
+    the read-back's (`script_service.worker_video_fields`: what the worker is actually sent, DESIGN_REVIEW_2 M1) or,
+    when None, the output's own stored one (the freeze and the server's narration check) — or None: not a template of
+    BUILD_UP_SERIES, no block, or one `template_onscreen.build_up_problem_for` refuses against that card or picture (a
+    malformed row; a card whose list was stripped for an older holder; a loss picture whose costs card was stripped).
+    The ONE predicate: the freeze, the read-back and the narration check all read it here, so the server never accepts
+    a build-up narration the read-back would not send. Pure; never raises."""
     if not isinstance(output, dict) or output.get("authorship") != TEMPLATE_AUTHORSHIP:
         return None
-    if output.get("series") not in BUILD_UP_SERIES:
+    series = output.get("series")
+    if series not in BUILD_UP_SERIES:
         return None
     block = output.get(BUILD_UP_KEY)
     card = output.get("opening_card") if opening_card is None else opening_card
-    if template_onscreen.build_up_problem(block, card) is not None:
+    spec = output.get("image_spec") if image_spec is None else image_spec
+    if template_onscreen.build_up_problem_for(series, block, card, spec) is not None:
         return None
     return block
+
+
+def build_up_frame_strings(output: Any) -> Optional[List[str]]:
+    """Every string a Money Map BUILD-UP video's frames may draw (news-v27): the picture's three panels as frame 3 —
+    the whole picture — draws them (`template_onscreen.build_up_frame_strings`, the run's own logos; never the
+    picture's footer), or None: not a Money Map, no `build_up_block`, or a picture whose frames cannot be named (an
+    unknown header logo — fail closed). A 13F build-up's frames draw a subset of its opening card's strings: None.
+    Pure; never raises."""
+    if not isinstance(output, dict) or output.get("series") not in BUILD_UP_BARS_SERIES:
+        return None
+    if build_up_block(output) is None:
+        return None
+    strings = template_onscreen.build_up_frame_strings(output.get("series"), output.get("image_spec"),
+                                                       output.get("logos"),
+                                                       template_onscreen.MONEY_MAP_BUILD_UP_ROWS[-1])
+    return strings or None
 
 
 def end_card_block(output: Any, run_date: Any) -> Optional[Dict[str, Any]]:
@@ -2968,7 +2988,12 @@ class MarketingRunService:
         voice asset's timed words, `match_narration`) is the build-up's, `metadata.end_line` exactly when it speaks
         the store line — else 422 (a worker that drew today's per-line cards over a build-up narration, or timed the
         cards as if the store line were not there: a misaligned video is never registered). A build-up video draws
-        none of the script's text cards."""
+        none of the script's text cards.
+
+        news-v27 (owner 2026-12-04): a Money Map video that DECLARES its build-up (`metadata.build_up` True, the feature
+        frozen) may also draw its picture's three panels (`build_up_frame_strings`, which never grant the footer: the
+        frames draw the short footer every template video card may draw, allowed above for all) — only then; any
+        other Money Map video drawing them is refused like any foreign string."""
         run_id = run["id"]
         script = await self.get_script(run_id)
         output = (script or {}).get("output")
@@ -3014,6 +3039,18 @@ class MarketingRunService:
             else:
                 allowed.add(hook)
                 feature_sources.append("its hook card")
+        if (template and VIDEO_FEATURE_BUILD_UP in features and metadata.get(ASSET_METADATA_BUILD_UP) is True
+                and output.get("series") in BUILD_UP_BARS_SERIES):
+            # news-v27 (owner 2026-12-04): a Money Map BUILD-UP video draws its picture's three panels as its frames —
+            # allowed only on a video that DECLARES its build-up (the timeline fence below holds that declaration to
+            # its narration); the short footer the frames also draw is allowed above, for every template video
+            frames = build_up_frame_strings(output)
+            if frames is None:
+                logger.error("marketing video run_id=%s: build_up is frozen and declared, but the accepted Money Map's "
+                             "picture frames cannot be named — no frame string is allowed", run_id)
+            else:
+                allowed.update(frames)
+                feature_sources.append("its build-up frames")
         if template and VIDEO_FEATURE_DATA_CARD in features:
             data = data_card_strings(output)
             if data is None:
@@ -3108,9 +3145,10 @@ class MarketingRunService:
         against what its narration — the ready voice asset's timed words, checked when it registered — says:
 
         * `metadata.build_up` (absent = False: every video before news-v26) is True exactly when the narration is the
-          frozen 13F build-up block's (`match_narration` → NARRATION_BUILD_UP), and a build-up video draws none of
-          the script's text cards (its frames draw the cover's list; `build_up_fallback` names a cover that could
-          not be drawn, the plain opening card under every line);
+          frozen build-up block's (`match_narration` → NARRATION_BUILD_UP), and a build-up video draws none of the
+          script's text cards (its frames draw the cover's list — news-v27: a Money Map's, its picture's panels,
+          `build_up_frame_strings`; `build_up_fallback` names a cover that could not be drawn, the plain opening card
+          under every line);
         * `metadata.end_line` (absent = False) is True exactly when the narration speaks the frozen store line LAST
           (the end card's segment starts at it).
 
@@ -3146,13 +3184,16 @@ class MarketingRunService:
                 f"it declares end_line={end_line} — its end card would not follow its voice")
         if build_up:
             opening_drawn = set(template_onscreen.opening_strings(opening, output.get("logos"))) if opening else set()
+            # news-v27: a Money Map's frames are its picture's panels — a panel string that happens to equal a card's
+            # ("Revenue", "Net income") is the frame's, never a text card
+            opening_drawn |= set(build_up_frame_strings(output) or ())
             cards = {str(c.get(k)) for c in output.get("cards") or [] if isinstance(c, dict)
                      for k in ("title", "body") if c.get(k)}
             text_cards = [t for t in drawn if t in cards and t not in opening_drawn]
             if text_cards:
                 raise MarketingRequestInvalid(
-                    f"run {run_id}: a build-up video draws its cover's list, never the script's text cards "
-                    f"(first: {str(text_cards[0])[:80]!r})")
+                    f"run {run_id}: a build-up video draws its cover's list or its picture's panels, never the "
+                    f"script's text cards (first: {str(text_cards[0])[:80]!r})")
 
     async def _check_post_image_text(self, run: Dict[str, Any], metadata: Dict[str, Any], *,
                                      ext: str, size_bytes: int) -> None:

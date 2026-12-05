@@ -37,6 +37,7 @@ import copy
 import json
 import logging
 import math
+import re
 import subprocess
 import sys
 from datetime import date
@@ -1742,3 +1743,136 @@ def test_news_v26_build_up_problem_never_raises_on_junk():
         for card in (None, 1, {"list": None}, {"list": {"rows": None}}, {"list": {"rows": [None, None]}}):
             assert tos.build_up_problem(block, card) is not None
     assert tos.build_up_revealing_lines(None) == [] and tos.build_up_revealing_lines({"rows": ["1"]}) == []
+
+
+# ══ news-v27 money map build-up (owner 2026-12-04: "revenue break down car, then show the revenue/gross profit/..., and
+# then every $100 of revenue... so, 3 steps here"; "at the third card, users can see the whole thing. don't separate
+# them"; "make the loss years as the new idea for profit year too") ══════════════════════════════════════════════════
+# The frames are the Money Map PICTURE's own three panels, laid out once and cumulative: profit = revenue breakdown →
+# flow → callout; loss = revenue breakdown → costs card → costs callout. Never the picture's footer.
+
+def _mm(make: str = "costco") -> dict:
+    import test_marketing_news_templates as NT
+    out = NT.compose(getattr(NT, make)(), NT.THU)
+    out["logos"] = [{"key": r["key"], "name": r["name"], "url": None, "sha256": None, "bytes": None, "width": None,
+                     "height": None} for r in out["logo_refs"]]
+    return out
+
+
+@pytest.mark.parametrize("make", ["costco", "coca_cola", "mcdonalds", "amazon", "comcast", "rivian"])
+def test_news_v27_every_money_map_golden_block_draws_over_its_own_picture(make):
+    out = _mm(make)
+    block, spec, logos = out["video_build_up"], out["image_spec"], out["logos"]
+    assert tos.build_up_problem_for("money_map", block, out["opening_card"], spec) is None
+    assert tos.money_map_build_up_problem(block, spec) is None
+    # the 13F dispatch never accepts it (it has no list cover), and no other series builds up
+    assert tos.build_up_problem_for("thirteen_f", block, out["opening_card"], spec) is not None
+    assert tos.build_up_problem_for("earnings", block, out["opening_card"], spec) == "a earnings video never builds up"
+    frames = [tos.money_map_frame_strings(spec, logos, k) for k in (1, 2, 3)]
+    whole = tos.image_strings(spec, logos)
+    footer = spec["footer"]
+    for i, frame in enumerate(frames):
+        assert frame and len(frame) == len(set(frame))
+        assert set(frame) <= set(whole) and footer not in frame                 # never the footer
+        assert frames[-1][:len(frame)] == frame                                 # laid out once: a prefix
+        if i:
+            assert set(frames[i - 1]) < set(frame)                              # cumulative, each frame adds
+    # frame 3 = the whole picture: everything the picture draws but its footer — a loss picture's spec also holds the
+    # flow's later steps and the one-line callout, which the loss picture never draws (the costs card replaces them)
+    spec_only = set()
+    if spec.get("costs") is not None:
+        spec_only = {s for b in spec["flow"][1:] for s in (b["label"], b["value"])} | {spec["callout"]}
+    assert set(whole) - set(frames[2]) == ({footer} | spec_only) - set(frames[2])
+    assert tos.build_up_frame_strings("money_map", spec, logos, 3) == frames[2]
+    # the texts news_templates checks against are the same strings, minus the logo's resolved name only
+    assert set(tos.money_map_frame_texts(spec, 3)) <= set(frames[2])
+
+
+def test_news_v27_a_profit_years_panels_are_the_breakdown_the_flow_and_the_callout():
+    out = _mm("costco")
+    spec, logos = out["image_spec"], out["logos"]
+    f1, f2, f3 = (set(tos.money_map_frame_strings(spec, logos, k)) for k in (1, 2, 3))
+    assert {spec["flow"][0]["label"], spec["flow"][0]["value"]} <= f1
+    assert all({b["label"], b["value"]} <= f1 for b in spec["segments"])
+    later = {s for b in spec["flow"][1:] for s in (b["label"], b["value"])}
+    assert not later & f1 and later <= f2
+    assert spec["callout"] not in f2 and spec["callout"] in f3
+
+
+def test_news_v27_a_loss_years_panels_are_the_breakdown_the_costs_card_and_its_callout():
+    out = _mm("rivian")
+    spec, logos = out["image_spec"], out["logos"]
+    costs = spec["costs"]
+    f1, f2, f3 = (set(tos.money_map_frame_strings(spec, logos, k)) for k in (1, 2, 3))
+    card = {s for key in ("revenue", "net", "total") for s in (costs[key]["label"], costs[key]["value"])}
+    card |= {s for p in costs["parts"] for s in (p["label"], p["value"])} | {costs["note"]}
+    assert card <= f2 and not (card - f1) <= f1
+    assert not set(costs["callout"]) & f2 and set(costs["callout"]) <= f3
+    # the flow's later steps and the one-line callout are never drawn on a loss picture — never on its frames
+    hidden = {s for b in spec["flow"][1:] for s in (b["label"], b["value"])} - card - f1
+    assert hidden and not hidden & f3
+    assert spec["callout"] not in f3
+    assert not any(re.search(r"gross loss|operating loss", s, re.I) for s in f3)
+
+
+def test_news_v27_a_money_map_block_is_refused_over_a_picture_that_cannot_reveal_it():
+    out = _mm("rivian")
+    block, spec = out["video_build_up"], out["image_spec"]
+    stripped = tos.pre_v23_image_spec(spec)                  # an older holder's read-back: no costs card
+    assert "costs" not in stripped
+    assert tos.money_map_build_up_problem(block, stripped) == "a loss year's picture without its costs card"
+    assert tos.money_map_frame_strings(stripped, out["logos"], 2) == []
+    profit = _mm("costco")
+    with_costs = {**profit["image_spec"], "costs": copy.deepcopy(spec["costs"])}
+    assert tos.money_map_build_up_problem(profit["video_build_up"], with_costs) == (
+        "a costs card beside a profit year's net line")
+    assert tos.money_map_build_up_problem(block, {**spec, "layout": "rows"}) == "the image_spec is not a bars picture"
+    assert tos.money_map_build_up_problem(block, None) == "the image_spec is not a bars picture"
+
+
+@pytest.mark.parametrize("tamper, why", [
+    (lambda b: b.update(rows=[1, 2]), "rows is not [1, 2, 3]"),
+    (lambda b: b.update(rows=[1, 2, 2]), "rows is not [1, 2, 3]"),
+    (lambda b: b.update(rows=[1, 2, True]), "rows is not [1, 2, 3]"),
+    (lambda b: b.update(rows=["1", "2", "3"]), "rows is not [1, 2, 3]"),
+    (lambda b: b.update(video_script=b["video_script"][:2]), "video_script is not a list of 3 lines"),
+    (lambda b: b.update(video_script=[*b["video_script"], "One more line here."]), "video_script is not a list of 3"),
+    (lambda b: b["video_script"].__setitem__(1, ""), "video_script[1]:"),
+    (lambda b: b.update(hook=None), "hook:"),
+    (lambda b: b.update(extra=1), "not exactly the keys"),
+    (lambda b: b.pop("rows"), "not exactly the keys"),
+])
+def test_news_v27_money_map_build_up_problem_refuses(tamper, why):
+    out = _mm("costco")
+    block = copy.deepcopy(out["video_build_up"])
+    tamper(block)
+    problem = tos.money_map_build_up_problem(block, out["image_spec"])
+    assert problem is not None and problem.startswith(why), problem
+
+
+def test_news_v27_money_map_frames_fail_closed_and_never_raise():
+    out = _mm("costco")
+    spec, logos = out["image_spec"], out["logos"]
+    for k in (0, 4, -1, "1", 1.0, True, None):
+        assert tos.money_map_frame_strings(spec, logos, k) == [] and tos.money_map_frame_texts(spec, k) == []
+    assert tos.money_map_frame_strings(spec, [], 1) == []                         # the header logo unknown
+    assert tos.money_map_frame_strings(spec, None, 3) == []
+    for junk in (None, 7, "x", [], {}, {"layout": "bars"}, {"layout": "bars", "flow": []}):
+        assert tos.money_map_frame_strings(junk, logos, 1) == [] and tos.money_map_frame_texts(junk, 1) == []
+        for block in (None, 7, {}, out["video_build_up"]):
+            assert tos.money_map_build_up_problem(block, junk) is not None
+            assert tos.build_up_problem_for("money_map", block, None, junk) is not None
+    # a 13F list's frames draw a subset of its cover: no extra strings; any other series: none
+    assert tos.build_up_frame_strings("thirteen_f", spec, logos, 3) is None
+    assert tos.build_up_frame_strings("thirteen_f_spotlight", spec, logos, 3) is None
+    assert tos.build_up_frame_strings("earnings", spec, logos, 3) is None
+
+
+def test_news_v27_the_13f_dispatch_is_news_v26s_build_up_problem():
+    for n in (2, 3):
+        for series in ("thirteen_f", "thirteen_f_spotlight"):
+            assert tos.build_up_problem_for(series, _bu_block(n), _bu_card(n), None) is None
+            assert tos.build_up_problem_for(series, _bu_block(n), _bu_card(n), {"layout": "rows"}) is None
+        bad = _bu_block(n)
+        bad["rows"] = [9] * n
+        assert tos.build_up_problem_for("thirteen_f", bad, _bu_card(n), None) == tos.build_up_problem(bad, _bu_card(n))

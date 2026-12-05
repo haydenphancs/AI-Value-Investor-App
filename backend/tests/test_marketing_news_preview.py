@@ -1979,3 +1979,24 @@ def test_news_v26_the_preview_freezes_build_up_and_short_end_from_this_environme
     assert sch.END_CARD_KEY not in stored and script["build_up"] is None and script["end_card"] is None
     assert "Build-up narration" not in NP.post_markdown(stored, series="thirteen_f_spotlight", ref="r", run_date=day,
                                                          sample=True)
+
+
+@pytest.mark.parametrize("make, panel_2", [("costco", "+ the flow"), ("rivian", "+ the costs card")])
+def test_news_v27_post_md_labels_a_money_map_build_up_by_its_panels(make, panel_2):
+    """news-v27: a Money Map build-up reveals the PICTURE's three panels (frame k = header + panels 1..k), so the page
+    the owner approves names each line's panel — never the 13F's "the cover's list" / "rows 1-N" (a profit year's
+    panel 2 is the flow, a loss year's the costs card); the 13F page is unchanged (above)."""
+    from app.schemas import marketing as sch
+    import test_marketing_news_templates as NT
+
+    day = date(2026, 11, 19)
+    stored = T.compose(getattr(NT, make)(), run_date=day, store_state="live", allow_x_url=False)
+    stored[sch.VIDEO_FEATURES_KEY] = ["build_up"]
+    page = NP.post_markdown(stored, series="money_map", ref="r", run_date=day, sample=True)
+    block = stored[sch.BUILD_UP_KEY]
+    assert "**Build-up narration (frozen: the picture's panels, one per line):**" in page
+    assert "the cover's list" not in page and "frame: rows 1-" not in page and "row 1" not in page
+    assert f"0. 🔊 {block['hook']}  — frame: the header and the revenue breakdown" in page
+    assert f"1. 🔊 {block['video_script'][0]}  — frame: the header and the revenue breakdown" in page
+    assert f"2. 🔊 {block['video_script'][1]}  — frame: {panel_2}" in page
+    assert f"3. 🔊 {block['video_script'][2]}  — frame: + the callout (the whole picture)" in page

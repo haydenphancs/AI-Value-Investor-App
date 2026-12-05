@@ -1430,6 +1430,8 @@ class _FfmpegFake:
         assert any(f.suffix == ".ttf" for f in (work / fonts_dir).iterdir())
         self.calls.append({"card_files": list(card_files), "segments": list(segments), "push_in": push_in,
                            "ass": (work / ass_file).read_text(encoding="utf-8"), "run_id": run_id,
+                           # news-v27: each card's pixels, as drawn (the job directory does not outlive the render)
+                           "card_png": {name: (work / name).read_bytes() for name in set(card_files)},
                            # news-v26: the narration's own length, given only when the end card starts at the store line
                            "narration_seconds": narration_seconds})
         return b"e2e-mp4:real-cards", vd.ProbeResult(duration=segments[-1].end)
@@ -1545,7 +1547,7 @@ def test_a_lesson_day_with_every_feature_on_opens_on_its_hook_card_through_the_r
     assert md["onscreen_text"] == [_LESSON["hook"], *_LESSON_CHROME,
                                    *[c[k] for c in _LESSON["cards"] for k in ("title", "body")],
                                    _LESSON["disclaimer_card"], _STORE_CTA]
-    assert md["render_version"] == "render/v8" and md["video_version"] == vd.VIDEO_RENDER_VERSION
+    assert md["render_version"] == "render/v9" and md["video_version"] == vd.VIDEO_RENDER_VERSION
     # What was APPLIED beside what was frozen: card 0 pushes in (no fallback), and a lesson has no data card.
     assert md["push_in"] is True and "push_in_fallback" not in md and md["data_card_slot"] is None
     assert not [r for r in caplog.records if "App Store end card" in r.getMessage()]   # on the store: no warning
@@ -3216,9 +3218,11 @@ def test_news_v26_with_the_switch_off_the_day_is_todays_video_keyword_for_keywor
 
 _PROD_VIDEO_SWITCH = "hook_card,data_card,push_in,short_end,build_up"
 _PROD_DOWNLOAD = "Download Caydex on the App Store"
-_PROD_TEMPLATE_DATA = ["data_card", "push_in", "short_end"]           # a template with a data card (Form 4, Money Map)
+_PROD_TEMPLATE_DATA = ["data_card", "push_in", "short_end"]           # a template with a data card (Form 4)
 _PROD_TEMPLATE_PLAIN = ["push_in", "short_end"]                      # a no-data-card series that never builds up
-_PROD_BUILD_UP = ["build_up", "short_end"]                           # a 13F: never push_in or data_card beside it
+#: a 13F, and since news-v27 (2026-12-04, this worker declares `build_up_bars`) a Money Map: never push_in or
+#: data_card beside it — the Money Map's frames are its picture's three panels
+_PROD_BUILD_UP = ["build_up", "short_end"]
 
 
 def _prod_switches(monkeypatch) -> None:
@@ -3371,7 +3375,7 @@ def test_production_video_switch_every_template_day_through_the_real_app(monkeyp
     ffmpeg = _real_render(world, monkeypatch)
     wire = _prod_wire(world)
     assert world.worker.main() == 0
-    kind, expect = {"ceo_buys": ("template", _PROD_TEMPLATE_DATA), "money_map": ("template", _PROD_TEMPLATE_DATA),
+    kind, expect = {"ceo_buys": ("template", _PROD_TEMPLATE_DATA), "money_map": ("build_up", _PROD_BUILD_UP),
                     "thirteen_f": ("build_up", _PROD_BUILD_UP)}.get(series, ("template", _PROD_TEMPLATE_PLAIN))
     out, posts, md = _prod_check(world, world._run_row(), wire, ffmpeg, kind=kind, expect=expect)
     if series == "ceo_buys":                       # five companies, the data card in the slot the web named
@@ -3380,6 +3384,9 @@ def test_production_video_switch_every_template_day_through_the_real_app(monkeyp
         assert [r["chip"] for r in out["opening_card"]["list"]["rows"]] == five
         assert md["card_kinds"] == ["opening", "text", "data", "text", "text", "end"] and md["data_card_slot"] == 1
         assert {("facebook", "video"), ("linkedin", "video")} <= {(p["platform"], p["format"]) for p in posts}
+    if series == "money_map":                      # news-v27: the picture's three panels, one per line, then the end
+        assert md["card_kinds"] == ["frame", "frame", "frame", "end"] and md["build_up"] is True
+        _mm_build_up_check(world, world._run_row(), out, md, ffmpeg, loss=False)
 
 
 def test_production_video_switch_both_lanes_of_a_spotlight_day_through_the_real_app(monkeypatch):
@@ -3401,7 +3408,10 @@ def test_production_video_switch_both_lanes_of_a_spotlight_day_through_the_real_
     assert _tick(world, monkeypatch, day, 10)[0] == 0
     _prod_check(world, _rows_by_lane(world)["spotlight"], wire, ffmpeg, kind="template", expect=_PROD_TEMPLATE_PLAIN)
     assert _tick(world, monkeypatch, day, 16)[0] == 0
-    _prod_check(world, _rows_by_lane(world)["main"], wire, ffmpeg, kind="template", expect=_PROD_TEMPLATE_DATA)
+    # the main lane's Money Map builds up (news-v27)
+    main = _rows_by_lane(world)["main"]
+    out, _p, md = _prod_check(world, main, wire, ffmpeg, kind="build_up", expect=_PROD_BUILD_UP)
+    _mm_build_up_check(world, main, out, md, ffmpeg, loss=False)
     assert len(ffmpeg.calls) == 2                   # one render per lane
 
 
@@ -3440,8 +3450,140 @@ def test_production_video_switch_a_replacement_run_through_the_real_app(monkeypa
     ffmpeg = _real_render(day.world, monkeypatch)
     wire = _prod_wire(day.world)
     gen0 = day.day_run()
-    _prod_check(day.world, day.run(0), wire, ffmpeg, kind="template", expect=_PROD_TEMPLATE_DATA)
-    day.next_company(gen0)
-    assert day.tick(day.hour + 1)[0] == 0
-    _prod_check(day.world, day.run(1), wire, ffmpeg, kind="template", expect=_PROD_TEMPLATE_DATA)
+    # a Money Map, and its replacement (the next company's Money Map): both build up (news-v27)
+    for gen in (0, 1):
+        if gen:
+            day.next_company(gen0)
+            assert day.tick(day.hour + 1)[0] == 0
+        out, _p, md = _prod_check(day.world, day.run(gen), wire, ffmpeg, kind="build_up", expect=_PROD_BUILD_UP)
+        assert out["image_spec"]["header"]["name"] == ("Costco", "Walmart")[gen]   # each generation its own company
+        _mm_build_up_check(day.world, day.run(gen), out, md, ffmpeg, loss=False)
     assert len(ffmpeg.calls) == 2                   # one render per generation
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# NEWS-V27 (owner 2026-12-04: "can you do how a company make money video just like the way we did for insider bough or
+# portfolio which is show step by step, top down. and AI voice read follow each card"; "make the loss years as the new
+# idea for profit year too as we are building this"). Under production's video switch a Money Map day — a profit year
+# (Costco) AND a loss year (Rivian-shaped) — builds up through the REAL worker against the REAL app: the hook "Do you
+# know how {company} makes money?" over frame 1 (the revenue breakdown), one line per panel (the flow, or a loss year's
+# costs card; then the callout, or the costs card's callout), each frame KEEPING the panels before it (frame 3 = the
+# whole picture), the store line last over the short end card.
+# --------------------------------------------------------------------------------------------------------------------
+
+def _rivian_money_map():
+    """A loss year shaped like Rivian's (the news-template golden): gross and operating losses, other income that
+    narrows the loss (the costs card's "Costs, after other items" bar and its note)."""
+    import test_marketing_news_templates as NT
+
+    return NT.rivian()
+
+
+def _png_rows(data: bytes) -> List[bytes]:
+    """A card PNG's pixel rows (RGB bytes, one per row)."""
+    import io
+
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data)) as im:
+        rgb = im.convert("RGB")
+        raw = rgb.tobytes()
+        stride = rgb.width * 3
+        return [raw[y * stride:(y + 1) * stride] for y in range(rgb.height)]
+
+
+def _mm_build_up_check(world, run, out, md, ffmpeg, *, loss: bool) -> None:
+    """A Money Map build-up day, past `_prod_check`: the block's hook and three panel lines are what the voice said,
+    then the store line; the frames switch at line 2 and line 3 (frame 1 under the hook and line 1), the end card at
+    the store line; the video drew the WHOLE picture by frame 3 — the header, the revenue breakdown, the flow (a loss
+    year: the costs card) and the callout — plus only the chrome every template video draws."""
+    from app.services.marketing import news_templates as T
+    from app.services.marketing import post_copy
+    from app.services.marketing import template_onscreen as tos
+
+    block = out["video_build_up"]
+    assert block["rows"] == [1, 2, 3] and len(block["video_script"]) == 3
+    assert block["hook"] == T.LEXICON["mm.bu.hook"].format(co_sp=T.spoken_company(out["image_spec"]["header"]["name"]))
+    assert ("costs" in out["image_spec"]) is loss
+    callout = T.LEXICON["mm.bu.callout.loss" if loss else "mm.bu.callout.profit"].split("{")[0]
+    assert block["video_script"][2].startswith(callout), block["video_script"][2]
+    assert block["video_script"][0].startswith("In fiscal ")
+    assert block["video_script"][1].startswith(("Costs and expenses came to", "Costs, after other items, came to")
+                                               if loss else "After ")
+    (audio,) = [a for a in _ready(world, "audio") if a["run_id"] == run["id"]]
+    words = audio["metadata"]["words"]
+    lines = [block["hook"], *block["video_script"], _PROD_DOWNLOAD + "."]
+    assert [w["w"] for w in words] == [w for line in lines for w in line.split()]
+    starts = {ln: min(w["s"] for w in words if w["line"] == ln) for ln in range(len(lines))}
+    (call,) = [c for c in ffmpeg.calls if c["run_id"] == run["id"]]
+    assert [s.start for s in call["segments"]] == [0.0, starts[2], starts[3], starts[4]]
+    assert call["push_in"] is False and call["narration_seconds"] == audio["duration_seconds"]
+    # "don't separate them": each frame ADDS its panel below the ones before, which stay exactly where they were (one
+    # layout) — the rows frame k+1 changes form one band, below the band frame k changed; above it, pixel for pixel
+    frames = [_png_rows(call["card_png"][call["card_files"][i]]) for i in range(3)]
+    bands = []
+    for before, after in zip(frames, frames[1:]):
+        changed = [y for y, (a, b) in enumerate(zip(before, after)) if a != b]
+        assert changed, "a frame that adds nothing"
+        bands.append((min(changed), max(changed)))
+    assert bands[0][1] < bands[1][0], bands                             # panel 3 lands below panel 2; nothing moved
+    assert bands[0][0] > len(frames[0]) // 5, bands                     # the header and panel 1 never move
+    assert md["card_kinds"] == ["frame", "frame", "frame", "end"] and md["build_up"] is True
+    assert md["end_line"] is True and "build_up_fallback" not in md
+    whole = tos.money_map_frame_strings(out["image_spec"], out["logos"], 3)
+    assert whole and set(tos.money_map_frame_strings(out["image_spec"], out["logos"], 1)) < set(whole)
+    drawn = set(md["onscreen_text"])
+    assert set(whole) <= drawn                                         # frame 3 = the whole picture
+    if loss:                                                           # the costs card and its callout were drawn
+        assert {out["image_spec"]["costs"]["total"]["label"], out["image_spec"]["costs"]["total"]["value"]} <= drawn
+    # the short footer rides every frame as it rides every template card since news-v23 (allowed as such — the
+    # frame strings themselves never grant it, `money_map_frame_strings`)
+    assert out["image_footer"] in drawn and out["image_footer"] not in whole
+    chrome = {post_copy.END_CARD_NOTE, out["end_card"]["date"], _PROD_DOWNLOAD, "Caydex", out["image_footer"]}
+    assert drawn <= set(whole) | chrome, sorted(drawn - set(whole) - chrome)
+    texts = {str(c.get(k)) for c in out["cards"] for k in ("title", "body")}
+    assert not (drawn & texts) - set(whole)                            # no text card of the script
+
+
+@pytest.mark.parametrize("loss", [False, True], ids=["profit_costco", "loss_rivian"])
+def test_news_v27_a_money_map_day_builds_up_panel_by_panel_through_the_real_app(monkeypatch, loss):
+    pytest.importorskip("PIL")
+    record = _rivian_money_map() if loss else _costco_money_map()
+    world = TemplateWorld(monkeypatch, news=_StubNewsBySeries({"money_map": record}))
+    _prod_switches(monkeypatch)
+    _v26_voice(monkeypatch)
+    ffmpeg = _real_render(world, monkeypatch)
+    wire = _prod_wire(world)
+    assert world.worker.main() == 0
+    run = world._run_row()
+    assert "build_up_bars" in run["metadata"]["worker_capabilities"]
+    out, posts, md = _prod_check(world, run, wire, ffmpeg, kind="build_up", expect=_PROD_BUILD_UP)
+    assert out["series"] == "money_map" and out["template_version"] == "news-v27"
+    assert all(rb["build_up"] == out["video_build_up"] for rid, rb in wire["readbacks"] if rid == str(run["id"]))
+    _mm_build_up_check(world, run, out, md, ffmpeg, loss=loss)
+    assert {("facebook", "video"), ("linkedin", "video")} <= {(p["platform"], p["format"]) for p in posts}
+
+
+def test_news_v27_a_worker_without_build_up_bars_keeps_todays_money_map_video_through_the_real_app(monkeypatch,
+                                                                                                    caplog):
+    """An older news-v26 worker (video_v3, no build_up_bars) holding a Money Map day under production's switch: the web
+    freezes no build-up for it (WARNING naming the missing capability) and the day is today's Money Map video — the
+    data card, push_in and the short end card — never a refused day."""
+    pytest.importorskip("PIL")
+    world = TemplateWorld(monkeypatch, news=_StubNewsBySeries({"money_map": _rivian_money_map()}))
+    _prod_switches(monkeypatch)
+    _v26_voice(monkeypatch)
+    older = tuple(c for c in world.worker.BackendClient.WORKER_CAPABILITIES if c != "build_up_bars")
+    assert len(older) == len(world.worker.BackendClient.WORKER_CAPABILITIES) - 1
+    monkeypatch.setattr(world.worker.BackendClient, "WORKER_CAPABILITIES", older)
+    ffmpeg = _real_render(world, monkeypatch)
+    wire = _prod_wire(world)
+    with caplog.at_level(logging.WARNING):
+        assert world.worker.main() == 0
+    run = world._run_row()
+    assert "build_up_bars" not in run["metadata"]["worker_capabilities"]
+    assert "video_v3" in run["metadata"]["worker_capabilities"]
+    out, _posts, md = _prod_check(world, run, wire, ffmpeg, kind="template", expect=_PROD_TEMPLATE_DATA)
+    assert "video_build_up" in out                                     # composed, simply not frozen for this holder
+    assert "build_up" not in md and md["card_kinds"][0] == "opening"
+    assert any("build_up_bars" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)

@@ -7700,3 +7700,156 @@ async def test_production_video_switch_freezes_each_kind_and_the_read_back_ends_
     assert script["data_card_slot"] == (1 if kind == "roundup" else None)
     assert (script["build_up"] is not None) is (kind == "f13")
     assert schemas.WorkerScript.model_validate(script).video_features == expected
+
+
+# ══ news-v27 money map build-up (owner 2026-12-04: "revenue break down car, then show the revenue/gross profit/..., and
+# then every $100 of revenue... so, 3 steps here"; "make the loss years as the new idea for profit year too"): the Money
+# Map — profit AND loss years — freezes `build_up` like the 13F, but only for a holder that declared `build_up_bars`
+# (the worker that draws the picture's panels as frames); an older holder is sent today's video ══════════════════════
+
+_MM_CAPS = [*_V3_CAPS, "build_up_bars"]
+_MM_DAY = date(2026, 11, 19)          # the news_templates suite's THU (its goldens are composed on it)
+
+
+def _mm_composed(make: str = "costco", store_state: str = "live") -> Dict[str, Any]:
+    import test_marketing_news_templates as NT
+    out = news_templates.compose(getattr(NT, make)(), run_date=_MM_DAY, store_state=store_state, allow_x_url=False)
+    out["logos"] = [{"key": r["key"], "name": r["name"], "url": None, "sha256": None, "bytes": None,
+                     "width": None, "height": None} for r in news_templates.logo_refs(out)]
+    return out
+
+
+def _frozen_mm(make: str = "costco", features=("build_up", "short_end")) -> Dict[str, Any]:
+    out = _mm_composed(make)
+    out[schemas.VIDEO_FEATURES_KEY] = sorted(features)
+    if "short_end" in features:
+        out[schemas.END_CARD_KEY] = post_copy.end_card(_MM_DAY, out["store_state"])
+    return out
+
+
+@pytest.mark.parametrize("make", ["costco", "rivian"])
+def test_news_v27_a_money_map_freezes_build_up_and_drops_push_in_and_data_card(make, caplog):
+    out = _mm_composed(make)
+    assert out[schemas.BUILD_UP_KEY]["rows"] == [1, 2, 3]
+    with caplog.at_level(logging.INFO, logger=ss.logger.name):
+        got = ss.freeze_video_features(out, switch=ss.parse_video_features(_ALL_FEATURES), holder_v2=True,
+                                       run_id="r-mm")
+    assert got == ["build_up", "short_end"]
+    assert not any("never builds up" in r.getMessage() for r in caplog.records)
+    # a block the picture refuses (a hand-edited row) freezes no build-up, WARNING
+    out[schemas.BUILD_UP_KEY]["rows"] = [1, 2, 2]
+    with caplog.at_level(logging.WARNING, logger=ss.logger.name):
+        assert ss.freeze_video_features(out, switch=("build_up", "push_in"), holder_v2=True, run_id="r-mm2") == [
+            "push_in"]
+    assert any("no build-up block" in r.getMessage() and "r-mm2" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("make, caps, expected, warned", [
+    ("costco", _MM_CAPS, ["build_up", "short_end"], False),
+    ("rivian", _MM_CAPS, ["build_up", "short_end"], False),
+    ("costco", _V3_CAPS, ["short_end"], True),                      # a news-v26 worker: today's Money Map video
+    ("rivian", _V3_CAPS, ["short_end"], True),
+    ("f13", _V3_CAPS, ["build_up", "short_end"], False),            # the 13F never needs build_up_bars
+])
+@pytest.mark.asyncio
+async def test_news_v27_the_holder_must_declare_build_up_bars_for_a_money_map(world, monkeypatch, caplog, make, caps,
+                                                                            expected, warned):
+    sb, runs = world
+    _video_switch(monkeypatch, "build_up,short_end")
+    svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
+    day = _F13_DAY if make == "f13" else _MM_DAY
+    rid = _b2_run(sb, day, caps=caps)
+    pkg = _f13_composed() if make == "f13" else _mm_composed(make)
+    with caplog.at_level(logging.WARNING, logger=ss.logger.name):
+        stored = await svc._frozen_output(copy.deepcopy(pkg), day, run_id=rid, gen_id="g", image_posts=False)
+    assert stored.get(schemas.VIDEO_FEATURES_KEY, []) == expected
+    assert stored[schemas.BUILD_UP_KEY] == pkg[schemas.BUILD_UP_KEY]       # the block itself is never touched
+    hits = [r for r in caplog.records if "build_up_bars" in r.getMessage()]
+    assert bool(hits) is warned
+    if warned:
+        assert all(r.levelno == logging.WARNING and rid in r.getMessage() for r in hits)
+
+
+def test_news_v27_holder_video_features_cuts_only_a_money_maps_build_up(world, caplog):
+    sb, runs = world
+    svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
+    run = {"worker_version": "w", "metadata": {"worker_capabilities": list(_V3_CAPS)}}
+    holder = (run, None)                                                 # `_read_holder`'s shape
+    wanted = ("build_up", "push_in", "short_end")
+    with caplog.at_level(logging.WARNING, logger=ss.logger.name):
+        assert svc._holder_video_features("r-h", "g", holder, wanted, series="money_map") == ("push_in", "short_end")
+        assert svc._holder_video_features("r-h", "g", holder, wanted, series="thirteen_f") == wanted
+        assert svc._holder_video_features("r-h", "g", holder, wanted) == wanted      # a lesson: no series
+    assert sum("build_up_bars" in r.getMessage() for r in caplog.records) == 1
+    run["metadata"]["worker_capabilities"] = list(_MM_CAPS)
+    assert svc._holder_video_features("r-h", "g", holder, wanted, series="money_map") == wanted
+
+
+@pytest.mark.parametrize("make", ["costco", "rivian"])
+def test_news_v27_the_read_back_sends_a_money_map_block_to_a_build_up_bars_holder(make):
+    out = _frozen_mm(make)
+    for caps in (_MM_CAPS, None):                    # None: the stored spec, unknown holder
+        script = ss.worker_script(out, run_id="r", capabilities=caps)
+        assert script["video_features"] == ["build_up", "short_end"]
+        assert script["build_up"] == out[schemas.BUILD_UP_KEY]
+        assert script["image_spec"] == out["image_spec"]
+        assert schemas.WorkerScript.model_validate(script).build_up == out[schemas.BUILD_UP_KEY]
+    # the stored narration stays today's (captions and an older worker read it)
+    assert (script["hook"], script["video_script"]) == (out["hook"], out["video_script"])
+
+
+def test_news_v27_an_older_holder_gets_no_money_map_block(caplog):
+    """A news-v26 worker (video_v3, no build_up_bars) re-claiming a run a newer one froze: no build_up token, no block
+    — today's video — and its short end card still goes; WARNING naming the capability and the run."""
+    with caplog.at_level(logging.WARNING, logger=ss.logger.name):
+        script = ss.worker_script(_frozen_mm("rivian"), run_id="r-old", capabilities=_V3_CAPS)
+    assert script["build_up"] is None and script["video_features"] == ["short_end"]
+    assert script["end_card"] is not None
+    assert any("build_up_bars" in r.getMessage() and "r-old" in r.getMessage() for r in caplog.records)
+    # the 13F's block is untouched by the new capability
+    f13 = _frozen_f13()
+    assert ss.worker_script(f13, run_id="r", capabilities=_V3_CAPS)["build_up"] == f13[schemas.BUILD_UP_KEY]
+
+
+def test_news_v27_a_loss_read_back_without_its_costs_card_drops_the_block(caplog):
+    """A holder that declared build_up_bars but not look_v23 (never shipped, but the read-back must not trust it): the
+    loss picture is sent without its costs card, so a block speaking the costs card cannot be drawn — dropped (ERROR),
+    never a block over a picture that cannot show it. A profit picture keeps its block (its panels survive the cut)."""
+    caps = [c for c in _MM_CAPS if c != "look_v23"]
+    with caplog.at_level(logging.ERROR, logger=ss.logger.name):
+        script = ss.worker_script(_frozen_mm("rivian"), run_id="r-loss", capabilities=caps)
+    assert "costs" not in script["image_spec"]
+    assert script["build_up"] is None and script["video_features"] == ["short_end"]
+    assert any("build_up is frozen" in r.getMessage() and "r-loss" in r.getMessage() for r in caplog.records)
+    profit = _frozen_mm("costco")
+    assert ss.worker_script(profit, run_id="r", capabilities=caps)["build_up"] == profit[schemas.BUILD_UP_KEY]
+
+
+@pytest.mark.parametrize("tamper", [
+    lambda o: o.pop(schemas.BUILD_UP_KEY),
+    lambda o: o[schemas.BUILD_UP_KEY].update(rows=[1, 2]),
+    lambda o: o.update(image_spec=None),
+    lambda o: o[schemas.BUILD_UP_KEY].update(hook=7),
+])
+def test_news_v27_a_malformed_money_map_block_is_dropped_never_raised(tamper, caplog):
+    out = _frozen_mm()
+    tamper(out)
+    with caplog.at_level(logging.ERROR):
+        script = ss.worker_script(out, run_id="r", capabilities=_MM_CAPS)
+    assert script["build_up"] is None and "build_up" not in script["video_features"]
+
+
+@pytest.mark.parametrize("make", ["costco", "rivian"])
+def test_news_v27_a_money_map_read_back_sending_no_image_spec_sends_no_block(make, caplog):
+    """The read-back's image_spec is None (the stored spec does not validate against the worker's own logos — here a
+    malformed logo entry the read-back drops) while the stored block still reads against the STORED spec: the block
+    must follow what the read-back SENDS (DESIGN_REVIEW_2 M1) — no build_up token, no block, ERROR naming the run —
+    never a block the worker would refuse over a picture it was not sent."""
+    out = _frozen_mm(make)
+    assert mrs.build_up_block(out) is not None                       # the stored block reads against the stored spec
+    out["logos"][0]["url"] = "http://not-https.example/logo.png"      # `_worker_logos` drops this entry
+    with caplog.at_level(logging.ERROR, logger=ss.logger.name):
+        script = ss.worker_script(out, run_id="r-nospec", capabilities=_MM_CAPS)
+    assert script["image_spec"] is None
+    assert script["build_up"] is None and script["video_features"] == ["short_end"]
+    assert any("sends no image_spec" in r.getMessage() and "r-nospec" in r.getMessage() for r in caplog.records)

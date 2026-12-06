@@ -654,9 +654,12 @@ async def test_accepted_script_returns_only_the_worker_subset(world):
                            # news-v26: the 13F build-up block and the short end card — None without their feature
                            "build_up", "end_card",
                            # 2026-12-05: the series badge block — None without its feature
-                           "series_badge"}
+                           "series_badge",
+                           # 2026-12-06: the animated Money Map block — None without its feature
+                           "mm_anim"}
     assert script["look"] == "news-v23"
     assert script["build_up"] is None and script["end_card"] is None and script["series_badge"] is None
+    assert script["mm_anim"] is None
     assert (script["content_class"], script["authorship"], script["series"], script["video_layout"],
             script["opening_card"], script["image_spec"], script["logos"]) == ("A", "ai", None, None, None, None, [])
     assert script["art"] is None
@@ -3682,7 +3685,9 @@ def test_a_non_string_video_features_setting_is_no_feature(caplog, value):
 
 @pytest.mark.parametrize("raw, expected, logs", [
     ("push_in,HOOK_CARD", ("hook_card", "push_in"), False),          # VIDEO_FEATURES order, whatever the input
-    (_ALL_FEATURES, schemas.VIDEO_FEATURES, False),
+    # _ALL_FEATURES predates 2026-12-06's mm_animated (the animated Money Map): every feature but VIDEO_V6_FEATURES
+    (_ALL_FEATURES, tuple(f for f in schemas.VIDEO_FEATURES if f not in schemas.VIDEO_V6_FEATURES), False),
+    (_ALL_FEATURES + ",mm_animated", schemas.VIDEO_FEATURES, False),
     ("", (), False),
     ("count_up", (), True),
     (None, (), True),
@@ -7665,10 +7670,12 @@ def test_production_video_switch_names_every_feature_and_quotes_would_cost_two(c
     # the deployed path: the Settings validator normalises the value (sorted), the web re-reads it at write time
     stored = Settings._video_features_fail_closed(_PROD_VIDEO_SWITCH)
     assert stored == "build_up,data_card,hook_card,push_in,short_end"
-    # every feature but 2026-12-05's three, which go on only after the video_v4 / video_v5 worker and web are deployed
-    # (test_the_next_video_switch_adds_the_entrance_and_the_sfx_to_every_kind, test_the_badge_switch_…)
+    # every feature but 2026-12-05's three and 2026-12-06's mm_animated, which go on only after the video_v4 / v5 /
+    # v6 worker and web are deployed (test_the_next_video_switch_adds_the_entrance_and_the_sfx_to_every_kind,
+    # test_the_badge_switch_…)
     assert ss.parse_video_features(stored) == ss.parse_video_features(_PROD_VIDEO_SWITCH) == tuple(
-        f for f in schemas.VIDEO_FEATURES if f not in schemas.VIDEO_V4_FEATURES + schemas.VIDEO_V5_FEATURES)
+        f for f in schemas.VIDEO_FEATURES
+        if f not in schemas.VIDEO_V4_FEATURES + schemas.VIDEO_V5_FEATURES + schemas.VIDEO_V6_FEATURES)
     # the same value pasted WITH its quotes: the first and the last token are unknown words, dropped with an ERROR on
     # both paths, never guessed — the hazard OWNER_TASKS warns about
     quoted = f'"{_PROD_VIDEO_SWITCH}"'
@@ -7699,7 +7706,7 @@ async def test_the_next_video_switch_adds_the_entrance_and_the_sfx_to_every_kind
     _image_switches(monkeypatch, images=True)
     _video_switch(monkeypatch, _NEXT_VIDEO_SWITCH)
     assert ss.parse_video_features(_NEXT_VIDEO_SWITCH) == tuple(
-        f for f in schemas.VIDEO_FEATURES if f not in schemas.VIDEO_V5_FEATURES)
+        f for f in schemas.VIDEO_FEATURES if f not in schemas.VIDEO_V5_FEATURES + schemas.VIDEO_V6_FEATURES)
     svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
     caps = list(schemas.WORKER_CAPABILITIES)
     rid = _b2_run(sb, day, caps=caps)
@@ -7739,7 +7746,8 @@ async def test_the_badge_switch_freezes_the_series_badge_and_the_read_back_names
     monkeypatch.setattr(ss, "_today_et", lambda: day)
     _image_switches(monkeypatch, images=True)
     _video_switch(monkeypatch, _BADGE_VIDEO_SWITCH)
-    assert ss.parse_video_features(_BADGE_VIDEO_SWITCH) == tuple(schemas.VIDEO_FEATURES)
+    assert ss.parse_video_features(_BADGE_VIDEO_SWITCH) == tuple(
+        f for f in schemas.VIDEO_FEATURES if f not in schemas.VIDEO_V6_FEATURES)
     svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
     caps = list(schemas.WORKER_CAPABILITIES)
     rid = _b2_run(sb, day, caps=caps)
@@ -8086,3 +8094,362 @@ async def test_series_skip_platforms_reach_the_stored_output_and_the_worker_read
     _skip_switch(monkeypatch, ",".join(f"{s}:instagram" for s in ss.selection.SERIES_BY_ID))
     lesson = await svc._frozen_output(_b3_package(), POSTING_DAY, run_id=lesson_rid, gen_id="g", image_posts=False)
     assert "instagram" in lesson["posts"]
+
+
+# ══ 2026-12-06 — the ANIMATED Money Map (`mm_animated`, owner: "Yes, as recommended"; DESIGN §1, §2.6-§2.7): frozen
+# only for a Money Map beside build_up + short_end, on a LIVE store day, with a stored block that re-checks, for a holder
+# that declared video_v6; the read-back sends the block (+ the money_map badge) only beside what it stands on; the
+# teaching-line history is read only while the switch lists it, and a failed read costs the teaching line, never the
+# day ═════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+
+_MM6_CAPS = list(schemas.WORKER_CAPABILITIES)                       # the video_v6 worker's own thirteen
+_MM5_CAPS = [c for c in _MM6_CAPS if c != schemas.WORKER_CAPABILITY_VIDEO_V6]
+_MM_ANIM_SWITCH = "build_up,short_end,mm_animated"
+
+
+def _mm_anim_composed(make: str = "costco", store_state: str = "live", *, teach: bool = True,
+                      avoid=()) -> Dict[str, Any]:
+    import test_marketing_news_templates as NT
+    out = news_templates.compose(getattr(NT, make)(), run_date=_MM_DAY, store_state=store_state, allow_x_url=False,
+                                 mm_anim={"teach": teach, "avoid": sorted(avoid)})
+    out["logos"] = [{"key": r["key"], "name": r["name"], "url": None, "sha256": None, "bytes": None,
+                     "width": None, "height": None} for r in news_templates.logo_refs(out)]
+    return out
+
+
+def _frozen_mm_anim(make: str = "costco", features=("build_up", "mm_animated", "short_end")) -> Dict[str, Any]:
+    out = _mm_anim_composed(make)
+    out[schemas.VIDEO_FEATURES_KEY] = sorted(features)
+    if "short_end" in features:
+        out[schemas.END_CARD_KEY] = post_copy.end_card(_MM_DAY, out["store_state"])
+    return out
+
+
+def _mm_infos(caplog) -> List[logging.LogRecord]:
+    return [r for r in caplog.records if "mm_anim not frozen" in r.getMessage()]
+
+
+@pytest.mark.parametrize("make", ["costco", "rivian", "coca_cola", "amazon"])
+def test_mm_animated_freezes_only_with_build_up_short_end_and_a_block(make, caplog):
+    out = _mm_anim_composed(make)
+    assert mrs.mm_anim_block(out) is not None
+    with caplog.at_level(logging.INFO, logger=ss.logger.name):
+        got = ss.freeze_video_features(out, switch=ss.parse_video_features(_ALL_FEATURES + ",mm_animated"),
+                                       holder_v2=True, run_id="r-anim")
+    assert got == ["build_up", "entrance", "mm_animated", "series_badge", "sfx", "short_end"]
+    assert not _mm_infos(caplog)
+    # each missing condition leaves ONLY mm_animated out — an INFO naming why, never a WARNING / ERROR
+    cases = [
+        (("mm_animated", "short_end"), out, "build_up is not frozen"),
+        (("build_up", "mm_animated"), out, "short_end is not frozen"),
+        (("build_up", "mm_animated", "short_end"), _mm_composed(make), "no animated block"),    # composed without it
+        (("build_up", "mm_animated", "short_end"), {**out, "store_state": "preorder"}, "store state preorder"),
+        (("build_up", "mm_animated", "short_end"), {**out, "store_state": "prelaunch"}, "store state prelaunch"),
+    ]
+    for switch, output, why in cases:
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger=ss.logger.name):
+            got = ss.freeze_video_features(output, switch=switch, holder_v2=True, run_id="r-twin")
+        assert "mm_animated" not in got and got == sorted(f for f in switch if f != "mm_animated"), why
+        hits = _mm_infos(caplog)
+        assert len(hits) == 1 and why in hits[0].getMessage() and "r-twin" in hits[0].getMessage(), why
+        assert all(r.levelno == logging.INFO for r in hits)
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    # a hand-edited block (its plain variant's hook) never freezes
+    bad = copy.deepcopy(out)
+    bad[schemas.MM_ANIM_KEY]["variants"][-1]["hook"] = "A different hook entirely here."
+    assert ss.freeze_video_features(bad, switch=_MM_ANIM_SWITCH.split(","), holder_v2=True) == ["build_up",
+                                                                                                  "short_end"]
+
+
+@pytest.mark.parametrize("kind", ["f13", "roundup", "lesson"])
+def test_mm_animated_is_never_frozen_on_another_series_or_a_lesson(kind, caplog):
+    """Owner decision (a): the Clerk and the bills are Money Map only — a 13F build-up, a Form 4 roundup and a lesson
+    never carry mm_animated (a lesson: not even a lesson feature; a template: INFO naming the series)."""
+    pkg = {"f13": _f13_composed, "roundup": _b2_composed,
+           "lesson": lambda: {**_package(KEY), "store_state": "live", "run_date": POSTING_DAY.isoformat()}}[kind]()
+    assert "mm_animated" not in schemas.LESSON_VIDEO_FEATURES
+    with caplog.at_level(logging.INFO, logger=ss.logger.name):
+        got = ss.freeze_video_features(pkg, switch=_MM_ANIM_SWITCH.split(","), holder_v2=True, run_id="r-other")
+    assert "mm_animated" not in got
+    assert mrs.mm_anim_block(pkg) is None and mrs.mm_anim_frame_strings(pkg) == frozenset()
+    if kind != "lesson":
+        assert any("Money Map only" in r.getMessage() for r in _mm_infos(caplog))
+
+
+@pytest.mark.parametrize("state, frozen", [("live", True), ("preorder", False), ("prelaunch", False)])
+@pytest.mark.asyncio
+async def test_mm_animated_never_freezes_on_a_preorder_day(world, monkeypatch, caplog, state, frozen):
+    """Condition 7: the app line ("Look up how a company makes money, in the app.") is an availability claim — like the
+    "Download" line, only on a LIVE day; a pre-order or prelaunch day keeps today's build-up video (INFO)."""
+    sb, runs = world
+    _video_switch(monkeypatch, _MM_ANIM_SWITCH)
+    svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
+    rid = _b2_run(sb, _MM_DAY, caps=_MM6_CAPS)
+    pkg = _mm_anim_composed(store_state=state)
+    with caplog.at_level(logging.INFO, logger=ss.logger.name):
+        stored = await svc._frozen_output(copy.deepcopy(pkg), _MM_DAY, run_id=rid, gen_id="g", image_posts=False)
+    feats = stored.get(schemas.VIDEO_FEATURES_KEY, [])
+    assert ("mm_animated" in feats) is frozen
+    assert feats[:1] == ["build_up"] and "short_end" in feats
+    assert stored[schemas.MM_ANIM_KEY] == pkg[schemas.MM_ANIM_KEY]        # the block itself is never touched
+    if not frozen:
+        assert any(f"store state {state}" in r.getMessage() for r in _mm_infos(caplog))
+    sent = ss.worker_script(json.loads(json.dumps(stored)), run_id=rid, capabilities=_MM6_CAPS)
+    assert (sent["mm_anim"] is not None) is frozen
+
+
+@pytest.mark.parametrize("broken", ["raises", "no_voice"])
+@pytest.mark.asyncio
+async def test_mm_animated_needs_the_written_end_card_to_speak_its_store_line(world, monkeypatch, caplog, broken):
+    """Condition 3, checked AFTER the end card is written: an end card that could not be written (short_end left out)
+    or that speaks no store line leaves mm_animated out too — the app line leads into the store line."""
+    sb, runs = world
+    _video_switch(monkeypatch, _MM_ANIM_SWITCH)
+    svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
+    rid = _b2_run(sb, _MM_DAY, caps=_MM6_CAPS)
+    real = post_copy.end_card
+
+    def fake(day, state):
+        if broken == "raises":
+            raise RuntimeError("boom")
+        return {**real(day, state), "voice": None}
+
+    monkeypatch.setattr(ss.post_copy, "end_card", fake)
+    with caplog.at_level(logging.INFO, logger=ss.logger.name):
+        stored = await svc._frozen_output(_mm_anim_composed(), _MM_DAY, run_id=rid, gen_id="g", image_posts=False)
+    feats = stored.get(schemas.VIDEO_FEATURES_KEY, [])
+    assert "mm_animated" not in feats and "build_up" in feats
+    assert ("short_end" in feats) is (broken == "no_voice")
+    assert any("speaks no store line" in r.getMessage() and rid in r.getMessage() for r in _mm_infos(caplog))
+
+
+@pytest.mark.asyncio
+async def test_a_v5_holder_gets_todays_money_map_video(world, monkeypatch, caplog):
+    """A holder without video_v6: the freeze leaves mm_animated out (WARNING naming the capability), and a v5 worker
+    re-claiming a run a v6 worker froze is sent neither the token nor the block — today's build-up video, which it
+    renders declaring no `mm_anim` key (`run_service._check_mm_anim_declaration` registers it)."""
+    sb, runs = world
+    _video_switch(monkeypatch, _MM_ANIM_SWITCH)
+    svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
+    rid = _b2_run(sb, _MM_DAY, caps=_MM5_CAPS)
+    with caplog.at_level(logging.WARNING, logger=ss.logger.name):
+        stored = await svc._frozen_output(_mm_anim_composed(), _MM_DAY, run_id=rid, gen_id="g", image_posts=False)
+    assert stored[schemas.VIDEO_FEATURES_KEY] == ["build_up", "short_end"]
+    assert any("video_v6" in r.getMessage() and rid in r.getMessage() and r.levelno == logging.WARNING
+               for r in caplog.records)
+    # the read-back of a run a v6 worker froze, for a v5 re-claimer
+    frozen = _frozen_mm_anim()
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=ss.logger.name):
+        old = ss.worker_script(frozen, run_id="r-v5", capabilities=_MM5_CAPS)
+    assert old["video_features"] == ["build_up", "short_end"] and old["mm_anim"] is None
+    assert old["build_up"] == frozen[schemas.BUILD_UP_KEY] and old["end_card"] is not None
+    assert any("video_v6" in r.getMessage() and "r-v5" in r.getMessage() for r in caplog.records)
+    assert schemas.WorkerScript.model_validate(old).mm_anim is None
+
+
+@pytest.mark.parametrize("make", ["costco", "rivian"])
+def test_the_read_back_sends_the_mm_anim_block_with_its_badge(make):
+    out = _frozen_mm_anim(make)
+    for caps in (_MM6_CAPS, None):
+        script = ss.worker_script(out, run_id="r", capabilities=caps)
+        assert script["video_features"] == ["build_up", "mm_animated", "short_end"]
+        assert script["mm_anim"] == {**out[schemas.MM_ANIM_KEY], "badge": "Out of Every $100"}
+        assert script["mm_anim"]["badge"] == schemas.SERIES_BADGES["money_map"][-1]
+        assert script["build_up"] == out[schemas.BUILD_UP_KEY] and script["end_card"]["voice"]
+        assert schemas.WorkerScript.model_validate(script).mm_anim == script["mm_anim"]
+    # the stored block is never mutated by the read-back's badge
+    assert "badge" not in out[schemas.MM_ANIM_KEY]
+
+
+@pytest.mark.parametrize("tamper, why", [
+    (lambda o: o.pop(schemas.MM_ANIM_KEY), "does not re-check"),
+    (lambda o: o[schemas.MM_ANIM_KEY]["variants"][-1].update(rows=[1, 2, 3]), "does not re-check"),
+    (lambda o: o[schemas.MM_ANIM_KEY].update(ghost="x"), "does not re-check"),
+    (lambda o: o.pop(schemas.END_CARD_KEY), "end card is not sent"),
+    (lambda o: o[schemas.END_CARD_KEY].update(voice=None), "end card is not sent"),
+    (lambda o: o[schemas.BUILD_UP_KEY].update(rows=[1, 2]), "build_up is not sent"),
+    (lambda o: o["logos"][0].update(url="http://not-https.example/logo.png"), "build_up is not sent"),
+    (lambda o: o.update(store_state="preorder"), "end card is not sent"),
+])
+def test_a_read_back_that_cannot_carry_the_animation_sends_todays_video(tamper, why, caplog):
+    """A hand-edited row (the freeze never stores one): the read-back drops mm_animated and sends no block — ERROR
+    naming the run and why — and today's video (its build-up when that still reads) goes; never a raise."""
+    out = _frozen_mm_anim("costco")
+    tamper(out)
+    with caplog.at_level(logging.ERROR, logger=ss.logger.name):
+        script = ss.worker_script(out, run_id="r-drop", capabilities=_MM6_CAPS)
+    assert script["mm_anim"] is None and "mm_animated" not in script["video_features"]
+    hits = [r for r in caplog.records if "mm_animated is frozen but" in r.getMessage()]
+    assert len(hits) == 1 and why in hits[0].getMessage() and "r-drop" in hits[0].getMessage()
+    assert hits[0].levelno == logging.ERROR
+
+
+def test_a_read_back_over_another_picture_sends_no_animation(caplog):
+    """The block was checked against the STORED picture: a read-back whose image_spec differs (a look strip for a
+    holder without look_v23 — never shipped) carries no animation."""
+    out = _frozen_mm_anim("costco")
+    sent = ss.worker_script(out, run_id="r", capabilities=_MM6_CAPS)
+    with caplog.at_level(logging.ERROR, logger=ss.logger.name):
+        got = ss.worker_video_fields(out, {**sent, "image_spec": {**sent["image_spec"], "title": "x"}}, run_id="r-pic",
+                                     capabilities=_MM6_CAPS)
+    assert got["mm_anim"] is None and "mm_animated" not in got["video_features"]
+    assert any("not the stored picture" in r.getMessage() for r in caplog.records)
+
+
+class _History:
+    def __init__(self, spoken=None, error: Optional[Exception] = None):
+        self.spoken, self.error, self.calls = spoken or [], error, []
+
+    async def mm_anim_spoken_teach(self, run_date, *, exclude_run_id=None):
+        self.calls.append((run_date, exclude_run_id))
+        if self.error is not None:
+            raise self.error
+        return list(self.spoken)
+
+
+@pytest.mark.parametrize("error", [mrs.MarketingRunError("ledger down"), RuntimeError("boom"), None])
+@pytest.mark.asyncio
+async def test_unreadable_history_means_no_teaching_line(world, caplog, error):
+    sb, runs = world
+    svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
+    hist = _History(["mm.teach.top", None, "mm.teach.cos", "mm.teach.top", "nonsense"], error)
+    svc._runs = hist
+    with caplog.at_level(logging.WARNING, logger=ss.logger.name):
+        got = await svc._mm_anim_input("run-1", _MM_DAY)
+    assert hist.calls == [(_MM_DAY, "run-1")]
+    warned = [r for r in caplog.records if "teach history unreadable" in r.getMessage()]
+    if error is None:
+        assert got == {"teach": True, "avoid": ["mm.teach.cos", "mm.teach.top"]} and not warned
+    else:
+        assert got == {"teach": False, "avoid": []}
+        assert len(warned) == 1 and warned[0].levelno == logging.WARNING and "run-1" in warned[0].getMessage()
+    assert news_templates.normalize_mm_anim(got) == got
+
+
+@pytest.mark.asyncio
+async def test_a_history_that_does_not_read_as_an_input_costs_only_the_teaching_line(world, caplog):
+    sb, runs = world
+    svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
+    svc._runs = _History(["mm.teach.top", "mm.teach.cos", "mm.teach.op", "mm.teach.net"])     # four: over the cap
+    with caplog.at_level(logging.WARNING, logger=ss.logger.name):
+        assert await svc._mm_anim_input("run-2", _MM_DAY) == {"teach": False, "avoid": []}
+    assert any("teach history unreadable" in r.getMessage() for r in caplog.records)
+
+
+def _mm_history(sb, day: date, teach, *, ready: bool = True, named: bool = True, kind: str = "video",
+                lane: str = "main", replacement: int = 0, status: str = "accepted") -> str:
+    """An earlier Money Map run on `day` whose `rendered` checkpoint named a video declaring `teach` — what the teach
+    history reads (scripts → runs → assets)."""
+    rid, aid = str(uuid.uuid4()), str(uuid.uuid4())
+    script = {"run_id": rid, "run_date": day.isoformat(), "status": status, "template_id": "money_map",
+              "source_ref": f"news:money_map:X{day.isoformat()}:2025"}
+    run = {"id": rid, "run_date": day.isoformat(), "status": "done", "stage": "media_ready", "metadata": {}}
+    if lane != "main":
+        script["lane"] = run["lane"] = lane
+    if replacement:
+        script["replacement"] = run["replacement"] = replacement
+    if named:
+        run["metadata"] = {"video_asset_id": aid}
+    meta = {"mm_anim": True, "mm_anim_teach": teach} if teach is not None else {}
+    sb.tables[mrs.SCRIPTS].rows.append(script)
+    sb.tables[mrs.RUNS].rows.append(run)
+    sb.tables[mrs.ASSETS].rows.append({"id": aid, "run_id": rid, "kind": kind, "status": "ready" if ready else
+                                       "pending_upload", "storage_path": f"p/{aid}", "metadata": meta})
+    return rid
+
+
+@pytest.mark.asyncio
+async def test_mm_anim_history_is_never_read_on_a_day_whose_chain_holds_no_money_map(spot_world, monkeypatch, caplog):
+    """Fix pass 2026-12-06: the switch lists mm_animated, but the day's chain holds no Money Map (the series is not
+    shipped today) — the build reads exactly what it always did: no teach-history read (three Supabase reads, and a
+    spurious "teach history unreadable" WARNING whenever they fail), no `mm_anim_input` / `video_mm_anim` key."""
+    TF = _tf()
+    sb, runs = spot_world
+    monday = date(2026, 11, 30)          # chain: ceo_buys, insider_buys, theme_explainer, money_map, lesson
+    assert "money_map" in selection.plan_for(monday).chain and "ceo_buys" in selection.plan_for(monday).chain
+    monkeypatch.setattr(ss, "_today_et", lambda: monday)
+    # money_map not shipped today: the template day still BUILDS (ceo_buys / insider_buys), without the Money Map
+    monkeypatch.setattr(mrs.settings, "MARKETING_NEWS_SERIES", "ceo_buys,insider_buys")
+    _video_switch(monkeypatch, "build_up,short_end,mm_animated")
+    _mm_history(sb, monday - timedelta(days=2), "mm.teach.top")
+    reads: List[Any] = []
+
+    async def spy(day, **kw):
+        reads.append((day, kw))
+        raise mrs.MarketingRunError("mm_anim_spoken_teach.scripts failed: ledger down")
+
+    monkeypatch.setattr(runs, "mm_anim_spoken_teach", spy)
+    news = TF.FakeNews({"money_map": TF.cands("money_map", TF.costco())})
+    svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]), news=news)
+    mid = _lane_run(sb, monday, lane="main", caps=_MM6_CAPS)
+    with caplog.at_level(logging.INFO):
+        state = await svc.kick(mid, claim=_holder(svc, mid))
+        await _drain(svc)
+    # the template day ran (its chain held company-news series) and fell through to the lesson
+    assert any("template" in r.getMessage().lower() and mid in r.getMessage() for r in caplog.records)
+    # the chain fell through to the lesson (no FakeNews series qualified): not a Money Map day
+    assert state["template_id"] != "money_map", state
+    assert reads == []
+    assert not [r for r in caplog.records if "teach history unreadable" in r.getMessage()]
+    out = _script_row(sb, mid).get("output") or {}
+    assert schemas.MM_ANIM_KEY not in out and schemas.MM_ANIM_INPUT_KEY not in out
+
+
+@pytest.mark.parametrize("mode", ["on", "off", "unreadable"])
+@pytest.mark.asyncio
+async def test_mm_anim_a_money_map_day_builds_with_its_history_and_freezes_the_animation(spot_world, monkeypatch,
+                                                                                        caplog, mode):
+    """Through the real template day: with the switch listing mm_animated, the build reads the teach history (the last
+    three Money Map videos, this run excluded) ONCE, composes the animated block from it (frozen as `mm_anim_input`)
+    and freezes mm_animated for a video_v6 holder; the read-back carries the block. Switch off: no history read, no
+    `mm_anim_input` / `video_mm_anim` key. History unreadable: no teaching line (WARNING), the day still posts."""
+    TF = _tf()
+    sb, runs = spot_world
+    monkeypatch.setattr(ss, "_today_et", lambda: SPOT_OFF_THU)
+    monkeypatch.setattr(mrs.settings, "MARKETING_NEWS_SERIES", "ceo_buys,insider_buys,thirteen_f,money_map")
+    _video_switch(monkeypatch, "build_up,short_end" + ("" if mode == "off" else ",mm_animated"))
+    for back, teach in ((2, "mm.teach.top"), (5, None), (9, "mm.teach.op"), (12, "mm.teach.net")):
+        _mm_history(sb, SPOT_OFF_THU - timedelta(days=back), teach)
+    reads: List[Any] = []
+    real = runs.mm_anim_spoken_teach
+
+    async def spy(day, **kw):
+        reads.append((day, kw))
+        if mode == "unreadable":
+            raise mrs.MarketingRunError("mm_anim_spoken_teach.scripts failed: ledger down")
+        return await real(day, **kw)
+
+    monkeypatch.setattr(runs, "mm_anim_spoken_teach", spy)
+    news = TF.FakeNews({"money_map": TF.cands("money_map", TF.costco())})
+    svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]), news=news)
+    mid = _lane_run(sb, SPOT_OFF_THU, lane="main", caps=_MM6_CAPS)
+    with caplog.at_level(logging.INFO):
+        state = await svc.kick(mid, claim=_holder(svc, mid))
+        await _drain(svc)
+    assert state["status"] == "accepted" and state["template_id"] == "money_map", state
+    out = _script_row(sb, mid)["output"]
+    unreadable = [r for r in caplog.records if "teach history unreadable" in r.getMessage()]
+    if mode == "off":
+        assert reads == [] and not unreadable
+        assert schemas.MM_ANIM_KEY not in out and schemas.MM_ANIM_INPUT_KEY not in out
+        assert out[schemas.VIDEO_FEATURES_KEY] == ["build_up", "short_end"]
+        assert ss.worker_script(out, run_id=mid, capabilities=_MM6_CAPS)["mm_anim"] is None
+        return
+    assert reads == [(SPOT_OFF_THU, {"exclude_run_id": mid})]
+    block = out[schemas.MM_ANIM_KEY]
+    if mode == "unreadable":
+        assert out[schemas.MM_ANIM_INPUT_KEY] == {"teach": False, "avoid": []}
+        assert [v["teach"] for v in block["variants"]] == [None]
+        assert len(unreadable) == 1 and unreadable[0].levelno == logging.WARNING and mid in unreadable[0].getMessage()
+    else:
+        assert not unreadable
+        # the three newest named videos: 2, 5 (spoke none, still counted) and 9 days back — never the 12-day one
+        assert out[schemas.MM_ANIM_INPUT_KEY] == {"teach": True, "avoid": ["mm.teach.op", "mm.teach.top"]}
+        assert len(block["variants"]) == 2 and block["variants"][0]["teach"] not in ("mm.teach.op", "mm.teach.top")
+        assert block["variants"][-1]["teach"] is None
+    assert out[schemas.VIDEO_FEATURES_KEY] == ["build_up", "mm_animated", "short_end"]
+    assert news_templates.revalidate(out, fact_sheet=_script_row(sb, mid)["fact_sheet"], run_date=SPOT_OFF_THU) == []
+    sent = ss.worker_script(out, run_id=mid, capabilities=_MM6_CAPS)
+    assert sent["mm_anim"] == {**block, "badge": "Out of Every $100"}

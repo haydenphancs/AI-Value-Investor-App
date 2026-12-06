@@ -476,8 +476,13 @@ class BackendClient:
     #: tests/test_marketing_worker.py pins the two equal.
     #: "video_v5" (2026-12-05, owner: "series names and badges: yes"): this worker draws the SERIES BADGE
     #: (cards.series_badge / _with_series_badge, look.draw_series_badge). The TWELFTH, appended LAST, never required.
+    #: "video_v6" (2026-12-06, owner: "Yes, as recommended"): this worker reads the ANIMATED Money Map's feature
+    #: (`mm_animated`, the read-back's `mm_anim` block) — any animation it cannot draw falls back to today's build-up
+    #: video with a declared reason. The THIRTEENTH, appended LAST, ALWAYS declared (a fixed constant, never varied
+    #: per host), never required.
     WORKER_CAPABILITIES = ("post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature", "post_art",
-                           "look_v23", "theme_angles", "video_v3", "build_up_bars", "video_v4", "video_v5")
+                           "look_v23", "theme_angles", "video_v3", "build_up_bars", "video_v4", "video_v5",
+                           "video_v6")
 
     def claim_run(
         self, run_date: date, worker_version: str, dry_run: bool, *,
@@ -585,6 +590,10 @@ def stage_preflight(api: BackendClient, run: Dict[str, Any], ctx: Dict[str, Any]
     render_env = render_readiness(ctx["fonts_dir"])
     if not render_env["ready"]:
         logger.error("preflight: the render stage cannot run in this image: %s", render_env["problems"])
+    if render_env.get("anim_problems"):
+        # never a gate: an animation this image cannot render falls back to today's build-up video (render_failed)
+        logger.warning("preflight: the animated Money Map cannot render in this image (today's build-up video will "
+                       "be rendered instead): %s", render_env["anim_problems"])
     api.update_run(
         run["id"],
         # Run metadata (service-role only), NOT the public manifest: the memory limit and model
@@ -648,13 +657,21 @@ def voice_readiness(fonts_dir: str) -> Dict[str, Any]:
 #: 2026-12-05: `amix` mixes the SFX bed under the narration (`sfx`; bookworm's 5.1.9 has its `normalize` option).
 RENDER_FILTERS = ("setsar", "scale", "format", "loop", "setpts", "fps", "xfade", "ass", "apad", "zoompan", "tpad",
                   "amix")
+#: 2026-12-06 (the ANIMATED Money Map, `video_v6`): the filters ONLY the animation's ffmpeg runs add (the two-pass
+#: loudness, the true-peak measure, a quieter remux) — mirror of video.ANIM_FILTERS, pinned equal, and derived by the
+#: VR-1-style test that parses the real anim filtergraphs (tests/test_marketing_anim_video.py). The preflight reports a
+#: missing one in `anim_problems` (a WARNING) — never in `problems`: a static render does not need them, and at render
+#: time the missing filter fails the animation (`render_failed`) and today's build-up video is rendered instead.
+ANIM_FILTERS = ("aresample", "loudnorm", "ebur128", "volume")
 
 
 def render_readiness(fonts_dir: str) -> Dict[str, Any]:
     """What the `rendered` stage needs, checked cheaply: ffmpeg/ffprobe with the filters it uses,
     Pillow with raqm (the layout engine text is measured with on Linux — a BASIC-layout image
-    would wrap differently from every preview), the caption face and the brand logo."""
+    would wrap differently from every preview), the caption face and the brand logo. 2026-12-06: `anim_problems` —
+    what the ANIMATED Money Map alone needs (ANIM_FILTERS), reported apart: never part of `ready`."""
     problems: List[str] = []
+    anim_problems: List[str] = []
     ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
     if not ffmpeg or not ffprobe:
         problems.append("ffmpeg/ffprobe missing")
@@ -666,6 +683,9 @@ def render_readiness(fonts_dir: str) -> Dict[str, Any]:
             missing = [f for f in RENDER_FILTERS if f not in names]
             if missing:
                 problems.append(f"ffmpeg lacks filter(s) {missing}")
+            anim_missing = [f for f in ANIM_FILTERS if f not in names]
+            if anim_missing:
+                anim_problems.append(f"ffmpeg lacks the animated Money Map's filter(s) {anim_missing}")
         except (OSError, subprocess.SubprocessError) as e:
             problems.append(f"ffmpeg -filters failed: {type(e).__name__}")
     raqm = False
@@ -681,7 +701,7 @@ def render_readiness(fonts_dir: str) -> Dict[str, Any]:
         problems.append("Inter-Bold.ttf missing from the fonts dir")
     if not os.path.isfile(os.path.join(os.path.dirname(fonts_dir.rstrip("/")), "brand", "caydex-logo.png")):
         problems.append("brand logo missing (assets/brand/caydex-logo.png)")
-    return {"ready": not problems, "problems": problems, "raqm": raqm}
+    return {"ready": not problems, "problems": problems, "raqm": raqm, "anim_problems": anim_problems}
 
 
 #: `rejected` kick body `reason` → the run's `metadata.skip_reason`. A `rejected` day is not

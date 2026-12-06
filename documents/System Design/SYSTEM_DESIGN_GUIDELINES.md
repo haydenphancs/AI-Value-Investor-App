@@ -9835,6 +9835,66 @@ again recognises it from frame 0.
   only after the day's `media_ready` on both lanes; never roll the web back below this release while a run that froze
   `series_badge` has not passed `create_posts` (an older web reads the token as unknown and refuses the drawn name).
 
+### 12.30 The animated Money Map (owner decisions 2026-12-06)
+
+Worker and web built 2026-12-06 (no migration, no new Setting; `TEMPLATE_VERSION` news-v28 for the lexicon's 15 new
+entries; the static render, card, voice and sfx versions unchanged); nothing deployed. The owner approved the plan
+("Yes, as recommended"): the five new kinds of string (the app line, the "nofy" revenue lines, eleven teaching lines,
+the app scene's "Not investment advice" footer, the phone's "Sample data" labels and sample values), a faceless Clerk
+with bills on the Money Map only, the cover's subtitle from frame 0, no 200 px loss card, no wider cards, and a
+shorter flow line (`mm.bu.flow.short`) tried before the teaching line is dropped.
+
+- **What it is.** A Money Map video that MOVES: the cover, then the revenue bar, its parts, the flow rows (each row
+  lands on its spoken figure, a smaller row after a larger one "ghosted"), the callout, a teaching line with a ring
+  around the row it explains, a phone showing the app with SAMPLE data only, then the short end card. Drawn frame by
+  frame in Pillow by `marketing/anim_money_map.py` + `marketing/anim_draw.py` and piped raw into ONE ffmpeg encode
+  (`video.run_ffmpeg_rawvideo`: a writer thread, the poll loop unchanged, typed by the child's exit code). Its own
+  narration shape `tight` (lines trimmed and rejoined 0.25 s apart, speech ending ≤ 33 s), a TICK under each figure
+  (`sfx.ANIM_KINDS`, `ANIM_SFX_VERSION` sfx2; the old bed's bytes unchanged), two-pass loudnorm to −14 LUFS / true peak
+  ≤ −1.0 dBTP measured on the final MP4 (`LoudnessFailed` after 3 tries), captions in a narrower band
+  (`captions.build_ass_anim`). Versions apply ONLY to an animated video: render key `+anim: mm-anim/v1`, MP4 comment
+  `ANIM_VIDEO_VERSION`, voice `…/tight1`.
+- **What the server decides.** `news_templates._money_map_anim` writes `video_mm_anim` (1-2 narration variants: with
+  a teaching line first, then plain; each L1..L6 within 3-14 / 4-24 / ≤ 64 words, every figure on the frame it is
+  spoken over, L6 = `mm.anim.app`) beside its frozen INPUT `mm_anim_input` (`{"teach", "avoid"}`) — `revalidate`
+  recomposes from that input, so an edited block is a mismatch. The teaching line is picked by a hash of the
+  `source_ref` among the lines whose facts hold (`money_map_anim.eligible`; `mm.teach.net` only when net ≤ operating
+  by the unrounded figures), avoiding the last 3 posted Money Map videos' lines over 45 days
+  (`run_service.mm_anim_spoken_teach`, read from the ready video each run NAMES; unreadable → no teaching line that
+  day, WARNING, never a lost day). Drop order: teach + full flow → teach + `flow.short` → teach + `flow.none` → plain.
+- **Frozen only when it can be drawn, and only on a LIVE day.** `mm_animated` is a `MARKETING_VIDEO_FEATURES` token
+  frozen for a Money Map that also froze `build_up` (with a valid block) and `short_end` (its end card voiced), with a
+  valid `video_mm_anim` block, only for a holder that declared the THIRTEENTH capability `video_v6`, and only while
+  the store state is LIVE (the app line is an availability claim, like "Download"); otherwise INFO and today's video.
+  The read-back strips it from any other holder (WARNING) and drops it (ERROR) when the build-up, the end card or the
+  block cannot be sent; it sends `mm_anim` = the block + the badge text.
+- **The contract is tied to the NARRATION.** A video whose narration is an animated variant MUST declare `mm_anim`
+  (True, or False + `mm_anim_fallback` ∈ voice / refused / render_failed / timeout / oom / loudness / interrupted);
+  no `mm_anim` key = not drawn, accepted over any other narration (a v5 holder re-claiming the run renders today's
+  video and registers). Only `mm_anim` True grants the app scene's strings (`run_service.mm_anim_frame_strings`; the
+  six sample values only there, as a positional exemption), and only then does `video_features_note` name the feature.
+- **Never a lost day.** Every failure is today's static build-up video over the same narration, with a declared
+  reason: the voice ladder (`voice.synthesize_anim`, inside its own share `ANIM_VOICE_SECONDS` = 360 − the static
+  reserve 230 s, the reserve set from 56 production runs' voiced time: max 76.5 s ⇒ max(160, 3 × 76.5)) falls back to
+  today's narration (`voice`); the animation has ≤ 150 s (`render.ANIM_BUDGET_SECONDS`) of the ONE 300 s ffmpeg clock
+  and any exception (a runtime guard's `AnimRefused`, a timeout, an OOM, a loudness miss, anything) renders the static
+  frames with what is left. Two run-metadata markers (`mm_anim_voice_try`, `mm_anim_render_try`, PATCHed before the
+  ladder / the animation) make a crash during either cost one attempt: the re-claim goes straight to today's path
+  (`interrupted`); their best-effort twins (`mm_anim_voice_done`, `mm_anim_render_drawn`, the same attempt, PATCHed
+  once the ladder fit / the animation drew) only change the re-claim's log wording ("finished, then lost" vs a crash)
+  and the audio asset's `narrated_mm_anim_skip` (`lost` / `interrupted`). Runtime guards: every drawn string declared, no two text boxes overlap, the "Sample data" pill on
+  every app frame, U+2212 on every drawn negative, and the three checkpoint frames byte-equal to the static build-up
+  frames re-laid out with the badge (`cards.badged_reference_specs`).
+- **Measured (2026-12-06, the production image `caydex-videotest:bookworm`, 2 CPUs, the worker's own stages).**
+  Nike 33.3 s, PepsiCo 30.7 s, Rivian (loss year) 33.9 s; −14.1 LUFS, −1.3 to −1.5 dBTP; the render stage 12.7-13.6 s
+  (today's static Money Map 8.0-8.7 s), container memory peak 0.73-0.81 GB (static 0.46 GB); no still run over 0.4 s
+  in the first 10 s. With `mm_animated` off, the voice, the MP4 and every registered key are byte-identical to
+  origin/main. Railway's host is still unmeasured: watch `mm_anim_stats` and `mm_anim_fallback` on the first days.
+- **Deploy and rollback.** Worker FIRST (declares `video_v6`; nothing frozen yet), then the web (news-v28) outside
+  10:00 / 16:00 ET → `media_ready`, then — in the morning ET, after a preview — add `,mm_animated` to
+  `MARKETING_VIDEO_FEATURES`. Rollback: remove the token first; roll the web or worker back only after that day's
+  `media_ready` on both lanes; a web below news-v28 refuses any not-yet-posted news-v28 output (`template_changed`).
+
 ## Appendix A: Where things live
 
 ### iOS
@@ -10017,6 +10077,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-04 | Updates Insights MOVE cards (§9b.10a) name a cause at another company or in the stock's industry when the cited item itself says it affects the stock (same `company` tag); the prompt and repair notes show the headline / first-point shape; a "market" answer with no market item offered gets the one repair; a company cause with no cited item naming the stock is refused in code (`cause_untied`); the display name drops the FMP share-class tail (owner: "Yes, when articles tie it (Recommended)", writer model "Measure, then I set it (Recommended)") | CRWV −12% on 2026-12-04 (reports that its largest customer, OpenAI, was missing revenue targets) got "No news yet explains CoreWeave Inc. Class A Common Stock's move": the production writer (2.5 Flash-Lite) proposed the cause but led with "…'s shares fall on …", the price guard refused it and the repair returned the same headline; 3.8 Flash answered "none" because the prompt banned "another company's story"; 3.5 Flash-Lite answered "market" (refused, no repair). Replays after the change (FMP news only, 3 samples): CRWV 12-04, NVDA 12-04 and ORCL 10-28 written with a judged cause on every model measured; PLUG 11-25 (a reversal) and CRWV 11-23 at 10:33 ET (only a sector price recap in the FMP corpus) stay "none" | A new `related` kind (every reader of the tag — widget, chat, materiality, an installed build — would need it); a code-composed headline rewrite of "shares fall on X" (fragile grammar); changing the default writer model in code (the owner sets `INSIGHT_JUMP_AI_MODEL`) |
 | 2026-12-05 | The first two seconds (§12.28): `entrance` (card 0's body slides in from frame 0 under a still header) and `sfx` (code-generated noise effects under the narration), both `MARKETING_VIDEO_FEATURES` tokens frozen for a `video_v4` holder (the eleventh capability); the narration's lead trimmed and its peak raised only while they are frozen | The owner, 2026-12-05: "do first 2 second fix", "sound effects yes/no: yes", "the goal is the have more users view and follow"; the 2026-12-05 metrics read (456 posts): videos lose most viewers in the opening still card and ~0.4 s of silence | A count-up of the figures (draws undeclared figures, video.py); sliding whole panels (draws boxes the card does not draw); licensed SFX samples or a music bed (rules §5, platform claims); ffmpeg-side motion (zoompan/overlay expressions differ between ffmpeg 5.1 and 9.1) |
 | 2026-12-05 | Series names and badges (§12.29): `series_badge`, a `MARKETING_VIDEO_FEATURES` token frozen for a `video_v5` holder (the twelfth capability), draws the series' code-owned name (`SERIES_BADGES`) in an accent pill beside the brand word on every non-brand video card, all or none and one size per video; the server allows only the video's own series' names | The owner, 2026-12-05: "series names and badges: yes, do what you need to do", "the goal is the have more users view and follow" | The plan's "Who Owns a Piece?" (refused by the stakes wording rule, misleading), "Myth vs Filing" (lessons are not filings) and "Insider Week" on the spotlight (not a week); an episode number (a count the server cannot verify); a badge on the post picture; a per-card size (the badge would jump at a cut) |
+| 2026-12-06 | The animated Money Map (§12.30): `mm_animated`, a `MARKETING_VIDEO_FEATURES` token frozen for a Money Map beside `build_up` + a voiced `short_end`, on a LIVE day, only for a `video_v6` holder (the thirteenth capability); the server composes the narration (`video_mm_anim`, news-v28, from its frozen input `mm_anim_input`) and the worker draws it frame by frame (Pillow, one raw-video ffmpeg encode, tight voice, ticks, two-pass loudnorm); every failure is today's static build-up video with a declared `mm_anim_fallback`, two run-metadata markers bound a crash to one attempt, and the declarations are tied to the narration | The owner, 2026-12-06: "Yes, as recommended" — the five new kinds of string, (a) the Clerk and bills on the Money Map only, (b) the cover subtitle from frame 0, (c) no 200 px loss card, (d) no wider cards, (e) a shorter flow line before the teaching line is dropped; the voice reserve set from 56 production runs (voiced max 76.5 s) | A new Setting or migration (the switch and the existing JSONB carry it); tying the `mm_anim*` keys to the stored feature alone (a v5 holder re-claiming the run could never register); declaring `video_v6` per host (always declared; a missing anim filter is reported apart and fails only the animation); checkpoint references without the badge; writing frames to ffmpeg on the polling thread (a full pipe would stall the clock); a guessed voice reserve; real company figures on the phone; skipping the day when the animation fails |
 
 ---
 

@@ -118,9 +118,10 @@ from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from app.schemas.marketing import (AUDIO_WORD_MAX_CHARS, BUILD_UP_BARS_SERIES, BUILD_UP_KEY, BUILD_UP_SERIES,
-                                   image_post_problem)
+                                   MM_ANIM_INPUT_KEY, MM_ANIM_KEY, image_post_problem)
 from app.services._earnings_common import eps_digit_shift_suspect
 from app.services.marketing import company_news_rules as rules
+from app.services.marketing import money_map_anim
 from app.services.marketing import post_copy
 from app.services.marketing import template_onscreen as onscreen
 from app.services.marketing import text_metrics
@@ -438,7 +439,14 @@ logger = logging.getLogger(__name__)
 #: of every series is unchanged byte for byte (TEMPLATE_VERSION aside), and the 13F build-up with it; lexicon re-pinned
 #: with the mm.bu.* entries added. A news-v26 day not yet through create_posts when this web deploys is skipped
 #: `template_changed` — deploy the web outside a lane's build-to-posts window.
-TEMPLATE_VERSION = "news-v27"
+#: news-v28 (owner 2026-12-06, "Yes, as recommended"): the ANIMATED Money Map (`video_mm_anim`, `_money_map_anim`) —
+#: composed ONLY when the build passes `compose(mm_anim=…)` (script_service: the `mm_animated` video feature on the
+#: switch, a Money Map chain), the input frozen beside it (`mm_anim_input`, re-fed by `revalidate`, like
+#: `first_line_prefix_on`). The lexicon gains fifteen entries (`mm.bu.rev.*.nofy`, `mm.bu.flow.short`, eleven
+#: `mm.teach.*`, `mm.anim.app`). With no `mm_anim` input every key of every series is unchanged byte for byte
+#: (TEMPLATE_VERSION aside) — `video_mm_anim` / `mm_anim_input` are absent. A news-v27 day not yet through create_posts
+#: when this web deploys is skipped `template_changed` — deploy the web outside a lane's build-to-posts window.
+TEMPLATE_VERSION = "news-v28"
 AUTHORSHIP = post_copy.AUTHORSHIP_TEMPLATE
 NEWS_SCRIPT_LINES = 4
 HOOK_WORDS: Tuple[int, int] = (5, 14)
@@ -1132,6 +1140,27 @@ LEXICON: Dict[str, str] = {
     "mm.bu.cost.after.total": "Costs, after other items, came to {costs}.",
     "mm.bu.callout.profit": "So for every $100 of revenue, {co_sp} kept {per100} as net income.",
     "mm.bu.callout.loss": "So for every $100 of revenue, costs were {c100}, and the net loss was {per100}.",
+    # news-v28 (owner 2026-12-06, "Yes, as recommended"): the ANIMATED Money Map's narration (`video_mm_anim`, read only
+    # by a video_v6 worker with the `mm_animated` feature frozen; `_money_map_anim`). L2 without "In fiscal {fy}," (the
+    # year is drawn on screen from frame 0) and only the LARGEST named part; a shorter L3 (decision (e)), tried before
+    # the teaching line drops; the teaching lines (L5, one a video, true of the record: `money_map_anim.eligible`; two
+    # more are the existing `mm.l3.none` / `mm.p.gross`); the app line (L6) — an availability claim, frozen only on a
+    # LIVE store day (script_service). Every figure is the drawn one, spoken (`_mm_spoken`), as the build-up's.
+    "mm.bu.rev.one.nofy": "{co_sp} reported revenue of {rev}: {s1} brought in {v1}.",
+    "mm.bu.rev.none.nofy": "{co_sp} reported revenue of {rev}.",
+    "mm.bu.flow.short": "Gross {gp_word} was {gp}, operating {op_word} {op}, net income {ni}.",
+    "mm.teach.top": "Revenue is also called sales, or the top line.",
+    "mm.teach.cos": "Cost of sales is the direct cost of what a company delivers.",
+    "mm.teach.opex": "Operating expenses are the costs of running the business day to day.",
+    "mm.teach.op": "Operating profit is gross profit minus the costs of running the business.",
+    "mm.teach.net": "Net income is what is left after all costs, interest and taxes.",
+    "mm.teach.bottom": "Net income is often called the bottom line.",
+    "mm.teach.margin": "Net income per $100 of revenue is also called the net margin.",
+    "mm.teach.fy": "A company's fiscal year can end in any month, not just December.",
+    "mm.teach.parts": "Many companies report how their revenue breaks down, part by part.",
+    "mm.teach.loss2": "A net loss means costs and other items came to more than revenue.",
+    "mm.teach.costs": "Costs and expenses include the cost of sales and operating expenses.",
+    "mm.anim.app": "Look up how a company makes money, in the app.",
     # Congress Count (2b-1). A count of ≥ 2 distinct members who DISCLOSED purchases (never "bought"),
     # dated by the disclosure month; no member is named or narrowed (no chamber, party, state,
     # district, committee or title), no dollar figure. news-v23 (the restyle, owner 2026-11-19: "2-3 companies at
@@ -2547,6 +2576,10 @@ class _Parts:
     #: record whose cover title cannot be spoken back). Composed into `video_build_up` only when it fits its bounds
     #: (`_pick_build_up`).
     build_up: Optional[Tuple[str, List[str], List[int]]] = None
+    #: news-v28: the ANIMATED Money Map's narration inputs (the keyword arguments of `_money_map_anim` but the picture,
+    #: the source_ref and the frozen `mm_anim_input`) — a Money Map only; None for every other series. Composed into
+    #: `video_mm_anim` only when the build passes `mm_anim` and the static build-up block exists (`_compose_once`).
+    mm_anim_args: Optional[Dict[str, Any]] = None
 
 
 def _row_chip(symbol: str) -> Dict[str, str]:
@@ -4105,6 +4138,159 @@ def _money_map_build_up(spec: Mapping[str, Any], *, co_sp: str, fy: str, named: 
     return hook, [l1[0], l2[0], l3], list(onscreen.MONEY_MAP_BUILD_UP_ROWS)
 
 
+#: news-v28: the one series that composes the ANIMATED narration (`video_mm_anim`).
+MM_ANIM_SERIES = "money_map"
+
+
+def _mm_anim_l3_options(spec: Mapping[str, Any], *, has_gp: bool, has_op: bool, gp_word: str, op_word: str
+                        ) -> Optional[List[str]]:
+    """L3 of the ANIMATED narration and its fallbacks, most complete first (news-v28, owner decision (e)): a profit
+    year with both steps `mm.bu.flow.both` → `mm.bu.flow.short` → `mm.bu.flow.none`; gross-only / operating-only their
+    build-up line → `mm.bu.flow.none`; a loss year the build-up's own cost lines → `cost(.after).total` — every
+    condition exactly `_money_map_build_up`'s. None when a required figure cannot be spoken. Pure."""
+    flow = spec["flow"]
+    costs = spec.get("costs")
+    out: List[str] = []
+    if costs is None:
+        ni = _mm_spoken(flow[-1]["value"])
+        gp = _mm_spoken(flow[1]["value"]) if has_gp else None
+        op = _mm_spoken(flow[1 + int(has_gp)]["value"]) if has_op else None
+        if ni is None:
+            return None
+        if gp is not None and op is not None:
+            out.append(_t("mm.bu.flow.both", gp_word=gp_word, gp=gp, op_word=op_word, op=op, ni=ni))
+            out.append(_t("mm.bu.flow.short", gp_word=gp_word, gp=gp, op_word=op_word, op=op, ni=ni))
+        elif gp is not None and not has_op:
+            out.append(_t("mm.bu.flow.gross", gp_word=gp_word, gp=gp, ni=ni))
+        elif op is not None and not has_gp:
+            out.append(_t("mm.bu.flow.operating", op_word=op_word, op=op, ni=ni))
+        out.append(_t("mm.bu.flow.none", ni=ni))
+        return out
+    total = _mm_spoken(costs["total"]["value"])
+    if total is None:
+        return None
+    parts = [_mm_spoken(p["value"]) for p in costs["parts"]]
+    after = costs["total"]["label"] == _t("mm.cost.total.after")
+    note = costs.get("note")
+    note_v = _mm_spoken(note.split(" ", 1)[0].lstrip("+")) if isinstance(note, str) else None
+    prefix = "mm.bu.cost.after" if after else "mm.bu.cost"
+    if all(p is not None for p in parts):
+        if len(parts) == 2 and note is not None and note_v is not None and after:
+            out.append(_t("mm.bu.cost.after.note", costs=total, v1=parts[0], v2=parts[1], v3=note_v))
+        elif len(parts) == 2 and note is None:
+            out.append(_t(f"{prefix}.two", costs=total, v1=parts[0], v2=parts[1]))
+        elif len(parts) == 3 and not after:
+            out.append(_t("mm.bu.cost.three", costs=total, v1=parts[0], v2=parts[1], v3=parts[2]))
+    out.append(_t(f"{prefix}.total", costs=total))
+    return out
+
+
+def _mm_anim_variant_problem(variant: Mapping[str, Any], spec: Any, opening: Any) -> Optional[str]:
+    """What one ANIMATED narration variant (shape already accepted) SAYS against the picture its frames draw
+    (news-v28), or None — the build-up's figure rule (`_money_map_build_up_problem`) over the variant's own rows
+    (`money_map_anim.anim_rows`): the hook names the company and speaks no figure frame 1 does not draw; each line
+    speaks only figures the frame it plays over draws (L5, the teaching line, frame 3 — "$100" of `mm.teach.margin` is
+    the callout's); L2-L4 each speak their panel's own figure (revenue; net income or the costs bar's total; the "per
+    $100" figure); the teaching line is exactly its lexicon entry; the last line is exactly the app line and speaks NO
+    figure. Pure."""
+    texts = [onscreen.money_map_frame_texts(spec, k) for k in onscreen.MONEY_MAP_BUILD_UP_ROWS]
+    if not all(texts):
+        return "the picture's frames cannot be read"
+    hook, lines, rows, teach = variant["hook"], variant["video_script"], variant["rows"], variant["teach"]
+    if hook != _t("mm.bu.hook", co_sp=spoken_company(spec["header"]["name"])):
+        return "the hook is not the build-up's hook for this company"
+    drawn = [{tok for t in frame for tok in _money_tokens(t)} for frame in texts]
+    if not set(_money_tokens(hook)) <= drawn[0]:
+        return "the hook speaks a figure frame 1 does not draw"
+    if list(rows) != list(money_map_anim.anim_rows(teach is not None)) or len(lines) != len(rows):
+        return "the rows are not the animated narration's"
+    costs = spec.get("costs")
+    figure = opening.get("figure") if isinstance(opening, Mapping) else None
+    required = [spec["flow"][0]["value"], spec["flow"][-1]["value"] if costs is None else costs["total"]["value"],
+                figure]
+    for j, (line, row) in enumerate(zip(lines, rows)):
+        got = _money_tokens(line)
+        if not set(got) <= drawn[row - 1]:
+            return f"line {j} speaks a figure its frame does not draw"
+        if j < len(required):
+            need = _money_tokens(required[j])
+            if len(need) != 1 or need[0] not in got:
+                return f"line {j} does not speak its panel's own figure ({str(required[j])[:20]})"
+    if teach is not None and (teach not in money_map_anim.TEACH_ORDER or lines[3] != _t(teach)):
+        return "the teaching line is not its lexicon entry"
+    if lines[-1] != _t(money_map_anim.APP_LINE_ID) or _money_tokens(lines[-1]):
+        return "the last line is not the app line"
+    return None
+
+
+def _money_map_anim(spec: Mapping[str, Any], *, co_sp: str, named: Sequence[Tuple[str, str]], has_gp: bool,
+                    has_op: bool, gp_word: str, op_word: str, per100: str, c100: str, source_ref: str,
+                    mm_anim_input: Mapping[str, Any], opening: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """The ANIMATED Money Map narration (news-v28, owner 2026-12-06 "Yes, as recommended") of the finished picture
+    `spec` — {"variants": [with-teach?, plain], "ghost": [bool per flow row]} — or None (INFO): the hook (L1,
+    `mm.bu.hook`), L2 the revenue total and its LARGEST named part (`mm.bu.rev.one.nofy`, falling back to
+    `mm.bu.rev.none.nofy`; no "In fiscal {fy}," — the year is drawn), L3 the flow or the costs card
+    (`_mm_anim_l3_options`), L4 the build-up's callout, L5 a teaching line (only when `mm_anim_input.teach`: the sha256
+    pick of the lines TRUE of this picture, skipping `mm_anim_input.avoid` — `money_map_anim.pick_teach`; one whose ring
+    the picture cannot draw is not spoken), L6 the app line. The word cap and the drop order are
+    `money_map_anim.choose_lines` (MM_ANIM_*: L3 shortens before the teaching line drops; the teaching line never pushes
+    L2 to its part-less variant). Each variant passes `_mm_anim_variant_problem`, else it is not composed (the teaching
+    one: the plain one stays; the plain one: no block). Each variant: {"teach": id|None, "hook", "video_script",
+    "rows", "ring": {"target", "label"}|None}. Deterministic and pure."""
+    flow = spec["flow"]
+    costs = spec.get("costs")
+    rev = _mm_spoken(flow[0]["value"])
+    l3s = _mm_anim_l3_options(spec, has_gp=has_gp, has_op=has_op, gp_word=gp_word, op_word=op_word)
+    if rev is None or l3s is None:
+        logger.info("news template money_map: mm_anim refused source_ref=%s — a required figure cannot be spoken",
+                    source_ref)
+        return None
+    hook = _t("mm.bu.hook", co_sp=co_sp)
+    l2s: List[str] = []
+    v1 = _mm_spoken(named[0][1]) if named else None
+    if v1 is not None:
+        l2s.append(_t("mm.bu.rev.one.nofy", co_sp=co_sp, rev=rev, s1=named[0][0], v1=v1))
+    l2s.append(_t("mm.bu.rev.none.nofy", co_sp=co_sp, rev=rev))
+    l4 = (_t("mm.bu.callout.profit", co_sp=co_sp, per100=per100) if costs is None
+          else _t("mm.bu.callout.loss", c100=c100, per100=per100))
+    teach: Optional[str] = None
+    ring: Optional[Dict[str, str]] = None
+    if mm_anim_input["teach"]:
+        try:
+            pool = money_map_anim.eligible(money_map_anim.teach_facts(spec))
+        except ValueError as e:
+            logger.info("news template money_map: mm_anim source_ref=%s — no teaching line (%s)", source_ref, e)
+            pool = ()
+        teach = money_map_anim.pick_teach(source_ref, pool, mm_anim_input["avoid"])
+        ring = money_map_anim.ring_for(teach, spec) if teach is not None else None
+        if teach is not None and ring is None:
+            logger.info("news template money_map: mm_anim source_ref=%s — the picture draws no ring for %s; no "
+                        "teaching line", source_ref, teach)
+            teach = None
+    app = _t(money_map_anim.APP_LINE_ID)
+    choice, trace = money_map_anim.choose_lines(hook, l2s, l3s, l4, app, _t(teach) if teach is not None else None)
+    if choice is None:
+        logger.info("news template money_map: mm_anim refused source_ref=%s words=%s — no animated narration fits; "
+                    "the video stays today's build-up", source_ref, [t[3] for t in trace])
+        return None
+    variants: List[Dict[str, Any]] = []
+    for fit in (choice.teach, choice.plain):
+        if fit is None:
+            continue
+        t_id = teach if fit.teach else None
+        variant = {"teach": t_id, "hook": hook, "video_script": list(fit.lines),
+                   "rows": list(money_map_anim.anim_rows(fit.teach)), "ring": dict(ring) if fit.teach else None}
+        problem = _mm_anim_variant_problem(variant, spec, opening)
+        if problem is not None:
+            logger.info("news template money_map: mm_anim source_ref=%s — the %s variant is not composed (%s)",
+                        source_ref, "teaching" if fit.teach else "plain", problem)
+            if not fit.teach:
+                return None
+            continue
+        variants.append(variant)
+    return {"variants": variants, "ghost": money_map_anim.ghost_rows(flow)}
+
+
 def _money_map_parts(rec: rules.MoneyMap, run_date: date) -> _Parts:
     if rec.period_end > run_date or (run_date - rec.period_end).days > MONEY_MAP_MAX_AGE_DAYS:
         raise NewsTemplateRefused("stale_source", "the fiscal year is not the latest reported")
@@ -4258,11 +4444,15 @@ def _money_map_parts(rec: rules.MoneyMap, run_date: date) -> _Parts:
         opening["costs"] = copy.deepcopy(costs_card.block)
     # news-v27 (owner 2026-12-04): the build-up narration — the hook, then one line per panel of THIS picture (its
     # drawn figures, spoken), a profit year and a loss year alike
-    build_up = _money_map_build_up(
-        spec, co_sp=co_sp, fy=fy, named=[(said(s.name), bar["value"]) for s, bar in zip(segs, segments)],
+    bu_args: Dict[str, Any] = dict(
+        co_sp=co_sp, named=[(said(s.name), bar["value"]) for s, bar in zip(segs, segments)],
         has_gp=gp is not None, has_op=op is not None, gp_word=word[gp >= 0] if gp is not None else "",
         op_word=word[op >= 0] if op is not None else "", per100=per100,
         c100=costs_card.c100 if costs_card is not None else "")
+    build_up = _money_map_build_up(spec, fy=fy, **bu_args)
+    # news-v28 (owner 2026-12-06): the ANIMATED narration's inputs — the same figures and words; composed over the
+    # finished picture only when the build asks for it (`_compose_once`)
+    mm_anim_args = dict(bu_args)
     # captions
     seg_items = [_t("mm.item", name=said(s.name), value=money_words(s.value_usd)) for s in segs]
     if other > 0:
@@ -4307,7 +4497,7 @@ def _money_map_parts(rec: rules.MoneyMap, run_date: date) -> _Parts:
                   video_headlines=heads, video_paragraphs=paras,
                   youtube_titles=[_t("mm.yt", co=co, fy=fy), _t("mm.yt.short", co=co)],
                   persons=[], names={sym: co}, footer_when=_t("foot.fiscal", fy=fy),
-                  alt_paragraphs_pre_v23=alt_pre_v23, build_up=build_up)
+                  alt_paragraphs_pre_v23=alt_pre_v23, build_up=build_up, mm_anim_args=mm_anim_args)
 
 
 # ── drop 2b: shared helpers ───────────────────────────────────────────────────
@@ -6436,7 +6626,8 @@ FOOTER_SOURCE_OF_SERIES: Dict[str, str] = {
 
 def _compose_once(record: Any, spec: SeriesSpec, run_date: date, store_state: str, allow_x_url: bool,
                   suppressed: FrozenSet[str], *, prefix_on: bool = False, prefix: Optional[str] = None,
-                  pictured: Tuple[str, ...] = PICTURE_OUTLETS) -> Dict[str, Any]:
+                  pictured: Tuple[str, ...] = PICTURE_OUTLETS,
+                  mm_anim: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     builder = _BUILDERS[spec.series]
     parts = (builder(record, run_date, suppressed) if builder in _PERSON_BUILDERS else builder(record, run_date))
     hook, lines = _pick_script(parts.hook, parts.lines)
@@ -6471,6 +6662,18 @@ def _compose_once(record: Any, spec: SeriesSpec, run_date: date, store_state: st
     block = _pick_build_up(parts, parts.opening, series=spec.series, source_ref=rules.ledger_key(record),
                            image_spec=image_spec)
     build_up = {BUILD_UP_KEY: block} if block is not None else {}
+    # news-v28: the ANIMATED Money Map narration — only when the build asked for it (`mm_anim`, frozen beside it as
+    # `mm_anim_input`) and the static build-up block exists (its narration is the worker's fallback); every other
+    # output byte for byte
+    anim: Dict[str, Any] = {}
+    if (mm_anim is not None and spec.series == MM_ANIM_SERIES and block is not None
+            and parts.mm_anim_args is not None):
+        frozen = {"teach": mm_anim["teach"], "avoid": list(mm_anim["avoid"])}
+        anim[MM_ANIM_INPUT_KEY] = frozen
+        anim_block = _money_map_anim(image_spec, **parts.mm_anim_args, source_ref=rules.ledger_key(record),
+                                     mm_anim_input=frozen, opening=parts.opening)
+        if anim_block is not None:
+            anim[MM_ANIM_KEY] = anim_block
     return {
         "hook": hook,
         "video_script": lines,
@@ -6490,6 +6693,8 @@ def _compose_once(record: Any, spec: SeriesSpec, run_date: date, store_state: st
         # news-v26: the 13F build-up narration (`_pick_build_up`) — read only by a video_v3 worker, only while the
         # `build_up` video feature is frozen (script_service)
         **build_up,
+        # news-v28: the animated Money Map narration and its frozen input (`mm_anim_input`, re-fed by `revalidate`)
+        **anim,
         "authorship": AUTHORSHIP,
         "content_class": spec.content_class,
         "series": spec.series,
@@ -6543,8 +6748,26 @@ def normalize_picture_outlets(picture_outlets: Any) -> Tuple[str, ...]:
     return tuple(sorted(set(picture_outlets)))
 
 
+def normalize_mm_anim(mm_anim: Any) -> Optional[Dict[str, Any]]:
+    """`compose`'s `mm_anim` as stored (`mm_anim_input`): None → None; else exactly {"teach": bool, "avoid": a sorted,
+    unique list of at most money_map_anim.TEACH_HISTORY_POSTS teaching ids} (`money_map_anim.input_problem`), copied.
+    A non-mapping is a caller bug (TypeError); a malformed mapping too (ValueError)."""
+    if mm_anim is None:
+        return None
+    if not isinstance(mm_anim, Mapping):
+        raise TypeError("mm_anim must be a mapping {teach, avoid} or None")
+    value = dict(mm_anim)
+    if isinstance(value.get("avoid"), tuple):
+        value["avoid"] = list(value["avoid"])
+    problem = money_map_anim.input_problem(value)
+    if problem is not None:
+        raise ValueError(problem)
+    return {"teach": value["teach"], "avoid": list(value["avoid"])}
+
+
 def compose(record: Any, *, run_date: date, store_state: str, allow_x_url: bool,
-            first_line_prefix: bool = False, picture_outlets: Optional[Any] = None) -> Dict[str, Any]:
+            first_line_prefix: bool = False, picture_outlets: Optional[Any] = None,
+            mm_anim: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """The accepted-output dict of one record (script_service adds `logos` and the frozen formats).
     Deterministic and pure. Raises `NewsTemplateRefused(code)` when the record cannot be rendered
     within every rule; a `ValueError` / `TypeError` for a caller bug (a datetime, a non-bool
@@ -6553,7 +6776,12 @@ def compose(record: Any, *, run_date: date, store_state: str, allow_x_url: bool,
     lets the series' first-line prefix (`_chosen_prefix`) open the captions where it fits (`_caption_bodies`).
     `picture_outlets` (review 2026-11-20): the platforms whose post will carry the picture, as the build read
     MARKETING_IMAGE_POSTS / MARKETING_X_IMAGES / MARKETING_IMAGE_PLATFORMS (None: every one) — frozen into the output;
-    a list series' X / Bluesky caption follows it (`_caption_bodies`)."""
+    a list series' X / Bluesky caption follows it (`_caption_bodies`).
+    `mm_anim` (news-v28): the ANIMATED Money Map's build input {"teach": bool, "avoid": [teaching ids]}
+    (`normalize_mm_anim`; script_service passes it only while the `mm_animated` video feature is on the switch) — None
+    (the default) writes every key exactly as before; given, a Money Map whose static build-up composes also stores it
+    (`mm_anim_input`) and, when one fits, its animated narration (`video_mm_anim`, `_money_map_anim`); every other
+    series ignores it."""
     if not isinstance(run_date, date) or isinstance(run_date, datetime):
         raise TypeError("run_date must be a date")
     if not isinstance(allow_x_url, bool):
@@ -6561,6 +6789,7 @@ def compose(record: Any, *, run_date: date, store_state: str, allow_x_url: bool,
     if not isinstance(first_line_prefix, bool):
         raise TypeError("first_line_prefix must be a bool")
     pictured = normalize_picture_outlets(picture_outlets)
+    anim_input = normalize_mm_anim(mm_anim)
     store_state = post_copy.normalize_store_state(store_state)
     if not isinstance(record, rules.RECORD_TYPES):
         raise NewsTemplateRefused("record_invalid", f"not a news record ({type(record).__name__})")
@@ -6569,7 +6798,7 @@ def compose(record: Any, *, run_date: date, store_state: str, allow_x_url: bool,
         raise NewsTemplateRefused("record_invalid", f"series {getattr(record, 'series', None)!r} is not shipped")
     suppressed: FrozenSet[str] = frozenset()
     prefix = _chosen_prefix(spec, record, run_date, first_line_prefix)
-    pfx = dict(prefix_on=first_line_prefix, prefix=prefix, pictured=pictured)
+    pfx = dict(prefix_on=first_line_prefix, prefix=prefix, pictured=pictured, mm_anim=anim_input)
     out = _compose_once(record, spec, run_date, store_state, allow_x_url, suppressed, **pfx)
     # A person whose name collides with restricted text (a surname that is also a template word)
     # is rendered role-only — the one placement fix that never guesses. Bounded by the people a record can carry
@@ -6729,17 +6958,31 @@ def _person_patterns(person: str, company_tokens: FrozenSet[str]) -> List["re.Pa
 
 
 def _build_up_strings(output: Mapping[str, Any]) -> List[Tuple[str, str]]:
-    """(field, text) of the build-up narration (`video_build_up`, news-v26): its hook and each line, the strings only
-    (a malformed block is `_validate_build_up`'s violation, never a crash here); [] without one."""
-    block = output.get(BUILD_UP_KEY) if isinstance(output, Mapping) else None
-    if not isinstance(block, dict):
+    """(field, text) of the build-up narrations — the static one (`video_build_up`, news-v26) and every variant of the
+    ANIMATED Money Map's (`video_mm_anim`, news-v28): each hook and each line, the strings only (a malformed block is
+    `_validate_build_up` / `_validate_mm_anim`'s violation, never a crash here); [] without one. Every scan that reads
+    the narrated strings reads these (the restricted, public and cost-placement scans)."""
+    if not isinstance(output, Mapping):
         return []
     out: List[Tuple[str, str]] = []
-    if isinstance(block.get("hook"), str):
-        out.append((f"{BUILD_UP_KEY}.hook", block["hook"]))
-    lines = block.get("video_script")
-    if isinstance(lines, list):
-        out += [(f"{BUILD_UP_KEY}.video_script[{i}]", x) for i, x in enumerate(lines) if isinstance(x, str)]
+    block = output.get(BUILD_UP_KEY)
+    if isinstance(block, dict):
+        if isinstance(block.get("hook"), str):
+            out.append((f"{BUILD_UP_KEY}.hook", block["hook"]))
+        lines = block.get("video_script")
+        if isinstance(lines, list):
+            out += [(f"{BUILD_UP_KEY}.video_script[{i}]", x) for i, x in enumerate(lines) if isinstance(x, str)]
+    anim = output.get(MM_ANIM_KEY)
+    variants = anim.get("variants") if isinstance(anim, dict) else None
+    for n, var in enumerate(variants if isinstance(variants, list) else ()):
+        if not isinstance(var, dict):
+            continue
+        path = f"{MM_ANIM_KEY}.variants[{n}]"
+        if isinstance(var.get("hook"), str):
+            out.append((f"{path}.hook", var["hook"]))
+        lines = var.get("video_script")
+        if isinstance(lines, list):
+            out += [(f"{path}.video_script[{i}]", x) for i, x in enumerate(lines) if isinstance(x, str)]
     return out
 
 
@@ -6947,6 +7190,7 @@ def _validate(output: Any, record: Any, v: Callable[..., None]) -> None:
 
     _validate_script(output, v)
     _validate_build_up(output, spec, v)
+    _validate_mm_anim(output, v)
     persons = _validate_persons(output, v)
     # news-v19 (owner decision 4, 2026-10-15): the members-elect window names NO ONE — not through
     # `persons`, and no Form 4 person of the record written anywhere public (a code path that bypassed
@@ -7079,6 +7323,115 @@ def _validate_build_up(output: Mapping[str, Any], spec: SeriesSpec, v: Callable[
         company = spoken_company(cover_rows[j]["cells"][0])
         if not block["video_script"][i].startswith(f"{company}:"):
             v(f"{BUILD_UP_KEY}.video_script[{i}]", "script_shape", f"does not speak the row it reveals (row {j + 1})")
+
+
+_MM_ANIM_BLOCK_KEYS = frozenset({"variants", "ghost"})
+_MM_ANIM_VARIANT_KEYS = frozenset({"teach", "hook", "video_script", "rows", "ring"})
+
+
+def _mm_anim_problems(output: Mapping[str, Any]) -> List[Tuple[str, str, str]]:
+    """(field, code, detail) of everything wrong with the output's ANIMATED Money Map keys (news-v28), [] when both
+    are absent or both are right. `mm_anim_input` (the frozen build input) only on a Money Map that also carries its
+    static build-up (`video_build_up`) — exactly where `compose` writes it — and exactly
+    `money_map_anim.input_problem`'s shape; `video_mm_anim` only beside it (a block without its input: `schema`): one
+    or two variants, the teaching one first and the plain one always last; the teaching id true of THIS picture
+    (`money_map_anim.eligible`), not avoided, spoken only when the input asked for a teaching line; each variant inside
+    MM_ANIM_* (`money_map_anim.bound_problem`), its rows, ring (`money_map_anim.ring_for`) and figures
+    (`_mm_anim_variant_problem`) the picture's; `ghost` exactly `money_map_anim.ghost_rows` of the flow. Pure; a
+    malformed value is a problem, never a crash."""
+    probs: List[Tuple[str, str, str]] = []
+    has_in, has_block = MM_ANIM_INPUT_KEY in output, MM_ANIM_KEY in output
+    if not has_in and not has_block:
+        return probs
+    inp = output.get(MM_ANIM_INPUT_KEY)
+    if has_in:
+        if output.get("series") != MM_ANIM_SERIES or BUILD_UP_KEY not in output:
+            probs.append((MM_ANIM_INPUT_KEY, "schema", "an animated input on an output without a Money Map build-up"))
+            return probs
+        problem = money_map_anim.input_problem(inp)
+        if problem is not None:
+            probs.append((MM_ANIM_INPUT_KEY, "schema", problem))
+            return probs
+    if not has_block:
+        return probs
+    if not has_in:
+        probs.append((MM_ANIM_KEY, "schema", "an animated narration without its frozen input"))
+        return probs
+    block, spec = output[MM_ANIM_KEY], output.get("image_spec")
+    if not isinstance(block, dict) or set(block) != _MM_ANIM_BLOCK_KEYS:
+        probs.append((MM_ANIM_KEY, "schema", "not exactly {variants, ghost}"))
+        return probs
+    variants = block["variants"]
+    if not isinstance(variants, list) or not 1 <= len(variants) <= 2 or not all(
+            isinstance(x, dict) and set(x) == _MM_ANIM_VARIANT_KEYS for x in variants):
+        probs.append((f"{MM_ANIM_KEY}.variants", "schema", "not one or two variants of the animated shape"))
+        return probs
+    teaches = [x["teach"] for x in variants]
+    if teaches[-1] is not None or (len(variants) == 2 and teaches[0] is None):
+        probs.append((f"{MM_ANIM_KEY}.variants", "schema", "not [with-teach?, plain]"))
+        return probs
+    if not isinstance(block["ghost"], list) or block["ghost"] != money_map_anim.ghost_rows(
+            spec.get("flow") if isinstance(spec, dict) else None):
+        probs.append((f"{MM_ANIM_KEY}.ghost", "script_shape", "not the flow's cost-ghost rows"))
+    try:
+        pool = money_map_anim.eligible(money_map_anim.teach_facts(spec))
+    except ValueError as e:
+        probs.append((MM_ANIM_KEY, "script_shape", f"the picture cannot be read ({e})"))
+        return probs
+    for n, var in enumerate(variants):
+        path = f"{MM_ANIM_KEY}.variants[{n}]"
+        teach, lines = var["teach"], var["video_script"]
+        if (not isinstance(var["hook"], str) or not isinstance(lines, list) or not all(isinstance(x, str) for x in lines)
+                or not isinstance(var["rows"], list) or not all(_is_row_int(r) for r in var["rows"])
+                or (teach is not None and not isinstance(teach, str))):
+            probs.append((path, "schema", "a hook, lines, rows or teaching id of the wrong type"))
+            continue
+        if teach is not None:
+            if not inp["teach"]:
+                probs.append((f"{path}.teach", "script_shape", "a teaching line the build did not ask for"))
+            if teach not in pool:
+                probs.append((f"{path}.teach", "script_shape", f"{teach[:40]} is not true of this picture"))
+            if teach in inp["avoid"]:
+                probs.append((f"{path}.teach", "script_shape", f"{teach[:40]} was spoken in a recent post"))
+        if var["ring"] != (money_map_anim.ring_for(teach, spec) if teach is not None else None):
+            probs.append((f"{path}.ring", "script_shape", "not the ring the teaching line draws on this picture"))
+        problem = money_map_anim.bound_problem(var["hook"], lines)
+        if problem is not None:
+            probs.append((path, "script_shape", problem))
+        problem = _mm_anim_variant_problem(var, spec, output.get("opening_card"))
+        if problem is not None:
+            probs.append((path, "script_shape", problem))
+    return probs
+
+
+def _is_row_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _validate_mm_anim(output: Mapping[str, Any], v: Callable[..., None]) -> None:
+    """The ANIMATED Money Map narration and its frozen input (news-v28), when the output carries either
+    (`_mm_anim_problems`); absent is fine."""
+    for field_, code, detail in _mm_anim_problems(output):
+        v(field_, code, detail)
+
+
+def mm_anim_problem(output: Any) -> Optional[str]:
+    """Why the stored output's ANIMATED Money Map block (`video_mm_anim`, news-v28) cannot be sent to a worker, or
+    None: no block, or the first of `_mm_anim_problems` (the block, its frozen input and what each variant says against
+    the output's own picture). What `run_service.mm_anim_block` re-checks before a read-back carries it. Pure; never
+    raises."""
+    try:
+        if not isinstance(output, Mapping) or MM_ANIM_KEY not in output:
+            return "no animated narration"
+        probs = _mm_anim_problems(output)
+    except Exception as e:  # noqa: BLE001 — a malformed stored row reads as a problem, never a 500
+        logger.warning("news template: mm_anim_problem could not read the stored block (%s: %s)",
+                       type(e).__name__, e, exc_info=True)
+        return f"unreadable ({type(e).__name__})"
+    if probs:
+        field_, _code, detail = probs[0]
+        return f"{field_}: {detail}"
+    return None
 
 
 def _validate_persons(output: Mapping[str, Any], v: Callable[..., None]) -> List[str]:
@@ -7421,6 +7774,8 @@ COMPARED_FIELDS: Tuple[str, ...] = (
     "text_outlets",
     # news-v26: the 13F build-up narration (absent == absent)
     BUILD_UP_KEY,
+    # news-v28: the animated Money Map narration (absent == absent); its INPUT `mm_anim_input` is re-fed, not compared
+    MM_ANIM_KEY,
 )
 
 
@@ -7489,9 +7844,17 @@ def revalidate(output: Mapping[str, Any], *, fact_sheet: Mapping[str, Any], run_
         if output.get("picture_outlets") is None or list(pictured) != output.get("picture_outlets"):
             v("picture_outlets", "provenance", "the frozen picture platforms are missing or not sorted and unique")
             return out
+        # news-v28: the animated Money Map's input as the build froze it (absent: the build passed none)
+        mm_in: Optional[Dict[str, Any]] = None
+        if MM_ANIM_INPUT_KEY in output:
+            problem = money_map_anim.input_problem(output.get(MM_ANIM_INPUT_KEY))
+            if problem is not None:
+                v(MM_ANIM_INPUT_KEY, "provenance", f"the frozen animated input does not read ({problem})")
+                return out
+            mm_in = output[MM_ANIM_INPUT_KEY]
         try:
             again = compose(record, run_date=run_date, store_state=store_state, allow_x_url=allow,
-                            first_line_prefix=prefix_on, picture_outlets=list(pictured))
+                            first_line_prefix=prefix_on, picture_outlets=list(pictured), mm_anim=mm_in)
         except NewsTemplateRefused as e:
             v("package", "recompose_refused", e.code)
             return out

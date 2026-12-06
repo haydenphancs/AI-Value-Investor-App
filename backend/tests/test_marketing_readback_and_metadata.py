@@ -327,6 +327,79 @@ def _video_request(**meta):
                                     metadata={"onscreen_text": ["Kicker"], **meta})
 
 
+# ── 2026-12-06: the animated Money Map's asset declarations (shape only; the narration fence is run_service's) ───────
+
+
+def test_mm_anim_contract_constants_are_pinned():
+    assert sch.VIDEO_FEATURE_MM_ANIMATED == "mm_animated" and sch.VIDEO_V6_FEATURES == ("mm_animated",)
+    assert sch.VIDEO_FEATURES[-1] == sch.TEMPLATE_VIDEO_FEATURES[-1] == "mm_animated"
+    assert "mm_animated" not in sch.LESSON_VIDEO_FEATURES                  # Money Map only (owner decision a)
+    assert (sch.ASSET_METADATA_MM_ANIM, sch.ASSET_METADATA_MM_ANIM_FALLBACK, sch.ASSET_METADATA_MM_ANIM_TEACH,
+            sch.ASSET_METADATA_MM_ANIM_STATS) == ("mm_anim", "mm_anim_fallback", "mm_anim_teach", "mm_anim_stats")
+    assert sch.MM_ANIM_FALLBACK_REASONS == ("voice", "refused", "render_failed", "timeout", "oom", "loudness",
+                                            "interrupted")
+    assert (sch.MM_ANIM_KEY, sch.MM_ANIM_INPUT_KEY) == ("video_mm_anim", "mm_anim_input")
+    assert (sch.RUN_META_MM_ANIM_VOICE_TRY, sch.RUN_META_MM_ANIM_RENDER_TRY) == ("mm_anim_voice_try",
+                                                                                 "mm_anim_render_try")
+    # the worker writes the two attempt markers: never a server-owned run key (the worker's PATCH would drop them)
+    assert not {sch.RUN_META_MM_ANIM_VOICE_TRY, sch.RUN_META_MM_ANIM_RENDER_TRY} & set(sch.SERVER_OWNED_RUN_METADATA)
+    # fix pass 2026-12-06: their "finished / drew it" twins, worker-written too
+    assert (sch.RUN_META_MM_ANIM_VOICE_DONE, sch.RUN_META_MM_ANIM_RENDER_DRAWN) == ("mm_anim_voice_done",
+                                                                                    "mm_anim_render_drawn")
+    assert not {sch.RUN_META_MM_ANIM_VOICE_DONE, sch.RUN_META_MM_ANIM_RENDER_DRAWN} & set(
+        sch.SERVER_OWNED_RUN_METADATA)
+
+
+@pytest.mark.parametrize("meta", [
+    {},                                                                    # not drawn: every video today
+    {"mm_anim": True},
+    {"mm_anim": True, "mm_anim_teach": None},
+    {"mm_anim": True, "mm_anim_teach": "mm.teach.top", "mm_anim_stats": {"render_s": 14.2, "frames": 1050}},
+    {"mm_anim": True, "mm_anim_teach": "mm.l3.none"},
+    {"mm_anim": True, "mm_anim_teach": "mm.p.gross", "mm_anim_stats": {}},
+    *({"mm_anim": False, "mm_anim_fallback": r} for r in sch.MM_ANIM_FALLBACK_REASONS),
+])
+def test_a_video_declares_the_animation_in_shape(meta):
+    assert {k: v for k, v in _video_request(**meta).metadata.items() if k.startswith("mm_anim")} == meta
+
+
+@pytest.mark.parametrize("meta", [
+    {"mm_anim": 1},                                                        # not a bool
+    {"mm_anim": "true"},
+    {"mm_anim": None},
+    {"mm_anim": False},                                                    # a fallback must say why
+    {"mm_anim": False, "mm_anim_fallback": None},
+    {"mm_anim": False, "mm_anim_fallback": "no_fit"},                      # a build-up reason, not an animation's
+    {"mm_anim": True, "mm_anim_fallback": "timeout"},                      # drawn AND fell back
+    {"mm_anim_fallback": "timeout"},                                       # a reason with no declaration
+    {"mm_anim_teach": "mm.teach.top"},
+    {"mm_anim_stats": {"a": 1}},
+    {"mm_anim": False, "mm_anim_fallback": "voice", "mm_anim_teach": None},   # teach / stats: a drawn one only
+    {"mm_anim": False, "mm_anim_fallback": "voice", "mm_anim_stats": {}},
+    {"mm_anim": True, "mm_anim_teach": "mm.bu.hook"},                      # not a teaching line's id
+    {"mm_anim": True, "mm_anim_teach": "mm.teach.top\n"},
+    {"mm_anim": True, "mm_anim_teach": "mm.teach." + "x" * 40},
+    {"mm_anim": True, "mm_anim_teach": 3},
+    {"mm_anim": True, "mm_anim_stats": [1]},
+    {"mm_anim": True, "mm_anim_stats": {str(i): i for i in range(13)}},
+    {"mm_anim": True, "mm_anim_stats": {"a": {"b": 1}}},
+    {"mm_anim": True, "mm_anim_stats": {"a": [1]}},
+    {"mm_anim": True, "mm_anim_stats": {"a": "x" * 81}},
+])
+def test_a_malformed_animation_declaration_is_refused(meta):
+    with pytest.raises(ValueError):
+        _video_request(**meta)
+
+
+@pytest.mark.parametrize("key, value", [("mm_anim", True), ("mm_anim_fallback", "voice"),
+                                        ("mm_anim_teach", None), ("mm_anim_stats", {})])
+def test_only_a_video_declares_the_animation(key, value):
+    with pytest.raises(ValueError):
+        _post_image_request(**{key: value})
+    with pytest.raises(ValueError):
+        sch.AssetRegisterRequest(kind="audio", ext="m4a", sha256=SHA, bytes=1, metadata={key: value})
+
+
 def test_each_surface_declares_its_art_on_its_own_asset_kind_only():
     assert sch.ASSET_METADATA_ART_SHA == "art_sha256" and sch.ASSET_METADATA_OPENING_ART_SHA == "opening_art_sha256"
     assert _post_image_request(art_sha256=_ART).metadata["art_sha256"] == _ART
@@ -372,18 +445,21 @@ def test_the_script_read_back_declares_art_as_an_optional_object():
 def test_post_art_is_a_known_capability_appended_last_and_never_dropped(caplog):
     import logging
 
-    assert sch.WORKER_CAPABILITY_POST_ART == "post_art" and sch.WORKER_CAPABILITIES[-7] == "post_art"
-    assert sch.WORKER_CAPABILITIES[-6] == sch.WORKER_CAPABILITY_LOOK_V23 == "look_v23"   # news-v23, appended after it
+    assert sch.WORKER_CAPABILITY_POST_ART == "post_art" and sch.WORKER_CAPABILITIES[-8] == "post_art"
+    assert sch.WORKER_CAPABILITIES[-7] == sch.WORKER_CAPABILITY_LOOK_V23 == "look_v23"   # news-v23, appended after it
     # news-v23 phase 3 (the weekly theme post's angles), appended after that
-    assert sch.WORKER_CAPABILITIES[-5] == sch.WORKER_CAPABILITY_THEME_ANGLES == "theme_angles"
+    assert sch.WORKER_CAPABILITIES[-6] == sch.WORKER_CAPABILITY_THEME_ANGLES == "theme_angles"
     # news-v26 (2026-11-28: the 13F build-up and the short end card), the ninth
-    assert sch.WORKER_CAPABILITIES[-4] == sch.WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
+    assert sch.WORKER_CAPABILITIES[-5] == sch.WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
     # news-v27 (2026-12-04: the Money Map build-up), the tenth
-    assert sch.WORKER_CAPABILITIES[-3] == sch.WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"
+    assert sch.WORKER_CAPABILITIES[-4] == sch.WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"
     # 2026-12-05 (§12.28: the entrance and the sfx), the eleventh
-    assert sch.WORKER_CAPABILITIES[-2] == sch.WORKER_CAPABILITY_VIDEO_V4 == "video_v4"
-    # 2026-12-05 (§12.29: the series badge), the twelfth, appended LAST
-    assert sch.WORKER_CAPABILITIES[-1] == sch.WORKER_CAPABILITY_VIDEO_V5 == "video_v5"
+    assert sch.WORKER_CAPABILITIES[-3] == sch.WORKER_CAPABILITY_VIDEO_V4 == "video_v4"
+    # 2026-12-05 (§12.29: the series badge), the twelfth
+    assert sch.WORKER_CAPABILITIES[-2] == sch.WORKER_CAPABILITY_VIDEO_V5 == "video_v5"
+    # 2026-12-06 (the animated Money Map), the thirteenth, appended LAST
+    assert sch.WORKER_CAPABILITIES[-1] == sch.WORKER_CAPABILITY_VIDEO_V6 == "video_v6"
+    assert len(sch.WORKER_CAPABILITIES) == 13
     assert sch.POST_METADATA_ART == "art"
     body = {"run_date": "2026-11-17", "worker_version": "c", "claim_nonce": "ab" * 16,
             "capabilities": list(sch.WORKER_CAPABILITIES)}
@@ -416,6 +492,11 @@ def test_news_v26_the_worker_script_declares_build_up_and_end_card():
     badge = {"id": "thirteen_f", "text": "Quarter Shuffle"}
     assert json.loads(sch.WorkerScript.model_validate({**base, "series_badge": badge}).model_dump_json())[
         "series_badge"] == badge
+    # 2026-12-06 (the animated Money Map): the `mm_anim` block rides the read-back verbatim; absent → None
+    assert sch.WorkerScript.model_validate(base).mm_anim is None
+    anim = {"variants": [{"teach": None, "hook": "Do you know how Nike makes money?", "video_script": ["l1"],
+                          "rows": [1, 2, 3, 3], "ring": None}], "ghost": [False, False], "badge": "Out of Every $100"}
+    assert json.loads(sch.WorkerScript.model_validate({**base, "mm_anim": anim}).model_dump_json())["mm_anim"] == anim
 
 
 def test_news_v26_an_older_web_drops_the_ninth_capability_with_a_warning_and_this_one_keeps_it(caplog):
@@ -425,5 +506,6 @@ def test_news_v26_an_older_web_drops_the_ninth_capability_with_a_warning_and_thi
             "capabilities": [*sch.WORKER_CAPABILITIES, "video_v99"]}   # a capability this web does not know yet
     with caplog.at_level(logging.WARNING):
         got = sch.RunClaimRequest.model_validate(body).capabilities
-    assert "video_v3" in got and "video_v4" in got and "video_v5" in got and "video_v99" not in got
+    assert "video_v3" in got and "video_v4" in got and "video_v5" in got and "video_v6" in got
+    assert "video_v99" not in got
     assert [r for r in caplog.records if "video_v99" in r.getMessage()]

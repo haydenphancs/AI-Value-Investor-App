@@ -31,6 +31,13 @@ Why each piece is shaped the way it is:
   video's end card is then on screen at least `voice.DISCLAIMER_CARD_SECONDS` and END_CARD_HOLD_SECONDS after the
   line (`video.end_card_tail`). A plan without either feature is today's narration, byte for byte (the same lines,
   the same `script_sha256`).
+* **The animated Money Map** (2026-12-06, `mm_animated`): when its narrations read (`_anim_candidates`), the stage
+  first reuses any of them (SHAPE_TIGHT) or today's; else, unless an earlier attempt's marker
+  (RUN_META_MM_ANIM_VOICE_TRY) says the ladder already started once, it PATCHes that marker and runs the speed-fit
+  ladder (`synthesize_anim`) inside its own share (ANIM_VOICE_SECONDS) of the ONE synthesis budget. ANY failure there —
+  the ladder used up, a child timeout or OOM, a shaping error, anything — is logged and today's build-up narration is
+  made with what is left of the budget (never below STATIC_VOICE_RESERVE_SECONDS), exactly as today; the render works
+  out from the words which one it got. The animation never skips a day.
 
 Heavy imports (torch, kokoro, numpy) live inside the child functions only. Nothing here imports
 app.* (tests/test_marketing_worker.py scans it).
@@ -95,6 +102,51 @@ LEAD_KEEP_SECONDS = 0.05
 LEAD_SILENCE_LEVEL = 0.01
 PEAK_DBFS = -1.0
 MAX_GAIN_DB = 12.0
+#: 2026-12-06 (owner: "Yes, as recommended") — the ANIMATED Money Map's narration (`mm_animated`: the read-back's
+#: `mm_anim` variants, `cards.narration_variants` NARRATION_MM_ANIM_TEACH / NARRATION_MM_ANIM) has its own SHAPE,
+#: "tight" (`shape_narration`, ported from the approved mock's r2/voice_tight.py): each line trimmed to its own sound
+#: (|sample| ≥ ANIM_SILENCE_LEVEL, ~−44 dBFS), keeping ANIM_LEAD_KEEP_SECONDS before it (LEAD_KEEP_SECONDS on the first
+#: line) and ANIM_TAIL_KEEP_SECONDS after it, the lines re-joined so ANIM_LINE_GAP_SECONDS separate them, each word moved
+#: with its line (clamped to it), then `peak_gain`. Its pipeline version is PIPELINE_VERSION + "/tight1" (SHAPE_TOKENS),
+#: so no other narration ever reuses it — `timings.LINE_PAUSE_SECONDS` (every other narration's gap) never moves.
+SHAPE_TIGHT = "tight"
+#: The token a shape's `pipeline_version` carries when it is not the shape's own name (bump it with the shape's audio).
+SHAPE_TOKENS: Dict[str, str] = {SHAPE_TIGHT: "tight1"}
+ANIM_LINE_GAP_SECONDS = 0.25
+ANIM_LEAD_KEEP_SECONDS = 0.03
+ANIM_TAIL_KEEP_SECONDS = 0.07
+ANIM_SILENCE_LEVEL = 0.006
+#: The animated narration's speed-fit (SPEC §2, measured: Kokoro's time goes as speed^−0.5): it fits when its LAST
+#: word (the store line's) ends by ANIM_SPEECH_END_MAX; else ONE re-synthesis at min(MAX_SPEED, s·(end /
+#: ANIM_SPEED_REF_SECONDS)²); still over → the variant without the teaching line, the same two steps; still over →
+#: today's build-up narration (`synthesize_anim` → None). Never `NarrationTooLong` / a skipped day for the animation.
+ANIM_SPEECH_END_MAX = 33.0
+ANIM_SPEED_REF_SECONDS = 32.8
+#: The voiced stage's ONE synthesis budget (VOICE_TIMEOUT_SECONDS, unchanged) split in two: the STATIC RESERVE today's
+#: narration keeps whatever the animated ladder did, and the ladder's share (the rest). The reserve is MEASURED, never
+#: guessed (DESIGN §3.9): max(160, 3 × the slowest prod `voiced_s`) — 56 prod runs read 2026-12-06: worst 76.5 s
+#: (typical 17-34 s) → 229.5 → 230; the share 360 − 230 = 130 s. A ladder step starts only while at least
+#: max(ANIM_STEP_MIN_SECONDS, ANIM_STEP_WALL_FACTOR × the previous step's wall) of the share is left, and each Kokoro
+#: child gets only what is left of it: on a slow host the ladder shortens itself and today's narration keeps its reserve.
+STATIC_VOICE_RESERVE_SECONDS = 230
+ANIM_VOICE_SECONDS = VOICE_TIMEOUT_SECONDS - STATIC_VOICE_RESERVE_SECONDS
+ANIM_STEP_MIN_SECONDS = 45.0
+ANIM_STEP_WALL_FACTOR = 1.5
+#: A ladder child's timeout is what is left of the share LESS this: `run_child` notices a timeout only at its next 5 s
+#: poll, and the tight shaping runs after the child — both stay inside the share, so today's narration still gets
+#: VOICE_TIMEOUT_SECONDS − the share and the stage never outruns VOICE_TIMEOUT_SECONDS.
+ANIM_CHILD_SLACK_SECONDS = 10.0
+#: Run-metadata key (mirror of app.schemas.marketing.RUN_META_MM_ANIM_VOICE_TRY, pinned equal): the claim's `attempts`,
+#: PATCHed BEFORE the ladder's first Kokoro child. A re-claim that finds it (a crash, an OOM kill, a hang during the
+#: ladder) skips the ladder and narrates today's build-up: a process death there costs that attempt only.
+RUN_META_MM_ANIM_VOICE_TRY = "mm_anim_voice_try"
+#: Mirror of app.schemas.marketing.RUN_META_MM_ANIM_VOICE_DONE (pinned equal): the same `attempts`, PATCHed (best
+#: effort) once the ladder ACCEPTED a narration — a re-claim that finds both of one attempt logs "finished, then lost"
+#: (an upload or a registration failed), never the crash wording. Fix pass 2026-12-06.
+RUN_META_MM_ANIM_VOICE_DONE = "mm_anim_voice_done"
+#: Why the ladder narrated today's narration instead (the audio asset's `narrated_mm_anim_skip`, diagnostics): its
+#: share ran short, no variant ended in time, it raised, or an earlier attempt had started it.
+ANIM_SKIP_REASONS = ("share_short", "no_fit", "failed", "interrupted", "lost")
 
 
 class VoiceOOM(RuntimeError):
@@ -316,7 +368,7 @@ def pipeline_version_for(shape: str) -> str:
     byte v2's), PIPELINE_VERSION + "/" + shape for a shaped one — so a worker from before 2026-12-05, whose reuse check
     compares PIPELINE_VERSION alone, never reuses a trimmed or raised narration (review 2026-12-05: a re-claim by an
     older worker renders today's video and must get today's audio)."""
-    return f"{PIPELINE_VERSION}/{shape}" if shape else PIPELINE_VERSION
+    return f"{PIPELINE_VERSION}/{SHAPE_TOKENS.get(shape, shape)}" if shape else PIPELINE_VERSION
 
 
 def _reusable(listing: Dict[str, Any], sha: str, voice: str, shape: str = "") -> Optional[str]:
@@ -329,8 +381,17 @@ def _reusable(listing: Dict[str, Any], sha: str, voice: str, shape: str = "") ->
     return None
 
 
-def voice_shape(features: Sequence[str]) -> str:
-    """The narration's shape for the run's frozen video features: "" (v2's audio), "trim", "peak" or "trim+peak"."""
+def voice_shape(features: Sequence[str], *, anim: bool = False) -> str:
+    """The narration's shape for the run's frozen video features: "" (v2's audio), "trim", "peak" or "trim+peak".
+    `anim` — the narration is an ANIMATED Money Map variant: SHAPE_TIGHT, only while `mm_animated` is frozen (it
+    subsumes "trim" and "peak": the first line's lead is LEAD_KEEP_SECONDS and the whole is raised by `peak_gain`).
+    Today's narration under a frozen `mm_animated` (the voice fallback) keeps today's shape."""
+    if anim:
+        from marketing import cards
+
+        if cards.VIDEO_FEATURE_MM_ANIMATED in features:
+            return SHAPE_TIGHT
+        raise ValueError("an animated narration's shape needs a frozen mm_animated")
     parts = [name for name, feature in (("trim", "entrance"), ("peak", "sfx")) if feature in features]
     return "+".join(parts)
 
@@ -360,12 +421,115 @@ def peak_gain(samples: Sequence[int]) -> float:
     return max(1.0, min(want / top, 10.0 ** (MAX_GAIN_DB / 20.0)))
 
 
+def _read_mono16(path: Path) -> Tuple[Any, int]:
+    """(16-bit samples as array('h') in native order, sample rate) of a mono WAV; VoiceFailed for any other shape."""
+    import array as _array
+
+    with wave.open(str(path), "rb") as w:
+        if w.getsampwidth() != 2 or w.getnchannels() != 1:
+            raise VoiceFailed(f"narration WAV is not 16-bit mono ({w.getsampwidth()} bytes, {w.getnchannels()} ch)")
+        rate = w.getframerate()
+        pcm = _array.array("h", w.readframes(w.getnframes()))
+    if sys.byteorder != "little":
+        pcm.byteswap()
+    return pcm, rate
+
+
+def _write_mono16(path: Path, pcm: Any, rate: int) -> None:
+    import array as _array
+
+    out = _array.array("h", pcm)
+    if sys.byteorder != "little":
+        out.byteswap()
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(out.tobytes())
+
+
+def _shape_tight(narration: "Narration") -> "Narration":
+    """SHAPE_TIGHT (the animated Money Map's narration; the approved mock's r2/voice_tight.py, sample for sample): each
+    line located in the WAV from its own engine duration and the child's LINE_PAUSE_SECONDS pauses, trimmed to its sound
+    (the first and last |sample| ≥ ANIM_SILENCE_LEVEL) keeping ANIM_LEAD_KEEP_SECONDS before it (LEAD_KEEP_SECONDS on
+    line 0) and ANIM_TAIL_KEEP_SECONDS after it, the lines re-joined with silence so ANIM_LINE_GAP_SECONDS separate
+    their sounds' kept edges, then `peak_gain`; the WAV rewritten in place. Every word moves with its line and is
+    clamped to the line's kept span; the table is then rebuilt in ONE forward pass in whole milliseconds (each start at
+    least the previous end, each end after its start — the server's rule). The result carries no per-line timings (the
+    child's pauses are gone, so `cut_store_line` can no longer cut it). VoiceFailed when the narration has no per-line
+    timings for its lines or the WAV is shorter than they say."""
+    import array as _array
+
+    lines = narration.lines
+    per_line = narration.per_line
+    if not lines or len(per_line) != len(lines):
+        raise VoiceFailed(f"a tight narration needs every line's timing ({len(per_line)} for {len(lines)} lines)")
+    pcm, rate = _read_mono16(narration.wav_path)
+    pause = int(tm.LINE_PAUSE_SECONDS * rate)
+    level = int(ANIM_SILENCE_LEVEL * 32767)
+    tail_keep = int(ANIM_TAIL_KEEP_SECONDS * rate)
+    gap = max(0, int(round(ANIM_LINE_GAP_SECONDS * rate)) - tail_keep - int(ANIM_LEAD_KEEP_SECONDS * rate))
+    starts: List[int] = []
+    pos = 0
+    for _timed, d in per_line:
+        starts.append(pos)
+        pos += int(round(float(d) * rate)) + pause
+    need = pos - pause
+    if len(pcm) < need:
+        raise VoiceFailed(f"narration WAV holds {len(pcm)} samples, its lines need {need}")
+    full = _array.array("h")
+    shifts: List[float] = []
+    spans: List[Tuple[float, float]] = []
+    t_out = 0
+    for i, (st, (_timed, d)) in enumerate(zip(starts, per_line)):
+        seg = pcm[st:st + int(round(float(d) * rate))]
+        first = next((k for k, v in enumerate(seg) if abs(v) >= level), 0)
+        last = next((k for k in range(len(seg) - 1, -1, -1) if abs(seg[k]) >= level), len(seg) - 1)
+        keep_lead = int((LEAD_KEEP_SECONDS if i == 0 else ANIM_LEAD_KEEP_SECONDS) * rate)
+        a = max(0, first - keep_lead)
+        b = min(len(seg), last + 1 + tail_keep)
+        if i > 0:
+            full.extend(_array.array("h", bytes(2 * gap)))
+            t_out += gap
+        shifts.append((t_out - (st + a)) / float(rate))
+        spans.append((t_out / float(rate), (t_out + max(0, b - a)) / float(rate)))
+        full.extend(seg[a:b])
+        t_out += max(0, b - a)
+    gain = peak_gain(full)
+    if gain != 1.0:
+        full = _array.array("h", (max(-32768, min(32767, int(round(v * gain)))) for v in full))
+    _write_mono16(narration.wav_path, full, rate)
+    duration = len(full) / float(rate)
+    words: List[dict] = []
+    prev_end = 0
+    for x in narration.words:
+        line = int(x["line"])
+        lo, hi = spans[line]
+        s = min(max(float(x["s"]) + shifts[line], lo), hi)
+        e = max(s, min(float(x["e"]) + shifts[line], hi))
+        s_ms = max(int(round(s * 1000)), prev_end)
+        e_ms = max(int(round(e * 1000)), s_ms + 1)
+        words.append({**x, "s": s_ms / 1000.0, "e": e_ms / 1000.0})
+        prev_end = e_ms
+    logger.info("narration shaped %s: %d lines, gap %.2fs, gain %.2f dB, duration %.3fs → %.3fs", SHAPE_TIGHT,
+                len(lines), ANIM_LINE_GAP_SECONDS, 20.0 * math.log10(gain), narration.duration, duration)
+    return Narration(narration.wav_path, words, duration, narration.speed, narration.exact_lines, lines=lines)
+
+
+def speech_end(narration: "Narration") -> float:
+    """When the narration's LAST word ends (seconds): the animated narration's fit is measured on it (the video holds
+    the end card ANIM_END_HOLD_SECONDS after it), never on the WAV's own length. 0.0 for a table with no word."""
+    return max((float(w["e"]) for w in narration.words), default=0.0)
+
+
 def shape_narration(narration: "Narration", shape: str) -> "Narration":
     """`narration` reshaped for `shape` (`voice_shape`), its WAV rewritten in place: "trim" cuts the leading silence
     (`lead_cut`) and moves every word, the first line's timing and the duration back by it; "peak" scales every sample
     by `peak_gain` (rounded, clamped). "" returns it unchanged. The words keep their order and stay inside the audio."""
     if not shape:
         return narration
+    if shape == SHAPE_TIGHT:
+        return _shape_tight(narration)
     import array as _array
 
     with wave.open(str(narration.wav_path), "rb") as w:
@@ -561,6 +725,141 @@ def synthesize_with_store_line(content: List[str], store_line: str, *, voice: st
     return plain2, False
 
 
+@dataclass(frozen=True)
+class AnimNarration:
+    """The animated narration `synthesize_anim` accepted: which variant (NARRATION_MM_ANIM_TEACH / NARRATION_MM_ANIM),
+    its lines (the store line last), the SHAPE_TIGHT narration, and how many Kokoro children it took."""
+
+    variant: str
+    lines: Tuple[str, ...]
+    narration: Narration
+    tries: int
+
+
+def anim_retry_speed(speed: float, end: float) -> float:
+    """The ONE faster speed the animated ladder retries a variant at (SPEC §2; Kokoro's time goes as speed^−0.5):
+    min(MAX_SPEED, speed × (end / ANIM_SPEED_REF_SECONDS)²), to 3 places. PURE."""
+    return round(min(MAX_SPEED, float(speed) * (float(end) / ANIM_SPEED_REF_SECONDS) ** 2), 3)
+
+
+def synthesize_anim(variants: Sequence[Tuple[str, Sequence[str]]], *, voice: str, speed: float, workdir: Path,
+                    heartbeat: Optional[Callable[[], None]], runner: Callable[..., Narration],
+                    share: float = ANIM_VOICE_SECONDS,
+                    clock: Callable[[], float] = time.monotonic, run_id: Any = "?",
+                    outcome: Optional[Dict[str, Any]] = None) -> Optional[AnimNarration]:
+    """The ANIMATED narration's speed-fit ladder (`variants`: (name, lines), the teaching-line variant first, each
+    ending on the store line), inside ONE wall-clock `share` (ANIM_VOICE_SECONDS — never today's reserve): per
+    variant, synthesise at `speed`, shape it SHAPE_TIGHT, accept when `speech_end` ≤ ANIM_SPEECH_END_MAX; else ONE
+    re-synthesis at `anim_retry_speed` (skipped when that is no faster); then the next variant. A step starts only
+    while max(ANIM_STEP_MIN_SECONDS, ANIM_STEP_WALL_FACTOR × the previous step's wall) of the share is left, and its
+    child gets what is left less ANIM_CHILD_SLACK_SECONDS. None (logged) when every step is used up or the share runs short: the caller
+    narrates today's build-up. Never NarrationTooLong; a child's or the shaping's exception propagates (the caller
+    catches every one). `outcome` (fix pass 2026-12-06), when given, is filled with the Kokoro children run
+    (`tries`, also on a give-up) and the give-up's reason (`reason`: "share_short" / "no_fit"; None on a fit) — the
+    voice stage keeps both on the audio asset; every log line carries `run_id`."""
+    deadline = clock() + float(share)
+    tries = 0
+    prev_wall = 0.0
+    out = outcome if outcome is not None else {}
+    out.update(tries=0, reason=None)
+    for name, lines in variants:
+        at = float(speed)
+        for step in (0, 1):
+            left = deadline - clock()
+            need = max(ANIM_STEP_MIN_SECONDS, ANIM_STEP_WALL_FACTOR * prev_wall)
+            if left < need:
+                out.update(tries=tries, reason="share_short")
+                logger.warning("mm_anim voice run_id=%s: the ladder gave up (share_short) — %.0fs of the %.0fs "
+                               "animated share left, the next step needs %.0fs; today's narration (%d synthesis(es) "
+                               "tried)", run_id, max(left, 0.0), share, need, tries)
+                return None
+            sub = Path(workdir) / f"anim{tries}"
+            sub.mkdir(parents=True, exist_ok=True)
+            began = clock()
+            raw = runner(list(lines), voice=voice, speed=at, out_dir=sub, heartbeat=heartbeat,
+                         timeout=left - ANIM_CHILD_SLACK_SECONDS)
+            tries += 1
+            out["tries"] = tries
+            shaped = shape_narration(raw, SHAPE_TIGHT)
+            prev_wall = clock() - began
+            end = speech_end(shaped)
+            if end <= ANIM_SPEECH_END_MAX:
+                logger.info("mm_anim voice run_id=%s: %s fits — speech ends %.2fs at speed %.3f (%d synthesis(es))",
+                            run_id, name, end, at, tries)
+                return AnimNarration(variant=name, lines=tuple(lines), narration=shaped, tries=tries)
+            if step == 1:
+                break
+            faster = anim_retry_speed(at, end)
+            if faster <= at:
+                logger.info("mm_anim voice run_id=%s: %s ends %.2fs > %.1fs at speed %.3f, the maximum — the next "
+                            "variant", run_id, name, end, ANIM_SPEECH_END_MAX, at)
+                break
+            logger.info("mm_anim voice run_id=%s: %s ends %.2fs > %.1fs at speed %.3f — once more at %.3f", run_id,
+                        name, end, ANIM_SPEECH_END_MAX, at, faster)
+            at = faster
+    out.update(tries=tries, reason="no_fit")
+    logger.warning("mm_anim voice run_id=%s: the ladder gave up (no_fit) — no animated variant ends by %.1fs "
+                   "(%d synthesis(es)); today's narration", run_id, ANIM_SPEECH_END_MAX, tries)
+    return None
+
+
+def _anim_candidates(script: Dict[str, Any], features: Sequence[str], plan: Any, ctx: Dict[str, Any],
+                     run_id: Any) -> List[Tuple[str, Tuple[str, ...]]]:
+    """The animated narrations this stage may try, the teaching-line variant first: [] — today's narration, nothing
+    else tried — unless `mm_animated` is frozen AND `cards.narration_variants` yields NARRATION_MM_ANIM_TEACH /
+    NARRATION_MM_ANIM (its ONE reader of the read-back's `mm_anim` block, with the store line LAST) AND today's
+    build-up and store line are narrated here (`plan`: the render's static fallback draws the build-up frames, so
+    their cover must be drawable with this stage's font) AND every word of the variant is a glyph the face draws."""
+    from marketing import cards
+
+    if cards.VIDEO_FEATURE_MM_ANIMATED not in features:
+        return []
+    names = (cards.NARRATION_MM_ANIM_TEACH, cards.NARRATION_MM_ANIM)
+    found: Dict[str, Tuple[str, ...]] = {}
+    for name, spoke, lines in cards.narration_variants(script, tuple(features)):
+        if name in names and spoke and name not in found:
+            found[name] = tuple(lines)
+    variants = [(n, found[n]) for n in names if n in found]
+    if not variants:
+        logger.info("mm_anim voice run_id=%s: mm_animated is frozen but no animated narration reads — today's "
+                    "narration", run_id)
+        return []
+    if not plan.build_up or plan.end_voice is None:
+        logger.warning("mm_anim voice run_id=%s: today's build-up (%s) or store line (%s) is not narrated here — "
+                       "today's narration", run_id, plan.build_up_skipped or plan.build_up, plan.end_voice is not None)
+        return []
+    fonts_dir = ctx.get("fonts_dir") if isinstance(ctx, dict) else None
+    font = str(Path(fonts_dir) / "Inter-Bold.ttf") if fonts_dir else None
+    out: List[Tuple[str, Tuple[str, ...]]] = []
+    for name, lines in variants:
+        if not lines or lines[-1] != plan.end_voice:
+            logger.error("mm_anim voice run_id=%s: the %s narration does not end on the store line — not tried",
+                         run_id, name)
+            continue
+        if font is None:
+            logger.error("mm_anim voice run_id=%s: no font to check the %s narration's glyphs — not tried", run_id,
+                         name)
+            continue
+        try:
+            cards.check_glyphs([], font, extra=lines)
+        except cards.MissingGlyphs as e:
+            logger.warning("mm_anim voice run_id=%s: the %s narration has glyphs the face lacks (%s) — not tried",
+                           run_id, name, str(e)[:200])
+            continue
+        out.append((name, lines))
+    return out
+
+
+def _anim_voice_marker(run: Dict[str, Any], listing: Dict[str, Any], key: str = RUN_META_MM_ANIM_VOICE_TRY) -> Any:
+    """RUN_META_MM_ANIM_VOICE_TRY (or `key`: its RUN_META_MM_ANIM_VOICE_DONE twin) as an earlier attempt left it — in
+    the claimed run's metadata or the asset listing (whichever the web sends; both read) — or None."""
+    md = run.get("metadata") if isinstance(run, dict) else None
+    value = md.get(key) if isinstance(md, dict) else None
+    if value is None and isinstance(listing, dict):
+        value = listing.get(key)
+    return value
+
+
 def _plan(script: Dict[str, Any], ctx: Dict[str, Any], run_id: Any) -> Any:
     """The narration plan (`cards.narration_plan`) with this stage's font and layout engine (the render's own: the
     worker image's Inter Bold and Pillow's engine). A context without a fonts dir plans without a font — a frozen
@@ -616,8 +915,18 @@ def stage_voice(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *,
     sha = script_sha256(script, lines)
     from marketing import cards
 
-    shape = voice_shape(cards.video_features(script))
-    reuse = _reusable(api.list_assets(run["id"]), sha, voice, shape)
+    features = cards.video_features(script)
+    shape = voice_shape(features)
+    # 2026-12-06: the ANIMATED Money Map's narrations ([] unless `mm_animated` is frozen and its block reads — then
+    # nothing below differs from today's path).
+    anim = _anim_candidates(script, features, plan, ctx, run["id"])
+    listing = api.list_assets(run["id"])
+    for name, anim_lines in anim:
+        hit = _reusable(listing, script_sha256(script, list(anim_lines)), voice, SHAPE_TIGHT)
+        if hit:
+            logger.info("narration REUSED asset=%s (the animated %s narration, same pipeline and voice)", hit, name)
+            return {"voice_asset_id": hit}
+    reuse = _reusable(listing, sha, voice, shape)
     if reuse:
         logger.info("narration REUSED asset=%s (same script, pipeline and voice)", reuse)
         return {"voice_asset_id": reuse}
@@ -631,20 +940,67 @@ def stage_voice(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *,
     with tempfile.TemporaryDirectory(prefix="voice-") as tmp:
         workdir = Path(tmp)
         spoke_end = False
-        try:
-            if plan.end_voice is None:
-                narration = synthesize_fitting(lines, voice=voice, speed=speed, workdir=workdir,
-                                               heartbeat=heartbeat, budget=video_budget_seconds(),
-                                               runner=runner)
+        got: Optional[AnimNarration] = None
+        ladder_began: Optional[float] = None
+        ladder: Dict[str, Any] = {"tries": None, "reason": None}
+        if anim:
+            marker = _anim_voice_marker(run, listing)
+            if marker is not None:
+                done = _anim_voice_marker(run, listing, RUN_META_MM_ANIM_VOICE_DONE)
+                if done is not None and done == marker:
+                    ladder["reason"] = "lost"
+                    logger.warning("mm_anim voice run_id=%s: an earlier attempt (%s) FINISHED the ladder, but its "
+                                   "narration never registered (an upload or a registration failed) — not run again: "
+                                   "today's narration", run["id"], marker)
+                else:
+                    ladder["reason"] = "interrupted"
+                    logger.warning("mm_anim voice run_id=%s: an earlier attempt (%s) started the ladder and never "
+                                   "finished it (a crash, an OOM kill or a hang) — today's narration", run["id"],
+                                   marker)
             else:
-                narration, spoke_end = synthesize_with_store_line(
-                    list(plan.content_lines), plan.end_voice, voice=voice, speed=speed, workdir=workdir,
-                    heartbeat=heartbeat, max_seconds=video_budget_seconds() + DISCLAIMER_CARD_SECONDS,
-                    runner=runner)
-        except NarrationTooLong as e:
-            logger.warning("narration too long run_id=%s: %s — skipping the day", run["id"], e)
-            raise SkipRun("narration_too_long") from e
-        narration = shape_narration(narration, shape)
+                ladder_began = time.monotonic()
+                attempt = int(run.get("attempts") or 0)
+                try:
+                    # the attempt marker FIRST: a process death inside the ladder costs this attempt only
+                    api.update_run(run["id"], metadata={RUN_META_MM_ANIM_VOICE_TRY: attempt})
+                    got = synthesize_anim(anim, voice=voice, speed=speed, workdir=workdir, heartbeat=heartbeat,
+                                          runner=runner, run_id=run["id"], outcome=ladder)
+                except Exception as e:  # noqa: BLE001 — ANY ladder failure is today's narration, never a lost day
+                    ladder["reason"] = "failed"
+                    logger.error("mm_anim voice run_id=%s: the animated narration failed (%s: %s) — today's "
+                                 "narration", run["id"], type(e).__name__, e, exc_info=True)
+                    got = None
+                if got is not None:
+                    try:
+                        # best effort (diagnostics): a re-claim then tells "finished, then lost" from a crash
+                        api.update_run(run["id"], metadata={RUN_META_MM_ANIM_VOICE_DONE: attempt})
+                    except Exception as e:  # noqa: BLE001 — the accepted narration is kept either way
+                        logger.warning("mm_anim voice run_id=%s: the ladder's done marker was not written (%s: %s) "
+                                       "— the narration goes on", run["id"], type(e).__name__, e)
+        if got is not None:
+            narration, lines, spoke_end = got.narration, list(got.lines), True
+            sha, shape = script_sha256(script, lines), SHAPE_TIGHT
+        else:
+            # today's narration, today's shape — after a ladder, with what is left of the stage's ONE synthesis
+            # budget, never less than the static reserve
+            fit: Dict[str, Any] = {}
+            if ladder_began is not None:
+                fit["synth_budget"] = max(float(STATIC_VOICE_RESERVE_SECONDS),
+                                          VOICE_TIMEOUT_SECONDS - (time.monotonic() - ladder_began))
+            try:
+                if plan.end_voice is None:
+                    narration = synthesize_fitting(lines, voice=voice, speed=speed, workdir=workdir,
+                                                   heartbeat=heartbeat, budget=video_budget_seconds(),
+                                                   runner=runner, **fit)
+                else:
+                    narration, spoke_end = synthesize_with_store_line(
+                        list(plan.content_lines), plan.end_voice, voice=voice, speed=speed, workdir=workdir,
+                        heartbeat=heartbeat, max_seconds=video_budget_seconds() + DISCLAIMER_CARD_SECONDS,
+                        runner=runner, **fit)
+            except NarrationTooLong as e:
+                logger.warning("narration too long run_id=%s: %s — skipping the day", run["id"], e)
+                raise SkipRun("narration_too_long") from e
+            narration = shape_narration(narration, shape)
         data, duration = encoder(narration.wav_path, workdir / "narration.m4a")
         words = clamp_to_duration(narration.words, duration)
         metadata = {"words": words, "script_sha256": sha,
@@ -658,7 +1014,15 @@ def stage_voice(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *,
             # news-v26: what this narration is (diagnostics only — the server checks its words against the accepted
             # script either way). Never the VIDEO's own declaration keys (build_up / end_line): the server refuses
             # those on any other asset kind (AssetRegisterRequest).
-            metadata.update({"narrated_build_up": plan.build_up, "narrated_store_line": spoke_end})
+            metadata.update({"narrated_build_up": plan.build_up and got is None, "narrated_store_line": spoke_end})
+        if anim:
+            # 2026-12-06 (diagnostics only, like the two above; never a `mm_anim*` VIDEO key): which animated variant
+            # this narration is (None — today's), and how many Kokoro children the ladder ran.
+            # Fix pass 2026-12-06: the tries are kept on a give-up too, with why (`narrated_mm_anim_skip`, one of
+            # ANIM_SKIP_REASONS; None when the animated narration was spoken).
+            metadata.update({"narrated_mm_anim": got.variant if got is not None else None,
+                             "narrated_mm_anim_tries": got.tries if got is not None else ladder.get("tries"),
+                             "narrated_mm_anim_skip": None if got is not None else ladder.get("reason")})
         reg = api.register_asset(
             run["id"], kind="audio", ext="m4a", sha256=sha256_hex(data), bytes=len(data),
             duration_seconds=round(duration, 3), metadata=metadata,

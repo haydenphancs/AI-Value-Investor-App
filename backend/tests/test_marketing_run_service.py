@@ -5419,11 +5419,12 @@ def test_phase3_the_claim_bound_is_sixteen_and_the_worker_still_fits_every_older
         schemas.RunClaimRequest.model_validate({**_CLAIM_BASE, "capabilities": ["post_image"] * 17})
     # news-v27 (2026-12-04): the tenth, `build_up_bars` (the Money Map build-up), still inside the same 16 bound
     # and 2026-12-05 the eleventh, `video_v4` (the entrance and the sfx, §12.28), and the twelfth, `video_v5` (the
-    # series badge, §12.29), still inside it
-    assert len(schemas.WORKER_CAPABILITIES) == 12 <= 16 and schemas.WORKER_CAPABILITIES[-1] == "video_v5"
-    assert schemas.WORKER_CAPABILITIES[-2] == "video_v4"
-    assert schemas.WORKER_CAPABILITIES[-3] == "build_up_bars"
-    assert schemas.WORKER_CAPABILITIES[-4] == "video_v3"
+    # series badge, §12.29), still inside it; 2026-12-06 the thirteenth, `video_v6` (the animated Money Map)
+    assert len(schemas.WORKER_CAPABILITIES) == 13 <= 16 and schemas.WORKER_CAPABILITIES[-1] == "video_v6"
+    assert schemas.WORKER_CAPABILITIES[-2] == "video_v5"
+    assert schemas.WORKER_CAPABILITIES[-3] == "video_v4"
+    assert schemas.WORKER_CAPABILITIES[-4] == "build_up_bars"
+    assert schemas.WORKER_CAPABILITIES[-5] == "video_v3"
     import ast
     import pathlib
 
@@ -6496,15 +6497,17 @@ _B2_IMAGE_ONLY = ["FORM 4 · LAST WEEK", "GME", "Disclosed buying by its CEO", "
 def test_batch_2_constants_are_pinned():
     # news-v26 (owner decisions 2026-11-28) appended the 13F build-up (templates) and the short end card (both kinds)
     # 2026-12-05 (§12.28) appended the entrance and the sfx, both kinds, for a video_v4 holder; then (§12.29) the
-    # series badge, both kinds, for a video_v5 holder
+    # series badge, both kinds, for a video_v5 holder; 2026-12-06 the animated Money Map, templates only (a Money Map
+    # video), for a video_v6 holder
     assert schemas.VIDEO_FEATURES == ("hook_card", "data_card", "push_in", "build_up", "short_end", "entrance", "sfx",
-                                      "series_badge")
+                                      "series_badge", "mm_animated")
     assert schemas.LESSON_VIDEO_FEATURES == ("hook_card", "push_in", "short_end", "entrance", "sfx", "series_badge")
     assert schemas.TEMPLATE_VIDEO_FEATURES == ("data_card", "push_in", "build_up", "short_end", "entrance", "sfx",
-                                               "series_badge")
+                                               "series_badge", "mm_animated")
     assert schemas.VIDEO_V3_FEATURES == ("build_up", "short_end")
     assert schemas.VIDEO_V4_FEATURES == ("entrance", "sfx")
     assert schemas.VIDEO_V5_FEATURES == ("series_badge",)
+    assert schemas.VIDEO_V6_FEATURES == ("mm_animated",)
     assert schemas.SERIES_BADGE_KEYS == ("id", "text")
     # news-v27 (owner 2026-12-04): the Money Map builds up too — its BARS frames, drawn by a build_up_bars worker
     assert schemas.BUILD_UP_LIST_SERIES == ("thirteen_f", "thirteen_f_spotlight")
@@ -6545,10 +6548,10 @@ async def test_batch_2_adds_the_video_v2_capability_and_a_claim_records_it(svc):
     # `post_art` (workstream C, the per-post art) after it, then `look_v23` (the restyle) and `theme_angles` (news-v23
     # phase 3, the weekly theme post's angles), then `video_v3` (news-v26: the 13F build-up and the short end card),
     # then `build_up_bars` (news-v27: the Money Map build-up), then `video_v4` (2026-12-05: the entrance and the sfx),
-    # then `video_v5` (2026-12-05: the series badge)
+    # then `video_v5` (2026-12-05: the series badge), then `video_v6` (2026-12-06: the animated Money Map)
     assert schemas.WORKER_CAPABILITIES == ("post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature",
                                            "post_art", "look_v23", "theme_angles", "video_v3", "build_up_bars",
-                                           "video_v4", "video_v5")
+                                           "video_v4", "video_v5", "video_v6")
     assert schemas.WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"
     assert schemas.WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
     req = schemas.RunClaimRequest.model_validate({**_CLAIM_BASE, "capabilities": list(schemas.WORKER_CAPABILITIES)})
@@ -9551,10 +9554,11 @@ async def test_restyle_a_template_output_whose_stored_footer_is_not_a_short_one_
 def test_final_stale_template_problem_names_any_version_but_this_codes():
     assert mrs.stale_template_problem({"template_version": _TPL_VERSION}) is None
     # news-v24 (2026-11-27): the shipped news-v23 is now another version too; news-v25 (2026-11-28): so is news-v24;
-    # news-v26 (2026-11-28): so is the shipped news-v25; news-v27 (2026-12-04): so is news-v26, and "news-v28" stands
-    # for a later one
+    # news-v26 (2026-11-28): so is the shipped news-v25; news-v27 (2026-12-04): so is news-v26; news-v28 (2026-12-06):
+    # so is news-v27, and "news-v29" stands for a later one
     for out in ({"template_version": "news-v21"}, {"template_version": "news-v23"}, {"template_version": "news-v24"},
-                {"template_version": "news-v25"}, {"template_version": "news-v26"}, {"template_version": "news-v28"},
+                {"template_version": "news-v25"}, {"template_version": "news-v26"}, {"template_version": "news-v27"},
+                {"template_version": "news-v29"},
                 {}, {"template_version": None},
                 {"template_version": 26}, None, "news-v26"):
         problem = mrs.stale_template_problem(out)
@@ -9562,7 +9566,7 @@ def test_final_stale_template_problem_names_any_version_but_this_codes():
 
 
 @pytest.mark.parametrize("version", ["news-v21", "news-v22", "news-v23", "news-v24", "news-v25", "news-v26",
-                                     None])   # each before v27
+                                     "news-v27", None])   # each before v28
 @pytest.mark.parametrize("kind", ["card", "video"])
 @pytest.mark.asyncio
 async def test_final_a_template_another_version_composed_registers_no_media_and_is_the_409_skip(svc, caplog, kind,
@@ -11942,3 +11946,499 @@ async def test_news_v27_a_money_map_build_up_video_draws_no_text_card_and_declar
     # frames over a build-up narration that does not declare it: refused (its timeline would not follow its voice)
     with pytest.raises(mrs.MarketingRequestInvalid):
         await _register_v26_video(svc, rid, voice, _v27_frames_drawn(out), end_line=True)
+
+
+# ══ 2026-12-06 — the ANIMATED Money Map (`mm_animated`, owner: "Yes, as recommended"; DESIGN §2.6, CONTRACT §4) ═════
+# The ONE block predicate (`mm_anim_block`: a template Money Map, a LIVE store state, a block that re-checks); the two
+# animated narrations (store line always last); the app scene's strings granted only on a video that DECLARES the
+# animation drew; the `mm_anim*` declarations tied to the NARRATION, never to the stored feature alone (a v5 holder
+# re-claiming a run a v6 worker froze renders today's video and declares nothing — it registers); the note credits
+# only what was drawn; the teaching-line history read; the attempt markers on the claimed row.
+
+from app.services.marketing import money_map_anim  # noqa: E402
+
+_MM6_FEATURES = ("build_up", "mm_animated", "short_end")
+
+
+def _mm6_output(make="costco", features=_MM6_FEATURES, *, teach=True, store_state="live"):
+    import test_marketing_news_templates as NT
+    out = news_templates.compose(getattr(NT, make)(), run_date=_V26_DAY, store_state=store_state, allow_x_url=False,
+                                 mm_anim={"teach": teach, "avoid": []})
+    out["logos"] = [{"key": r["key"], "name": r["name"], "url": None, "sha256": None, "bytes": None, "width": None,
+                     "height": None} for r in news_templates.logo_refs(out)]
+    out["post_formats"] = {"tiktok": "video", "x": "text"}
+    out["judge"] = {"mode": "enforce"}
+    if features:
+        out[schemas.VIDEO_FEATURES_KEY] = sorted(features)
+    if "short_end" in features:
+        out[schemas.END_CARD_KEY] = post_copy.end_card(_V26_DAY, store_state)
+    return out
+
+
+async def _mm6_run(svc, make="costco", features=_MM6_FEATURES, **kw):
+    row, _ = await svc.claim_run(_V26_DAY, worker_version="v6", dry_run=True, now=NOW, claim_nonce=_n(),
+                                 capabilities=tuple(schemas.WORKER_CAPABILITIES))
+    rid = row["id"]
+    out = _mm6_output(make, features, **kw)
+    _, ours = await svc.insert_script({"run_id": rid, "status": "accepted", "source_ref": out["source_ref"],
+                                       "template_id": "money_map", "generation_id": str(uuid.uuid4()),
+                                       "output": out})
+    assert ours
+    return rid
+
+
+def _mm6_words(out, narration):
+    """The spoken words of a narration: "teach" / "plain" (the animated variants, store line last), "build_up+end",
+    "base+end"."""
+    block = out[schemas.MM_ANIM_KEY]
+    if narration in ("teach", "plain"):
+        v = block["variants"][0 if narration == "teach" else -1]
+        assert (v["teach"] is not None) is (narration == "teach")
+        return _say(v["hook"], *v["video_script"], _VOICE_LIVE)
+    if narration == "build_up+end":
+        b = out[schemas.BUILD_UP_KEY]
+        return _say(b["hook"], *b["video_script"], _VOICE_LIVE)
+    return _say(out["hook"], *out["video_script"], _VOICE_LIVE)
+
+
+def _mm6_drawn(out, kind):
+    """What a video draws: "anim" — the frames, the footer and the app scene; "static" — the build-up frames only;
+    "today" — today's opening and text cards."""
+    if kind == "today":
+        return list(dict.fromkeys([*template_onscreen.opening_strings(out["opening_card"], out["logos"]),
+                                   *[c[k] for c in out["cards"] for k in ("title", "body")],
+                                   post_copy.END_CARD_NOTE, post_copy.end_card_date(_V26_DAY),
+                                   schemas.VIDEO_DOWNLOAD_CTA]))
+    extra = [out["image_footer"]]
+    if kind.startswith("anim"):
+        extra += sorted(mrs.mm_anim_frame_strings(out))
+    if kind == "anim+foreign":
+        extra.append("$6.1B")                     # a sample-looking figure OUTSIDE APP_SAMPLE_VALUES
+    return _v27_frames_drawn(out, extra=extra)
+
+
+def test_mm_anim_block_is_the_one_predicate():
+    out = _mm6_output()
+    assert mrs.mm_anim_block(out) == out[schemas.MM_ANIM_KEY]
+    assert mrs.mm_anim_variant(out, mrs.NARRATION_MM_ANIM_TEACH)["teach"] == "mm.teach.cos"
+    assert mrs.mm_anim_variant(out, mrs.NARRATION_MM_ANIM)["teach"] is None
+    assert mrs.mm_anim_variant(out, mrs.NARRATION_BUILD_UP) is None
+    # a store state other than LIVE (the app line is an availability claim), another series, an LLM output, a
+    # hand-edited block, no block: none
+    for state in ("preorder", "prelaunch", None, "LIVE"):
+        assert mrs.mm_anim_block({**out, "store_state": state}) is None
+    assert mrs.mm_anim_block({**out, "series": "earnings"}) is None
+    assert mrs.mm_anim_block({**out, "authorship": "ai"}) is None
+    bad = copy.deepcopy(out)
+    bad[schemas.MM_ANIM_KEY]["variants"][0]["teach"] = "mm.teach.op"
+    assert mrs.mm_anim_block(bad) is None and mrs.mm_anim_frame_strings(bad) == frozenset()
+    assert mrs.mm_anim_block({k: v for k, v in out.items() if k != schemas.MM_ANIM_KEY}) is None
+    for junk in (None, 7, "x", [], {}):
+        assert mrs.mm_anim_block(junk) is None and mrs.mm_anim_frame_strings(junk) == frozenset()
+    # a plain-only block (Rivian: no teaching line fits) has no teaching variant
+    rivian = _mm6_output("rivian")
+    assert [v["teach"] for v in rivian[schemas.MM_ANIM_KEY]["variants"]] == [None]
+    assert mrs.mm_anim_variant(rivian, mrs.NARRATION_MM_ANIM_TEACH) is None
+
+
+def test_mm_anim_frame_strings_are_the_app_scene_badge_footer_and_year_line():
+    out = _mm6_output()
+    got = mrs.mm_anim_frame_strings(out)
+    assert got == frozenset({*money_map_anim.APP_BEAT_TEXT, *money_map_anim.APP_SAMPLE_VALUES, "Not investment advice",
+                             "Out of Every $100", out["image_spec"]["subtitle"]})
+    assert out["image_spec"]["subtitle"] == "Fiscal 2025 · annual results"
+    assert post_copy.IMAGE_FOOTER_HEAD == "Not investment advice"
+    assert len(money_map_anim.APP_BEAT_TEXT) == 10 and len(money_map_anim.APP_SAMPLE_VALUES) == 6
+    # never another series' badge
+    others = {n for k, v in schemas.SERIES_BADGES.items() if k != "money_map" for n in v}
+    assert not got & others
+    # nothing of it is a money string of the record: the six sample figures are the only figures granted
+    assert {s for s in got if s.startswith("$")} == set(money_map_anim.APP_SAMPLE_VALUES)
+
+
+@pytest.mark.parametrize("make, features, state, expected", [
+    ("costco", _MM6_FEATURES, "live", ["mm_anim_teach", "mm_anim"]),
+    ("rivian", _MM6_FEATURES, "live", ["mm_anim"]),                      # no teaching line fits: the plain one only
+    ("costco", ("build_up", "short_end"), "live", []),                  # not frozen: today's two only
+    ("costco", ("mm_animated", "short_end"), "live", []),               # no build-up frozen: never animated
+    ("costco", ("build_up", "mm_animated"), "live", []),                # no end card: no store line to lead into
+    ("costco", _MM6_FEATURES, "preorder", []),                          # the app line only on a LIVE day
+])
+def test_the_animated_narrations_are_allowed_only_beside_their_conditions(make, features, state, expected):
+    out = _mm6_output(make, features, store_state=state)
+    got = mrs.narration_variants(out, _V26_DAY)
+    anim = [(n, e) for n, e, _w in got if n in mrs.NARRATION_MM_ANIM_VARIANTS]
+    assert [n for n, _e in anim] == expected
+    assert all(e is True for _n, e in anim)                            # the store line always LAST, never without it
+    for n, _e, words in got:
+        if n in mrs.NARRATION_MM_ANIM_VARIANTS:
+            v = mrs.mm_anim_variant(out, n)
+            assert words == mrs.spoken_words(v["hook"]) + [w for line in v["video_script"]
+                                                           for w in mrs.spoken_words(line)] + mrs.spoken_words(
+                _VOICE_LIVE)
+    # today's narrations stay allowed beside them (the worker's voice fallback)
+    names = [n for n, _e, _w in got]
+    assert names.count("base") == (2 if "short_end" in features and state != "prelaunch" else 1)
+    if "build_up" in features and "short_end" in features:
+        assert names.count("build_up") == 2
+
+
+@pytest.mark.parametrize("narration, declared, drawn, ok", [
+    ("teach", {"mm_anim": True, "mm_anim_teach": "mm.teach.cos"}, "anim", True),
+    ("plain", {"mm_anim": True, "mm_anim_teach": None}, "anim", True),
+    ("plain", {"mm_anim": True}, "anim", True),                                  # absent teach = null
+    ("teach", {"mm_anim": True, "mm_anim_teach": "mm.teach.cos", "mm_anim_stats": {"frames": 990, "lufs": -14.0}},
+     "anim", True),
+    ("teach", {"mm_anim": True, "mm_anim_teach": None}, "anim", False),          # the teach it spoke, not declared
+    ("plain", {"mm_anim": True, "mm_anim_teach": "mm.teach.cos"}, "anim", False),
+    ("teach", {"mm_anim": True, "mm_anim_teach": "mm.teach.top"}, "anim", False),
+    ("teach", {}, "static", False),                                               # an animated narration, silent
+    ("build_up+end", {"mm_anim": True, "mm_anim_teach": None}, "anim", False),   # True over the static narration
+    ("build_up+end", {"mm_anim": False, "mm_anim_fallback": "voice"}, "static", True),
+    ("teach", {"mm_anim": False, "mm_anim_fallback": "render_failed"}, "static", True),   # static frames, anim voice
+    ("plain", {"mm_anim": False, "mm_anim_fallback": "interrupted"}, "static", True),
+    ("teach", {"mm_anim": False, "mm_anim_fallback": "timeout"}, "anim", False),  # the app scene on a fallback
+    ("build_up+end", {}, "static", True),                                          # a v5 holder: today's build-up
+    ("teach", {"mm_anim": True, "mm_anim_teach": "mm.teach.cos"}, "anim+foreign", False),   # "$6.1B": not a sample
+])
+@pytest.mark.asyncio
+async def test_mm_anim_declarations_follow_the_narration(svc, narration, declared, drawn, ok):
+    rid = await _mm6_run(svc)
+    out = _script_output(svc, rid)
+    voice = await _register_voice(svc, rid, _mm6_words(out, narration))
+    meta = {"build_up": True, "end_line": True, **declared}
+    if ok:
+        asset = await _register_v26_video(svc, rid, voice, _mm6_drawn(out, drawn), **meta)
+        assert asset["kind"] == "video"
+    else:
+        with pytest.raises(mrs.MarketingRequestInvalid):
+            await _register_v26_video(svc, rid, voice, _mm6_drawn(out, drawn), **meta)
+
+
+@pytest.mark.parametrize("narration", ["teach", "plain"])
+@pytest.mark.asyncio
+async def test_an_animated_narration_is_a_build_up_narration(svc, narration):
+    """Its frames (animated or the static fallback) follow its lines: `build_up` must be declared over it."""
+    rid = await _mm6_run(svc)
+    out = _script_output(svc, rid)
+    voice = await _register_voice(svc, rid, _mm6_words(out, narration))
+    teach = out[schemas.MM_ANIM_KEY]["variants"][0 if narration == "teach" else -1]["teach"]
+    with pytest.raises(mrs.MarketingRequestInvalid, match="declares build_up=False"):
+        await _register_v26_video(svc, rid, voice, _mm6_drawn(out, "today"), end_line=True, mm_anim=True,
+                                  mm_anim_teach=teach)
+
+
+@pytest.mark.parametrize("drawn", ["anim_only_strings", "sample_value", "sample_label"])
+@pytest.mark.asyncio
+async def test_mm_anim_strings_allowed_only_on_a_declared_animation(svc, drawn):
+    """Must-reject twins of the grant: the app scene's strings ("Sample data", a sample figure, the badge, the footer)
+    on a video that does not declare `mm_anim` True — a static fallback, a v5 holder's video — are refused (422)."""
+    rid = await _mm6_run(svc)
+    out = _script_output(svc, rid)
+    voice = await _register_voice(svc, rid, _mm6_words(out, "build_up+end"))
+    static = _mm6_drawn(out, "static")
+    extra = {"anim_only_strings": "Out of Every $100", "sample_value": "$6.0B", "sample_label": "Sample data"}[drawn]
+    assert extra in mrs.mm_anim_frame_strings(out) and extra not in static
+    assert (await _register_v26_video(svc, rid, voice, static, build_up=True, end_line=True))["kind"] == "video"
+    for declared in ({}, {"mm_anim": False, "mm_anim_fallback": "voice"}):
+        with pytest.raises(mrs.MarketingRequestInvalid, match=_ALLOW_LIST_422):
+            await _register_v26_video(svc, rid, voice, [*static, extra], build_up=True, end_line=True, **declared)
+
+
+@pytest.mark.parametrize("drop", ["label", "label_and_samples"])
+@pytest.mark.asyncio
+async def test_mm_anim_sample_figures_need_their_sample_data_label(svc, drop):
+    """Fix pass 2026-12-06: the six sample figures are granted only BESIDE "Sample data" (licence §1: a screenshot's
+    figures are SAMPLE values, labelled). A declaration with a sample figure and without the label is a 422 — also for
+    "$1.2B", a sample literal that can equal a record figure; one that draws neither registers (the figures are not
+    required, the pairing is)."""
+    rid = await _mm6_run(svc)
+    out = _script_output(svc, rid)
+    voice = await _register_voice(svc, rid, _mm6_words(out, "teach"))
+    anim = _mm6_drawn(out, "anim")
+    assert money_map_anim.APP_SAMPLE_LABEL == "Sample data" and "Sample data" in anim
+    if drop == "label":
+        for kept in (anim, [s for s in anim if s not in money_map_anim.APP_SAMPLE_VALUES or s == "$1.2B"]):
+            drawn = [s for s in kept if s != "Sample data"]
+            assert any(s in money_map_anim.APP_SAMPLE_VALUES for s in drawn)
+            with pytest.raises(mrs.MarketingRequestInvalid, match="without their 'Sample data' label"):
+                await _register_v26_video(svc, rid, voice, drawn, build_up=True, end_line=True, mm_anim=True,
+                                          mm_anim_teach="mm.teach.cos")
+    else:
+        drawn = [s for s in anim if s != "Sample data" and s not in money_map_anim.APP_SAMPLE_VALUES]
+        asset = await _register_v26_video(svc, rid, voice, drawn, build_up=True, end_line=True, mm_anim=True,
+                                          mm_anim_teach="mm.teach.cos")
+        assert asset["kind"] == "video"
+
+
+@pytest.mark.asyncio
+async def test_mm_anim_keys_without_the_frozen_feature_are_refused(svc):
+    """The block is stored but mm_animated is NOT frozen (a v5 holder at write time): no animated narration registers,
+    and ANY `mm_anim*` declaration is a 422 — as is the app scene; today's build-up registers."""
+    rid = await _mm6_run(svc, features=("build_up", "short_end"))
+    out = _script_output(svc, rid)
+    with pytest.raises(mrs.MarketingRequestInvalid):
+        await _register_voice(svc, rid, _mm6_words(out, "teach"))
+    voice = await _register_voice(svc, rid, _mm6_words(out, "build_up+end"))
+    for declared in ({"mm_anim": False, "mm_anim_fallback": "voice"}, {"mm_anim": True}):
+        with pytest.raises(mrs.MarketingRequestInvalid, match="mm_animated is not frozen"):
+            await _register_v26_video(svc, rid, voice, _mm6_drawn(out, "static"), build_up=True, end_line=True,
+                                      **declared)
+    with pytest.raises(mrs.MarketingRequestInvalid):
+        await _register_v26_video(svc, rid, voice, _mm6_drawn(out, "anim"), build_up=True, end_line=True,
+                                  mm_anim=True)
+    assert (await _register_v26_video(svc, rid, voice, _mm6_drawn(out, "static"), build_up=True,
+                                      end_line=True))["kind"] == "video"
+
+
+@pytest.mark.asyncio
+async def test_mm_anim_keys_on_another_series_are_refused(svc):
+    rid = await _v26_run(svc, ("build_up", "short_end"))
+    out = _script_output(svc, rid)
+    block = out[schemas.BUILD_UP_KEY]
+    voice = await _register_voice(svc, rid, _say(block["hook"], *block["video_script"], _VOICE_LIVE))
+    drawn = list(dict.fromkeys([*template_onscreen.opening_strings(out["opening_card"], out["logos"]),
+                                post_copy.END_CARD_NOTE, post_copy.end_card_date(_V26_DAY),
+                                schemas.VIDEO_DOWNLOAD_CTA]))
+    with pytest.raises(mrs.MarketingRequestInvalid, match="mm_animated is not frozen"):
+        await _register_v26_video(svc, rid, voice, drawn, build_up=True, end_line=True, mm_anim=True)
+    with pytest.raises(mrs.MarketingRequestInvalid, match=_ALLOW_LIST_422):
+        await _register_v26_video(svc, rid, voice, [*drawn, "Sample data"], build_up=True, end_line=True)
+
+
+@pytest.mark.asyncio
+async def test_a_v5_holder_reclaiming_an_mm_animated_run_registers_todays_video(svc):
+    """CONTRACT finding C1: the stored set holds mm_animated, the read-back was stripped for a video_v5 holder, which
+    voices today's build-up and declares no `mm_anim*` key — 201, never a 422 on the stored feature alone."""
+    rid = await _mm6_run(svc)
+    out = _script_output(svc, rid)
+    assert "mm_animated" in mrs.frozen_video_features(out, template=True)
+    voice = await _register_voice(svc, rid, _mm6_words(out, "build_up+end"))
+    asset = await _register_v26_video(svc, rid, voice, _mm6_drawn(out, "static"), build_up=True, end_line=True)
+    assert asset["kind"] == "video" and "mm_anim" not in asset["metadata"]
+
+
+@pytest.mark.asyncio
+async def test_a_readback_error_drop_registers_todays_video(svc):
+    """A Money Map read-back that sent no image_spec dropped build_up and mm_animated (ERROR): the worker renders today's
+    video over today's narration, declaring nothing of either — 201."""
+    rid = await _mm6_run(svc)
+    out = _script_output(svc, rid)
+    voice = await _register_voice(svc, rid, _mm6_words(out, "base+end"))
+    asset = await _register_v26_video(svc, rid, voice, _mm6_drawn(out, "today"), end_line=True)
+    assert asset["kind"] == "video"
+
+
+@pytest.mark.asyncio
+async def test_an_animated_narration_with_no_declaration_is_refused(svc):
+    rid = await _mm6_run(svc)
+    out = _script_output(svc, rid)
+    voice = await _register_voice(svc, rid, _mm6_words(out, "plain"))
+    with pytest.raises(mrs.MarketingRequestInvalid, match="declares no metadata.mm_anim"):
+        await _register_v26_video(svc, rid, voice, _mm6_drawn(out, "static"), build_up=True, end_line=True)
+
+
+@pytest.mark.parametrize("meta, named", [
+    ({"mm_anim": True, "build_up": True}, True),
+    ({"mm_anim": False, "mm_anim_fallback": "render_failed", "build_up": True}, False),
+    ({"mm_anim": False, "mm_anim_fallback": "voice", "build_up": True}, False),
+    ({"build_up": True}, False),                                # a v5 holder's video: no key, never credited
+    ({"mm_anim": "yes", "build_up": True}, False),
+    (None, False),                                              # no verified video: never claimed
+])
+def test_video_features_note_names_mm_animated_only_when_drawn(meta, named, caplog):
+    import logging
+
+    out = {schemas.VIDEO_FEATURES_KEY: ["build_up", "mm_animated"]}
+    asset = {"metadata": meta} if meta is not None else None
+    with caplog.at_level(logging.INFO, logger=mrs.logger.name):
+        got = mrs.video_features_note(out, template=True, run_id="r-note", video_asset=asset)
+    assert ("mm_animated" in (got or [])) is named
+    if meta is not None:
+        assert "build_up" in got
+    if not named:
+        assert any("mm_animated was frozen" in r.getMessage() and "r-note" in r.getMessage() for r in caplog.records)
+
+
+# ── the teaching-line history (`mm_anim_spoken_teach`) ──────────────────────────────────────────────────────────────
+
+_HIST_DAY = date(2026, 12, 10)
+
+
+def _hist(svc, back: int, teach, *, lane="main", replacement=0, ready=True, named=True, kind="video",
+          other_run=False, template="money_map", status="accepted", with_meta=True) -> str:
+    day = (_HIST_DAY - timedelta(days=back)).isoformat()
+    rid, aid = str(uuid.uuid4()), str(uuid.uuid4())
+    script = {"run_id": rid, "run_date": day, "status": status, "template_id": template,
+              "source_ref": f"news:{template}:{rid[:6]}:2025", "lane": lane, "replacement": replacement}
+    run = {"id": rid, "run_date": day, "lane": lane, "replacement": replacement, "status": "done",
+           "metadata": {"video_asset_id": aid} if named else {}}
+    meta = ({"mm_anim": True, "mm_anim_teach": teach} if teach is not None else {"build_up": True}) if with_meta else {}
+    asset = {"id": aid, "run_id": str(uuid.uuid4()) if other_run else rid, "kind": kind,
+             "status": "ready" if ready else "pending_upload", "storage_path": f"x/{aid}", "metadata": meta}
+    svc.fake.tables[mrs.SCRIPTS].rows.append(script)
+    svc.fake.tables[mrs.RUNS].rows.append(run)
+    svc.fake.tables[mrs.ASSETS].rows.append(asset)
+    return rid
+
+
+@pytest.mark.asyncio
+async def test_mm_anim_history_reads_last_three_ready_videos(svc):
+    _hist(svc, 1, "mm.teach.top", lane="spotlight")              # the morning post of day −1
+    _hist(svc, 1, "mm.teach.op", lane="main")                    # the main lane's, later that day: newest
+    _hist(svc, 1, "mm.teach.cos", lane="main", replacement=1)    # its replacement, later still: NEWEST
+    assert await svc.mm_anim_spoken_teach(_HIST_DAY) == ["mm.teach.cos", "mm.teach.op", "mm.teach.top"]
+
+
+@pytest.mark.asyncio
+async def test_mm_anim_history_skips_what_is_not_a_named_ready_video_of_that_run(svc):
+    _hist(svc, 0, "mm.teach.net")                                # today, but the run being built: excluded
+    cur = svc.fake.tables[mrs.SCRIPTS].rows[-1]["run_id"]
+    _hist(svc, 1, "mm.teach.cos", ready=False)                   # its upload never finished: not a post
+    _hist(svc, 2, "mm.teach.cos", named=False)                   # no `rendered` checkpoint: not a post
+    _hist(svc, 3, "mm.teach.cos", other_run=True)                # a pointer at another run's video
+    _hist(svc, 4, "mm.teach.cos", kind="audio")                  # a pointer at an audio asset
+    _hist(svc, 5, "mm.teach.cos", template="earnings")           # another series
+    _hist(svc, 6, "mm.teach.cos", status="rejected")             # not an accepted script
+    _hist(svc, 7, None)                                          # a static video: COUNTED, speaks nothing
+    _hist(svc, 8, "mm.teach.parts")
+    _hist(svc, 9, "not.a.teach.id")                              # a malformed declaration: counted, speaks nothing
+    _hist(svc, 10, "mm.teach.fy")                                # the fourth post: never read
+    _hist(svc, 46, "mm.teach.top")                               # outside the 45-day window
+    assert await svc.mm_anim_spoken_teach(_HIST_DAY, exclude_run_id=cur) == ["mm.teach.parts"]
+
+
+@pytest.mark.asyncio
+async def test_mm_anim_history_walks_past_a_chunk_without_videos(svc):
+    for back in range(1, 1 + mrs.MarketingRunService._MM_TEACH_CHUNK + 2):
+        _hist(svc, back, "mm.teach.cos", named=False)            # 14 runs that rendered nothing
+    _hist(svc, 20, "mm.teach.top")
+    _hist(svc, 30, "mm.teach.op")
+    _hist(svc, 45, "mm.teach.net")                               # the window's first day is IN
+    assert await svc.mm_anim_spoken_teach(_HIST_DAY) == ["mm.teach.top", "mm.teach.op", "mm.teach.net"]
+    assert await svc.mm_anim_spoken_teach(_HIST_DAY - timedelta(days=60)) == []
+
+
+async def _mm6_history_video(svc, narration, declared, drawn):
+    """A Money Map run of _V26_DAY with a REGISTERED video (through the server's own fences) over the given narration,
+    named by the run's `rendered` checkpoint and ready — what `mm_anim_spoken_teach` reads the day after."""
+    rid = await _mm6_run(svc)
+    out = _script_output(svc, rid)
+    voice = await _register_voice(svc, rid, _mm6_words(out, narration))
+    asset = await _register_v26_video(svc, rid, voice, _mm6_drawn(out, drawn), build_up=True, end_line=True,
+                                      **declared)
+    next(r for r in svc.fake.tables[mrs.RUNS].rows if str(r["id"]) == str(rid)).setdefault(
+        "metadata", {})["video_asset_id"] = asset["id"]
+    next(a for a in svc.fake.tables[mrs.ASSETS].rows if a["id"] == asset["id"])["status"] = "ready"
+    # the fake's insert_script stores no run_date (the real table's is the run's, via the claim)
+    next(r for r in svc.fake.tables[mrs.SCRIPTS].rows if r["run_id"] == rid)["run_date"] = _V26_DAY.isoformat()
+    return rid, out, voice
+
+
+@pytest.mark.parametrize("narration, declared, drawn, expected", [
+    ("teach", {"mm_anim": True, "mm_anim_teach": "mm.teach.cos"}, "anim", ["mm.teach.cos"]),     # the control
+    ("teach", {"mm_anim": False, "mm_anim_fallback": "render_failed"}, "static", ["mm.teach.cos"]),
+    ("teach", {"mm_anim": False, "mm_anim_fallback": "timeout"}, "static", ["mm.teach.cos"]),
+    ("teach", {"mm_anim": False, "mm_anim_fallback": "interrupted"}, "static", ["mm.teach.cos"]),
+    ("plain", {"mm_anim": False, "mm_anim_fallback": "render_failed"}, "static", []),
+    ("plain", {"mm_anim": True, "mm_anim_teach": None}, "anim", []),
+    ("build_up+end", {"mm_anim": False, "mm_anim_fallback": "voice"}, "static", []),
+])
+@pytest.mark.asyncio
+async def test_mm_anim_history_counts_what_a_fallback_video_spoke(svc, narration, declared, drawn, expected):
+    """Fix pass 2026-12-06 (SPEC §8: a teaching line SPOKEN in the last three posts is skipped): a render fallback
+    draws the static frames over the animated narration — teaching line included — and cannot declare
+    `mm_anim_teach`; the history reads what its narration spoke, never what was drawn."""
+    await _mm6_history_video(svc, narration, declared, drawn)
+    assert await svc.mm_anim_spoken_teach(_V26_DAY + timedelta(days=1)) == expected
+
+
+@pytest.mark.parametrize("breakage", ["no_voice_id", "voice_not_ready", "voice_of_another_run", "no_script_output",
+                                      "foreign_words"])
+@pytest.mark.asyncio
+async def test_mm_anim_history_raises_when_a_fallback_narration_does_not_resolve(svc, breakage):
+    """A fallback video whose narration cannot be read back RAISES (the builder then speaks no teaching line today),
+    never "spoke none" — that would allow a repeat."""
+    rid, _out, voice = await _mm6_history_video(svc, "teach", {"mm_anim": False, "mm_anim_fallback": "refused"},
+                                                "static")
+    video = next(a for a in svc.fake.tables[mrs.ASSETS].rows if a.get("kind") == "video" and a["run_id"] == rid)
+    vrow = next(a for a in svc.fake.tables[mrs.ASSETS].rows if a["id"] == voice["id"])
+    if breakage == "no_voice_id":
+        video["metadata"].pop("voice_asset_id")
+    elif breakage == "voice_not_ready":
+        vrow["status"] = "pending_upload"
+    elif breakage == "voice_of_another_run":
+        vrow["run_id"] = str(uuid.uuid4())
+    elif breakage == "no_script_output":
+        next(r for r in svc.fake.tables[mrs.SCRIPTS].rows if r["run_id"] == rid)["output"] = None
+    else:
+        vrow["metadata"] = {"words": _timed(_say("Something", "else", "entirely."))}
+    with pytest.raises(mrs.MarketingRunError, match="mm_anim_spoken_teach"):
+        await svc.mm_anim_spoken_teach(_V26_DAY + timedelta(days=1))
+
+
+@pytest.mark.asyncio
+async def test_mm_anim_history_never_resolves_a_fallback_past_the_third_post(svc):
+    """Review of the fix pass (2026-12-06): only the videos the walk COUNTS are resolved — an older fallback in the
+    same chunk whose narration cannot be read (here: no voice id) is past the third post and never costs today's
+    teaching line."""
+    _hist(svc, 1, "mm.teach.top")
+    _hist(svc, 2, "mm.teach.op")
+    _hist(svc, 3, "mm.teach.net")
+    old = _hist(svc, 4, None)
+    video = next(a for a in svc.fake.tables[mrs.ASSETS].rows if a["run_id"] == old)
+    video["metadata"] = {"mm_anim": False, "mm_anim_fallback": "refused", "build_up": True}   # unresolvable
+    assert await svc.mm_anim_spoken_teach(_HIST_DAY) == ["mm.teach.top", "mm.teach.op", "mm.teach.net"]
+    # the control: the same fallback INSIDE the three still raises (never "spoke none")
+    with pytest.raises(mrs.MarketingRunError, match="names no voice asset"):
+        await svc.mm_anim_spoken_teach(_HIST_DAY - timedelta(days=2))
+
+
+@pytest.mark.asyncio
+async def test_mm_anim_history_raises_on_a_failed_or_truncated_read(svc, monkeypatch):
+    _hist(svc, 1, "mm.teach.cos")
+    bound = (money_map_anim.TEACH_HISTORY_DAYS + 1) * schemas.RUNS_PER_DAY_MAX
+    for i in range(bound + 1):
+        svc.fake.tables[mrs.SCRIPTS].rows.append({"run_id": str(uuid.uuid4()), "run_date": "2026-12-01",
+                                                  "status": "accepted", "template_id": "money_map"})
+    with pytest.raises(mrs.MarketingRunError, match="more than"):
+        await svc.mm_anim_spoken_teach(_HIST_DAY)
+
+    async def boom(*_a, **_k):
+        raise RuntimeError("socket closed")
+
+    monkeypatch.setattr(mrs, "sb_exec", boom)
+    with pytest.raises(mrs.MarketingRunError, match="mm_anim_spoken_teach.scripts failed"):
+        await svc.mm_anim_spoken_teach(_HIST_DAY)
+
+
+@pytest.mark.asyncio
+async def test_mm_anim_history_refuses_a_script_without_a_run_id(svc):
+    svc.fake.tables[mrs.SCRIPTS].rows.append({"run_id": None, "run_date": "2026-12-08", "status": "accepted",
+                                              "template_id": "money_map"})
+    with pytest.raises(mrs.MarketingRunError, match="no run_id"):
+        await svc.mm_anim_spoken_teach(_HIST_DAY)
+
+
+@pytest.mark.asyncio
+async def test_the_listing_carries_the_attempt_markers(svc):
+    """The worker's two attempt markers (`mm_anim_voice_try` / `mm_anim_render_try`, PATCHed before the animated voice
+    ladder / the animation) are NOT server-owned: a worker PATCH writes them, and a RE-CLAIM hands them back on the
+    claimed row's metadata (RunClaimResponse.run.metadata) — where the next attempt reads them and goes straight to
+    today's path."""
+    assert schemas.RUN_META_MM_ANIM_VOICE_TRY not in schemas.SERVER_OWNED_RUN_METADATA
+    assert schemas.RUN_META_MM_ANIM_RENDER_TRY not in schemas.SERVER_OWNED_RUN_METADATA
+    day = date(2026, 9, 17)
+    row, _ = await svc.claim_run(day, worker_version="v6", dry_run=True, now=NOW, claim_nonce=_n(),
+                                 capabilities=tuple(schemas.WORKER_CAPABILITIES))
+    rid = row["id"]
+    await svc.update_run(rid, metadata={schemas.RUN_META_MM_ANIM_VOICE_TRY: 1}, worker=True, claim=_holder(svc, rid))
+    await svc.update_run(rid, metadata={schemas.RUN_META_MM_ANIM_RENDER_TRY: 1}, worker=True, claim=_holder(svc, rid))
+    await svc.update_run(rid, status="failed", last_error="killed", finished=True)
+    re, reason = await svc.claim_run(day, worker_version="v6", dry_run=True, now=NOW, claim_nonce=_n(),
+                                     capabilities=tuple(schemas.WORKER_CAPABILITIES))
+    assert reason == CLAIMED and re["attempts"] == 2
+    assert re["metadata"][schemas.RUN_META_MM_ANIM_VOICE_TRY] == 1
+    assert re["metadata"][schemas.RUN_META_MM_ANIM_RENDER_TRY] == 1
+    claimed = schemas.RunClaimResponse.model_validate({"claimed": True, "reason": reason, "run": re})
+    assert claimed.run.metadata[schemas.RUN_META_MM_ANIM_VOICE_TRY] == 1

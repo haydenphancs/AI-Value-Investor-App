@@ -1411,8 +1411,9 @@ def test_the_worker_readme_maps_every_module_and_names_every_capability(m):
     assert "main.py" in rows and "cards.py" in rows                     # anti-vacuity: the table parses
     declared = ", ".join(f"`{cap}`" for cap in m.BackendClient.WORKER_CAPABILITIES)
     # news-v26 (2026-11-28): nine — `video_v3` appended last; news-v27 (2026-12-04): ten — `build_up_bars` last;
-    # 2026-12-05: eleven — `video_v4` (the entrance and the SFX); then twelve — `video_v5` (the series badge) last
-    assert len(m.BackendClient.WORKER_CAPABILITIES) == 12 and f"({declared}" in rows["main.py"]
+    # 2026-12-05: eleven — `video_v4` (the entrance and the SFX); then twelve — `video_v5` (the series badge);
+    # 2026-12-06: thirteen — `video_v6` (the animated Money Map) last
+    assert len(m.BackendClient.WORKER_CAPABILITIES) == 13 and f"({declared}" in rows["main.py"]
     modules = sorted(p.name for p in _PKG.glob("*.py") if p.name != "__init__.py")
     assert {"look.py", "card_layouts.py", "theme_art.py"} <= set(modules)
     assert [name for name in modules if name not in rows] == []
@@ -1743,9 +1744,12 @@ def test_every_media_stage_fits_its_worst_case_inside_the_start_margin(m):
     # moment the stage may start — must end inside the stale window (review 2026-09-29: the old
     # pin counted neither the calls nor the heartbeat, and promised the 30-min deadline).
     worst = {
-        "voiced": voice.worst_case_seconds(m.UPLOAD_TIMEOUT_SECONDS) + 3 * call,   # list, register, complete
-        # list + (register, complete) for the video AND the post image (drop 1)
-        "rendered": render.worst_case_seconds(m.UPLOAD_TIMEOUT_SECONDS) + 5 * call,
+        # list, register, complete + (2026-12-06, the animated Money Map) the ladder's attempt marker PATCH before it
+        # and its done marker PATCH after it (voice.RUN_META_MM_ANIM_VOICE_TRY / _DONE)
+        "voiced": voice.worst_case_seconds(m.UPLOAD_TIMEOUT_SECONDS) + 5 * call,
+        # list + (register, complete) for the video AND the post image (drop 1) + (2026-12-06) the animation's attempt
+        # marker PATCH before it and its drawn marker PATCH after it (render.RUN_META_MM_ANIM_RENDER_TRY / _DRAWN)
+        "rendered": render.worst_case_seconds(m.UPLOAD_TIMEOUT_SECONDS) + 7 * call,
         "assets_ready": 2 * call,                                                 # read-back, create_posts
         "selected": call,
         # stage_script polls until min(start + SCRIPT_POLL_BUDGET, t0 + DEADLINE - 60), so at the
@@ -2412,6 +2416,22 @@ def test_an_ffmpeg_without_the_push_in_filters_is_not_ready(m, monkeypatch):
     assert not any("lacks filter" in p for p in m.render_readiness(str(_PKG / "assets" / "fonts"))["problems"])
 
 
+def test_an_ffmpeg_without_the_animation_filters_is_ready_and_says_so_apart(m, monkeypatch):
+    """2026-12-06: the filters only the ANIMATED Money Map runs (ANIM_FILTERS) are reported in `anim_problems`, never
+    in `problems` — today's render does not need them, and an animation that cannot run falls back to it."""
+    fonts = str(_PKG / "assets" / "fonts")
+    monkeypatch.setattr(m.shutil, "which", lambda name: f"/usr/bin/{name}")
+    static_only = "\n".join(f" ... {name:<16} V->V       filter" for name in m.RENDER_FILTERS)
+    monkeypatch.setattr(m.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=static_only))
+    out = m.render_readiness(fonts)
+    assert not any("lacks filter" in p for p in out["problems"])
+    (anim,) = out["anim_problems"]
+    assert all(f in anim for f in m.ANIM_FILTERS), anim
+    full = "\n".join(f" ... {name:<16} V->V       filter" for name in (*m.RENDER_FILTERS, *m.ANIM_FILTERS))
+    monkeypatch.setattr(m.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=full))
+    assert m.render_readiness(fonts)["anim_problems"] == []
+
+
 def test_the_render_threads_follow_the_override_then_the_cgroup(monkeypatch):
     from marketing import render as rd
 
@@ -2636,22 +2656,24 @@ def test_every_claim_declares_the_post_image_capability_the_server_accepts(m, mo
     # (2026-12-04): `build_up_bars` (the Money Map build-up) appended LAST — the TENTH
     # (test_news_v27_the_worker_declares_build_up_bars_only_because_it_draws_the_money_map_build_up); 2026-12-05:
     # `video_v4` (the entrance and the SFX) appended — the ELEVENTH (test_video_v4_*); 2026-12-05: `video_v5` (the
-    # series badge) appended LAST — the TWELFTH (test_video_v5_*)
+    # series badge) appended — the TWELFTH (test_video_v5_*); 2026-12-06: `video_v6` (the animated Money Map) appended
+    # LAST — the THIRTEENTH (test_video_v6_*)
     assert m.BackendClient.WORKER_CAPABILITIES == WORKER_CAPABILITIES == (
         "post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature", "post_art", "look_v23",
-        "theme_angles", "video_v3", "build_up_bars", "video_v4", "video_v5")
+        "theme_angles", "video_v3", "build_up_bars", "video_v4", "video_v5", "video_v6")
     be = FakeBackend()
     _wire(m, monkeypatch, be)
     assert m.main() == 0
     (body,) = be.claim_bodies
     assert body["capabilities"] == ["post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature",
                                     "post_art", "look_v23", "theme_angles", "video_v3", "build_up_bars", "video_v4",
-                                    "video_v5"]
+                                    "video_v5", "video_v6"]
     with caplog.at_level(logging.WARNING):
         assert RunClaimRequest.model_validate(body).capabilities == ["build_up_bars", "layout_feature", "layouts_2b",
                                                                      "look_v23", "news_templates", "post_art",
                                                                      "post_image", "theme_angles", "video_v2",
-                                                                     "video_v3", "video_v4", "video_v5"]
+                                                                     "video_v3", "video_v4", "video_v5",
+                                                                     "video_v6"]
     assert not [r for r in caplog.records if "does not know" in r.getMessage()]
 
 
@@ -2675,10 +2697,10 @@ def test_the_worker_declares_layout_feature_only_because_its_cards_draw_the_feat
 
     assert WORKER_CAPABILITY_LAYOUT_FEATURE in m.BackendClient.WORKER_CAPABILITIES
     # appended last when it shipped; `post_art` (workstream C), `look_v23`, `theme_angles`, `video_v3` (news-v26) and
-    # `build_up_bars` (news-v27), `video_v4` and `video_v5` (2026-12-05) came after it
-    assert m.BackendClient.WORKER_CAPABILITIES[-8:] == (WORKER_CAPABILITY_LAYOUT_FEATURE, "post_art", "look_v23",
+    # `build_up_bars` (news-v27), `video_v4` and `video_v5` (2026-12-05) and `video_v6` (2026-12-06) came after it
+    assert m.BackendClient.WORKER_CAPABILITIES[-9:] == (WORKER_CAPABILITY_LAYOUT_FEATURE, "post_art", "look_v23",
                                                         "theme_angles", "video_v3", "build_up_bars", "video_v4",
-                                                        "video_v5")
+                                                        "video_v5", "video_v6")
     assert set(WORKER_LAYOUTS_FEATURE) <= set(cards.SHIPPED_LAYOUTS) == set(news_layouts._LAYOUTS)
     assert not set(WORKER_LAYOUTS_FEATURE) & set(cards.DATA_CARD_LAYOUTS)
 
@@ -2692,8 +2714,9 @@ def test_the_worker_declares_theme_angles_only_because_it_draws_the_ranked_layou
     from app.services.marketing import template_onscreen as tos
     from marketing import cards, news_layouts, theme_art
 
-    # video_v3 (news-v26), then build_up_bars (news-v27) and video_v4 (2026-12-05), after it
-    assert WORKER_CAPABILITY_THEME_ANGLES == "theme_angles" == m.BackendClient.WORKER_CAPABILITIES[-5]
+    # video_v3 (news-v26), then build_up_bars (news-v27), video_v4 / video_v5 (2026-12-05) and video_v6 (2026-12-06),
+    # after it
+    assert WORKER_CAPABILITY_THEME_ANGLES == "theme_angles" == m.BackendClient.WORKER_CAPABILITIES[-6]
     # 2026-11-20: the theme's last three angles draw under the same capability (they ship in the same release)
     assert WORKER_LAYOUTS_THEME == ("ranked", "figures", "ledger", "tally")
     assert all(layout_capabilities(lay) == (WORKER_CAPABILITY_THEME_ANGLES,) for lay in WORKER_LAYOUTS_THEME)
@@ -3325,8 +3348,8 @@ def test_the_worker_declares_post_art_only_because_it_draws_the_art(m):
     from marketing import render as rd
 
     # look_v23, then theme_angles (news-v23 phase 3), video_v3 (news-v26), build_up_bars (news-v27) and video_v4
-    # (2026-12-05), after it
-    assert m.BackendClient.WORKER_CAPABILITIES[-7] == WORKER_CAPABILITY_POST_ART == "post_art"
+    # (2026-12-05), video_v5 (2026-12-05) and video_v6 (2026-12-06), after it
+    assert m.BackendClient.WORKER_CAPABILITIES[-8] == WORKER_CAPABILITY_POST_ART == "post_art"
     assert callable(art.resolve_art) and callable(rd._art_image) and callable(cards.art_tile)
     assert cards.ART_LABEL == tos.ART_LABEL
     assert news_layouts.ART_LAYOUTS == WORKER_LAYOUTS_FEATURE == ("feature",)
@@ -4298,6 +4321,20 @@ def test_the_shared_ffmpeg_budget_keeps_the_stage_inside_its_worst_case():
         fallback_worst = vid.CARD_RENDER_SECONDS + 2 * vid.PROBE_TIMEOUT_SECONDS + left
         assert took + fallback_worst <= one_render
     assert 0 < rd.PUSH_IN_FALLBACK_MIN_SECONDS < vid.RENDER_TIMEOUT_SECONDS
+    # 2026-12-06 (DESIGN §3.4): the ANIMATED Money Map runs on the SAME clock, first — at most ANIM_BUDGET_SECONDS of
+    # it (its plan, probes and encodes inside one absolute deadline); today's static build-up video after a failed
+    # animation gets what it left, and that render's effects fallback what both left: never a second 300 s.
+    assert 0 < rd.ANIM_BUDGET_SECONDS <= vid.RENDER_TIMEOUT_SECONDS / 2
+    # after an animation that used its whole share, the static render's effects fallback still fits its minimum
+    assert vid.RENDER_TIMEOUT_SECONDS - rd.ANIM_BUDGET_SECONDS >= rd.PUSH_IN_FALLBACK_MIN_SECONDS
+    for anim_took in (0.5, 75.0, rd.ANIM_BUDGET_SECONDS):
+        static_left = vid.RENDER_TIMEOUT_SECONDS - anim_took
+        for static_took in (0.5, 30.0, static_left - rd.PUSH_IN_FALLBACK_MIN_SECONDS):
+            static_worst = vid.CARD_RENDER_SECONDS + 2 * vid.PROBE_TIMEOUT_SECONDS + static_took
+            fallback_left = vid.RENDER_TIMEOUT_SECONDS - (anim_took + static_worst)
+            fallback_worst = vid.CARD_RENDER_SECONDS + 2 * vid.PROBE_TIMEOUT_SECONDS + fallback_left
+            assert anim_took + static_worst + fallback_worst <= one_render
+            assert anim_took + static_worst <= one_render     # no effects fallback: the static render alone
 
 
 # ── news-v26 (owner decisions 2026-11-28): `video_v3` — the 13F build-up and the short end card, through the stages ──
@@ -4588,10 +4625,10 @@ def test_the_worker_declares_video_v3_only_because_it_draws_both(m):
     from marketing import cards, video, voice
     from marketing import render as rd
 
-    # the ninth; news-v27's build_up_bars (the tenth) and 2026-12-05's video_v4 / video_v5 (the eleventh / twelfth) after
-    # it
-    assert m.BackendClient.WORKER_CAPABILITIES[-4] == WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
-    assert len(m.BackendClient.WORKER_CAPABILITIES) == 12
+    # the ninth; news-v27's build_up_bars (the tenth), 2026-12-05's video_v4 / video_v5 (the eleventh / twelfth) and
+    # 2026-12-06's video_v6 (the thirteenth) after it
+    assert m.BackendClient.WORKER_CAPABILITIES[-5] == WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
+    assert len(m.BackendClient.WORKER_CAPABILITIES) == 13
     assert set(VIDEO_V3_FEATURES) <= set(cards.VIDEO_FEATURES) and cards.BUILD_UP_SERIES == BUILD_UP_SERIES
     assert {"frame", "end"} <= set(cards.KINDS)
     for fn in (cards.build_up, cards.end_card, cards.narration_plan, video.build_up_timeline, video.end_card_tail,
@@ -4711,9 +4748,10 @@ def test_news_v27_the_worker_declares_build_up_bars_only_because_it_draws_the_mo
     from marketing import cards, news_layouts
 
     caps = m.BackendClient.WORKER_CAPABILITIES
-    assert caps[-3] == WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"   # video_v4 / video_v5 (2026-12-05) after it
+    # video_v4 / video_v5 (2026-12-05) and video_v6 (2026-12-06) after it
+    assert caps[-4] == WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"
     assert caps.index(WORKER_CAPABILITY_VIDEO_V3) < caps.index(WORKER_CAPABILITY_BUILD_UP_BARS)
-    assert len(caps) == 12 <= 16 and len(set(caps)) == len(caps)
+    assert len(caps) == 13 <= 16 and len(set(caps)) == len(caps)
     assert RunClaimRequest.model_validate({"run_date": "2026-12-04", "worker_version": "t", "dry_run": True,
                                            "claim_nonce": "a" * 32, "capabilities": list(caps)}
                                           ).capabilities == sorted(caps)
@@ -4817,7 +4855,7 @@ def test_video_v4_the_worker_declares_it_only_because_it_draws_the_entrance_and_
     from marketing import cards, motion, sfx, video
     from marketing import render as rd
 
-    assert m.BackendClient.WORKER_CAPABILITIES[-2] == WORKER_CAPABILITY_VIDEO_V4 == "video_v4"
+    assert m.BackendClient.WORKER_CAPABILITIES[-3] == WORKER_CAPABILITY_VIDEO_V4 == "video_v4"
     assert set(VIDEO_V4_FEATURES) <= set(cards.LESSON_VIDEO_FEATURES) & set(cards.TEMPLATE_VIDEO_FEATURES)
     assert "amix" in m.RENDER_FILTERS and "tpad" in m.RENDER_FILTERS
     for fn in (rd.write_entrance, motion.bands, motion.frames, sfx.events, sfx.write_bed, video.start_frames):
@@ -4829,13 +4867,45 @@ def test_video_v5_the_worker_declares_it_only_because_it_draws_the_series_badge(
     from app.schemas.marketing import SERIES_BADGES, VIDEO_V5_FEATURES, WORKER_CAPABILITY_VIDEO_V5
     from marketing import cards, look
 
-    assert m.BackendClient.WORKER_CAPABILITIES[-1] == WORKER_CAPABILITY_VIDEO_V5 == "video_v5"
+    assert m.BackendClient.WORKER_CAPABILITIES[-2] == WORKER_CAPABILITY_VIDEO_V5 == "video_v5"
     assert set(VIDEO_V5_FEATURES) <= set(cards.LESSON_VIDEO_FEATURES) & set(cards.TEMPLATE_VIDEO_FEATURES)
     assert cards.SERIES_BADGES == SERIES_BADGES and set(look.SERIES_BADGE_FILLS) == set(SERIES_BADGES)
     for fn in (cards.series_badge, look.draw_series_badge, look.series_badge_box):
         assert callable(fn)
     # the badge is drawn by the video's cards (cards_for_script), so the strings the render declares carry it
     assert "series_badge" in {f.name for f in __import__("dataclasses").fields(cards.CardSpec)}
+
+
+def test_video_v6_the_worker_declares_it_for_the_animated_money_map(m):
+    """2026-12-06 (owner: "Yes, as recommended"): `video_v6` — the animated Money Map (`mm_animated`, the read-back's
+    `mm_anim` block). The THIRTEENTH, appended LAST, inside the claim's 16 bound, ALWAYS declared (a fixed class
+    constant). A template feature only — a lesson never carries it (Money Map only, owner decision a) — so the
+    worker's closed `video_features` reader keeps it on a template read-back and refuses it on a lesson's."""
+    from app.schemas.marketing import (RunClaimRequest, VIDEO_FEATURE_MM_ANIMATED, VIDEO_V6_FEATURES,
+                                       WORKER_CAPABILITY_VIDEO_V6)
+    from marketing import cards
+
+    caps = m.BackendClient.WORKER_CAPABILITIES
+    assert caps[-1] == WORKER_CAPABILITY_VIDEO_V6 == "video_v6" and len(caps) == 13 <= 16
+    assert RunClaimRequest.model_validate({"run_date": "2026-12-06", "worker_version": "t", "dry_run": True,
+                                           "claim_nonce": "a" * 32, "capabilities": list(caps)}
+                                          ).capabilities == sorted(caps)
+    assert cards.VIDEO_V6_FEATURES == VIDEO_V6_FEATURES == (VIDEO_FEATURE_MM_ANIMATED,)
+    assert set(VIDEO_V6_FEATURES) <= set(cards.TEMPLATE_VIDEO_FEATURES)
+    assert not set(VIDEO_V6_FEATURES) & set(cards.LESSON_VIDEO_FEATURES)
+    template = {"authorship": "template", "video_features": ["build_up", "mm_animated", "short_end"]}
+    assert cards.video_features(template) == ("build_up", "mm_animated", "short_end")
+    assert cards.video_features({"authorship": "ai", "video_features": ["mm_animated"]}) == ()
+    # the render stage (step 8): the animation's share of the ONE ffmpeg clock, its attempt marker, its declared
+    # reasons and the filters only it needs — each the server's / video's, pinned equal
+    from app.schemas import marketing as sch
+    from marketing import render as rd
+    from marketing import video as vid
+
+    assert rd.ANIM_BUDGET_SECONDS == 150.0
+    assert rd.RUN_META_MM_ANIM_RENDER_TRY == sch.RUN_META_MM_ANIM_RENDER_TRY
+    assert rd.MM_ANIM_FALLBACK_REASONS == sch.MM_ANIM_FALLBACK_REASONS
+    assert m.ANIM_FILTERS == vid.ANIM_FILTERS and not set(m.ANIM_FILTERS) & set(m.RENDER_FILTERS)
 
 
 def _badge_day(m, monkeypatch, features, badge):

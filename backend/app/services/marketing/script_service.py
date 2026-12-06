@@ -119,6 +119,7 @@ from app.schemas.marketing import (
     VIDEO_FEATURE_BUILD_UP,
     VIDEO_FEATURE_DATA_CARD,
     VIDEO_FEATURE_HOOK_CARD,
+    VIDEO_FEATURE_MM_ANIMATED,
     VIDEO_FEATURE_PUSH_IN,
     VIDEO_FEATURE_SERIES_BADGE,
     VIDEO_FEATURE_SHORT_END,
@@ -139,9 +140,12 @@ from app.schemas.marketing import (
     WORKER_CAPABILITY_VIDEO_V3,
     WORKER_CAPABILITY_VIDEO_V4,
     WORKER_CAPABILITY_VIDEO_V5,
+    WORKER_CAPABILITY_VIDEO_V6,
     VIDEO_V3_FEATURES,
     VIDEO_V4_FEATURES,
     VIDEO_V5_FEATURES,
+    VIDEO_V6_FEATURES,
+    SERIES_BADGES,
     WORKER_LAYOUTS_2B,
     WORKER_LAYOUTS_FEATURE,
     image_post_problem,
@@ -155,6 +159,8 @@ from app.services.marketing import content_pool, post_copy, selection, smart_lin
 # adapter, is imported lazily inside `MarketingScriptService._news_source_fn` and nowhere else.
 from app.services.marketing import company_news_rules as news_rules
 from app.services.marketing import logo_check, news_templates, template_onscreen
+# The animated Money Map (2026-12-06): its pure picker's input shape (`normalize_avoid`, `input_problem`).
+from app.services.marketing import money_map_anim
 # Per-post art (workstream C, 2026-11-16): the art step of a template day (`_attach_art`). Model-free and FMP-free
 # at import (its Claude / Gemini clients load inside its functions).
 from app.services.marketing import post_art
@@ -170,8 +176,10 @@ from app.services.marketing.run_service import (
     MarketingRunNotHeld,
     MarketingRunService,
     MarketingRequestInvalid,
+    MM_ANIM_SERIES,
     build_up_block,
     claim_problem,
+    mm_anim_block,
     data_card_strings,
     end_card_block,
     series_badge_block,
@@ -875,7 +883,12 @@ def worker_video_fields(output: Dict[str, Any], sent: Mapping[str, Any], *,
     the token whole; it renders today's video. `end_card_cta` is VIDEO_DOWNLOAD_CTA on a live day only for a holder
     that declared WORKER_CAPABILITY_VIDEO_V3 (owner 2026-12-03; `end_card_cta`) — any other holder is named the
     CTA it knows. `capabilities` None (no holder known: a preview, a test) reads as the newest holder, as for the
-    features; production always passes the run's own (`run_worker_capabilities`)."""
+    features; production always passes the run's own (`run_worker_capabilities`).
+
+    2026-12-06: `mm_anim` — the ANIMATED Money Map block (`run_service.mm_anim_block` + the money_map badge's current
+    name) — set exactly when `mm_animated` is sent: never to a holder without WORKER_CAPABILITY_VIDEO_V6 (stripped
+    first, WARNING), and only beside the sent `build_up` block, an end card that speaks its store line and the stored
+    picture (else dropped, ERROR); None otherwise."""
     template = output.get("authorship") == TEMPLATE_AUTHORSHIP
     features = list(frozen_video_features(output, template=template, run_id=run_id))
     # the holder knows video_v3 (None: no holder known — a preview or a test — the read-back as stored, the newest)
@@ -904,6 +917,15 @@ def worker_video_fields(output: Dict[str, Any], sent: Mapping[str, Any], *,
                            "without %s (an older worker re-claimed a run a newer one froze)", run_id,
                            WORKER_CAPABILITY_VIDEO_V5, ",".join(stripped))
             features = [f for f in features if f not in VIDEO_V5_FEATURES]
+    # 2026-12-06: the animated Money Map — only a video_v6 holder knows it (same reason); that worker renders today's
+    # build-up video and declares no `mm_anim` key, which registers (run_service `_check_mm_anim_declaration`)
+    if capabilities is not None and WORKER_CAPABILITY_VIDEO_V6 not in capabilities:
+        stripped = [f for f in features if f in VIDEO_V6_FEATURES]
+        if stripped:
+            logger.warning("marketing script run_id=%s: the run's holder did not declare %s — its read-back is sent "
+                           "without %s (an older worker re-claimed a run a newer one froze)", run_id,
+                           WORKER_CAPABILITY_VIDEO_V6, ",".join(stripped))
+            features = [f for f in features if f not in VIDEO_V6_FEATURES]
     series_badge: Optional[Dict[str, str]] = None
     if VIDEO_FEATURE_SERIES_BADGE in features:
         series_badge = series_badge_block(output, run_id)
@@ -961,11 +983,32 @@ def worker_video_fields(output: Dict[str, Any], sent: Mapping[str, Any], *,
                          "one for its day and store state — the worker is not sent it (today's disclaimer card)",
                          run_id)
             features.remove(VIDEO_FEATURE_SHORT_END)
+    mm_anim: Optional[Dict[str, Any]] = None
+    if VIDEO_FEATURE_MM_ANIMATED in features:
+        # 2026-12-06: the animated block travels only beside what it stands on — the build-up block (its frames and
+        # the worker's fallback narration) and the end card's spoken store line (the app line leads into it) — and only
+        # over the very picture it was checked against (`mm_anim_block` re-reads the STORED spec); anything else is
+        # dropped (ERROR: the freeze never stores one) and the worker renders today's build-up video
+        block = mm_anim_block(output)
+        voice = end_card.get("voice") if isinstance(end_card, dict) else None
+        why = ("build_up is not sent" if build_up is None else
+               "the end card is not sent, or speaks no store line" if not (isinstance(voice, str) and voice) else
+               "this read-back's image_spec is not the stored picture" if sent.get("image_spec") != output.get(
+                   "image_spec") else
+               f"the stored block does not re-check ({news_templates.mm_anim_problem(output) or 'store state'})"
+               if block is None else None)
+        if why is not None:
+            logger.error("marketing script run_id=%s: mm_animated is frozen but %s — the worker is not sent it "
+                         "(today's video)", run_id, why)
+            features.remove(VIDEO_FEATURE_MM_ANIMATED)
+        else:
+            mm_anim = {**copy.deepcopy(block), "badge": SERIES_BADGES[MM_ANIM_SERIES][-1]}
     return {"video_features": features, "end_card_cta": end_card_cta(output, video_v3=video_v3),
             "data_card_slot": slot,
             "build_up": dict(build_up) if build_up is not None else None,
             "end_card": dict(end_card) if end_card is not None else None,
-            "series_badge": dict(series_badge) if series_badge is not None else None}
+            "series_badge": dict(series_badge) if series_badge is not None else None,
+            "mm_anim": mm_anim}
 
 
 def _output_day(output: Any) -> Optional[date]:
@@ -1440,7 +1483,11 @@ def freeze_video_features(output: Dict[str, Any], *, switch: Iterable[str], hold
     WARNING; a Money Map's `switch` was cut for a holder without build_up_bars by `_holder_video_features`); beside it `push_in` is left out (a zoomed frame 1 then an
     unzoomed frame 2 would make every row jump) and so is `data_card` (a build-up draws no text card to replace),
     each with an INFO. `short_end` applies to every video, both kinds (owner: "Every video (Recommended)"); its
-    block is written by `_frozen_output` beside it."""
+    block is written by `_frozen_output` beside it.
+
+    2026-12-06 (owner: "Yes, as recommended"): `mm_animated` — the ANIMATED Money Map — is frozen only under
+    `mm_animated_freeze_problem` (a Money Map, beside `build_up` and `short_end`, a LIVE store state, a stored block that
+    re-checks); any other is left out with an INFO naming why (a refused animation is a content outcome)."""
     if isinstance(switch, (str, bytes)):
         raise ValueError("switch is a collection of video feature names, not one string")
     wanted = frozenset(f for f in switch if isinstance(f, str) and f in VIDEO_FEATURES)
@@ -1488,7 +1535,38 @@ def freeze_video_features(output: Dict[str, Any], *, switch: Iterable[str], hold
         logger.info("marketing script run_id=%s: MARKETING_VIDEO_FEATURES lists series_badge — %r has no series name",
                     run_id, str(series_badge_id(output))[:40])
         features.remove(VIDEO_FEATURE_SERIES_BADGE)
+    if VIDEO_FEATURE_MM_ANIMATED in features:
+        why = mm_animated_freeze_problem(output, features)
+        if why is not None:
+            # a refused animation is a content outcome (INFO, never ERROR): the day keeps today's build-up video
+            logger.info("marketing script run_id=%s: mm_anim not frozen: %s — today's video", run_id, why)
+            features.remove(VIDEO_FEATURE_MM_ANIMATED)
     return features
+
+
+def mm_animated_freeze_problem(output: Any, features: Collection[str]) -> Optional[str]:
+    """Why the ANIMATED Money Map (`mm_animated`, 2026-12-06) cannot be frozen beside `features` (the rest of this
+    freeze's decision), or None — the write-time conditions of DESIGN §1 this pure step can see: (1) a template Money Map
+    (owner decision (a): never another series, never a lesson); (2) `build_up` frozen beside it (its block is the
+    animation's frames and the worker's fallback narration); (3) `short_end` frozen beside it (the app line leads into
+    the store line; `_frozen_output` checks the written end card carries one); (7) a LIVE store state (the app line is an
+    availability claim — owner 2026-12-06 with the "Download" line of 2026-12-03); (4) a stored `video_mm_anim` block
+    that re-checks (`run_service.mm_anim_block`). (5) the switch and (6) the holder's video_v6 are decided before this
+    (`_holder_video_features`). Pure; never raises for a dict output."""
+    if not isinstance(output, dict) or output.get("authorship") != TEMPLATE_AUTHORSHIP:
+        return "not a template"
+    if output.get("series") != MM_ANIM_SERIES:
+        return f"a {str(output.get('series'))[:40]} video is never animated (Money Map only)"
+    if VIDEO_FEATURE_BUILD_UP not in features:
+        return "build_up is not frozen beside it"
+    if VIDEO_FEATURE_SHORT_END not in features:
+        return "short_end is not frozen beside it"
+    state = post_copy.normalize_store_state(output.get("store_state"))
+    if state != post_copy.STORE_LIVE:
+        return f"store state {state}"
+    if mm_anim_block(output) is None:
+        return f"no animated block that re-checks ({news_templates.mm_anim_problem(output)})"
+    return None
 
 
 # ── Batch 3 (2026-10-20, owner decision 2 of 2026-10-15): the run's frozen EXTRA video posts ──────────────
@@ -2587,6 +2665,11 @@ class MarketingScriptService:
         week_backups = (theme_week_fallbacks(theme_rows, run_date, lane, run_id=run_id)
                         if theme_rows is not None
                         and selection.theme_is_fallback(run_date, main_lane=lane == RUN_LANE_MAIN) else [])
+        # 2026-12-06 (the animated Money Map): its build input — read only while the switch lists mm_animated AND the
+        # day's chain holds the Money Map, so every other build reads exactly what it always did (and composes without
+        # it, byte for byte)
+        mm_anim = (await self._mm_anim_input(run_id, run_date)
+                   if MM_ANIM_SERIES in chain and VIDEO_FEATURE_MM_ANIMATED in video_features_setting() else None)
         # The chain's terminal: a spotlight day and a replacement run (migration 215, either lane) end in the SKIP — the
         # `nothing_qualified` row — never the lesson; a day's own MAIN run ends in the lesson, exactly as before.
         skip_terminal = lane == RUN_LANE_SPOTLIGHT or replacement >= 1
@@ -2698,7 +2781,7 @@ class MarketingScriptService:
                     store_state=store_state, allow_x_url=allow_x_url, image_posts=image_posts,
                     deadline=deadline, news=news, refused=refused, excluded=excluded, avoid_leads=avoid_leads,
                     first_line_prefix=first_line_prefix, art_holder=art_holder, picture_outlets=picture_outlets,
-                    replaced_leads=replaced_leads)
+                    replaced_leads=replaced_leads, mm_anim=mm_anim if series == MM_ANIM_SERIES else None)
                 if built is None:
                     # Only a TEMPLATE refusal reaches the source's refusal memo; a cross-lane exclusion never does
                     # (the memo would hold back a Money Map for 28 days, a stake for its fingerprint's life).
@@ -2846,6 +2929,28 @@ class MarketingScriptService:
                     "lane already drew today: refs=%s lead companies=%s", replacement, run_id, run_date, lane,
                     sorted(refs)[:10], sorted(leads)[:20])
         return leads, refs
+
+    async def _mm_anim_input(self, run_id: str, run_date: date) -> Dict[str, Any]:
+        """The ANIMATED Money Map's build input (2026-12-06; `news_templates.compose(mm_anim=...)`, frozen as
+        `mm_anim_input`): {"teach": True, "avoid": the teaching lines the last three Money Map videos spoke, sorted and
+        unique} (`runs.mm_anim_spoken_teach`, this run excluded). The teaching line is optional, so a history that
+        cannot be read costs ONLY the teaching line — WARNING, {"teach": False, "avoid": []} — never the day (unlike the
+        build's other ledger reads, which raise). Never raises but for a cancellation."""
+        try:
+            spoken = await self.runs.mm_anim_spoken_teach(run_date, exclude_run_id=run_id)
+            avoid = money_map_anim.normalize_avoid(spoken)
+            problem = money_map_anim.input_problem({"teach": True, "avoid": avoid})
+            if problem is not None:
+                raise MarketingRunError(f"the history does not read back as an input ({problem})")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 — an optional teaching line never costs the day
+            logger.warning("marketing mm_anim: teach history unreadable run_id=%s run_date=%s (%s: %s) — no teaching "
+                           "line today", run_id, run_date, type(e).__name__, e)
+            return {"teach": False, "avoid": []}
+        logger.info("marketing mm_anim: teach history run_id=%s run_date=%s avoid=%s", run_id, run_date,
+                    ",".join(avoid) or "-")
+        return {"teach": True, "avoid": avoid}
 
     async def _theme_ledger(self, run: Dict[str, Any], run_date: date, lane: str) -> List[Dict[str, Any]]:
         """The theme scripts of BOTH lanes dated [run_date − THEME_HISTORY_DAYS, run_date] — through run_date + 1 for a
@@ -3014,6 +3119,7 @@ class MarketingScriptService:
         deadline: float, news: Any, refused: List[str], excluded: List[str], avoid_leads: FrozenSet[str],
         first_line_prefix: bool = False, art_holder: Optional[Dict[str, Any]] = None,
         picture_outlets: Optional[Sequence[str]] = None, replaced_leads: FrozenSet[str] = frozenset(),
+        mm_anim: Optional[Mapping[str, Any]] = None,
     ) -> Optional[Tuple[Dict[str, Any], Dict[str, Any], str]]:
         """(output, fact sheet, ledger key) of ONE candidate record, as stored — or None, its refusal code
         appended to `refused` (logged). Never raises but for a cancellation: a candidate the template
@@ -3040,7 +3146,11 @@ class MarketingScriptService:
         (day, lane) already drew (`replaced_lead_keys`). A candidate that composes and passes its first re-check but
         whose lead is one of them is EXCLUDED with REPLACED_COMPANY — checked BEFORE `avoid_leads` (a spotlight
         replacement's replaced lead is in both: it is named as the replaced company), never a refusal, never
-        reported to the refusal memo."""
+        reported to the refusal memo.
+
+        `mm_anim` (2026-12-06, a Money Map only, None otherwise and whenever the switch does not list mm_animated): the
+        animated narration's build input (`_mm_anim_input`) — `compose` freezes it into the output (`mm_anim_input`) and
+        both re-checks re-compose from it."""
         run_id = str(run["id"])
         try:
             if getattr(rec, "series", None) != series:
@@ -3082,7 +3192,8 @@ class MarketingScriptService:
             sheet = json.loads(json.dumps(sheet, allow_nan=False))
             ref = news_rules.ledger_key(rec)
             out = news_templates.compose(rec, run_date=run_date, store_state=store_state, allow_x_url=allow_x_url,
-                                         first_line_prefix=first_line_prefix, picture_outlets=picture_outlets)
+                                         first_line_prefix=first_line_prefix, picture_outlets=picture_outlets,
+                                         **({"mm_anim": mm_anim} if mm_anim is not None else {}))
         except asyncio.CancelledError:
             raise
         except news_templates.NewsTemplateRefused as e:
@@ -4259,6 +4370,17 @@ class MarketingScriptService:
                 stored[VIDEO_FEATURES_KEY] = [f for f in features if f != VIDEO_FEATURE_SHORT_END]
                 if not stored[VIDEO_FEATURES_KEY]:
                     stored.pop(VIDEO_FEATURES_KEY)
+        # 2026-12-06: the animated Money Map's app line leads into the end card's spoken store line — frozen only when
+        # the end card WRITTEN above carries one (`mm_animated_freeze_problem` saw short_end; a failed end card dropped
+        # it, and a store state without a voice line speaks none)
+        frozen = stored.get(VIDEO_FEATURES_KEY) or []
+        end_voice = (stored.get(END_CARD_KEY) or {}).get("voice") if isinstance(stored.get(END_CARD_KEY), dict) else None
+        if VIDEO_FEATURE_MM_ANIMATED in frozen and not (isinstance(end_voice, str) and end_voice):
+            logger.info("marketing script run_id=%s generation=%s: mm_anim not frozen: the end card speaks no store "
+                        "line — today's video", run_id, gen_id)
+            stored[VIDEO_FEATURES_KEY] = [f for f in frozen if f != VIDEO_FEATURE_MM_ANIMATED]
+            if not stored[VIDEO_FEATURES_KEY]:
+                stored.pop(VIDEO_FEATURES_KEY)
         stored.pop(EXTRA_FORMATS_KEY, None)   # this freeze's own decision, never a copied one
         stored.pop(VIDEO_POSTS_KEY, None)
         extra_platforms = video_extra_platforms_setting()
@@ -4344,6 +4466,14 @@ class MarketingScriptService:
                            "video_v5 marketing worker)", ",".join(v5), run_id,
                            str(run.get("worker_version") or "")[:64], WORKER_CAPABILITY_VIDEO_V5)
             can = tuple(f for f in can if f not in VIDEO_V5_FEATURES)
+        v6 = [f for f in can if f in VIDEO_V6_FEATURES]
+        if v6 and WORKER_CAPABILITY_VIDEO_V6 not in declared:
+            # 2026-12-06: the animated Money Map is drawn only by a worker that declared video_v6
+            logger.warning("marketing script: MARKETING_VIDEO_FEATURES lists %s, but the worker holding run_id=%s "
+                           "(worker_version=%r) did not declare %r on its claim — none of them this run, today's video "
+                           "(deploy the video_v6 marketing worker)", ",".join(v6), run_id,
+                           str(run.get("worker_version") or "")[:64], WORKER_CAPABILITY_VIDEO_V6)
+            can = tuple(f for f in can if f not in VIDEO_V6_FEATURES)
         if VIDEO_FEATURE_BUILD_UP in can:
             missing = [c for c in (WORKER_CAPABILITY_NEWS_TEMPLATES, WORKER_CAPABILITY_LOOK_V23) if c not in declared]
             if missing:

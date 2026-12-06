@@ -31,6 +31,7 @@ drawn in the brand colour, the others in white, all with a dark outline:
 from __future__ import annotations
 
 import logging
+import math
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -334,3 +335,170 @@ def timeline_bounds(words: Sequence[Dict]) -> Tuple[float, float]:
     if not words:
         return 0.0, 0.0
     return float(words[0]["s"]), float(words[-1]["e"])
+
+
+# ── the animated Money Map's captions (`mm_animated`, 2026-12-06; SPEC §9) ─────────────────────────────────────────
+#
+# ONLY the animated Money Map layout uses what follows; `phrases`, `events`, `build_ass` and SAFE_WIDTH above are
+# untouched, so every other video's .ass file is byte-identical (tests/test_marketing_anim_video.py pins it). Ported
+# from the approved mock (`series_a.py` `Captions`):
+#
+# * a NARROWER box, x 160-920 (ANIM_SAFE_WIDTH 760 px, centred on POS like the wide box): the animation draws a right
+#   rail of panels that a 920 px caption ran into (round 1 measured ink at x 104-979);
+# * PHRASE-AWARE chunking: per narrated line, the break points of least cost (`_anim_cost`) — a chunk may squeeze to
+#   ANIM_MIN_SCALE (0.80) rather than strand one word; a chunk never ends on as / in / net / of / the (ANIM_NEVER_END,
+#   the brief's hard rule) and avoids ending on another function word, inside a fixed pair (ANIM_PAIRS) or between a
+#   figure and its scale word; a punctuation end is preferred; 2-4 words preferred, 5-6 allowed.
+# A chunk wider than ANIM_SAFE_WIDTH / ANIM_MIN_SCALE is never formed — except ONE word, which has no other way to be
+# shown: it is shrunk like a long word in `events` (floor 40 %).
+
+#: The animated layout's caption box: x 160-920 (760 px), its centre the wide box's (POS[0] = 540).
+ANIM_CAPTION_X = (160, 920)
+ANIM_SAFE_WIDTH = ANIM_CAPTION_X[1] - ANIM_CAPTION_X[0]
+#: The narrowest a chunk is squeezed (`\fscx`) rather than strand a word (measured minimum on the mock: 0.809).
+ANIM_MIN_SCALE = 0.80
+#: The longest chunk the least-cost search considers.
+ANIM_MAX_CHUNK_WORDS = 6
+#: Never the last word of a chunk (unless it carries punctuation): SPEC §9's hard rule.
+ANIM_NEVER_END = frozenset({"as", "in", "net", "of", "the"})
+#: Discouraged as a chunk's last word (the mock's list).
+ANIM_SOFT_NO_END = frozenset({
+    "a", "an", "the", "of", "to", "and", "or", "for", "in", "on", "at", "by", "with", "from", "as", "is", "was",
+    "were", "you", "its", "their", "net", "gross", "operating", "app", "per", "how", "up",
+    "every", "so", "after", "less", "often", "cost", "costs",
+})
+#: Fixed pairs a chunk avoids splitting (read as they are spoken, punctuation stripped, lower-cased).
+ANIM_PAIRS = frozenset({
+    ("net", "income"), ("net", "loss"), ("gross", "profit"), ("operating", "profit"), ("operating", "expenses"),
+    ("app", "store"), ("bottom", "line"), ("top", "line"), ("cost", "of"), ("of", "sales"), ("brought", "in"),
+    ("look", "up"), ("other", "items"), ("makes", "money"),
+})
+#: The search's cost per chunk length (the mock's table).
+_ANIM_LENGTH_COST = {1: 60.0, 2: 6.0, 3: 0.0, 4: 0.0, 5: 4.0, 6: 9.0}
+_ANIM_PUNCT_END = re.compile(r"[.,:;?!]$")
+
+
+def _anim_core(word: str) -> str:
+    return sanitize(word).strip(".,:;?!\"'").lower()
+
+
+def _anim_cost(line: Sequence[Dict], i: int, j: int, width: float) -> float:
+    """The cost of showing words line[i:j] as one chunk of `width` px (the mock's `Captions.cost`, plus the wide box's
+    "a share" / "per share" figure pairs through `_binds_forward`)."""
+    seg = line[i:j]
+    last = sanitize(str(seg[-1]["w"]))
+    cost = 10.0 + _ANIM_LENGTH_COST[len(seg)]
+    if width > ANIM_SAFE_WIDTH:
+        cost += 12 + 100 * (width / ANIM_SAFE_WIDTH - 1)
+    if j < len(line):
+        nxt = sanitize(str(line[j]["w"]))
+        end_punct = bool(_ANIM_PUNCT_END.search(last))
+        if end_punct:
+            cost -= 8
+        if _anim_core(last) in ANIM_NEVER_END and not end_punct:
+            cost += 400
+        elif _anim_core(last) in ANIM_SOFT_NO_END and not end_punct:
+            cost += 40
+        if (_anim_core(last), _anim_core(nxt)) in ANIM_PAIRS and not end_punct:
+            cost += 90
+        if _binds_forward(seg[-1], line[j:j + 2]):
+            cost += 200
+    return cost
+
+
+def phrases_anim(words: Sequence[Dict], measure: Callable[[str], float] = _heuristic_width) -> List[List[Dict]]:
+    """The animated layout's chunks: per narrated line, the least-cost split (`_anim_cost`). Deterministic; a chunk
+    never crosses a narrated line; a chunk wider than ANIM_SAFE_WIDTH / ANIM_MIN_SCALE is only ever ONE word."""
+    out: List[List[Dict]] = []
+    lines: List[List[Dict]] = []
+    for w in words:
+        if lines and lines[-1][-1].get("line") == w.get("line"):
+            lines[-1].append(w)
+        else:
+            lines.append([w])
+    widest = ANIM_SAFE_WIDTH / ANIM_MIN_SCALE
+    for line in lines:
+        n = len(line)
+        best: List[Tuple[float, int]] = [(0.0, -1)] + [(math.inf, -1)] * n
+        for j in range(1, n + 1):
+            for i in range(max(0, j - ANIM_MAX_CHUNK_WORDS), j):
+                if best[i][0] == math.inf:
+                    continue
+                width = measure(" ".join(sanitize(str(x["w"])) for x in line[i:j]))
+                if width > widest and j - i > 1:
+                    continue
+                cost = best[i][0] + _anim_cost(line, i, j, width)
+                if cost < best[j][0]:
+                    best[j] = (cost, i)
+        cuts: List[Tuple[int, int]] = []
+        j = n
+        while j > 0:
+            i = best[j][1]
+            cuts.append((i, j))
+            j = i
+        out.extend(line[i:j] for i, j in reversed(cuts))
+    return out
+
+
+def anim_scale(width: float) -> int:
+    """The `\\fscx` percentage that fits a chunk of `width` px into ANIM_SAFE_WIDTH (100 when it fits; floor 40)."""
+    return 100 if width <= ANIM_SAFE_WIDTH else max(int(100 * ANIM_SAFE_WIDTH / width), 40)
+
+
+def events_anim(words: Sequence[Dict], measure: Callable[[str], float] = _heuristic_width) -> List[Event]:
+    """`events` over `phrases_anim`'s chunks, each squeezed into ANIM_SAFE_WIDTH (the same word windows, the same
+    highlight, the same position)."""
+    groups = phrases_anim(words, measure)
+    evs: List[Event] = []
+    for gi, group in enumerate(groups):
+        texts = [sanitize(str(x["w"])) for x in group]
+        nxt_start = groups[gi + 1][0]["s"] if gi + 1 < len(groups) else None
+        phrase_end = group[-1]["e"] + PHRASE_TAIL_SECONDS
+        if nxt_start is not None:
+            phrase_end = min(phrase_end, nxt_start)
+        phrase_end = max(phrase_end, group[-1]["e"])
+        scale = anim_scale(measure(" ".join(texts)))
+        pending_start: Optional[float] = None
+        for i, w in enumerate(group):
+            start = w["s"] if pending_start is None else pending_start
+            end = group[i + 1]["s"] if i + 1 < len(group) else phrase_end
+            if end - start < MIN_EVENT_SECONDS and i + 1 < len(group):
+                pending_start = start
+                continue
+            pending_start = None
+            body = " ".join(f"{{\\c{HIGHLIGHT_C}}}{t}{{\\c{WHITE_C}}}" if j == i else t
+                            for j, t in enumerate(texts))
+            prefix = f"{{\\an5\\pos({POS[0]},{POS[1]})" + (f"\\fscx{scale}" if scale != 100 else "") + "}"
+            evs.append(Event(start, max(end, start + 0.01), prefix + body))
+    return evs
+
+
+def _ass_text(evs: Sequence[Event], margin_lr: int) -> str:
+    """An .ass file over `evs` with the Caption style's side margins `margin_lr` (the text is placed by `\\pos`, so
+    the margins only document the box). `_ass_text(evs, 80)` is `build_ass`'s file, byte for byte (tested)."""
+    header = "\n".join([
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        f"PlayResX: {PLAY_RES[0]}",
+        f"PlayResY: {PLAY_RES[1]}",
+        "WrapStyle: 2",
+        "ScaledBorderAndShadow: yes",
+        "YCbCr Matrix: None",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+        "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
+        "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        f"Style: Caption,{FONT_NAME},{FONT_SIZE},{WHITE},{WHITE},{OUTLINE_COLOUR},{SHADOW_COLOUR},"
+        f"-1,0,0,0,100,100,0,0,1,{OUTLINE},0,5,{margin_lr},{margin_lr},0,1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ])
+    lines = [f"Dialogue: 0,{ts(e.start)},{ts(e.end)},Caption,,0,0,0,,{e.text}" for e in quantize(evs)]
+    return header + "\n" + "\n".join(lines) + "\n"
+
+
+def build_ass_anim(words: Sequence[Dict], measure: Callable[[str], float] = _heuristic_width) -> str:
+    """The animated Money Map's .ass file: `events_anim` in the 160-920 box (side margins ANIM_CAPTION_X[0])."""
+    return _ass_text(events_anim(words, measure), ANIM_CAPTION_X[0])

@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 from datetime import date
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
@@ -290,12 +291,20 @@ WORKER_CAPABILITY_VIDEO_V4 = "video_v4"
 #: VIDEO_V5_FEATURES — the SERIES BADGE (the read-back's `series_badge` block: a code-owned series name, SERIES_BADGES,
 #: in a pill beside the brand word on every video card, still from frame 0). The TWELFTH, appended LAST; never required.
 WORKER_CAPABILITY_VIDEO_V5 = "video_v5"
+#: "video_v6" (2026-12-06 — owner: "Yes, as recommended", the animated Money Map "Series A"): this worker draws
+#: VIDEO_V6_FEATURES — the ANIMATED Money Map (the read-back's `mm_anim` block: the build-up's panels animated in, the
+#: faceless Clerk + bills, the app scene with SAMPLE data only), falling back to today's static build-up video with a
+#: declared reason (MM_ANIM_FALLBACK_REASONS) on any failure. The THIRTEENTH, appended LAST (the claim takes 16); a web
+#: names `mm_animated` only to a holder declaring it (`script_service._holder_video_features` / `worker_video_fields`
+#: strip it otherwise). NEVER required.
+WORKER_CAPABILITY_VIDEO_V6 = "video_v6"
 WORKER_CAPABILITIES: Tuple[str, ...] = (WORKER_CAPABILITY_POST_IMAGE, WORKER_CAPABILITY_NEWS_TEMPLATES,
                                         WORKER_CAPABILITY_LAYOUTS_2B, WORKER_CAPABILITY_VIDEO_V2,
                                         WORKER_CAPABILITY_LAYOUT_FEATURE, WORKER_CAPABILITY_POST_ART,
                                         WORKER_CAPABILITY_LOOK_V23, WORKER_CAPABILITY_THEME_ANGLES,
                                         WORKER_CAPABILITY_VIDEO_V3, WORKER_CAPABILITY_BUILD_UP_BARS,
-                                        WORKER_CAPABILITY_VIDEO_V4, WORKER_CAPABILITY_VIDEO_V5)
+                                        WORKER_CAPABILITY_VIDEO_V4, WORKER_CAPABILITY_VIDEO_V5,
+                                        WORKER_CAPABILITY_VIDEO_V6)
 #: The template image layouts only a WORKER_CAPABILITY_LAYOUTS_2B worker draws (template_onscreen.LAYOUTS
 #: members; pinned ⊆ template_onscreen.SHIPPED_LAYOUTS and the worker's cards.SHIPPED_LAYOUTS by the tests).
 WORKER_LAYOUTS_2B: Tuple[str, ...] = ("pair", "grid")
@@ -658,22 +667,32 @@ VIDEO_FEATURE_SFX = "sfx"
 #:               "Caydex"), the series' accent colour, on every card but a brand card, still from frame 0 — no episode
 #:               number. Allowed on screen, never required: a video whose cards cannot all fit it draws none.
 VIDEO_FEATURE_SERIES_BADGE = "series_badge"
+#:   mm_animated — (2026-12-06, owner: "Yes, as recommended") a MONEY MAP video only (never a lesson, never another
+#:               series): the build-up animated — its panels drawn in line by line over the `mm_anim` block's
+#:               narration (tight 0.25 s gaps, an optional teaching line, the app line on a LIVE day only), the
+#:               faceless Clerk + bills, the app scene (SAMPLE data, "Not investment advice"); its three checkpoint
+#:               frames equal the static build-up's frames 1-3. Frozen only beside `build_up` + `short_end` with a
+#:               valid `video_mm_anim` block and a holder declaring video_v6; a worker that cannot animate renders
+#:               today's build-up video and declares why (ASSET_METADATA_MM_ANIM_FALLBACK).
+VIDEO_FEATURE_MM_ANIMATED = "mm_animated"
 VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN,
                                    VIDEO_FEATURE_BUILD_UP, VIDEO_FEATURE_SHORT_END, VIDEO_FEATURE_ENTRANCE,
-                                   VIDEO_FEATURE_SFX, VIDEO_FEATURE_SERIES_BADGE)
+                                   VIDEO_FEATURE_SFX, VIDEO_FEATURE_SERIES_BADGE, VIDEO_FEATURE_MM_ANIMATED)
 #: Which features a script of each kind may carry: a template already opens on its code-owned opening
 #: card (so no hook card), and only a template has an `image_spec` to draw as a data card, or a list cover to build up.
 LESSON_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_SHORT_END,
                                           VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX, VIDEO_FEATURE_SERIES_BADGE)
 TEMPLATE_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_BUILD_UP,
                                             VIDEO_FEATURE_SHORT_END, VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX,
-                                            VIDEO_FEATURE_SERIES_BADGE)
+                                            VIDEO_FEATURE_SERIES_BADGE, VIDEO_FEATURE_MM_ANIMATED)
 #: The features only a WORKER_CAPABILITY_VIDEO_V3 holder draws (news-v26).
 VIDEO_V3_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_BUILD_UP, VIDEO_FEATURE_SHORT_END)
 #: The features only a WORKER_CAPABILITY_VIDEO_V4 holder draws (2026-12-05).
 VIDEO_V4_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX)
 #: The features only a WORKER_CAPABILITY_VIDEO_V5 holder draws (2026-12-05: the series badge).
 VIDEO_V5_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_SERIES_BADGE,)
+#: The features only a WORKER_CAPABILITY_VIDEO_V6 holder draws (2026-12-06: the animated Money Map).
+VIDEO_V6_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_MM_ANIMATED,)
 #: The SERIES BADGE's names (owner 2026-12-05, "series names and badges: yes, do what you need to do"; the plan's
 #: names, three corrected so they never mislead — §12.29): keyed by the news series id of a template or the lesson
 #: template id, each a tuple whose LAST entry is the one drawn now. APPEND-ONLY per id: a rename appends, so a run
@@ -734,6 +753,42 @@ ASSET_METADATA_BUILD_UP = "build_up"
 ASSET_METADATA_BUILD_UP_FALLBACK = "build_up_fallback"
 ASSET_METADATA_END_LINE = "end_line"
 BUILD_UP_FALLBACK_REASONS: Tuple[str, ...] = ("missing_glyphs", "no_fit")
+#: 2026-12-06 (the animated Money Map, VIDEO_FEATURE_MM_ANIMATED): what a VIDEO asset declares about the animation,
+#: each optional (absent = not drawn — every video before it, and every video of a holder without video_v6):
+#: `mm_anim` (a bool) — True: the animation was drawn; False: its narration or render fell back to today's video, and
+#: `mm_anim_fallback` (one of MM_ANIM_FALLBACK_REASONS, present exactly when `mm_anim` is False) says why — `voice`
+#: (the voice stage gave today's narration: too long, a failed ladder or a re-claim; its own log line says which),
+#: `refused` (the animator refused its input), `render_failed`, `timeout`, `oom`, `loudness`, `interrupted` (a
+#: re-claim found the render's attempt marker); `mm_anim_teach` (only with True: the teaching line's lexicon id the
+#: narration spoke, or null); `mm_anim_stats` (only with True: ≤ MM_ANIM_STATS_MAX scalar values, e.g. render
+#: seconds). Shape only here; WHEN each is required is decided against the narration (`run_service`, 422).
+ASSET_METADATA_MM_ANIM = "mm_anim"
+ASSET_METADATA_MM_ANIM_FALLBACK = "mm_anim_fallback"
+ASSET_METADATA_MM_ANIM_TEACH = "mm_anim_teach"
+ASSET_METADATA_MM_ANIM_STATS = "mm_anim_stats"
+MM_ANIM_FALLBACK_REASONS: Tuple[str, ...] = ("voice", "refused", "render_failed", "timeout", "oom", "loudness",
+                                             "interrupted")
+MM_ANIM_TEACH_MAX_CHARS = 40
+#: A teaching line's id: one of `money_map_anim.TEACH_ORDER` (the `mm.teach.*` lines and the two reused lexicon ids).
+MM_ANIM_TEACH_RE = re.compile(r"^mm\.(teach\.[a-z0-9]+|l3\.none|p\.gross)$")
+MM_ANIM_STATS_MAX = 12
+#: `output.video_mm_anim` — the animated Money Map's frozen block, composed by `news_templates` (and compared by
+#: `revalidate`): {"variants": [{"teach", "hook", "video_script", "rows", "ring"} ×1-2], "ghost": [bool]}. Sent as the
+#: read-back's `mm_anim` (with the badge) only while `mm_animated` is frozen and the holder declares video_v6.
+MM_ANIM_KEY = "video_mm_anim"
+#: `output.mm_anim_input` — the INPUT `compose` was given ({"teach": bool, "avoid": [teach ids]}), stored so
+#: `revalidate` recomposes the same block; never compared (an input, like `first_line_prefix_on`).
+MM_ANIM_INPUT_KEY = "mm_anim_input"
+#: Run-metadata keys the WORKER writes (never SERVER_OWNED_RUN_METADATA): the claim's `attempts` PATCHed BEFORE the
+#: animated narration's Kokoro ladder / the animation's render; a re-claim that finds one goes straight to today's path
+#: (a process death during either costs that attempt only).
+RUN_META_MM_ANIM_VOICE_TRY = "mm_anim_voice_try"
+RUN_META_MM_ANIM_RENDER_TRY = "mm_anim_render_try"
+#: … and the same `attempts` PATCHed AFTER the ladder accepted a narration / the animation was drawn (fix pass
+#: 2026-12-06, diagnostics only): a re-claim that finds the marker WITH its "done" twin of the same attempt knows that
+#: attempt finished the work and lost it later (an upload, a registration refusal) — not a crash inside it.
+RUN_META_MM_ANIM_VOICE_DONE = "mm_anim_voice_done"
+RUN_META_MM_ANIM_RENDER_DRAWN = "mm_anim_render_drawn"
 
 
 def validate_onscreen_text(entries: Any) -> None:
@@ -1094,7 +1149,51 @@ class AssetRegisterRequest(BaseModel):
                                  f"{BUILD_UP_FALLBACK_REASONS}")
             if reason is not None and self.metadata.get(ASSET_METADATA_BUILD_UP) is not True:
                 raise ValueError(f"metadata.{ASSET_METADATA_BUILD_UP_FALLBACK} explains a build-up video only")
+        _validate_mm_anim_metadata(self.kind, self.metadata)
         return self
+
+
+def _validate_mm_anim_metadata(kind: str, metadata: Dict[str, Any]) -> None:
+    """2026-12-06: the animated Money Map's declarations on an asset (ASSET_METADATA_MM_ANIM*) — SHAPE only: on a
+    video only; `mm_anim` a bool; `mm_anim_fallback` one of MM_ANIM_FALLBACK_REASONS, present exactly when `mm_anim` is
+    False; `mm_anim_teach` (null or a teaching-line id) and `mm_anim_stats` (≤ MM_ANIM_STATS_MAX scalar values) only
+    with `mm_anim` True. Whether they match the narration and the frozen features is `run_service`'s 422."""
+    keys = (ASSET_METADATA_MM_ANIM, ASSET_METADATA_MM_ANIM_FALLBACK, ASSET_METADATA_MM_ANIM_TEACH,
+            ASSET_METADATA_MM_ANIM_STATS)
+    present = [k for k in keys if k in metadata]
+    if not present:
+        return
+    if kind != "video":
+        raise ValueError(f"only a video carries metadata.{present[0]}")
+    if ASSET_METADATA_MM_ANIM not in metadata:
+        raise ValueError(f"metadata.{present[0]} needs metadata.{ASSET_METADATA_MM_ANIM}")
+    drawn = metadata[ASSET_METADATA_MM_ANIM]
+    if not isinstance(drawn, bool):
+        raise ValueError(f"metadata.{ASSET_METADATA_MM_ANIM} must be a bool")
+    if drawn:
+        if ASSET_METADATA_MM_ANIM_FALLBACK in metadata:
+            raise ValueError(f"metadata.{ASSET_METADATA_MM_ANIM_FALLBACK} explains an animation that was NOT drawn")
+    else:
+        reason = metadata.get(ASSET_METADATA_MM_ANIM_FALLBACK)
+        if not (isinstance(reason, str) and reason in MM_ANIM_FALLBACK_REASONS):
+            raise ValueError(f"metadata.{ASSET_METADATA_MM_ANIM} false needs metadata."
+                             f"{ASSET_METADATA_MM_ANIM_FALLBACK}, one of {MM_ANIM_FALLBACK_REASONS}")
+        for key in (ASSET_METADATA_MM_ANIM_TEACH, ASSET_METADATA_MM_ANIM_STATS):
+            if key in metadata:
+                raise ValueError(f"metadata.{key} describes a drawn animation only")
+    if ASSET_METADATA_MM_ANIM_TEACH in metadata:
+        teach = metadata[ASSET_METADATA_MM_ANIM_TEACH]
+        if teach is not None and not (isinstance(teach, str) and len(teach) <= MM_ANIM_TEACH_MAX_CHARS
+                                      and MM_ANIM_TEACH_RE.fullmatch(teach)):
+            raise ValueError(f"metadata.{ASSET_METADATA_MM_ANIM_TEACH} must be null or a teaching-line id")
+    if ASSET_METADATA_MM_ANIM_STATS in metadata:
+        stats = metadata[ASSET_METADATA_MM_ANIM_STATS]
+        if not (isinstance(stats, dict) and len(stats) <= MM_ANIM_STATS_MAX
+                and all(isinstance(k, str) and len(k) <= 40 for k in stats)
+                and all(v is None or isinstance(v, (bool, int, float, str)) for v in stats.values())
+                and all(len(v) <= 80 for v in stats.values() if isinstance(v, str))):
+            raise ValueError(f"metadata.{ASSET_METADATA_MM_ANIM_STATS} must be a dict of at most "
+                             f"{MM_ANIM_STATS_MAX} scalar values")
 
 
 class SignedUpload(BaseModel):
@@ -1277,6 +1376,11 @@ class WorkerScript(BaseModel):
     #: lesson's template id, and that id's current SERIES_BADGES name) — set exactly when `video_features` carries
     #: series_badge (frozen, a SERIES_BADGES id, a holder declaring video_v5); None otherwise.
     series_badge: Optional[Dict[str, str]] = None
+    #: 2026-12-06 (add-only): the ANIMATED Money Map block — {"variants": [{"teach", "hook", "video_script", "rows",
+    #: "ring"} ×1-2, with-teach first], "ghost": [bool], "badge": "Out of Every $100"} (MM_ANIM_KEY plus the money_map
+    #: badge) — set exactly when `video_features` carries mm_animated (frozen, a holder declaring video_v6, with
+    #: `build_up` and `end_card` also sent); None otherwise.
+    mm_anim: Optional[Dict[str, Any]] = None
 
 
 class ScriptKickResponse(BaseModel):

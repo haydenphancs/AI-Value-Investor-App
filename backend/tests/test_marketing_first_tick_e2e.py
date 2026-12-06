@@ -3226,6 +3226,11 @@ def test_news_v26_with_the_switch_off_the_day_is_todays_video_keyword_for_keywor
     (video,) = _ready(world, "video")
     md = video["metadata"]
     assert md["card_kinds"][-1] == "disclaimer" and not {"build_up", "end_line", "build_up_fallback"} & set(md)
+    assert not {"mm_anim", "mm_anim_fallback", "mm_anim_teach", "mm_anim_stats"} & set(md)
+
+
+#: the animated Money Map's declarations (2026-12-06) — none on a day whose switch does not list `mm_animated`
+_MM_ANIM_MD_KEYS = {"mm_anim", "mm_anim_fallback", "mm_anim_teach", "mm_anim_stats"}
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -3582,10 +3587,43 @@ def test_news_v27_a_money_map_day_builds_up_panel_by_panel_through_the_real_app(
     run = world._run_row()
     assert "build_up_bars" in run["metadata"]["worker_capabilities"]
     out, posts, md = _prod_check(world, run, wire, ffmpeg, kind="build_up", expect=_PROD_BUILD_UP)
-    assert out["series"] == "money_map" and out["template_version"] == "news-v27"
+    assert out["series"] == "money_map" and out["template_version"] == "news-v28"
     assert all(rb["build_up"] == out["video_build_up"] for rid, rb in wire["readbacks"] if rid == str(run["id"]))
     _mm_build_up_check(world, run, out, md, ffmpeg, loss=loss)
     assert {("facebook", "video"), ("linkedin", "video")} <= {(p["platform"], p["format"]) for p in posts}
+    # production's switch does not list `mm_animated` (2026-12-06): the day is news-v27's build-up, keyword for
+    # keyword — no animated block composed, no teaching input, no animation sent, nothing declared
+    assert "video_mm_anim" not in out and "mm_anim_input" not in out
+    assert all(rb["mm_anim"] is None for rid, rb in wire["readbacks"] if rid == str(run["id"]))
+    assert not _MM_ANIM_MD_KEYS & set(md)
+    assert not {"mm_anim_voice_try", "mm_anim_render_try"} & set(world._run_row()["metadata"])
+
+
+def test_mm_anim_a_worker_without_video_v6_keeps_the_build_up_money_map_through_the_real_app(monkeypatch, caplog):
+    """A news-v28 worker that does not declare `video_v6` holding a Money Map day under a switch that LISTS
+    `mm_animated`: the web composes the animated block (the switch asks for it) but never freezes the feature for this
+    holder (WARNING naming video_v6) — the day is today's build-up video, never a refused day, nothing declared."""
+    pytest.importorskip("PIL")
+    world = TemplateWorld(monkeypatch, news=_StubNewsBySeries({"money_map": _costco_money_map()}))
+    _prod_switches(monkeypatch)
+    monkeypatch.setattr(settings, "MARKETING_VIDEO_FEATURES", settings.MARKETING_VIDEO_FEATURES + ",mm_animated")
+    _v26_voice(monkeypatch)
+    older = tuple(c for c in world.worker.BackendClient.WORKER_CAPABILITIES if c != "video_v6")
+    assert len(older) == len(world.worker.BackendClient.WORKER_CAPABILITIES) - 1
+    monkeypatch.setattr(world.worker.BackendClient, "WORKER_CAPABILITIES", older)
+    ffmpeg = _real_render(world, monkeypatch)
+    wire = _prod_wire(world)
+    with caplog.at_level(logging.WARNING):
+        assert world.worker.main() == 0
+    run = world._run_row()
+    assert "video_v6" not in run["metadata"]["worker_capabilities"]
+    out, _posts, md = _prod_check(world, run, wire, ffmpeg, kind="build_up", expect=_PROD_BUILD_UP)
+    assert "video_mm_anim" in out and out["mm_anim_input"] == {"teach": True, "avoid": []}
+    assert "mm_animated" not in out["video_features"]
+    assert all(rb["mm_anim"] is None for rid, rb in wire["readbacks"] if rid == str(run["id"]))
+    _mm_build_up_check(world, run, out, md, ffmpeg, loss=False)
+    assert not _MM_ANIM_MD_KEYS & set(md)
+    assert any("video_v6" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
 
 
 def test_news_v27_a_worker_without_build_up_bars_keeps_todays_money_map_video_through_the_real_app(monkeypatch,

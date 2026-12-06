@@ -2108,7 +2108,9 @@ class Settings(BaseSettings):
     # narration, the narration raised to a fixed peak), each only for a holder that declared `video_v4` — the WORKER
     # deploys first, then the web, then the tokens in the morning ET. 2026-12-05 (owner: "series names and badges: yes"):
     # series_badge (the series' code-owned name in a pill in the brand row, schemas.SERIES_BADGES), only for a holder
-    # that declared `video_v5` — same order.
+    # that declared `video_v5` — same order. 2026-12-06 (owner: "Yes, as recommended"): mm_animated (the animated
+    # Money Map, Money Map only, frozen beside build_up + short_end on a LIVE store day), only for a holder that
+    # declared `video_v6` — same order.
     MARKETING_VIDEO_FEATURES: str = ""
 
     # 2026-12-05 (owner: "retiring checklist and re-routing earnings and question_hook: do what you need to … the goal
@@ -2130,7 +2132,8 @@ class Settings(BaseSettings):
         — the fail-closed side)."""
         import logging
 
-        known = ("hook_card", "data_card", "push_in", "build_up", "short_end", "entrance", "sfx", "series_badge")
+        known = ("hook_card", "data_card", "push_in", "build_up", "short_end", "entrance", "sfx", "series_badge",
+                 "mm_animated")
         if not isinstance(value, str):
             logging.getLogger(__name__).error(
                 "MARKETING_VIDEO_FEATURES: not a string (%s) — no video feature", type(value).__name__)

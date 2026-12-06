@@ -1876,3 +1876,38 @@ def test_news_v27_the_13f_dispatch_is_news_v26s_build_up_problem():
         bad = _bu_block(n)
         bad["rows"] = [9] * n
         assert tos.build_up_problem_for("thirteen_f", bad, _bu_card(n), None) == tos.build_up_problem(bad, _bu_card(n))
+
+
+
+@pytest.mark.parametrize("make", ["costco", "coca_cola", "mcdonalds", "amazon", "comcast", "rivian", "nike"])
+def test_mm_anim_the_app_scene_is_never_granted_by_the_picture_or_its_frames(make):
+    """2026-12-06 (the animated Money Map): the app scene's strings ("Sample data", the six SAMPLE figures, the beat
+    text) are granted ONLY by `run_service.mm_anim_frame_strings`, on a video that declares `mm_anim` True — never by
+    the picture's strings or a build-up frame, so a static video that draws one is refused (the run_service twins).
+    The grant holds the app scene, the footer head, the Money Map badge and the year line — never another series'
+    badge, and no figure but the six samples."""
+    import test_marketing_news_templates as NT
+
+    from app.schemas.marketing import SERIES_BADGES
+    from app.services.marketing import money_map_anim
+    from app.services.marketing import run_service as mrs
+
+    out = NT.compose_anim(getattr(NT, make)())
+    out["logos"] = [{"key": r["key"], "name": r["name"], "url": None, "sha256": None, "bytes": None, "width": None,
+                     "height": None} for r in out["logo_refs"]]
+    spec, logos = out["image_spec"], out["logos"]
+    app = set(money_map_anim.APP_BEAT_TEXT) | set(money_map_anim.APP_SAMPLE_VALUES)
+    picture = set(tos.image_strings(spec, logos)) | {s for k in (1, 2, 3)
+                                                     for s in tos.money_map_frame_strings(spec, logos, k)}
+    # the beat text never comes from a picture; a SAMPLE figure may coincide with one of the record's (Rivian's
+    # "$1.2B") — it is then the picture's own string, granted by it, and drawn there as the record's
+    assert picture and not set(money_map_anim.APP_BEAT_TEXT) & picture
+    granted = set(mrs.mm_anim_frame_strings(out))
+    assert granted == app | {post_copy.IMAGE_FOOTER_HEAD, *SERIES_BADGES["money_map"], spec["subtitle"]}
+    others = {n for k, v in SERIES_BADGES.items() if k != "money_map" for n in v}
+    assert not granted & others
+    # nothing of the record's own picture rides the grant but its year line (a record figure is drawn as a frame)
+    assert granted & picture <= {spec["subtitle"], post_copy.IMAGE_FOOTER_HEAD, *SERIES_BADGES["money_map"],
+                                 *money_map_anim.APP_SAMPLE_VALUES}
+    # a preorder day composes no app beat to grant (the app line is an availability claim)
+    assert mrs.mm_anim_frame_strings(NT.compose_anim(getattr(NT, make)(), store_state="preorder")) == frozenset()

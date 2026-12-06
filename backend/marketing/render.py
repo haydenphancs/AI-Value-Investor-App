@@ -102,6 +102,22 @@ Why each piece is shaped the way it is:
   frozen, `metadata.end_line` while short_end is) and the server fences each against the narration — never which end
   card was drawn. No push-in on a build-up (WARNING: a zoomed frame 1 would make every row jump).
 
+* **The ANIMATED Money Map** (2026-12-06, owner: "Yes, as recommended"; `mm_animated`, drawn only by a `video_v6`
+  worker; DESIGN §3.4): the render animates ONLY when the read-back's `mm_anim` block reads (`cards.mm_anim`) AND the
+  voice stage spoke one of its animated narrations (`narration_match` → NARRATION_MM_ANIM_TEACH / NARRATION_MM_ANIM).
+  The reason for anything else is worked out from the WORDS (no ctx: it survives a re-claim): a block over today's
+  narration is the voice stage's fallback (`mm_anim_fallback` "voice"); no block, no `mm_anim*` key at all. Reuse is
+  looked up BEFORE any animation work — the animated key (`+anim`: anim_money_map.ANIM_RENDER_VERSION and the block),
+  then the STATIC FALLBACK's key (today's build-up over the same narration), then its effects-minus key. Then the
+  attempt marker (RUN_META_MM_ANIM_RENDER_TRY): found → an earlier attempt died inside the animation, never repeated
+  ("interrupted"); else PATCHed, and the animation runs inside ANIM_BUDGET_SECONDS of the stage's ONE ffmpeg clock.
+  ANY exception there (a guard's AnimRefused, a timeout, the memory limit, a loudness miss, ffmpeg, Pillow, OSError)
+  is logged ERROR and renders today's build-up frames over the SAME narration (`video.build_up_timeline` with the
+  variant's rows; the plain opening card when they cannot be timed) with what is left of the clock — the static
+  render's own effects fallback still measured from the same start — declaring `mm_anim` False + the reason. Never a
+  skipped day for the animation. A drawn animation declares `mm_anim` True, `mm_anim_teach`, `mm_anim_stats` and the
+  strings it drew (`AnimPlan.onscreen`).
+
 Heavy imports (Pillow via cards.py) live inside the functions. Nothing here imports app.*
 (tests/test_marketing_worker.py scans it). `skip`, `uploader` and `hasher` are injected from
 main.py for the same reason voice.py takes them.
@@ -109,6 +125,7 @@ main.py for the same reason voice.py takes them.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import logging
@@ -195,6 +212,31 @@ PUSH_IN_FALLBACK_MIN_SECONDS = 60.0
 #: The frozen effects a failed render drops in its ONE fallback (`_render_media`): the push-in (Batch 2) and, since
 #: 2026-12-05, the entrance and the SFX.
 FALLBACK_FEATURES: Tuple[str, ...] = ("push_in", "entrance", "sfx")
+#: 2026-12-06 (the ANIMATED Money Map, `mm_animated`; DESIGN §3.4): the animation's share of the stage's ONE ffmpeg clock
+#: (video.RENDER_TIMEOUT_SECONDS, 300 s, measured from before the animation starts): its plan (the stills, drawn by
+#: Pillow), the frames, the loudness passes, the encode, the probes and any remux all end inside it — an absolute
+#: deadline (`anim_money_map.render`). Today's static build-up video, rendered after ANY animation failure, and that
+#: render's own effects fallback share what is left (≥ 150 s), so `worst_case_seconds` is unchanged.
+ANIM_BUDGET_SECONDS = 150.0
+#: Run-metadata key (mirror of app.schemas.marketing.RUN_META_MM_ANIM_RENDER_TRY, pinned equal): the claim's `attempts`,
+#: PATCHed immediately BEFORE the animation starts. A re-claim that finds it (a worker crash, an OOM kill or a hang
+#: during the animation — none of which reaches the `except` below) with no reusable video skips the animation and
+#: renders today's build-up video (`mm_anim_fallback` "interrupted"): a process death there costs that attempt only.
+RUN_META_MM_ANIM_RENDER_TRY = "mm_anim_render_try"
+#: Mirror of app.schemas.marketing.RUN_META_MM_ANIM_RENDER_DRAWN (pinned equal): the same `attempts`, PATCHed (best
+#: effort) once the animation was DRAWN — a re-claim that finds both of one attempt says "drawn, then lost" (an
+#: upload, a registration refusal), never the crash wording; the fallback stays "interrupted". Fix pass 2026-12-06.
+RUN_META_MM_ANIM_RENDER_DRAWN = "mm_anim_render_drawn"
+#: Mirror of app.schemas.marketing.MM_ANIM_FALLBACK_REASONS (pinned equal): why a video of an `mm_animated` run is
+#: today's build-up video — the voice stage fell back ("voice", read from the words), a runtime guard refused a frame
+#: ("refused"), ffmpeg / the probe gate / anything else failed ("render_failed"), the animation's deadline ("timeout"),
+#: the memory limit ("oom"), the true peak stayed over its limit ("loudness"), an earlier attempt died inside the
+#: animation ("interrupted", the attempt marker).
+MM_ANIM_FALLBACK_REASONS: Tuple[str, ...] = ("voice", "refused", "render_failed", "timeout", "oom", "loudness",
+                                             "interrupted")
+#: The animated video's card kinds, as `metadata.card_kinds` declares them (diagnostics: the stills the animation
+#: passes through — the cover, the build-up's three frames, the short end card; the server reads only onscreen_text).
+ANIM_CARD_KINDS: Tuple[str, ...] = ("opening", "frame", "frame", "frame", "end")
 
 
 class RenderInputError(RuntimeError):
@@ -352,7 +394,8 @@ def render_key(*, audio_sha256: str, words: Sequence[Dict[str, Any]], card_texts
                opening_card: Any = None, video_layout: Any = None, video_features: Sequence[str] = (),
                card_kinds: Optional[Sequence[str]] = None, data_card_slot: Optional[int] = None,
                opening_art: Optional[str] = None, series: Any = None, look: Any = None,
-               timeline: Optional[Dict[str, Any]] = None) -> str:
+               timeline: Optional[Dict[str, Any]] = None, anim: Optional[str] = None,
+               anim_block: Any = None) -> str:
     """Identity of a render: everything that decides its bytes — including Pillow's text layout
     engine (raqm and basic measure, wrap and draw differently; the cards AND the caption phrase
     splits depend on it), (drop 2a) the logos drawn, the opening card and the video layout, and
@@ -362,9 +405,16 @@ def render_key(*, audio_sha256: str, words: Sequence[Dict[str, Any]], card_texts
     A push-in fallback is keyed with the features it really rendered (the frozen ones minus push_in).
     Workstream C: `opening_art` — the sha256 of the per-post art the opening card DRAWS (None: today's
     opening card). news-v26: `timeline` — how the cards follow the narration ({"build_up_rows": [...] | None,
-    "end_line": int | None}); None (no build-up drawn, no store line spoken) adds nothing to the payload."""
+    "end_line": int | None}); None (no build-up drawn, no store line spoken) adds nothing to the payload.
+    2026-12-06: `anim` — the ANIMATED Money Map's ANIM_RENDER_VERSION, given ONLY for the animated video (with
+    `anim_block`, the read-back's `mm_anim` block it draws: its ring, ghosts and badge); None adds nothing, so every
+    static key is byte for byte today's."""
     if isinstance(video_features, (str, bytes)):
         raise ValueError("video_features is a collection of feature names, not one string")
+    if anim is not None and (not isinstance(anim, str) or not anim):
+        raise ValueError(f"anim must be the animation's render version or None, not {anim!r}")
+    if anim is None and anim_block is not None:
+        raise ValueError("anim_block is keyed only with anim (the animated video)")
     if data_card_slot is not None and (isinstance(data_card_slot, bool) or not isinstance(data_card_slot, int)):
         raise ValueError(f"data_card_slot must be an int or None, not {data_card_slot!r}")
     if opening_art is not None and not isinstance(opening_art, str):
@@ -381,7 +431,40 @@ def render_key(*, audio_sha256: str, words: Sequence[Dict[str, Any]], card_texts
     }
     if timeline is not None:
         payload["timeline"] = timeline
+    if anim is not None:
+        payload["anim"] = anim
+        payload["anim_block"] = anim_block
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def mm_anim_fallback_reason(exc: BaseException) -> str:
+    """The declared `mm_anim_fallback` (app.schemas.marketing.MM_ANIM_FALLBACK_REASONS) for an exception the animation
+    raised: a runtime guard (`anim_money_map.AnimRefused`) → "refused"; the absolute deadline (`video.RenderTimeout`)
+    → "timeout"; the memory limit (`video.RenderOOM`) → "oom"; a loudness miss (`video.LoudnessFailed`) → "loudness";
+    anything else (ffmpeg exits, the probe gate, OSError, Pillow, a broken contract) → "render_failed". RenderTimeout
+    and RenderOOM are RenderFailed subclasses: checked first."""
+    from marketing import anim_money_map, video
+
+    if isinstance(exc, anim_money_map.AnimRefused):
+        return "refused"
+    if isinstance(exc, video.RenderTimeout):
+        return "timeout"
+    if isinstance(exc, video.RenderOOM):
+        return "oom"
+    if isinstance(exc, video.LoudnessFailed):
+        return "loudness"
+    return "render_failed"
+
+
+def _anim_render_marker(run: Dict[str, Any], listing: Dict[str, Any], key: str = RUN_META_MM_ANIM_RENDER_TRY) -> Any:
+    """RUN_META_MM_ANIM_RENDER_TRY (or `key`: its RUN_META_MM_ANIM_RENDER_DRAWN twin) as an earlier attempt left it —
+    in the claimed run's metadata or the asset listing (whichever the web sends; both read, as the voice stage's
+    marker) — or None."""
+    md = run.get("metadata") if isinstance(run, dict) else None
+    value = md.get(key) if isinstance(md, dict) else None
+    if value is None and isinstance(listing, dict):
+        value = listing.get(key)
+    return value
 
 
 def narration_match(script: Dict[str, Any], words: Sequence[Dict[str, Any]],
@@ -695,26 +778,63 @@ class VideoPlan:
     drop 1's (`opening`: hook_card / push_in / build_up_rows / end_line, each only when in play), and what the video
     declares — `build_up` (None while build_up is not frozen; else whether the narration is the build-up's),
     `build_up_fallback` (the plain opening card under every line, why) and `end_line` (None while short_end is not
-    frozen; else whether the store line is spoken) — plus the render key's `timeline` (None: today's)."""
+    frozen; else whether the store line is spoken) — plus the render key's `timeline` (None: today's).
+
+    2026-12-06 (the ANIMATED Money Map): `anim_variant` — the animated narration spoken (NARRATION_MM_ANIM_TEACH /
+    NARRATION_MM_ANIM), None when the narration is not one; `mm_anim` — what the video declares about the animation:
+    None (no `mm_anim*` key at all: the read-back's block does not read — `mm_animated` not frozen, a holder the web
+    stripped, a malformed block), False + `mm_anim_fallback` (today's build-up video: the voice stage's fallback, decided
+    here from the words; or a render fallback, decided by `_render_media`), True (drawn: `animated`). The static specs,
+    `opening` and `rendered` are ALWAYS today's static video over the narration spoken — the animation's fallback."""
 
     def __init__(self, *, specs: List[Any], features: Tuple[str, ...], rendered: Tuple[str, ...],
                  opening: Dict[str, Any], push_in: bool, build_up: Optional[bool], build_up_fallback: Optional[str],
-                 end_line: Optional[bool], timeline: Optional[Dict[str, Any]]) -> None:
+                 end_line: Optional[bool], timeline: Optional[Dict[str, Any]], anim_variant: Optional[str] = None,
+                 mm_anim: Optional[bool] = None, mm_anim_fallback: Optional[str] = None) -> None:
         self.specs, self.features, self.rendered, self.opening = specs, features, rendered, opening
         self.push_in, self.build_up, self.build_up_fallback = push_in, build_up, build_up_fallback
         self.end_line, self.timeline = end_line, timeline
+        self.anim_variant, self.mm_anim, self.mm_anim_fallback = anim_variant, mm_anim, mm_anim_fallback
+        self.mm_anim_teach: Optional[str] = None
+        self.mm_anim_stats: Optional[Dict[str, Any]] = None
+
+    def fall_back(self, reason: str) -> None:
+        """The animation was not drawn: today's build-up video declares `mm_anim` False with `reason`."""
+        if reason not in MM_ANIM_FALLBACK_REASONS:
+            raise ValueError(f"{reason!r} is not one of {MM_ANIM_FALLBACK_REASONS}")
+        self.mm_anim, self.mm_anim_fallback = False, reason
+        self.mm_anim_teach = self.mm_anim_stats = None
+
+    def animated(self, teach: Optional[str], stats: Optional[Dict[str, Any]]) -> None:
+        """The animation was drawn: `mm_anim` True, the spoken variant's teaching line and the render's stats."""
+        self.mm_anim, self.mm_anim_fallback = True, None
+        self.mm_anim_teach, self.mm_anim_stats = teach, stats
 
     def declarations(self) -> Dict[str, Any]:
         """The video's timeline declarations (app.schemas.marketing ASSET_METADATA_BUILD_UP / _BUILD_UP_FALLBACK /
         _END_LINE): each only while its feature is frozen, so a video of a run that froze neither carries none (the
-        server reads absent as False)."""
+        server reads absent as False). 2026-12-06: the animation's (ASSET_METADATA_MM_ANIM / _FALLBACK / _TEACH /
+        _STATS, CONTRACT item 4) only while `mm_anim` is decided — never on a video whose read-back sent no block; an
+        animated video drew frames, so it never declares a `build_up_fallback` (that names the STATIC video's)."""
         out: Dict[str, Any] = {}
         if self.build_up is not None:
             out["build_up"] = self.build_up
-            if self.build_up and self.build_up_fallback is not None:
+            if self.build_up and self.build_up_fallback is not None and self.mm_anim is not True:
                 out["build_up_fallback"] = self.build_up_fallback
         if self.end_line is not None:
             out["end_line"] = self.end_line
+        if self.mm_anim is True:
+            out["mm_anim"] = True
+            out["mm_anim_teach"] = self.mm_anim_teach
+            if self.mm_anim_stats is not None:
+                out["mm_anim_stats"] = dict(self.mm_anim_stats)
+        elif self.mm_anim is False:
+            out["mm_anim"] = False
+            out["mm_anim_fallback"] = self.mm_anim_fallback
+        elif self.anim_variant is not None:
+            # never reached: `_render_media` decides every animated narration (drawn, or a declared fallback) before
+            # registering — a video over an animated narration with no `mm_anim` is the server's 422
+            raise RuntimeError(f"the animated narration {self.anim_variant} has no mm_anim declaration")
         return out
 
 
@@ -741,7 +861,17 @@ def plan_video(script: Dict[str, Any], words: Sequence[Dict[str, Any]], *, narra
                 f"re-claim mid-run; never drawn over")
         variant, spoke_end, lines = match
         end_line = len(lines) - 1 if spoke_end else None
-        spoken_build_up = variant == cards.NARRATION_BUILD_UP
+        # 2026-12-06: an ANIMATED Money Map narration is a build-up narration too (the server's
+        # NARRATION_BUILD_UP_VARIANTS): its static fallback is today's build-up frames, timed over ITS lines by the
+        # variant's rows ([1, 2, 3, 3, 3] with the teaching line, else [1, 2, 3, 3]).
+        spoken_anim = variant in (cards.NARRATION_MM_ANIM_TEACH, cards.NARRATION_MM_ANIM)
+        spoken_build_up = variant == cards.NARRATION_BUILD_UP or spoken_anim
+        anim_block = cards.mm_anim(script, features) if cards.VIDEO_FEATURE_MM_ANIMATED in features else None
+        anim_variant = anim_block.variant(variant) if (anim_block is not None and spoken_anim) else None
+        if spoken_anim and anim_variant is None:
+            # narration_variants yields an animated narration only while the block reads: never reached
+            raise RenderInputError(f"run {run_id}: the narration is the animated {variant}, but the read-back's "
+                                   "mm_anim block does not name it")
         rep_: Dict[str, Any] = {} if report is None else report
         kwargs: Dict[str, Any] = {}
         if art_image is not None:
@@ -749,13 +879,15 @@ def plan_video(script: Dict[str, Any], words: Sequence[Dict[str, Any]], *, narra
         elif cards.VIDEO_FEATURE_SHORT_END in features or spoken_build_up:
             kwargs["report"] = rep_
         block = None
+        rows: Tuple[int, ...] = ()
         if spoken_build_up:
             block = cards.build_up(script, features)
+            rows = tuple(anim_variant.rows) if anim_variant is not None else tuple(block.rows)  # type: ignore[union-attr]
             fallback = None
             tail = (voice.DISCLAIMER_CARD_SECONDS if end_line is None
                     else end_line_tail(words, narration_seconds, end_line))
             try:
-                video.build_up_timeline(words, block.rows, narration_seconds, tail, end_line=end_line)  # type: ignore[union-attr]
+                video.build_up_timeline(words, rows, narration_seconds, tail, end_line=end_line)
             except ValueError as e:
                 fallback = "no_fit"
                 logger.error("render run_id=%s: the build-up's frames cannot be timed one row per line (%s) — the "
@@ -773,14 +905,17 @@ def plan_video(script: Dict[str, Any], words: Sequence[Dict[str, Any]], *, narra
         logger.warning("render run_id=%s: push_in is frozen beside the build-up — not drawn (a zoomed frame 1 would "
                        "make every row jump)", run_id)
         push_in = False
-    rendered = tuple(f for f in features if f != cards.VIDEO_FEATURE_PUSH_IN or push_in)
+    # the static video never draws the animation: `rendered` (what its key carries) leaves mm_animated out — the
+    # animated video's key adds it back (`_render_media`)
+    rendered = tuple(f for f in features if (f != cards.VIDEO_FEATURE_PUSH_IN or push_in)
+                     and f != cards.VIDEO_FEATURE_MM_ANIMATED)
     opening: Dict[str, Any] = {}
     if cards.opens_on_hook_card(specs):
         opening["hook_card"] = True
     if push_in:
         opening["push_in"] = True
     if frames_drawn:
-        opening["build_up_rows"] = list(block.rows)  # type: ignore[union-attr]
+        opening["build_up_rows"] = list(rows)
     if end_line is not None:
         opening["end_line"] = end_line
     if cards.VIDEO_FEATURE_ENTRANCE in features:
@@ -796,11 +931,20 @@ def plan_video(script: Dict[str, Any], words: Sequence[Dict[str, Any]], *, narra
                     f"{len(specs) - 1} build-up frame(s)" if frames_drawn else
                     ("the plain opening card (build_up_fallback=" + str(fallback_reason) + ")" if spoken_build_up
                      else "today's cards"), specs[-1].kind)
+    # 2026-12-06: the animation's declaration follows the WORDS (no ctx: it survives a re-claim) — no block read, no
+    # key; a block that reads under a narration that is not an animated one means the voice stage fell back
+    mm_anim: Optional[bool] = None
+    mm_anim_fallback: Optional[str] = None
+    if anim_block is not None and anim_variant is None:
+        mm_anim, mm_anim_fallback = False, "voice"
+        logger.warning("mm_anim render run_id=%s: mm_animated is frozen but the narration is today's %s (the voice "
+                       "stage fell back) — today's build-up video (mm_anim_fallback=voice)", run_id, variant)
     return VideoPlan(specs=specs, features=features, rendered=rendered, opening=opening, push_in=push_in,
                      build_up=spoken_build_up if cards.VIDEO_FEATURE_BUILD_UP in features else None,
                      build_up_fallback=fallback_reason,
                      end_line=(end_line is not None) if cards.VIDEO_FEATURE_SHORT_END in features else None,
-                     timeline=timeline)
+                     timeline=timeline, anim_variant=variant if anim_variant is not None else None,
+                     mm_anim=mm_anim, mm_anim_fallback=mm_anim_fallback)
 
 
 # ── the stages ────────────────────────────────────────────────────────────────
@@ -872,6 +1016,91 @@ def _produce(render_args: Dict[str, Any], opening: Dict[str, Any], *, run_id: An
     except cards.CardOverflow as e:
         logger.warning("render run_id=%s: a card cannot fit (%s) — skipping the day", run_id, e)
         raise skip("unrenderable_text") from e
+
+
+def _animate(script: Dict[str, Any], words: Sequence[Dict[str, Any]], *, narration_seconds: float,
+             features: Tuple[str, ...], table: Dict[str, Any], font: str, engine: str, workdir: Path, threads: int,
+             deadline: float, heartbeat: Optional[Callable[[], None]], run_id: Any) -> Tuple[bytes, float, Any, Any]:
+    """The ANIMATED Money Map (2026-12-06) over the narration in `workdir/narration.m4a`, inside the ABSOLUTE
+    time.monotonic() `deadline`: `anim_money_map.plan` (the stills, every layout rule; AnimRefused) then
+    `anim_money_map.render` (the guarded frames, libass captions, the bed with `sfx`, the two-pass loudness, the probe
+    gate). Returns (mp4 bytes, duration, the AnimPlan, the AnimStats). Raises whatever they raise — the caller falls
+    back to today's build-up video on ANY exception. Module attributes read at call time (tests replace them)."""
+    from marketing import anim_money_map
+
+    # libass is given a RELATIVE fontsdir, as produce_video does (the face copied beside the job)
+    (workdir / "fonts").mkdir(exist_ok=True)
+    shutil.copyfile(font, workdir / "fonts" / "Inter-Bold.ttf")
+    plan = anim_money_map.plan(script, words, narration_seconds, features=features, logos=table, font_path=font,
+                               layout_engine=engine, run_id=str(run_id))
+    data, probe, stats = anim_money_map.render(plan, workdir=str(workdir), narration_file="narration.m4a",
+                                               fonts_dir="fonts", threads=threads, deadline=deadline,
+                                               heartbeat=heartbeat, run_id=str(run_id), out_file="anim.mp4")
+    return data, float(probe.duration or 0.0), plan, stats
+
+
+def _try_animation(api: Any, run: Dict[str, Any], listing: Dict[str, Any], plan: VideoPlan, script: Dict[str, Any],
+                   words: Sequence[Dict[str, Any]], *, voice_row: Dict[str, Any], table: Dict[str, Any], font: str,
+                   engine: str, workdir: Path, threads: int, heartbeat: Optional[Callable[[], None]],
+                   started: float) -> Optional[Tuple[bytes, float, Any]]:
+    """The animated Money Map, or None — and `plan` decided either way (`animated` / `fall_back`): a video over an
+    animated narration ALWAYS declares `mm_anim` (CONTRACT item 4) and the day never skips for the animation (item 8).
+
+    * The attempt marker (RUN_META_MM_ANIM_RENDER_TRY) left by an earlier attempt (the reuse lookup already found no
+      video): that attempt died inside the animation (a crash, an OOM kill, a hang) — or, when its
+      RUN_META_MM_ANIM_RENDER_DRAWN twin names the same attempt, drew it and lost the video later (an upload, a
+      refusal) — never repeated, ERROR (worded for which), "interrupted".
+    * Else the marker is PATCHed (the claim's `attempts`) immediately before the animation, then `_animate` runs inside
+      the absolute deadline `started` + ANIM_BUDGET_SECONDS (converted to time.monotonic(), the clock the animator
+      and ffmpeg's supervisor read). ANY exception — the marker PATCH included — is logged ERROR with its stack and
+      becomes the declared reason (`mm_anim_fallback_reason`). Once drawn, RUN_META_MM_ANIM_RENDER_DRAWN is PATCHed
+      (best effort: a failure is a WARNING, the video goes on).
+    `started` is the stage's ONE ffmpeg clock (`_monotonic`)."""
+    run_id = run["id"]
+    marker = _anim_render_marker(run, listing)
+    if marker is not None:
+        drawn = _anim_render_marker(run, listing, RUN_META_MM_ANIM_RENDER_DRAWN)
+        if drawn is not None and drawn == marker:
+            logger.error("mm_anim render run_id=%s: an earlier attempt (%s) DREW the animation, but its video never "
+                         "registered (an upload, a registration refusal or a lost answer) — not animated again: "
+                         "today's build-up video (mm_anim_fallback=interrupted)", run_id, marker)
+        else:
+            logger.error("mm_anim render run_id=%s: an earlier attempt (%s) started the animation and never finished "
+                         "it (a crash, an OOM kill or a hang) — not animated again: today's build-up video "
+                         "(mm_anim_fallback=interrupted)", run_id, marker)
+        plan.fall_back("interrupted")
+        return None
+    attempt = int(run.get("attempts") or 0)
+    try:
+        # the attempt marker FIRST: a process death inside the animation costs this attempt only
+        api.update_run(run_id, metadata={RUN_META_MM_ANIM_RENDER_TRY: attempt})
+        left = ANIM_BUDGET_SECONDS - (_monotonic() - started)
+        deadline = time.monotonic() + max(0.0, left)
+        logger.info("mm_anim render run_id=%s: animating the %s narration (%.0fs of its %.0fs budget)", run_id,
+                    plan.anim_variant, left, ANIM_BUDGET_SECONDS)
+        data, duration, anim_plan, stats = _animate(
+            script, words, narration_seconds=float(voice_row["duration_seconds"]), features=plan.features,
+            table=table, font=font, engine=engine, workdir=workdir, threads=threads, deadline=deadline,
+            heartbeat=heartbeat, run_id=run_id)
+    except Exception as e:  # noqa: BLE001 — ANY animation failure is today's build-up video, never a lost day
+        reason = mm_anim_fallback_reason(e)
+        logger.error("mm_anim render run_id=%s: the animation failed (%s: %s) — today's build-up video over the same "
+                     "narration (mm_anim_fallback=%s)", run_id, type(e).__name__, str(e)[:300], reason, exc_info=True)
+        plan.fall_back(reason)
+        return None
+    try:
+        # best effort (diagnostics): a re-claim then tells "drawn, then lost" from a death inside the animation
+        api.update_run(run_id, metadata={RUN_META_MM_ANIM_RENDER_DRAWN: attempt})
+    except Exception as e:  # noqa: BLE001 — the drawn animation is kept either way
+        logger.warning("mm_anim render run_id=%s: the animation's drawn marker was not written (%s: %s) — the video "
+                       "goes on", run_id, type(e).__name__, e)
+    vmd = voice_row.get("metadata") or {}
+    stats_md: Dict[str, Any] = dict(dataclasses.asdict(stats)) if dataclasses.is_dataclass(stats) else {}
+    speed, tries = vmd.get("speed"), vmd.get("narrated_mm_anim_tries")
+    stats_md["speed"] = speed if isinstance(speed, (int, float)) and not isinstance(speed, bool) else None
+    stats_md["voice_tries"] = tries if isinstance(tries, int) and not isinstance(tries, bool) else None
+    plan.animated(anim_plan.teach, stats_md)
+    return data, duration, anim_plan
 
 
 def _logo_table(script: Dict[str, Any], listing: Dict[str, Any], *, template: bool, dest_dir: Path,
@@ -1035,6 +1264,7 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
     specs: List[Any] = []
     threads, limit = 0, 0.0
     video_key = video_reuse = fallback_key = None
+    anim_key: Optional[str] = None
     per_line = False
     features: Tuple[str, ...] = ()
     hook_card = push_in = False
@@ -1066,19 +1296,42 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
         if specs and specs[0].kind == "opening" and specs[0].art is not None:
             opening_art = specs[0].art.sha256
 
-        def key_for(rendered_features: Sequence[str]) -> str:
+        def key_for(rendered_features: Sequence[str], anim: bool = False) -> str:
+            extra_anim: Dict[str, Any] = {}
+            if anim:
+                from marketing import anim_money_map
+
+                extra_anim = {"anim": anim_money_map.ANIM_RENDER_VERSION, "anim_block": script.get("mm_anim")}
             return render_key(
                 audio_sha256=str(voice_row["sha256"]), words=words,
                 card_texts=[cards.onscreen_strings(s) for s in specs], threads=threads,
-                card_version=cards.CARD_RENDER_VERSION, video_version=video.VIDEO_RENDER_VERSION,
+                card_version=cards.CARD_RENDER_VERSION,
+                video_version=video.ANIM_VIDEO_VERSION if anim else video.VIDEO_RENDER_VERSION,
                 max_seconds=limit, layout_engine=engine, video_features=rendered_features,
                 card_kinds=[s.kind for s in specs], data_card_slot=data_slot, **extra_key,
                 **({"opening_art": opening_art} if opening_art else {}),
-                **({"timeline": plan.timeline} if plan.timeline is not None else {}),
+                **({"timeline": plan.timeline} if plan.timeline is not None else {}), **extra_anim,
             )
 
         video_key = key_for(plan.rendered)
-        video_reuse = _reusable(listing, video_key)
+        video_reuse = None
+        if plan.anim_variant is not None:
+            # 2026-12-06: reuse BEFORE any animation work, in order — the animated video's own key (the static
+            # rendered features + mm_animated, ANIM_RENDER_VERSION, the block), then the STATIC FALLBACK's (today's
+            # build-up over the same narration: the video an earlier attempt's fallback registered), then that
+            # render's effects-minus key (below). A hit is reused, never rendered again.
+            anim_key = key_for([*plan.rendered, cards.VIDEO_FEATURE_MM_ANIMATED], anim=True)
+            video_reuse = _reusable(listing, anim_key)
+            if video_reuse:
+                logger.info("mm_anim render run_id=%s: reusing the ANIMATED video %s (same inputs)", run_id,
+                            video_reuse)
+            else:
+                video_reuse = _reusable(listing, video_key)
+                if video_reuse:
+                    logger.warning("mm_anim render run_id=%s: reusing an earlier attempt's STATIC FALLBACK video %s "
+                                   "(its animation was not drawn then) — never animated again", run_id, video_reuse)
+        else:
+            video_reuse = _reusable(listing, video_key)
         # The effects a failed render may drop (the fallback below): the push-in, and (2026-12-05) the entrance and
         # the SFX — never the cards, the timeline or the end card.
         effects_on = [f for f in FALLBACK_FEATURES if f in plan.rendered]
@@ -1112,6 +1365,7 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
     if image_spec is not None and not image_reuse:
         image = _render_post_image(run_id, image_spec, font=font, engine=engine, skip=SkipRun, template=template)
     rendered_video: Optional[Tuple[bytes, float, List[int]]] = None
+    anim_plan: Any = None                           # 2026-12-06: the animation drawn (anim_money_map.AnimPlan), or None
     push_in_fallback: Optional[str] = None
     effects: Dict[str, Any] = {}
     if need_video and not video_reuse:
@@ -1147,9 +1401,36 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
             )
             if opening.get("entrance") or opening.get("sfx"):
                 render_args["effects"] = effects
+            # ONE ffmpeg clock for the stage (DESIGN §3.4): taken BEFORE the animation, so the animation (≤
+            # ANIM_BUDGET_SECONDS), today's static render after it and that render's effects fallback together never
+            # outlast one RENDER_TIMEOUT_SECONDS. A day without an animated narration starts it right before today's
+            # render, as before.
             started = _monotonic()
+            if plan.anim_variant is not None:
+                got = _try_animation(api, run, listing, plan, script, words, voice_row=voice_row, table=table,
+                                     font=font, engine=engine, workdir=work, threads=threads, heartbeat=heartbeat,
+                                     started=started)
+                if got is not None:
+                    data_a, duration_a, anim_plan = got
+                    rendered_video = (data_a, duration_a, list(range(len(ANIM_CARD_KINDS))))
+                    video_key = anim_key
+                    effects.update({"entrance_frames": int(anim_plan.entrance_frames),
+                                    "sfx_events": len(anim_plan.events)})
+                elif plan.mm_anim_fallback != "interrupted":
+                    # today's build-up video over the SAME narration, with what the animation left of the clock
+                    left = video.RENDER_TIMEOUT_SECONDS - (_monotonic() - started)
+                    if left <= 0:
+                        logger.error("mm_anim render run_id=%s: the animation used the whole ffmpeg budget (%.0fs "
+                                     "over) — no static render this attempt; the next one skips the animation (its "
+                                     "marker)", run_id, -left)
+                        raise video.RenderTimeout(f"run {run_id}: the animation left none of the ffmpeg budget")
+                    render_args["ffmpeg_timeout"] = left
+                    logger.warning("mm_anim render run_id=%s: today's build-up video over the animated narration "
+                                   "(mm_anim_fallback=%s; %.0fs of the ffmpeg budget left)", run_id,
+                                   plan.mm_anim_fallback, left)
             try:
-                rendered_video = _produce(render_args, opening, run_id=run_id, skip=SkipRun)
+                if rendered_video is None:
+                    rendered_video = _produce(render_args, opening, run_id=run_id, skip=SkipRun)
             except (video.RenderFailed, video.RenderRejected) as e:
                 # review 2026-12-05: fall back only from an effect the failed render really carried — a frozen
                 # entrance that drew no frame, or an SFX day with no effect that fits, put nothing in that argv, so
@@ -1226,20 +1507,29 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
         else:
             data, duration, shown = rendered_video  # type: ignore[misc]
             onscreen: List[str] = []
-            for i in shown:
-                for text in cards.onscreen_strings(specs[i]):
-                    if text not in onscreen:
-                        onscreen.append(text)
+            drew_anim = plan.mm_anim is True
+            if drew_anim:
+                # 2026-12-06: the animated video declares every string the animation drew (`AnimPlan.onscreen`: its
+                # stills' strings, the app scene's, the cover's year line and big badge — the server's allow-list)
+                onscreen = list(anim_plan.onscreen)
+                kinds = list(ANIM_CARD_KINDS)
+            else:
+                for i in shown:
+                    for text in cards.onscreen_strings(specs[i]):
+                        if text not in onscreen:
+                            onscreen.append(text)
+                kinds = [specs[i].kind for i in shown]
             metadata = {"onscreen_text": onscreen, "voice_asset_id": voice_row["id"], "render_key": video_key,
                         "render_version": RENDER_STAGE_VERSION, "card_version": cards.CARD_RENDER_VERSION,
-                        "video_version": video.VIDEO_RENDER_VERSION, "threads": threads,
+                        "video_version": video.ANIM_VIDEO_VERSION if drew_anim else video.VIDEO_RENDER_VERSION,
+                        "threads": threads,
                         "layout_engine": engine,
                         "cards_shown": len(shown), "template_id": ctx.get("template_id"),
                         # Batch 2: what the run froze, and the cards the video really shows (a feature
                         # card that could not be drawn was left out — read the two side by side), the text
                         # card a data card replaced, and whether card 0 really pushes in (a fallback says why
                         # it does not although the run froze it).
-                        "video_features": list(features), "card_kinds": [specs[i].kind for i in shown],
+                        "video_features": list(features), "card_kinds": kinds,
                         "data_card_slot": data_slot, "push_in": push_in,
                         # news-v26: the timeline the video DECLARES (each only while its feature is frozen) — the
                         # server fences each against the narration (run_service._check_declared_timeline)
@@ -1271,6 +1561,11 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
                         # 2026-12-05: the badge the video drew, or "" — frozen but "" means its cards could not all
                         # fit it (the cards' WARNING says why); the server credits it from onscreen_text alone
                         next((sp.series_badge for sp in specs if sp.series_badge), ""))
+            if plan.mm_anim is not None:
+                # 2026-12-06: one line per animated-Money-Map video — drawn or why not, and how it went
+                logger.info("mm_anim video run_id=%s asset=%s narration=%s mm_anim=%s fallback=%s teach=%s stats=%s",
+                            run_id, asset["id"], plan.anim_variant, plan.mm_anim, plan.mm_anim_fallback,
+                            plan.mm_anim_teach, plan.mm_anim_stats)
             produced["video_asset_id"] = asset["id"]
     if art_image is not None:
         # One line per stage that was offered art: where it was drawn, and why not elsewhere (rules: every

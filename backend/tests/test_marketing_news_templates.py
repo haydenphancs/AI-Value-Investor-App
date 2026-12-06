@@ -5081,7 +5081,7 @@ def test_every_sample_composes_a_valid_deterministic_json_package(name, factory,
                                         "detail": "BREAKING needs its record: its freshness cannot be shown"}]
                                       if breaking else [])
     assert a["authorship"] == "template" and a["video_layout"] == "per_line"
-    assert a["template_version"] == T.TEMPLATE_VERSION == "news-v27"
+    assert a["template_version"] == T.TEMPLATE_VERSION == "news-v28"
     assert a["content_class"] == R.SERIES_CLASS[a["series"]] == selection.SERIES_BY_ID[a["series"]].content_class
     assert a["source_ref"] == R.ledger_key(factory())
     assert a["carousel_slides"] == [] and a["dropped_outlets"] == {}
@@ -5097,7 +5097,7 @@ def test_the_lexicon_is_pinned_verbatim_and_versioned():
     # news-v22: the closed first-line prefixes are pinned beside the lexicon, under their own key (kept out of
     # LEXICON, so the lexicon's word scan needs no exemption for "BREAKING" / "alert" / an emoji)
     assert set(doc) == {"_about", "version", "entries", "first_line_prefixes"}
-    assert doc["version"] == T.TEMPLATE_VERSION == "news-v27"
+    assert doc["version"] == T.TEMPLATE_VERSION == "news-v28"
     assert doc["entries"] == T.LEXICON
     assert list(doc["entries"]) == list(T.LEXICON)
     assert doc["first_line_prefixes"] == T.FIRST_LINE_PREFIXES
@@ -6801,10 +6801,17 @@ def test_compared_fields_cover_every_public_field():
     # review of 2026-11-26: `image_post_pre_v23` (an older worker's picture's alt text) is written only where that
     # picture differs — a loss year carries it, compared like every other field
     # news-v26: `video_build_up` (the 13F build-up narration) is written only for a 13F list, compared likewise
-    assert set(T.COMPARED_FIELDS) | inputs == set(out) | {"image_post_pre_v23", "video_build_up"}
-    assert set(T.COMPARED_FIELDS) | inputs == set(compose(rivian(), THU)) | {"video_build_up"}
-    assert set(T.COMPARED_FIELDS) | inputs == set(compose(f13s_list2(), SPOT_SAT)) | {"image_post_pre_v23"}
+    # news-v28: `video_mm_anim` (the animated Money Map narration) only when the build passed `mm_anim`, compared
+    # likewise; its INPUT `mm_anim_input` is re-fed by `revalidate`, never compared
+    assert set(T.COMPARED_FIELDS) | inputs == set(out) | {"image_post_pre_v23", "video_build_up", "video_mm_anim"}
+    assert set(T.COMPARED_FIELDS) | inputs == set(compose(rivian(), THU)) | {"video_build_up", "video_mm_anim"}
+    assert set(T.COMPARED_FIELDS) | inputs == set(compose(f13s_list2(), SPOT_SAT)) | {"image_post_pre_v23",
+                                                                                     "video_mm_anim"}
+    anim = T.compose(rivian(), run_date=THU, store_state="live", allow_x_url=False,
+                     mm_anim={"teach": True, "avoid": []})
+    assert set(T.COMPARED_FIELDS) | inputs | {"mm_anim_input"} == set(anim)
     assert "first_line_prefix" in T.COMPARED_FIELDS and not inputs & set(T.COMPARED_FIELDS)
+    assert "video_mm_anim" in T.COMPARED_FIELDS and "mm_anim_input" not in T.COMPARED_FIELDS
     assert "text_outlets" in T.COMPARED_FIELDS
 
 
@@ -13537,7 +13544,7 @@ def test_v24_a_profit_year_never_says_costs_after_other_items():
 
 
 def test_v24_the_lexicon_carries_the_new_label_and_its_alt_twins_and_the_version_moved():
-    assert T.TEMPLATE_VERSION == "news-v27"                     # news-v25 / v26 (2026-11-28), v27 moved it again
+    assert T.TEMPLATE_VERSION == "news-v28"                     # news-v25 / v26 (2026-11-28), v27, v28 moved it again
     assert T.LEXICON["mm.cost.total"] == "Costs and expenses"                      # unchanged: still the default
     assert T.LEXICON["mm.cost.total.after"] == "Costs, after other items"
     assert T.LEXICON["mm.alt.costs.after"].replace("costs after other items", "costs and expenses") == T.LEXICON[
@@ -14366,7 +14373,7 @@ _MM_BU_FACTORIES = {"costco": costco, "coca_cola": coca_cola, "mcdonalds": mcdon
 
 
 def test_news_v27_the_money_map_build_up_lexicon_and_bounds_are_pinned():
-    assert T.TEMPLATE_VERSION == "news-v27"
+    assert T.TEMPLATE_VERSION == "news-v28"                     # news-v28 (2026-12-06) moved it again
     assert T.LEXICON["mm.bu.hook"] == "Do you know how {co_sp} makes money?"
     assert T.LEXICON["mm.bu.callout.profit"] == "So for every $100 of revenue, {co_sp} kept {per100} as net income."
     assert T.LEXICON["mm.bu.callout.loss"] == ("So for every $100 of revenue, costs were {c100}, and the net loss was "
@@ -14611,3 +14618,485 @@ def test_news_v27_the_13f_build_up_is_byte_for_byte_news_v26s():
             block, out["opening_card"]) is None
     assert T._build_up_bound_problem(block["hook"], block["video_script"]) == T._build_up_bound_problem(
         block["hook"], block["video_script"], "thirteen_f_spotlight") is None
+
+
+# ══ news-v28 animated money map (owner 2026-12-06, "Yes, as recommended": the 5 new strings, (b) the cover's year line
+# from frame 0, (e) a shorter L3 — `mm.bu.flow.short`, then `mm.bu.flow.none` — tried before the teaching line drops):
+# a Money Map composes the ANIMATED narration `video_mm_anim` — only when the build passes `mm_anim` (frozen beside it
+# as `mm_anim_input`) — the hook, L2 (revenue and its largest named part, no "In fiscal"), L3 (the flow or the costs
+# card), L4 (the callout), L5 (one teaching line true of the record, when it fits) and L6 (the app line) ══════════════
+
+from app.services.marketing import money_map_anim as MMA  # noqa: E402
+
+_ANIM_ON = {"teach": True, "avoid": []}
+_APP = "Look up how a company makes money, in the app."
+_COSTCO_L2 = "Costco reported revenue of $275.2 billion: the United States brought in $200 billion."
+_COSTCO_L4 = "So for every $100 of revenue, Costco kept $2.94 as net income."
+_KO_L2 = "Coca-Cola reported revenue of $47.8 billion: North America brought in $19.2 billion."
+_KO_L4 = "So for every $100 of revenue, Coca-Cola kept $25.31 as net income."
+_MCD_L2 = "McDonald's reported revenue of $26.9 billion: International Operated Markets brought in $13.6 billion."
+_MCD_L4 = "So for every $100 of revenue, McDonald's kept $31.62 as net income."
+_AMZN_L2 = "Amazon reported revenue of $717 billion: Online Stores brought in $270 billion."
+_AMZN_L4 = "So for every $100 of revenue, Amazon kept $10.74 as net income."
+_CMCSA_L2 = "Comcast reported revenue of $123.7 billion: Connectivity and Platforms brought in $82 billion."
+_CMCSA_L4 = "So for every $100 of revenue, Comcast kept $13.10 as net income."
+
+#: The composed animated blocks, pinned verbatim (THU; store live; no X URL; teach on, nothing avoided). Every
+#: profit year keeps a teaching line — Costco, Coca-Cola and Amazon by giving L3 its shortest form (flow.none),
+#: McDonald's by flow.short (decision (e)) — while the PLAIN variant keeps flow.both. Rivian's pick (mm.teach.opex,
+#: the approved mock's) does not fit even beside flow.none: no teaching variant, and the plain one drops L2's part.
+GOLDEN_MM_ANIM = {
+    "costco": {"variants": [
+        {"teach": "mm.teach.cos", "hook": "Do you know how Costco makes money?",
+         "video_script": [_COSTCO_L2, "After all its costs, net income was $8.1 billion.", _COSTCO_L4,
+                          "Cost of sales is the direct cost of what a company delivers.", _APP],
+         "rows": [1, 2, 3, 3, 3], "ring": {"target": "cos", "label": "Gross profit"}},
+        {"teach": None, "hook": "Do you know how Costco makes money?",
+         "video_script": [_COSTCO_L2, "After costs, gross profit was $35.4 billion, operating profit $10.4 billion, "
+                                      "and net income $8.1 billion.", _COSTCO_L4, _APP],
+         "rows": [1, 2, 3, 3], "ring": None}],
+        "ghost": [False, True, True, True]},
+    "coca_cola": {"variants": [
+        {"teach": "mm.teach.parts", "hook": "Do you know how Coca-Cola makes money?",
+         "video_script": [_KO_L2, "After all its costs, net income was $12.1 billion.", _KO_L4,
+                          "Many companies report how their revenue breaks down, part by part.", _APP],
+         "rows": [1, 2, 3, 3, 3], "ring": {"target": "stack", "label": "North America"}},
+        {"teach": None, "hook": "Do you know how Coca-Cola makes money?",
+         "video_script": [_KO_L2, "After costs, gross profit was $29.3 billion, operating profit $13.1 billion, and "
+                                  "net income $12.1 billion.", _KO_L4, _APP],
+         "rows": [1, 2, 3, 3], "ring": None}],
+        "ghost": [False, True, True, True]},
+    "mcdonalds": {"variants": [
+        {"teach": "mm.teach.top", "hook": "Do you know how McDonald's makes money?",
+         "video_script": [_MCD_L2, "Gross profit was $15.1 billion, operating profit $12.3 billion, net income $8.5 "
+                                   "billion.", _MCD_L4, "Revenue is also called sales, or the top line.", _APP],
+         "rows": [1, 2, 3, 3, 3], "ring": {"target": "revenue", "label": "Revenue"}},
+        {"teach": None, "hook": "Do you know how McDonald's makes money?",
+         "video_script": [_MCD_L2, "After costs, gross profit was $15.1 billion, operating profit $12.3 billion, and "
+                                   "net income $8.5 billion.", _MCD_L4, _APP],
+         "rows": [1, 2, 3, 3], "ring": None}],
+        "ghost": [False, True, True, True]},
+    "amazon": {"variants": [
+        {"teach": "mm.teach.margin", "hook": "Do you know how Amazon makes money?",
+         "video_script": [_AMZN_L2, "After all its costs, net income was $77 billion.", _AMZN_L4,
+                          "Net income per $100 of revenue is also called the net margin.", _APP],
+         "rows": [1, 2, 3, 3, 3],
+         "ring": {"target": "callout", "label": "For every $100 of revenue, $10.74 was net income"}},
+        {"teach": None, "hook": "Do you know how Amazon makes money?",
+         "video_script": [_AMZN_L2, "After costs, gross profit was $360 billion, operating profit $80 billion, and "
+                                    "net income $77 billion.", _AMZN_L4, _APP],
+         "rows": [1, 2, 3, 3], "ring": None}],
+        "ghost": [False, True, True, True]},
+    # no gross step: L3 is the build-up's operating line, its only shorter form flow.none
+    "comcast": {"variants": [
+        {"teach": "mm.l3.none", "hook": "Do you know how Comcast makes money?",
+         "video_script": [_CMCSA_L2, "After all its costs, net income was $16.2 billion.", _CMCSA_L4,
+                          "Revenue is the total the company reported from sales over the year.", _APP],
+         "rows": [1, 2, 3, 3, 3], "ring": {"target": "revenue", "label": "Revenue"}},
+        {"teach": None, "hook": "Do you know how Comcast makes money?",
+         "video_script": [_CMCSA_L2, "After operating costs, operating profit was $23.3 billion, and net income was "
+                                     "$16.2 billion.", _CMCSA_L4, _APP],
+         "rows": [1, 2, 3, 3], "ring": None}],
+        "ghost": [False, True, True]},
+    # the LOSS year: the costs card's line kept whole; L2's part gives way (64 words); a gross loss after revenue is
+    # the one ghost (a loss after a loss never is)
+    "rivian": {"variants": [
+        {"teach": None, "hook": "Do you know how Rivian Automotive makes money?",
+         "video_script": ["Rivian Automotive reported revenue of $5.8 billion.",
+                          "Costs, after other items, came to $9.7 billion: cost of sales $5.9 billion and operating "
+                          "expenses $3.9 billion, less $110 million of other items.",
+                          "So for every $100 of revenue, costs were $166.38, and the net loss was $66.38.", _APP],
+         "rows": [1, 2, 3, 3], "ring": None}],
+        "ghost": [False, True, False, False]},
+}
+_NEW_V28_IDS = ("mm.bu.rev.one.nofy", "mm.bu.rev.none.nofy", "mm.bu.flow.short", "mm.teach.top", "mm.teach.cos",
+                "mm.teach.opex", "mm.teach.op", "mm.teach.net", "mm.teach.bottom", "mm.teach.margin", "mm.teach.fy",
+                "mm.teach.parts", "mm.teach.loss2", "mm.teach.costs", "mm.anim.app")
+
+
+def compose_anim(rec, run_date=THU, mm_anim=None, **kw):
+    return T.compose(rec, run_date=run_date, store_state=kw.pop("store_state", "live"), allow_x_url=False,
+                     mm_anim=dict(_ANIM_ON) if mm_anim is None else mm_anim, **kw)
+
+
+def nike(**kw):
+    """The approved mock's Nike record (fiscal 2026): the one Dec-4 record whose teaching line (mm.teach.bottom) fits
+    beside flow.both — at exactly 64 words."""
+    base = dict(company=co("NKE", "Nike"), fiscal_year="2026", period_end=date(2026, 5, 31),
+                segments=(R.Segment("Footwear", 30_500_000_000.0), R.Segment("Apparel", 15_700_000_000.0)),
+                other_usd=143_000_000.0, revenue_usd=46_400_000_000.0, gross_profit_usd=19_900_000_000.0,
+                operating_profit_usd=3_800_000_000.0, net_income_usd=3_100_000_000.0)
+    base.update(kw)
+    return costco(**base)
+
+
+def _words_of(variant):
+    return sum(len(x.split()) for x in [variant["hook"], *variant["video_script"]])
+
+
+def test_news_v28_mm_anim_lexicon_and_bounds_are_pinned():
+    assert T.TEMPLATE_VERSION == "news-v28"
+    assert {k: T.LEXICON[k] for k in _NEW_V28_IDS} == {
+        "mm.bu.rev.one.nofy": "{co_sp} reported revenue of {rev}: {s1} brought in {v1}.",
+        "mm.bu.rev.none.nofy": "{co_sp} reported revenue of {rev}.",
+        "mm.bu.flow.short": "Gross {gp_word} was {gp}, operating {op_word} {op}, net income {ni}.",
+        "mm.teach.top": "Revenue is also called sales, or the top line.",
+        "mm.teach.cos": "Cost of sales is the direct cost of what a company delivers.",
+        "mm.teach.opex": "Operating expenses are the costs of running the business day to day.",
+        "mm.teach.op": "Operating profit is gross profit minus the costs of running the business.",
+        "mm.teach.net": "Net income is what is left after all costs, interest and taxes.",
+        "mm.teach.bottom": "Net income is often called the bottom line.",
+        "mm.teach.margin": "Net income per $100 of revenue is also called the net margin.",
+        "mm.teach.fy": "A company's fiscal year can end in any month, not just December.",
+        "mm.teach.parts": "Many companies report how their revenue breaks down, part by part.",
+        "mm.teach.loss2": "A net loss means costs and other items came to more than revenue.",
+        "mm.teach.costs": "Costs and expenses include the cost of sales and operating expenses.",
+        "mm.anim.app": "Look up how a company makes money, in the app."}
+    # inserted together, in this order, right after the build-up's callouts (the lexicon fixture keeps LEXICON order)
+    keys = list(T.LEXICON)
+    at = keys.index("mm.bu.callout.loss") + 1
+    assert tuple(keys[at:at + len(_NEW_V28_IDS)]) == _NEW_V28_IDS
+    # every teaching id the picker can pick is a lexicon entry (two are the existing mm.l3.none / mm.p.gross)
+    assert set(MMA.TEACH_ORDER) <= set(T.LEXICON) and MMA.APP_LINE_ID in T.LEXICON
+    assert set(MMA.TEACH_ORDER) - set(_NEW_V28_IDS) == {"mm.l3.none", "mm.p.gross"}
+    assert (MMA.MM_ANIM_HOOK_WORDS, MMA.MM_ANIM_LINE_WORDS, MMA.MM_ANIM_NARRATION_WORDS) == ((3, 14), (4, 24), (10, 64))
+    assert MMA.MM_ANIM_NARRATION_WORDS[1] < T.MM_BU_NARRATION_WORDS[1] == 75     # never longer than the build-up
+    # the new lines name no "Everything else", "gross loss" or "operating loss" (the loss year's rule), and no new slot
+    for key in _NEW_V28_IDS:
+        assert not re.search(r"everything else|gross loss|operating loss", T.LEXICON[key], re.I), key
+    old_slots = set().union(*(slots_of(v) for k, v in T.LEXICON.items() if k not in _NEW_V28_IDS))
+    assert set().union(*(slots_of(T.LEXICON[k]) for k in _NEW_V28_IDS)) <= old_slots
+
+
+def _real_anim_strings():
+    """Every animated string a real composition speaks (each sample, plus Nike and the plain-costs loss year), with
+    the record it came from."""
+    out = []
+    for name, rec in [*((n, f()) for n, f in _MM_BU_FACTORIES.items()), ("nike", nike()),
+                      ("rivian_plain", rivian(operating_profit_usd=-3_500_000_000.0))]:
+        block = compose_anim(rec)["video_mm_anim"]
+        for v in block["variants"]:
+            out += [(name, v["hook"])] + [(name, x) for x in v["video_script"]]
+    return out
+
+
+def test_news_v28_every_new_string_passes_the_real_compliance_scanners():
+    """The five owner-approved strings (2026-12-06) — the app line, L2 without the year, the shorter L3 and the eleven
+    teaching lines — through the REAL scanners, as lexicon entries (every teaching line as written; the slotted ones
+    with the lexicon's neutral fills) and as every real composition speaks them: the trillion-club banned and forecast
+    copy, the news ban, the off-table verbs, the public-copy scan (`compliance.scan_text` as a narrated `video_script`
+    line: brand, CTA, App Store, person, advice and valuation rules — NO code at all, so no exemption table needed), the
+    Congress roster, no "!" / "#" / "@" / "%", no cashtag."""
+    texts = [(k, T.LEXICON[k] if not slots_of(T.LEXICON[k]) else neutral(k)) for k in _NEW_V28_IDS]
+    texts += _real_anim_strings()
+    assert len(texts) > 60
+    for where, text in texts:
+        assert not copy_rules.contains_banned_copy(text), (where, text)
+        assert not copy_rules.contains_forecast(text), (where, text)
+        assert not T.NEWS_BANNED_RE.search(text), (where, text)
+        assert not T.OFF_TABLE_VERBS_RE.search(text), (where, text)
+        assert not T._CASHTAG_RE.search(text), (where, text)
+        assert R.congress_name_hits(text) == [], (where, text)
+        assert not set("!#@%") & set(text), (where, text)
+        for field_ in ("video_script", "hook", "cards"):
+            assert scan_text(field_, text) == [], (where, field_, text, scan_text(field_, text))
+    # the scanners are live (a CTA or a forecast in the same place is caught) — the pass above is not vacuous
+    assert scan_text("video_script", "Download the app now, link in bio.") != []
+    assert copy_rules.contains_forecast("Net income will rise next year.")
+
+
+@pytest.mark.parametrize("name", sorted(GOLDEN_MM_ANIM))
+def test_news_v28_mm_anim_goldens(name):
+    rec = _MM_BU_FACTORIES[name]()
+    out = compose_anim(rec)
+    assert out["video_mm_anim"] == GOLDEN_MM_ANIM[name]
+    assert out["mm_anim_input"] == {"teach": True, "avoid": []}
+    # the static build-up and every other key are exactly the no-input composition's
+    assert {k: v for k, v in out.items() if k not in ("video_mm_anim", "mm_anim_input")} == compose(rec, THU)
+    spec = out["image_spec"]
+    for v in out["video_mm_anim"]["variants"]:
+        assert MMA.bound_problem(v["hook"], v["video_script"]) is None and _words_of(v) <= 64
+        assert v["video_script"][-1] == _APP and v["rows"] == list(MMA.anim_rows(v["teach"] is not None))
+        # each line speaks only figures the frame it plays over draws (L5 / L6: frame 3)
+        for line, row in zip(v["video_script"], v["rows"]):
+            drawn = {tok for t in onscreen.money_map_frame_texts(spec, row) for tok in T._money_tokens(t)}
+            assert set(T._money_tokens(line)) <= drawn, (name, line)
+        if v["teach"] is not None:
+            assert v["teach"] in MMA.eligible(MMA.teach_facts(spec))
+            assert v["ring"]["label"] in onscreen.money_map_frame_texts(spec, 3)
+    assert T.validate_package(out, record=rec) == []
+    assert T.revalidate(_jsonb(out), fact_sheet=_jsonb(sheet(rec)), run_date=THU) == []
+
+
+def test_news_v28_nike_keeps_its_teaching_line_at_64_words():
+    out = compose_anim(nike())
+    teach, plain = out["video_mm_anim"]["variants"]
+    assert teach["teach"] == "mm.teach.bottom" and _words_of(teach) == 64
+    assert teach["video_script"] == [
+        "Nike reported revenue of $46.4 billion: Footwear brought in $30.5 billion.",
+        "After costs, gross profit was $19.9 billion, operating profit $3.8 billion, and net income $3.1 billion.",
+        "So for every $100 of revenue, Nike kept $6.68 as net income.",
+        "Net income is often called the bottom line.", _APP]
+    assert teach["ring"] == {"target": "net", "label": "Net income"}
+    assert plain["video_script"] == [x for x in teach["video_script"] if x != T.LEXICON["mm.teach.bottom"]]
+    assert T.validate_package(out, record=nike()) == []
+
+
+@pytest.mark.parametrize("cap, teach_l3, plain", [
+    (64, "both", ("one", "both")),            # 64: everything kept
+    (63, "short", ("one", "both")),           # the teaching line keeps L3's short form (61)
+    (60, "none", ("one", "both")),            # … then flow.none (57)
+    (56, None, ("one", "both")),              # the teaching line drops; the plain one is 56
+    (55, None, ("none", "both")),             # L2's part gives way before L3 does (51)
+    (50, None, ("none", "short")),            # then L3 shortens (48); restoring L2's part (53) does not fit
+    (44, None, ("none", "none")),             # … to flow.none (44)
+    (43, None, None),                         # nothing fits: no block, the input kept, the static block unchanged
+])
+def test_mm_anim_drop_order(monkeypatch, caplog, cap, teach_l3, plain):
+    monkeypatch.setattr(MMA, "MM_ANIM_NARRATION_WORDS", (10, cap))
+    l2 = {"one": "Nike reported revenue of $46.4 billion: Footwear brought in $30.5 billion.",
+          "none": "Nike reported revenue of $46.4 billion."}
+    l3 = {"both": "After costs, gross profit was $19.9 billion, operating profit $3.8 billion, and net income "
+                  "$3.1 billion.",
+          "short": "Gross profit was $19.9 billion, operating profit $3.8 billion, net income $3.1 billion.",
+          "none": "After all its costs, net income was $3.1 billion."}
+    with caplog.at_level(logging.INFO, logger="app.services.marketing.news_templates"):
+        out = compose_anim(nike())
+    assert out["mm_anim_input"] == _ANIM_ON
+    assert out["video_build_up"] == compose(nike(), THU)["video_build_up"]
+    if plain is None:
+        assert "video_mm_anim" not in out
+        assert any("mm_anim refused" in r.getMessage() for r in caplog.records)
+        assert T.validate_package(out, record=nike()) == []
+        return
+    variants = out["video_mm_anim"]["variants"]
+    if teach_l3 is None:
+        assert len(variants) == 1 and variants[0]["teach"] is None
+    else:
+        # the teaching line never pushes L2 to its part-less form
+        assert variants[0]["teach"] == "mm.teach.bottom"
+        assert variants[0]["video_script"][:2] == [l2["one"], l3[teach_l3]]
+    assert variants[-1]["video_script"][:2] == [l2[plain[0]], l3[plain[1]]]
+    assert all(_words_of(v) <= cap for v in variants)
+    assert T.validate_package(out, record=nike()) == []
+    assert T.revalidate(_jsonb(out), fact_sheet=_jsonb(sheet(nike())), run_date=THU) == []
+
+
+_RIV_L2_ONE = "Rivian Automotive reported revenue of $5.8 billion: Automotive brought in $4.6 billion."
+_RIV_L2_NONE = "Rivian Automotive reported revenue of $5.8 billion."
+_RIV_NOTE = ("Costs, after other items, came to $9.7 billion: cost of sales $5.9 billion and operating expenses "
+             "$3.9 billion, less $110 million of other items.")
+_RIV_TOTAL = "Costs, after other items, came to $9.7 billion."
+
+
+@pytest.mark.parametrize("cap, l2, l3, words", [
+    (64, _RIV_L2_NONE, _RIV_NOTE, 64),      # the golden: L2's part gave way, the costs card's line whole
+    (63, _RIV_L2_ONE, _RIV_TOTAL, 53),      # the loss year's SHORTER L3 (mm.bu.cost.after.total), L2's part restored
+    (52, _RIV_L2_NONE, _RIV_TOTAL, 48),     # … and not restored when it does not fit
+    (47, None, None, None),                 # nothing fits: no block, the static block unchanged
+])
+def test_mm_anim_loss_year_drop_order_reaches_the_cost_total(monkeypatch, caplog, cap, l2, l3, words):
+    """Fix pass 2026-12-06: the loss year's L3 ladder — the costs card's full line (`.after.note` / `.two` / `.three`)
+    then its total alone (`mm.bu.cost(.after).total`) — is TRIED before the variant drops: under a cap the full line
+    does not fit, the plain variant settles on the total and still validates and revalidates."""
+    monkeypatch.setattr(MMA, "MM_ANIM_NARRATION_WORDS", (10, cap))
+    assert T.LEXICON["mm.bu.cost.after.total"].format(costs="$9.7 billion") == _RIV_TOTAL
+    with caplog.at_level(logging.INFO, logger="app.services.marketing.news_templates"):
+        out = compose_anim(rivian())
+    assert out["video_build_up"] == compose(rivian(), THU)["video_build_up"]
+    if l3 is None:
+        assert "video_mm_anim" not in out
+        assert any("mm_anim refused" in r.getMessage() for r in caplog.records)
+        return
+    (plain,) = out["video_mm_anim"]["variants"]
+    assert plain["teach"] is None and plain["video_script"][1] == l3 and _words_of(plain) == words
+    assert plain["video_script"][0] == l2
+    assert plain["rows"] == [1, 2, 3, 3]
+    assert T.validate_package(out, record=rivian()) == []
+    assert T.revalidate(_jsonb(out), fact_sheet=_jsonb(sheet(rivian())), run_date=THU) == []
+
+
+@pytest.mark.parametrize("name, factory, run_date", SAMPLES, ids=[s[0] for s in SAMPLES])
+def test_mm_anim_off_is_byte_for_byte(name, factory, run_date):
+    """No `mm_anim` (the default, and an explicit None): the composition writes neither new key — every key exactly as
+    a call that never heard of the keyword (the goldens above pin those keys verbatim)."""
+    out = compose(factory(), run_date)
+    explicit = T.compose(factory() if not isinstance(factory(), R.CompanyStake) else one(factory()),
+                         run_date=run_date, store_state="live", allow_x_url=False, mm_anim=None)
+    assert out == explicit
+    assert "video_mm_anim" not in out and "mm_anim_input" not in out
+
+
+@pytest.mark.parametrize("name, factory, run_date", [s for s in SAMPLES if not s[0].endswith("_money_map")],
+                         ids=[s[0] for s in SAMPLES if not s[0].endswith("_money_map")])
+def test_mm_anim_only_on_money_map(name, factory, run_date):
+    """Every other series ignores a valid `mm_anim`: byte for byte the composition without it."""
+    rec = factory() if not isinstance(factory(), R.CompanyStake) else one(factory())
+    on = T.compose(rec, run_date=run_date, store_state="live", allow_x_url=False, mm_anim=dict(_ANIM_ON))
+    assert on == compose(factory(), run_date)
+
+
+def test_mm_anim_needs_the_static_build_up(monkeypatch, caplog):
+    """No static build-up block (its narration is the worker's fallback): neither the input nor the block."""
+    monkeypatch.setattr(T, "MM_BU_NARRATION_WORDS", (10, 20))
+    out = compose_anim(costco())
+    assert "video_build_up" not in out and "video_mm_anim" not in out and "mm_anim_input" not in out
+    assert T.validate_package(out, record=costco()) == []
+
+
+def test_mm_anim_teach_off_and_the_avoid_walk():
+    plain_only = compose_anim(costco(), mm_anim={"teach": False, "avoid": []})
+    assert plain_only["mm_anim_input"] == {"teach": False, "avoid": []}
+    assert plain_only["video_mm_anim"]["variants"] == GOLDEN_MM_ANIM["costco"]["variants"][1:]
+    # the pick (mm.teach.cos) avoided: the walk goes forward to the next eligible line (mm.teach.opex) — which must
+    # give L3 its shortest form too
+    pool = MMA.eligible(MMA.teach_facts(plain_only["image_spec"]))
+    assert MMA.pick_teach(plain_only["source_ref"], pool) == "mm.teach.cos"
+    walked = compose_anim(costco(), mm_anim={"teach": True, "avoid": ["mm.teach.cos"]})
+    assert walked["video_mm_anim"]["variants"][0]["teach"] == pool[pool.index("mm.teach.cos") + 1] == "mm.teach.opex"
+    assert T.validate_package(walked, record=costco()) == []
+    # every eligible line avoided cannot happen with three — but a picker returning none means the plain variant only
+    assert MMA.pick_teach(plain_only["source_ref"], ("mm.teach.cos",), ["mm.teach.cos"]) is None
+
+
+@pytest.mark.parametrize("bad, exc", [
+    ("teach", TypeError), ([("teach", True)], TypeError),
+    ({"teach": True}, ValueError), ({"teach": 1, "avoid": []}, ValueError),
+    ({"teach": True, "avoid": ["mm.bu.hook"]}, ValueError),
+    ({"teach": True, "avoid": ["mm.teach.top", "mm.teach.cos"]}, ValueError),          # not sorted
+    ({"teach": True, "avoid": ["mm.teach.cos", "mm.teach.cos"]}, ValueError),          # not unique
+    ({"teach": True, "avoid": ["mm.l3.none", "mm.p.gross", "mm.teach.cos", "mm.teach.top"]}, ValueError),   # > 3
+    ({"teach": True, "avoid": [], "extra": 1}, ValueError),
+])
+def test_mm_anim_a_malformed_input_is_a_caller_bug(bad, exc):
+    with pytest.raises(exc):
+        compose_anim(costco(), mm_anim=bad)
+    with pytest.raises(exc):           # on any series: a caller bug is never silently ignored
+        T.compose(ceo_roundup(), run_date=MON, store_state="live", allow_x_url=False, mm_anim=bad)
+
+
+def test_mm_anim_revalidate_recomposes_from_the_frozen_input():
+    rec = costco()
+    out = _jsonb(compose_anim(rec, mm_anim={"teach": True, "avoid": ["mm.teach.cos"]}))
+    assert T.revalidate(out, fact_sheet=_jsonb(sheet(rec)), run_date=THU) == []
+    # the stored input decides, never today's: the same output re-checks clean, and the block it composed is compared
+
+    def got(o):
+        return {(v["field"], v["code"]) for v in T.revalidate(o, fact_sheet=_jsonb(sheet(rec)), run_date=THU)}
+
+    edited_avoid = copy.deepcopy(out)
+    edited_avoid["mm_anim_input"]["avoid"] = []                    # the block was composed avoiding mm.teach.cos
+    assert ("video_mm_anim", "field_mismatch") in got(edited_avoid)
+    edited_block = copy.deepcopy(out)
+    edited_block["video_mm_anim"]["variants"][0]["video_script"][3] = T.LEXICON["mm.teach.top"]
+    assert ("video_mm_anim", "field_mismatch") in got(edited_block)
+    no_input = {k: v for k, v in out.items() if k != "mm_anim_input"}
+    assert ("video_mm_anim", "field_mismatch") in got(no_input) and ("video_mm_anim", "schema") in got(no_input)
+    no_block = {k: v for k, v in out.items() if k != "video_mm_anim"}
+    assert got(no_block) == {("video_mm_anim", "field_mismatch")}
+    for malformed in (None, {"teach": True}, {"teach": True, "avoid": ["x"]}, "on"):
+        assert got({**out, "mm_anim_input": malformed}) == {("mm_anim_input", "provenance")}
+    # an output without either key re-checks exactly as before
+    plain = _jsonb(compose(rec, THU))
+    assert T.revalidate(plain, fact_sheet=_jsonb(sheet(rec)), run_date=THU) == []
+    assert got({**plain, "video_mm_anim": out["video_mm_anim"]}) >= {("video_mm_anim", "field_mismatch")}
+
+
+def _anim_codes(out, rec):
+    return {(v["field"], v["code"]) for v in T.validate_package(out, record=rec)}
+
+
+@pytest.mark.parametrize("tamper, want", [
+    # the shape
+    (lambda o: o["video_mm_anim"].update(extra=1), ("video_mm_anim", "schema")),
+    (lambda o: o["video_mm_anim"].update(variants=[]), ("video_mm_anim.variants", "schema")),
+    (lambda o: o["video_mm_anim"]["variants"].reverse(), ("video_mm_anim.variants", "schema")),
+    (lambda o: o["video_mm_anim"]["variants"][1].update(teach="mm.teach.top"), ("video_mm_anim.variants", "schema")),
+    (lambda o: o["video_mm_anim"]["variants"][0].pop("ring"), ("video_mm_anim.variants", "schema")),
+    (lambda o: o["video_mm_anim"]["variants"][0].update(rows=[1, 2, 3, 3, True]), ("video_mm_anim.variants[0]",
+                                                                                    "schema")),
+    # what it says
+    (lambda o: o["video_mm_anim"].update(ghost=[False, False, True, True]), ("video_mm_anim.ghost", "script_shape")),
+    (lambda o: o["video_mm_anim"]["variants"][0].update(rows=[1, 2, 3, 3]), ("video_mm_anim.variants[0]",
+                                                                              "script_shape")),
+    (lambda o: o["video_mm_anim"]["variants"][0].update(ring={"target": "net", "label": "Net income"}),
+     ("video_mm_anim.variants[0].ring", "script_shape")),
+    (lambda o: o["video_mm_anim"]["variants"][0]["video_script"].__setitem__(4, "Look it up in the app today."),
+     ("video_mm_anim.variants[0]", "script_shape")),
+    (lambda o: o["video_mm_anim"]["variants"][0]["video_script"].__setitem__(3, T.LEXICON["mm.teach.top"]),
+     ("video_mm_anim.variants[0]", "script_shape")),
+    (lambda o: o["video_mm_anim"]["variants"][1]["video_script"].__setitem__(
+        0, "Costco reported revenue of $275.2 billion: the United States brought in $2.94."),
+     ("video_mm_anim.variants[1]", "script_shape")),               # a figure only frame 3 draws, spoken over frame 1
+    (lambda o: o["video_mm_anim"]["variants"][1].update(hook="Do you know how this company makes money?"),
+     ("video_mm_anim.variants[1]", "script_shape")),
+    # the teaching line against the input and the picture
+    (lambda o: o["mm_anim_input"].update(avoid=["mm.teach.cos"]), ("video_mm_anim.variants[0].teach", "script_shape")),
+    (lambda o: o["mm_anim_input"].update(teach=False), ("video_mm_anim.variants[0].teach", "script_shape")),
+    (lambda o: o["video_mm_anim"]["variants"][0].update(teach="mm.teach.loss2"),
+     ("video_mm_anim.variants[0].teach", "script_shape")),          # not true of a profit year
+    (lambda o: o["video_mm_anim"]["variants"][0].update(teach="mm.bu.hook"),
+     ("video_mm_anim.variants[0]", "script_shape")),                # not a teaching line at all (never a crash)
+    # the input against the output
+    (lambda o: o.pop("mm_anim_input"), ("video_mm_anim", "schema")),
+    (lambda o: o.update(mm_anim_input={"teach": True}), ("mm_anim_input", "schema")),
+    (lambda o: o.pop("video_build_up"), ("mm_anim_input", "schema")),
+], ids=["extra_key", "no_variant", "plain_first", "two_teach", "variant_key", "bool_row", "ghost", "rows", "ring",
+        "app_line", "teach_line", "later_figure", "hook", "avoided", "not_asked", "untrue", "not_teach", "no_input",
+        "bad_input",
+        "no_static"])
+def test_mm_anim_validate_refuses_a_hand_edited_block(tamper, want):
+    rec = costco()
+    out = compose_anim(rec)
+    assert _anim_codes(out, rec) == set()
+    bad = copy.deepcopy(out)
+    tamper(bad)
+    assert want in _anim_codes(bad, rec), _anim_codes(bad, rec)
+    assert T.mm_anim_problem(bad) is not None
+    assert T.revalidate(_jsonb(bad), fact_sheet=_jsonb(sheet(rec)), run_date=THU) != []
+
+
+def test_mm_anim_on_another_series_is_refused():
+    anim = compose_anim(costco())
+    insider = compose(ceo_roundup(), MON)
+    for keys in (("mm_anim_input",), ("video_mm_anim", "mm_anim_input")):
+        bad = {**insider, **{k: anim[k] for k in keys}}
+        assert ("mm_anim_input", "schema") in _anim_codes(bad, ceo_roundup())
+    f13 = compose(f13s_list5(), SPOT_SAT)
+    assert ("mm_anim_input", "schema") in _anim_codes({**f13, "mm_anim_input": dict(_ANIM_ON)}, f13s_list5())
+
+
+def test_mm_anim_problem_is_the_public_recheck():
+    out = compose_anim(rivian())
+    assert T.mm_anim_problem(out) is None and T.mm_anim_problem(compose_anim(costco())) is None
+    assert T.mm_anim_problem(compose(costco(), THU)) == "no animated narration"
+    assert T.mm_anim_problem(None) == T.mm_anim_problem("x") == "no animated narration"
+    bad = copy.deepcopy(out)
+    bad["video_mm_anim"]["variants"][0]["video_script"][0] = "Rivian Automotive reported revenue of $9.9 billion."
+    assert T.mm_anim_problem(bad).startswith("video_mm_anim.variants[0]: ")
+    junk = {**out, "image_spec": "not a picture"}
+    assert T.mm_anim_problem(junk) is not None                     # never raises
+
+
+def test_mm_anim_lines_are_read_by_every_public_scan():
+    """The animated lines are narrated and burned: the word scans, the person placement and the cost placement read
+    every variant (`_build_up_strings`)."""
+    rec = costco()
+    out = compose_anim(rec)
+    fields = {f for f, _ in T._build_up_strings(out)}
+    assert {"video_mm_anim.variants[0].hook", "video_mm_anim.variants[0].video_script[4]",
+            "video_mm_anim.variants[1].video_script[3]"} <= fields
+    assert {f for f, _ in T._restricted_strings(out)} >= fields
+    assert {f for f, _, _ in T._public_strings(out)} >= fields
+    bad = copy.deepcopy(out)
+    bad["video_mm_anim"]["variants"][1]["video_script"][3] = "Smart money says this is a bargain."
+    assert {v["code"] for v in T.validate_package(bad, record=rec)
+            if v["field"].startswith("video_mm_anim.variants[1]")} & {"banned_word"}
+
+
+def test_mm_anim_a_ring_the_picture_cannot_draw_drops_the_teaching_line(monkeypatch, caplog):
+    monkeypatch.setattr(MMA, "ring_for", lambda *a, **k: None)
+    with caplog.at_level(logging.INFO, logger="app.services.marketing.news_templates"):
+        out = compose_anim(costco())
+    assert [v["teach"] for v in out["video_mm_anim"]["variants"]] == [None]
+    assert any("draws no ring" in r.getMessage() for r in caplog.records)

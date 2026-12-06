@@ -52,6 +52,22 @@ OPEN, SWAP, END = "open", "swap", "end"
 KINDS = (OPEN, SWAP, END)
 #: Bump with ANY change to what the bed sounds like: part of video.VIDEO_RENDER_VERSION's `sfx…` token.
 SFX_VERSION = "sfx1"
+#: 2026-12-06 (owner: "Yes, as recommended") — the ANIMATED Money Map's bed (`mm_animated`, anim_money_map.py) adds one
+#: kind: a TICK, a 60 ms click of high-passed noise, 50 ms before each spoken value word (its figure slides in on that
+#: word). It is NOT one of KINDS: `events` / `bed` (today's bed, SFX_VERSION, every other video) never carry it, so
+#: today's bytes stay byte for byte; only `events_at` / `bed_anim` take ANIM_KINDS.
+TICK = "tick"
+ANIM_KINDS = KINDS + (TICK,)
+TICK_SECONDS = 0.06
+TICK_PEAK_DBFS = -18.0
+#: A tick starts this long before its value word's start (seconds).
+TICK_LEAD_SECONDS = 0.05
+#: A tick's noise is seeded SEED + TICK_SEED_OFFSET + its index in the bed (never sharing an OPEN/SWAP/END's noise).
+TICK_SEED_OFFSET = 1000
+#: The animated bed's version (OPEN/SWAP/END exactly as SFX_VERSION draws them + TICK): the `sfx…` token of
+#: video.ANIM_VIDEO_VERSION. Bump with ANY change to how a tick, or the animated bed, sounds; SFX_VERSION never moves
+#: for it.
+ANIM_SFX_VERSION = "sfx2"
 
 Event = Tuple[float, str]
 
@@ -86,11 +102,14 @@ def duration(kind: str) -> float:
         return SWAP_SECONDS
     if kind == END:
         return END_SECONDS
+    if kind == TICK:
+        return TICK_SECONDS
     raise ValueError(f"unknown effect {kind!r}")
 
 
 def _peak(kind: str) -> float:
-    db = OPEN_PEAK_DBFS if kind == OPEN else END_PEAK_DBFS if kind == END else SFX_PEAK_DBFS
+    db = (OPEN_PEAK_DBFS if kind == OPEN else END_PEAK_DBFS if kind == END
+          else TICK_PEAK_DBFS if kind == TICK else SFX_PEAK_DBFS)
     return 10.0 ** (db / 20.0)
 
 
@@ -100,7 +119,11 @@ def effect(kind: str, index: int) -> List[float]:
     * OPEN — a whoosh: band-limited noise whose low-pass opens then closes (the cutoff follows the envelope), a
       fast rise and a slower fall.
     * SWAP — a swish: high-passed noise, a short rise and an exponential fall.
-    * END — a thud: low-passed noise, an instant attack and a fast exponential decay."""
+    * END — a thud: low-passed noise, an instant attack and a fast exponential decay.
+    * TICK (the animated bed only) — a click: noise seeded SEED + TICK_SEED_OFFSET + `index`, the one-pole high part
+      of it, decaying as exp(−40 × samples / SAMPLE_RATE) (`_tick`)."""
+    if kind == TICK:
+        return _tick(index)
     n = int(round(duration(kind) * SAMPLE_RATE))
     rng = random.Random(SEED + int(index))
     out: List[float] = []
@@ -138,9 +161,82 @@ def effect(kind: str, index: int) -> List[float]:
     return [v * level for v in out]
 
 
+def _tick(index: int) -> List[float]:
+    """A TICK's mono samples (the approved Series A mock's click, sample for sample): TICK_SECONDS of noise from
+    `random.Random(SEED + TICK_SEED_OFFSET + index)`, its high part (one pole, 0.25), an exponential decay, 2 ms edge
+    fades, peak exactly TICK_PEAK_DBFS. PURE."""
+    n = int(round(TICK_SECONDS * SAMPLE_RATE))
+    rng = random.Random(SEED + TICK_SEED_OFFSET + int(index))
+    out: List[float] = []
+    lp = 0.0
+    for k in range(n):
+        x = rng.random() * 2.0 - 1.0
+        lp += 0.25 * (x - lp)
+        out.append((x - lp) * math.exp(-40.0 * k / SAMPLE_RATE))
+    edge = max(1, int(0.002 * SAMPLE_RATE))
+    for k in range(min(edge, n)):
+        g = k / float(edge)
+        out[k] *= g
+        out[n - 1 - k] *= g
+    top = max((abs(v) for v in out), default=0.0)
+    if top <= 0.0:
+        return [0.0] * n
+    level = _peak(TICK) / top
+    return [v * level for v in out]
+
+
+def events_at(marks: Sequence[Event], *, total: float) -> List[Event]:
+    """The ANIMATED bed's effects (anim_money_map's plan): `marks` are (seconds, kind) with kind in ANIM_KINDS — an
+    OPEN/SWAP/END at its own time, a TICK at its VALUE WORD's start (it fires TICK_LEAD_SECONDS before, never before
+    0). Sorted by (time, kind); an effect that would not finish before `total` is left out (never cut off); over
+    MAX_EVENTS the LATEST ticks are dropped first (logged) — an OPEN, SWAP or END is never dropped for a tick. PURE.
+    ValueError for an unknown kind, a time that is not a finite number ≥ 0, a total that is not a positive finite
+    number, or more than MAX_EVENTS effects that are not ticks."""
+    if isinstance(total, bool) or not isinstance(total, (int, float)) or not math.isfinite(total) or total <= 0:
+        raise ValueError(f"total {total!r} is not a positive length")
+    out: List[Event] = []
+    for mark in marks:
+        if not (isinstance(mark, (tuple, list)) and len(mark) == 2):
+            raise ValueError(f"a mark is (seconds, kind), not {mark!r}")
+        t, kind = mark
+        if kind not in ANIM_KINDS:
+            raise ValueError(f"unknown effect {kind!r}")
+        if isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t) or t < 0:
+            raise ValueError(f"effect time {t!r} is not a finite number >= 0")
+        at = max(0.0, float(t) - TICK_LEAD_SECONDS) if kind == TICK else float(t)
+        if at + duration(kind) <= total:
+            out.append((at, kind))
+    out.sort()
+    fixed = [e for e in out if e[1] != TICK]
+    if len(fixed) > MAX_EVENTS:
+        raise ValueError(f"{len(fixed)} effects that are not ticks — at most {MAX_EVENTS}")
+    ticks = [e for e in out if e[1] == TICK]
+    dropped = 0
+    while len(out) > MAX_EVENTS and ticks:
+        out.remove(ticks.pop())
+        dropped += 1
+    if dropped:
+        logger.info("sfx: %d ticks dropped (the latest first) — %d effects kept", dropped, len(out))
+    return out
+
+
 def bed(evts: Sequence[Event], total: float) -> bytes:
     """The bed's interleaved 16-bit little-endian stereo PCM, exactly round(total × SAMPLE_RATE) frames: silence with
-    each effect at its time (effects that overlap add, then clamp). PURE."""
+    each effect at its time (effects that overlap add, then clamp). PURE. Today's KINDS only (a TICK is the animated
+    bed's, `bed_anim`): ValueError for any other kind."""
+    return _mix(evts, total, KINDS)
+
+
+def bed_anim(evts: Sequence[Event], total: float) -> bytes:
+    """`bed` for the ANIMATED Money Map (ANIM_SFX_VERSION): the same mix with ANIM_KINDS — its OPEN/SWAP/END are
+    `effect`'s exactly as today's; each TICK is `_tick` seeded by its index in `evts` (`events_at`'s order). PURE."""
+    return _mix(evts, total, ANIM_KINDS)
+
+
+def _mix(evts: Sequence[Event], total: float, kinds: Tuple[str, ...]) -> bytes:
+    for _t, kind in evts:
+        if kind not in kinds:
+            raise ValueError(f"unknown effect {kind!r}")
     frames = int(round(float(total) * SAMPLE_RATE))
     if frames <= 0:
         raise ValueError(f"total {total!r} is not a positive length")
@@ -163,9 +259,9 @@ def bed(evts: Sequence[Event], total: float) -> bytes:
     return pcm.tobytes()
 
 
-def write_bed(path: str, evts: Sequence[Event], total: float) -> None:
-    """`bed` as a WAV file at `path` (48 kHz, stereo, 16-bit)."""
-    data = bed(evts, total)
+def write_bed(path: str, evts: Sequence[Event], total: float, *, anim: bool = False) -> None:
+    """`bed` as a WAV file at `path` (48 kHz, stereo, 16-bit); `anim` — the animated bed (`bed_anim`)."""
+    data = bed_anim(evts, total) if anim else bed(evts, total)
     with wave.open(path, "wb") as w:
         w.setnchannels(CHANNELS)
         w.setsampwidth(2)

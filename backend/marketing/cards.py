@@ -217,14 +217,46 @@ VIDEO_FEATURE_SFX = "sfx"
 #: (main.py): `series_badge` (the read-back's `series_badge` block — the series' code-owned name, SERIES_BADGES — in a
 #: pill of its accent in the brand row, on every card but a brand card: `_with_series_badge`, look.draw_series_badge).
 VIDEO_FEATURE_SERIES_BADGE = "series_badge"
+#: 2026-12-06 (owner: "Yes, as recommended") — one more, drawn only by a worker that declares `video_v6` (main.py):
+#: `mm_animated` (a Money Map video only: the read-back's `mm_anim` block — the build-up animated over its own
+#: narration; any failure renders today's build-up video and declares why). A template feature, never a lesson's.
+VIDEO_FEATURE_MM_ANIMATED = "mm_animated"
 VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN,
                                    VIDEO_FEATURE_BUILD_UP, VIDEO_FEATURE_SHORT_END, VIDEO_FEATURE_ENTRANCE,
-                                   VIDEO_FEATURE_SFX, VIDEO_FEATURE_SERIES_BADGE)
+                                   VIDEO_FEATURE_SFX, VIDEO_FEATURE_SERIES_BADGE, VIDEO_FEATURE_MM_ANIMATED)
 LESSON_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_SHORT_END,
                                           VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX, VIDEO_FEATURE_SERIES_BADGE)
 TEMPLATE_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_BUILD_UP,
                                             VIDEO_FEATURE_SHORT_END, VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX,
-                                            VIDEO_FEATURE_SERIES_BADGE)
+                                            VIDEO_FEATURE_SERIES_BADGE, VIDEO_FEATURE_MM_ANIMATED)
+#: Mirror of app.schemas.marketing.VIDEO_V6_FEATURES (pinned equal): what only a `video_v6` worker draws.
+VIDEO_V6_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_MM_ANIMATED,)
+#: 2026-12-06 — mirrors of app.services.marketing.money_map_anim.APP_BEAT_TEXT / APP_SAMPLE_VALUES (pinned equal): the
+#: animated Money Map's APP scene — a simplified phone mock of the app's card, SAMPLE data only (owner 2026-12-06) —
+#: its labels, and its six sample figures (never a company's: the server allows them on that scene only, by position).
+#: Its footer is APP_FOOTER (the lesson's short footer, "Not investment advice"), never the picture's source footer.
+APP_BEAT_TEXT: Tuple[str, ...] = ("Sample data", "How SAMPLE Makes Money", "Revenue Sources", "Costs & Profit",
+                                  "Product A", "Product B", "Cost of Sales", "Op. Expense", "Tax", "Net Profit")
+APP_SAMPLE_VALUES: Tuple[str, ...] = ("$6.0B", "$4.0B", "$5.5B", "$2.9B", "$0.4B", "$1.2B")
+APP_FOOTER = LESSON_FOOTER
+#: Mirrors of run_service.NARRATION_MM_ANIM_TEACH / NARRATION_MM_ANIM (pinned equal): the animated narration's two
+#: variant names — with the teaching line, and without it.
+NARRATION_MM_ANIM_TEACH = "mm_anim_teach"
+NARRATION_MM_ANIM = "mm_anim"
+#: 2026-12-06 — the read-back's `mm_anim` block (script_service.worker_video_fields: run_service.mm_anim_block + the
+#: money_map badge's current name): its keys, each variant's keys and ring keys, and mirrors (pinned equal by
+#: tests/test_marketing_anim_money_map.py) of app.services.marketing.money_map_anim.RING_TARGET_NAMES /
+#: anim_rows and app.schemas.marketing.MM_ANIM_TEACH_RE / MM_ANIM_TEACH_MAX_CHARS. `mm_anim` (the reader) checks the
+#: SHAPE only — what each line says against the picture is the server's (`news_templates.mm_anim_problem`).
+MM_ANIM_BLOCK_KEYS: Tuple[str, ...] = ("variants", "ghost", "badge")
+MM_ANIM_VARIANT_KEYS: Tuple[str, ...] = ("teach", "hook", "video_script", "rows", "ring")
+MM_ANIM_RING_KEYS: Tuple[str, ...] = ("target", "label")
+MM_ANIM_RING_TARGETS: Tuple[str, ...] = ("revenue", "gross", "cos", "opex", "op", "net", "callout", "subtitle", "stack",
+                                         "net_loss", "costs")
+MM_ANIM_ROWS_TEACH: Tuple[int, ...] = (1, 2, 3, 3, 3)
+MM_ANIM_ROWS_PLAIN: Tuple[int, ...] = (1, 2, 3, 3)
+MM_ANIM_TEACH_RE = re.compile(r"^mm\.(teach\.[a-z0-9]+|l3\.none|p\.gross)$")
+MM_ANIM_TEACH_MAX_CHARS = 40
 #: 2026-12-05 — mirrors of app.schemas.marketing.SERIES_BADGES / SERIES_BADGE_KEYS (pinned equal): the names a series
 #: badge may draw, by series or lesson template id (the LAST entry is the current one), and the read-back block's keys.
 #: The worker draws a block only when its text is one of its id's names here — never a free string.
@@ -1219,6 +1251,130 @@ def end_card(script: Any, features: Optional[Tuple[str, ...]] = None) -> Optiona
 
 
 @dataclass(frozen=True)
+class MmAnimVariant:
+    """One ANIMATED narration of the read-back's `mm_anim` block (2026-12-06): the teaching-line id (`teach`, None —
+    the plain variant), the hook, the lines L2.. (`lines`), the frame each line plays over (`rows`,
+    MM_ANIM_ROWS_TEACH / MM_ANIM_ROWS_PLAIN) and the ring of the teaching line (`ring`: (target, the drawn label it
+    circles), None without a teaching line)."""
+
+    teach: Optional[str]
+    hook: str
+    lines: Tuple[str, ...]
+    rows: Tuple[int, ...]
+    ring: Optional[Tuple[str, str]]
+
+    @property
+    def narration(self) -> List[str]:
+        """The lines spoken before the store line, in order: the hook, then L2.."""
+        return [self.hook, *self.lines]
+
+
+@dataclass(frozen=True)
+class MmAnim:
+    """The checked ANIMATED Money Map block (`mm_anim`): its variants (the teaching one first when present, the plain
+    one always last), the cost "ghost" flag per flow row (the server's `money_map_anim.ghost_rows`) and the money_map
+    badge's name the animation draws (`badge`, one of SERIES_BADGES["money_map"])."""
+
+    variants: Tuple[MmAnimVariant, ...]
+    ghost: Tuple[bool, ...]
+    badge: str
+
+    def variant(self, name: str) -> Optional[MmAnimVariant]:
+        """The variant a narration NAME stands for (NARRATION_MM_ANIM_TEACH: the teaching one; NARRATION_MM_ANIM:
+        the plain one, always the last) — or None. The server's `run_service.mm_anim_variant`."""
+        if name == NARRATION_MM_ANIM:
+            return self.variants[-1]
+        if name == NARRATION_MM_ANIM_TEACH and len(self.variants) == 2 and self.variants[0].teach is not None:
+            return self.variants[0]
+        return None
+
+
+def mm_anim_problem(block: Any, image_spec: Any) -> Optional[str]:
+    """Why the read-back's `mm_anim` block cannot be animated over `image_spec`, or None — its SHAPE only (what each
+    line says is the server's `news_templates.mm_anim_problem`, re-checked before the block is ever sent): exactly
+    MM_ANIM_BLOCK_KEYS; the badge one of SERIES_BADGES["money_map"]; one or two variants, the teaching one first and
+    the plain one last, each exactly MM_ANIM_VARIANT_KEYS with a drawable hook, drawable lines, the rows of its kind
+    (MM_ANIM_ROWS_*), a teaching id of the server's form (MM_ANIM_TEACH_RE) and a ring {target, label} beside it and
+    only beside it; `ghost` one bool per flow row of the picture. Pure; never raises."""
+    if not isinstance(block, dict):
+        return "not an object"
+    if set(block) != set(MM_ANIM_BLOCK_KEYS):
+        return "not exactly the keys variants, ghost, badge"
+    if not isinstance(block["badge"], str) or block["badge"] not in SERIES_BADGES.get("money_map", ()):
+        return "the badge is not a money_map series badge"
+    variants = block["variants"]
+    if not isinstance(variants, list) or not 1 <= len(variants) <= 2:
+        return "not one or two variants"
+    for n, var in enumerate(variants):
+        if not isinstance(var, dict) or set(var) != set(MM_ANIM_VARIANT_KEYS):
+            return f"variant {n} is not exactly the keys {', '.join(MM_ANIM_VARIANT_KEYS)}"
+        teach, ring, lines, rows = var["teach"], var["ring"], var["video_script"], var["rows"]
+        if teach is not None and not (isinstance(teach, str) and len(teach) <= MM_ANIM_TEACH_MAX_CHARS
+                                      and MM_ANIM_TEACH_RE.fullmatch(teach)):
+            return f"variant {n}'s teaching id is not one"
+        if not drawable_text(var["hook"]):
+            return f"variant {n}'s hook is not one drawable string"
+        want = MM_ANIM_ROWS_TEACH if teach is not None else MM_ANIM_ROWS_PLAIN
+        if not isinstance(lines, list) or len(lines) != len(want) or not all(drawable_text(x) for x in lines):
+            return f"variant {n}'s video_script is not {len(want)} drawable lines"
+        if not isinstance(rows, list) or not all(_int_value(r) for r in rows) or tuple(rows) != want:
+            return f"variant {n}'s rows are not {list(want)}"
+        if teach is None:
+            if ring is not None:
+                return f"variant {n} rings a row without a teaching line"
+        elif (not isinstance(ring, dict) or set(ring) != set(MM_ANIM_RING_KEYS)
+              or ring["target"] not in MM_ANIM_RING_TARGETS or not drawable_text(ring["label"])):
+            return f"variant {n}'s ring is not a {{target, label}} this worker draws"
+    teaches = [v["teach"] for v in variants]
+    if teaches[-1] is not None or (len(variants) == 2 and teaches[0] is None):
+        return "the variants are not [with the teaching line?, plain]"
+    flow = image_spec.get("flow") if isinstance(image_spec, dict) else None
+    ghost = block["ghost"]
+    if (not isinstance(flow, list) or not isinstance(ghost, list) or len(ghost) != len(flow)
+            or not all(isinstance(g, bool) for g in ghost)):
+        return "ghost is not one bool per flow row"
+    return None
+
+
+def mm_anim(script: Any, features: Optional[Tuple[str, ...]] = None) -> Optional[MmAnim]:
+    """The read-back's ANIMATED Money Map block (2026-12-06, owner: "Yes, as recommended"), CHECKED — or None (today's
+    video): `mm_animated` is not frozen (`video_features`; a block sent anyway is ignored with a WARNING); or — ERROR,
+    "`mm_anim` is frozen but the read-back's block cannot be drawn (<problem>) — today's video" — the script is not a
+    Money Map, today's build-up does not read (`build_up`: the animation's fallback is that video, so it never
+    animates without it), or the block is malformed (`mm_anim_problem`). Never raises for a dict script (ValueError
+    only for a script that is not a dict, as `build_up`). The worker's ONE reader of the block: the voice stage plans
+    its narrations only through `narration_variants`, the render animates only what reads here. `features`: as
+    `build_up`'s."""
+    if not isinstance(script, dict):
+        raise ValueError(f"script must be a dict, not {type(script).__name__}")
+    raw = script.get("mm_anim")
+    feats = video_features(script) if features is None else features
+    if VIDEO_FEATURE_MM_ANIMATED not in feats:
+        if raw is not None:
+            logger.warning("cards: the script carries an mm_anim block without a frozen mm_animated — ignored")
+        return None
+    problem: Optional[str]
+    try:
+        if script.get("series") not in BUILD_UP_BARS_SERIES:
+            problem = f"a {str(script.get('series'))[:40]} video is never animated"
+        elif build_up(script, feats) is None:
+            problem = "today's build-up does not read"
+        else:
+            problem = mm_anim_problem(raw, script.get("image_spec"))
+    except Exception as e:  # noqa: BLE001 — a reader of a malformed read-back never crashes the stage
+        problem = f"unreadable ({type(e).__name__}: {str(e)[:120]})"
+    if problem is not None:
+        logger.error("cards: mm_anim is frozen but the read-back's block cannot be drawn (%s) — today's video",
+                     problem)
+        return None
+    variants = tuple(
+        MmAnimVariant(teach=v["teach"], hook=v["hook"], lines=tuple(v["video_script"]), rows=tuple(v["rows"]),
+                      ring=(v["ring"]["target"], v["ring"]["label"]) if v["ring"] is not None else None)
+        for v in raw["variants"])
+    return MmAnim(variants=variants, ghost=tuple(raw["ghost"]), badge=raw["badge"])
+
+
+@dataclass(frozen=True)
 class NarrationPlan:
     """What the voice stage narrates (`narration_plan`): the `lines` in order — the build-up block's (`build_up`) or
     today's hook + script lines — then, when `end_voice` is not None, the store line LAST. `build_up_skipped`: why a
@@ -1350,6 +1506,15 @@ def narration_variants(script: Dict[str, Any],
         out.append((name, False, lines))
         if voice is not None:
             out.append((name, True, lines + (voice,)))
+    # 2026-12-06: the ANIMATED Money Map's narrations (`mm_anim` reads — which needs today's build-up too), exactly as
+    # the server's run_service.narration_variants: the teaching variant first (when the block has one), then the plain
+    # one, each ALWAYS followed by the store line — never without it, and none when the end card speaks no store line.
+    anim = mm_anim(script, features) if block is not None and voice is not None else None
+    if anim is not None:
+        for name in (NARRATION_MM_ANIM_TEACH, NARRATION_MM_ANIM):
+            variant = anim.variant(name)
+            if variant is not None:
+                out.append((name, True, tuple(variant.narration) + (voice,)))
     return out
 
 
@@ -1626,6 +1791,15 @@ def _drawn_boxes(card: CardSpec, font_path: str, layout_engine: Optional[str]) -
     return boxes
 
 
+def badge_box(text: str, px: int, font_path: str, layout_engine: Optional[str] = None) -> Box:
+    """The SERIES BADGE pill's box on a video card (look.series_badge_box: the brand row's slot) for `text` at `px` —
+    the ONE place the fit (`_series_badge_clear`) and the animated Money Map (anim_money_map: the header badge the
+    cover's big badge morphs into) read it from. Pure."""
+    from marketing import look
+
+    return look.series_badge_box(text, px, font_path, resolve_layout_engine(layout_engine))
+
+
 def _series_badge_clear(boxes: Optional[List[Box]], px: int, text: str, font_path: str, engine: str) -> bool:
     """Whether a card drawing `boxes` (`_drawn_boxes`) can carry the badge at `px`: its pill — padded by
     look.SERIES_BADGE_GAP on every side, inside the frame's right edge — touches nothing the card draws (the kicker
@@ -1634,7 +1808,7 @@ def _series_badge_clear(boxes: Optional[List[Box]], px: int, text: str, font_pat
 
     if boxes is None:
         return False
-    box = look.series_badge_box(text, px, font_path, engine)
+    box = badge_box(text, px, font_path, engine)
     g = look.SERIES_BADGE_GAP
     if box[2] + g > look.VIDEO_FRAME.right:
         return False
@@ -1684,6 +1858,70 @@ def _with_series_badge(script: Dict[str, Any], specs: List[CardSpec], font_path:
             logger.info("cards: series badge %r (%s) on %d card(s) at %dpx", text, sid, len(carriers), px)
             return out
     return skipped(f"a card has no room for it at {look.SERIES_BADGE_SIZES[-1]}px")
+
+
+def template_cover_spec(script: Dict[str, Any], logos: Dict[str, LogoArt]) -> CardSpec:
+    """A template script's OPENING card (`opening_spec` over the read-back's `opening_card`, its short footer, series,
+    look and `image_spec`) — the cover the animated Money Map opens on. ValueError when the card cannot be read."""
+    return opening_spec(script.get("opening_card"), logos, footer=_template_footer(script), series=script.get("series"),
+                        look=new_look(script), image_spec=script.get("image_spec"))
+
+
+def badged_reference_specs(script: Dict[str, Any], specs: Sequence[CardSpec], font_path: str,
+                           layout_engine: Optional[str], badge_text: str,
+                           report: Optional[Dict[str, Any]] = None) -> Optional[List[CardSpec]]:
+    """`specs` (the animated Money Map's stills: its cover, the build-up frames 1-3 and the short end card) re-laid out
+    WITH the money_map series badge `badge_text` (the read-back's `mm_anim.badge`): the SAME fit as a frozen
+    `series_badge` (`_with_series_badge`, one size for every card) over a COPY of `script` whose `video_features` gain
+    `series_badge` and whose `series_badge` is {"id": "money_map", "text": badge_text} — so the animation's checkpoint
+    references carry the badge whether or not `series_badge` is frozen (any badge the specs already carry is dropped
+    first, so the fit is the same either way). None — the fit skipped the badge (`report["series_badge_skipped"]`
+    says why): the animation then cannot draw its header badge."""
+    copy = dict(script)
+    feats = set(video_features(script)) | {VIDEO_FEATURE_SERIES_BADGE}
+    copy["video_features"] = sorted(feats)
+    copy["series_badge"] = {"id": "money_map", "text": badge_text}
+    bare = [dataclasses.replace(sp, series_badge="", series_badge_id="", series_badge_px=0) for sp in specs]
+    out = _with_series_badge(copy, bare, font_path, layout_engine, report)
+    carriers = [sp for sp in out if sp.kind != "brand"]
+    if not carriers or not all(sp.series_badge == badge_text for sp in carriers):
+        return None
+    return out
+
+
+def layout_data(spec: CardSpec, layout: Any, font_path: str, layout_engine: Optional[str]) -> Dict[str, Any]:
+    """A drawn card's layout AS DATA (read-only; no geometry changes): its kind, badge size, declared strings
+    (`onscreen_strings`), every drawn line ({field, text, size, x, y, anchor, fill, ink}), its rects / stacks / discs /
+    ellipses / tiles (dataclass fields as lists; a tile as {box, wordmark}), the named boxes (brand, pill, panel,
+    footer_top, logo, badge, rule) and the series badge's box when the card carries one — what the animated Money Map
+    places its motion by (positions always from the layout, never hard-coded). Pure."""
+
+    def box(b: Any) -> Optional[List[int]]:
+        return [int(v) for v in b] if b is not None else None
+
+    def plain(v: Any) -> Any:
+        if isinstance(v, tuple):
+            return [plain(x) for x in v]
+        return v
+
+    d: Dict[str, Any] = {"kind": spec.kind, "badge_px": spec.series_badge_px, "onscreen": onscreen_strings(spec)}
+    d["lines"] = [{"field": ln.field, "text": ln.text, "size": ln.size, "x": ln.x, "y": ln.y, "anchor": ln.anchor,
+                   "fill": list(ln.fill), "ink": box(ln.ink)} for ln in getattr(layout, "lines", ()) or ()]
+    for attr in ("rects", "stacks", "discs", "ellipses", "tiles"):
+        items: List[Dict[str, Any]] = []
+        for it in getattr(layout, attr, ()) or ():
+            if attr == "tiles":
+                items.append({"box": box(it[0]), "wordmark": bool(it[1].wordmark)})
+            else:
+                items.append({f.name: plain(getattr(it, f.name)) for f in dataclasses.fields(it)
+                              if not dataclasses.is_dataclass(getattr(it, f.name))})
+        d[attr] = items
+    for attr in ("brand", "pill", "panel", "footer_top", "logo", "badge", "rule"):
+        v = getattr(layout, attr, None)
+        d[attr] = box(v) if isinstance(v, tuple) else v
+    d["series_badge_box"] = (box(badge_box(spec.series_badge, spec.series_badge_px, font_path, layout_engine))
+                             if spec.series_badge else None)
+    return d
 
 
 def _cards_for_script(script: Dict[str, Any], logos: Optional[Dict[str, LogoArt]] = None, *,

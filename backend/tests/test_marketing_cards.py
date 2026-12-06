@@ -217,27 +217,43 @@ def test_the_video_features_mirror_the_server():
     # news-v26 (owner decisions 2026-11-28): build_up (13F only) and short_end (every video) appended
     # 2026-12-05 (owner: "do first 2 second fix", "sound effects yes"): entrance and sfx (both kinds) appended
     # 2026-12-05 (owner: "series names and badges: yes"): series_badge (both kinds) appended
+    # 2026-12-06 (owner: "Yes, as recommended"): mm_animated (templates only — a Money Map video) appended
     assert cards.VIDEO_FEATURES == sch.VIDEO_FEATURES == ("hook_card", "data_card", "push_in", "build_up", "short_end",
-                                                          "entrance", "sfx", "series_badge")
+                                                          "entrance", "sfx", "series_badge", "mm_animated")
     assert cards.LESSON_VIDEO_FEATURES == sch.LESSON_VIDEO_FEATURES == ("hook_card", "push_in", "short_end",
                                                                         "entrance", "sfx", "series_badge")
     assert cards.TEMPLATE_VIDEO_FEATURES == sch.TEMPLATE_VIDEO_FEATURES == ("data_card", "push_in", "build_up",
                                                                             "short_end", "entrance", "sfx",
-                                                                            "series_badge")
+                                                                            "series_badge", "mm_animated")
     assert (cards.VIDEO_FEATURE_HOOK_CARD, cards.VIDEO_FEATURE_DATA_CARD, cards.VIDEO_FEATURE_PUSH_IN,
             cards.VIDEO_FEATURE_BUILD_UP, cards.VIDEO_FEATURE_SHORT_END, cards.VIDEO_FEATURE_ENTRANCE,
-            cards.VIDEO_FEATURE_SFX, cards.VIDEO_FEATURE_SERIES_BADGE) == (
+            cards.VIDEO_FEATURE_SFX, cards.VIDEO_FEATURE_SERIES_BADGE, cards.VIDEO_FEATURE_MM_ANIMATED) == (
         sch.VIDEO_FEATURE_HOOK_CARD, sch.VIDEO_FEATURE_DATA_CARD, sch.VIDEO_FEATURE_PUSH_IN,
         sch.VIDEO_FEATURE_BUILD_UP, sch.VIDEO_FEATURE_SHORT_END, sch.VIDEO_FEATURE_ENTRANCE, sch.VIDEO_FEATURE_SFX,
-        sch.VIDEO_FEATURE_SERIES_BADGE)
+        sch.VIDEO_FEATURE_SERIES_BADGE, sch.VIDEO_FEATURE_MM_ANIMATED)
     assert sch.VIDEO_V4_FEATURES == (sch.VIDEO_FEATURE_ENTRANCE, sch.VIDEO_FEATURE_SFX)
     assert sch.VIDEO_V5_FEATURES == (sch.VIDEO_FEATURE_SERIES_BADGE,)
+    assert cards.VIDEO_V6_FEATURES == sch.VIDEO_V6_FEATURES == (sch.VIDEO_FEATURE_MM_ANIMATED,)
     # the read-back's own field names (WorkerScript declares them: Pydantic drops undeclared keys)
     assert sch.VIDEO_FEATURES_KEY == "video_features"
     assert {"video_features", "end_card_cta", "build_up", "end_card",
-            "series_badge"} <= set(sch.WorkerScript.model_fields)
+            "series_badge", "mm_anim"} <= set(sch.WorkerScript.model_fields)
     assert cards.KINDS == ("brand", "text", "stat", "disclaimer", "opening", "hook", "data", "frame", "end")
     assert cards.HOOK_CARD_KINDS == ("opening", "hook") and cards.CARD_RENDER_VERSION == "cards/v9"
+
+
+def test_the_mm_anim_app_scene_constants_are_pinned():
+    """2026-12-06 (owner: "Yes, as recommended"): the animated Money Map's APP scene draws a phone mock of SAMPLE data
+    only — ten labels and six sample figures (SPEC N6/N7) — under the short footer "Not investment advice" (N5), never
+    the picture's source footer. The server's twins live in app/services/marketing/money_map_anim.py
+    (test_the_mm_anim_mirrors_the_server pins the two equal once it exists)."""
+    assert cards.APP_BEAT_TEXT == ("Sample data", "How SAMPLE Makes Money", "Revenue Sources", "Costs & Profit",
+                                   "Product A", "Product B", "Cost of Sales", "Op. Expense", "Tax", "Net Profit")
+    assert cards.APP_SAMPLE_VALUES == ("$6.0B", "$4.0B", "$5.5B", "$2.9B", "$0.4B", "$1.2B")
+    assert cards.APP_FOOTER == cards.LESSON_FOOTER == "Not investment advice"
+    assert len(set(cards.APP_BEAT_TEXT + cards.APP_SAMPLE_VALUES)) == 16
+    assert all(len(t) <= cards.MAX_STRING_CHARS for t in cards.APP_BEAT_TEXT + cards.APP_SAMPLE_VALUES)
+    assert (cards.NARRATION_MM_ANIM_TEACH, cards.NARRATION_MM_ANIM) == ("mm_anim_teach", "mm_anim")
 
 
 def test_the_brand_row_and_lesson_mirrors_are_the_servers():

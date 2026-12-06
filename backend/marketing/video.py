@@ -88,10 +88,11 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from fractions import Fraction
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 logger = logging.getLogger("marketing.video")
 
@@ -949,12 +950,18 @@ def run_ffmpeg(argv: Sequence[str], *, cwd: str, timeout: float = RENDER_TIMEOUT
     logger.info("render ffmpeg DONE run_id=%s wall=%.1fs", run_id, wall)
 
 
-def _probe(ffprobe: str, path: str, *, cwd: str, run_id: str) -> ProbeResult:
+def _probe(ffprobe: str, path: str, *, cwd: str, run_id: str,
+           timeout: float = PROBE_TIMEOUT_SECONDS) -> ProbeResult:
+    return parse_ffprobe(_probe_payload(ffprobe, path, cwd=cwd, run_id=run_id, timeout=timeout))
+
+
+def _probe_payload(ffprobe: str, path: str, *, cwd: str, run_id: str,
+                   timeout: float = PROBE_TIMEOUT_SECONDS) -> Any:
     try:
         res = subprocess.run(probe_argv(ffprobe, path), cwd=cwd, stdin=subprocess.DEVNULL,
-                             capture_output=True, text=True, timeout=PROBE_TIMEOUT_SECONDS)
+                             capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise RenderFailed(f"run {run_id}: ffprobe timed out after {PROBE_TIMEOUT_SECONDS}s "
+        raise RenderFailed(f"run {run_id}: ffprobe timed out after {timeout:.0f}s "
                            f"on {path}") from None
     except OSError as e:
         raise RenderFailed(f"run {run_id}: could not start ffprobe: {type(e).__name__}: {e}") from e
@@ -965,7 +972,7 @@ def _probe(ffprobe: str, path: str, *, cwd: str, run_id: str) -> ProbeResult:
         payload = json.loads(res.stdout or "")
     except ValueError as e:
         raise RenderFailed(f"run {run_id}: ffprobe printed no JSON for {path}: {e}") from e
-    return parse_ffprobe(payload)
+    return payload
 
 
 def _tool(name: str, given: Optional[str], run_id: str) -> str:
@@ -1086,3 +1093,632 @@ def render_video(*, workdir: str, card_files: Sequence[str], segments: Sequence[
                 len(data), len(segments), threads, push_in, entrance_frames, sfx_file is not None,
                 _monotonic() - t0)
     return data, probe
+
+
+# ── the animated Money Map (`mm_animated`, 2026-12-06) ────────────────────────────────────────────────────────────
+#
+# A SEPARATE encode path, used only when the read-back carries an `mm_anim` block and the animation draws (render.py);
+# `build_argv`, `run_ffmpeg`, `render_video` and VIDEO_RENDER_VERSION above are untouched, so every other video's argv
+# and bytes are today's (tests/test_marketing_anim_video.py pins it). Ported from the approved mock (`series_a.py`
+# `render_video` / `loudnorm_mix` / `measure_mp4`), with the production encode's profile:
+#
+# * **Frames on a pipe, never on disk**: raw RGB 1080×1920 (6.2 MB a frame, ~1,000 frames) streamed to ffmpeg's stdin
+#   by a dedicated WRITER THREAD (`run_ffmpeg_rawvideo`). A blocked `write` (a 64 KB pipe; ffmpeg busy) can never stall
+#   the clock: the calling thread keeps `run_ffmpeg`'s poll loop — the child's state first, then the ABSOLUTE deadline,
+#   then the heartbeat. A failure is classified by the CHILD's exit, never by the writer's broken pipe: killed at the
+#   deadline → RenderTimeout; exit −9/137 → RenderOOM; any other non-zero → RenderFailed; exit 0 but a frame not
+#   delivered → RenderFailed. The frame generator's own exception (`AnimRefused`, a Pillow error) kills ffmpeg and is
+#   re-raised with its type. Frame drawing runs in the writer, so it counts against the same deadline.
+# * **Captions with libass** (`ass=`, the same filter as `build_argv`; never `subtitles=`) from `captions.build_ass_anim`.
+# * **-g 300** (ANIM_GOP_FRAMES): a 10 s GOP — the mock measured a visible 2 s keyframe pulse on the panels' hard
+#   edges at today's -g 60. Bit-exact flags, BT.709, `comment=ANIM_VIDEO_VERSION`, faststart, no edit list: as today.
+# * **Loudness** (SPEC §10): the narration (+ the SFX bed, `amix` normalize=0, when `sfx` played) through a TWO-PASS
+#   `loudnorm` at I −14 LUFS / TP −1.5 dBTP / LRA 11 (pass 1 measures, pass 2 applies linearly) into the WAV the encode
+#   maps; then the TRUE PEAK is measured on the DELIVERED MP4 (`ebur128=peak=true`): above LOUDNESS_TP_LIMIT (−1.0 dBTP)
+#   the audio is redone LOUDNESS_REDO_DB (0.4 dB) lower and remuxed with the video copied (`-c:v copy`), at most
+#   LOUDNESS_MAX_TRIES files in all; still over → LoudnessFailed, and no file over the limit is ever returned (the mock
+#   kept one). `loudnorm`'s JSON and `ebur128`'s Summary print at log level INFO, which the `-loglevel error` runner
+#   cannot see: `run_ffmpeg_capture` runs those and returns the whole stderr.
+# * Every subprocess gets what is left of ONE absolute deadline (render.py's animation share of the 300 s ffmpeg budget).
+
+#: Written into an animated MP4's `comment` (and so its bytes); render.py puts the animation's own token
+#: (anim_money_map.ANIM_RENDER_VERSION) into the reuse key. Bump on ANY change to the anim argv, loudness or mux.
+ANIM_VIDEO_VERSION = "x264-high-crf20-bf3-g300-bt709/aac160k-48k/ln14tp15/sfx2/anim1"
+#: The animated encode's keyframe interval (frames): 10 s.
+ANIM_GOP_FRAMES = 300
+#: The animation holds its end card at least this long after the store line's last word (today's
+#: END_CARD_HOLD_SECONDS, 1.5, is untouched).
+ANIM_END_HOLD_SECONDS = 1.0
+#: The animated video's longest allowed length (≤ 34 s of content + container slack — SPEC §2).
+ANIM_MAX_SECONDS = 34.5
+#: The ffmpeg filters the anim argvs use that the static render's (main.RENDER_FILTERS) do not: the worker's preflight
+#: reports a missing one separately (an ffmpeg without them can still render today's video). Pinned by the VR-1-style
+#: test that parses every anim filtergraph.
+ANIM_FILTERS = ("aresample", "loudnorm", "ebur128", "volume")
+LOUDNESS_I = -14.0
+LOUDNESS_TP = -1.5
+LOUDNESS_LRA = 11
+#: The delivered MP4's true peak must be at most this (dBTP).
+LOUDNESS_TP_LIMIT = -1.0
+#: Each redo lowers the audio this much more (dB).
+LOUDNESS_REDO_DB = 0.4
+#: The encode's own file plus at most two remuxes.
+LOUDNESS_MAX_TRIES = 3
+#: `run_ffmpeg_capture` returns at most this much of the END of stderr (the JSON / Summary come last).
+CAPTURE_MAX_BYTES = 1 << 20
+#: One raw RGB frame.
+FRAME_BYTES = SIZE[0] * SIZE[1] * 3
+#: How long the runner waits for the writer thread once ffmpeg is gone (it unblocks on the broken pipe at once; a
+#: frame being DRAWN finishes first).
+_WRITER_JOIN_SECONDS = 10.0
+#: `loudnorm` pass 1's JSON keys that pass 2 takes back, in its option names.
+_LOUDNORM_MEASURED = (("input_i", "measured_I"), ("input_tp", "measured_TP"), ("input_lra", "measured_LRA"),
+                      ("input_thresh", "measured_thresh"), ("target_offset", "offset"))
+
+
+class LoudnessFailed(RuntimeError):
+    """The animated video's loudness could not be measured or brought under LOUDNESS_TP_LIMIT (render.py falls back to
+    today's static video, reason `loudness`). NOT a RenderFailed: the fallback reason must not read `render_failed`."""
+
+
+@dataclass(frozen=True)
+class AnimEncodeStats:
+    frames: int
+    encode_s: float
+    lufs: float
+    true_peak: float
+    tries: int
+    gain_db: float
+    loudnorm_type: str
+
+
+def _left(deadline: float, run_id: str, what: str) -> float:
+    """Seconds left before the absolute `deadline`; RenderTimeout when none are."""
+    remaining = deadline - _monotonic()
+    if remaining <= 0:
+        logger.error("render anim TIMEOUT run_id=%s before %s (%.1fs past the deadline)", run_id, what, -remaining)
+        raise RenderTimeout(f"run {run_id}: the animation's deadline passed before {what}")
+    return remaining
+
+
+def _check_total(total: Any) -> float:
+    t = _finite("total", total)
+    if t <= 0:
+        raise ValueError(f"total must be > 0, got {t}")
+    return t
+
+
+def _anim_head(ffmpeg: str, threads: int, *, capture: bool) -> List[str]:
+    if not isinstance(ffmpeg, str) or not ffmpeg:
+        raise ValueError("ffmpeg must be the executable's path")
+    if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
+        raise ValueError(f"threads must be an int >= 1, got {threads!r}")
+    return [ffmpeg, "-nostdin", "-hide_banner", "-nostats", "-loglevel", "info" if capture else "error", "-y",
+            "-filter_complex_threads", str(threads)]
+
+
+def _measured_args(measured: Mapping[str, Any]) -> str:
+    """Pass 1's measurements as pass 2's options, each a finite number written with two decimals (so nothing from
+    ffmpeg's output ever reaches the filtergraph as text)."""
+    parts = []
+    for key, option in _LOUDNORM_MEASURED:
+        try:
+            v = float(measured[key])
+        except (KeyError, TypeError, ValueError) as e:
+            raise ValueError(f"loudnorm measurement {key!r} unreadable: {measured.get(key)!r}") from e
+        if not math.isfinite(v):
+            raise ValueError(f"loudnorm measurement {key!r} is {v} (silent audio?)")
+        parts.append(f"{option}={v:.2f}")
+    return ":".join(parts)
+
+
+def loudnorm_argv(*, ffmpeg: str, narration_file: str, total: float, threads: int,
+                  bed_file: Optional[str] = None, measured: Optional[Mapping[str, Any]] = None,
+                  out_file: Optional[str] = None) -> List[str]:
+    """PURE. The narration (resampled to 48 kHz, padded to `total`) mixed with the SFX bed when one is given (`amix`,
+    normalize=0 — `build_argv`'s mix), then `loudnorm` at LOUDNESS_I / LOUDNESS_TP / LOUDNESS_LRA with its JSON report.
+    PASS 1 (`measured` None, `out_file` None): measures, writes nothing (`-f null`). PASS 2 (`measured` = pass 1's
+    report, `out_file` a .wav name): applies it LINEARLY and writes 16-bit 48 kHz stereo PCM lasting `total`. Both run
+    at log level INFO (the report is an INFO line) through `run_ffmpeg_capture`."""
+    if (measured is None) != (out_file is None):
+        raise ValueError("pass 1 takes neither measured nor out_file; pass 2 takes both")
+    tot = _fmt(_check_total(total))
+    narr = _check_name("narration_file", narration_file)
+    bed = None if bed_file is None else _check_name("bed_file", bed_file)
+    out = None if out_file is None else _check_name("out_file", out_file)
+    if out is not None and out in {narr, bed}:
+        raise ValueError(f"out_file {out!r} is also an input")
+    ln = f"loudnorm=I={LOUDNESS_I:g}:TP={LOUDNESS_TP:g}:LRA={LOUDNESS_LRA:g}"
+    if measured is not None:
+        ln += ":" + _measured_args(measured) + ":linear=true"
+    ln += ":print_format=json"
+    chains = [f"[0:a]aresample=48000,apad=whole_dur={tot}" + ("[anar]" if bed else f",{ln}[aout]")]
+    if bed:
+        chains.append(f"[anar][1:a]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,{ln}[aout]")
+    argv = _anim_head(ffmpeg, threads, capture=True) + ["-i", narr]
+    if bed:
+        argv += ["-i", bed]
+    argv += ["-filter_complex", ";".join(chains), "-map", "[aout]", "-ar", "48000", "-ac", "2", "-t", tot]
+    if out is None:
+        return argv + ["-f", "null", "-"]
+    return argv + ["-c:a", "pcm_s16le", "-fflags", "+bitexact", "-flags:a", "+bitexact", "-f", "wav", out]
+
+
+def build_anim_argv(*, ffmpeg: str, audio_file: str, ass_file: str, fonts_dir: str, out_file: str,
+                    threads: int, frames: int) -> List[str]:
+    """PURE. The animated video's ONE encode: `frames` raw RGB 1080×1920 frames at 30 fps on stdin, converted to BT.709
+    limited-range 4:2:0 by `build_argv`'s bit-exact scaler, the captions burned by libass (`ass=`), the loudness-
+    normalised WAV (`loudnorm_argv` pass 2) padded to the same length; today's x264/AAC profile with a 300-frame GOP
+    and the ANIM_VIDEO_VERSION comment. Separate from `build_argv`, which never changes for it."""
+    if isinstance(frames, bool) or not isinstance(frames, int) or frames < 1:
+        raise ValueError(f"frames must be an int >= 1, got {frames!r}")
+    audio = _check_name("audio_file", audio_file)
+    ass = _check_name("ass_file", ass_file)
+    fonts = _check_name("fonts_dir", fonts_dir)
+    out = _check_name("out_file", out_file)
+    if out in {audio, ass}:
+        raise ValueError(f"out_file {out!r} is also an input")
+    tot = _fmt(frames / FPS)
+    graph = ";".join([f"[0:v]{_PREP},ass=filename={ass}:fontsdir={fonts}[vout]",
+                      f"[1:a]apad=whole_dur={tot}[aout]"])
+    return _anim_head(ffmpeg, threads, capture=False) + [
+        "-f", "rawvideo", "-pix_fmt", "rgb24", "-video_size", f"{SIZE[0]}x{SIZE[1]}", "-framerate", str(FPS),
+        "-i", "pipe:0", "-i", audio,
+        "-filter_complex", graph, "-map", "[vout]", "-map", "[aout]",
+        "-c:v", "libx264", "-profile:v", "high", "-preset", "veryfast", "-crf", "20",
+        "-bf", "3", "-pix_fmt", "yuv420p", "-r", str(FPS), "-g", str(ANIM_GOP_FRAMES),
+        "-sc_threshold", "0",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+        "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
+        "-threads", str(threads),
+        "-t", tot,
+        "-map_metadata", "-1", "-metadata", f"comment={ANIM_VIDEO_VERSION}",
+        "-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact",
+        "-movflags", "+faststart", "-use_editlist", "0",
+        "-f", "mp4", out]
+
+
+def remux_argv(*, ffmpeg: str, video_file: str, audio_file: str, gain_db: float, out_file: str,
+               threads: int, total: float, video_offset: float) -> List[str]:
+    """PURE. A loudness redo: the encoded video COPIED from `video_file` (never re-encoded), the WAV `gain_db` (< 0)
+    quieter re-encoded to AAC, the same container flags and comment as `build_anim_argv`.
+
+    `video_offset` is the encoded video's FIRST presentation time (its B-frame delay, 2 frames): the copied stream is
+    read that much EARLIER (`-itsoffset`) so its first DTS is again the earliest timestamp in the file, as in the
+    encode — with no edit list the muxer then stretches the AUDIO's first sample, never the video's. Without it the
+    new AAC priming (−21.3 ms) is earliest, the video's first frame is stretched, and the file is no longer CFR 30/1
+    (measured 2026-12-06: avg_frame_rate 1904640/63529 — the gate refuses it)."""
+    g = _finite("gain_db", gain_db)
+    if not g < 0:
+        raise ValueError(f"gain_db must be negative, got {g}")
+    off = _finite("video_offset", video_offset)
+    if not 0 <= off < 1:
+        raise ValueError(f"video_offset must be in [0, 1) seconds, got {off}")
+    tot = _fmt(_check_total(total))
+    src = _check_name("video_file", video_file)
+    audio = _check_name("audio_file", audio_file)
+    out = _check_name("out_file", out_file)
+    if out in {src, audio}:
+        raise ValueError(f"out_file {out!r} is also an input")
+    return _anim_head(ffmpeg, threads, capture=False) + [
+        "-itsoffset", f"{-off:.6f}", "-i", src, "-i", audio,
+        "-filter_complex", f"[1:a]volume={g:.2f}dB,apad=whole_dur={tot}[aout]",
+        "-map", "0:v:0", "-map", "[aout]",
+        "-c:v", "copy",
+        "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
+        "-threads", str(threads),
+        "-t", tot,
+        "-map_metadata", "-1", "-metadata", f"comment={ANIM_VIDEO_VERSION}",
+        "-fflags", "+bitexact", "-flags:a", "+bitexact",
+        "-movflags", "+faststart", "-use_editlist", "0",
+        "-f", "mp4", out]
+
+
+def ebur128_argv(*, ffmpeg: str, in_file: str, threads: int) -> List[str]:
+    """PURE. The delivered file's integrated loudness and TRUE PEAK (`ebur128=peak=true`; the per-100-ms lines moved to
+    VERBOSE so only the Summary prints at INFO), through `run_ffmpeg_capture`."""
+    src = _check_name("in_file", in_file)
+    return _anim_head(ffmpeg, threads, capture=True) + [
+        "-i", src, "-filter_complex", "[0:a:0]ebur128=peak=true:framelog=verbose[aout]",
+        "-map", "[aout]", "-f", "null", "-"]
+
+
+def parse_loudnorm(stderr: str) -> Dict[str, Any]:
+    """`loudnorm`'s print_format=json report: the LAST {...} block of stderr. LoudnessFailed when there is none or it
+    is not a JSON object with every key pass 2 needs."""
+    text = stderr if isinstance(stderr, str) else ""
+    end = text.rfind("}")
+    start = text.rfind("{", 0, end + 1) if end >= 0 else -1
+    if start < 0 or end < start:
+        raise LoudnessFailed("loudnorm printed no JSON report")
+    try:
+        report = json.loads(text[start:end + 1])
+    except ValueError as e:
+        raise LoudnessFailed(f"loudnorm's report is not JSON: {e}") from e
+    if not isinstance(report, dict) or any(k not in report for k, _o in _LOUDNORM_MEASURED):
+        raise LoudnessFailed(f"loudnorm's report lacks a measurement: {sorted(report) if isinstance(report, dict) else report!r}")
+    return report
+
+
+_EBUR_I = re.compile(r"\bI:\s+(-?(?:[0-9]+(?:\.[0-9]+)?|inf))\s+LUFS")
+_EBUR_TP = re.compile(r"True peak:\s+Peak:\s+(-?(?:[0-9]+(?:\.[0-9]+)?|inf))\s+dBFS")
+
+
+def parse_ebur128(stderr: str) -> Tuple[float, float]:
+    """(integrated LUFS, true peak dBTP) from `ebur128`'s LAST Summary. LoudnessFailed when either is missing or not
+    finite (silence reads −inf / −70: nothing to deliver)."""
+    text = stderr if isinstance(stderr, str) else ""
+    at = text.rfind("Summary:")
+    if at < 0:
+        raise LoudnessFailed("ebur128 printed no Summary")
+    tail = text[at:]
+    mi, mt = _EBUR_I.search(tail), _EBUR_TP.search(tail)
+    if not mi or not mt:
+        raise LoudnessFailed("ebur128's Summary lacks the integrated loudness or the true peak")
+    i, tp = float(mi.group(1)), float(mt.group(1))
+    if not (math.isfinite(i) and math.isfinite(tp)):
+        raise LoudnessFailed(f"ebur128 measured I={i} TP={tp}: no audible audio")
+    return i, tp
+
+
+def _supervise(proc: Any, *, deadline: float, heartbeat: Optional[Callable[[], None]], run_id: str) -> bool:
+    """`run_ffmpeg`'s poll loop on an ABSOLUTE deadline: the child's state first, then the clock, then the heartbeat.
+    True when the deadline passed with the child still running (the caller kills it)."""
+    last_beat = _monotonic()
+    while True:
+        if proc.poll() is not None:
+            return False
+        remaining = deadline - _monotonic()
+        if remaining <= 0:
+            return True
+        try:
+            proc.wait(timeout=min(_POLL_SECONDS, remaining))
+            return False
+        except subprocess.TimeoutExpired:
+            pass
+        now = _monotonic()
+        if heartbeat is not None and now - last_beat >= HEARTBEAT_SECONDS:
+            last_beat = now
+            try:
+                heartbeat()
+            except Exception as e:  # noqa: BLE001 — a missed beat must not kill the render
+                logger.warning("render heartbeat failed run_id=%s: %s: %s", run_id, type(e).__name__, e)
+
+
+def _read_stderr(fh: Any) -> str:
+    limit = CAPTURE_MAX_BYTES
+    try:
+        fh.flush()
+        fh.seek(0, os.SEEK_END)
+        size = fh.tell()
+        fh.seek(max(0, size - limit))
+        return fh.read().decode("utf-8", "replace")
+    except (OSError, ValueError):
+        return ""
+
+
+def _classify(rc: Optional[int], *, timed_out: bool, label: str, run_id: str, wall: float, tail: str) -> None:
+    if timed_out:
+        logger.error("render %s TIMEOUT run_id=%s after %.0fs: %s", label, run_id, wall, tail)
+        raise RenderTimeout(f"run {run_id}: {label} passed the animation's deadline and was killed: {tail}")
+    if rc in (-9, 137):
+        logger.error("render %s KILLED run_id=%s exit=%s wall=%.1fs: %s", label, run_id, rc, wall, tail)
+        raise RenderOOM(f"run {run_id}: {label} was killed (exit {rc}) — the memory limit? {tail}")
+    if rc != 0:
+        logger.error("render %s FAILED run_id=%s exit=%s wall=%.1fs: %s", label, run_id, rc, wall, tail)
+        raise RenderFailed(f"run {run_id}: {label} exited {rc}: {tail}")
+
+
+def run_ffmpeg_capture(argv: Sequence[str], *, cwd: str, deadline: float,
+                       heartbeat: Optional[Callable[[], None]] = None, run_id: str = "?") -> str:
+    """Run ffmpeg like `run_ffmpeg` (typed failures, heartbeat, the child never outlives the call) up to the ABSOLUTE
+    monotonic `deadline`, and return its WHOLE stderr (the last CAPTURE_MAX_BYTES of it) — for `loudnorm`'s JSON and
+    `ebur128`'s Summary, which print at log level INFO (the argv says `-loglevel info -nostats`)."""
+    if not argv:
+        raise ValueError("empty argv")
+    deadline = _finite("deadline", deadline)
+    t0 = _monotonic()
+    label = "ffmpeg (capture)"
+    logger.info("render %s START run_id=%s args=%d left=%.0fs", label, run_id, len(argv), deadline - t0)
+    with tempfile.TemporaryFile() as err:
+        try:
+            proc = _popen(list(argv), cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err)
+        except OSError as e:
+            raise RenderFailed(f"run {run_id}: could not start ffmpeg: {type(e).__name__}: {e}") from e
+        try:
+            timed_out = _supervise(proc, deadline=deadline, heartbeat=heartbeat, run_id=run_id)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        rc = proc.returncode
+        text = _read_stderr(err)
+    wall = _monotonic() - t0
+    _classify(rc, timed_out=timed_out, label=label, run_id=run_id, wall=wall, tail=text.strip()[-600:])
+    logger.info("render %s DONE run_id=%s wall=%.1fs stderr=%d chars", label, run_id, wall, len(text))
+    return text
+
+
+class _FrameWriter(threading.Thread):
+    """Writes the frames to ffmpeg's stdin, then closes it. Records — never raises — what went wrong: the generator's
+    own exception or a malformed frame (`frame_error`: ffmpeg is killed at once) and a failed write (`pipe_error`:
+    ffmpeg is gone or stopped reading — the CHILD's exit decides what that was)."""
+
+    def __init__(self, proc: Any, frames: Iterable[Any], run_id: str) -> None:
+        super().__init__(name=f"anim-frames-{run_id}", daemon=True)
+        self.proc, self.frames, self.run_id = proc, frames, run_id
+        self.stop = threading.Event()
+        self.written = 0
+        self.frame_error: Optional[BaseException] = None
+        self.pipe_error: Optional[BaseException] = None
+
+    def _kill(self) -> None:
+        try:
+            if self.proc.poll() is None:
+                self.proc.kill()
+        except OSError as e:
+            logger.warning("render anim writer could not kill ffmpeg run_id=%s: %s: %s", self.run_id,
+                           type(e).__name__, e)
+
+    def run(self) -> None:
+        stdin = self.proc.stdin
+        it: Any = None
+        try:
+            try:
+                it = iter(self.frames)
+            except Exception as e:  # noqa: BLE001 — not iterable: re-raised by the runner like a generator failure
+                self.frame_error = e
+                self._kill()
+                return
+            while not self.stop.is_set():
+                try:
+                    frame = next(it)
+                except StopIteration:
+                    break
+                except Exception as e:  # noqa: BLE001 — the generator's failure is re-raised by the runner
+                    self.frame_error = e
+                    self._kill()
+                    return
+                if not isinstance(frame, (bytes, bytearray, memoryview)) or len(frame) != FRAME_BYTES:
+                    size = len(frame) if isinstance(frame, (bytes, bytearray, memoryview)) else type(frame).__name__
+                    self.frame_error = ValueError(f"frame {self.written} is {size}, not {FRAME_BYTES} bytes of RGB")
+                    self._kill()
+                    return
+                try:
+                    stdin.write(frame)
+                except (OSError, ValueError) as e:     # BrokenPipeError is an OSError
+                    self.pipe_error = e
+                    return
+                self.written += 1
+        finally:
+            close = getattr(it, "close", None)
+            if close is not None:
+                try:
+                    close()
+                except Exception as e:  # noqa: BLE001 — a generator's cleanup must not hide the real outcome
+                    logger.warning("render anim frame generator close failed run_id=%s: %s: %s", self.run_id,
+                                   type(e).__name__, e)
+            try:
+                stdin.close()
+            except (OSError, ValueError) as e:
+                if self.pipe_error is None and self.frame_error is None:
+                    self.pipe_error = e
+
+
+def run_ffmpeg_rawvideo(argv: Sequence[str], frames: Iterable[Any], *, frame_count: int, cwd: str, deadline: float,
+                        heartbeat: Optional[Callable[[], None]] = None, run_id: str = "?") -> int:
+    """Run the animated encode (`build_anim_argv`), streaming `frames` (each FRAME_BYTES of raw RGB; exactly
+    `frame_count` of them) to its stdin from a writer thread, up to the ABSOLUTE monotonic `deadline`. Returns the frames
+    written. Failures (see the section header): RenderTimeout / RenderOOM / RenderFailed by the child's exit; the
+    generator's own exception re-raised with its type; exit 0 with a frame undelivered (or more frames than
+    `frame_count`) → RenderFailed. The child never outlives the call; the writer is joined (bounded)."""
+    if not argv:
+        raise ValueError("empty argv")
+    if isinstance(frame_count, bool) or not isinstance(frame_count, int) or frame_count < 1:
+        raise ValueError(f"frame_count must be an int >= 1, got {frame_count!r}")
+    deadline = _finite("deadline", deadline)
+    t0 = _monotonic()
+    label = "ffmpeg (anim encode)"
+    logger.info("render %s START run_id=%s frames=%d left=%.0fs", label, run_id, frame_count, deadline - t0)
+    logger.debug("render %s argv run_id=%s: %s", label, run_id, list(argv))
+    with tempfile.TemporaryFile() as err:
+        try:
+            proc = _popen(list(argv), cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err)
+        except OSError as e:
+            raise RenderFailed(f"run {run_id}: could not start ffmpeg: {type(e).__name__}: {e}") from e
+        writer = _FrameWriter(proc, frames, run_id)
+        timed_out = False
+        try:
+            writer.start()
+            timed_out = _supervise(proc, deadline=deadline, heartbeat=heartbeat, run_id=run_id)
+        finally:
+            writer.stop.set()
+            if proc.poll() is None:            # timed out, or interrupted by a BaseException
+                proc.kill()
+                proc.wait()
+            writer.join(_WRITER_JOIN_SECONDS)
+            if writer.is_alive():
+                logger.error("render %s run_id=%s: the frame writer is still drawing %.0fs after ffmpeg ended — "
+                             "left to stop at its next frame", label, run_id, _WRITER_JOIN_SECONDS)
+        rc = proc.returncode
+        tail = _stderr_tail(err)
+    wall = _monotonic() - t0
+    if not timed_out and writer.frame_error is not None:
+        logger.error("render %s ABORTED run_id=%s after %d frame(s): the frames failed: %s: %s", label, run_id,
+                     writer.written, type(writer.frame_error).__name__, writer.frame_error)
+        raise writer.frame_error
+    _classify(rc, timed_out=timed_out, label=label, run_id=run_id, wall=wall, tail=tail)
+    if writer.pipe_error is not None or writer.written != frame_count:
+        why = (f"{type(writer.pipe_error).__name__}: {writer.pipe_error}" if writer.pipe_error is not None
+               else "the frames ended early" if writer.written < frame_count else "too many frames")
+        logger.error("render %s INCOMPLETE run_id=%s: %d of %d frame(s) delivered (%s): %s", label, run_id,
+                     writer.written, frame_count, why, tail)
+        raise RenderFailed(f"run {run_id}: {label} exited 0 with {writer.written} of {frame_count} frame(s) "
+                           f"delivered ({why}): {tail}")
+    logger.info("render %s DONE run_id=%s frames=%d wall=%.1fs", label, run_id, writer.written, wall)
+    return writer.written
+
+
+def _video_start(payload: Any, name: str, run_id: str) -> float:
+    """The first video stream's `start_time` from an ffprobe JSON payload: a finite number in [0, 1) s, else
+    RenderFailed (a remux would then not know how far to move the copied video)."""
+    streams = payload.get("streams") if isinstance(payload, dict) else None
+    for st in streams if isinstance(streams, list) else []:
+        if isinstance(st, dict) and st.get("codec_type") == "video":
+            v = _as_float(st.get("start_time"))
+            if v is not None and 0 <= v < 1:
+                return v
+            break
+    raise RenderFailed(f"run {run_id}: no usable video start time in {name} for the loudness redo")
+
+
+def _remove(path: str, run_id: str) -> None:
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        raise RenderFailed(f"run {run_id}: cannot clear {os.path.basename(path)}: {type(e).__name__}: {e}") from e
+
+
+def render_anim_video(*, workdir: str, frames: Iterable[Any], frame_count: int, narration_file: str,
+                      ass_file: str, fonts_dir: str, threads: int, deadline: float,
+                      bed_file: Optional[str] = None, out_file: str = "video.mp4",
+                      ffmpeg: Optional[str] = None, ffprobe: Optional[str] = None,
+                      heartbeat: Optional[Callable[[], None]] = None, run_id: str = "?",
+                      max_seconds: float = ANIM_MAX_SECONDS,
+                      max_bytes: int = DEFAULT_MAX_BYTES) -> Tuple[bytes, ProbeResult, AnimEncodeStats]:
+    """The animated video, end to end, inside ONE absolute monotonic `deadline` (every subprocess gets what is left;
+    past it → RenderTimeout): loudness pass 1 → pass 2 (the WAV) → the encode with the frames on stdin → for each try:
+    the ffprobe gate (`check_probe`: 1080×1920, CFR 30, AAC 48 kHz, `frame_count / FPS` long, ≤ `max_seconds`),
+    moov-before-mdat and the true peak on the MP4 → a remux LOUDNESS_REDO_DB quieter while it is over the limit.
+    Returns (mp4 bytes, probe, stats). Every file name is relative to `workdir`; the intermediates (`<out>.loud.wav`,
+    `<out>.t<k>.mp4`) are removed. `bed_file` None: the narration alone (no `sfx`). ValueError = a broken contract."""
+    deadline = _finite("deadline", deadline)
+    if isinstance(frame_count, bool) or not isinstance(frame_count, int) or frame_count < 1:
+        raise ValueError(f"frame_count must be an int >= 1, got {frame_count!r}")
+    total = frame_count / FPS
+    cap = _finite("max_seconds", max_seconds)
+    if total > cap:
+        raise ValueError(f"{frame_count} frames last {total:.3f}s, over the {cap:.3f}s cap")
+    out = _check_name("out_file", out_file)
+    stem = out[:-4] if out.endswith(".mp4") else out
+    wav, enc = _check_name("loudness wav", f"{stem}.loud.wav"), _check_name("encode", f"{stem}.t0.mp4")
+    t0 = _monotonic()
+    ffmpeg_exe = _tool("ffmpeg", ffmpeg, run_id)
+    ffprobe_exe = _tool("ffprobe", ffprobe, run_id)
+
+    def at(name: str) -> str:
+        return os.path.join(workdir, name)
+
+    pass1 = loudnorm_argv(ffmpeg=ffmpeg_exe, narration_file=narration_file, total=total, threads=threads,
+                          bed_file=bed_file)
+    encode = build_anim_argv(ffmpeg=ffmpeg_exe, audio_file=wav, ass_file=ass_file, fonts_dir=fonts_dir,
+                             out_file=enc, threads=threads, frames=frame_count)
+    for label, name in (("narration", narration_file), ("captions", ass_file)) + ((("sfx", bed_file),) if bed_file else ()):
+        if not os.path.isfile(at(name)):
+            raise RenderFailed(f"run {run_id}: {label} file {name} is missing")
+    try:
+        faces = [f for f in os.listdir(at(fonts_dir)) if f.lower().endswith((".ttf", ".otf"))]
+    except OSError as e:
+        raise RenderFailed(f"run {run_id}: fonts dir {fonts_dir} unreadable: {type(e).__name__}: {e}") from e
+    if not faces:
+        raise RenderFailed(f"run {run_id}: fonts dir {fonts_dir} holds no .ttf/.otf face")
+    narration = _probe(ffprobe_exe, narration_file, cwd=workdir, run_id=run_id,
+                       timeout=min(PROBE_TIMEOUT_SECONDS, _left(deadline, run_id, "the narration probe")))
+    if narration.audio_codec is None or narration.duration is None:
+        raise RenderFailed(f"run {run_id}: narration {narration_file} has no readable audio stream")
+    if narration.duration > total + DURATION_TOLERANCE_SECONDS:
+        raise RenderFailed(f"run {run_id}: narration is {narration.duration:.3f}s, longer than the "
+                           f"{total:.3f}s animation — it would be cut")
+    tries_files = [enc] + [f"{stem}.t{k}.mp4" for k in range(1, LOUDNESS_MAX_TRIES)]
+    for name in [wav, out] + tries_files:
+        _remove(at(name), run_id)
+    try:
+        _left(deadline, run_id, "loudness pass 1")
+        measured = parse_loudnorm(run_ffmpeg_capture(pass1, cwd=workdir, deadline=deadline, heartbeat=heartbeat,
+                                                     run_id=run_id))
+        try:
+            pass2 = loudnorm_argv(ffmpeg=ffmpeg_exe, narration_file=narration_file, total=total, threads=threads,
+                                  bed_file=bed_file, measured=measured, out_file=wav)
+        except ValueError as e:
+            raise LoudnessFailed(f"run {run_id}: {e}") from e
+        _left(deadline, run_id, "loudness pass 2")
+        applied = parse_loudnorm(run_ffmpeg_capture(pass2, cwd=workdir, deadline=deadline, heartbeat=heartbeat,
+                                                    run_id=run_id))
+        if not os.path.isfile(at(wav)):
+            raise RenderFailed(f"run {run_id}: loudness pass 2 exited 0 but wrote no {wav}")
+        _left(deadline, run_id, "the encode")
+        e0 = _monotonic()
+        run_ffmpeg_rawvideo(encode, frames, frame_count=frame_count, cwd=workdir, deadline=deadline,
+                            heartbeat=heartbeat, run_id=run_id)
+        encode_s = _monotonic() - e0
+        if not os.path.isfile(at(enc)):
+            raise RenderFailed(f"run {run_id}: the encode exited 0 but wrote no {enc}")
+        measured_tries: List[Tuple[float, float, float]] = []
+        accepted: Optional[str] = None
+        probe = ProbeResult()
+        offset: Optional[float] = None
+        for k, name in enumerate(tries_files):
+            gain = round(-LOUDNESS_REDO_DB * k, 2) if k else 0.0
+            if k:
+                if offset is None:
+                    offset = _video_start(_probe_payload(
+                        ffprobe_exe, enc, cwd=workdir, run_id=run_id,
+                        timeout=min(PROBE_TIMEOUT_SECONDS, _left(deadline, run_id, "the encode's start probe"))),
+                        enc, run_id)
+                _left(deadline, run_id, f"loudness redo {k}")
+                run_ffmpeg_capture(remux_argv(ffmpeg=ffmpeg_exe, video_file=enc, audio_file=wav, gain_db=gain,
+                                              out_file=name, threads=threads, total=total, video_offset=offset),
+                                   cwd=workdir, deadline=deadline, heartbeat=heartbeat, run_id=run_id)
+                if not os.path.isfile(at(name)):
+                    raise RenderFailed(f"run {run_id}: loudness redo {k} exited 0 but wrote no {name}")
+            probe = _probe(ffprobe_exe, name, cwd=workdir, run_id=run_id,
+                           timeout=min(PROBE_TIMEOUT_SECONDS, _left(deadline, run_id, f"the probe of try {k + 1}")))
+            probe.size = os.path.getsize(at(name))
+            try:
+                check_probe(probe, expected_seconds=total, max_seconds=cap, max_bytes=max_bytes)
+            except RenderRejected as e:
+                logger.error("render anim REJECTED run_id=%s try=%d: %s", run_id, k + 1, e)
+                raise RenderRejected(f"run {run_id}: {e}") from None
+            if not moov_before_mdat(at(name)):
+                logger.error("render anim REJECTED run_id=%s try=%d: moov is not before mdat", run_id, k + 1)
+                raise RenderRejected(f"run {run_id}: moov is not before mdat (faststart failed)")
+            _left(deadline, run_id, f"the loudness check of try {k + 1}")
+            lufs, tp = parse_ebur128(run_ffmpeg_capture(ebur128_argv(ffmpeg=ffmpeg_exe, in_file=name, threads=threads),
+                                                        cwd=workdir, deadline=deadline, heartbeat=heartbeat,
+                                                        run_id=run_id))
+            measured_tries.append((gain, lufs, tp))
+            if tp <= LOUDNESS_TP_LIMIT:
+                accepted = name
+                break
+            logger.warning("render anim loudness run_id=%s try=%d/%d gain=%.2fdB: true peak %.2f dBTP is over %.2f%s",
+                           run_id, k + 1, len(tries_files), gain, tp, LOUDNESS_TP_LIMIT,
+                           f" — redoing the audio {LOUDNESS_REDO_DB} dB lower" if k + 1 < len(tries_files) else "")
+        if accepted is None:
+            raise LoudnessFailed(f"run {run_id}: the true peak stayed over {LOUDNESS_TP_LIMIT} dBTP after "
+                                 f"{len(measured_tries)} tries (gain dB, LUFS, dBTP): {measured_tries}")
+        os.replace(at(accepted), at(out))
+        with open(at(out), "rb") as f:
+            data = f.read()
+    except BaseException:
+        for name in [out] + tries_files:
+            try:
+                os.remove(at(name))
+            except OSError:
+                pass
+        raise
+    finally:
+        for name in [wav] + tries_files:
+            try:
+                os.remove(at(name))
+            except OSError:
+                pass
+    gain, lufs, tp = measured_tries[-1]
+    stats = AnimEncodeStats(frames=frame_count, encode_s=round(encode_s, 2), lufs=lufs, true_peak=tp,
+                            tries=len(measured_tries), gain_db=gain,
+                            loudnorm_type=str(applied.get("normalization_type", "")))
+    logger.info("render anim video OK run_id=%s duration=%.3fs bytes=%d frames=%d lufs=%.1f tp=%.1f tries=%d "
+                "loudnorm=%s encode=%.1fs wall=%.1fs", run_id, probe.duration or 0.0, len(data), frame_count, lufs, tp,
+                len(measured_tries), stats.loudnorm_type, encode_s, _monotonic() - t0)
+    return data, probe, stats

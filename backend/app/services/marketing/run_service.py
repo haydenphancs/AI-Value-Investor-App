@@ -60,7 +60,7 @@ import uuid
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Callable, Collection, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Collection, Dict, FrozenSet, Iterator, List, Mapping, Optional, Tuple
 
 from app.config import settings
 from app.database import get_supabase
@@ -72,6 +72,10 @@ from app.schemas.marketing import (
     ASSET_METADATA_BUILD_UP,
     ASSET_METADATA_BUILD_UP_FALLBACK,
     ASSET_METADATA_END_LINE,
+    ASSET_METADATA_MM_ANIM,
+    ASSET_METADATA_MM_ANIM_FALLBACK,
+    ASSET_METADATA_MM_ANIM_STATS,
+    ASSET_METADATA_MM_ANIM_TEACH,
     ASSET_METADATA_OPENING_ART_SHA,
     BUILD_UP_BARS_SERIES,
     BUILD_UP_KEY,
@@ -86,6 +90,7 @@ from app.schemas.marketing import (
     IMAGE_ROLE_POST,
     LESSON_VIDEO_FEATURES,
     MEDIA_REQUIRED_FORMATS,
+    MM_ANIM_KEY,
     NEWS_CLASSES,
     POST_FORMATS,
     POST_FORMATS_BY_PLATFORM,
@@ -136,6 +141,7 @@ from app.schemas.marketing import (
     VIDEO_FEATURE_DATA_CARD,
     VIDEO_FEATURE_HOOK_CARD,
     VIDEO_FEATURE_ENTRANCE,
+    VIDEO_FEATURE_MM_ANIMATED,
     VIDEO_FEATURE_PUSH_IN,
     VIDEO_FEATURE_SERIES_BADGE,
     VIDEO_FEATURE_SFX,
@@ -161,6 +167,8 @@ from app.services.marketing import company_news_rules as news_rules
 # Per-post art (workstream C, 2026-11-16): the stored record's validation (`drawable_art`), its pricing
 # (`estimated_micros`) and the storage constants. FMP-free and model-free at import (its clients load lazily).
 from app.services.marketing import post_art
+# The animated Money Map (2026-12-06): the app scene's code-owned strings and the teaching-line ids (pure, no I/O).
+from app.services.marketing import money_map_anim
 from app.services.marketing.logo_check import LogoInfo, logo_path
 from app.utils.market_hours import ET
 from app.utils.postgrest_paging import PAGE_SIZE as POSTGREST_MAX_ROWS
@@ -1162,9 +1170,71 @@ def series_badge_texts(output: Any, run_id: Any = None) -> Tuple[str, ...]:
     return SERIES_BADGES[block["id"]] if block is not None else ()
 
 
+#: The series whose video may be ANIMATED (2026-12-06, owner decision (a): the Clerk and the bills are Money Map only).
+MM_ANIM_SERIES = news_templates.MM_ANIM_SERIES
+
+
+def mm_anim_block(output: Any) -> Optional[Dict[str, Any]]:
+    """The ANIMATED Money Map block (news-v28, `output.video_mm_anim`: {"variants": [...], "ghost": [...]}) a video may
+    speak and draw — or None: not a template Money Map, a store state other than LIVE (the app line "Look up how a
+    company makes money, in the app." is an availability claim, owner 2026-12-06 with the "Download" line of
+    2026-12-03), no block, or one `news_templates.mm_anim_problem` refuses against the output's own picture, frozen
+    input and lexicon (a hand-edited row). The ONE predicate of the write-time freeze, the read-back and the narration
+    check — the server never accepts an animated narration the read-back would not send. Pure; never raises (the
+    re-check itself logs a malformed row)."""
+    if not isinstance(output, dict) or output.get("authorship") != TEMPLATE_AUTHORSHIP:
+        return None
+    if output.get("series") != MM_ANIM_SERIES or MM_ANIM_KEY not in output:
+        return None
+    if post_copy.normalize_store_state(output.get("store_state")) != post_copy.STORE_LIVE:
+        return None
+    if news_templates.mm_anim_problem(output) is not None:
+        return None
+    return output[MM_ANIM_KEY]
+
+
+def mm_anim_frame_strings(output: Any) -> FrozenSet[str]:
+    """Every string an ANIMATED Money Map video may draw besides its build-up frames (2026-12-06, owner: "Yes, as
+    recommended"): the app scene's code-owned labels (`money_map_anim.APP_BEAT_TEXT`, SPEC N6) and its SAMPLE figures
+    (`money_map_anim.APP_SAMPLE_VALUES`, N7 — the only drawn figures that are not the record's: allowed by POSITION,
+    i.e. only on a video that declares the animation, never pattern-based), the app scene's footer
+    (`post_copy.IMAGE_FOOTER_HEAD`, "Not investment advice"), the money_map series badge drawn big on the cover (every
+    SERIES_BADGES["money_map"] name — never another series'), and the picture's year line (`image_spec.subtitle`).
+    Empty unless `mm_anim_block` reads. Pure; never raises."""
+    if mm_anim_block(output) is None:
+        return frozenset()
+    spec = output.get("image_spec")
+    subtitle = spec.get("subtitle") if isinstance(spec, dict) else None
+    return frozenset((*money_map_anim.APP_BEAT_TEXT, *money_map_anim.APP_SAMPLE_VALUES, post_copy.IMAGE_FOOTER_HEAD,
+                      *SERIES_BADGES.get(MM_ANIM_SERIES, ()),
+                      *([subtitle] if isinstance(subtitle, str) and subtitle else [])))
+
+
 #: The narration variants a video may speak (news-v26): today's hook + video_script, or the frozen build-up block.
 NARRATION_BASE = "base"
 NARRATION_BUILD_UP = "build_up"
+#: 2026-12-06: the ANIMATED Money Map's two narrations (`mm_anim_block`'s variants, the store line always LAST) — with
+#: its teaching line, and without it (the worker's voice ladder may drop the teaching line to fit its budget). Mirrored
+#: by name in `marketing/cards.py`.
+NARRATION_MM_ANIM_TEACH = "mm_anim_teach"
+NARRATION_MM_ANIM = "mm_anim"
+NARRATION_MM_ANIM_VARIANTS: Tuple[str, ...] = (NARRATION_MM_ANIM_TEACH, NARRATION_MM_ANIM)
+#: The narrations a BUILD-UP video speaks (its frames follow the lines): the static block's and the animated two.
+NARRATION_BUILD_UP_VARIANTS: Tuple[str, ...] = (NARRATION_BUILD_UP, *NARRATION_MM_ANIM_VARIANTS)
+
+
+def mm_anim_variant(output: Any, name: str) -> Optional[Dict[str, Any]]:
+    """The `mm_anim_block` variant a narration NAME stands for — NARRATION_MM_ANIM_TEACH: the teaching one (the first,
+    only when it carries a teaching id), NARRATION_MM_ANIM: the plain one (always the last) — or None. Pure."""
+    block = mm_anim_block(output)
+    if block is None:
+        return None
+    variants = block["variants"]
+    if name == NARRATION_MM_ANIM:
+        return variants[-1]
+    if name == NARRATION_MM_ANIM_TEACH and len(variants) == 2 and variants[0].get("teach") is not None:
+        return variants[0]
+    return None
 
 
 def narration_variants(output: Any, run_date: Any) -> List[Tuple[str, bool, List[str]]]:
@@ -1173,14 +1243,23 @@ def narration_variants(output: Any, run_date: Any) -> List[Tuple[str, bool, List
     lines (NARRATION_BUILD_UP) when `build_up` is frozen and `build_up_block` holds on the stored card; and each of
     them followed by the frozen end card's store line ("Download Caydex on the App Store.") when `end_card_block`
     holds and carries one (prelaunch speaks none). The worker narrates the store line LAST, over the end card, and may
-    leave it out when the narration would not fit its budget — so both forms are allowed, never a third. Pure."""
+    leave it out when the narration would not fit its budget — so both forms are allowed, never a third.
+
+    2026-12-06 (the animated Money Map): while `mm_animated` is frozen beside `build_up` and `mm_anim_block` reads, also
+    the animated narrations — NARRATION_MM_ANIM_TEACH (the teaching variant, when the block has one) and
+    NARRATION_MM_ANIM (the plain one): each variant's hook and lines, ALWAYS followed by the store line (the app line
+    leads into it; never the form without it, and none at all when the end card speaks no store line). Today's two
+    stay allowed beside them — the worker's voice fallback speaks the build-up's. Pure."""
     if not isinstance(output, dict):
         return []
     template = output.get("authorship") == TEMPLATE_AUTHORSHIP
     bases: List[Tuple[str, List[str]]] = [(NARRATION_BASE, narration_words(output))]
-    if template and VIDEO_FEATURE_BUILD_UP in frozen_video_features(output, template=True):
+    features = frozen_video_features(output, template=True) if template else ()
+    built_up = False
+    if template and VIDEO_FEATURE_BUILD_UP in features:
         block = build_up_block(output)
         if block is not None:
+            built_up = True
             words = spoken_words(block["hook"])
             for line in block["video_script"]:
                 words += spoken_words(line)
@@ -1191,6 +1270,15 @@ def narration_variants(output: Any, run_date: Any) -> List[Tuple[str, bool, List
     for name, words in bases:
         out.append((name, False, words))
         if voice:
+            out.append((name, True, words + voice))
+    if built_up and voice and VIDEO_FEATURE_MM_ANIMATED in features:
+        for name in NARRATION_MM_ANIM_VARIANTS:
+            variant = mm_anim_variant(output, name)
+            if variant is None:
+                continue
+            words = spoken_words(variant["hook"])
+            for line in variant["video_script"]:
+                words += spoken_words(line)
             out.append((name, True, words + voice))
     return out
 
@@ -1443,6 +1531,15 @@ def video_features_note(output: Any, *, template: bool, run_id: Any = None,
         if VIDEO_FEATURE_SHORT_END in shown and meta.get(ASSET_METADATA_END_LINE) is not True:
             logger.info("marketing create_posts run_id=%s: the verified video shows the short end card without its "
                         "spoken store line (left out for the narration's budget, or prelaunch)", run_id)
+    # 2026-12-06: the animated Money Map is named only when the verified video says it DREW the animation
+    # (`metadata.mm_anim` True) — a static fallback (`mm_anim` False + its reason), a holder that rendered today's video
+    # (no key) or no verified video at all never claims it
+    if VIDEO_FEATURE_MM_ANIMATED in shown and not (isinstance(meta, dict) and meta.get(ASSET_METADATA_MM_ANIM) is True):
+        logger.info("marketing create_posts run_id=%s: mm_animated was frozen, but the verified video did not draw the "
+                    "animation (mm_anim=%s, fallback=%s) — not in its video_features note", run_id,
+                    str(meta.get(ASSET_METADATA_MM_ANIM) if isinstance(meta, dict) else None)[:8],
+                    str(meta.get(ASSET_METADATA_MM_ANIM_FALLBACK) if isinstance(meta, dict) else None)[:40])
+        shown.remove(VIDEO_FEATURE_MM_ANIMATED)
     return shown or None
 
 
@@ -3072,7 +3169,11 @@ class MarketingRunService:
         news-v27 (owner 2026-12-04): a Money Map video that DECLARES its build-up (`metadata.build_up` True, the feature
         frozen) may also draw its picture's three panels (`build_up_frame_strings`, which never grant the footer: the
         frames draw the short footer every template video card may draw, allowed above for all) — only then; any
-        other Money Map video drawing them is refused like any foreign string."""
+        other Money Map video drawing them is refused like any foreign string.
+
+        2026-12-06 (the animated Money Map): a video that declares the animation drew (`metadata.mm_anim` True, with
+        `mm_animated` and `build_up` frozen) may also draw `mm_anim_frame_strings` — the app scene's labels and SAMPLE
+        figures, its footer, the series badge and the year line — only then."""
         run_id = run["id"]
         script = await self.get_script(run_id)
         output = (script or {}).get("output")
@@ -3141,6 +3242,32 @@ class MarketingRunService:
             else:
                 allowed.update(frames)
                 feature_sources.append("its build-up frames")
+        if (template and VIDEO_FEATURE_MM_ANIMATED in features and VIDEO_FEATURE_BUILD_UP in features
+                and metadata.get(ASSET_METADATA_MM_ANIM) is True and metadata.get(ASSET_METADATA_BUILD_UP) is True):
+            # 2026-12-06 (owner: "Yes, as recommended"): an ANIMATED Money Map also draws its app scene (code-owned
+            # labels and SAMPLE figures, "Not investment advice"), the series badge big on its cover and the year line
+            # — allowed only on a video that DECLARES the animation drew (the timeline fence below holds `mm_anim` to
+            # its narration); a static fallback, another series or a video without the feature frozen draws none of
+            # them (422 like any foreign string). The sample figures pass ONLY here: a positional exemption.
+            anim = mm_anim_frame_strings(output)
+            if not anim:
+                logger.error("marketing video run_id=%s: mm_animated is frozen and declared, but the accepted Money "
+                             "Map's animated block does not read (%s) — no app-scene string is allowed", run_id,
+                             news_templates.mm_anim_problem(output) or "its store state is not live")
+            else:
+                # A sample figure is granted only BESIDE its label (licence §1: a screenshot's figures are SAMPLE values
+                # labelled "Sample data") — the worker's per-frame guard draws them under the pill; the server holds the
+                # pairing on what is declared. A sample literal that is also a record figure ("$1.2B") still needs it:
+                # every animated video draws the app scene, so a well-behaved worker always declares the label.
+                samples = [s for s in money_map_anim.APP_SAMPLE_VALUES if s in drawn]
+                if samples and money_map_anim.APP_SAMPLE_LABEL not in drawn:
+                    logger.error("marketing video REFUSED run_id=%s: it declares %d sample figure(s) of the app scene "
+                                 "but not their %r label", run_id, len(samples), money_map_anim.APP_SAMPLE_LABEL)
+                    raise MarketingRequestInvalid(
+                        f"run {run_id}: the video declares the app scene's sample figures (first: {samples[0]!r}) "
+                        f"without their {money_map_anim.APP_SAMPLE_LABEL!r} label")
+                allowed.update(anim)
+                feature_sources.append("its animation")
         if template and VIDEO_FEATURE_DATA_CARD in features:
             data = data_card_strings(output)
             if data is None:
@@ -3240,7 +3367,10 @@ class MarketingRunService:
           `build_up_frame_strings`; `build_up_fallback` names a cover that could not be drawn, the plain opening card
           under every line);
         * `metadata.end_line` (absent = False) is True exactly when the narration speaks the frozen store line LAST
-          (the end card's segment starts at it).
+          (the end card's segment starts at it);
+        * 2026-12-06: an ANIMATED Money Map narration (NARRATION_MM_ANIM_TEACH / NARRATION_MM_ANIM) is a build-up
+          narration too (its frames, animated or the static fallback, follow its lines), and the animation's own
+          declarations follow it (`_check_mm_anim_declaration`).
 
         A mismatch is a 422: a worker that would time today's per-line cards over a build-up narration, or a
         narration one line longer than its cards — a misaligned video, never registered. The narration's words were
@@ -3260,12 +3390,14 @@ class MarketingRunService:
         variant, spoke_end = match
         build_up = metadata.get(ASSET_METADATA_BUILD_UP) is True
         end_line = metadata.get(ASSET_METADATA_END_LINE) is True
-        if (variant == NARRATION_BUILD_UP) != build_up:
+        built = variant in NARRATION_BUILD_UP_VARIANTS
+        if built != build_up:
             logger.error("marketing video REFUSED run_id=%s: narration=%s but metadata.build_up=%s", run_id, variant,
                          build_up)
             raise MarketingRequestInvalid(
-                f"run {run_id}: the video's narration is {'the build-up' if variant == NARRATION_BUILD_UP else 'not the build-up'}"
+                f"run {run_id}: the video's narration is {'the build-up' if built else 'not the build-up'}"
                 f" narration but it declares build_up={build_up} — its cards would not follow its voice")
+        MarketingRunService._check_mm_anim_declaration(run_id, output, metadata, variant)
         if spoke_end != end_line:
             logger.error("marketing video REFUSED run_id=%s: the narration %s the store line but metadata.end_line=%s",
                          run_id, "speaks" if spoke_end else "does not speak", end_line)
@@ -3277,6 +3409,9 @@ class MarketingRunService:
             # news-v27: a Money Map's frames are its picture's panels — a panel string that happens to equal a card's
             # ("Revenue", "Net income") is the frame's, never a text card
             opening_drawn |= set(build_up_frame_strings(output) or ())
+            if metadata.get(ASSET_METADATA_MM_ANIM) is True:
+                # 2026-12-06: an animated video's app scene is its own (a label equal to a card's is the scene's)
+                opening_drawn |= mm_anim_frame_strings(output)
             cards = {str(c.get(k)) for c in output.get("cards") or [] if isinstance(c, dict)
                      for k in ("title", "body") if c.get(k)}
             text_cards = [t for t in drawn if t in cards and t not in opening_drawn]
@@ -3284,6 +3419,54 @@ class MarketingRunService:
                 raise MarketingRequestInvalid(
                     f"run {run_id}: a build-up video draws its cover's list or its picture's panels, never the "
                     f"script's text cards (first: {str(text_cards[0])[:80]!r})")
+
+    @staticmethod
+    def _check_mm_anim_declaration(run_id: str, output: Dict[str, Any], metadata: Dict[str, Any],
+                                   variant: str) -> None:
+        """2026-12-06 (the animated Money Map, CONTRACT item 4): what the video declares about the ANIMATION
+        (`mm_anim`, `mm_anim_fallback`, `mm_anim_teach`, `mm_anim_stats` — their shape is the request schema's) against
+        what its narration says (`variant`, `match_narration`) and the run's STORED features. The keys are tied to the
+        NARRATION, never to the stored feature alone: the stored set can hold `mm_animated` while the read-back sent
+        none (a video_v5 holder re-claiming a run a video_v6 worker froze; a read-back that dropped the block), and that
+        worker renders today's video declaring no key —
+
+        * `mm_anim` absent: not drawn — accepted over any narration but an animated one (which only a video_v6 worker
+          that was sent the block can speak: a silent one is a 422);
+        * `mm_anim` True: the narration is an animated variant, `mm_animated` is stored, and `mm_anim_teach` (absent =
+          null) names that variant's teaching line exactly (null for the plain variant);
+        * `mm_anim` False (+ its reason, the schema's): `mm_animated` is stored; any matched narration (a `voice`
+          fallback speaks today's build-up narration; a render fallback draws the static frames under the animated one);
+        * any of the keys while `mm_animated` is NOT stored: 422.
+
+        Pure but for logging; raises only MarketingRequestInvalid."""
+        keys = [k for k in (ASSET_METADATA_MM_ANIM, ASSET_METADATA_MM_ANIM_FALLBACK, ASSET_METADATA_MM_ANIM_TEACH,
+                            ASSET_METADATA_MM_ANIM_STATS) if k in metadata]
+        animated_voice = variant in NARRATION_MM_ANIM_VARIANTS
+        stored = VIDEO_FEATURE_MM_ANIMATED in frozen_video_features(
+            output, template=output.get("authorship") == TEMPLATE_AUTHORSHIP, run_id=run_id)
+        problem: Optional[str] = None
+        if keys and not stored:
+            problem = f"it declares metadata.{keys[0]} but mm_animated is not frozen for this run"
+        elif ASSET_METADATA_MM_ANIM not in metadata:
+            if animated_voice:
+                problem = "its narration is the animated Money Map's but it declares no metadata.mm_anim"
+        elif metadata[ASSET_METADATA_MM_ANIM] is True:
+            if not animated_voice:
+                problem = f"it declares mm_anim=true over the {variant} narration (not an animated one)"
+            else:
+                want = (mm_anim_variant(output, variant) or {}).get("teach")
+                got = metadata.get(ASSET_METADATA_MM_ANIM_TEACH)
+                if got != want:
+                    problem = (f"it declares mm_anim_teach={str(got)[:40]!r} but its narration speaks "
+                               f"{str(want)[:40]!r}")
+        if problem is not None:
+            logger.error("marketing video REFUSED run_id=%s: %s", run_id, problem)
+            raise MarketingRequestInvalid(f"run {run_id}: the video's animation declaration does not follow its "
+                                          f"narration — {problem}")
+        if metadata.get(ASSET_METADATA_MM_ANIM) is False:
+            logger.warning("marketing video run_id=%s: the animated Money Map fell back to today's video "
+                           "(mm_anim_fallback=%s, narration=%s)", run_id,
+                           str(metadata.get(ASSET_METADATA_MM_ANIM_FALLBACK))[:40], variant)
 
     async def _check_post_image_text(self, run: Dict[str, Any], metadata: Dict[str, Any], *,
                                      ext: str, size_bytes: int) -> None:
@@ -5635,6 +5818,146 @@ class MarketingRunService:
         return [{"run_id": r.get("run_id"), "run_date": r.get("run_date"), "lane": r.get("lane") or RUN_LANE_MAIN,
                  "source_ref": str(r["source_ref"])}
                 for r in rows if isinstance(r.get("source_ref"), str) and r["source_ref"]]
+
+    #: How many Money Map runs one step of `mm_anim_spoken_teach` reads at a time (bounds each `in` filter's URL).
+    _MM_TEACH_CHUNK = 12
+
+    async def mm_anim_spoken_teach(self, run_date: Any, *, exclude_run_id: Optional[str] = None) -> List[str]:
+        """The teaching lines (`money_map_anim.TEACH_ORDER` ids) the last `money_map_anim.TEACH_HISTORY_POSTS` Money Map
+        VIDEOS spoke (2026-12-06, the animated Money Map: a teaching line spoken in the last three posts is skipped —
+        SPEC §8), newest first; a video that spoke none (static, a fallback, the plain variant) still counts as one of
+        the three and adds nothing. No migration: three bounded reads of what is already stored —
+
+        1. the ACCEPTED `money_map` scripts dated [run_date − TEACH_HISTORY_DAYS, run_date] (both lanes, replacements
+           included; `exclude_run_id` — the run being built — never), newest first by (day, the lane's posting order:
+           the spotlight is the morning post, the main lane later, a replacement after the run it replaced);
+        2. those runs' `metadata.video_asset_id` — the video the run's `rendered` checkpoint NAMED (never "any ready
+           video": a re-render can leave two);
+        3. those assets: a `ready` VIDEO of that very run; its `metadata.mm_anim_teach` (absent or null: none spoken) —
+           but a FALLBACK video (`mm_anim` False) is read by its NARRATION, which may still be the animated teaching
+           variant (`_mm_teach_spoken_by_fallbacks`: what was spoken, never what was drawn).
+
+        Walked in chunks of `_MM_TEACH_CHUNK` runs until three named videos are found. Every read through `_exec`: a
+        failed read, an over-bound list or a row that does not read back RAISES (MarketingRunError) — the caller
+        (`script_service._build_template_day`) turns that into "no teaching line today", never a lost day."""
+        day = _as_date(run_date, "run_date")
+        start = day - timedelta(days=money_map_anim.TEACH_HISTORY_DAYS)
+        bound = ((day - start).days + 1) * RUNS_PER_DAY_MAX
+        res = await _exec(
+            self.sb.table(SCRIPTS).select("run_id,run_date,lane,replacement,template_id,status")
+            .eq("template_id", MM_ANIM_SERIES).eq("status", "accepted")
+            .gte("run_date", start.isoformat()).lte("run_date", day.isoformat())
+            .order("run_date", desc=True).limit(bound + 1),
+            op="mm_anim_spoken_teach.scripts", run_date=day,
+        )
+        rows = [r for r in (getattr(res, "data", None) or []) if isinstance(r, dict)]
+        if len(rows) > bound:
+            raise MarketingRunError(
+                f"mm_anim_spoken_teach: more than {bound} Money Map scripts for {start}..{day} — refusing a history "
+                "that may not be the whole window")
+        for r in rows:
+            if not isinstance(r.get("run_id"), str) or not r["run_id"]:
+                raise MarketingRunError(f"mm_anim_spoken_teach: a Money Map script dated {str(r.get('run_date'))[:12]} "
+                                        "has no run_id — its video cannot be read")
+        rows = [r for r in rows if exclude_run_id is None or str(r["run_id"]) != str(exclude_run_id)]
+        # newest first: the day, then the lane's posting order (spotlight = the morning post), then the replacement
+        rows.sort(key=lambda r: (str(r.get("run_date") or ""), 0 if _lane_rank(r) else 1, _replacement_rank(r)),
+                  reverse=True)
+        spoken: List[str] = []
+        counted = 0
+        for at in range(0, len(rows), self._MM_TEACH_CHUNK):
+            chunk = [str(r["run_id"]) for r in rows[at:at + self._MM_TEACH_CHUNK]]
+            runs = await _exec(self.sb.table(RUNS).select("id,metadata").in_("id", chunk),
+                               op="mm_anim_spoken_teach.runs", run_date=day)
+            pointers: Dict[str, str] = {}
+            for run in getattr(runs, "data", None) or []:
+                meta = run.get("metadata") if isinstance(run, dict) else None
+                pointer = meta.get("video_asset_id") if isinstance(meta, dict) else None
+                if isinstance(pointer, str) and pointer:
+                    pointers[str(run.get("id"))] = pointer
+            videos: Dict[str, Dict[str, Any]] = {}
+            if pointers:
+                assets = await _exec(
+                    self.sb.table(ASSETS).select("id,run_id,kind,status,metadata")
+                    .in_("id", sorted(set(pointers.values()))),
+                    op="mm_anim_spoken_teach.assets", run_date=day)
+                videos = {str(a.get("id")): a for a in getattr(assets, "data", None) or [] if isinstance(a, dict)}
+            named: Dict[str, Dict[str, Any]] = {}
+            for run_id in chunk:
+                video = videos.get(pointers.get(run_id, ""))
+                if (video is None or video.get("kind") != "video" or video.get("status") != "ready"
+                        or str(video.get("run_id")) != run_id):
+                    continue            # no rendered video named (a skipped or failed day): not a post that spoke
+                named[run_id] = video.get("metadata") if isinstance(video.get("metadata"), dict) else {}
+                if counted + len(named) >= money_map_anim.TEACH_HISTORY_POSTS:
+                    break               # only the videos this walk COUNTS are resolved: an older fallback past the
+                                        # third post is never read, so it can never cost today's teaching line
+            fallback_spoke = await self._mm_teach_spoken_by_fallbacks(named, day)
+            for run_id in chunk:
+                if run_id not in named:
+                    continue
+                meta = named[run_id]
+                teach = (fallback_spoke.get(run_id) if meta.get(ASSET_METADATA_MM_ANIM) is False
+                         else meta.get(ASSET_METADATA_MM_ANIM_TEACH))
+                if isinstance(teach, str) and teach in money_map_anim.TEACH_ORDER:
+                    spoken.append(teach)
+                counted += 1
+                if counted >= money_map_anim.TEACH_HISTORY_POSTS:
+                    return spoken
+        return spoken
+
+    async def _mm_teach_spoken_by_fallbacks(self, named: Dict[str, Dict[str, Any]], day: date) -> Dict[str, Optional[str]]:
+        """{run_id: the teaching line its narration SPOKE (or None)} for the named videos that declare `mm_anim` False
+        — a FALLBACK video (fix pass 2026-12-06). A render fallback (`render_failed`, `timeout`, `oom`, `loudness`,
+        `refused`, `interrupted`) draws the static frames over the ANIMATED narration, teaching line included, and its
+        declaration cannot carry `mm_anim_teach` (the schema: a drawn animation only) — so what was SPOKEN is read from
+        the narration itself: the video's `metadata.voice_asset_id` (a ready audio asset of that run, its words checked
+        against the script when it registered), matched (`match_narration`) against that run's accepted script; the
+        teaching variant (NARRATION_MM_ANIM_TEACH) spoke `mm_anim_variant(...)["teach"]`, any other narration (the
+        `voice` fallback speaks today's build-up) spoke none. Two bounded reads, only when a fallback is among the
+        named videos (none on an ordinary day). A pointer that does not resolve — no voice id, no ready audio asset
+        of that run, no accepted script, words that match no allowed narration — RAISES (MarketingRunError): the
+        caller then speaks no teaching line today, never a possible repeat."""
+        fallbacks = {rid: meta for rid, meta in named.items() if meta.get(ASSET_METADATA_MM_ANIM) is False}
+        if not fallbacks:
+            return {}
+        voice_ids = {rid: meta.get("voice_asset_id") for rid, meta in fallbacks.items()}
+        bad = sorted(rid for rid, vid in voice_ids.items() if not (isinstance(vid, str) and vid))
+        if bad:
+            raise MarketingRunError(f"mm_anim_spoken_teach: the fallback video of run {bad[0]} names no voice asset — "
+                                    "what its narration spoke cannot be read")
+        runs = sorted(fallbacks)
+        voices_res = await _exec(
+            self.sb.table(ASSETS).select("id,run_id,kind,status,metadata").in_("id", sorted(set(voice_ids.values()))),
+            op="mm_anim_spoken_teach.voices", run_date=day)
+        voices = {str(a.get("id")): a for a in getattr(voices_res, "data", None) or [] if isinstance(a, dict)}
+        scripts_res = await _exec(
+            self.sb.table(SCRIPTS).select("run_id,run_date,output")
+            .in_("run_id", runs).eq("template_id", MM_ANIM_SERIES).eq("status", "accepted"),
+            op="mm_anim_spoken_teach.outputs", run_date=day)
+        outputs = {str(r.get("run_id")): r for r in getattr(scripts_res, "data", None) or [] if isinstance(r, dict)}
+        spoke: Dict[str, Optional[str]] = {}
+        for rid in runs:
+            voice = voices.get(str(voice_ids[rid]))
+            voice_md = voice.get("metadata") if isinstance(voice, dict) and isinstance(voice.get("metadata"),
+                                                                                       dict) else {}
+            if (voice is None or voice.get("kind") != "audio" or voice.get("status") != "ready"
+                    or str(voice.get("run_id")) != rid or not voice_md.get("words")):
+                raise MarketingRunError(f"mm_anim_spoken_teach: the fallback video of run {rid} names a voice asset "
+                                        "that is not a ready narration of that run")
+            script = outputs.get(rid)
+            output = script.get("output") if isinstance(script, dict) else None
+            if not isinstance(output, dict):
+                raise MarketingRunError(f"mm_anim_spoken_teach: run {rid} has no readable accepted Money Map script")
+            got = [w for entry in voice_md["words"] if isinstance(entry, dict)
+                   for w in spoken_words(str(entry.get("w", "")))]
+            match = match_narration(output, got, _run_day_or_none(script))
+            if match is None:
+                raise MarketingRunError(f"mm_anim_spoken_teach: the narration of run {rid}'s fallback video matches "
+                                        "none its script allows")
+            variant = mm_anim_variant(output, match[0]) if match[0] == NARRATION_MM_ANIM_TEACH else None
+            spoke[rid] = variant.get("teach") if variant is not None else None
+        return spoke
 
     async def art_usage_between(self, start_date: Any, end_date: Any) -> List[Dict[str, Any]]:
         """`{run_date, lane, art}` of EVERY script dated `start_date`..`end_date` INCLUSIVE (ET days), whatever its

@@ -126,6 +126,9 @@ from app.schemas.marketing import (
     THREADS_VIDEO_CAPTION_MAX_BYTES,
     LESSON_BRAND_TEXT,
     PICTURE_BRAND_TEXT,
+    SERIES_BADGE_KEYS,
+    SERIES_BADGE_LESSON_IDS,
+    SERIES_BADGES,
     VIDEO_BRAND_TEXT,
     VIDEO_DOWNLOAD_CTA,
     VIDEO_STORE_CTAS,
@@ -134,6 +137,7 @@ from app.schemas.marketing import (
     VIDEO_FEATURE_HOOK_CARD,
     VIDEO_FEATURE_ENTRANCE,
     VIDEO_FEATURE_PUSH_IN,
+    VIDEO_FEATURE_SERIES_BADGE,
     VIDEO_FEATURE_SFX,
     VIDEO_FEATURE_SHORT_END,
     VIDEO_FEATURES_KEY,
@@ -1111,6 +1115,53 @@ def end_card_block(output: Any, run_date: Any) -> Optional[Dict[str, Any]]:
     return block
 
 
+def series_badge_id(output: Any) -> Optional[str]:
+    """The SERIES BADGE's id of an accepted output (2026-12-05): a template's `series`, a lesson's `template_id` — the
+    key SERIES_BADGES is read with — or None (neither is a string). Pure."""
+    if not isinstance(output, dict):
+        return None
+    key = output.get("series") if output.get("authorship") == TEMPLATE_AUTHORSHIP else output.get("template_id")
+    return key if isinstance(key, str) and key else None
+
+
+def series_badge_names(output: Any) -> Tuple[str, ...]:
+    """The SERIES_BADGES names of an output's badge id (`series_badge_id`) — () when it has none, or when the id is of
+    the other kind (a lesson's must be a SERIES_BADGE_LESSON_IDS id, a template's never one). The ONE predicate of the
+    write-time freeze and the read-back. Pure."""
+    key = series_badge_id(output)
+    names = SERIES_BADGES.get(key, ()) if key is not None else ()
+    template = isinstance(output, dict) and output.get("authorship") == TEMPLATE_AUTHORSHIP
+    return () if not names or (key in SERIES_BADGE_LESSON_IDS) is template else tuple(names)
+
+
+def series_badge_block(output: Any, run_id: Any = None) -> Optional[Dict[str, str]]:
+    """The read-back's SERIES BADGE block (2026-12-05): {"id", "text"} — the output's own badge id (`series_badge_id`)
+    and its CURRENT name (the LAST entry of SERIES_BADGES[id]) — or None unless `series_badge` is frozen for the
+    output's kind (`frozen_video_features`) AND the id is a SERIES_BADGES key (any other reads as no badge, ERROR: the
+    write-time freeze leaves the feature out for one). Code-owned: nothing of it is read from the stored output but
+    the id. Pure but for logging; never raises."""
+    if not isinstance(output, dict):
+        return None
+    template = output.get("authorship") == TEMPLATE_AUTHORSHIP
+    if VIDEO_FEATURE_SERIES_BADGE not in frozen_video_features(output, template=template, run_id=run_id):
+        return None
+    key = series_badge_id(output)
+    names = series_badge_names(output)
+    if not names:
+        logger.error("marketing run_id=%s: series_badge is frozen but the output's %s %r names no series badge — read "
+                     "as none (no badge)", run_id, "series" if template else "template_id", str(key)[:40])
+        return None
+    return dict(zip(SERIES_BADGE_KEYS, (key, names[-1])))
+
+
+def series_badge_texts(output: Any, run_id: Any = None) -> Tuple[str, ...]:
+    """Every name the output's video may draw as its series badge — EVERY entry of SERIES_BADGES[its id] (a rename
+    between the read-back and the registration never 422s), only while `series_badge_block` reads; () otherwise.
+    Never another id's names. Pure but for logging; never raises."""
+    block = series_badge_block(output, run_id)
+    return SERIES_BADGES[block["id"]] if block is not None else ()
+
+
 #: The narration variants a video may speak (news-v26): today's hook + video_script, or the frozen build-up block.
 NARRATION_BASE = "base"
 NARRATION_BUILD_UP = "build_up"
@@ -1383,6 +1434,12 @@ def video_features_note(output: Any, *, template: bool, run_id: Any = None,
                             "(%s=%s, fallback=%s) — not in its video_features note", run_id, feature, key,
                             str(count)[:12], str(meta.get("effects_fallback"))[:40])
                 shown.remove(feature)
+        # 2026-12-05: the series badge is named only when the verified video DREW it (one of its series' names among
+        # the strings it declared — a video whose cards could not all fit it draws none)
+        if VIDEO_FEATURE_SERIES_BADGE in shown and not any(t in drawn for t in series_badge_texts(output, run_id)):
+            logger.info("marketing create_posts run_id=%s: series_badge was frozen, but the verified video did not "
+                        "draw it — not in its video_features note", run_id)
+            shown.remove(VIDEO_FEATURE_SERIES_BADGE)
         if VIDEO_FEATURE_SHORT_END in shown and meta.get(ASSET_METADATA_END_LINE) is not True:
             logger.info("marketing create_posts run_id=%s: the verified video shows the short end card without its "
                         "spoken store line (left out for the narration's budget, or prelaunch)", run_id)
@@ -3052,6 +3109,17 @@ class MarketingRunService:
         if end is not None:
             allowed.update((end["note"], end["date"]))
             feature_sources.append("its end card")
+        # 2026-12-05 (owner: "series names and badges: yes"): a frozen series_badge allows the names of the video's OWN
+        # series (a lesson: only while the stored template id is the row's own — never another id's badge)
+        badges = series_badge_texts(output, run_id)
+        if badges and not template and output.get("template_id") != script.get("template_id"):
+            logger.error("marketing video run_id=%s: series_badge is frozen, but the output's template_id %r is not "
+                         "the script row's %r — no series badge is allowed on screen", run_id,
+                         str(output.get("template_id"))[:40], str(script.get("template_id"))[:40])
+            badges = ()
+        if badges:
+            allowed.update(badges)
+            feature_sources.append("its series badge")
         if not template and VIDEO_FEATURE_HOOK_CARD in features:
             hook = hook_card_text(output)
             if hook is None:

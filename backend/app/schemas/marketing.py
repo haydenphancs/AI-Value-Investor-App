@@ -286,12 +286,16 @@ WORKER_CAPABILITY_BUILD_UP_BARS = "build_up_bars"
 #: (`script_service._holder_video_features`, `worker_video_fields` strips them otherwise — an older worker reads an
 #: unknown feature as NONE and would lose every other feature with it). NEVER required.
 WORKER_CAPABILITY_VIDEO_V4 = "video_v4"
+#: "video_v5" (2026-12-05 — owner: "series names and badges: yes, do what you need to do"): this worker draws
+#: VIDEO_V5_FEATURES — the SERIES BADGE (the read-back's `series_badge` block: a code-owned series name, SERIES_BADGES,
+#: in a pill beside the brand word on every video card, still from frame 0). The TWELFTH, appended LAST; never required.
+WORKER_CAPABILITY_VIDEO_V5 = "video_v5"
 WORKER_CAPABILITIES: Tuple[str, ...] = (WORKER_CAPABILITY_POST_IMAGE, WORKER_CAPABILITY_NEWS_TEMPLATES,
                                         WORKER_CAPABILITY_LAYOUTS_2B, WORKER_CAPABILITY_VIDEO_V2,
                                         WORKER_CAPABILITY_LAYOUT_FEATURE, WORKER_CAPABILITY_POST_ART,
                                         WORKER_CAPABILITY_LOOK_V23, WORKER_CAPABILITY_THEME_ANGLES,
                                         WORKER_CAPABILITY_VIDEO_V3, WORKER_CAPABILITY_BUILD_UP_BARS,
-                                        WORKER_CAPABILITY_VIDEO_V4)
+                                        WORKER_CAPABILITY_VIDEO_V4, WORKER_CAPABILITY_VIDEO_V5)
 #: The template image layouts only a WORKER_CAPABILITY_LAYOUTS_2B worker draws (template_onscreen.LAYOUTS
 #: members; pinned ⊆ template_onscreen.SHIPPED_LAYOUTS and the worker's cards.SHIPPED_LAYOUTS by the tests).
 WORKER_LAYOUTS_2B: Tuple[str, ...] = ("pair", "grid")
@@ -649,19 +653,59 @@ VIDEO_FEATURE_SHORT_END = "short_end"
 #:               ~18 dB under the narration, which is raised to a fixed peak.
 VIDEO_FEATURE_ENTRANCE = "entrance"
 VIDEO_FEATURE_SFX = "sfx"
+#:   series_badge — (2026-12-05, owner: "series names and badges: yes, do what you need to do") EVERY video of a series
+#:               or lesson template SERIES_BADGES names: its code-owned name in a pill in the brand row (left, beside
+#:               "Caydex"), the series' accent colour, on every card but a brand card, still from frame 0 — no episode
+#:               number. Allowed on screen, never required: a video whose cards cannot all fit it draws none.
+VIDEO_FEATURE_SERIES_BADGE = "series_badge"
 VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN,
                                    VIDEO_FEATURE_BUILD_UP, VIDEO_FEATURE_SHORT_END, VIDEO_FEATURE_ENTRANCE,
-                                   VIDEO_FEATURE_SFX)
+                                   VIDEO_FEATURE_SFX, VIDEO_FEATURE_SERIES_BADGE)
 #: Which features a script of each kind may carry: a template already opens on its code-owned opening
 #: card (so no hook card), and only a template has an `image_spec` to draw as a data card, or a list cover to build up.
 LESSON_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_SHORT_END,
-                                          VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX)
+                                          VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX, VIDEO_FEATURE_SERIES_BADGE)
 TEMPLATE_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_BUILD_UP,
-                                            VIDEO_FEATURE_SHORT_END, VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX)
+                                            VIDEO_FEATURE_SHORT_END, VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX,
+                                            VIDEO_FEATURE_SERIES_BADGE)
 #: The features only a WORKER_CAPABILITY_VIDEO_V3 holder draws (news-v26).
 VIDEO_V3_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_BUILD_UP, VIDEO_FEATURE_SHORT_END)
 #: The features only a WORKER_CAPABILITY_VIDEO_V4 holder draws (2026-12-05).
 VIDEO_V4_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX)
+#: The features only a WORKER_CAPABILITY_VIDEO_V5 holder draws (2026-12-05: the series badge).
+VIDEO_V5_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_SERIES_BADGE,)
+#: The SERIES BADGE's names (owner 2026-12-05, "series names and badges: yes, do what you need to do"; the plan's
+#: names, three corrected so they never mislead — §12.29): keyed by the news series id of a template or the lesson
+#: template id, each a tuple whose LAST entry is the one drawn now. APPEND-ONLY per id: a rename appends, so a run
+#: read back before a deploy still registers (the server allows every entry of the video's own id, never another id's).
+#: An id that is not here draws no badge. Mirrored byte for byte by marketing/cards.py SERIES_BADGES (pinned equal).
+#:   money_map            "Out of Every $100" — the series' own framing: its opening card and its callout say what
+#:                        each $100 of revenue becomes (its other panels are dollar totals; the badge names the SERIES,
+#:                        never a figure's unit)
+#:   company_stakes       "Public Stakes" (not the plan's "Who Owns a Piece?": the post lists what ONE company holds,
+#:                        and "owns" is refused by the series' own wording rule) — public companies only
+#:   ceo_buys/insider_buys "Insider Week" — the Monday roundup of the past week's Form 4 purchases
+#:   insider_spotlight    "Insider Filings" (not "Insider Week": a spotlight window is the kept rows' filing dates,
+#:                        never a week — the rules forbid "this week" there)
+#:   thirteen_f(_spotlight) "Quarter Shuffle" — one quarter's 13F holdings against the adjacent quarter's
+#:   myth_vs_fact         "Myth vs Fact" (not "Myth vs Filing": a lesson's facts come from the Learn articles, not
+#:                        filings)
+SERIES_BADGES: Dict[str, Tuple[str, ...]] = {
+    "money_map": ("Out of Every $100",),
+    "company_stakes": ("Public Stakes",),
+    "ceo_buys": ("Insider Week",),
+    "insider_buys": ("Insider Week",),
+    "insider_spotlight": ("Insider Filings",),
+    "thirteen_f": ("Quarter Shuffle",),
+    "thirteen_f_spotlight": ("Quarter Shuffle",),
+    "myth_vs_fact": ("Myth vs Fact",),
+}
+#: The read-back's `series_badge` block's keys: {"id": a SERIES_BADGES key, "text": its LAST entry}.
+SERIES_BADGE_KEYS: Tuple[str, ...] = ("id", "text")
+#: The SERIES_BADGES ids that are LESSON template ids (the rest are news series): a lesson's badge must be one of these
+#: and a template's never is — the worker's only tie for a lesson, whose read-back carries no template id. Mirrored by
+#: marketing/cards.py (pinned equal).
+SERIES_BADGE_LESSON_IDS: Tuple[str, ...] = ("myth_vs_fact",)
 #: The template series whose video may build up (owner: "13F posts first (Recommended)" — other list posts later): the
 #: 13F LIST build-up (news-v26: the cover's rows, one per line, checked against the opening card) and, news-v27
 #: (owner 2026-12-04), the Money Map BARS build-up (the picture's three panels, one per line, checked against the
@@ -1229,6 +1273,10 @@ class WorkerScript(BaseModel):
     #: then the note and the date, and narrates `voice` (when not None) LAST, over the end card; `disclaimer_card`
     #: stays in every read-back (the fallback end card).
     end_card: Optional[Dict[str, Any]] = None
+    #: 2026-12-05 (add-only): the SERIES BADGE — {"id", "text"} (SERIES_BADGE_KEYS: the output's series, or a
+    #: lesson's template id, and that id's current SERIES_BADGES name) — set exactly when `video_features` carries
+    #: series_badge (frozen, a SERIES_BADGES id, a holder declaring video_v5); None otherwise.
+    series_badge: Optional[Dict[str, str]] = None
 
 
 class ScriptKickResponse(BaseModel):

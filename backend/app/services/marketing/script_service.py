@@ -120,6 +120,7 @@ from app.schemas.marketing import (
     VIDEO_FEATURE_DATA_CARD,
     VIDEO_FEATURE_HOOK_CARD,
     VIDEO_FEATURE_PUSH_IN,
+    VIDEO_FEATURE_SERIES_BADGE,
     VIDEO_FEATURE_SHORT_END,
     VIDEO_FEATURES,
     VIDEO_FEATURES_KEY,
@@ -137,8 +138,10 @@ from app.schemas.marketing import (
     WORKER_CAPABILITY_VIDEO_V2,
     WORKER_CAPABILITY_VIDEO_V3,
     WORKER_CAPABILITY_VIDEO_V4,
+    WORKER_CAPABILITY_VIDEO_V5,
     VIDEO_V3_FEATURES,
     VIDEO_V4_FEATURES,
+    VIDEO_V5_FEATURES,
     WORKER_LAYOUTS_2B,
     WORKER_LAYOUTS_FEATURE,
     image_post_problem,
@@ -171,6 +174,9 @@ from app.services.marketing.run_service import (
     claim_problem,
     data_card_strings,
     end_card_block,
+    series_badge_block,
+    series_badge_id,
+    series_badge_names,
     frozen_post_formats,
     frozen_video_features,
     get_marketing_run_service,
@@ -890,6 +896,21 @@ def worker_video_fields(output: Dict[str, Any], sent: Mapping[str, Any], *,
                            "without %s (an older worker re-claimed a run a newer one froze)", run_id,
                            WORKER_CAPABILITY_VIDEO_V4, ",".join(stripped))
             features = [f for f in features if f not in VIDEO_V4_FEATURES]
+    # 2026-12-05: the series badge — only a video_v5 holder knows it (same reason)
+    if capabilities is not None and WORKER_CAPABILITY_VIDEO_V5 not in capabilities:
+        stripped = [f for f in features if f in VIDEO_V5_FEATURES]
+        if stripped:
+            logger.warning("marketing script run_id=%s: the run's holder did not declare %s — its read-back is sent "
+                           "without %s (an older worker re-claimed a run a newer one froze)", run_id,
+                           WORKER_CAPABILITY_VIDEO_V5, ",".join(stripped))
+            features = [f for f in features if f not in VIDEO_V5_FEATURES]
+    series_badge: Optional[Dict[str, str]] = None
+    if VIDEO_FEATURE_SERIES_BADGE in features:
+        series_badge = series_badge_block(output, run_id)
+        if series_badge is None:
+            logger.error("marketing script run_id=%s: series_badge is frozen but the output names no series badge — "
+                         "the worker is not sent it (no badge)", run_id)
+            features.remove(VIDEO_FEATURE_SERIES_BADGE)
     if VIDEO_FEATURE_HOOK_CARD in features and hook_card_text(output) is None:
         logger.error("marketing script run_id=%s: hook_card is frozen but the accepted hook %s — the worker is "
                      "not sent it (today's opening)", run_id, hook_card_problem(output))
@@ -943,7 +964,8 @@ def worker_video_fields(output: Dict[str, Any], sent: Mapping[str, Any], *,
     return {"video_features": features, "end_card_cta": end_card_cta(output, video_v3=video_v3),
             "data_card_slot": slot,
             "build_up": dict(build_up) if build_up is not None else None,
-            "end_card": dict(end_card) if end_card is not None else None}
+            "end_card": dict(end_card) if end_card is not None else None,
+            "series_badge": dict(series_badge) if series_badge is not None else None}
 
 
 def _output_day(output: Any) -> Optional[date]:
@@ -1460,6 +1482,12 @@ def freeze_video_features(output: Dict[str, Any], *, switch: Iterable[str], hold
                 logger.info("marketing script run_id=%s: no %s on a build-up video (its frames build the list up)",
                             run_id, other)
                 features.remove(other)
+    if VIDEO_FEATURE_SERIES_BADGE in features and not series_badge_names(output):
+        # 2026-12-05: only the series and lesson templates SERIES_BADGES names carry a badge — an INFO, never a WARNING
+        # every day (earnings, the theme, Congress and the other lessons have no name)
+        logger.info("marketing script run_id=%s: MARKETING_VIDEO_FEATURES lists series_badge — %r has no series name",
+                    run_id, str(series_badge_id(output))[:40])
+        features.remove(VIDEO_FEATURE_SERIES_BADGE)
     return features
 
 
@@ -4308,6 +4336,14 @@ class MarketingScriptService:
                            "video_v4 marketing worker)", ",".join(v4), run_id,
                            str(run.get("worker_version") or "")[:64], WORKER_CAPABILITY_VIDEO_V4)
             can = tuple(f for f in can if f not in VIDEO_V4_FEATURES)
+        v5 = [f for f in can if f in VIDEO_V5_FEATURES]
+        if v5 and WORKER_CAPABILITY_VIDEO_V5 not in declared:
+            # 2026-12-05: the series badge is drawn only by a worker that declared video_v5
+            logger.warning("marketing script: MARKETING_VIDEO_FEATURES lists %s, but the worker holding run_id=%s "
+                           "(worker_version=%r) did not declare %r on its claim — none of them this run (deploy the "
+                           "video_v5 marketing worker)", ",".join(v5), run_id,
+                           str(run.get("worker_version") or "")[:64], WORKER_CAPABILITY_VIDEO_V5)
+            can = tuple(f for f in can if f not in VIDEO_V5_FEATURES)
         if VIDEO_FEATURE_BUILD_UP in can:
             missing = [c for c in (WORKER_CAPABILITY_NEWS_TEMPLATES, WORKER_CAPABILITY_LOOK_V23) if c not in declared]
             if missing:

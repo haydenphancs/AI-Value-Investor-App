@@ -216,23 +216,28 @@ def test_brand_text_mirrors_the_server_allow_list():
 def test_the_video_features_mirror_the_server():
     # news-v26 (owner decisions 2026-11-28): build_up (13F only) and short_end (every video) appended
     # 2026-12-05 (owner: "do first 2 second fix", "sound effects yes"): entrance and sfx (both kinds) appended
+    # 2026-12-05 (owner: "series names and badges: yes"): series_badge (both kinds) appended
     assert cards.VIDEO_FEATURES == sch.VIDEO_FEATURES == ("hook_card", "data_card", "push_in", "build_up", "short_end",
-                                                          "entrance", "sfx")
+                                                          "entrance", "sfx", "series_badge")
     assert cards.LESSON_VIDEO_FEATURES == sch.LESSON_VIDEO_FEATURES == ("hook_card", "push_in", "short_end",
-                                                                        "entrance", "sfx")
+                                                                        "entrance", "sfx", "series_badge")
     assert cards.TEMPLATE_VIDEO_FEATURES == sch.TEMPLATE_VIDEO_FEATURES == ("data_card", "push_in", "build_up",
-                                                                            "short_end", "entrance", "sfx")
+                                                                            "short_end", "entrance", "sfx",
+                                                                            "series_badge")
     assert (cards.VIDEO_FEATURE_HOOK_CARD, cards.VIDEO_FEATURE_DATA_CARD, cards.VIDEO_FEATURE_PUSH_IN,
             cards.VIDEO_FEATURE_BUILD_UP, cards.VIDEO_FEATURE_SHORT_END, cards.VIDEO_FEATURE_ENTRANCE,
-            cards.VIDEO_FEATURE_SFX) == (
+            cards.VIDEO_FEATURE_SFX, cards.VIDEO_FEATURE_SERIES_BADGE) == (
         sch.VIDEO_FEATURE_HOOK_CARD, sch.VIDEO_FEATURE_DATA_CARD, sch.VIDEO_FEATURE_PUSH_IN,
-        sch.VIDEO_FEATURE_BUILD_UP, sch.VIDEO_FEATURE_SHORT_END, sch.VIDEO_FEATURE_ENTRANCE, sch.VIDEO_FEATURE_SFX)
+        sch.VIDEO_FEATURE_BUILD_UP, sch.VIDEO_FEATURE_SHORT_END, sch.VIDEO_FEATURE_ENTRANCE, sch.VIDEO_FEATURE_SFX,
+        sch.VIDEO_FEATURE_SERIES_BADGE)
     assert sch.VIDEO_V4_FEATURES == (sch.VIDEO_FEATURE_ENTRANCE, sch.VIDEO_FEATURE_SFX)
+    assert sch.VIDEO_V5_FEATURES == (sch.VIDEO_FEATURE_SERIES_BADGE,)
     # the read-back's own field names (WorkerScript declares them: Pydantic drops undeclared keys)
     assert sch.VIDEO_FEATURES_KEY == "video_features"
-    assert {"video_features", "end_card_cta", "build_up", "end_card"} <= set(sch.WorkerScript.model_fields)
+    assert {"video_features", "end_card_cta", "build_up", "end_card",
+            "series_badge"} <= set(sch.WorkerScript.model_fields)
     assert cards.KINDS == ("brand", "text", "stat", "disclaimer", "opening", "hook", "data", "frame", "end")
-    assert cards.HOOK_CARD_KINDS == ("opening", "hook") and cards.CARD_RENDER_VERSION == "cards/v8"
+    assert cards.HOOK_CARD_KINDS == ("opening", "hook") and cards.CARD_RENDER_VERSION == "cards/v9"
 
 
 def test_the_brand_row_and_lesson_mirrors_are_the_servers():
@@ -1129,8 +1134,9 @@ def test_the_post_image_constants_mirror_the_server():
     q = cards.JPEG_QUALITIES
     assert list(q) == sorted(set(q), reverse=True) and all(1 <= v <= 95 for v in q)
     # v4: Batch 2; v5 (2026-11-15): the `feature` image + the art (C); v6 (news-v23, 2026-11-19): the approved look
-    # on every card and picture; v7 (news-v26, 2026-11-28): the build-up's frame cards and the short end card
-    assert cards.CARD_RENDER_VERSION == "cards/v8"
+    # on every card and picture; v7 (news-v26, 2026-11-28): the build-up's frame cards and the short end card; v9
+    # (2026-12-05): the series badge
+    assert cards.CARD_RENDER_VERSION == "cards/v9"
 
 
 def test_image_for_script_reads_the_worker_script_verbatim():
@@ -1533,7 +1539,7 @@ def _red_logo(path: Path) -> str:
 
 
 def test_the_opening_kind_and_the_template_mirrors():
-    assert "opening" in cards.KINDS and cards.CARD_RENDER_VERSION == "cards/v8"
+    assert "opening" in cards.KINDS and cards.CARD_RENDER_VERSION == "cards/v9"
     assert cards.LAYOUTS == tos.LAYOUTS and cards.OPENING_KEYS == tos.OPENING_KEYS
     assert cards.MAX_OPENING_LOGOS == tos.MAX_OPENING_LOGOS == 2
     assert cards.TEMPLATE_AUTHORSHIP == sch.TEMPLATE_AUTHORSHIP and cards.VIDEO_LAYOUT_PER_LINE == sch.VIDEO_LAYOUT_PER_LINE
@@ -3926,3 +3932,182 @@ def test_news_v27_art_offered_to_a_money_map_build_up_is_not_drawn(tmp_path):
     assert [s.kind for s in specs] == ["frame", "frame", "frame", "end"]
     assert all(s.art is None for s in specs) and report == {"opening_art_skipped": "no_fit"}
     assert report["opening_art_skipped"] in cards.OPENING_ART_SKIP_REASONS
+
+
+# ══ 2026-12-05 the SERIES BADGE (owner: "series names and badges: yes, do what you need to do") ═══════════════════════
+# The series' code-owned name in a pill of its accent beside the brand word, on every video card but a brand card —
+# all or none per video, one size per video, never a free string, never on a picture.
+
+_BADGE = {"id": "ceo_buys", "text": "Insider Week"}
+
+
+def _badged(**over):
+    return _template_script(**{"video_features": ["series_badge"], "series_badge": dict(_BADGE), **over})
+
+
+def test_the_series_badge_mirrors_and_its_colours():
+    assert cards.SERIES_BADGES == sch.SERIES_BADGES and cards.SERIES_BADGE_KEYS == sch.SERIES_BADGE_KEYS
+    assert set(look.SERIES_BADGE_FILLS) == set(sch.SERIES_BADGES)
+    assert all(v and all(isinstance(n, str) and n for n in v) for v in sch.SERIES_BADGES.values())
+    assert look.SERIES_BADGE_SIZES == (26, 24) and look.SERIES_BADGE_INK == look.INK
+    # INK on every accent ≥ 7:1 (AAA); every accent ≥ 3:1 (non-text) against every page pixel the pill can cover
+    page = [CANVAS.getpixel((x, y))[:3] for x in range(300, 720, 6) for y in range(130, 212, 4)]
+    for sid, fill in look.SERIES_BADGE_FILLS.items():
+        assert _contrast(look.INK, fill) >= 7.0, sid
+        assert min(_contrast(fill, p) for p in page) >= 3.0, sid
+        assert fill not in (look.GREEN, look.RED, look.GOLD), sid      # never a figure's colour
+
+
+def test_the_series_badge_goes_on_every_card_but_a_brand_card_at_one_size():
+    rep: Dict = {}
+    specs = cards.cards_for_script(_badged(), font_path=FONT, layout_engine="basic", report=rep)
+    assert specs and all(s.series_badge == "Insider Week" and s.series_badge_id == "ceo_buys"
+                         and s.series_badge_px == 26 for s in specs if s.kind != "brand")
+    assert "series_badge_skipped" not in rep
+    assert all("Insider Week" in cards.onscreen_strings(s) for s in specs if s.kind != "brand")
+    # the badge is the ONLY change: each card's pixels outside the pill are today's, byte for byte
+    plain = cards.cards_for_script(_template_script(), font_path=FONT, layout_engine="basic")
+    assert [dataclasses.replace(s, series_badge="", series_badge_id="", series_badge_px=0) for s in specs] == plain
+    box = look.series_badge_box("Insider Week", 26, FONT, "basic")
+    for with_badge, without in zip(specs, plain):
+        a = cards.draw_card_image(with_badge, font_path=FONT, layout_engine="basic")[0]
+        b = cards.draw_card_image(without, font_path=FONT, layout_engine="basic")[0]
+        assert a.crop(box).tobytes() != b.crop(box).tobytes()
+        a.paste(b.crop(box), box[:2])
+        assert a.tobytes() == b.tobytes(), with_badge.kind
+        again = cards.draw_card_image(with_badge, font_path=FONT, layout_engine="basic")[0]
+        again.paste(b.crop(box), box[:2])
+        assert again.tobytes() == a.tobytes()                            # deterministic
+
+
+@pytest.mark.parametrize("over, why", [
+    ({"video_features": []}, "not frozen"),                                   # a block without the feature: ignored
+    ({"series_badge": {"id": "thirteen_f", "text": "Quarter Shuffle"}}, "another series'"),
+    ({"series_badge": {"id": "ceo_buys", "text": "Insider week"}}, "not its name"),
+    ({"series_badge": {"id": "ceo_buys", "text": "Insider Week", "x": 1}}, "extra key"),
+    ({"series_badge": {"id": "earnings", "text": "Insider Week"}}, "unknown id"),
+    ({"series_badge": "Insider Week"}, "not a block"),
+    ({"series_badge": None}, "no block"),
+])
+def test_a_series_badge_that_is_not_the_scripts_own_draws_nothing(over, why):
+    specs = cards.cards_for_script(_badged(**over), font_path=FONT, layout_engine="basic")
+    assert not any(s.series_badge for s in specs), why
+    assert specs == cards.cards_for_script(_template_script(), font_path=FONT, layout_engine="basic")
+
+
+def test_the_series_badge_is_all_or_none_and_one_size_per_video(monkeypatch, caplog):
+    real = cards._series_badge_clear
+    seen = {"n": 0}
+
+    def tight(boxes, px, text, font_path, engine):          # the first card has room only at 24 px
+        seen["n"] += 1
+        if boxes is first_boxes[0] and px == 26:
+            return False
+        return real(boxes, px, text, font_path, engine)
+
+    first_boxes = []
+    real_drawn = cards._drawn_boxes
+
+    def drawn(card, font_path, engine):
+        got = real_drawn(card, font_path, engine)
+        if not first_boxes:
+            first_boxes.append(got)
+        return got
+
+    monkeypatch.setattr(cards, "_drawn_boxes", drawn)
+    monkeypatch.setattr(cards, "_series_badge_clear", tight)
+    specs = cards.cards_for_script(_badged(), font_path=FONT, layout_engine="basic")
+    assert {s.series_badge_px for s in specs if s.kind != "brand"} == {24}      # every card at the size one needed
+    # no size fits one card: no badge on ANY card, WARNING + report
+    monkeypatch.setattr(cards, "_series_badge_clear",
+                        lambda boxes, *a: False if boxes is first_boxes[0] else real(boxes, *a))
+    first_boxes.clear()
+    rep: Dict = {}
+    with caplog.at_level(logging.WARNING, logger=cards.logger.name):
+        specs = cards.cards_for_script(_badged(), font_path=FONT, layout_engine="basic", report=rep)
+    assert not any(s.series_badge for s in specs)
+    assert "no room" in rep["series_badge_skipped"] and any("no series badge" in r.getMessage()
+                                                            for r in caplog.records)
+
+
+def test_the_series_badge_is_never_drawn_without_a_fit_check_or_where_it_touches_something():
+    rep: Dict = {}
+    specs = cards.cards_for_script(_badged(), report=rep)                 # no font: the fit is never skipped
+    assert not any(s.series_badge for s in specs) and "no font" in rep["series_badge_skipped"]
+    # the real geometry: the pill sits in the brand row, right of the word, and touches nothing a card draws
+    card = cards.cards_for_script(_badged(), font_path=FONT, layout_engine="basic")[0]
+    boxes = cards._drawn_boxes(card, FONT, "basic")
+    box = look.series_badge_box("Insider Week", 26, FONT, "basic")
+    assert cards._series_badge_clear(boxes, 26, "Insider Week", FONT, "basic")
+    assert 300 < box[0] and box[3] < 200 and box[2] < look.VIDEO_FRAME.right
+    # mutation twin: a box drawn across the pill's row refuses it; an art card (None) never carries one
+    assert not cards._series_badge_clear([*boxes, (box[2] + 4, box[1], box[2] + 40, box[3])], 26, "Insider Week",
+                                         FONT, "basic")
+    assert not cards._series_badge_clear(None, 26, "Insider Week", FONT, "basic")
+
+
+@pytest.mark.parametrize("over", [
+    {"kind": "brand"},
+    {"series_badge": "Insider week"},
+    {"series_badge_id": "earnings"},
+    {"series_badge_px": 30},
+    {"series_badge_px": 0},
+])
+def test_a_cardspec_refuses_a_series_badge_it_cannot_draw(over):
+    ok = dict(kind="text", title="t", series_badge="Insider Week", series_badge_id="ceo_buys", series_badge_px=26)
+    cards.CardSpec(**ok)
+    with pytest.raises(ValueError):
+        cards.CardSpec(**{**ok, **over})
+
+
+def test_a_lesson_never_draws_a_news_series_badge():
+    """A lesson read-back carries no template id: the worker's tie is SERIES_BADGE_LESSON_IDS (mirrored)."""
+    assert cards.SERIES_BADGE_LESSON_IDS == sch.SERIES_BADGE_LESSON_IDS
+    for sid, text in (("thirteen_f", "Quarter Shuffle"), ("money_map", "Out of Every $100")):
+        s = _script(video_features=["series_badge"], series_badge={"id": sid, "text": text})
+        assert not any(sp.series_badge for sp in cards.cards_for_script(s, font_path=FONT, layout_engine="basic"))
+    # and a template never draws the lesson's
+    t = _badged(series="myth_vs_fact", series_badge={"id": "myth_vs_fact", "text": "Myth vs Fact"})
+    assert cards.series_badge(t) is None
+
+
+def test_a_lessons_series_badge_is_its_template_ids():
+    s = _script(template_id="myth_vs_fact", video_features=["series_badge"],
+                series_badge={"id": "myth_vs_fact", "text": "Myth vs Fact"})
+    specs = cards.cards_for_script(s, font_path=FONT, layout_engine="basic")
+    assert all(sp.series_badge == "Myth vs Fact" for sp in specs if sp.kind != "brand")
+    # the picture never carries it
+    assert "Myth vs Fact" not in json.dumps(dataclasses.asdict(cards.image_for_script(dict(
+        s, image_post={"title": "A title", "paragraphs": ["One.", "Two."]}, image_footer="Not investment advice"))),
+        default=str)
+
+
+def test_a_card_that_does_not_lay_out_gets_no_badge_never_a_new_failure():
+    """Review 2026-12-05: the badge's fit check meets every card first. A card that does not lay out (CardOverflow — a
+    60-letter word) must leave the video WITHOUT a badge and exactly as before — never raise from cards_for_script,
+    which would turn the render's handled `unrenderable_text` skip into a failed run retried every tick."""
+    cards_ = [dict(c) for c in _TPL_CARDS]
+    cards_[0]["title"] = "W" * 60
+    plain = cards.cards_for_script(_template_script(cards=cards_), font_path=FONT, layout_engine="basic")
+    rep: Dict = {}
+    badged = cards.cards_for_script(_badged(cards=cards_), font_path=FONT, layout_engine="basic", report=rep)
+    assert badged == plain and not any(s.series_badge for s in badged)
+    assert "series_badge_skipped" in rep
+    # the render still meets the overflow through its own path, as before the badge
+    with pytest.raises(cards.CardOverflow):
+        for s in plain:
+            cards.draw_card_image(s, font_path=FONT, layout_engine="basic")
+
+
+def test_the_badge_fit_reads_layouts_only_and_logs_a_bad_feature_list_once(monkeypatch, caplog):
+    """Review 2026-12-05: the fit check lays each card out (layout_card) and never draws it, and the feature list's
+    ERROR is logged once per cards_for_script, not once per reader."""
+    drawn = []
+    real = cards.draw_card_image
+    monkeypatch.setattr(cards, "draw_card_image", lambda *a, **k: drawn.append(1) or real(*a, **k))
+    specs = cards.cards_for_script(_badged(), font_path=FONT, layout_engine="basic")
+    assert any(s.series_badge for s in specs) and drawn == []
+    with caplog.at_level(logging.ERROR, logger=cards.logger.name):
+        cards.cards_for_script(_badged(video_features=["hook_card", "series_badge"]), font_path=FONT,
+                               layout_engine="basic")
+    assert len([r for r in caplog.records if "do not read back" in r.getMessage()]) == 1

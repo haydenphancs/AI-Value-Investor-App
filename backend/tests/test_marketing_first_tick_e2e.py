@@ -1571,7 +1571,7 @@ def test_a_lesson_day_with_every_feature_on_opens_on_its_hook_card_through_the_r
     assert md["onscreen_text"] == [_LESSON["hook"], *_LESSON_CHROME,
                                    *[c[k] for c in _LESSON["cards"] for k in ("title", "body")],
                                    _LESSON["disclaimer_card"], _STORE_CTA]
-    assert md["render_version"] == "render/v10" and md["video_version"] == vd.VIDEO_RENDER_VERSION
+    assert md["render_version"] == "render/v11" and md["video_version"] == vd.VIDEO_RENDER_VERSION
     # What was APPLIED beside what was frozen: card 0 pushes in (no fallback), and a lesson has no data card.
     assert md["push_in"] is True and "push_in_fallback" not in md and md["data_card_slot"] is None
     assert not [r for r in caplog.records if "App Store end card" in r.getMessage()]   # on the store: no warning

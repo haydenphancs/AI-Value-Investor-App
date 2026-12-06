@@ -177,7 +177,9 @@ RENDER_THREADS_MAX = 4
 #: narration line, the same `video.build_up_timeline` with rows [1, 2, 3]).
 #: v10 (2026-12-05, owner: "do first 2 second fix", "sound effects yes"): card 0's ENTRANCE (`write_entrance`) and the
 #: SFX bed (`sfx` frozen), and the fallback dropping either; a video drawing neither changes only its key.
-RENDER_STAGE_VERSION = "render/v10"
+#: v11 (2026-12-05, owner: "series names and badges: yes"): the SERIES BADGE on every card (`series_badge` frozen —
+#: cards/v9); a video drawing none changes only its key.
+RENDER_STAGE_VERSION = "render/v11"
 #: The values the server freezes into an accepted script's `post_formats` (mirrors
 #: app.schemas.marketing.FROZEN_POST_FORMATS; tests/test_marketing_worker.py pins them equal).
 FROZEN_FORMATS: Tuple[str, ...] = ("video", "image", "text")
@@ -1262,10 +1264,13 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
             asset = _register(api, run_id, ctx, data, uploader=uploader, hasher=sha256_hex, skip=SkipRun,
                               kind="video", ext="mp4", duration_seconds=round(duration, 3), metadata=metadata)
             logger.info("video READY run_id=%s asset=%s duration=%.1fs bytes=%d cards=%d threads=%d "
-                        "features=%s kinds=%s push_in=%s%s data_slot=%s end_cta=%r%s", run_id, asset["id"], duration,
-                        len(data), len(shown), threads, ",".join(features) or "none", ",".join(metadata["card_kinds"]),
-                        push_in, " (FALLBACK)" if push_in_fallback else "", data_slot, specs[-1].end_cta,
-                        " layout=per_line" if per_line else "")
+                        "features=%s kinds=%s push_in=%s%s data_slot=%s end_cta=%r%s series_badge=%r", run_id,
+                        asset["id"], duration, len(data), len(shown), threads, ",".join(features) or "none",
+                        ",".join(metadata["card_kinds"]), push_in, " (FALLBACK)" if push_in_fallback else "", data_slot,
+                        specs[-1].end_cta, " layout=per_line" if per_line else "",
+                        # 2026-12-05: the badge the video drew, or "" — frozen but "" means its cards could not all
+                        # fit it (the cards' WARNING says why); the server credits it from onscreen_text alone
+                        next((sp.series_badge for sp in specs if sp.series_badge), ""))
             produced["video_asset_id"] = asset["id"]
     if art_image is not None:
         # One line per stage that was offered art: where it was drawn, and why not elsewhere (rules: every

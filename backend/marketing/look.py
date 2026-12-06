@@ -786,6 +786,56 @@ def brand_row(page: Page, kicker: Optional[str], *, kicker_field: str = "kicker"
     return tile, pill
 
 
+# ── the series badge (2026-12-05) ───────────────────────────────────────────────
+
+#: The SERIES BADGE (owner 2026-12-05, "series names and badges: yes, do what you need to do"; the plan: "Each series
+#: also gets one accent colour … never green or red, and used only on the series badge"): the series' code-owned name
+#: (cards.SERIES_BADGES) in a pill of its ACCENT, INK text, in the brand row's band — left, beside the "Caydex" word,
+#: the kicker pill staying on the right — on every video card but a brand card, never on a picture. Every accent is
+#: LIGHT, so one ink reads on all of them (INK on each ≥ 7:1, WCAG AAA; each ≥ 3:1 — the non-text bar — against every
+#: pixel of the page where the pill can sit, so it never melts into the navy); none is green, red or the figures' gold.
+#: Keys = cards.SERIES_BADGES's (pinned equal by tests/test_marketing_cards.py, which also pins each ratio).
+SERIES_BADGE_FILLS: Dict[str, RGB] = {
+    "money_map": (165, 243, 252),             # pale cyan
+    "company_stakes": (196, 181, 253),        # lavender
+    "ceo_buys": (110, 175, 251),              # sky blue — the Form 4 family
+    "insider_buys": (110, 175, 251),
+    "insider_spotlight": (110, 175, 251),
+    "thirteen_f": (203, 213, 225),            # slate — 13F rows are already green / red
+    "thirteen_f_spotlight": (203, 213, 225),
+    "myth_vs_fact": (232, 121, 249),          # orchid
+}
+SERIES_BADGE_INK: RGB = INK
+#: The badge's text size: the first that lets EVERY card of the video fit it (cards._with_series_badge) — one size for
+#: the whole video, so the badge never changes size at a cut; none fits → no badge on the video.
+SERIES_BADGE_SIZES: Tuple[int, ...] = (26, 24)
+#: The badge's clear space: its pill padded by this on every side touches no other drawn element.
+SERIES_BADGE_GAP = 16
+
+
+def series_badge_box(text: str, px: int, font_path: str, engine: str, frame: Optional[Frame] = None) -> Box:
+    """The badge pill's box on `frame` (VIDEO_FRAME): left-aligned 32 px after the brand word's ink (the same room
+    brand_row leaves before the kicker), vertically centred on the kicker pill's row. Pure."""
+    fr = frame if frame is not None else VIDEO_FRAME
+    fx, fy = fr.brand
+    word = _font(font_path, fr.brand_word_px, engine).getlength(BRAND_ROW_WORD)
+    x0 = int(math.ceil(fx + fr.brand_px + BRAND_GAP + word)) + 32
+    w = int(math.ceil(_font(font_path, px, engine).getlength(text))) + 2 * KICKER_PAD_X
+    h = px + 2 * KICKER_PAD_Y
+    cy = fy + KICKER_DY + (fr.kicker_px + 2 * KICKER_PAD_Y) / 2
+    y0 = int(round(cy - h / 2))
+    return (x0, y0, x0 + w, y0 + h)
+
+
+def draw_series_badge(img, text: str, series_id: str, px: int, font_path: str, engine: str) -> Box:
+    """Draws the badge on a VIDEO_FRAME card image (`series_badge_box`, its accent, INK text) and returns its box."""
+    box = series_badge_box(text, px, font_path, engine)
+    draw_rect(img, Rect(box, KICKER_RADIUS, SERIES_BADGE_FILLS[series_id]))
+    draw_text(img, [DrawnLine("series_badge", text, px, box[0] + KICKER_PAD_X, (box[1] + box[3]) // 2, "lm",
+                              SERIES_BADGE_INK, box)], font_path, engine)
+    return box
+
+
 def footer_lines(page: Page, text: str, what: str = "footer") -> Text:
     """The ONE short footer line, centred: FOOTER_PX stepping down to FOOTER_FLOOR_PX to fit `frame.footer_span`;
     still too wide, it breaks ONLY after a " · " separator (the dot ends its line: joining the lines with a space

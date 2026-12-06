@@ -372,16 +372,18 @@ def test_the_script_read_back_declares_art_as_an_optional_object():
 def test_post_art_is_a_known_capability_appended_last_and_never_dropped(caplog):
     import logging
 
-    assert sch.WORKER_CAPABILITY_POST_ART == "post_art" and sch.WORKER_CAPABILITIES[-6] == "post_art"
-    assert sch.WORKER_CAPABILITIES[-5] == sch.WORKER_CAPABILITY_LOOK_V23 == "look_v23"   # news-v23, appended after it
+    assert sch.WORKER_CAPABILITY_POST_ART == "post_art" and sch.WORKER_CAPABILITIES[-7] == "post_art"
+    assert sch.WORKER_CAPABILITIES[-6] == sch.WORKER_CAPABILITY_LOOK_V23 == "look_v23"   # news-v23, appended after it
     # news-v23 phase 3 (the weekly theme post's angles), appended after that
-    assert sch.WORKER_CAPABILITIES[-4] == sch.WORKER_CAPABILITY_THEME_ANGLES == "theme_angles"
+    assert sch.WORKER_CAPABILITIES[-5] == sch.WORKER_CAPABILITY_THEME_ANGLES == "theme_angles"
     # news-v26 (2026-11-28: the 13F build-up and the short end card), the ninth
-    assert sch.WORKER_CAPABILITIES[-3] == sch.WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
+    assert sch.WORKER_CAPABILITIES[-4] == sch.WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
     # news-v27 (2026-12-04: the Money Map build-up), the tenth
-    assert sch.WORKER_CAPABILITIES[-2] == sch.WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"
-    # 2026-12-05 (§12.28: the entrance and the sfx), the eleventh, appended LAST
-    assert sch.WORKER_CAPABILITIES[-1] == sch.WORKER_CAPABILITY_VIDEO_V4 == "video_v4"
+    assert sch.WORKER_CAPABILITIES[-3] == sch.WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"
+    # 2026-12-05 (§12.28: the entrance and the sfx), the eleventh
+    assert sch.WORKER_CAPABILITIES[-2] == sch.WORKER_CAPABILITY_VIDEO_V4 == "video_v4"
+    # 2026-12-05 (§12.29: the series badge), the twelfth, appended LAST
+    assert sch.WORKER_CAPABILITIES[-1] == sch.WORKER_CAPABILITY_VIDEO_V5 == "video_v5"
     assert sch.POST_METADATA_ART == "art"
     body = {"run_date": "2026-11-17", "worker_version": "c", "claim_nonce": "ab" * 16,
             "capabilities": list(sch.WORKER_CAPABILITIES)}
@@ -409,14 +411,19 @@ def test_news_v26_the_worker_script_declares_build_up_and_end_card():
            "voice": "Download Caydex on the App Store.", "icon": True}
     got = json.loads(sch.WorkerScript.model_validate({**base, "build_up": block, "end_card": end}).model_dump_json())
     assert got["build_up"] == block and got["end_card"] == end
+    # 2026-12-05 (§12.29): the series badge block rides the read-back verbatim; absent → None
+    assert sch.WorkerScript.model_validate(base).series_badge is None
+    badge = {"id": "thirteen_f", "text": "Quarter Shuffle"}
+    assert json.loads(sch.WorkerScript.model_validate({**base, "series_badge": badge}).model_dump_json())[
+        "series_badge"] == badge
 
 
 def test_news_v26_an_older_web_drops_the_ninth_capability_with_a_warning_and_this_one_keeps_it(caplog):
     import logging
 
     body = {"run_date": "2026-11-28", "worker_version": "v3", "claim_nonce": "ab" * 16,
-            "capabilities": [*sch.WORKER_CAPABILITIES, "video_v5"]}   # a capability this web does not know yet
+            "capabilities": [*sch.WORKER_CAPABILITIES, "video_v99"]}   # a capability this web does not know yet
     with caplog.at_level(logging.WARNING):
         got = sch.RunClaimRequest.model_validate(body).capabilities
-    assert "video_v3" in got and "video_v4" in got and "video_v5" not in got
-    assert [r for r in caplog.records if "video_v5" in r.getMessage()]
+    assert "video_v3" in got and "video_v4" in got and "video_v5" in got and "video_v99" not in got
+    assert [r for r in caplog.records if "video_v99" in r.getMessage()]

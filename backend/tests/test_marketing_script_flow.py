@@ -652,9 +652,11 @@ async def test_accepted_script_returns_only_the_worker_subset(world):
                            # news-v23: on every read-back — the look's own strings are allowed by this web
                            "look",
                            # news-v26: the 13F build-up block and the short end card — None without their feature
-                           "build_up", "end_card"}
+                           "build_up", "end_card",
+                           # 2026-12-05: the series badge block — None without its feature
+                           "series_badge"}
     assert script["look"] == "news-v23"
-    assert script["build_up"] is None and script["end_card"] is None
+    assert script["build_up"] is None and script["end_card"] is None and script["series_badge"] is None
     assert (script["content_class"], script["authorship"], script["series"], script["video_layout"],
             script["opening_card"], script["image_spec"], script["logos"]) == ("A", "ai", None, None, None, None, [])
     assert script["art"] is None
@@ -3589,7 +3591,7 @@ import json  # noqa: E402
 from app.services.marketing import company_news_rules as news_rules  # noqa: E402
 from app.services.marketing import news_templates  # noqa: E402
 
-_ALL_FEATURES = "hook_card,data_card,push_in,build_up,short_end,entrance,sfx"
+_ALL_FEATURES = "hook_card,data_card,push_in,build_up,short_end,entrance,sfx,series_badge"
 #: The Batch 2 features alone — the switch the Batch 2 tests below freeze with (news-v26 appended `build_up` and
 #: `short_end`, whose own tests are in the news-v26 section at the end of this file).
 _B2_SWITCH = ("hook_card", "data_card", "push_in")
@@ -4562,9 +4564,10 @@ def _reference(svc_run, pkg, run_date, *, images, features, template):
     ref = ss.freeze_post_formats(pkg, run_date, image_posts=images, x_images=False, run_id=svc_run,
                                  image_platforms=ss.image_platforms_setting(), image_blocked=None)
     kind = schemas.TEMPLATE_VIDEO_FEATURES if template else schemas.LESSON_VIDEO_FEATURES
-    # no video_v3 / video_v4 on the Batch 2 holder: news-v26's and 2026-12-05's features are never frozen for it
+    # no video_v3 / video_v4 / video_v5 on the Batch 2 holder: news-v26's and 2026-12-05's features are never frozen
+    # for it
     switch = tuple(f for f in ss.parse_video_features(features) if f in kind and f not in schemas.VIDEO_V3_FEATURES
-                   and f not in schemas.VIDEO_V4_FEATURES)
+                   and f not in schemas.VIDEO_V4_FEATURES and f not in schemas.VIDEO_V5_FEATURES)
     ref.pop("video_features", None)
     feats = ss.freeze_video_features(ref, switch=switch, holder_v2=True, run_id=svc_run)
     if feats:
@@ -7396,16 +7399,19 @@ def test_news_v26_the_alphabet_shaped_13f_composes_its_build_up():
 
 
 @pytest.mark.parametrize("switch, kind, expected", [
-    (_ALL_FEATURES, "f13", ["build_up", "entrance", "sfx", "short_end"]),  # push_in and data_card never beside a build-up
+    # push_in and data_card never beside a build-up; 2026-12-05: a named series also freezes its badge
+    (_ALL_FEATURES, "f13", ["build_up", "entrance", "series_badge", "sfx", "short_end"]),
     ("build_up", "f13", ["build_up"]),
     ("push_in,short_end", "f13", ["push_in", "short_end"]),
-    (_ALL_FEATURES, "roundup", ["entrance", "push_in", "sfx", "short_end"]),  # a non-13F template: never a build-up (and no
+    (_ALL_FEATURES, "roundup", ["entrance", "push_in", "series_badge", "sfx", "short_end"]),  # a non-13F template: never a build-up (and no
                                                                     # data card: this output froze no formats)
-    (_ALL_FEATURES, "lesson", ["entrance", "hook_card", "push_in", "sfx", "short_end"]),
+    (_ALL_FEATURES, "lesson", ["entrance", "hook_card", "push_in", "sfx", "short_end"]),   # a lesson with no name
+    (_ALL_FEATURES, "lesson_named", ["entrance", "hook_card", "push_in", "series_badge", "sfx", "short_end"]),
     ("short_end", "lesson", ["short_end"]),
 ])
 def test_news_v26_freeze_video_features(switch, kind, expected, caplog):
-    out = {"f13": _f13_composed, "roundup": _b2_composed, "lesson": lambda: dict(_LESSON_OUT)}[kind]()
+    out = {"f13": _f13_composed, "roundup": _b2_composed, "lesson": lambda: dict(_LESSON_OUT),
+           "lesson_named": lambda: dict(_LESSON_OUT, template_id="myth_vs_fact")}[kind]()
     with caplog.at_level(logging.INFO, logger=ss.logger.name):
         got = ss.freeze_video_features(out, switch=ss.parse_video_features(switch), holder_v2=True, run_id="r-v26")
     assert got == expected
@@ -7659,10 +7665,10 @@ def test_production_video_switch_names_every_feature_and_quotes_would_cost_two(c
     # the deployed path: the Settings validator normalises the value (sorted), the web re-reads it at write time
     stored = Settings._video_features_fail_closed(_PROD_VIDEO_SWITCH)
     assert stored == "build_up,data_card,hook_card,push_in,short_end"
-    # every feature but 2026-12-05's two, which go on only after the video_v4 worker and web are deployed
-    # (test_the_next_video_switch_adds_the_entrance_and_the_sfx_to_every_kind)
+    # every feature but 2026-12-05's three, which go on only after the video_v4 / video_v5 worker and web are deployed
+    # (test_the_next_video_switch_adds_the_entrance_and_the_sfx_to_every_kind, test_the_badge_switch_…)
     assert ss.parse_video_features(stored) == ss.parse_video_features(_PROD_VIDEO_SWITCH) == tuple(
-        f for f in schemas.VIDEO_FEATURES if f not in schemas.VIDEO_V4_FEATURES)
+        f for f in schemas.VIDEO_FEATURES if f not in schemas.VIDEO_V4_FEATURES + schemas.VIDEO_V5_FEATURES)
     # the same value pasted WITH its quotes: the first and the last token are unknown words, dropped with an ERROR on
     # both paths, never guessed — the hazard OWNER_TASKS warns about
     quoted = f'"{_PROD_VIDEO_SWITCH}"'
@@ -7692,7 +7698,8 @@ async def test_the_next_video_switch_adds_the_entrance_and_the_sfx_to_every_kind
     monkeypatch.setattr(ss, "_today_et", lambda: day)
     _image_switches(monkeypatch, images=True)
     _video_switch(monkeypatch, _NEXT_VIDEO_SWITCH)
-    assert ss.parse_video_features(_NEXT_VIDEO_SWITCH) == tuple(schemas.VIDEO_FEATURES)
+    assert ss.parse_video_features(_NEXT_VIDEO_SWITCH) == tuple(
+        f for f in schemas.VIDEO_FEATURES if f not in schemas.VIDEO_V5_FEATURES)
     svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
     caps = list(schemas.WORKER_CAPABILITIES)
     rid = _b2_run(sb, day, caps=caps)
@@ -7711,6 +7718,103 @@ async def test_the_next_video_switch_adds_the_entrance_and_the_sfx_to_every_kind
     rid2 = _b2_run(sb, day, caps=older)
     stored2 = json.loads(json.dumps(await svc._frozen_output(pkg, day, run_id=rid2, gen_id="g2", image_posts=True)))
     assert stored2[schemas.VIDEO_FEATURES_KEY] == [f for f in expected if f not in schemas.VIDEO_V4_FEATURES]
+
+
+#: The switch to set AFTER the video_v5 worker and its web are live (owner 2026-12-05: "series names and badges: yes,
+#: do what you need to do"): the next one + the series badge.
+_BADGE_VIDEO_SWITCH = _NEXT_VIDEO_SWITCH + ",series_badge"
+
+
+@pytest.mark.parametrize("kind, badge", [
+    ("roundup", {"id": "ceo_buys", "text": "Insider Week"}),
+    ("f13", {"id": "thirteen_f_spotlight", "text": "Quarter Shuffle"}),   # the fixture is a spotlight 13F
+    ("lesson", {"id": "myth_vs_fact", "text": "Myth vs Fact"}),
+    ("lesson_unnamed", None),                       # a lesson template with no series name: no badge, never an error
+])
+@pytest.mark.asyncio
+async def test_the_badge_switch_freezes_the_series_badge_and_the_read_back_names_it(world, monkeypatch, kind, badge,
+                                                                                   caplog):
+    sb, runs = world
+    day = {"roundup": _B2_DAY, "f13": _F13_DAY, "lesson": POSTING_DAY, "lesson_unnamed": POSTING_DAY}[kind]
+    monkeypatch.setattr(ss, "_today_et", lambda: day)
+    _image_switches(monkeypatch, images=True)
+    _video_switch(monkeypatch, _BADGE_VIDEO_SWITCH)
+    assert ss.parse_video_features(_BADGE_VIDEO_SWITCH) == tuple(schemas.VIDEO_FEATURES)
+    svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
+    caps = list(schemas.WORKER_CAPABILITIES)
+    rid = _b2_run(sb, day, caps=caps)
+    lesson = lambda tid: {**_package(KEY), "store_state": "live", "run_date": day.isoformat(), "template_id": tid}
+    pkg = {"roundup": _b2_composed, "f13": _f13_composed, "lesson": lambda: lesson("myth_vs_fact"),
+           "lesson_unnamed": lambda: lesson("checklist")}[kind]()
+    with caplog.at_level(logging.INFO, logger=ss.logger.name):
+        stored = json.loads(json.dumps(await svc._frozen_output(pkg, day, run_id=rid, gen_id="g", image_posts=True)))
+    feats = stored[schemas.VIDEO_FEATURES_KEY]
+    assert ("series_badge" in feats) is (badge is not None)
+    assert "series_badge" not in stored                       # the block is never stored: code-owned at read time
+    sent = ss.worker_script(stored, run_id=rid, capabilities=caps)
+    assert sent["series_badge"] == badge
+    assert sent["video_features"] == feats
+    if badge is None:
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING and "series" in r.getMessage()]
+        return
+    assert mrs.series_badge_texts(stored) == (badge["text"],)
+    # an older (video_v4) worker re-claiming the run is sent neither the feature nor the block
+    older = [c for c in caps if c != schemas.WORKER_CAPABILITY_VIDEO_V5]
+    with caplog.at_level(logging.WARNING, logger=ss.logger.name):
+        old = ss.worker_script(stored, run_id=rid, capabilities=older)
+    assert old["video_features"] == [f for f in feats if f != "series_badge"] and old["series_badge"] is None
+    assert any("video_v5" in r.getMessage() for r in caplog.records)
+    # and a run frozen for an older holder never carries it
+    rid2 = _b2_run(sb, day, caps=older)
+    stored2 = json.loads(json.dumps(await svc._frozen_output(pkg, day, run_id=rid2, gen_id="g2", image_posts=True)))
+    assert stored2[schemas.VIDEO_FEATURES_KEY] == [f for f in feats if f != "series_badge"]
+    assert ss.worker_script(stored2, run_id=rid2, capabilities=caps)["series_badge"] is None
+
+
+def test_the_series_badge_block_is_code_owned_and_never_another_series():
+    base = {"authorship": "template", schemas.VIDEO_FEATURES_KEY: ["series_badge"]}
+    assert mrs.series_badge_block({**base, "series": "money_map"}) == {"id": "money_map", "text": "Out of Every $100"}
+    assert mrs.series_badge_block({**base, "series": "thirteen_f_spotlight"})["text"] == "Quarter Shuffle"
+    # a template reads its SERIES, never its template_id; a lesson its template_id, never a `series` key
+    assert mrs.series_badge_block({**base, "series": "earnings", "template_id": "money_map"}) is None
+    lesson = {schemas.VIDEO_FEATURES_KEY: ["series_badge"], "template_id": "myth_vs_fact", "series": "money_map"}
+    assert mrs.series_badge_block(lesson) == {"id": "myth_vs_fact", "text": "Myth vs Fact"}
+    # not frozen, not a dict, an unnamed id, a non-string id: no block
+    assert mrs.series_badge_block({"authorship": "template", "series": "money_map"}) is None
+    assert mrs.series_badge_block(None) is None and mrs.series_badge_block("x") is None
+    assert mrs.series_badge_block({**base, "series": 7}) is None
+    assert mrs.series_badge_texts({**base, "series": "earnings"}) == ()
+    # never crossed: a lesson's id must be a lesson template's, a template's a news series' (SERIES_BADGE_LESSON_IDS)
+    assert schemas.SERIES_BADGE_LESSON_IDS == ("myth_vs_fact",) and set(schemas.SERIES_BADGE_LESSON_IDS) <= set(
+        schemas.SERIES_BADGES)
+    assert set(schemas.SERIES_BADGE_LESSON_IDS) <= set(selection.LESSON_TEMPLATE_IDS)
+    assert mrs.series_badge_block({**base, "series": "myth_vs_fact"}) is None
+    assert mrs.series_badge_block({schemas.VIDEO_FEATURES_KEY: ["series_badge"], "template_id": "money_map"}) is None
+    assert ss.freeze_video_features({"template_id": "thirteen_f"}, switch=("series_badge",), holder_v2=True) == []
+    assert ss.freeze_video_features({"template_id": "myth_vs_fact"}, switch=("series_badge",),
+                                    holder_v2=True) == ["series_badge"]
+    # the freeze leaves the feature out for a series with no name (INFO), keeps it for one with a name
+    assert ss.freeze_video_features({"authorship": "template", "series": "earnings"}, switch=("series_badge",),
+                                    holder_v2=True, run_id="r") == []
+    assert ss.freeze_video_features({"authorship": "template", "series": "money_map"}, switch=("series_badge",),
+                                    holder_v2=True, run_id="r") == ["series_badge"]
+
+
+def test_the_series_badge_names_pass_the_copy_rules():
+    """Every badge name is code-owned on-screen text: none may say what the compliance scan or the news wording rules
+    refuse (the plan's "Who Owns a Piece?" did — `owns`, the stakes rule), and the spotlight's never says "week"."""
+    from app.services.marketing import compliance, news_templates as nt
+
+    names = [n for v in schemas.SERIES_BADGES.values() for n in v]
+    assert names and all(1 <= len(n) <= 24 and n == n.strip() and "  " not in n for n in names)
+    for n in names:
+        assert compliance.scan_text("series_badge", compliance.clean(n)) == [], n
+        assert not nt.NEWS_BANNED_RE.search(n), n
+        assert not nt.STAKES_BANNED_RE.search(n), n
+    assert nt.STAKES_BANNED_RE.search("Who Owns a Piece?")          # the plan's name, refused (the mutation twin)
+    assert all("week" not in n.lower() for n in schemas.SERIES_BADGES["insider_spotlight"])
+    # append-only per id: every id's drawn name is its LAST entry, and every id is a series or a lesson template
+    assert set(schemas.SERIES_BADGES) <= set(selection.SHIPPED_SERIES) | {"ceo_buys", "insider_buys", "myth_vs_fact"}
 
 
 @pytest.mark.parametrize("kind, expected", [
@@ -7778,7 +7882,8 @@ def test_news_v27_a_money_map_freezes_build_up_and_drops_push_in_and_data_card(m
     with caplog.at_level(logging.INFO, logger=ss.logger.name):
         got = ss.freeze_video_features(out, switch=ss.parse_video_features(_ALL_FEATURES), holder_v2=True,
                                        run_id="r-mm")
-    assert got == ["build_up", "entrance", "sfx", "short_end"]   # 2026-12-05: entrance and sfx ride a build-up too
+    # 2026-12-05: entrance, sfx and the series badge ride a build-up too
+    assert got == ["build_up", "entrance", "series_badge", "sfx", "short_end"]
     assert not any("never builds up" in r.getMessage() for r in caplog.records)
     # a block the picture refuses (a hand-edited row) freezes no build-up, WARNING
     out[schemas.BUILD_UP_KEY]["rows"] = [1, 2, 2]

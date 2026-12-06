@@ -474,8 +474,10 @@ class BackendClient:
     #: name either to a holder that does not declare it).
     #: Mirrors app.schemas.marketing.WORKER_CAPABILITIES (standalone: no `app.*` import);
     #: tests/test_marketing_worker.py pins the two equal.
+    #: "video_v5" (2026-12-05, owner: "series names and badges: yes"): this worker draws the SERIES BADGE
+    #: (cards.series_badge / _with_series_badge, look.draw_series_badge). The TWELFTH, appended LAST, never required.
     WORKER_CAPABILITIES = ("post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature", "post_art",
-                           "look_v23", "theme_angles", "video_v3", "build_up_bars", "video_v4")
+                           "look_v23", "theme_angles", "video_v3", "build_up_bars", "video_v4", "video_v5")
 
     def claim_run(
         self, run_date: date, worker_version: str, dry_run: bool, *,

@@ -9787,6 +9787,54 @@ first 2 second fix" and "sound effects yes/no: yes" — "the goal is the have mo
   lanes) — the switch changes only later writes, and the older web refuses any STORED output that carries
   `skipped_outlets` (`field_mismatch` → `template_refused`: the whole day's post, not only the skipped outlets).
 
+### 12.29 Series names and badges (owner decision 2026-12-05)
+
+Worker and web built 2026-12-05 (no migration, no `TEMPLATE_VERSION` change; the worker's `cards.CARD_RENDER_VERSION`
+cards/v9 and `render.RENDER_STAGE_VERSION` render/v11); nothing deployed. The owner: "series names and badges: yes, do
+what you need to do" — "the goal is the have more users view and follow": a viewer who meets the same named series
+again recognises it from frame 0.
+
+- **The names (`schemas.marketing.SERIES_BADGES`, code-owned, mirrored byte for byte by `marketing/cards.py`).**
+  `money_map` "Out of Every $100" (the series' framing — its opening card and callout; its other panels are dollar
+  totals); `company_stakes` "Public Stakes"; `ceo_buys` / `insider_buys` "Insider Week";
+  `insider_spotlight` "Insider Filings"; `thirteen_f` / `thirteen_f_spotlight` "Quarter Shuffle"; the lesson
+  `myth_vs_fact` "Myth vs Fact". Three of the plan's names were corrected so they never mislead or trip the series'
+  own wording rules: "Who Owns a Piece?" (`STAKES_BANNED_RE` refuses "owns", and the post lists what ONE company holds)
+  → "Public Stakes"; "Insider Week" on the spotlight (its window is the kept rows' filing dates, never a week) →
+  "Insider Filings"; "Myth vs Filing" (a lesson's facts come from the Learn articles) → "Myth vs Fact". Earnings, the
+  theme, Congress and every other lesson have no name and draw no badge. Each id's tuple is APPEND-ONLY: the LAST entry
+  is the one drawn; the server allows every entry of the video's own id, so a rename never 422s a video read back
+  before it.
+- **The badge.** The name in a pill of the series' ACCENT (`look.SERIES_BADGE_FILLS`: light colours, never green, red
+  or the figures' gold; INK text on each ≥ 7:1, each ≥ 3:1 against the page where it sits), in the brand row's band
+  left of the kicker pill (`look.series_badge_box`: 32 px after "Caydex"), on EVERY video card but a brand card —
+  opening, hook, text, data, build-up frame and end card — still from frame 0 (outside every entrance band). No episode
+  number. Never on a picture.
+- **All or none, one size.** `cards._with_series_badge` gives the whole video the first of
+  `look.SERIES_BADGE_SIZES` (26, 24) at which every carrier's pill, padded by 16 px, touches nothing the card draws
+  (`motion._boxes` of its own layout, plus any art band or label) and stays inside the frame; a card with per-post art
+  never fits. The fit reads each card's LAYOUT only (`layout_card`, nothing drawn); a card that does not lay out
+  (CardOverflow …) means no badge, and the render then meets that card through its own handled path
+  (`unrenderable_text`) exactly as before — the badge never turns a skipped day into a failed run. No size fits, a
+  glyph is missing or the ONSCREEN_TEXT_MAX bound would break → no badge on any card (WARNING; the READY line logs
+  `series_badge=''`), never a lost day. The worker draws a block only when it is exactly `{"id", "text"}`, `text` one
+  of `SERIES_BADGES[id]`, a template's `id` is the script's own `series`, and the id's kind matches the script's
+  (`SERIES_BADGE_LESSON_IDS` — a lesson read-back carries no template id, so this is the worker's tie for a lesson).
+- **Frozen and sent only to a worker that draws it.** `series_badge` is a `MARKETING_VIDEO_FEATURES` token frozen at
+  write time for both kinds, only for a holder that declared the TWELFTH capability `video_v5`, and only for an output
+  whose badge id (a template's `series`, a lesson's `template_id`) is a `SERIES_BADGES` key of its own kind
+  (`run_service.series_badge_names`, the ONE predicate of the freeze and the read-back; INFO otherwise). The
+  stored output carries only the feature; the read-back builds the block from code at read time
+  (`run_service.series_badge_block`) and strips both from any other holder (`worker_video_fields`, WARNING).
+- **The server allows only the video's own names.** `_check_onscreen_text` adds `series_badge_texts(output)` — never
+  another id's — and for a lesson only while the output's `template_id` is the script row's (ERROR otherwise: no badge
+  allowed). The badge is allowed, never required. `video_features_note` names it only when the verified video drew one
+  of its names.
+- **Deploy and rollback.** Worker FIRST, then the web, then — in the morning ET — add `,series_badge` to
+  `MARKETING_VIDEO_FEATURES`. Rollback: remove the token first (the next write freezes no badge); roll the worker back
+  only after the day's `media_ready` on both lanes; never roll the web back below this release while a run that froze
+  `series_badge` has not passed `create_posts` (an older web reads the token as unknown and refuses the drawn name).
+
 ## Appendix A: Where things live
 
 ### iOS
@@ -9968,6 +10016,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-03 | news-v26, slice 4 (not deployed): a LIVE day's YouTube description store line and automatic first comment say "Download Caydex on the App Store." — ONE constant with the end card's live line (`post_copy.DOWNLOAD_LINE`, `store_line`); pre-order keeps "Search …", prelaunch none; the outlet still sends a pre-deploy "Search …" comment (§12.26) | The owner, 2026-12-03: "change the YouTube description and first comment too" | A TEMPLATE_VERSION bump (a news-v25 output is already refused `template_changed`; news-v26 is unreleased); refusing a pre-deploy lesson or a pre-deploy "Search …" comment (both are still true and would quietly lose a post or a comment); a second spelling of the live line; loosening the body scan's "download" |
 | 2026-12-04 | Updates Insights MOVE cards (§9b.10a) name a cause at another company or in the stock's industry when the cited item itself says it affects the stock (same `company` tag); the prompt and repair notes show the headline / first-point shape; a "market" answer with no market item offered gets the one repair; a company cause with no cited item naming the stock is refused in code (`cause_untied`); the display name drops the FMP share-class tail (owner: "Yes, when articles tie it (Recommended)", writer model "Measure, then I set it (Recommended)") | CRWV −12% on 2026-12-04 (reports that its largest customer, OpenAI, was missing revenue targets) got "No news yet explains CoreWeave Inc. Class A Common Stock's move": the production writer (2.5 Flash-Lite) proposed the cause but led with "…'s shares fall on …", the price guard refused it and the repair returned the same headline; 3.8 Flash answered "none" because the prompt banned "another company's story"; 3.5 Flash-Lite answered "market" (refused, no repair). Replays after the change (FMP news only, 3 samples): CRWV 12-04, NVDA 12-04 and ORCL 10-28 written with a judged cause on every model measured; PLUG 11-25 (a reversal) and CRWV 11-23 at 10:33 ET (only a sector price recap in the FMP corpus) stay "none" | A new `related` kind (every reader of the tag — widget, chat, materiality, an installed build — would need it); a code-composed headline rewrite of "shares fall on X" (fragile grammar); changing the default writer model in code (the owner sets `INSIGHT_JUMP_AI_MODEL`) |
 | 2026-12-05 | The first two seconds (§12.28): `entrance` (card 0's body slides in from frame 0 under a still header) and `sfx` (code-generated noise effects under the narration), both `MARKETING_VIDEO_FEATURES` tokens frozen for a `video_v4` holder (the eleventh capability); the narration's lead trimmed and its peak raised only while they are frozen | The owner, 2026-12-05: "do first 2 second fix", "sound effects yes/no: yes", "the goal is the have more users view and follow"; the 2026-12-05 metrics read (456 posts): videos lose most viewers in the opening still card and ~0.4 s of silence | A count-up of the figures (draws undeclared figures, video.py); sliding whole panels (draws boxes the card does not draw); licensed SFX samples or a music bed (rules §5, platform claims); ffmpeg-side motion (zoompan/overlay expressions differ between ffmpeg 5.1 and 9.1) |
+| 2026-12-05 | Series names and badges (§12.29): `series_badge`, a `MARKETING_VIDEO_FEATURES` token frozen for a `video_v5` holder (the twelfth capability), draws the series' code-owned name (`SERIES_BADGES`) in an accent pill beside the brand word on every non-brand video card, all or none and one size per video; the server allows only the video's own series' names | The owner, 2026-12-05: "series names and badges: yes, do what you need to do", "the goal is the have more users view and follow" | The plan's "Who Owns a Piece?" (refused by the stakes wording rule, misleading), "Myth vs Filing" (lessons are not filings) and "Insider Week" on the spotlight (not a week); an episode number (a count the server cannot verify); a badge on the post picture; a per-card size (the badge would jump at a cut) |
 
 ---
 

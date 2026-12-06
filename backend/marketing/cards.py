@@ -213,13 +213,35 @@ VIDEO_FEATURE_SHORT_END = "short_end"
 #: narration raised to a fixed peak — sfx.py, voice.py).
 VIDEO_FEATURE_ENTRANCE = "entrance"
 VIDEO_FEATURE_SFX = "sfx"
+#: 2026-12-05 (owner: "series names and badges: yes") — one more, drawn only by a worker that declares `video_v5`
+#: (main.py): `series_badge` (the read-back's `series_badge` block — the series' code-owned name, SERIES_BADGES — in a
+#: pill of its accent in the brand row, on every card but a brand card: `_with_series_badge`, look.draw_series_badge).
+VIDEO_FEATURE_SERIES_BADGE = "series_badge"
 VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN,
                                    VIDEO_FEATURE_BUILD_UP, VIDEO_FEATURE_SHORT_END, VIDEO_FEATURE_ENTRANCE,
-                                   VIDEO_FEATURE_SFX)
+                                   VIDEO_FEATURE_SFX, VIDEO_FEATURE_SERIES_BADGE)
 LESSON_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_SHORT_END,
-                                          VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX)
+                                          VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX, VIDEO_FEATURE_SERIES_BADGE)
 TEMPLATE_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_BUILD_UP,
-                                            VIDEO_FEATURE_SHORT_END, VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX)
+                                            VIDEO_FEATURE_SHORT_END, VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX,
+                                            VIDEO_FEATURE_SERIES_BADGE)
+#: 2026-12-05 — mirrors of app.schemas.marketing.SERIES_BADGES / SERIES_BADGE_KEYS (pinned equal): the names a series
+#: badge may draw, by series or lesson template id (the LAST entry is the current one), and the read-back block's keys.
+#: The worker draws a block only when its text is one of its id's names here — never a free string.
+SERIES_BADGES: Dict[str, Tuple[str, ...]] = {
+    "money_map": ("Out of Every $100",),
+    "company_stakes": ("Public Stakes",),
+    "ceo_buys": ("Insider Week",),
+    "insider_buys": ("Insider Week",),
+    "insider_spotlight": ("Insider Filings",),
+    "thirteen_f": ("Quarter Shuffle",),
+    "thirteen_f_spotlight": ("Quarter Shuffle",),
+    "myth_vs_fact": ("Myth vs Fact",),
+}
+SERIES_BADGE_KEYS: Tuple[str, ...] = ("id", "text")
+#: mirror of app.schemas.marketing.SERIES_BADGE_LESSON_IDS (pinned equal): a lesson's badge id is one of these, a
+#: template's never — a lesson read-back carries no template id to tie it to.
+SERIES_BADGE_LESSON_IDS: Tuple[str, ...] = ("myth_vs_fact",)
 #: news-v26 — mirrors of app.schemas.marketing.BUILD_UP_SERIES / BUILD_UP_FALLBACK_REASONS and of
 #: template_onscreen.BUILD_UP_MAX_ROWS / BUILD_UP_MAX_LINES / BUILD_UP_BLOCK_KEYS (pinned equal by
 #: tests/test_marketing_cards.py): the series whose video may build up (owner: "13F posts first (Recommended)"), the
@@ -268,7 +290,9 @@ END_VOICE_MAX_CHARS = 64
 #: Money Map BUILD-UP's `frame` cards (the picture's own `bars` spec laid out ONCE on the 9:16 frame —
 #: `news_layouts.bars_cover_image` / `_lay_bars_panels` — frame k the header and panels 1..k). Every card and picture
 #: that draws none of them keeps its v7 bytes (the goldens in tests/ pin them).
-CARD_RENDER_VERSION = "cards/v8"
+#: v9 (2026-12-05 — owner: "series names and badges: yes"): the SERIES BADGE pill (its accent, INK text) in the brand
+#: row of every video card of a run that froze `series_badge`. Every card and picture that draws none keeps its v8 bytes.
+CARD_RENDER_VERSION = "cards/v9"
 
 #: news-v26 adds `frame` (one step of a 13F build-up: the cover with its first rows) and `end` (the short end card).
 KINDS: Tuple[str, ...] = ("brand", "text", "stat", "disclaimer", "opening", "hook", "data", "frame", "end")
@@ -693,6 +717,12 @@ class CardSpec:
     #: news-v26: the end card draws the DOWNLOAD icon beside its CTA (only an `end` card, only beside an App Store CTA —
     #: STORE_CTAS — the read-back's `end_card.icon`, live store state only: DESIGN_REVIEW_2 L4). Draws no string.
     icon: bool = False
+    #: 2026-12-05: the SERIES BADGE — its name (one of SERIES_BADGES[series_badge_id]; "" — none), its id (the accent:
+    #: look.SERIES_BADGE_FILLS) and its text size (one of look.SERIES_BADGE_SIZES) — all three set or none; set by
+    #: `_with_series_badge` only when every card of the video fits it. Every kind but the brand card.
+    series_badge: str = ""
+    series_badge_id: str = ""
+    series_badge_px: int = 0
 
     def __post_init__(self) -> None:
         for name in ("kind", "title", "body", "figure", "label", "badge", "cta", "pill", "footer", "tone"):
@@ -703,6 +733,20 @@ class CardSpec:
             raise ValueError(f"CardSpec.kind {self.kind!r} is not one of {KINDS}")
         if not isinstance(self.icon, bool):
             raise TypeError(f"CardSpec.icon must be a bool, not {type(self.icon).__name__}")
+        if not isinstance(self.series_badge, str) or not isinstance(self.series_badge_id, str):
+            raise TypeError("CardSpec.series_badge and .series_badge_id must be str")
+        if isinstance(self.series_badge_px, bool) or not isinstance(self.series_badge_px, int):
+            raise TypeError(f"CardSpec.series_badge_px must be an int, not {self.series_badge_px!r}")
+        if self.series_badge or self.series_badge_id or self.series_badge_px:
+            from marketing import look
+
+            if self.kind == "brand":
+                raise ValueError("a brand card draws no series badge")
+            if (self.series_badge not in SERIES_BADGES.get(self.series_badge_id, ())
+                    or self.series_badge_id not in look.SERIES_BADGE_FILLS
+                    or self.series_badge_px not in look.SERIES_BADGE_SIZES):
+                raise ValueError(f"CardSpec.series_badge {self.series_badge!r} ({self.series_badge_id!r}, "
+                                 f"{self.series_badge_px}px) is not a series badge this worker draws")
         allowed = {
             "brand": (),
             "text": ("title", "body", "badge"),
@@ -946,6 +990,12 @@ def video_features(script: Any) -> Tuple[str, ...]:
     script that is not a dict, or whose authorship is unknown (`is_template`). The worker's ONE reader of
     the field: the render's reuse keys and the push-in read it here too, so what is drawn, what moves and
     what is keyed never disagree."""
+    return _read_video_features(script, log=True)
+
+
+def _read_video_features(script: Any, *, log: bool) -> Tuple[str, ...]:
+    """`video_features`; `log=False` — the series badge's second read of the same script in `cards_for_script` —
+    without repeating the ERROR the first read logged."""
     if not isinstance(script, dict):
         raise ValueError(f"script must be a dict, not {type(script).__name__}")
     raw = script.get("video_features")
@@ -955,8 +1005,9 @@ def video_features(script: Any) -> Tuple[str, ...]:
     applicable = TEMPLATE_VIDEO_FEATURES if template else LESSON_VIDEO_FEATURES
     if (not isinstance(raw, list) or not all(isinstance(f, str) for f in raw) or len(set(raw)) != len(raw)
             or not set(raw) <= set(applicable)):
-        logger.error("cards: the script's video_features %s do not read back for a %s (allowed %s) — read as "
-                     "none: today's video", str(raw)[:80], "template" if template else "lesson", applicable)
+        if log:
+            logger.error("cards: the script's video_features %s do not read back for a %s (allowed %s) — read as "
+                         "none: today's video", str(raw)[:80], "template" if template else "lesson", applicable)
         return ()
     return tuple(sorted(raw))
 
@@ -1508,6 +1559,137 @@ def cards_for_script(script: Dict[str, Any], logos: Optional[Dict[str, LogoArt]]
                      font_path: Optional[str] = None, layout_engine: Optional[str] = None,
                      art: Optional["ArtImage"] = None, report: Optional[Dict[str, Any]] = None,
                      build_up: bool = False, build_up_fallback: Optional[str] = None) -> List[CardSpec]:
+    """The video's cards (`_cards_for_script`, which says what each is) — then, 2026-12-05, the SERIES BADGE on every
+    card but a brand card when the script froze `series_badge` and EVERY card fits it (`_with_series_badge`)."""
+    specs = _cards_for_script(script, logos, font_path=font_path, layout_engine=layout_engine, art=art, report=report,
+                              build_up=build_up, build_up_fallback=build_up_fallback)
+    return _with_series_badge(script, specs, font_path, layout_engine, report)
+
+
+def series_badge(script: Any, features: Optional[Tuple[str, ...]] = None) -> Optional[Tuple[str, str]]:
+    """The checked SERIES BADGE block (2026-12-05, the read-back's `series_badge`) as (id, text) — or None: the feature
+    is not frozen (a block sent without it is ignored, WARNING), or the block is not exactly {"id", "text"} with `text`
+    one of SERIES_BADGES[id], an id this worker has an accent for (look.SERIES_BADGE_FILLS) and — a template — the
+    script's own series (each logged ERROR: no badge, never a failed render)."""
+    if not isinstance(script, dict):
+        return None
+    # the second read of this script in cards_for_script: a list that does not read back was logged by the first
+    feats = _read_video_features(script, log=False) if features is None else features
+    raw = script.get("series_badge")
+    if VIDEO_FEATURE_SERIES_BADGE not in feats:
+        if raw is not None:
+            logger.warning("cards: the script carries a series_badge block without a frozen series_badge — ignored")
+        return None
+    from marketing import look
+
+    if not isinstance(raw, dict) or set(raw) != set(SERIES_BADGE_KEYS):
+        logger.error("cards: series_badge is frozen but the read-back's block is not {id, text} — no badge")
+        return None
+    sid, text = raw.get("id"), raw.get("text")
+    if (not isinstance(sid, str) or not isinstance(text, str) or text not in SERIES_BADGES.get(sid, ())
+            or sid not in look.SERIES_BADGE_FILLS):
+        logger.error("cards: series_badge %r (%r) is not a series badge this worker draws — no badge",
+                     str(text)[:40], str(sid)[:40])
+        return None
+    if (sid in SERIES_BADGE_LESSON_IDS) is is_template(script):
+        logger.error("cards: series_badge %r is not a %s's — no badge", sid[:40],
+                     "template" if is_template(script) else "lesson")
+        return None
+    if is_template(script) and script.get("series") != sid:
+        logger.error("cards: series_badge %r is not the template's own series %r — no badge", sid[:40],
+                     str(script.get("series"))[:40])
+        return None
+    return sid, text
+
+
+def _drawn_boxes(card: CardSpec, font_path: str, layout_engine: Optional[str]) -> Optional[List[Box]]:
+    """Every box `card` draws (its own layout's primitives — motion._boxes — plus an art band or label), from its
+    LAYOUT alone (`layout_card`: nothing is drawn, nothing logged), or None — a card drawing per-post art (its band runs
+    across the top: no badge can sit there), or one that does not lay out at all (CardOverflow, CardAssetError,
+    MissingGlyphs, ValueError: the badge never turns that into a failed run — the render meets the same card through
+    its own handled path, e.g. `unrenderable_text`)."""
+    from marketing import motion
+
+    if card.art is not None:
+        return None
+    try:
+        layout = layout_card(card, font_path=font_path, with_logo=False, layout_engine=layout_engine)
+    except (CardOverflow, CardAssetError, MissingGlyphs, ValueError) as e:
+        logger.info("cards: the %s card does not lay out (%s: %s) — no series badge on this video", card.kind,
+                    type(e).__name__, str(e)[:120])
+        return None
+    boxes: List[Box] = [b for b, _f in motion._boxes(layout)]
+    for name in ("art_box", "label_box", "art"):
+        extra = getattr(layout, name, None)
+        if isinstance(extra, tuple) and len(extra) == 4:
+            boxes.append(tuple(int(v) for v in extra))  # type: ignore[arg-type]
+    return boxes
+
+
+def _series_badge_clear(boxes: Optional[List[Box]], px: int, text: str, font_path: str, engine: str) -> bool:
+    """Whether a card drawing `boxes` (`_drawn_boxes`) can carry the badge at `px`: its pill — padded by
+    look.SERIES_BADGE_GAP on every side, inside the frame's right edge — touches nothing the card draws (the kicker
+    pill, a logo disc, a title line …). None (a card with art) never can. Pure."""
+    from marketing import look
+
+    if boxes is None:
+        return False
+    box = look.series_badge_box(text, px, font_path, engine)
+    g = look.SERIES_BADGE_GAP
+    if box[2] + g > look.VIDEO_FRAME.right:
+        return False
+    padded = (box[0] - g, box[1] - g, box[2] + g, box[3] + g)
+    return not any(b[0] < padded[2] and padded[0] < b[2] and b[1] < padded[3] and padded[1] < b[3] for b in boxes)
+
+
+def _with_series_badge(script: Dict[str, Any], specs: List[CardSpec], font_path: Optional[str],
+                       layout_engine: Optional[str], report: Optional[Dict[str, Any]]) -> List[CardSpec]:
+    """`specs` with the SERIES BADGE (2026-12-05) on every card but a brand card — at the first of
+    look.SERIES_BADGE_SIZES that EVERY such card fits (`_series_badge_clear`: one size for the whole video) — or
+    `specs` unchanged: no frozen badge (`series_badge`), no `font_path` (the fit is never skipped — WARNING), a glyph
+    the face lacks, the ONSCREEN_TEXT_MAX bound, or a card that fits it at no size (WARNING,
+    `report["series_badge_skipped"]`): all or none — a badge never comes and goes between cards, and never costs a
+    day."""
+    block = series_badge(script)
+    if block is None or not specs:
+        return specs
+    from marketing import look
+
+    sid, text = block
+
+    def skipped(why: str) -> List[CardSpec]:
+        logger.warning("cards: no series badge %r on this video (%s)", text, why)
+        if report is not None:
+            report["series_badge_skipped"] = why[:200]
+        return specs
+
+    if not font_path:
+        return skipped("no font to check that it fits")
+    try:
+        check_glyphs([], font_path, extra=[text])
+    except MissingGlyphs as e:
+        return skipped(f"MissingGlyphs: {str(e)[:120]}")
+    carriers = [i for i, sp in enumerate(specs) if sp.kind != "brand"]
+    if not carriers:
+        return skipped("no card draws the brand row")
+    engine = resolve_layout_engine(layout_engine)
+    drawn = {i: _drawn_boxes(specs[i], font_path, engine) for i in carriers}
+    for px in look.SERIES_BADGE_SIZES:
+        if all(_series_badge_clear(drawn[i], px, text, font_path, engine) for i in carriers):
+            out = [dataclasses.replace(sp, series_badge=text, series_badge_id=sid, series_badge_px=px)
+                   if i in carriers else sp for i, sp in enumerate(specs)]
+            problem = _too_many_strings(out)
+            if problem is not None:
+                return skipped(problem)
+            logger.info("cards: series badge %r (%s) on %d card(s) at %dpx", text, sid, len(carriers), px)
+            return out
+    return skipped(f"a card has no room for it at {look.SERIES_BADGE_SIZES[-1]}px")
+
+
+def _cards_for_script(script: Dict[str, Any], logos: Optional[Dict[str, LogoArt]] = None, *,
+                      font_path: Optional[str] = None, layout_engine: Optional[str] = None,
+                      art: Optional["ArtImage"] = None, report: Optional[Dict[str, Any]] = None,
+                      build_up: bool = False, build_up_fallback: Optional[str] = None) -> List[CardSpec]:
     """One text card per `script["cards"]` entry (title/body stripped; an entry with neither is
     skipped) + [disclaimer card, its text verbatim]. No brand card opens the video (drop 1): the
     first text card does, from frame 0 (`video.timeline(..., hook_card=False)`). Only when NO
@@ -1801,6 +1983,8 @@ def onscreen_strings(spec: CardSpec) -> List[str]:
     # news-v23: the brand row's word (every card but the brand card, which draws WORDMARK — the same string), its
     # kicker pill and the short footer line
     fields += [spec.pill, spec.footer, BRAND_ROW_WORD]
+    # 2026-12-05: the series badge (the server allows its own series' names only while series_badge is frozen)
+    fields.append(spec.series_badge)
     if spec.kind == "opening" and spec.art is not None:
         fields.append(ART_LABEL)
     return list(dict.fromkeys(s for s in fields if _present(s)))
@@ -2205,6 +2389,7 @@ def draw_card_image(spec: CardSpec, *, font_path: str, logo_path: Optional[str] 
         bg = None
         if with_background and data_layout.art is None and data_layout.label is None:
             bg = news_layouts.data_card_background(data_layout)
+        _draw_series_badge(img, spec, font_path, layout_engine)
         return img, data_layout, bg
     layout = layout_card(spec, font_path=font_path, with_logo=bool(uses_logo and logo_path),
                          layout_engine=layout_engine)
@@ -2212,6 +2397,7 @@ def draw_card_image(spec: CardSpec, *, font_path: str, logo_path: Optional[str] 
     from marketing import card_layouts
 
     img = card_layouts.draw_card(layout, spec, font_path, logo_path)
+    _draw_series_badge(img, spec, font_path, layout_engine)
     bg = None
     if (with_background and layout.art_box is None and layout.label_box is None and layout.logo is None
             and spec.kind != "brand"):
@@ -2219,6 +2405,16 @@ def draw_card_image(spec: CardSpec, *, font_path: str, logo_path: Optional[str] 
 
         bg = look.canvas(look.VIDEO_FRAME)
     return img, layout, bg
+
+
+def _draw_series_badge(img: Any, spec: CardSpec, font_path: str, layout_engine: Optional[str]) -> None:
+    """The card's SERIES BADGE (2026-12-05), drawn over the finished card — never on the entrance's background (the
+    badge sits in the still brand row: every entrance frame keeps it, byte for byte). Nothing when the spec has none."""
+    if spec.series_badge:
+        from marketing import look
+
+        look.draw_series_badge(img, spec.series_badge, spec.series_badge_id, spec.series_badge_px, font_path,
+                               resolve_layout_engine(layout_engine))
 
 
 def _warn_blank(spec: CardSpec, layout: Any) -> None:

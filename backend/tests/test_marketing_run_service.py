@@ -5418,10 +5418,12 @@ def test_phase3_the_claim_bound_is_sixteen_and_the_worker_still_fits_every_older
     with pytest.raises(ValidationError):
         schemas.RunClaimRequest.model_validate({**_CLAIM_BASE, "capabilities": ["post_image"] * 17})
     # news-v27 (2026-12-04): the tenth, `build_up_bars` (the Money Map build-up), still inside the same 16 bound
-    # and 2026-12-05 the eleventh, `video_v4` (the entrance and the sfx, §12.28), still inside it
-    assert len(schemas.WORKER_CAPABILITIES) == 11 <= 16 and schemas.WORKER_CAPABILITIES[-1] == "video_v4"
-    assert schemas.WORKER_CAPABILITIES[-2] == "build_up_bars"
-    assert schemas.WORKER_CAPABILITIES[-3] == "video_v3"
+    # and 2026-12-05 the eleventh, `video_v4` (the entrance and the sfx, §12.28), and the twelfth, `video_v5` (the
+    # series badge, §12.29), still inside it
+    assert len(schemas.WORKER_CAPABILITIES) == 12 <= 16 and schemas.WORKER_CAPABILITIES[-1] == "video_v5"
+    assert schemas.WORKER_CAPABILITIES[-2] == "video_v4"
+    assert schemas.WORKER_CAPABILITIES[-3] == "build_up_bars"
+    assert schemas.WORKER_CAPABILITIES[-4] == "video_v3"
     import ast
     import pathlib
 
@@ -6493,12 +6495,17 @@ _B2_IMAGE_ONLY = ["FORM 4 · LAST WEEK", "GME", "Disclosed buying by its CEO", "
 
 def test_batch_2_constants_are_pinned():
     # news-v26 (owner decisions 2026-11-28) appended the 13F build-up (templates) and the short end card (both kinds)
-    # 2026-12-05 (§12.28) appended the entrance and the sfx, both kinds, for a video_v4 holder
-    assert schemas.VIDEO_FEATURES == ("hook_card", "data_card", "push_in", "build_up", "short_end", "entrance", "sfx")
-    assert schemas.LESSON_VIDEO_FEATURES == ("hook_card", "push_in", "short_end", "entrance", "sfx")
-    assert schemas.TEMPLATE_VIDEO_FEATURES == ("data_card", "push_in", "build_up", "short_end", "entrance", "sfx")
+    # 2026-12-05 (§12.28) appended the entrance and the sfx, both kinds, for a video_v4 holder; then (§12.29) the
+    # series badge, both kinds, for a video_v5 holder
+    assert schemas.VIDEO_FEATURES == ("hook_card", "data_card", "push_in", "build_up", "short_end", "entrance", "sfx",
+                                      "series_badge")
+    assert schemas.LESSON_VIDEO_FEATURES == ("hook_card", "push_in", "short_end", "entrance", "sfx", "series_badge")
+    assert schemas.TEMPLATE_VIDEO_FEATURES == ("data_card", "push_in", "build_up", "short_end", "entrance", "sfx",
+                                               "series_badge")
     assert schemas.VIDEO_V3_FEATURES == ("build_up", "short_end")
     assert schemas.VIDEO_V4_FEATURES == ("entrance", "sfx")
+    assert schemas.VIDEO_V5_FEATURES == ("series_badge",)
+    assert schemas.SERIES_BADGE_KEYS == ("id", "text")
     # news-v27 (owner 2026-12-04): the Money Map builds up too — its BARS frames, drawn by a build_up_bars worker
     assert schemas.BUILD_UP_LIST_SERIES == ("thirteen_f", "thirteen_f_spotlight")
     assert schemas.BUILD_UP_BARS_SERIES == ("money_map",)
@@ -6537,10 +6544,11 @@ async def test_batch_2_adds_the_video_v2_capability_and_a_claim_records_it(svc):
     # append-only: 2026-11-15 added `layout_feature` (the spotlight series' `feature` picture) LAST, and 2026-11-16
     # `post_art` (workstream C, the per-post art) after it, then `look_v23` (the restyle) and `theme_angles` (news-v23
     # phase 3, the weekly theme post's angles), then `video_v3` (news-v26: the 13F build-up and the short end card),
-    # then `build_up_bars` (news-v27: the Money Map build-up), then `video_v4` (2026-12-05: the entrance and the sfx)
+    # then `build_up_bars` (news-v27: the Money Map build-up), then `video_v4` (2026-12-05: the entrance and the sfx),
+    # then `video_v5` (2026-12-05: the series badge)
     assert schemas.WORKER_CAPABILITIES == ("post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature",
                                            "post_art", "look_v23", "theme_angles", "video_v3", "build_up_bars",
-                                           "video_v4")
+                                           "video_v4", "video_v5")
     assert schemas.WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"
     assert schemas.WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
     req = schemas.RunClaimRequest.model_validate({**_CLAIM_BASE, "capabilities": list(schemas.WORKER_CAPABILITIES)})
@@ -11369,7 +11377,8 @@ def _v26_output(features, store_state="live"):
     return out
 
 
-async def _v26_run(svc, features=("build_up", "short_end"), *, store_state="live", lesson=False, tamper=None):
+async def _v26_run(svc, features=("build_up", "short_end"), *, store_state="live", lesson=False, tamper=None,
+                   template_id=None):
     row, _ = await svc.claim_run(_V26_DAY, worker_version="v3", dry_run=True, now=NOW, claim_nonce=_n(),
                                  capabilities=_V26_CAPS)
     rid = row["id"]
@@ -11381,10 +11390,10 @@ async def _v26_run(svc, features=("build_up", "short_end"), *, store_state="live
             out[schemas.VIDEO_FEATURES_KEY] = sorted(features)
         if "short_end" in features:
             out[schemas.END_CARD_KEY] = post_copy.end_card(_V26_DAY, store_state)
-        template_id = "checklist"
+        template_id = template_id or "checklist"
     else:
         out = _v26_output(features, store_state)
-        template_id = "thirteen_f_spotlight"
+        template_id = template_id or "thirteen_f_spotlight"
     if tamper is not None:
         tamper(out)
     _, ours = await svc.insert_script({"run_id": rid, "status": "accepted", "source_ref": out.get("source_ref", "x"),
@@ -11595,6 +11604,62 @@ async def test_news_v26_the_short_end_card_is_allowed_and_satisfies_the_requirem
     else:
         with pytest.raises(mrs.MarketingRequestInvalid, match=why):
             await _register_v26_video(svc, rid, voice, drawn)
+
+
+# ══ 2026-12-05 the SERIES BADGE (owner: "series names and badges: yes, do what you need to do") ═══════════════════
+# A frozen series_badge allows the names of the video's OWN series on screen (SERIES_BADGES[id], every entry) — never
+# another series' badge, never without the feature, and for a lesson only while the stored template id is the row's.
+
+@pytest.mark.parametrize("features, badge, out_tid, row_tid, why", [
+    (("short_end", "series_badge"), "Myth vs Fact", "myth_vs_fact", "myth_vs_fact", None),
+    (("short_end", "series_badge"), None, "myth_vs_fact", "myth_vs_fact", None),          # allowed, never required
+    (("short_end", "series_badge"), "Quarter Shuffle", "myth_vs_fact", "myth_vs_fact", _ALLOW_LIST_422),  # another's
+    (("short_end",), "Myth vs Fact", "myth_vs_fact", "myth_vs_fact", _ALLOW_LIST_422),    # not frozen
+    (("short_end", "series_badge"), "Myth vs Fact", "myth_vs_fact", "checklist", _ALLOW_LIST_422),  # row ≠ output
+    (("short_end", "series_badge"), "Myth vs Fact", "checklist", "checklist", _ALLOW_LIST_422),     # no name
+])
+@pytest.mark.asyncio
+async def test_a_lessons_series_badge_is_allowed_only_for_its_own_template(svc, features, badge, out_tid, row_tid,
+                                                                          why):
+    rid = await _v26_run(svc, features, lesson=True, template_id=row_tid,
+                         tamper=lambda o: o.update(template_id=out_tid))
+    out = _script_output(svc, rid)
+    voice = await _register_voice(svc, rid, _say(out["hook"], *out["video_script"]))
+    drawn = [_CARD["title"], _CARD["body"], post_copy.END_CARD_NOTE, post_copy.end_card_date(_V26_DAY),
+             schemas.VIDEO_DOWNLOAD_CTA] + ([badge] if badge else [])
+    if why is None:
+        assert (await _register_v26_video(svc, rid, voice, drawn))["kind"] == "video"
+    else:
+        with pytest.raises(mrs.MarketingRequestInvalid, match=why):
+            await _register_v26_video(svc, rid, voice, drawn)
+        # anti-vacuity: the same video without the badge registers (only the badge was wrong)
+        assert (await _register_v26_video(svc, rid, voice, drawn[:-1]))["kind"] == "video"
+
+
+@pytest.mark.parametrize("badge, ok", [("Quarter Shuffle", True), ("Insider Week", False), ("Out of Every $100", False),
+                                       ("Quarter shuffle", False)])
+@pytest.mark.asyncio
+async def test_a_templates_series_badge_is_its_own_series_name_exactly(svc, badge, ok):
+    rid = await _v26_run(svc, ("short_end", "series_badge"))
+    out = _script_output(svc, rid)
+    voice = await _register_voice(svc, rid, _say(out["hook"], *out["video_script"]))
+    drawn = _v26_drawn(out, text_cards=True) + [badge]
+    if ok:
+        assert (await _register_v26_video(svc, rid, voice, drawn))["kind"] == "video"
+    else:
+        with pytest.raises(mrs.MarketingRequestInvalid, match=_ALLOW_LIST_422):
+            await _register_v26_video(svc, rid, voice, drawn)
+
+
+@pytest.mark.parametrize("drawn, expected", [
+    (["Quarter Shuffle", post_copy.END_CARD_NOTE], ["series_badge", "short_end"]),
+    ([post_copy.END_CARD_NOTE], ["short_end"]),                 # its cards could not all fit it: none drawn
+    (["Insider Week", post_copy.END_CARD_NOTE], ["short_end"]),  # never another series' name
+])
+def test_the_video_features_note_names_the_series_badge_only_when_the_video_drew_it(drawn, expected):
+    out = {"authorship": "template", "series": "thirteen_f", schemas.VIDEO_FEATURES_KEY: ["series_badge", "short_end"]}
+    asset = {"metadata": {"onscreen_text": drawn, "end_line": True}}
+    assert mrs.video_features_note(out, template=True, run_id="r", video_asset=asset) == expected
 
 
 @pytest.mark.parametrize("tamper", [

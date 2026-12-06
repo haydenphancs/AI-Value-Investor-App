@@ -1411,8 +1411,8 @@ def test_the_worker_readme_maps_every_module_and_names_every_capability(m):
     assert "main.py" in rows and "cards.py" in rows                     # anti-vacuity: the table parses
     declared = ", ".join(f"`{cap}`" for cap in m.BackendClient.WORKER_CAPABILITIES)
     # news-v26 (2026-11-28): nine — `video_v3` appended last; news-v27 (2026-12-04): ten — `build_up_bars` last;
-    # 2026-12-05: eleven — `video_v4` (the entrance and the SFX) last
-    assert len(m.BackendClient.WORKER_CAPABILITIES) == 11 and f"({declared}" in rows["main.py"]
+    # 2026-12-05: eleven — `video_v4` (the entrance and the SFX); then twelve — `video_v5` (the series badge) last
+    assert len(m.BackendClient.WORKER_CAPABILITIES) == 12 and f"({declared}" in rows["main.py"]
     modules = sorted(p.name for p in _PKG.glob("*.py") if p.name != "__init__.py")
     assert {"look.py", "card_layouts.py", "theme_art.py"} <= set(modules)
     assert [name for name in modules if name not in rows] == []
@@ -2329,7 +2329,7 @@ def test_the_worker_mirrors_the_servers_image_contract():
     # data card's slot, the push-in fallback); v6 (2026-11-15): the `feature` image + the per-post art, bumped once;
     # v7 (news-v23, 2026-11-19): the approved look (cards/v6), the series in the template keys; v8 (news-v26,
     # 2026-11-28): the narration fence, the 13F build-up's frames and timeline, the short end card at the store line
-    assert rd.RENDER_STAGE_VERSION == "render/v10"
+    assert rd.RENDER_STAGE_VERSION == "render/v11"
     from marketing import logos
 
     from marketing import art
@@ -2635,21 +2635,23 @@ def test_every_claim_declares_the_post_image_capability_the_server_accepts(m, mo
     # a 16-bound claim web (live since news-v23 phase 3) takes (test_the_worker_declares_video_v3_*); news-v27
     # (2026-12-04): `build_up_bars` (the Money Map build-up) appended LAST — the TENTH
     # (test_news_v27_the_worker_declares_build_up_bars_only_because_it_draws_the_money_map_build_up); 2026-12-05:
-    # `video_v4` (the entrance and the SFX) appended LAST — the ELEVENTH (test_video_v4_*)
+    # `video_v4` (the entrance and the SFX) appended — the ELEVENTH (test_video_v4_*); 2026-12-05: `video_v5` (the
+    # series badge) appended LAST — the TWELFTH (test_video_v5_*)
     assert m.BackendClient.WORKER_CAPABILITIES == WORKER_CAPABILITIES == (
         "post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature", "post_art", "look_v23",
-        "theme_angles", "video_v3", "build_up_bars", "video_v4")
+        "theme_angles", "video_v3", "build_up_bars", "video_v4", "video_v5")
     be = FakeBackend()
     _wire(m, monkeypatch, be)
     assert m.main() == 0
     (body,) = be.claim_bodies
     assert body["capabilities"] == ["post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature",
-                                    "post_art", "look_v23", "theme_angles", "video_v3", "build_up_bars", "video_v4"]
+                                    "post_art", "look_v23", "theme_angles", "video_v3", "build_up_bars", "video_v4",
+                                    "video_v5"]
     with caplog.at_level(logging.WARNING):
         assert RunClaimRequest.model_validate(body).capabilities == ["build_up_bars", "layout_feature", "layouts_2b",
                                                                      "look_v23", "news_templates", "post_art",
                                                                      "post_image", "theme_angles", "video_v2",
-                                                                     "video_v3", "video_v4"]
+                                                                     "video_v3", "video_v4", "video_v5"]
     assert not [r for r in caplog.records if "does not know" in r.getMessage()]
 
 
@@ -2673,9 +2675,10 @@ def test_the_worker_declares_layout_feature_only_because_its_cards_draw_the_feat
 
     assert WORKER_CAPABILITY_LAYOUT_FEATURE in m.BackendClient.WORKER_CAPABILITIES
     # appended last when it shipped; `post_art` (workstream C), `look_v23`, `theme_angles`, `video_v3` (news-v26) and
-    # `build_up_bars` (news-v27) and `video_v4` (2026-12-05) came after it
-    assert m.BackendClient.WORKER_CAPABILITIES[-7:] == (WORKER_CAPABILITY_LAYOUT_FEATURE, "post_art", "look_v23",
-                                                        "theme_angles", "video_v3", "build_up_bars", "video_v4")
+    # `build_up_bars` (news-v27), `video_v4` and `video_v5` (2026-12-05) came after it
+    assert m.BackendClient.WORKER_CAPABILITIES[-8:] == (WORKER_CAPABILITY_LAYOUT_FEATURE, "post_art", "look_v23",
+                                                        "theme_angles", "video_v3", "build_up_bars", "video_v4",
+                                                        "video_v5")
     assert set(WORKER_LAYOUTS_FEATURE) <= set(cards.SHIPPED_LAYOUTS) == set(news_layouts._LAYOUTS)
     assert not set(WORKER_LAYOUTS_FEATURE) & set(cards.DATA_CARD_LAYOUTS)
 
@@ -2690,7 +2693,7 @@ def test_the_worker_declares_theme_angles_only_because_it_draws_the_ranked_layou
     from marketing import cards, news_layouts, theme_art
 
     # video_v3 (news-v26), then build_up_bars (news-v27) and video_v4 (2026-12-05), after it
-    assert WORKER_CAPABILITY_THEME_ANGLES == "theme_angles" == m.BackendClient.WORKER_CAPABILITIES[-4]
+    assert WORKER_CAPABILITY_THEME_ANGLES == "theme_angles" == m.BackendClient.WORKER_CAPABILITIES[-5]
     # 2026-11-20: the theme's last three angles draw under the same capability (they ship in the same release)
     assert WORKER_LAYOUTS_THEME == ("ranked", "figures", "ledger", "tally")
     assert all(layout_capabilities(lay) == (WORKER_CAPABILITY_THEME_ANGLES,) for lay in WORKER_LAYOUTS_THEME)
@@ -3267,7 +3270,7 @@ def test_a_template_day_draws_logos_once_and_declares_only_what_the_server_allow
                | set(PICTURE_BRAND_TEXT))                                   # news-v23: the brand row's word
     assert set(img_md["onscreen_text"]) <= allowed and script["image_footer"] in img_md["onscreen_text"]
     assert not ({script["image_post"]["title"], *script["image_post"]["paragraphs"]} & set(img_md["onscreen_text"]))
-    assert img_md["image_layout"] == "rows" and img_md["card_version"] == cards.CARD_RENDER_VERSION == "cards/v8"
+    assert img_md["image_layout"] == "rows" and img_md["card_version"] == cards.CARD_RENDER_VERSION == "cards/v9"
     assert img_md["logos"] == [[e["key"], e["sha256"]] for e in script["logos"]]      # both drawn as logos
     # the video: brand text ∪ card titles/bodies ∪ disclaimer ∪ opening strings, disclaimer required
     vid_md = video["metadata"]
@@ -3323,7 +3326,7 @@ def test_the_worker_declares_post_art_only_because_it_draws_the_art(m):
 
     # look_v23, then theme_angles (news-v23 phase 3), video_v3 (news-v26), build_up_bars (news-v27) and video_v4
     # (2026-12-05), after it
-    assert m.BackendClient.WORKER_CAPABILITIES[-6] == WORKER_CAPABILITY_POST_ART == "post_art"
+    assert m.BackendClient.WORKER_CAPABILITIES[-7] == WORKER_CAPABILITY_POST_ART == "post_art"
     assert callable(art.resolve_art) and callable(rd._art_image) and callable(cards.art_tile)
     assert cards.ART_LABEL == tos.ART_LABEL
     assert news_layouts.ART_LAYOUTS == WORKER_LAYOUTS_FEATURE == ("feature",)
@@ -3830,7 +3833,7 @@ def test_a_lesson_day_draws_its_frozen_hook_card_and_push_in_and_declares_both(m
     assert cards.LEGACY_CTA not in md["onscreen_text"]
     assert set(md["onscreen_text"]) <= _lesson_allowed(script)
     assert md["video_features"] == ["hook_card", "push_in"]
-    assert md["card_kinds"] == ["hook", "text", "text", "disclaimer"] and md["render_version"] == "render/v10"
+    assert md["card_kinds"] == ["hook", "text", "text", "disclaimer"] and md["render_version"] == "render/v11"
     assert md["push_in"] is True and "push_in_fallback" not in md and md["data_card_slot"] is None
     for reg in be.registered:
         AssetRegisterRequest.model_validate(reg)
@@ -4585,9 +4588,10 @@ def test_the_worker_declares_video_v3_only_because_it_draws_both(m):
     from marketing import cards, video, voice
     from marketing import render as rd
 
-    # the ninth; news-v27's build_up_bars (the tenth) and 2026-12-05's video_v4 (the eleventh) after it
-    assert m.BackendClient.WORKER_CAPABILITIES[-3] == WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
-    assert len(m.BackendClient.WORKER_CAPABILITIES) == 11
+    # the ninth; news-v27's build_up_bars (the tenth) and 2026-12-05's video_v4 / video_v5 (the eleventh / twelfth) after
+    # it
+    assert m.BackendClient.WORKER_CAPABILITIES[-4] == WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
+    assert len(m.BackendClient.WORKER_CAPABILITIES) == 12
     assert set(VIDEO_V3_FEATURES) <= set(cards.VIDEO_FEATURES) and cards.BUILD_UP_SERIES == BUILD_UP_SERIES
     assert {"frame", "end"} <= set(cards.KINDS)
     for fn in (cards.build_up, cards.end_card, cards.narration_plan, video.build_up_timeline, video.end_card_tail,
@@ -4707,9 +4711,9 @@ def test_news_v27_the_worker_declares_build_up_bars_only_because_it_draws_the_mo
     from marketing import cards, news_layouts
 
     caps = m.BackendClient.WORKER_CAPABILITIES
-    assert caps[-2] == WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"   # video_v4 (2026-12-05) after it
+    assert caps[-3] == WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"   # video_v4 / video_v5 (2026-12-05) after it
     assert caps.index(WORKER_CAPABILITY_VIDEO_V3) < caps.index(WORKER_CAPABILITY_BUILD_UP_BARS)
-    assert len(caps) == 11 <= 16 and len(set(caps)) == len(caps)
+    assert len(caps) == 12 <= 16 and len(set(caps)) == len(caps)
     assert RunClaimRequest.model_validate({"run_date": "2026-12-04", "worker_version": "t", "dry_run": True,
                                            "claim_nonce": "a" * 32, "capabilities": list(caps)}
                                           ).capabilities == sorted(caps)
@@ -4813,12 +4817,67 @@ def test_video_v4_the_worker_declares_it_only_because_it_draws_the_entrance_and_
     from marketing import cards, motion, sfx, video
     from marketing import render as rd
 
-    assert m.BackendClient.WORKER_CAPABILITIES[-1] == WORKER_CAPABILITY_VIDEO_V4 == "video_v4"
+    assert m.BackendClient.WORKER_CAPABILITIES[-2] == WORKER_CAPABILITY_VIDEO_V4 == "video_v4"
     assert set(VIDEO_V4_FEATURES) <= set(cards.LESSON_VIDEO_FEATURES) & set(cards.TEMPLATE_VIDEO_FEATURES)
     assert "amix" in m.RENDER_FILTERS and "tpad" in m.RENDER_FILTERS
     for fn in (rd.write_entrance, motion.bands, motion.frames, sfx.events, sfx.write_bed, video.start_frames):
         assert callable(fn)
     assert set(rd.FALLBACK_FEATURES) == {cards.VIDEO_FEATURE_PUSH_IN, *VIDEO_V4_FEATURES}
+
+
+def test_video_v5_the_worker_declares_it_only_because_it_draws_the_series_badge(m):
+    from app.schemas.marketing import SERIES_BADGES, VIDEO_V5_FEATURES, WORKER_CAPABILITY_VIDEO_V5
+    from marketing import cards, look
+
+    assert m.BackendClient.WORKER_CAPABILITIES[-1] == WORKER_CAPABILITY_VIDEO_V5 == "video_v5"
+    assert set(VIDEO_V5_FEATURES) <= set(cards.LESSON_VIDEO_FEATURES) & set(cards.TEMPLATE_VIDEO_FEATURES)
+    assert cards.SERIES_BADGES == SERIES_BADGES and set(look.SERIES_BADGE_FILLS) == set(SERIES_BADGES)
+    for fn in (cards.series_badge, look.draw_series_badge, look.series_badge_box):
+        assert callable(fn)
+    # the badge is drawn by the video's cards (cards_for_script), so the strings the render declares carry it
+    assert "series_badge" in {f.name for f in __import__("dataclasses").fields(cards.CardSpec)}
+
+
+def _badge_day(m, monkeypatch, features, badge):
+    from marketing import render as rd
+
+    script = dict(_VIDEO_SCRIPT, video_features=list(features), end_card_cta="Search Caydex on the App Store",
+                  template_id="myth_vs_fact", series_badge=badge)
+    be = FakeBackend(script_states=[{"status": "accepted", "source_ref": "journey:mr_market",
+                                     "template_id": "myth_vs_fact", "script": script}])
+    seen: List[Dict[str, Any]] = []
+    _wire(m, monkeypatch, be)
+    monkeypatch.setattr(rd, "produce_video", _effects_spy(seen))
+    be.exit_code = m.main()
+    return be, seen, script
+
+
+@pytest.mark.parametrize("features, badge, drawn", [
+    (("series_badge",), {"id": "myth_vs_fact", "text": "Myth vs Fact"}, True),
+    (("entrance", "hook_card", "push_in", "series_badge", "sfx"), {"id": "myth_vs_fact", "text": "Myth vs Fact"},
+     True),                                                              # beside every other lesson feature
+    (("series_badge",), {"id": "thirteen_f", "text": "Quarter Shuffle"}, False),   # never another id's on a lesson
+    ((), {"id": "myth_vs_fact", "text": "Myth vs Fact"}, False),          # a block without the feature: ignored
+])
+def test_a_badged_day_renders_the_badge_on_every_card_and_declares_it(m, monkeypatch, env, features, badge, drawn):
+    """2026-12-05 (§12.29): the render stage's cards carry the badge into every card the video draws and into the
+    strings it DECLARES, and the server's own allow-list (its helpers) admits exactly those."""
+    from app.schemas.marketing import AssetRegisterRequest
+    from app.services.marketing import run_service as mrs
+
+    be, (kw,), script = _badge_day(m, monkeypatch, features, badge)
+    assert be.exit_code == 0 and be.run["status"] == "media_ready"
+    specs = kw["specs"]
+    carriers = [sp for sp in specs if sp.kind != "brand"]
+    assert carriers and all((sp.series_badge == "Myth vs Fact") is drawn for sp in carriers)
+    (video,) = [a for a in be.assets.values() if a["kind"] == "video"]
+    md = video["metadata"]
+    assert ("Myth vs Fact" in md["onscreen_text"]) is drawn
+    assert "Quarter Shuffle" not in md["onscreen_text"]
+    out = dict(script, video_features=sorted(features))
+    assert set(md["onscreen_text"]) <= _lesson_allowed(script) | set(mrs.series_badge_texts(out))
+    for reg in be.registered:
+        AssetRegisterRequest.model_validate(reg)
 
 
 def test_a_day_with_the_entrance_and_the_sfx_renders_them_and_declares_what_it_drew(m, monkeypatch, env):

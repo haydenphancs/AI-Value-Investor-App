@@ -844,7 +844,7 @@ rate_limiter = RateLimiter()
 def trusted_client_ip(req: Any) -> str:
     """The client address as observed by OUR edge — never one the caller chose.
 
-    `request.client.host` is NOT trustworthy here. Both `railway.toml` and the Dockerfile
+    `request.client.host` is NOT trustworthy here. The Dockerfile (and the Procfile)
     start uvicorn with `--proxy-headers --forwarded-allow-ips='*'`, which sets
     `ProxyHeadersMiddleware.always_trust`, and in that mode uvicorn rewrites
     `scope["client"]` to the **leftmost** `X-Forwarded-For` entry. The leftmost entry is

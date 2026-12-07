@@ -1436,7 +1436,7 @@ class Settings(BaseSettings):
     # like the pulse's) and 24 h-cached floats: a handful of FMP calls, not the ~135 the old
     # per-symbol build made.
     SCANNER_PREWARM_INTERVAL_SECONDS: int = 900
-    # How long Railway's deploy gate (`/health/pdf`, healthcheckPath in railway.toml) waits
+    # How long Railway's deploy gate (`/health/pdf`, the web service's stored Healthcheck Path) waits
     # for the Home first-paint warm (`main._run_home_boot_warm`: the movers close map plus
     # every shared Home section) before promoting a new deployment. Until the warm finishes
     # or this many seconds pass, `/health/pdf` answers 503 {"status": "warming"} and Railway
@@ -1444,7 +1444,7 @@ class Settings(BaseSettings):
     # waited 8.1-8.5 s (17 of 17 in production). Cold pieces run in parallel: typically about
     # 5 s, about 15 s on a bad day; 45 s is 3x headroom. The deadline is enforced IN THE
     # ROUTE, so a hung warm can never hold a deploy longer, and 3 x this must stay within
-    # railway.toml's healthcheckTimeout (300) — pinned by tests/test_deploy_command_parity.py.
+    # the web service's stored Healthcheck Timeout (300) — pinned by tests/test_deploy_command_parity.py.
     # 0 = no gate (the warm still runs).
     HOME_BOOT_WARM_MAX_WAIT_SECONDS: int = 45
     # The Home warmer's tick. Each tick only CHECKS ages and kicks background builds (it

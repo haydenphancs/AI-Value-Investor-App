@@ -1,7 +1,7 @@
 """The auth dependency must not touch Supabase on the event loop.
 
 `app/database.py` builds the SYNCHRONOUS supabase-py client and Railway runs ONE uvicorn
-worker (`railway.toml`), so every `.execute()` blocks the whole loop for its round trip.
+worker (the Dockerfile CMD), so every `.execute()` blocks the whole loop for its round trip.
 `main.py` records a measured 18.2 s contiguous stall from exactly this class.
 
 `get_current_user` is the worst possible place for it: auth.md §1a puts 136 of 147 routes

@@ -1,7 +1,7 @@
 """The two ways the backend can be started must agree — and must stay single-worker.
 
-`railway.toml` selects `builder = "dockerfile"`, so production runs `Dockerfile`'s CMD and
-`Procfile` is never read. They were byte-equivalent by coincidence. The property that
+Railway builds the web service's Root Directory (`/backend`) from its `Dockerfile`, so production runs
+`Dockerfile`'s CMD and `Procfile` is never read. They were byte-equivalent by coincidence. The property that
 actually matters is written nowhere else: every lifespan loop in `app/main.py` (close
 snapshot, pre-warmers, sector jobs, reconciliation, expiry sweep) runs UNCLAIMED and is
 safe only because exactly ONE uvicorn worker runs. A `--workers 4` added to either file
@@ -73,9 +73,53 @@ def test_the_shell_execs_uvicorn_so_it_receives_sigterm():
     )
 
 
-def test_railway_builds_from_the_dockerfile():
-    toml = (_BACKEND / "railway.toml").read_text()
-    assert re.search(r'^builder\s*=\s*"dockerfile"', toml, re.M), "Procfile would become the entrypoint"
+#: The Railway WEB service's settings, STORED ON THE SERVICE (Settings in the dashboard) since 2026-11-27 and
+#: read back with `railway environment config --environment production --json` on 2026-12-06 — the record of
+#: what is typed there, because no config file carries them any more (Railway stops reading railway.toml /
+#: railway.json on 2027-01-01, and both files were removed on 2026-12-06, owner: "Yes, do B now"). Change a
+#: value HERE and on the service together. No test can compare this with Railway (the suite never calls it):
+#: after a settings change, read the service back (read-only) and update this record. The stored builder is
+#: RAILPACK, but "Railway will always build with a Dockerfile if it finds one" (Railway's docs; both worker
+#: services store RAILPACK and build their Dockerfiles), so `/backend/Dockerfile` is what runs — hence the guard
+#: below that it exists. Not stored, Railway's defaults: the Dockerfile path and the restart policy type
+#: ON_FAILURE. One replica, never more (the module docstring: a second copy double-runs every lifespan loop).
+_WEB_SERVICE_STORED = {
+    "rootDirectory": "/backend",
+    "builder": "RAILPACK",                     # overridden by the Dockerfile in the Root Directory
+    "numReplicas": 1,                          # multiRegionConfig us-west2
+    "watchPatterns": ["/backend/**"],          # owner 2026-11-20 "Backend only": iOS / docs pushes never restart it
+    "healthcheckPath": "/health/pdf",
+    "healthcheckTimeout": 300,
+    "restartPolicyMaxRetries": 5,
+}
+
+#: Every config file Railway would read for the web service (its Root Directory, or the repo root when the service
+#: stores no config path). Any of them, while Railway still reads them, REPLACES the stored settings above — and a
+#: `startCommand` in one replaces the Dockerfile CMD in exec form, where `$PORT` does not expand.
+_WEB_CONFIG_FILES = ("railway.toml", "railway.json", "backend/railway.toml", "backend/railway.json")
+
+
+def test_no_railway_config_file_can_override_the_web_service():
+    """2026-12-06: the web's settings live on the Railway service (`_WEB_SERVICE_STORED`), and Railway builds the
+    Root Directory's Dockerfile. A re-added railway.toml / railway.json would silently take over again (until the
+    2027-01-01 cutoff) — with whatever builder, health check and start command it happens to carry."""
+    repo = _BACKEND.parent
+    present = [rel for rel in _WEB_CONFIG_FILES if (repo / rel).exists()]
+    assert present == [], f"{present}: the web service's settings are stored on Railway, not in a file"
+    assert (_BACKEND / "Dockerfile").is_file(), "with no Dockerfile in /backend Railway would build the Procfile"
+    assert _WEB_SERVICE_STORED["rootDirectory"] == "/" + _BACKEND.name
+    assert _WEB_SERVICE_STORED["numReplicas"] == 1, "a second replica double-runs every unclaimed lifespan loop"
+
+
+def test_the_stored_healthcheck_path_is_the_deploy_gate_route():
+    """The stored Healthcheck Path must be a real GET route — the one that renders a PDF (so a broken WeasyPrint
+    stack fails the deploy) and holds the Home warm gate. A typo there makes every deploy fail its check."""
+    import app.main as main_mod
+
+    path = _WEB_SERVICE_STORED["healthcheckPath"]
+    routes = [r for r in main_mod.app.routes if getattr(r, "path", None) == path and "GET" in getattr(r, "methods", ())]
+    assert len(routes) == 1, f"no GET {path} route"
+    assert routes[0].endpoint.__name__ == "health_pdf", routes[0].endpoint.__name__
 
 
 def test_procfile_and_dockerfile_start_the_same_server():
@@ -102,65 +146,21 @@ def test_the_graceful_shutdown_is_bounded():
         assert 5 <= int(m.group(1)) <= 60, "must beat Railway's stop grace while draining a normal request"
 
 
-def test_the_repo_root_railway_toml_cannot_start_a_different_server():
-    """A second `railway.toml` sits at the REPO root. Railway resolves a config file from
-    the repo root unless the service sets a custom path, so if it is ever the one applied
-    its `startCommand` REPLACES the Dockerfile CMD. It carried a stale command without the
-    graceful-shutdown bound (and a `/health` check that skips the WeasyPrint probe). It must
-    start exactly what the Dockerfile starts."""
-    root = _BACKEND.parent / "railway.toml"
-    if not root.exists():
-        return
-    toml = root.read_text()
-    m = re.search(r'^startCommand\s*=\s*"(.*)"\s*$', toml, re.M)
-    if m:
-        assert m.group(1) == _dockerfile_cmd().replace("${PORT:-8000}", "$PORT"), m.group(1)
-    hc = re.search(r'^healthcheckPath\s*=\s*"(.*)"\s*$', toml, re.M)
-    backend_hc = re.search(r'^healthcheckPath\s*=\s*"(.*)"\s*$', (_BACKEND / "railway.toml").read_text(), re.M)
-    if hc:
-        assert hc.group(1) == backend_hc.group(1), (hc.group(1), backend_hc.group(1))
-    assert "--workers" not in toml
-
-
-def test_the_backend_redeploys_only_when_the_backend_changes():
-    """Owner, 2026-11-20: "Backend only". Every push to main used to redeploy the web, an iOS- or
-    docs-only one too, and a restart forgets which earnings pushes went out, so their inbox rows
-    can no longer be corrected, and can drop a push due in a release window. Both deploy files
-    say so, whichever Railway applies."""
-    for path in (_BACKEND / "railway.toml", _BACKEND.parent / "railway.toml"):
-        if not path.exists():
-            continue
-        build = tomllib.loads(path.read_text()).get("build", {})
-        assert build.get("watchPatterns") == ["/backend/**"], path
-
-
-def _healthcheck_timeout(toml_path: Path) -> int:
-    m = re.search(r'^healthcheckTimeout\s*=\s*(\d+)\s*$', toml_path.read_text(), re.M)
-    assert m, f"{toml_path}: no healthcheckTimeout — Railway's default would apply"
-    return int(m.group(1))
-
-
 def test_the_home_warm_gate_can_never_fail_a_deploy():
     """`/health/pdf` also answers 503 "warming" while the Home boot warm runs, for at most
     HOME_BOOT_WARM_MAX_WAIT_SECONDS (the route enforces that deadline itself). Railway fails
     the deploy if the healthcheck has not passed within healthcheckTimeout, so the gate must
     sit far inside it — 3x headroom covers the boot before the lifespan starts the clock and
-    the render after it. Checked against BOTH railway.toml files: either may be the one
-    applied (see the repo-root test above)."""
+    the render after it. Checked against the Healthcheck Timeout STORED on the web service."""
     from app.config import settings
 
     wait = settings.HOME_BOOT_WARM_MAX_WAIT_SECONDS
     assert isinstance(wait, int) and wait >= 0, wait
-    files = [_BACKEND / "railway.toml"]
-    root = _BACKEND.parent / "railway.toml"
-    if root.exists():
-        files.append(root)
-    for toml_path in files:
-        timeout = _healthcheck_timeout(toml_path)
-        assert wait * 3 <= timeout, (
-            f"{toml_path}: HOME_BOOT_WARM_MAX_WAIT_SECONDS={wait} leaves too little of "
-            f"healthcheckTimeout={timeout} — a slow warm would FAIL the deploy"
-        )
+    timeout = _WEB_SERVICE_STORED["healthcheckTimeout"]
+    assert wait * 3 <= timeout, (
+        f"HOME_BOOT_WARM_MAX_WAIT_SECONDS={wait} leaves too little of the stored "
+        f"healthcheckTimeout={timeout} — a slow warm would FAIL the deploy"
+    )
 
 
 # ── the environment half: WEB_CONCURRENCY and replicas ────────────────────────
@@ -415,13 +415,13 @@ async def test_the_boot_logs_one_error_when_web_concurrency_asks_for_more_worker
         assert errors == []
 
 
-#: Every file that can start or scale the WEB service. The repo-root railway.toml is the one Railway
-#: would apply without a custom config path (see the test above); a railway.json would be read too.
-_DEPLOY_FILES = ("backend/Dockerfile", "backend/Procfile", "backend/railway.toml", "railway.toml",
-                 "backend/railway.json", "railway.json")
-_REQUIRED_DEPLOY_FILES = ("backend/Dockerfile", "backend/Procfile", "backend/railway.toml")
+#: Every file that can start or scale the WEB service. The four config files must not exist
+#: (`test_no_railway_config_file_can_override_the_web_service`); they stay in the scan so a re-added one is
+#: still checked for extra workers and replicas.
+_DEPLOY_FILES = ("backend/Dockerfile", "backend/Procfile") + _WEB_CONFIG_FILES
+_REQUIRED_DEPLOY_FILES = ("backend/Dockerfile", "backend/Procfile")
 #: Text a file must still hold once its comment lines are gone (the strip must not eat the file).
-_SENTINELS = {"backend/Dockerfile": "CMD [", "backend/Procfile": "web: uvicorn", "backend/railway.toml": "builder"}
+_SENTINELS = {"backend/Dockerfile": "CMD [", "backend/Procfile": "web: uvicorn"}
 
 
 def _uncommented(text: str) -> str:
@@ -477,7 +477,7 @@ def test_no_deploy_file_sets_web_concurrency_or_extra_replicas():
                 for name in ("WEB_CONCURRENCY", "UVICORN_WORKERS"):
                     assert _set_above_one(cmd, name) == [], f"{rel}: startCommand {cmd!r}"
         scanned.append(rel)
-    assert {"backend/Dockerfile", "backend/Procfile", "backend/railway.toml"} <= set(scanned)
+    assert {"backend/Dockerfile", "backend/Procfile"} <= set(scanned)
 
 
 def test_the_deploy_file_scan_catches_what_it_is_meant_to_catch():

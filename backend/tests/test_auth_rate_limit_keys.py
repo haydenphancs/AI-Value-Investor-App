@@ -1,6 +1,6 @@
 """Auth rate limits key off an address the CALLER cannot choose.
 
-`railway.toml` and the Dockerfile both start uvicorn with
+The Dockerfile (and the Procfile) start uvicorn with
 `--proxy-headers --forwarded-allow-ips='*'`. That sets `ProxyHeadersMiddleware.always_trust`,
 and in that mode uvicorn rewrites `scope["client"]` to the **leftmost** `X-Forwarded-For`
 entry — which is whatever the caller sent before Railway's edge appended the real peer

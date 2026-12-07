@@ -523,8 +523,8 @@ Three pieces keep every shared section warm:
   old deployment. The deadline is checked in the route, so a warm that dies or hangs holds a
   deploy for 45 s at most. The gate always opens (finished, failed or out of time); a warm still
   running at the deadline continues under `shield` and is cancelled with the lifespan at
-  shutdown. `tests/test_deploy_command_parity.py` keeps 3 × the wait within railway.toml's
-  `healthcheckTimeout` (300). At 0 the warm still runs, ungated.
+  shutdown. `tests/test_deploy_command_parity.py` keeps 3 × the wait within the web service's
+  stored Healthcheck Timeout (300). At 0 the warm still runs, ungated.
 
 The pulse build is one `gather` of the batch quote, the five ETF sparklines and the crypto tile
 (the sparklines used to wait for the quote). In the regular session its FMP call count is

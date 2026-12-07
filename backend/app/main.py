@@ -2986,7 +2986,7 @@ async def health():
     """READINESS: is the app able to serve, dependencies included?
 
     Round-trips Supabase, so it costs 300-500ms. Not used by Railway's deploy gate
-    (`railway.toml` points at `/health/pdf`) — keep it that way, because a Supabase blip
+    (the web service's Healthcheck Path is `/health/pdf`) — keep it that way, because a Supabase blip
     would otherwise make the platform kill a perfectly healthy container.
     """
     db_ok = await check_supabase_health()
@@ -3077,7 +3077,7 @@ async def health_pdf():
     amplifier: `while :; do curl /health/pdf & done` from one host held the loop for a
     render per request, and every signed-in user's dashboard, chat stream and report poll
     queued behind it with no 429 ever returned. Railway needs exactly one real render per
-    deploy (`railway.toml` healthcheckPath) and pinned versions cannot change in-process,
+    deploy (the web service's Healthcheck Path) and pinned versions cannot change in-process,
     so the first success is the answer for the rest of the process's life. A failure is
     never memoised. Moving the render to a thread would not close it — WeasyPrint is
     mostly pure Python and holds the GIL.
@@ -3087,8 +3087,8 @@ async def health_pdf():
     answers 503 {"status": "warming"} — no data, no render, checked FIRST — so Railway keeps
     serving the old deployment instead of promoting one whose first Home request would wait
     on an 8 s cold build. The deadline is enforced HERE, not by the warm task, so a warm
-    that dies or hangs can hold a deploy for 45 s at most; railway.toml's
-    healthcheckTimeout (300) is far above that. No gate (tests, local dev, max wait 0)
+    that dies or hangs can hold a deploy for 45 s at most; the web service's
+    Healthcheck Timeout (300) is far above that. No gate (tests, local dev, max wait 0)
     answers exactly as before.
     """
     gate = _HOME_WARM_GATE

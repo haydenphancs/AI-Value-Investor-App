@@ -3,7 +3,7 @@
 Why this exists
 ---------------
 `app/database.py` builds the SYNCHRONOUS supabase-py client, and Railway runs a single
-uvicorn worker (`railway.toml`), so every `.execute()` blocks the whole loop for its
+uvicorn worker (the Dockerfile CMD), so every `.execute()` blocks the whole loop for its
 round trip. `main.py` already records a measured **18.2s contiguous event-loop stall**
 from exactly this — "byte-for-byte identical at concurrency 1, 3 and 56".
 

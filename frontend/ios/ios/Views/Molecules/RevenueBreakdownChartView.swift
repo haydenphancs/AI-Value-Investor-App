@@ -23,21 +23,38 @@ struct RevenueBreakdownChartView: View {
     private let minimumNetBarHeight: CGFloat = 2
     /// Closest two axis labels may sit (one `caption` line) before they print on each other.
     private let minimumLabelGap: CGFloat = 16
-    /// The green credit lane on the right of the cost column. The column keeps its width:
-    /// a fourth column would leave only 2–17pt between three 55pt bars on a phone.
-    private let creditLaneWidth: CGFloat = 18
-    /// Gap between the cost lane and the credit lane inside the cost column.
-    private let laneGap: CGFloat = 2
+    /// Column layout (owner 2026-12-07: "make all 4 columns have the same width"): the plot
+    /// is split into equal slots — three, or four when the year has credits — and every bar
+    /// is centred in its slot at one shared width, so 3 and 4 columns both sit evenly.
+    /// A bar never grows past this; three columns keep the 55pt they always had.
+    /// Any credit gets its own column, however small (owner 2026-12-07: "Keep its own
+    /// column") — no size cutoff, so a stock's chart never flips between 3 and 4 columns.
+    private let maxBarWidth: CGFloat = 55
+    /// The share of its slot a bar fills; the rest is the gap. Four columns on a ~226pt
+    /// plot (the small phone) → ~42pt bars with ~14pt between them.
+    private let barShareOfSlot: CGFloat = 0.75
     /// A credit never vanishes: a sliver of other income still gets a visible step.
     private let minimumCreditStepHeight: CGFloat = 2
+    /// In a loss year with credits, the empty band between the zero line and the green
+    /// column's top IS the net loss, and the red Net Loss bar beside it is the same height,
+    /// so the two read as one amount. True to scale, INTC FY2025's −267M on ~53B of revenue
+    /// was under 1pt and the green column looked glued to the zero line (owner 2026-12-07:
+    /// "i want to have the gap clearly between green column and the zero line"; "the ratio
+    /// could be flexible"). The extra points come out of the COST column, stretched evenly
+    /// over its segments (a few points on ~250), never out of the green column.
+    /// 4pt, not the first 8pt: at 8 INTC's 267M loss looked almost as big as its 3.5B of
+    /// other income (owner 2026-12-07: "reduce the Net Loss column a bit ... i want to feel
+    /// a bit ratio here (but not exactly)") — ~3:1 against the true 13:1, the amounts
+    /// printed under both columns carry the rest.
+    private let minimumNetGapHeight: CGFloat = 4
 
     // MARK: - Bounds — sized from what is DRAWN, one rule for profit and loss
     //
-    // Three columns are drawn: the revenue stack from 0 up to `totalRevenue`, the cost
-    // column, and the net bar from 0 to `netProfit`. The cost column holds two lanes: the
-    // costs, from `totalRevenue` DOWN by `drawnWaterfallTotal`, and — when the year has
-    // credits — a green lane that rises from the costs' foot by `drawnCreditTotal` to
-    // `creditStepTop` (net income, given the backend's plug). The plot must contain all of
+    // Three or four columns are drawn: the revenue stack from 0 up to `totalRevenue`, the
+    // costs, from `totalRevenue` DOWN by `drawnWaterfallTotal`, — when the year has
+    // credits — a green column that rises from the costs' foot by `drawnCreditTotal` to
+    // `creditStepTop` (net income, given the backend's plug), and the net bar from 0 to
+    // `netProfit`. The plot must contain all of
     // it plus the net bar's caption. It used to be sized from `max(totalRevenue, totalCosts)`
     // with a floor fixed at 0 in a profit year, so:
     //   • an operating loss rescued by other income (a profit year whose drawn costs exceed
@@ -79,9 +96,87 @@ struct RevenueBreakdownChartView: View {
         let floor = min(data.netProfit, waterfallBottom, 0) * 1.2
         guard !data.isProfit else { return floor }
         let h = Double(chartHeight)
+        // The loss bar is up to `minimumNetGapHeight` tall when it mirrors the gap, so its
+        // caption hangs that much lower than the 2pt floor the allowance assumes.
         let l = Double(captionAllowance)
+            + (showsNetLossGap ? Double(minimumNetGapHeight - minimumNetBarHeight) : 0)
         let needed = (data.netProfit * h - l * chartTopValue) / (h - l)
-        return needed.isFinite ? min(floor, needed) : floor
+        var bottom = needed.isFinite ? min(floor, needed) : floor
+        // The cost column's foot is drawn up to `maximumCostStretch` points plus
+        // `longSegmentSlack` (value) below its value (the visible net-loss gap). Same form:
+        // (foot − bottom)·h ≥ e·(top − bottom)  ⇔  bottom ≤ (foot·h − e·top) / (h − e).
+        // Plus the credit column's amount caption, which hangs below that foot.
+        let e = Double(maximumCostStretch) + (showsNetLossGap ? Double(captionAllowance) : 0)
+        if e > 0 {
+            let foot = waterfallBottom - longSegmentSlack
+            let stretched = (foot * h - e * chartTopValue) / (h - e)
+            if stretched.isFinite { bottom = min(bottom, stretched) }
+        }
+        return bottom
+    }
+
+    // MARK: - The visible net-loss gap (loss year with credits)
+
+    /// True in a loss year whose green column ends at the net loss: the band above it is
+    /// then the loss, drawn at least `minimumNetGapHeight` tall. That needs the backend's
+    /// plug ("Interest & Other" = revenue − CoS − OpEx − tax − NI) beside a reported net
+    /// income — without it the green top is unrelated to the loss (FMP with no revenue
+    /// line), and the chart stays true to scale. Never in a profit year.
+    private var showsNetLossGap: Bool {
+        !data.isProfit && data.drawnCreditTotal > 0
+            && data.otherExpense != nil && data.reportedNetIncome != nil
+    }
+
+    /// How far, in value units, the green top sits ABOVE net income when the segments sum
+    /// a little over the revenue the plug was taken against (the backend's ±3% band). The
+    /// stretch pays for it, so the band still equals the red bar.
+    private var longSegmentSlack: Double {
+        guard showsNetLossGap else { return 0 }
+        let slack = data.creditStepTop - data.netProfit
+        return slack.isFinite ? max(slack, 0) : 0
+    }
+
+    /// The most the gap can lengthen the cost column beyond `longSegmentSlack`, in points:
+    /// the gap's floor plus every credit step's floor (each pushes the green top up into the
+    /// band unless paid for).
+    private var maximumCostStretch: CGFloat {
+        guard showsNetLossGap else { return 0 }
+        return minimumNetGapHeight + CGFloat(data.creditItems.count) * minimumCreditStepHeight
+    }
+
+    /// One credit step's height. Never thinner than the minimum, so a credit listed in the
+    /// legend is always visible.
+    private func creditStepHeight(_ value: Double, height: CGFloat) -> CGFloat {
+        let h = CGFloat(value) * (height / chartRange)
+        return h.isFinite ? max(h, minimumCreditStepHeight) : minimumCreditStepHeight
+    }
+
+    /// The net bar's height: true to scale, with a 2pt floor — or the gap's floor when it
+    /// mirrors the band above the green column, so the red bar and the band match.
+    private func netBarHeight(height: CGFloat) -> CGFloat {
+        guard data.netProfit != 0 else { return 0 }
+        let raw = CGFloat(abs(data.netProfit)) * (height / chartRange)
+        let trueHeight = raw.isFinite ? raw : 0
+        return max(trueHeight, showsNetLossGap ? minimumNetGapHeight : minimumNetBarHeight)
+    }
+
+    /// Points added to the cost column so the green column — at its own drawn height,
+    /// rising from the cost column's foot — tops out exactly `netBarHeight` below zero.
+    /// Unstretched, the green top sits `laneTopDepth` below zero (its value top, raised by
+    /// any credit floor); the stretch is the difference. Negative only when the segments
+    /// sum SHORT of the plug's revenue (the green top lands below net income): the column
+    /// then shortens by that ≤3% instead, so the band is the red bar on both sides.
+    private func costStretch(height: CGFloat) -> CGFloat {
+        guard showsNetLossGap else { return 0 }
+        let ppu = height / chartRange
+        let trueCredits = CGFloat(data.drawnCreditTotal) * ppu
+        let lane = data.creditItems.reduce(CGFloat(0)) { $0 + creditStepHeight($1.value, height: height) }
+        let laneTopDepth = -CGFloat(data.creditStepTop) * ppu - (lane - trueCredits)
+        let shortSlack = CGFloat(max(data.netProfit - data.creditStepTop, 0)) * ppu
+        let longSlack = CGFloat(longSegmentSlack) * ppu
+        let stretch = netBarHeight(height: height) - laneTopDepth
+        guard stretch.isFinite, shortSlack.isFinite, longSlack.isFinite else { return 0 }
+        return min(max(stretch, -shortSlack), maximumCostStretch + longSlack)
     }
 
     private var chartRange: Double {
@@ -247,7 +342,12 @@ struct RevenueBreakdownChartView: View {
         GeometryReader { geometry in
             let width = geometry.size.width
             let height = geometry.size.height
-            let barWidth: CGFloat = 55  // Reduced from 70 to 55
+            // One equal slot per column, each bar centred in its slot at one shared width.
+            let hasCreditColumn = data.drawnCreditTotal > 0
+            let columnCount: CGFloat = hasCreditColumn ? 4 : 3
+            let slotWidth: CGFloat = max(width, 0) / columnCount
+            let barWidth: CGFloat = min(maxBarWidth, slotWidth * barShareOfSlot)
+            let netSlot: CGFloat = hasCreditColumn ? 3.5 : 2.5
 
             ZStack(alignment: .topLeading) {
                 // Grid lines
@@ -260,21 +360,21 @@ struct RevenueBreakdownChartView: View {
 
                 // Revenue stacked bar (left side) - stands on the zero line
                 revenueStackedBar(height: height, barWidth: barWidth)
-                    .position(x: width * 0.22, y: height / 2)
+                    .position(x: slotWidth * 0.5, y: height / 2)
 
-                // Cost waterfall bar (center) - descends FROM TOP of the revenue stack
+                // Cost waterfall bar - descends FROM TOP of the revenue stack
                 costWaterfallBar(height: height, barWidth: barWidth)
-                    .position(x: width * 0.50, y: height / 2)
+                    .position(x: slotWidth * 1.5, y: height / 2)
 
-                // Credit lane (same column, right-hand lane) - rises from the costs' foot
-                if data.drawnCreditTotal > 0 {
-                    creditStepBar(height: height, barWidth: barWidth)
-                        .position(x: width * 0.50, y: height / 2)
+                // Credit column (its own slot) - rises from the costs' foot
+                if hasCreditColumn {
+                    creditStepBar(height: height, barWidth: barWidth, captionMaxWidth: slotWidth)
+                        .position(x: slotWidth * 2.5, y: height / 2)
                 }
 
-                // Net profit/loss bar (right side)
-                netProfitBar(height: height, barWidth: barWidth)
-                    .position(x: width * 0.78, y: height / 2)
+                // Net profit/loss bar (last slot)
+                netProfitBar(height: height, barWidth: barWidth, captionMaxWidth: slotWidth)
+                    .position(x: slotWidth * netSlot, y: height / 2)
             }
         }
         // Backstop only: the bounds above already contain every bar and caption. If they
@@ -369,16 +469,19 @@ struct RevenueBreakdownChartView: View {
         // Driven by `data.costItems` rather than three hardcoded lines, so the bar and the
         // legend cannot disagree about what the segments ARE. Two consequences:
         //   • "Interest & Other" appears once the backend sends the composition;
-        //   • a CREDIT is not stacked in this lane — it is income, not a cost. It is drawn
-        //     in the green lane beside it (`creditStepBar`), rising from this lane's foot.
-        //     Before that lane existed a credit was drawn NOWHERE while the legend listed
+        //   • a CREDIT is not stacked in this column — it is income, not a cost. It is drawn
+        //     in the green column after it (`creditStepBar`), rising from this column's foot.
+        //     Before that column existed a credit was drawn NOWHERE while the legend listed
         //     it in green (INTC FY2025's 3.5B of other income).
         // `waterfallItems`, not `costItems`: a gross stack gets the eliminations bridge as
         // its first step, so the waterfall starts at the segment total and the costs are
         // measured from reported revenue — the level the 100% grid line marks.
         let costSegments = data.waterfallItems.filter { !$0.isCredit }
-        // The column keeps its 55pt; with credits the costs give up its right-hand lane.
-        let costLaneWidth = data.drawnCreditTotal > 0 ? barWidth - laneGap - creditLaneWidth : barWidth
+        // The visible net-loss gap (`costStretch`) lengthens this column by a few points,
+        // spread evenly over every segment so no single cost looks bigger than it is.
+        let drawnHeight = costSegments.reduce(CGFloat(0)) { $0 + barHeight($1.value) }
+        let stretch = costStretch(height: height)
+        let stretchScale: CGFloat = drawnHeight > 0 ? max(drawnHeight + stretch, 0) / drawnHeight : 1
 
         // Top of cost bar aligns with top of revenue bar
         let rawRevenueTopY = CGFloat(chartTopValue - data.totalRevenue) * pixelsPerUnit
@@ -392,7 +495,7 @@ struct RevenueBreakdownChartView: View {
                 ForEach(costSegments) { item in
                     Rectangle()
                         .fill(item.chartColor)
-                        .frame(width: costLaneWidth, height: barHeight(item.value))
+                        .frame(width: barWidth, height: barHeight(item.value) * stretchScale)
                 }
             }
             .clipShape(
@@ -403,27 +506,28 @@ struct RevenueBreakdownChartView: View {
                     topTrailingRadius: 6
                 )
             )
-            .frame(width: barWidth, alignment: .leading)
             .offset(y: revenueTopY)
         }
         .frame(width: barWidth, height: height, alignment: .top)
     }
 
-    // MARK: - Credit Lane (rises from the cost lane's foot)
+    // MARK: - Credit Column (rises from the cost column's foot)
 
     /// The year's credits — other income, a tax benefit, other operating income — as one
-    /// green lane on the right of the cost column. It starts where the cost lane ends and
+    /// green column of its own, between the costs and the net bar, at the same width as
+    /// every other column. It starts where the cost column ends and
     /// rises by the credits, stacked bottom-up in waterfall order with a hairline between
     /// them; with the backend's plug its top is exactly net income, level with the net bar.
-    private func creditStepBar(height: CGFloat, barWidth: CGFloat) -> some View {
+    /// In a loss year the band above it is the loss, kept at least `minimumNetGapHeight`
+    /// tall (`costStretch` lowers the foot), so its top sits level with the loss bar's end.
+    private func creditStepBar(height: CGFloat, barWidth: CGFloat, captionMaxWidth: CGFloat) -> some View {
         let pixelsPerUnit = height / chartRange
 
-        // A credit step is never thinner than the minimum, so one listed in the legend is
-        // always visible. The lane then ends up to that much above `creditStepTop` — only
-        // for a credit too small to measure against the plot anyway.
+        // A credit step is never thinner than the minimum (`creditStepHeight`). In a profit
+        // year the lane then ends up to that much above `creditStepTop`; with the visible
+        // net-loss gap the cost column pays for it, so the band above stays the loss.
         func stepHeight(_ value: Double) -> CGFloat {
-            let h = CGFloat(value) * pixelsPerUnit
-            return h.isFinite ? max(h, minimumCreditStepHeight) : minimumCreditStepHeight
+            creditStepHeight(value, height: height)
         }
 
         // The VStack draws top-down, so reversing puts the FIRST credit at the foot.
@@ -434,6 +538,7 @@ struct RevenueBreakdownChartView: View {
         let rawCostTopY = CGFloat(chartTopValue - data.totalRevenue) * pixelsPerUnit
         let costTopY = rawCostTopY.isFinite ? max(rawCostTopY, 0) : 0
         let rawFootY = costTopY + CGFloat(data.drawnWaterfallTotal) * pixelsPerUnit
+            + costStretch(height: height)
         let footY = rawFootY.isFinite ? rawFootY : height
 
         return ZStack(alignment: .top) {
@@ -441,7 +546,7 @@ struct RevenueBreakdownChartView: View {
                 ForEach(Array(steps.enumerated()), id: \.element.id) { index, item in
                     Rectangle()
                         .fill(item.chartColor)
-                        .frame(width: creditLaneWidth, height: stepHeight(item.value))
+                        .frame(width: barWidth, height: stepHeight(item.value))
                         .overlay(alignment: .top) {
                             // Every step but the top one shares an edge with the step
                             // above it; one green would read as a single credit.
@@ -453,27 +558,48 @@ struct RevenueBreakdownChartView: View {
                         }
                 }
             }
+            // Rounded at the FREE end only. In a profit year the lane's top meets the Net
+            // Profit bar's rounded top; in a loss year it hangs below zero, its top sits on
+            // the net line (square) and its foot level with the cost column's rounded foot.
             .clipShape(
                 UnevenRoundedRectangle(
-                    topLeadingRadius: 4,
-                    bottomLeadingRadius: 0,
-                    bottomTrailingRadius: 0,
-                    topTrailingRadius: 4
+                    topLeadingRadius: data.isProfit ? 4 : 0,
+                    bottomLeadingRadius: data.isProfit ? 0 : 4,
+                    bottomTrailingRadius: data.isProfit ? 0 : 4,
+                    topTrailingRadius: data.isProfit ? 4 : 0
                 )
             )
-            .frame(width: barWidth, alignment: .trailing)
             .offset(y: footY - laneHeight)
+
+            // Beside the visible net-loss gap the shapes are not to scale (the band and the
+            // red bar are floored at 4pt), so the true amounts are printed under both (owner
+            // 2026-12-07, "Yes, build option 1"). Placed by OFFSET, its top 2pt below the
+            // column's foot: an alignment-guide overlay on this clipped stack drew the
+            // caption ON the column (seen on the simulator).
+            if showsNetLossGap {
+                Text(data.formattedCreditTotal)
+                    .font(AppTypography.captionSmall)
+                    .foregroundColor(AppColors.textMuted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: max(captionMaxWidth, 0))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .offset(y: footY + 2)
+            }
         }
         .frame(width: barWidth, height: height, alignment: .top)
     }
 
     // MARK: - Net Profit/Loss Bar
 
-    private func netProfitBar(height: CGFloat, barWidth: CGFloat) -> some View {
-        let pixelsPerUnit = height / chartRange
-        let rawBarHeight = CGFloat(abs(data.netProfit)) * pixelsPerUnit
-        let trueHeight = rawBarHeight.isFinite ? rawBarHeight : 0
-        let netProfitHeight = data.netProfit == 0 ? 0 : max(trueHeight, minimumNetBarHeight)
+    /// `captionMaxWidth`: the net bar's slot. The bar is centred in the LAST slot, so a
+    /// caption no wider than the slot stays inside the plot (`.clipped()` would cut it) and
+    /// clear of the column before it. "-Net Loss" is ~46pt and fits every phone; at the 1.4×
+    /// text cap (~64pt) in the 4-column layout it shrinks a little — and only then.
+    private func netProfitBar(height: CGFloat, barWidth: CGFloat, captionMaxWidth: CGFloat) -> some View {
+        // True to scale with a 2pt floor; beside a visible net-loss gap, the gap's height,
+        // so the red bar and the band above the green column read as one amount.
+        let netProfitHeight = netBarHeight(height: height)
         // Both bars stand on the ZERO LINE (the frame bottom only when nothing dips below
         // zero). A profit bar used to stand on the frame bottom even when the waterfall had
         // pushed the zero line up.
@@ -502,7 +628,10 @@ struct RevenueBreakdownChartView: View {
                             Text("Net Profit")
                                 .font(AppTypography.captionSmall)
                                 .foregroundColor(AppColors.textMuted)
-                                .fixedSize()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .frame(width: max(captionMaxWidth, 0))
+                                .fixedSize(horizontal: false, vertical: true)
                                 .alignmentGuide(.top) { $0[.bottom] + 2 }
                         }
                         .offset(y: zeroY - netProfitHeight)
@@ -526,10 +655,13 @@ struct RevenueBreakdownChartView: View {
                         )
                         .overlay(alignment: .bottom) {
                             // Top of the caption 2pt below the bar's bottom.
-                            Text("-Net Loss")
+                            Text(showsNetLossGap ? data.formattedNetProfit : "-Net Loss")
                                 .font(AppTypography.captionSmall)
                                 .foregroundColor(AppColors.textMuted)
-                                .fixedSize()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .frame(width: max(captionMaxWidth, 0))
+                                .fixedSize(horizontal: false, vertical: true)
                                 .alignmentGuide(.bottom) { $0[.top] - 2 }
                         }
                         .offset(y: zeroY)

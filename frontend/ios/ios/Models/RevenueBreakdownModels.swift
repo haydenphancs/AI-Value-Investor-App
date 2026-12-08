@@ -289,7 +289,7 @@ struct RevenueBreakdownData {
     /// The credits, in waterfall order — what the chart's green lane stacks bottom-up.
     ///
     /// They used to be listed in the legend and drawn nowhere: INTC FY2025's legend showed a
-    /// green "Other Income, net 3.5B" beside a chart with no green in it, and the cost column
+    /// green "Other Income 3.5B" beside a chart with no green in it, and the cost column
     /// ended at −3.7B under a −0.27B net-loss bar with nothing explaining the gap.
     var creditItems: [CostItem] {
         waterfallItems.filter { $0.isCredit }
@@ -298,6 +298,12 @@ struct RevenueBreakdownData {
     /// Height of the green credit lane, in value units (each credit is a positive magnitude).
     var drawnCreditTotal: Double {
         creditItems.reduce(0) { $0 + $1.value }
+    }
+
+    /// The credits' total as the chart prints it under the green column: signed "+",
+    /// since it is added back ("+3.5B" for INTC FY2025).
+    var formattedCreditTotal: String {
+        "+" + CompactNumberFormat.string(drawnCreditTotal)
     }
 
     /// Where the credit lane ends: it rises from the cost lane's foot by the credits.
@@ -373,7 +379,7 @@ struct RevenueBreakdownData {
         // silently dropped interest and every non-operating item into "Net Profit".
         if let otherExpense {
             items.append(costLine("Interest & Other",
-                                  credit: "Other Income, net",
+                                  credit: "Other Income",
                                   value: otherExpense,
                                   color: AppColors.growthSectorGray))
         }

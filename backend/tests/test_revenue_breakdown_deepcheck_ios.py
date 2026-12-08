@@ -48,9 +48,9 @@ L = 22.0             # captionAllowance
 MIN_BAR = 2.0        # minimumNetBarHeight
 LABEL_GAP = 16.0     # minimumLabelGap
 MIN_CREDIT = 2.0     # minimumCreditStepHeight
-CREDIT_LANE = 18.0   # creditLaneWidth
-LANE_GAP = 2.0       # laneGap
-BAR_W = 55.0         # chartContent's barWidth
+MIN_GAP = 4.0        # minimumNetGapHeight
+MAX_BAR_W = 55.0     # maxBarWidth
+BAR_SHARE = 0.75     # barShareOfSlot
 GAP = 2.0            # caption ↔ bar gap (the alignmentGuide offset)
 TEXT_H = 17.0        # one captionSmall line at its 1.4× Dynamic Type cap (14pt font)
 OLD_TEXT_H = 13.0    # the same line at the default size — what the old layout stacked
@@ -136,11 +136,52 @@ def top(c: Card) -> float:                                                   # c
     return max(ceiling(c), needed) if math.isfinite(needed) else ceiling(c)
 
 
+def shows_gap(c: Card) -> bool:                                              # showsNetLossGap
+    return (not c.is_profit) and c.credit_total > 0 and c.other is not None and c.ni is not None
+
+
+def long_slack(c: Card) -> float:                                            # longSegmentSlack
+    return max(c.credit_top - c.net_profit, 0.0) if shows_gap(c) else 0.0
+
+
+def max_stretch(c: Card) -> float:                                           # maximumCostStretch
+    return MIN_GAP + len(c.credits()) * MIN_CREDIT if shows_gap(c) else 0.0
+
+
 def bottom(c: Card) -> float:                                                # chartBottomValue
     if c.is_profit:
         return floor_(c)
-    needed = (c.net_profit * H - L * top(c)) / (H - L)
-    return min(floor_(c), needed) if math.isfinite(needed) else floor_(c)
+    l = L + ((MIN_GAP - MIN_BAR) if shows_gap(c) else 0.0)
+    needed = (c.net_profit * H - l * top(c)) / (H - l)
+    b = min(floor_(c), needed) if math.isfinite(needed) else floor_(c)
+    e = max_stretch(c) + (L if shows_gap(c) else 0.0)                       # + the credit caption
+    if e > 0:
+        stretched = ((c.total_revenue - c.drawn - long_slack(c)) * H - e * top(c)) / (H - e)
+        if math.isfinite(stretched):
+            b = min(b, stretched)
+    return b
+
+
+def net_bar_height(c: Card) -> float:                                        # netBarHeight
+    if c.net_profit == 0:
+        return 0.0
+    true_h = abs(c.net_profit) * H / rng(c)
+    return max(true_h, MIN_GAP if shows_gap(c) else MIN_BAR)
+
+
+def credit_steps(c: Card) -> List[float]:                                    # creditStepHeight
+    ppu = H / rng(c)
+    return [max(v * ppu, MIN_CREDIT) for v in c.credits()]
+
+
+def cost_stretch(c: Card) -> float:                                          # costStretch
+    if not shows_gap(c):
+        return 0.0
+    ppu = H / rng(c)
+    lane_top_depth = -c.credit_top * ppu - (sum(credit_steps(c)) - c.credit_total * ppu)
+    short_slack = max(c.net_profit - c.credit_top, 0.0) * ppu
+    s = net_bar_height(c) - lane_top_depth
+    return min(max(s, -short_slack), max_stretch(c) + long_slack(c) * ppu)
 
 
 def rng(c: Card) -> float:
@@ -164,9 +205,8 @@ def extents(c: Card) -> dict:
     rev_top = y(c, c.total_revenue)
     rev = (rev_top, rev_top + c.total_revenue / rng(c) * H)
     cost_top = max((top(c) - c.total_revenue) * ppu, 0.0)
-    cost = (cost_top, cost_top + c.drawn * ppu)
-    true_h = abs(c.net_profit) * ppu
-    bar_h = 0.0 if c.net_profit == 0 else max(true_h, MIN_BAR)
+    cost = (cost_top, cost_top + c.drawn * ppu + cost_stretch(c))
+    bar_h = net_bar_height(c)
     if c.is_profit:
         net = (z - bar_h, z)
         caption = (z - bar_h - GAP - TEXT_H, z - bar_h - GAP)
@@ -175,10 +215,12 @@ def extents(c: Card) -> dict:
         caption = (z + bar_h + GAP, z + bar_h + GAP + TEXT_H)
     out = {"revenue": rev, "cost": cost, "net": net, "caption": caption, "zero": z}
     if c.credit_total > 0:                                                   # creditStepBar
-        steps = [max(v * ppu, MIN_CREDIT) for v in c.credits()]
-        foot = max((top(c) - c.total_revenue) * ppu, 0.0) + c.drawn * ppu   # footY
+        steps = credit_steps(c)
+        foot = max((top(c) - c.total_revenue) * ppu, 0.0) + c.drawn * ppu + cost_stretch(c)   # footY
         out["credit"] = (foot - sum(steps), foot)
         out["credit_steps"] = steps
+        if shows_gap(c):                                                     # its amount caption
+            out["credit_caption"] = (foot + GAP, foot + GAP + TEXT_H)
     return out
 
 
@@ -288,6 +330,16 @@ CONTROLS = {
     # ends 3B (3% of revenue) below net income, not at it.
     "segment_band_3pct_short": Card([97 * B], 60 * B, 45 * B, 1 * B, ni=-2 * B,
                                     other=(100 - 60 - 45 - 1 + 2) * B),
+    # Segments 2.9% LONG of the 100B the plug was taken against: the lane's value top sits
+    # 2.9B ABOVE a −3B loss — the review's "gap under 1pt" case (2026-12-07).
+    "segment_band_long_small_loss": Card([102.9 * B], 60 * B, 45 * B, 1 * B, ni=-3 * B,
+                                         other=(100 - 60 - 45 - 1 + 3) * B),
+    # 1% long with a −1B loss: unstretched, the lane would end AT or above zero.
+    "segment_band_long_lane_at_zero": Card([101 * B], 60 * B, 45 * B, 1 * B, ni=-1 * B,
+                                           other=(100 - 60 - 45 - 1 + 1) * B),
+    # FMP with no revenue line: reported NI, no plug — the lane is unrelated to the loss,
+    # so no gap mode (the chart stays true to scale).
+    "no_plug_loss_with_tax_credit": Card([10 * B], 6 * B, 4.2 * B, -0.1 * B, ni=-0.5 * B),
 }
 
 # Plug-carrying shapes whose segments net to the revenue the plug was taken against: the
@@ -317,7 +369,7 @@ def test_every_column_and_caption_stays_inside_the_plot(name):
     c = ALL[name]
     assert c.has_chartable_magnitude
     e = extents(c)
-    for part in ("revenue", "cost", "net", "caption") + (("credit",) if "credit" in e else ()):
+    for part in ("revenue", "cost", "net", "caption") + tuple(k for k in ("credit", "credit_caption") if k in e):
         lo, hi = e[part]
         assert all(math.isfinite(v) for v in (lo, hi)), (name, part, e[part])
         assert lo >= -EPS and hi <= H + EPS, f"{name}: {part} spans {lo:.1f}..{hi:.1f} in a {H:.0f}pt plot"
@@ -357,6 +409,10 @@ def test_the_credit_lane_rises_from_the_cost_foot_to_net_income(name):
     assert lane_bottom == pytest.approx(e["cost"][1], abs=1e-6), "the lane must start at the cost lane's foot"
     assert c.credit_top == pytest.approx(c.net_profit, rel=1e-9, abs=1e-3), \
         "with the backend's plug the lane's value top IS net income"
+    if shows_gap(c):
+        # A loss year: the band above the lane is the loss, the same height as the red bar.
+        assert lane_top == pytest.approx(e["net"][1], abs=1e-6), (name, lane_top, e["net"])
+        return
     # Points: the lane top is net income's level, raised only by a step's 2pt floor.
     ppu = H / rng(c)
     floored = sum(MIN_CREDIT - v * ppu for v in c.credits() if v * ppu < MIN_CREDIT)
@@ -372,18 +428,99 @@ def test_the_reviewed_shapes_end_the_lane_on_net_income_to_the_point(name):
     e = extents(c)
     ppu = H / rng(c)
     assert all(v * ppu >= MIN_CREDIT for v in c.credits()), "a floor binds — the exact check proves less"
-    assert e["credit"][0] == pytest.approx(y(c, c.net_profit), abs=1e-6)
+    if shows_gap(c):
+        assert e["credit"][0] == pytest.approx(e["zero"] + max(abs(c.net_profit) * ppu, MIN_GAP), abs=1e-6)
+    else:
+        assert e["credit"][0] == pytest.approx(y(c, c.net_profit), abs=1e-6)
 
 
 def test_intc_live_the_gap_the_lane_fills_is_the_12_6pt_the_user_saw():
     """Non-vacuity: before the lane, INTC's cost column ended ~12.6pt below its net-loss bar
-    with nothing drawn between them — the reported bug, in points."""
+    with nothing drawn between them — the reported bug, in points. The lane is that tall
+    still: the visible net-loss gap moves the cost foot, never the lane's own height."""
     c = CONTROLS["intc25_live"]
     e = extents(c)
     assert c.total_revenue - c.drawn == pytest.approx(-3.745 * B, abs=1e6), "the live foot is −3.745B"
-    gap = e["cost"][1] - y(c, c.net_profit)
-    assert gap == pytest.approx(12.6, abs=0.3), gap
+    gap = (c.total_revenue - c.drawn - c.net_profit) * -H / rng(c)
+    # 12.6pt when reported; 11.7pt since the credit caption's reservation (2026-12-07)
+    # lowered the floor and so the scale. Still far from the sub-point it would hide in.
+    assert gap == pytest.approx(11.7, abs=0.3), gap
     assert e["credit"][1] - e["credit"][0] == pytest.approx(gap, abs=1e-6), "the lane fills exactly that gap"
+
+
+# ── The visible net-loss gap (owner 2026-12-07) ──
+
+GAP_SHAPES = tuple(n for n, c in ALL.items() if shows_gap(c))
+
+
+def test_the_gap_shapes_are_the_loss_years_with_credits():
+    assert set(GAP_SHAPES) == {"intc25_gross_with_credit", "intc25_live", "biotech_pre_revenue_loss",
+                               "segment_band_3pct_short", "segment_band_long_small_loss",
+                               "segment_band_long_lane_at_zero"}, GAP_SHAPES
+    assert not shows_gap(CONTROLS["no_plug_loss_with_tax_credit"]), "no plug → no gap mode"
+    assert CONTROLS["no_plug_loss_with_tax_credit"].credit_top < 0, "it would have qualified under the old gate" 
+
+
+@pytest.mark.parametrize("name", GAP_SHAPES)
+def test_the_band_above_the_green_column_is_the_loss_bar(name):
+    """The empty band between zero and the green top is the loss, as tall as the red bar."""
+    c = ALL[name]
+    e = extents(c)
+    band = e["credit"][0] - e["zero"]
+    red = e["net"][1] - e["net"][0]
+    assert e["net"][0] == pytest.approx(e["zero"], abs=1e-6)
+    # Both sides of the ±3% segment band too: the stretch (or a ≤3% shortening) pays for it.
+    assert band == pytest.approx(red, abs=1e-6), (name, band, red)
+    assert band >= MIN_GAP - 1e-6, f"{name}: the gap is {band:.2f}pt — not clearly visible"
+
+
+def test_intc_was_under_a_point_and_now_shows_the_4pt_gap():
+    """Non-vacuity: the −267M loss is under 1pt true to scale — the reported 'no gap'."""
+    c = CONTROLS["intc25_live"]
+    e = extents(c)
+    assert abs(c.net_profit) * H / rng(c) < 1.0
+    assert e["credit"][0] - e["zero"] == pytest.approx(MIN_GAP, abs=1e-6)
+    assert e["net"][1] - e["net"][0] == pytest.approx(MIN_GAP, abs=1e-6)
+
+
+@pytest.mark.parametrize("name", GAP_SHAPES)
+def test_the_cost_stretch_is_small_bounded_and_keeps_the_lane_true(name):
+    c = ALL[name]
+    e = extents(c)
+    ppu = H / rng(c)
+    st = cost_stretch(c)
+    short = max(c.net_profit - c.credit_top, 0.0) * ppu
+    assert -short - 1e-9 <= st <= max_stretch(c) + long_slack(c) * ppu + 1e-9
+    assert c.drawn * ppu + st > 0
+    cost_h = e["cost"][1] - e["cost"][0]
+    assert cost_h == pytest.approx(c.drawn * ppu + st, abs=1e-6)
+    assert e["credit"][1] == pytest.approx(e["cost"][1], abs=1e-6), "the lane must start at the cost foot"
+    assert e["credit"][1] - e["credit"][0] == pytest.approx(sum(credit_steps(c)), abs=1e-6), \
+        "the green column must keep its own height"
+
+
+def test_intc_stretch_is_a_few_percent_of_the_cost_column():
+    c = CONTROLS["intc25_live"]
+    e = extents(c)
+    st = cost_stretch(c)
+    assert 2.0 < st < 4.0, st                     # 4pt gap − ~1pt true loss
+    assert st / (e["cost"][1] - e["cost"][0]) < 0.03
+
+
+def test_a_loss_already_taller_than_the_floor_is_drawn_true():
+    c = CONTROLS["biotech_pre_revenue_loss"]
+    ppu = H / rng(c)
+    assert abs(c.net_profit) * ppu > MIN_GAP, "this shape must have a naturally visible loss"
+    assert net_bar_height(c) == pytest.approx(abs(c.net_profit) * ppu)
+    assert cost_stretch(c) == pytest.approx(0.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("name", [n for n in ALL if n not in GAP_SHAPES])
+def test_no_stretch_and_the_2pt_floor_everywhere_else(name):
+    c = ALL[name]
+    assert cost_stretch(c) == 0.0 and max_stretch(c) == 0.0
+    if c.net_profit != 0:
+        assert net_bar_height(c) == pytest.approx(max(abs(c.net_profit) * H / rng(c), MIN_BAR))
 
 
 def test_several_credits_stack_in_one_lane_across_the_zero_line():
@@ -420,9 +557,52 @@ def test_a_short_segment_stack_ends_the_lane_inside_the_band():
     assert abs(c.credit_top - c.net_profit) <= 0.03 * reported + EPS
 
 
-def test_the_two_lanes_share_the_column_without_overlapping():
-    cost_lane = BAR_W - LANE_GAP - CREDIT_LANE
-    assert cost_lane == 35.0 and cost_lane + LANE_GAP + CREDIT_LANE == BAR_W
+# Plot widths between the two 50pt axes: the small phone (slot B, 390pt) and the large one
+# (slot A, 402pt), measured on the simulator 2026-12-07, plus a 375pt phone / Display Zoom
+# (~211pt) and a narrower worst case.
+_PLOT_WIDTHS = (200.0, 211.0, 226.0, 238.0)
+# "-Net Loss" in captionSmall (10pt) is ~46pt wide; at the 1.4× text cap ~64pt.
+_NET_CAPTION_WIDTHS = (46.0, 64.0)
+
+
+def _columns(plot_w: float, with_credit: bool) -> Tuple[float, List[float]]:
+    """chartContent's slot layout: (barWidth, centre x of each drawn column)."""
+    count = 4 if with_credit else 3
+    slot = max(plot_w, 0.0) / count
+    bar = min(MAX_BAR_W, slot * BAR_SHARE)
+    return bar, [slot * (i + 0.5) for i in range(count)]
+
+
+@pytest.mark.parametrize("plot_w", _PLOT_WIDTHS)
+@pytest.mark.parametrize("with_credit", [False, True])
+def test_every_column_has_one_width_and_they_sit_evenly(plot_w, with_credit):
+    bar, centres = _columns(plot_w, with_credit)
+    edges = [(x - bar / 2, x + bar / 2) for x in centres]
+    gaps = [b[0] - a[1] for a, b in zip(edges, edges[1:])]
+    assert edges[0][0] >= 0 and edges[-1][1] <= plot_w, "a bar leaves the plot"
+    assert min(gaps) >= 10 - EPS, f"bars crowd each other: {gaps}"
+    assert max(gaps) - min(gaps) < EPS, "columns are not evenly spaced"
+    # The free margins at the two ends match: the row is balanced, not pushed to one side.
+    assert edges[0][0] == pytest.approx(plot_w - edges[-1][1])
+    if not with_credit:
+        assert bar == MAX_BAR_W or plot_w < 220, "three columns lost their 55pt on a phone"
+
+
+@pytest.mark.parametrize("plot_w", _PLOT_WIDTHS)
+@pytest.mark.parametrize("with_credit", [False, True])
+@pytest.mark.parametrize("caption_w", _NET_CAPTION_WIDTHS)
+def test_the_net_caption_stays_in_its_slot(plot_w, with_credit, caption_w):
+    """netProfitBar caps its caption at the slot width (`captionMaxWidth: slotWidth`): inside
+    the plot, clear of the column before it, and shrunk no further than 0.7."""
+    bar, centres = _columns(plot_w, with_credit)
+    slot = plot_w / len(centres)
+    drawn = min(caption_w, slot)
+    left, right = centres[-1] - drawn / 2, centres[-1] + drawn / 2
+    assert right <= plot_w + EPS, "the caption is cut at the plot edge"
+    assert left >= centres[-2] + bar / 2 + 4, "the caption runs over the column before it"
+    assert drawn / caption_w >= 0.7, "the caption would need to shrink past minimumScaleFactor"
+    if caption_w == 46.0 and plot_w >= 226:
+        assert drawn == caption_w, "a default-size caption shrank on a real phone"
 
 
 def test_a_profit_year_whose_waterfall_dips_below_zero_gets_a_zero_line():
@@ -542,7 +722,8 @@ def test_the_port_constants_and_closed_forms_match_the_swift():
     src = _code(_CHART)
     for name, value in (("chartHeight", H), ("captionAllowance", L), ("minimumNetBarHeight", MIN_BAR),
                         ("minimumLabelGap", LABEL_GAP), ("minimumCreditStepHeight", MIN_CREDIT),
-                        ("creditLaneWidth", CREDIT_LANE), ("laneGap", LANE_GAP)):
+                        ("maxBarWidth", MAX_BAR_W), ("barShareOfSlot", BAR_SHARE),
+                        ("minimumNetGapHeight", MIN_GAP)):
         m = re.search(rf"private let {name}: CGFloat = ([0-9.]+)", src)
         assert m and float(m.group(1)) == value, (name, m and m.group(1))
     t = _squash(_body(src, "private var chartTopValue: Double"))
@@ -554,17 +735,55 @@ def test_the_port_constants_and_closed_forms_match_the_swift():
     assert "guard!data.isProfitelse{returnfloor}" in b
     assert "letneeded=(data.netProfit*h-l*chartTopValue)/(h-l)" in b
     assert "min(floor,needed)" in b
+    assert "+(showsNetLossGap?Double(minimumNetGapHeight-minimumNetBarHeight):0)" in b
+    assert "lete=Double(maximumCostStretch)" in b
+    assert "ife>0{letfoot=waterfallBottom-longSegmentSlack" in b
+    assert "letstretched=(foot*h-e*chartTopValue)/(h-e)" in b
+    assert "ifstretched.isFinite{bottom=min(bottom,stretched)}}returnbottom}" in b
+    assert ("!data.isProfit&&data.drawnCreditTotal>0&&data.otherExpense!=nil&&data.reportedNetIncome!=nil"
+            in _squash(_body(src, "private var showsNetLossGap: Bool")))
+    ls = _squash(_body(src, "private var longSegmentSlack: Double"))
+    assert "guardshowsNetLossGapelse{return0}" in ls
+    assert "letslack=data.creditStepTop-data.netProfit" in ls and "max(slack,0)" in ls
+    assert "minimumNetGapHeight+CGFloat(data.creditItems.count)*minimumCreditStepHeight" in _squash(
+        _body(src, "private var maximumCostStretch: CGFloat"))
+    nb = _squash(_body(src, "private func netBarHeight("))
+    assert "guarddata.netProfit!=0else{return0}" in nb
+    assert "letraw=CGFloat(abs(data.netProfit))*(height/chartRange)" in nb
+    assert "lettrueHeight=raw.isFinite?raw:0" in nb
+    assert "max(trueHeight,showsNetLossGap?minimumNetGapHeight:minimumNetBarHeight)" in nb
+    cs = _squash(_body(src, "private func costStretch("))
+    assert "guardshowsNetLossGapelse{return0}" in cs
+    assert "letppu=height/chartRange" in cs
+    assert "lettrueCredits=CGFloat(data.drawnCreditTotal)*ppu" in cs
+    assert "letlane=data.creditItems.reduce(CGFloat(0)){$0+creditStepHeight($1.value,height:height)}" in cs
+    assert "letlaneTopDepth=-CGFloat(data.creditStepTop)*ppu-(lane-trueCredits)" in cs
+    assert "letshortSlack=CGFloat(max(data.netProfit-data.creditStepTop,0))*ppu" in cs
+    assert "letlongSlack=CGFloat(longSegmentSlack)*ppu" in cs
+    assert "letstretch=netBarHeight(height:height)-laneTopDepth" in cs
+    assert "returnmin(max(stretch,-shortSlack),maximumCostStretch+longSlack)" in cs
+    cost = _squash(_body(src, "private func costWaterfallBar"))
+    assert "letdrawnHeight=costSegments.reduce(CGFloat(0)){$0+barHeight($1.value)}" in cost
+    assert "letstretch=costStretch(height:height)" in cost
+    assert "letstretchScale:CGFloat=drawnHeight>0?max(drawnHeight+stretch,0)/drawnHeight:1" in cost
+    assert "height:barHeight(item.value)*stretchScale" in cost
+    credit = _squash(_body(src, "private func creditStepBar"))
+    assert "letrawFootY=costTopY+CGFloat(data.drawnWaterfallTotal)*pixelsPerUnit+costStretch(height:height)" in credit
     net = _squash(_body(src, "private func netProfitBar"))
-    assert "data.netProfit==0?0:max(trueHeight,minimumNetBarHeight)" in net
+    assert "letnetProfitHeight=netBarHeight(height:height)" in net
     assert "alignmentGuide(.top){$0[.bottom]+2}" in net and "alignmentGuide(.bottom){$0[.top]-2}" in net
-    m = re.search(r"let barWidth: CGFloat = ([0-9.]+)", _body(src, "private var chartContent: some View"))
-    assert m and float(m.group(1)) == BAR_W, m and m.group(1)
+    content = _squash(_body(src, "private var chartContent: some View"))
+    assert "letcolumnCount:CGFloat=hasCreditColumn?4:3" in content
+    assert "letslotWidth:CGFloat=max(width,0)/columnCount" in content
+    assert "letbarWidth:CGFloat=min(maxBarWidth,slotWidth*barShareOfSlot)" in content
+    assert "letnetSlot:CGFloat=hasCreditColumn?3.5:2.5" in content
     credit = _squash(_body(src, "private func creditStepBar"))
     # The foot: the cost column's own top expression plus its drawn height.
     assert "letrawCostTopY=CGFloat(chartTopValue-data.totalRevenue)*pixelsPerUnit" in credit
     assert "letcostTopY=rawCostTopY.isFinite?max(rawCostTopY,0):0" in credit
     assert "letrawFootY=costTopY+CGFloat(data.drawnWaterfallTotal)*pixelsPerUnit" in credit
-    assert "returnh.isFinite?max(h,minimumCreditStepHeight):minimumCreditStepHeight" in credit
+    assert "returnh.isFinite?max(h,minimumCreditStepHeight):minimumCreditStepHeight" in _squash(
+        _body(src, "private func creditStepHeight("))
     assert ".offset(y:footY-laneHeight)" in credit
     cost = _squash(_body(src, "private func costWaterfallBar"))
     assert "letrawRevenueTopY=CGFloat(chartTopValue-data.totalRevenue)*pixelsPerUnit" in cost
@@ -615,7 +834,7 @@ def test_both_net_bars_stand_on_the_zero_line_with_overlaid_captions():
     assert ".offset(y: zeroY - netProfitHeight)" in body, "the profit bar must stand on zero"
     assert ".offset(y: zeroY)" in body, "the loss bar must hang from zero"
     assert body.count(".overlay(alignment:") == 2, "captions must be overlays, not stack members"
-    assert "minimumNetBarHeight" in body
+    assert "netBarHeight(height: height)" in body
     # The stack-top revenue bar shares the same zero: its offset is the stack top.
     stack = _body(_code(_CHART), "private func revenueStackedBar")
     assert "yPosition(for: data.totalRevenue" in stack
@@ -690,27 +909,46 @@ def test_the_credit_lane_draws_the_credits_in_their_graphic_colour():
     assert ".fill(item.chartColor)" in body
     assert "item.color" not in body, "the legend's TEXT token must not fill a chart bar"
     assert "AppColors.gain)" not in body and "AppColors.bullish" not in body
-    assert "minimumCreditStepHeight" in body
-    assert re.search(r"\.frame\(width:\s*creditLaneWidth,", body), "the lane is not its own 18pt"
-    assert re.search(r"\.frame\(width:\s*barWidth,\s*alignment:\s*\.trailing\)", body), "the lane must sit on the right"
+    assert "creditStepHeight(value, height: height)" in body
+    assert re.search(r"\.frame\(width:\s*barWidth,\s*height:\s*stepHeight", body), "the credit column is not full width"
+    assert "creditLaneWidth" not in body and "alignment: .trailing" not in body, "the squeezed lane is back"
     # The hairline between stacked credits: an overlay in the card colour, never on the top step.
     assert ".overlay(alignment: .top)" in body and "AppColors.cardBackground" in body and "if index > 0" in body
+    # Rounded at the FREE end only (owner 2026-12-07): a profit-year lane meets the Net
+    # Profit bar's rounded top; a loss-year lane's top sits square on the net line and its
+    # foot is rounded, beside the cost lane's rounded foot.
+    shape = _squash(body)
+    for corner in ("topLeadingRadius", "topTrailingRadius"):
+        assert f"{corner}:data.isProfit?4:0" in shape, corner
+    for corner in ("bottomLeadingRadius", "bottomTrailingRadius"):
+        assert f"{corner}:data.isProfit?0:4" in shape, corner
 
 
-def test_the_cost_lane_narrows_only_when_there_are_credits():
+def test_the_cost_column_keeps_its_full_width_beside_credits():
     body = _body(_code(_CHART), "private func costWaterfallBar")
-    assert re.search(r"let costLaneWidth = data\.drawnCreditTotal > 0 \? barWidth - laneGap - creditLaneWidth"
-                     r" : barWidth", body), body
-    assert re.search(r"\.frame\(width:\s*costLaneWidth,\s*height:", body)
-    assert re.search(r"\.frame\(width:\s*barWidth,\s*alignment:\s*\.leading\)", body), "the cost lane must sit on the left"
+    assert re.search(r"\.frame\(width:\s*barWidth,\s*height:\s*barHeight", body), body
+    assert "costLaneWidth" not in body and "alignment: .leading" not in body, "the cost lane is squeezed again"
     assert "data.waterfallItems.filter { !$0.isCredit }" in body, "a credit is being stacked as a cost"
 
 
-def test_chart_content_draws_the_credit_lane_in_the_cost_column():
+def test_chart_content_puts_each_column_in_its_own_slot():
     sq = _squash(_body(_code(_CHART), "private var chartContent: some View"))
-    assert ("ifdata.drawnCreditTotal>0{creditStepBar(height:height,barWidth:barWidth)"
-            ".position(x:width*0.50,y:height/2)}") in sq, "the credit lane is not drawn (or not in the cost column)"
-    assert "costWaterfallBar(height:height,barWidth:barWidth).position(x:width*0.50,y:height/2)" in sq
+    assert "lethasCreditColumn=data.drawnCreditTotal>0" in sq
+    assert "revenueStackedBar(height:height,barWidth:barWidth).position(x:slotWidth*0.5,y:height/2)" in sq
+    assert "costWaterfallBar(height:height,barWidth:barWidth).position(x:slotWidth*1.5,y:height/2)" in sq
+    assert ("ifhasCreditColumn{creditStepBar(height:height,barWidth:barWidth,captionMaxWidth:slotWidth)"
+            ".position(x:slotWidth*2.5,y:height/2)}") in sq, "the credit column is not drawn in its own slot"
+    assert ("netProfitBar(height:height,barWidth:barWidth,captionMaxWidth:slotWidth)"
+            ".position(x:slotWidth*netSlot,y:height/2)") in sq
+    assert "width*0." not in sq, "a hard-coded fractional position is back"
+
+
+def test_both_net_captions_are_capped_at_the_slot():
+    body = _squash(_body(_code(_CHART), "private func netProfitBar"))
+    cap = (".lineLimit(1).minimumScaleFactor(0.7).frame(width:max(captionMaxWidth,0))"
+           ".fixedSize(horizontal:false,vertical:true)")
+    assert body.count(cap) == 2, "the Net Profit and -Net Loss captions must both stay in the net slot"
+    assert ".fixedSize()" not in body, "an unbounded caption can run past the plot edge"
 
 
 def test_the_net_bar_fills_with_graphic_tokens_not_text_tokens():
@@ -745,3 +983,103 @@ def test_the_scan_bounds_really_bound():
     # and none of that prose may survive into the code the scans read.
     raw = _CHART.read_text(encoding="utf-8")
     assert "spacer" in raw.lower() and "spacer" not in chart.lower()
+
+
+# ── Amount captions beside the visible gap (owner 2026-12-07, "Yes, build option 1") ──
+
+@pytest.mark.parametrize("name", GAP_SHAPES)
+def test_the_credit_amount_caption_hangs_inside_the_plot(name):
+    e = extents(ALL[name])
+    lo, hi = e["credit_caption"]
+    assert lo == pytest.approx(e["credit"][1] + GAP) and hi <= H + EPS, (name, lo, hi)
+
+
+def test_the_caption_reservation_really_binds_somewhere():
+    """Non-vacuity: without the caption term some gap shape's credit caption leaves the plot."""
+    global L
+    hits = []
+    for name in GAP_SHAPES:
+        c = ALL[name]
+        b_with = bottom(c)
+        e0 = max_stretch(c)
+        foot_v = c.total_revenue - c.drawn - long_slack(c)
+        b_without = min(floor_(c), (c.net_profit * H - (L + MIN_GAP - MIN_BAR) * top(c)) / (H - (L + MIN_GAP - MIN_BAR)),
+                        (foot_v * H - e0 * top(c)) / (H - e0))
+        if b_with < b_without - 1e-9:
+            hits.append(name)
+    assert hits, "the caption reservation never moves the floor — it proves nothing"
+
+
+def test_the_amount_captions_print_in_gap_mode_only():
+    src = _code(_CHART)
+    credit = _squash(_body(src, "private func creditStepBar"))
+    assert "ifshowsNetLossGap{Text(data.formattedCreditTotal)" in credit
+    # A sibling of the column in the top-aligned ZStack, placed by offset 2pt under the foot
+    # — an alignment-guide overlay on the clipped stack drew it ON the column (simulator).
+    cap = credit.index("ifshowsNetLossGap{Text(data.formattedCreditTotal)")
+    assert credit.index(".offset(y:footY-laneHeight)") < cap
+    assert ".frame(width:max(captionMaxWidth,0))" in credit[cap:]
+    assert ".offset(y:footY+2)" in credit[cap:]
+    assert ".overlay(alignment:.bottom)" not in credit
+    net = _squash(_body(src, "private func netProfitBar"))
+    assert 'Text(showsNetLossGap?data.formattedNetProfit:"-NetLoss")' in net
+    content = _squash(_body(src, "private var chartContent: some View"))
+    assert "creditStepBar(height:height,barWidth:barWidth,captionMaxWidth:slotWidth)" in content
+    b = _squash(_body(src, "private var chartBottomValue: Double"))
+    assert "lete=Double(maximumCostStretch)+(showsNetLossGap?Double(captionAllowance):0)" in b
+    model = _squash(_body(_code(_MODEL), "var formattedCreditTotal: String"))
+    assert '"+"+CompactNumberFormat.string(drawnCreditTotal)' in model
+
+
+def test_intc_reads_as_a_rough_ratio_not_one_to_one():
+    """Owner 2026-12-07: at 8pt the 267M loss looked as big as the 3.5B credit; "i want to
+    feel a bit ratio here (but not exactly)". The green column stays at least ~2.5x the red
+    bar, while the red bar is still clearly taller than its true sub-point height."""
+    c = CONTROLS["intc25_live"]
+    e = extents(c)
+    green = e["credit"][1] - e["credit"][0]
+    red = e["net"][1] - e["net"][0]
+    assert green / red >= 2.5, (green, red)
+    assert red >= 3 * abs(c.net_profit) * H / rng(c), "the band must still be visibly there"
+
+
+# ── The "i" sheet states the equation the four columns draw (owner 2026-12-07) ──────
+
+_INFO_SHEET = _IOS / "Views" / "Molecules" / "RevenueBreakdownInfoSheet.swift"
+
+
+def test_the_info_sheet_opens_on_the_formula_with_a_plus_minus_other():
+    src = _code(_INFO_SHEET)
+    body = _body(src, "var body: some View")
+    # The formula card comes right after the header, before "Reading the Chart".
+    assert body.index("formulaCard") < body.index("chartExplanation")
+    card = _body(src, "private var formulaCard")
+    # "±", not "+": the plug is a grey cost when positive, a green credit when negative.
+    assert "Revenue − Cost of Sales − Op. Expense − Tax ± Other = Net Profit (or Loss)" in card
+    assert "Other Income" in card and "Interest & Other" in card
+    # The worked example must add up.
+    assert "$100 − $40 − $30 − $5 + $10 = $35" in card and 100 - 40 - 30 - 5 + 10 == 35
+
+
+def test_the_info_sheet_explains_the_loss_gap_and_the_real_amounts():
+    rows = _body(_code(_INFO_SHEET), "private var chartExplanation")
+    assert "Other Income (green column)" in rows
+    assert "the gap between the green column and the zero line is the loss" in rows
+    assert "the amounts under the bars show the real sizes" in rows
+
+
+def test_the_info_sheet_uses_the_growth_sheets_text_sizes():
+    """Owner 2026-12-07: "i want to have the same size as here" (the Growth "i" sheet):
+    card titles bodyEmphasis, card text bodySmall — never the old 12pt labelSmall."""
+    growth = _code(_IOS / "Views" / "Molecules" / "GrowthInfoSheet.swift")
+    g_row = _body(growth, "private func metricExplanationRow")
+    assert "AppTypography.bodyEmphasis" in g_row and "AppTypography.bodySmall)" in g_row
+
+    src = _code(_INFO_SHEET)
+    for decl in ("private func explanationRow", "private func infoCard", "private func ratioRow"):
+        body = _body(src, decl)
+        assert "AppTypography.bodyEmphasis" in body, decl
+        assert "AppTypography.bodySmall)" in body, decl
+    card = _body(src, "private var formulaCard")
+    assert "AppTypography.bodyEmphasis" in card and "AppTypography.bodySmall)" in card
+    assert "labelSmall" not in src and "bodySmallEmphasis" not in src

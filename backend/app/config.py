@@ -870,8 +870,9 @@ class Settings(BaseSettings):
     # 0/512/1024/default" claim was based on ONE job. Across all of them, a
     # no-thinking model writes LONGER and does not self-compress: measured
     # revenue_forecast_insight at 79-81 output tokens uncapped vs 130-163 at
-    # budget 0. `_post_process`'s word cap then HARD-CUTS it mid-sentence with an
-    # ellipsis. In two runs, 2-3 of 12 narratives truncated at budget 0 that did
+    # budget 0. `_post_process`'s word cap then HARD-CUT it mid-sentence with an
+    # ellipsis (since 2026-12-07 it keeps the text whole to 1.5x the cap, then drops
+    # WHOLE sentences; never "…"). In two runs, 2-3 of 12 narratives truncated at budget 0 that did
     # not truncate uncapped — and 512 and 1024 also truncate, so no budget
     # eliminates it. A handful of ungrounded numerals appeared too. Which jobs
     # trip varies run to run, so treat it as a rate, not a fixed list.

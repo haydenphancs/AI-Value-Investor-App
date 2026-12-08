@@ -185,6 +185,7 @@ async def _eval_stage_b(persona, evidence: str, shell: Dict[str, Any],
     totals = {b: {"thoughts": 0, "output": 0, "prompt": 0, "cost": 0.0} for b in budgets}
     problems: List[str] = []
     baseline_text: Dict[str, str] = {}
+    baseline_trimmed: Dict[str, bool] = {}
 
     for job in jobs:
         for budget in budgets:
@@ -192,6 +193,9 @@ async def _eval_stage_b(persona, evidence: str, shell: Dict[str, Any],
                 job.prompt, persona.system_prompt, budget, json_mode=False,
             )
             cleaned = _post_process(text, word_cap=job.word_cap)
+            # The cap now drops WHOLE sentences past 1.5x (never "…"): trimmed = the
+            # capped text lost words the uncapped clean-up kept.
+            trimmed = len(cleaned.split()) < len(_post_process(text).split())
             agg = totals[budget]
             agg["thoughts"] += usage.get("thoughts") or 0
             agg["output"] += usage.get("output") or 0
@@ -207,6 +211,7 @@ async def _eval_stage_b(persona, evidence: str, shell: Dict[str, Any],
 
             if budget is None:
                 baseline_text[job.label] = cleaned
+                baseline_trimmed[job.label] = trimmed
                 continue
 
             base = baseline_text.get(job.label, "")
@@ -216,8 +221,8 @@ async def _eval_stage_b(persona, evidence: str, shell: Dict[str, Any],
             elif base and len(cleaned) < 0.4 * len(base):
                 problems.append(f"{job.label}: {len(cleaned)} chars vs {len(base)} "
                                 f"uncapped at budget={budget}")
-            if cleaned.endswith("…") and not base.endswith("…"):
-                problems.append(f"{job.label}: word-cap TRUNCATED at budget={budget} "
+            if trimmed and not baseline_trimmed.get(job.label, False):
+                problems.append(f"{job.label}: word-cap TRIMMED at budget={budget} "
                                 f"but not uncapped — less thinking, less compression")
             new_nums = set(_ungrounded_numerals(cleaned, evidence)) - set(
                 _ungrounded_numerals(base, evidence))

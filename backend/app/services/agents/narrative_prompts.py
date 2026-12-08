@@ -110,11 +110,13 @@ FALLBACK = {
 
 _STYLE_BRIEF = """STYLE: Catchy, punchy, plain English. Sound like a sharp portfolio manager talking to a smart friend: confident, specific, never marketing speak. NEVER use clichés ("strong tailwinds", "well positioned", "going forward", "in the long run", "robust", "best in class"). NEVER hedge ("could potentially", "may possibly", "it remains to be seen"). Cite a concrete number when one is available in the data.
 
-PUNCTUATION: Never use a dash as punctuation: no em dash, no en dash, no hyphen. Replace any dash break with a comma, semicolon, or period. Write compound terms as two words (e.g. "short selling"). Write ranges and negative numbers in words (e.g. "10 to 20 percent", "down 8%", "fell 3%"), never with a minus sign.
+PUNCTUATION: Never use a dash as punctuation: no em dash, no en dash, no hyphen. Replace any dash break with a comma, semicolon, or period. Write compound terms as two words (e.g. "short selling"). Write ranges with "to" (e.g. "10 to 20%"). Write negative values with a word before the digits (e.g. "negative 27.6%", "down 8%", "fell 3%"), never with a minus sign.
+
+NUMBERS: Always write numbers as digits, exactly as the data shows them (e.g. "38%", "0.02", "33.70"). NEVER spell a number out in words ("thirty eight percent", "zero point zero two" are wrong).
 
 PERSONA VOICE: Stay in character as {persona_name}. Apply your lens ({narrative_lens}) but never name yourself, never mention the underlying technology, model, or AI provider, and never say "as an AI".
 
-OUTPUT: Return ONLY the requested text. No JSON, no markdown, no quotes, no preamble like "Here is" or "The narrative is". Just the prose."""
+OUTPUT: Return ONLY the requested text. Never introduce yourself or mention Cay AI, Caydex, or being an AI; begin directly with the analysis. No JSON, no markdown, no quotes, no preamble like "Here is" or "The narrative is". Just the prose."""
 
 
 def _style_block(persona: PersonaConfig) -> str:
@@ -264,12 +266,139 @@ def _post_process(text: str, word_cap: Optional[int] = None) -> str:
     # Bulletproof backstop for the STYLE no-dash rule (see _strip_dashes).
     out = _strip_dashes(out)
 
+    # A self-introduction ("Yes, I'm Cay AI, an AI system by Caydex.") answers a
+    # question no one asked: the identity rule rides in every persona system prompt.
+    out = _strip_self_intro(out)
+
     if word_cap and word_cap > 0:
-        words = out.split()
-        if len(words) > word_cap:
-            out = " ".join(words[:word_cap]).rstrip(",;:") + "…"
+        out = _fit_whole_sentences(out, word_cap)
 
     return out
+
+
+# Over its cap, a narrative is kept whole up to this multiple of the cap: the cap is a
+# length GOAL the prompt states, not a display limit (owner 2026-12-07: "we should show
+# everything out"). Past it, only whole sentences are kept.
+_WORD_CAP_SOFT_CEILING = 1.5
+# Runaway backstop: only a text with no sentence end within this multiple is cut
+# mid-sentence (word boundary, no "…").
+_WORD_CAP_RUNAWAY = 3
+
+# A sentence-end CANDIDATE: . ! or ? (optionally followed by a closing quote/paren) then
+# whitespace or the end of the text. "37.9", "0.02" and "33.70x" never match.
+# `_sentence_ends` then refuses abbreviations, initials and ellipses.
+_SENTENCE_END = re.compile(r"[.!?][\"'”’)\]]*(?=\s|$)")
+# A period after one of these is not a sentence end ("Apple Inc. earns…").
+_ABBREVIATIONS = frozenset({
+    "inc", "corp", "co", "ltd", "llc", "plc", "lp", "sa", "ag", "nv", "bv",
+    "vs", "etc", "approx", "est", "avg", "no", "st", "mr", "mrs", "ms", "dr", "jr", "sr",
+})
+# Dotted initials: "U.S.", "U.K.", "e.g.", "i.e.", "a.m.".
+_DOTTED_INITIALS = re.compile(r"^(?:[A-Za-z]\.){2,}$")
+
+
+def _sentence_ends(text: str) -> List[int]:
+    """Offsets just past each real sentence end in ``text``.
+
+    A candidate counts only at the end of the text, or when the next character is
+    not a lowercase letter, and (for a period) when the word it closes is not an
+    abbreviation, a dotted initial or an ellipsis."""
+    ends: List[int] = []
+    for m in _SENTENCE_END.finditer(text):
+        end = m.end()
+        tail = text[end:].lstrip()
+        if not tail:
+            ends.append(end)
+            continue
+        if tail[0].islower():
+            continue
+        if text[m.start()] == ".":
+            token = text[: m.start() + 1].split()[-1].lstrip("\"'“‘(")
+            if token.endswith(".."):
+                continue
+            if _DOTTED_INITIALS.match(token) or token[:-1].lower() in _ABBREVIATIONS:
+                continue
+        ends.append(end)
+    return ends
+
+
+def _fit_whole_sentences(text: str, word_cap: int) -> str:
+    """Fit ``text`` to ``word_cap`` WITHOUT ever cutting mid-sentence or adding "…".
+
+    - within ``word_cap × _WORD_CAP_SOFT_CEILING`` words → the whole text;
+    - longer → the longest run of complete sentences within that ceiling, or the
+      first sentence whole when it alone is longer (a run that would keep under half
+      the cap is extended to the next sentence end instead);
+    - no sentence end within ``word_cap × _WORD_CAP_RUNAWAY`` words (a runaway) →
+      cut at that word count on a word boundary.
+    """
+    words = text.split()
+    ceiling = max(word_cap, int(word_cap * _WORD_CAP_SOFT_CEILING))
+    if len(words) <= ceiling:
+        return text
+
+    runaway = word_cap * _WORD_CAP_RUNAWAY
+    ends = _sentence_ends(text)
+    best: Optional[int] = None
+    for end in ends:
+        if len(text[:end].split()) <= ceiling:
+            best = end
+        else:
+            break
+    if best is None or len(text[:best].split()) < word_cap / 2:
+        later = [e for e in ends if (best is None or e > best)
+                 and len(text[:e].split()) <= runaway]
+        if later:
+            best = later[0]
+    if best is not None:
+        return text[:best].strip()
+
+    logger.warning(
+        f"Stage-B narrative has no sentence end within {runaway} words "
+        f"({len(words)} words) — cut at a word boundary"
+    )
+    return " ".join(words[:runaway]).rstrip(",;:")
+
+
+# A LEADING self-introduction (RKLB 2026-12-07: "Yes, I'm Cay AI, an AI system by
+# Caydex. Rocket Lab lands…"). The identity rule rides in every persona system prompt
+# and the model sometimes answers it unasked. Only the OPENING is touched, and only the
+# intro itself: analysis that shares its sentence is kept ("I'm Cay AI, and margins are
+# 38%." → "Margins are 38%."). A mention of Caydex mid-text is never touched.
+_INTRO_QUOTES = r"[\"'“‘”’*_]*"
+_INTRO_LEAD = (r"(?:(?:yes|sure|hi|hello|hey|certainly|of\s+course)(?:\s+there)?\b"
+               r"[\s,.!:;]*)?")
+_INTRO_TAIL = (r"(?:['’]s\s+(?:read|take|view))?"
+               r"(?:\s*,?\s*an?\s+(?:ai|artificial\s+intelligence)"
+               r"(?:\s+(?:system|assistant|agent|model))?)?"
+               r"(?:\s*,?\s*(?:by|from)\s+caydex(?:\s+inc\.?)?)?"
+               r"(?:\s+here)?(?:\s+sees\s+it)?(?:\s*,?\s*here\s+to\s+help)?")
+# The model naming ITSELF: a verb/"as" in front, or "Cay AI here / by Caydex / an AI".
+_INTRO_CORE = (r"(?:(?:(?:i\s*['’]?\s*m|i\s+am|this\s+is|here\s+is|meet|as)\s+cay\s*ai\b"
+               + _INTRO_TAIL + r")"
+               r"|(?:cay\s*ai\b(?=\s*,?\s*(?:here|by\s+caydex|an?\s+(?:ai|artificial\s+intelligence)\b))" + _INTRO_TAIL + r"))")
+_SELF_INTRO = re.compile(
+    r"^\s*" + _INTRO_QUOTES + _INTRO_LEAD + _INTRO_QUOTES + _INTRO_CORE + _INTRO_QUOTES
+    + r"(?:[.!?]+" + _INTRO_QUOTES + r"(?:\s+|$)"          # a whole intro sentence
+    + r"|\s*[,;:]\s*(?:and\s+)?|\s+and\s+)",               # an intro clause
+    re.IGNORECASE,
+)
+
+
+def _strip_self_intro(text: str) -> str:
+    """Drop a leading self-introduction the model added to analysis text. Returns ""
+    when the text was nothing but an introduction (the caller then takes its fallback)."""
+    if not text:
+        return text
+    m = _SELF_INTRO.match(text)
+    if not m:
+        return text
+    rest = re.sub(r"^[\"'”’*_]+\s*", "", text[m.end():].lstrip())
+    first = rest.split(" ", 1)[0]
+    if first.isalpha() and first.islower():   # "margins" → "Margins"; never "iPhone"
+        rest = rest[:1].upper() + rest[1:]
+    logger.warning(f"Stage-B narrative opened with a self-introduction — stripped: {text[:80]!r}")
+    return rest
 
 
 # ── NarrativeJob: a single Stage-B call ───────────────────────────────

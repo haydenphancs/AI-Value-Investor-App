@@ -94,8 +94,8 @@ _NO_ASK_ALLOWED = {"hidden_market_signals_insight"}
 
 
 def test_every_word_cap_leaves_headroom_over_its_prompts_ask():
-    """`_post_process` hard-cuts at `word_cap` and appends '…'. If the prompt asks for
-    'under N words' and the cap is < N, a compliant answer is clipped mid-sentence."""
+    """`_post_process` trims to whole sentences past `word_cap`. If the prompt asks for
+    'under N words' and the cap is < N, a compliant answer loses whole sentences."""
     short = []
     checked = 0
     for job in np_.build_narrative_jobs(PERSONA, "EVIDENCE", _report(3)):
@@ -113,9 +113,119 @@ def test_every_word_cap_leaves_headroom_over_its_prompts_ask():
     assert checked >= 15, f"only {checked} jobs carried a parsable ask — regex drift?"
 
 
-def test_post_process_caps_words_and_marks_the_cut():
-    assert np_._post_process("one two three four five", word_cap=3) == "one two three…"
-    assert np_._post_process("one two three", word_cap=3) == "one two three"
+def _sentences(n: int, words_each: int = 5) -> str:
+    return " ".join(
+        " ".join(f"W{i}x{j}" for j in range(words_each - 1)) + f" end{i}." for i in range(n)
+    )
+
+
+def test_post_process_within_cap_is_untouched():
+    assert np_._post_process("One two three.", word_cap=3) == "One two three."
+    assert np_._post_process("", word_cap=3) == ""
+
+
+def test_post_process_keeps_a_modest_overrun_whole():
+    """RKLB 2026-12-07: a ~100-word Insight was cut at EXACTLY 90 words + '…'. Up to
+    1.5x the cap the whole text is shown."""
+    text = _sentences(4, 5)  # 20 words
+    out = np_._post_process(text, word_cap=14)  # ceiling 21
+    assert out == text and "…" not in out
+
+
+def test_post_process_trims_to_whole_sentences_past_the_ceiling():
+    text = _sentences(6, 5)  # 30 words
+    out = np_._post_process(text, word_cap=10)  # ceiling 15
+    assert out == _sentences(3, 5)
+    assert out.endswith(".") and "…" not in out
+
+
+def test_post_process_keeps_a_long_first_sentence_whole():
+    first = " ".join(f"a{i}" for i in range(25)) + "."
+    out = np_._post_process(first + " Second short one.", word_cap=10)  # ceiling 15
+    assert out == first and "…" not in out
+
+
+def test_post_process_never_splits_on_a_decimal():
+    text = ("Revenue grew 37.9 percent while debt to equity sits at 0.02 and P/S at 33.70 "
+            "for the year. " + "Filler words here now. " * 6).strip()
+    out = np_._post_process(text, word_cap=12)  # ceiling 18
+    assert out == ("Revenue grew 37.9 percent while debt to equity sits at 0.02 and P/S at "
+                   "33.70 for the year.")
+
+
+def test_post_process_runaway_without_any_sentence_end_is_cut_on_a_word():
+    text = " ".join(f"w{i}" for i in range(100))
+    out = np_._post_process(text, word_cap=10)
+    assert out.split() == [f"w{i}" for i in range(30)]
+    assert "…" not in out
+
+
+def test_post_process_first_sentence_beyond_runaway_is_cut_on_a_word():
+    text = " ".join(f"w{i}" for i in range(50)) + ". Tail."
+    out = np_._post_process(text, word_cap=10)
+    assert len(out.split()) == 30 and "…" not in out
+
+
+def test_post_process_closing_quote_counts_as_a_sentence_end():
+    text = 'Management calls it "a record year." ' + "More words follow here. " * 5
+    out = np_._post_process(text.strip(), word_cap=6)  # ceiling 9
+    assert out == 'Management calls it "a record year."'
+
+
+# ── Self-introduction strip (RKLB Future Forecast, 2026-12-07) ────────────────
+
+def test_post_process_strips_the_rklb_self_intro():
+    raw = ("Yes, I'm Cay AI, an AI system by Caydex. Rocket Lab lands in the fast grower "
+           "category, backed by a projected revenue CAGR of 37.9 percent through 2030.")
+    out = np_._post_process(raw, word_cap=90)
+    assert out.startswith("Rocket Lab lands")
+    assert "Cay AI" not in out
+
+
+@pytest.mark.parametrize("intro", [
+    "Yes — I'm Cay AI, an AI system by Caydex.",
+    "I'm Cay AI by Caydex.",
+    "I am Cay AI.",
+    "Sure! I’m Cay AI, here to help.",
+    "This is Cay AI.",
+    "Cay AI here.",
+    "Cay AI by Caydex.",
+])
+def test_post_process_strips_intro_variants(intro):
+    out = np_._post_process(f"{intro} Margins widened to 12%.", word_cap=50)
+    assert out == "Margins widened to 12%."
+
+
+def test_post_process_strips_an_as_cay_ai_clause_only():
+    out = np_._post_process("As Cay AI, margins look stretched at 12%.", word_cap=50)
+    assert out == "Margins look stretched at 12%."
+
+
+@pytest.mark.parametrize("text", [
+    "Caydex data shows margins at 12%. I'm watching cash burn.",
+    "Yes, margins widened to 12% this year.",
+    "Margins widened to 12%. As Cay AI noted, cash burn matters.",
+    "Cayman exposure is small at 2%.",
+])
+def test_post_process_leaves_non_intro_text_alone(text):
+    assert np_._post_process(text, word_cap=50) == text
+
+
+def test_post_process_intro_only_becomes_empty_so_the_job_falls_back():
+    assert np_._post_process("Yes, I'm Cay AI, an AI system by Caydex.", word_cap=50) == ""
+
+
+def test_style_brief_asks_for_digits_and_no_self_intro():
+    brief = np_._STYLE_BRIEF
+    assert "negative numbers in words" not in brief
+    assert "NEVER spell a number out in words" in brief
+    assert "Never introduce yourself" in brief
+
+
+def test_identity_rule_answers_only_when_asked():
+    from app.services.agents.persona_config import IDENTITY_RULE
+    assert "ONLY when the user directly asks" in IDENTITY_RULE
+    assert "never introduce yourself" in IDENTITY_RULE
 
 
 # ── Stage A prompt names every key the assembler reads ────────────────────────
@@ -1148,3 +1258,57 @@ def test_price_lines_never_feed_the_model_a_signed_number():
         line = next(ln for ln in prompt.splitlines() if ln.startswith(head))
         assert not re.search(r"[+\-]\d", line), line
     assert not re.search(r"[+\-]\d", np_.price_action_fact_text(pa))
+
+
+# ── Adversarial-review cases (2026-12-07) ──────────────────────────────────────
+
+@pytest.mark.parametrize("text", [
+    "Apple Inc. earns 38% operating margins because services revenue keeps compounding "
+    "faster than hardware, giving the business a cash engine that funds buybacks and "
+    "dividends every single year without strain.",
+    "Sales in the U.S. rose 12% as the company kept taking share from weaker rivals while "
+    "also expanding gross margin by 200 basis points across every major product line.",
+    "Wait... the stock dropped and then " + "word " * 20 + "end.",
+])
+def test_abbreviations_and_ellipses_are_not_sentence_ends(text):
+    # Under the 3x runaway bound and one real sentence: kept whole, never a fragment.
+    assert np_._post_process(text, word_cap=17) == text.strip()
+
+
+def test_tiny_leading_run_is_extended_to_the_next_sentence_end():
+    text = "Margins rose. " + " ".join(f"w{i}" for i in range(20)) + " end. Tail words here."
+    out = np_._post_process(text, word_cap=10)  # ceiling 15; "Margins rose." is 2 words
+    assert out.startswith("Margins rose. w0") and out.endswith("end.")
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("I'm Cay AI, an AI system by Caydex, and Apple margins are 38%. Next.",
+     "Apple margins are 38%. Next."),
+    ("As Cay AI sees it, margins rose 37.9% this year.", "Margins rose 37.9% this year."),
+    ("Yes, I'm Cay AI, and margins rose 37.9% this year while debt fell.",
+     "Margins rose 37.9% this year while debt fell."),
+    ("Here is Cay AI's read: revenue hit 4.2 billion. Debt is low.",
+     "Revenue hit 4.2 billion. Debt is low."),
+    ("I'm Cay AI by Caydex Inc. and margins are 38%.", "Margins are 38%."),
+    ('"I\'m Cay AI, an AI system by Caydex." Apple margins are 38%.', "Apple margins are 38%."),
+    ("**I'm Cay AI.** Apple margins are 38%.", "Apple margins are 38%."),
+    ("Hi there, Cay AI here. Apple margins are 38%.", "Apple margins are 38%."),
+    ("As Cay AI, iPhone revenue grew 5%.", "iPhone revenue grew 5%."),
+    # Stored DELL report, 2026-12-07 dry run.
+    ("Yes, I am Cay AI, an artificial intelligence system by Caydex. Dell is down 43 percent.",
+     "Dell is down 43 percent."),
+    ("I'm CayAI, an AI model by Caydex. Debt is low.", "Debt is low."),
+])
+def test_self_intro_keeps_the_analysis_and_every_digit(raw, want):
+    assert np_._post_process(raw, word_cap=80) == want
+
+
+def test_self_intro_never_starts_the_result_with_a_number_fragment():
+    out = np_._post_process("As Cay AI sees it, margins rose 37.9% this year.", word_cap=60)
+    assert not out[:1].isdigit() and "37.9%" in out
+
+
+def test_abbreviation_before_a_capitalised_word_is_not_a_sentence_end():
+    text = ("Apple Inc. Services revenue and U.S. Treasury yields both moved as the company "
+            "kept compounding cash flow across every major product line this past year.")
+    assert np_._post_process(text, word_cap=10) == text  # ≤ 3x cap, one sentence: whole

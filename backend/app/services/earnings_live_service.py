@@ -116,7 +116,8 @@ forgotten must never reach it again, or it reads as new on every round.
     tests), SEC at the watch's own cadence (every minute in the company's own windows, both
     while nothing is known of them, every 15 min outside, until a release is read; a report FMP
     completes first is then read late, every 5 min in its windows and 15 outside, for its
-    outlook and link, LATE READS in `earnings_filing_service`, which these walks do not include):
+    outlook and link, LATE READS in `earnings_filing_service`, and one no read reached on its day
+    the next morning, CATCH-UP READS there, neither of which these walks include):
       - a day of after-close reports, today's and the previous trading day's, FMP filling each
         at 08:00 the next morning, each company's window known: 151 FMP calls (106 for today,
         41 for the previous day, 4 for the memo) and 53 SEC reads;
@@ -278,12 +279,13 @@ open (THE MEMO). Never an older day: the sheet refuses its date, and each refres
     One of another version is no row, so that one deploy costs what a restart cost before the
     table: a report of today still pending, or complete with no filing held (read late), has its
     filing read once more while the SEC watch is open (06:00–22:00 ET), and after 22:00 ET it
-    waits for FMP like any other: no figure until FMP fills, no outlook or link at all.
+    waits for FMP like any other: no figure until FMP fills, and no outlook or link before the
+    next morning's catch-up read (CATCH-UP READS in `earnings_filing_service`).
   * A failed read, or a table not there yet, is a WARNING and a retry every
     `_FAILURE_RETRY_SECONDS`, and until then a restart is what it was before this table: a report
     of today still pending, or complete with no filing held (read late), has its filing read again
     while the SEC watch is open (06:00–22:00 ET), and after 22:00 ET it waits for FMP like any
-    other. Code can deploy before the owner
+    other, then for the next morning's catch-up read. Code can deploy before the owner
     applies the migration. `EARNINGS_LIVE_FILINGS_ENABLED` off restores nothing, so that switch
     still takes the figures away.
   * In the first seconds after boot, before the first tick, a card reads what it always did.
@@ -2825,7 +2827,8 @@ class EarningsLiveService:
         report (`_the_report_before`), as the push has it. Nothing on a day EDGAR
         is shut while the market trades (Columbus Day, Veterans Day, the Friday before a Saturday
         holiday): EDGAR keeps the federal calendar, so every read would come back empty until
-        22:00 ET, and the release it files the next business day is never read late."""
+        22:00 ET, and the release it files the next business day is never read late. A record it
+        names that no read reached on its day is read the next morning (`catch_up_filing_keys`)."""
         from app.services.trillion_club.rules import is_federal_business_day
 
         if not is_federal_business_day(day):
@@ -2842,6 +2845,30 @@ class EarningsLiveService:
             if self._reported_shortly_before(key, day):
                 continue
             out.append(key)
+        return out
+
+    def catch_up_filing_keys(self, today: date, symbols: Iterable[str]) -> List[Tuple[str, date]]:
+        """The SEC watch's third list (CATCH-UP READS in `earnings_filing_service`, owner
+        2026-12-07: "Next morning (Recommended)"): `(symbol, day)` for each earlier live day,
+        oldest first, symbols in the given order, whose report FMP completed with no release read
+        that day — `late_filing_symbols(day, …)`, so on a federal business day, complete, not a
+        zero waiting on its filing, not FMP's leftover of a report before it. TOL, added to a
+        watchlist at 22:29 ET on its report day, after EDGAR's day had closed, was never read.
+        A row beside which a LATER row is the report (a stale Friday row FMP filled on Monday) is
+        named too: the read keeps only what was accepted on `day` itself (`accepted_on_day`), so it
+        finds that day's release or nothing, missed, never misread, at three submissions reads at
+        most; leaving it out lost a true Friday report FMP filled only after the weekend (the
+        2026-12-07 review). Nothing before this process has taken back what the table holds
+        (`restore_filings`): a release already read must not be read again only because the table
+        was not yet consulted."""
+        if not self._filings_restored:
+            return []
+        wanted = list(dict.fromkeys(s.upper() for s in symbols))
+        out: List[Tuple[str, date]] = []
+        for day in live_days(today):
+            if day >= today:
+                continue
+            out.extend((symbol, day) for symbol in self.late_filing_symbols(day, wanted))
         return out
 
     def _reported_shortly_before(self, symbol: str, day: date) -> bool:
@@ -3345,6 +3372,7 @@ def live_payload(
     filing_payload = None
     guidance = None
     outlook = None
+    no_outlook = False
     if filing is not None:
         filing_payload = {"url": filing.url, "accepted_at": iso_utc(filing.accepted_at)}
         guidance = filing.guidance
@@ -3353,6 +3381,23 @@ def live_payload(
         if settings.EARNINGS_LIVE_OUTLOOK_TABLE_ENABLED:
             outlook = outlook_payload(symbol, report_day, filing, extras, eps=eps,
                                       revenue=revenue)
+        # The release was read and the sheet has no outlook of it to show, no sentence and no row
+        # (owner 2026-12-07: "A short note (Recommended)"): the sheet says so. Not while a held row
+        # the table could not draw may still be drawn: an unbanded row waits for the record's
+        # actual on its own basis (`outlook_payload`, `no_actual`), so only once the record's
+        # figures are final (`_figures_final`) is a row still undrawn one that never will be (a
+        # GAAP guide beside FMP's adjusted EPS, a guide the confirmed figure puts out of band).
+        # The table switched off: any row held is an outlook, and the note never says otherwise.
+        # Residuals: a row restored from a table without migration 217's columns (applied
+        # 2026-12-03) has lost its rows, and reads as a release with none; so does a release whose
+        # text was never read (SEC refused the exhibit, the verifier raised: `_link_only`), which
+        # FilingFigures cannot tell from a read with nothing verified. "We could confirm" in the
+        # note keeps both true.
+        if settings.EARNINGS_LIVE_OUTLOOK_TABLE_ENABLED:
+            waiting = bool(filing.guidance_rows) and not _figures_final(eps, revenue, preliminary)
+            no_outlook = not guidance and outlook is None and not waiting
+        else:
+            no_outlook = not guidance and not filing.guidance_rows
     return {
         "ticker": symbol.upper(),
         "company_name": company_name,
@@ -3365,11 +3410,20 @@ def live_payload(
         "filing": filing_payload,
         "guidance": guidance,
         "outlook": outlook,
+        "no_outlook": no_outlook,
         "year_ago": year_ago,
         "last_quarters": last_quarters,
         "poll_seconds": poll_seconds,
         "live_label": label,
     }
+
+
+def _figures_final(eps: LiveMetric, revenue: LiveMetric, preliminary: bool) -> bool:
+    """PURE. Are the figures a sheet shows the ones it will keep: FMP's (not the release's own,
+    `preliminary`), and complete (`is_complete`, which counts a figure a guard holds as not in)?
+    Then a guide row the Outlook table could not measure against them never will be
+    (`live_payload`'s "no outlook" flag)."""
+    return not preliminary and is_complete(eps, revenue)
 
 
 # ── The Outlook table (plan C2/C3, owner 2026-12-03) ────────────────
@@ -3577,6 +3631,13 @@ async def run_earnings_live_loop(
     )
 
 
+def _outlook_and_link_only(figures: FilingFigures) -> FilingFigures:
+    """PURE. `figures` less every figure of the report itself (a late or a catch-up read): its
+    outlook, its guide rows and its link stay."""
+    return replace(figures, revenue=None, eps_adjusted=None, eps_gaap=None,
+                   revenue_rounding=None, eps_rounding=None)
+
+
 async def earnings_filing_tick(
     now: datetime,
     *,
@@ -3586,11 +3647,15 @@ async def earnings_filing_tick(
 ) -> Dict[str, int]:
     """One SEC round over the watched reports still pending today, from the records the FMP tick
     folded, then over the ones FMP completed before their release was read (`late_filing_symbols`,
-    read for the outlook and the link). Each verified figure goes straight into its record, then
-    into `earnings_filing_cache`, and nothing here sends a push: the next FMP tick does. Every
-    dependency is injectable, the table through `get_supabase`, so the suite never reaches a
-    network."""
-    from app.services.earnings_filing_service import get_earnings_filing_watcher
+    read for the outlook and the link), and last over an earlier day's reports no read reached on
+    their day (`catch_up_filing_keys`, CATCH-UP READS in `earnings_filing_service`). Each verified
+    figure goes straight into its record, then into `earnings_filing_cache`, and nothing here sends
+    a push: the next FMP tick does. Every dependency is injectable, the table through
+    `get_supabase`, so the suite never reaches a network."""
+    from app.services.earnings_filing_service import (
+        get_earnings_filing_watcher,
+        poll_interval_seconds,
+    )
 
     started = time.monotonic()
     service = get_earnings_live_service()
@@ -3602,12 +3667,18 @@ async def earnings_filing_tick(
     pending_today = service.pending_symbols(today, watched)
     late_today = (service.late_filing_symbols(today, watched)
                   if settings.EARNINGS_LIVE_LATE_READS_ENABLED else [])
+    # CATCH-UP READS: only inside EDGAR's day (06:00-22:00 ET on a weekday), the same hours every
+    # other read keeps; the round reads one at most, last, and only when it is calm.
+    catch_up = (service.catch_up_filing_keys(today, watched)
+                if (settings.EARNINGS_LIVE_LATE_READS_ENABLED
+                    and settings.EARNINGS_LIVE_CATCH_UP_READS_ENABLED
+                    and poll_interval_seconds(n) is not None) else [])
     stats = {"watched": len(watched), "pending": len(pending_today), "late": len(late_today),
              "filings": 0}
     watcher = get_earnings_filing_watcher()
     # A round for a prior read alone runs inside the watch's hours only (06:00-22:00 ET): after
     # them it would read SEC and the model for a tag. `_maybe_read_prior` checks the hours too.
-    prior_only = not pending_today and not late_today
+    prior_only = not pending_today and not late_today and not catch_up
     if ((prior_only and (not watcher.has_prior_waiting(today)
                          or n.hour >= EARNINGS_LIVE_END_HOUR_ET))
             or n.hour < EARNINGS_LIVE_START_HOUR_ET):
@@ -3625,8 +3696,7 @@ async def earnings_filing_tick(
             # Read for its outlook and its link alone: FMP's figures are confirmed and already
             # told, and a release figure beside them can only move a verdict a push stated (the
             # guards may rank it first) and hold the report "preliminary" for good.
-            figures = replace(figures, revenue=None, eps_adjusted=None, eps_gaap=None,
-                              revenue_rounding=None, eps_rounding=None)
+            figures = _outlook_and_link_only(figures)
         service.absorb_filing(symbol, today, figures, at,
                               born_pending=not late and symbol not in late_set)
         await service.keep_filing(symbol, today, at)
@@ -3638,9 +3708,21 @@ async def earnings_filing_tick(
         if figures_at is not None:
             await service.keep_filing(symbol, day, figures_at)
 
+    async def _caught_up(symbol: str, day: date, figures: FilingFigures) -> None:
+        # An earlier day's release, read for its outlook and its link ALONE, always: FMP completed
+        # that report, and a release figure on it could only make a landing, and so a push, a day
+        # late (owner 2026-12-07: no push).
+        at = now + timedelta(seconds=time.monotonic() - started)
+        service.absorb_filing(symbol, day, _outlook_and_link_only(figures), at,
+                              born_pending=False)
+        await service.keep_filing(symbol, day, at)
+
     watcher.prune(live_days(today))
+    # The catch-up arguments only when there is one, so every round without is the call it was.
+    extra: Dict[str, Any] = ({"catch_up": catch_up, "on_catch_up": _caught_up}
+                             if catch_up else {})
     found = await watcher.run_once(now, pending_today, today, sec=sec, gemini=gemini,
-                                   on_figures=_absorb, late=late_today, on_prior=_prior)
+                                   on_figures=_absorb, late=late_today, on_prior=_prior, **extra)
     stats["filings"] = len(found)
     return stats
 

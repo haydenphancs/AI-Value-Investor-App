@@ -30,7 +30,7 @@ PREV = date(2026, 10, 28)
 EXPECTED_KEYS = {
     "ticker", "company_name", "report_date", "status", "checked_at", "preliminary", "eps",
     "revenue", "filing", "guidance", "year_ago", "last_quarters", "poll_seconds", "live_label",
-    "outlook",
+    "outlook", "no_outlook",
 }
 METRIC_KEYS = {"estimate", "actual", "surprise_pct", "source", "basis", "checking"}
 
@@ -105,6 +105,24 @@ def test_a_filing_figure_shows_preliminary_with_its_link(client):
     assert body["preliminary"] is True
     assert body["filing"]["url"] == "https://www.sec.gov/idx"
     assert body["guidance"].startswith("Fourth-quarter")
+    assert body["no_outlook"] is False, "a guide sentence is an outlook"
+
+
+def test_a_read_release_with_no_outlook_says_so_on_the_wire(client):
+    """TOL's case (2026-12-07): the release was read (its link is on the sheet) and holds no
+    revenue or EPS outlook. The server says so (`no_outlook`), so the app draws its short note
+    instead of an Outlook block that silently is not there."""
+    live = els.get_earnings_live_service()
+    at = datetime(2026, 10, 29, 16, 3, tzinfo=ET).astimezone(timezone.utc)
+    live.observe_rows(REPORT, [_row("INTC", REPORT)], at)
+    live.absorb_filing("INTC", REPORT, FilingFigures(
+        accession="0000050863-26-000123", accepted_at=at, url="https://www.sec.gov/idx",
+        revenue=17.1e9), at)
+    body = client.get("/api/v1/tracking/earnings/INTC/live?report_date=2026-10-29").json()
+    assert set(body) == EXPECTED_KEYS
+    assert body["filing"]["url"] == "https://www.sec.gov/idx"
+    assert body["guidance"] is None and body["outlook"] is None
+    assert body["no_outlook"] is True
 
 
 def test_without_a_date_the_previous_trading_days_report_is_chosen_when_today_has_none(client):
@@ -555,6 +573,7 @@ def test_live_off_answers_estimates_only(live_off, monkeypatch, extras_calls, fi
     body = resp.json()
     assert set(body) == EXPECTED_KEYS
     assert (body["status"], body["report_date"]) == ("upcoming", "2026-10-29")
+    assert body["no_outlook"] is False, "no release read, so nothing to say about its outlook"
     assert body["company_name"] == "Intel Corporation"
     assert body["eps"] == _estimate_only(0.41) and body["revenue"] == _estimate_only(16.6e9)
     assert body["poll_seconds"] is None and body["preliminary"] is False
@@ -808,6 +827,7 @@ def test_a_cold_calendar_failure_is_unknown_not_none(client, monkeypatch, extras
     body = resp.json()
     assert set(body) == EXPECTED_KEYS
     assert (body["status"], body["report_date"], body["poll_seconds"]) == ("upcoming", day, 30)
+    assert body["no_outlook"] is False
     assert body["eps"] == _estimate_only(None) and body["revenue"] == _estimate_only(None)
     assert body["year_ago"] is None and body["last_quarters"] == []
     assert extras_calls == [], "no history fan-out during an outage"

@@ -616,6 +616,39 @@ enum AppAlert: Identifiable {
         }
     }
 
+    /// The upcoming card's sentence without its date ("LULU reports earnings after market
+    /// close. Rev Est: $2.3B · EPS Est: $1.01"): the date badge beside it already says "8 DEC"
+    /// (owner, 2026-12-07). Nil on every other status. The detail screen keeps the date
+    /// (`earningsDescription`), having no badge.
+    static func earningsUpcomingCardText(_ data: EarningsData) -> String? {
+        guard data.status == .upcoming else { return nil }
+        var pieces: [String] = ["\(data.ticker) reports earnings"]
+        if let timing = data.reportTime { pieces.append(timing.displayText) }
+        var sentence = pieces.joined(separator: " ") + "."
+        // The estimates on a line of their own, so "Rev Est" never starts mid-line and both
+        // estimates read together (owner, 2026-12-07).
+        if !data.consensus.isEmpty { sentence += "\n\(data.consensus)" }
+        return sentence
+    }
+
+    /// The card's lead while `EarningsResultsGrid` draws its results ("MRVL reported DEC 1."),
+    /// nil while the card keeps its whole sentence: before any figure is in or held, and on any
+    /// status with no results to draw. The sentence (`earningsDescription`) still serves the
+    /// detail screen; this only shortens the card, the grid saying the rest.
+    static func earningsCardLead(_ data: EarningsData) -> String? {
+        guard data.hasResults || data.epsChecking || data.revenueChecking else { return nil }
+        let dateText = (!data.formattedMonth.isEmpty && data.day > 0)
+            ? "\(data.formattedMonth) \(data.formattedDay)" : ""
+        switch data.status {
+        case .live:
+            return "\(data.ticker) is reporting."
+        case .reported, .awaiting:
+            return dateText.isEmpty ? "\(data.ticker) reported." : "\(data.ticker) reported \(dateText)."
+        case .upcoming, .notScheduled:
+            return nil
+        }
+    }
+
     /// "Revenue $17.1B vs $16.6B est · EPS $0.44 vs $0.41 est". A metric not out yet says so, a
     /// held one says it is being confirmed (the push's own words), and a metric nothing is
     /// coming for says nothing: a finished report with no consensus for it (`is_complete`).

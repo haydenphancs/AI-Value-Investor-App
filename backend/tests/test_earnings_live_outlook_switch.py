@@ -149,6 +149,9 @@ async def test_off_the_filing_tick_runs_no_round_for_a_prior_alone(monkeypatch):
         def late_filing_symbols(self, day, watched):
             return []
 
+        def catch_up_filing_keys(self, today, watched):
+            return []
+
     monkeypatch.setattr(els, "get_earnings_live_service", lambda: _Service())
     monkeypatch.setattr(efs, "get_earnings_filing_watcher", lambda: _Watcher())
     stats = await els.earnings_filing_tick(_LATER, watched=["CRM"])

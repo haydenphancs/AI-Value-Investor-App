@@ -14479,12 +14479,13 @@ async def test_a_version_move_reads_a_pending_filing_while_the_watch_is_open(liv
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hour, minute", [(22, 0), (22, 30), (23, 59)],
                          ids=["the_close", "an_evening_deploy", "before_midnight"])
-async def test_a_version_move_after_the_watch_closes_leaves_a_pending_report_to_fmp(live, cache,
-                                                                                    hour, minute):
+async def test_a_version_move_after_the_watch_closes_waits_for_fmp_then_is_caught_up(
+        live, cache, hour, minute):
     """EDGAR takes nothing after 22:00 ET, so the watch has stopped, and by the morning the report
-    is a day before today, off the watch for good. It reads as still to come (LIVE until midnight
-    ET) and then as results not in, never as the row the move refused, and
-    FMP's fill brings the figures back but not the outlook or the link."""
+    is a day before today, off the same-day watch. It reads as still to come (LIVE until midnight
+    ET) and then as results not in, never as the row the move refused. FMP's fill brings the
+    figures back, and the next tick's CATCH-UP READ (owner 2026-12-07) the outlook and the link:
+    FMP's figures stay the record, and the row it keeps holds none."""
     cache.hold(_kept_by_an_older_verifier())
     sec = _SEC(filings={_CIKS["INTC"]: [_8K]})
     gem = _Gemini()
@@ -14504,6 +14505,20 @@ async def test_a_version_move_after_the_watch_closes_leaves_a_pending_report_to_
     assert snap.status == els.STATUS_REPORTED
     assert (snap.eps.actual, snap.revenue.actual, snap.filing) == (0.46, 17.2e9, None)
     assert (sec.calls, gem.calls) == ([], 0)
+
+    caught = morning + timedelta(minutes=1)
+    fmps = [(s.symbol, s.day) for s in live.landed_snapshots(caught)]
+    assert fmps == [("INTC", REPORT)], "FMP's fill is the landing (its push)"
+    await els.earnings_filing_tick(caught, watched=["INTC"], sec=sec, gemini=gem)
+    assert [c.split(":")[0] for c in sec.calls] == ["sub", "doc", "doc"] and gem.calls == 1
+    snap = live.snapshot("INTC", REPORT, caught)
+    assert (snap.eps.actual, snap.revenue.actual) == (0.46, 17.2e9)
+    assert snap.filing is not None and snap.filing.url and not snap.filing.has_figures
+    row = cache.rows[("INTC", REPORT.isoformat())]
+    assert row["verifier_version"] == efs.FILING_VERIFIER_VERSION
+    assert (row["revenue"], row["eps_adjusted"], row["eps_gaap"]) == (None, None, None)
+    assert [(s.symbol, s.day) for s in live.landed_snapshots(caught)] == fmps, (
+        "the catch-up makes no landing of its own")
 
 
 @pytest.mark.asyncio
@@ -15604,3 +15619,474 @@ async def test_a_failed_whole_read_keeps_the_cut_so_a_twin_still_waits(watcher, 
     assert watcher._watch[("INTCB", REPORT)].cut_on == ACC
     (line,) = [r.getMessage() for r in caplog.records if "result=late_wait" in r.getMessage()]
     assert "sym=INTCB" in line and ACC in line
+
+
+# ── CATCH-UP READS (owner, 2026-12-07: "Next morning (Recommended)") ────────────────────────────
+# TOL filed its 8-K at 16:39 ET on 2026-12-07; the owner added TOL to a watchlist at 22:29 ET,
+# after EDGAR's day had closed, so its late read never ran, and from the next morning the watch
+# asked about that day's reports no more: no outlook, no "View the filing", for good. Now an
+# earlier day's report FMP completed with no release read on its day is read once the next
+# weekday from 06:00 ET, last in a calm round, for its outlook and its link alone.
+
+_NEXT = date(2026, 10, 30)                       # the Friday after REPORT, a Thursday
+_MONDAY = date(2026, 11, 2)
+
+
+def _at(day: date, hour: int, minute: int = 0) -> datetime:
+    return datetime(day.year, day.month, day.day, hour, minute, tzinfo=ET).astimezone(timezone.utc)
+
+
+def _complete(symbol: str, day: date = REPORT) -> dict:
+    return dict(_pending(symbol), date=day.isoformat(), lastUpdated=day.isoformat(),
+                epsActual=0.46, revenueActual=17.2e9)
+
+
+def _filed_on(day: date, hour: int, minute: int = 0, acc: str = ACC) -> dict:
+    return dict(_8K, accessionNumber=acc, filingDate=day.isoformat(),
+                acceptanceDateTime=_sec_stamp(day, hour, minute))
+
+
+def _caught(into: List[Tuple[str, date]]):
+    async def _deliver(symbol, day, figures):
+        into.append((symbol, day))
+    return _deliver
+
+
+async def _filing_tick(at: datetime, sec: _SEC, gem: _Gemini, clock: _Clock,
+                       watched: Tuple[str, ...] = ("INTC",)) -> Dict[str, int]:
+    """One filing tick at `at`, the watcher's clock moved to the same instant."""
+    clock.at = 1_000_000.0 + (at - _at(REPORT, 0)).total_seconds()
+    return await els.earnings_filing_tick(at, watched=list(watched), sec=sec, gemini=gem)
+
+
+@pytest.mark.asyncio
+async def test_a_report_added_after_edgar_closed_is_caught_up_the_next_morning(
+        live, watcher, cache, clock, caplog):
+    """The TOL case, whole: nothing read that night (EDGAR's day is over), nothing before 06:00 ET,
+    then ONE read at 06:00 ET: its outlook and its link on the sheet, FMP's figures untouched, no
+    landing (so no push), the release in the table, and never read again, a deploy included."""
+    sec = _SEC(filings={_CIKS["INTC"]: [_8K]})
+    gem = _Gemini()
+    night = _at(REPORT, 22, 35)
+    live.observe_rows(REPORT, [_complete("INTC")], night, fetched=True)
+    with caplog.at_level(logging.INFO, logger=efs.__name__):
+        assert await _filing_tick(night, sec, gem, clock) == {
+            "watched": 1, "pending": 0, "late": 1, "filings": 0}
+        assert (sec.calls, gem.calls) == ([], 0), "EDGAR's day is over: nothing read that night"
+        assert await _filing_tick(_at(_NEXT, 5, 59), sec, gem, clock) == {
+            "watched": 1, "pending": 0, "late": 0, "filings": 0}
+        assert (sec.calls, gem.calls) == ([], 0), "nothing before 06:00 ET"
+        assert live.snapshot("INTC", REPORT, _at(_NEXT, 5, 59)).filing is None
+
+        morning = _at(_NEXT, 6, 0)
+        assert await _filing_tick(morning, sec, gem, clock) == {
+            "watched": 1, "pending": 0, "late": 0, "filings": 0}
+    assert [c.split(":")[0] for c in sec.calls] == ["sub", "doc", "doc"] and gem.calls == 1
+    snap = live.snapshot("INTC", REPORT, morning)
+    assert (snap.eps.actual, snap.eps.source) == (0.46, els.SOURCE_FMP)
+    assert (snap.revenue.actual, snap.revenue.source) == (17.2e9, els.SOURCE_FMP)
+    assert snap.filing is not None and snap.filing.guidance and snap.preliminary is False
+    assert not snap.filing.has_figures, "an outlook and a link alone: FMP's figures are the record"
+    assert live.landed_snapshots(morning) == [], "no landing, so no push"
+    assert "INTC" not in watcher._habits, "a day that is over teaches no release window"
+    row = cache.rows[("INTC", REPORT.isoformat())]
+    assert row["verifier_version"] == efs.FILING_VERIFIER_VERSION
+    assert (row["revenue"], row["eps_adjusted"], row["eps_gaap"]) == (None, None, None)
+    messages = [r.getMessage() for r in caplog.records]
+    assert len([m for m in messages if "result=catch_up:" in m and "sym=INTC" in m]) == 1
+    assert len([m for m in messages if "result=catch_up_found" in m]) == 1
+
+    calls = list(sec.calls)
+    for minute in (1, 15, 360):
+        await _filing_tick(morning + timedelta(minutes=minute), sec, gem, clock)
+    assert sec.calls == calls and gem.calls == 1, "read once, never again"
+
+    _deploy(live, watcher)
+    later = _at(_NEXT, 13)
+    live.observe_rows(REPORT, [_complete("INTC")], later, fetched=True)
+    await _filing_tick(later, sec, gem, clock)
+    assert sec.calls == calls and gem.calls == 1, "restored from the table, not read again"
+    assert live.snapshot("INTC", REPORT, later).filing is not None
+
+
+@pytest.mark.asyncio
+async def test_a_catch_up_that_finds_no_release_is_read_three_times_then_given_up(
+        live, cache, clock, caplog):
+    """No release of that day (a company that furnished none, or filed it the next morning):
+    a read at 06:00, then one every 15 min, three in all, then never again that process."""
+    sec = _SEC()
+    gem = _Gemini()
+    live.observe_rows(REPORT, [_complete("INTC")], _at(REPORT, 22, 35), fetched=True)
+    read_at = []
+    with caplog.at_level(logging.INFO, logger=efs.__name__):
+        for minute in (0, 5, 15, 20, 30, 45, 60, 240):
+            before = len(sec.calls)
+            await _filing_tick(_at(_NEXT, 6) + timedelta(minutes=minute), sec, gem, clock)
+            if len(sec.calls) > before:
+                read_at.append(minute)
+    assert read_at == [0, 15, 30]
+    assert sec.calls == [f"sub:{_CIKS['INTC']}"] * 3 and gem.calls == 0
+    gave_up = [r.getMessage() for r in caplog.records if "result=catch_up_gave_up" in r.getMessage()]
+    assert len(gave_up) == 1 and "reads=3" in gave_up[0]
+    assert "no release accepted on that day found" in gave_up[0]
+    assert "failed=0" in gave_up[0] and "errored=0" in gave_up[0]
+    assert live.snapshot("INTC", REPORT, _at(_NEXT, 10)).filing is None
+
+
+@pytest.mark.asyncio
+async def test_a_catch_up_reads_only_a_release_accepted_on_the_reports_own_day(live, cache, clock):
+    """`find_results_filings` reaches two trading days past the report's date; a day that is over
+    takes only what was accepted on it (`accepted_on_day`), so the next morning's 8-K (another
+    row's report) never answers for it. Missed, never misread."""
+    sec = _SEC(filings={_CIKS["INTC"]: [_filed_on(_NEXT, 7, 0)]})
+    gem = _Gemini()
+    live.observe_rows(REPORT, [_complete("INTC")], _at(REPORT, 22, 35), fetched=True)
+    await _filing_tick(_at(_NEXT, 8), sec, gem, clock)
+    assert sec.calls == [f"sub:{_CIKS['INTC']}"] and gem.calls == 0
+    assert live.snapshot("INTC", REPORT, _at(_NEXT, 8)).filing is None
+
+
+def test_accepted_on_day_reads_the_et_calendar():
+    evening = efs.ResultsFiling(ACC, date(2026, 10, 30), _at(REPORT, 23, 30), "x.htm")
+    assert efs.accepted_on_day(evening, REPORT), "an evening filing dated the next business day"
+    assert not efs.accepted_on_day(evening, _NEXT)
+    undated = efs.ResultsFiling(ACC, REPORT, None, "x.htm")
+    assert efs.accepted_on_day(undated, REPORT) and not efs.accepted_on_day(undated, _NEXT)
+
+
+@pytest.mark.asyncio
+async def test_a_friday_report_is_caught_up_on_monday_and_never_at_the_weekend(live, cache,
+                                                                               clock):
+    sec = _SEC(filings={_CIKS["INTC"]: [_filed_on(_NEXT, 16, 2)]})
+    gem = _Gemini()
+    live.observe_rows(_NEXT, [_complete("INTC", _NEXT)], _at(_NEXT, 22, 30), fetched=True)
+    for at in (_at(_NEXT, 22, 30), _at(date(2026, 10, 31), 10), _at(date(2026, 11, 1), 12)):
+        await _filing_tick(at, sec, gem, clock)
+    assert (sec.calls, gem.calls) == ([], 0), "EDGAR keeps no weekend"
+    await _filing_tick(_at(_MONDAY, 6), sec, gem, clock)
+    assert [c.split(":")[0] for c in sec.calls] == ["sub", "doc", "doc"] and gem.calls == 1
+    assert live.snapshot("INTC", _NEXT, _at(_MONDAY, 6)).filing is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch", ["EARNINGS_LIVE_CATCH_UP_READS_ENABLED",
+                                    "EARNINGS_LIVE_LATE_READS_ENABLED"])
+async def test_either_switch_off_leaves_an_earlier_days_release_unread(live, cache, clock,
+                                                                       monkeypatch, switch):
+    monkeypatch.setattr(settings, switch, False)
+    sec = _SEC(filings={_CIKS["INTC"]: [_8K]})
+    gem = _Gemini()
+    live.observe_rows(REPORT, [_complete("INTC")], _at(REPORT, 22, 35), fetched=True)
+    for minute in (0, 15, 60):
+        await _filing_tick(_at(_NEXT, 6) + timedelta(minutes=minute), sec, gem, clock)
+    assert (sec.calls, gem.calls) == ([], 0)
+
+
+@pytest.mark.asyncio
+async def test_a_catch_up_never_takes_a_slot_a_waiting_ticker_holds(watcher, monkeypatch, clock):
+    monkeypatch.setattr(settings, "EARNINGS_LIVE_SEC_MAX_SYMBOLS", 1)
+    sec = _SEC(filings={_CIKS["INTC"]: [_8K]})
+    got: List[Tuple[str, date]] = []
+    await watcher.run_once(_at(_NEXT, 12), ["AAPL"], _NEXT, sec=sec, gemini=_Gemini(),
+                           cik_map=_CIKS, sleep=_no_sleep, catch_up=[("INTC", REPORT)],
+                           on_catch_up=_caught(got))
+    assert _subs(sec) == [f"sub:{_CIKS['AAPL']}"] and got == []
+
+
+@pytest.mark.asyncio
+async def test_a_catch_up_waits_for_a_round_that_asked_the_model_nothing(watcher, clock):
+    """A waiting ticker's release read this round: the catch-up waits for the next round, and goes
+    then, the waiting one's watch over."""
+    aapl = _filed_on(_NEXT, 11, 0, acc="0000320193-26-000001")
+    sec = _SEC(filings={_CIKS["INTC"]: [_8K], _CIKS["AAPL"]: [aapl]})
+    gem = _Gemini()
+    got: List[Tuple[str, date]] = []
+    found = await watcher.run_once(_at(_NEXT, 12), ["AAPL"], _NEXT, sec=sec, gemini=gem,
+                                   cik_map=_CIKS, sleep=_no_sleep, catch_up=[("INTC", REPORT)],
+                                   on_catch_up=_caught(got))
+    assert set(found) == {"AAPL"} and gem.calls == 1 and got == []
+    assert f"sub:{_CIKS['INTC']}" not in sec.calls
+    clock.at += 60
+    found = await watcher.run_once(_at(_NEXT, 12, 1), ["AAPL"], _NEXT, sec=sec, gemini=gem,
+                                   cik_map=_CIKS, sleep=_no_sleep, catch_up=[("INTC", REPORT)],
+                                   on_catch_up=_caught(got))
+    assert found == {} and got == [("INTC", REPORT)] and gem.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_a_catch_up_never_runs_while_a_waiting_ticker_reads_at_the_fast_cadence(watcher,
+                                                                                       clock):
+    sec = _SEC(filings={_CIKS["INTC"]: [_8K]})
+    got: List[Tuple[str, date]] = []
+    await watcher.run_once(_at(_NEXT, 16, 3), ["AAPL"], _NEXT, sec=sec, gemini=_Gemini(),
+                           cik_map=_CIKS, sleep=_no_sleep, catch_up=[("INTC", REPORT)],
+                           on_catch_up=_caught(got))
+    assert _subs(sec) == [f"sub:{_CIKS['AAPL']}"] and got == [], "busy: the catch-up waits"
+
+
+@pytest.mark.asyncio
+async def test_a_catch_up_is_never_read_after_22_or_at_a_weekend(watcher, clock):
+    sec = _SEC(filings={_CIKS["INTC"]: [_8K]})
+    for at, day in ((_at(_NEXT, 22, 0), _NEXT), (_at(date(2026, 10, 31), 12), date(2026, 10, 31))):
+        await watcher.run_once(at, [], day, sec=sec, cik_map=_CIKS, sleep=_no_sleep,
+                               catch_up=[("INTC", REPORT)])
+    assert sec.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_catch_up_on_foreign_forms_is_read_once_and_never_again(watcher, clock):
+    sec = _SEC(filings={_ASML_CIK: [_6K]})
+    for minute in range(0, 90, 15):
+        clock.at = 1_000_000.0 + minute * 60
+        await watcher.run_once(_at(_NEXT, 6) + timedelta(minutes=minute), [], _NEXT, sec=sec,
+                               cik_map=_FOREIGN_CIKS, sleep=_no_sleep,
+                               catch_up=[("ASML", REPORT)])
+    assert sec.calls == [f"sub:{_ASML_CIK}"]
+
+
+@pytest.mark.asyncio
+async def test_a_catch_up_with_no_cik_reads_nothing(watcher, clock, caplog):
+    sec = _SEC()
+    with caplog.at_level(logging.INFO, logger=efs.__name__):
+        for minute in (0, 15):
+            clock.at = 1_000_000.0 + minute * 60
+            await watcher.run_once(_at(_NEXT, 6) + timedelta(minutes=minute), [], _NEXT, sec=sec,
+                                   cik_map=_CIKS, sleep=_no_sleep, catch_up=[("ZZZZ", REPORT)])
+    assert sec.calls == []
+    assert len([r for r in caplog.records if "result=catch_up_no_cik" in r.getMessage()]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_throttled_catch_up_parks_the_watcher_and_spends_no_read(watcher, clock):
+    sec = _SEC(filings={_CIKS["INTC"]: [_8K]}, throttle_on=_CIKS["INTC"])
+    await watcher.run_once(_at(_NEXT, 6), [], _NEXT, sec=sec, cik_map=_CIKS, sleep=_no_sleep,
+                           catch_up=[("INTC", REPORT)])
+    assert sec.calls == [f"sub:{_CIKS['INTC']}"]
+    assert watcher._watch[("INTC", REPORT)].catch_up_reads == 0
+    assert watcher._parked_until > clock.at
+
+
+@pytest.mark.asyncio
+async def test_a_row_beside_a_later_report_is_caught_up_for_its_own_days_release_alone(live,
+                                                                                    cache, clock):
+    """A Friday row FMP filled on Monday, beside a Monday row: the service cannot tell whether it is
+    a stale row (its report is Monday's) or the true report FMP filled after the weekend, so it is
+    caught up either way (the 2026-12-07 review: leaving it out lost the true report's release).
+    The read keeps only what was accepted on Friday, so the stale row reads nothing of Monday's
+    release: missed, never misread."""
+    def _friday_filled_on_monday(svc):
+        svc.observe_rows(_NEXT, [dict(_pending("INTC"), date=_NEXT.isoformat())], _at(_NEXT, 15))
+        svc.observe_rows(_MONDAY, [_complete("INTC", _MONDAY)], _at(_MONDAY, 7))
+        svc.observe_rows(_NEXT, [_complete("INTC", _NEXT)], _at(_MONDAY, 8), fetched=True)
+
+    _friday_filled_on_monday(live)
+    await live.restore_filings(_at(_MONDAY, 8))
+    assert live.catch_up_filing_keys(_MONDAY, ["INTC"]) == [("INTC", _NEXT)]
+
+    # The true Friday report: its release, accepted Friday 16:39 ET, is read for Friday's sheet.
+    sec = _SEC(filings={_CIKS["INTC"]: [_filed_on(_NEXT, 16, 39)]})
+    gem = _Gemini()
+    await _filing_tick(_at(_MONDAY, 8, 1), sec, gem, clock)
+    assert gem.calls == 1
+    assert live.snapshot("INTC", _NEXT, _at(_MONDAY, 8, 2)).filing is not None
+
+
+@pytest.mark.asyncio
+async def test_a_stale_rows_catch_up_never_takes_the_later_reports_release(live, cache, clock):
+    """The stale case: Monday's release (accepted Monday 07:00 ET) is Monday's, never Friday's."""
+    live.observe_rows(_NEXT, [dict(_pending("INTC"), date=_NEXT.isoformat())], _at(_NEXT, 15))
+    live.observe_rows(_MONDAY, [_complete("INTC", _MONDAY)], _at(_MONDAY, 7, 30))
+    live.observe_rows(_NEXT, [_complete("INTC", _NEXT)], _at(_MONDAY, 8), fetched=True)
+    sec = _SEC(filings={_CIKS["INTC"]: [_filed_on(_MONDAY, 7, 0)]})
+    gem = _Gemini()
+    for minute in (1, 16, 31, 46):
+        await _filing_tick(_at(_MONDAY, 8, minute), sec, gem, clock, watched=("INTC",))
+    assert live.snapshot("INTC", _NEXT, _at(_MONDAY, 9)).filing is None, "never misread"
+    friday = efs.get_earnings_filing_watcher()._watch.get(("INTC", _NEXT))
+    assert friday is not None and friday.catch_up_over and friday.catch_up_reads == 3
+
+
+@pytest.mark.asyncio
+async def test_no_catch_up_before_the_table_is_taken_back(live):
+    """A release an earlier process read is in the table: nothing is caught up before it is
+    consulted, or a restart would pay to read it again."""
+    live.observe_rows(REPORT, [_complete("INTC")], _at(REPORT, 22, 35), fetched=True)
+    assert live.catch_up_filing_keys(_NEXT, ["INTC"]) == []
+    await live.restore_filings(_at(_NEXT, 6))
+    assert live.catch_up_filing_keys(_NEXT, ["INTC"]) == [("INTC", REPORT)]
+    assert live.catch_up_filing_keys(REPORT, ["INTC"]) == [], "today's is a LATE read's"
+
+
+@pytest.mark.asyncio
+async def test_a_catch_up_never_reads_a_report_of_today(watcher, clock):
+    """Today's report is the same-day watch's (waiting or late), never a catch-up's, whatever list
+    the watcher is handed."""
+    sec = _SEC(filings={_CIKS["INTC"]: [_filed_on(_NEXT, 7, 0)]})
+    for day in (_NEXT, date(2026, 11, 2)):
+        await watcher.run_once(_at(_NEXT, 12), [], _NEXT, sec=sec, cik_map=_CIKS,
+                               sleep=_no_sleep, catch_up=[("INTC", day)])
+    assert sec.calls == []
+
+
+class _OutageSEC(_SEC):
+    """SEC answering 503 to its next `outages` submissions reads, then serving again."""
+
+    def __init__(self, outages: int, **kw):
+        super().__init__(**kw)
+        self.outages = outages
+
+    async def get_submissions(self, cik):
+        if self.outages > 0:
+            self.outages -= 1
+            self.calls.append(f"sub:{cik}")
+            raise SECUnavailableException("SEC 503", status_code=503)
+        return await super().get_submissions(cik)
+
+
+@pytest.mark.asyncio
+async def test_an_sec_outage_spends_no_catch_up_read(live, cache, clock, caplog):
+    """The 2026-12-07 review: three 503s used to spend the three reads and give the report up,
+    logged as "no release of that day found". An outage says nothing about the release (the
+    same-day watch spends no attempt on one either): the read is given back, the report rests
+    15 min, and the release is read once SEC answers."""
+    sec = _OutageSEC(4, filings={_CIKS["INTC"]: [_8K]})
+    gem = _Gemini()
+    live.observe_rows(REPORT, [_complete("INTC")], _at(REPORT, 22, 35), fetched=True)
+    read_at = []
+    with caplog.at_level(logging.INFO, logger=efs.__name__):
+        for minute in (0, 5, 10, 15, 20, 30, 45, 50, 60, 75):
+            before = len(sec.calls)
+            await _filing_tick(_at(_NEXT, 6) + timedelta(minutes=minute), sec, gem, clock)
+            if len(sec.calls) > before:
+                read_at.append(minute)
+    assert read_at == [0, 15, 30, 45, 60], "a read every 15 min through the outage, none between"
+    assert [c.split(":")[0] for c in sec.calls] == ["sub"] * 5 + ["doc", "doc"]
+    assert gem.calls == 1
+    assert live.snapshot("INTC", REPORT, _at(_NEXT, 7, 1)).filing is not None
+    messages = [r.getMessage() for r in caplog.records]
+    assert sum("result=catch_up_unavailable" in m for m in messages) == 4
+    assert not any("result=catch_up_gave_up" in m for m in messages)
+    assert sum("result=catch_up_found" in m and "reads=1" in m for m in messages) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_release_whose_read_fails_rests_on_its_own_ladder_and_says_so(live, cache, clock,
+                                                                             caplog):
+    """The release is found and the model fails on it: that read is not one of the catch-up's
+    three (the filing's own ladder bounds it), it rests at least 15 min, and a release that is
+    never read is given up as found-and-unread, never as "no release of that day found"."""
+    sec = _SEC(filings={_CIKS["INTC"]: [_8K]})
+    gem = _Gemini(fail=2)
+    live.observe_rows(REPORT, [_complete("INTC")], _at(REPORT, 22, 35), fetched=True)
+    asked_at = []
+    with caplog.at_level(logging.INFO, logger=efs.__name__):
+        for minute in range(0, 31):
+            before = gem.calls
+            await _filing_tick(_at(_NEXT, 6) + timedelta(minutes=minute), sec, gem, clock)
+            if gem.calls > before:
+                asked_at.append(minute)
+    assert asked_at == [0, 15, 30], "the ladder's 60 s and 120 s gaps rest 15 min on a catch-up"
+    assert gem.calls == 3
+    assert live.snapshot("INTC", REPORT, _at(_NEXT, 7)).filing is not None
+    messages = [r.getMessage() for r in caplog.records]
+    assert sum("result=catch_up_retry" in m for m in messages) == 2
+    assert sum("result=catch_up_found" in m and "reads=1" in m for m in messages) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_release_never_read_is_given_up_as_found_and_unread(live, cache, clock, caplog):
+    never = _SEC(filings={_CIKS["INTC"]: [_8K]})
+    stuck = _Gemini(fail=100)
+    live.observe_rows(REPORT, [_complete("INTC")], _at(REPORT, 22, 35), fetched=True)
+    with caplog.at_level(logging.INFO, logger=efs.__name__):
+        for minute in range(0, 16 * 60, 15):
+            await _filing_tick(_at(_NEXT, 6) + timedelta(minutes=minute), never, stuck, clock)
+    assert stuck.calls == len(efs._EXTRACT_RETRY_GAPS) + 1, "the filing's own attempts, no more"
+    gave_up = [r.getMessage() for r in caplog.records if "result=catch_up_gave_up" in r.getMessage()]
+    assert len(gave_up) == 1 and "found and could not be read" in gave_up[0]
+
+
+@pytest.mark.asyncio
+async def test_a_release_out_of_attempts_on_its_day_ends_its_catch_up_with_no_read(
+        live, cache, clock, caplog):
+    """The fix-pass review of 2026-12-07: the catch-up keeps the report day's own watch, so a
+    release whose read ran out of attempts on its day (a model outage that evening) was read three
+    more times the next morning, skipped each time, and given up as "no release accepted on that
+    day found". It is over at once, with no SEC read and no model call, and says the release was
+    found and could not be read."""
+    sec = _SEC(filings={_CIKS["INTC"]: [_8K]})
+    down = _Gemini(fail=1000)
+    live.observe_rows(REPORT, [_pending("INTC")], _at(REPORT, 16), fetched=True)
+    for minute in range(0, 90):
+        await _filing_tick(_at(REPORT, 16, 3) + timedelta(minutes=minute), sec, down, clock)
+    assert down.calls == len(efs._EXTRACT_RETRY_GAPS) + 1, "its day spent the filing's ladder"
+    live.observe_rows(REPORT, [_complete("INTC")], _at(REPORT, 22, 35), fetched=True)
+    reads, up = len(sec.calls), _Gemini()
+    with caplog.at_level(logging.INFO, logger=efs.__name__):
+        for minute in (0, 15, 30, 45):
+            await _filing_tick(_at(_NEXT, 6) + timedelta(minutes=minute), sec, up, clock)
+    assert (len(sec.calls) - reads, up.calls) == (0, 0)
+    messages = [r.getMessage() for r in caplog.records]
+    gave_up = [m for m in messages if "result=catch_up_gave_up" in m]
+    assert len(gave_up) == 1
+    assert "found and could not be read" in gave_up[0] and "on its day" in gave_up[0]
+    assert not any("result=catch_up:" in m for m in messages), "no read was started"
+    assert not any("no release accepted" in m for m in messages)
+    assert live.snapshot("INTC", REPORT, _at(_NEXT, 7)).filing is None
+
+
+@pytest.mark.asyncio
+async def test_a_catch_up_whose_try_ends_the_ladder_is_given_up_as_found_and_unread(
+        live, cache, clock, caplog):
+    """Some of the filing's tries spent on its day, the rest on the catch-up: the try that ends
+    the ladder is the catch-up's own, and its give-up says the release was found, not that none
+    was filed. The filing's attempts are the bound, never three more."""
+    sec = _SEC(filings={_CIKS["INTC"]: [_8K]})
+    down = _Gemini(fail=1000)
+    live.observe_rows(REPORT, [_pending("INTC")], _at(REPORT, 21, 30), fetched=True)
+    for minute in range(0, 30):
+        await _filing_tick(_at(REPORT, 21, 30) + timedelta(minutes=minute), sec, down, clock)
+    on_its_day = down.calls
+    assert 0 < on_its_day <= len(efs._EXTRACT_RETRY_GAPS), "the ladder is not spent by 22:00"
+    live.observe_rows(REPORT, [_complete("INTC")], _at(REPORT, 22, 35), fetched=True)
+    with caplog.at_level(logging.INFO, logger=efs.__name__):
+        for minute in range(0, 6 * 60, 15):
+            await _filing_tick(_at(_NEXT, 6) + timedelta(minutes=minute), sec, down, clock)
+    assert down.calls == len(efs._EXTRACT_RETRY_GAPS) + 1, "the filing's own attempts, no more"
+    messages = [r.getMessage() for r in caplog.records]
+    gave_up = [m for m in messages if "result=catch_up_gave_up" in m]
+    assert len(gave_up) == 1
+    assert "found and could not be read" in gave_up[0] and "on a catch-up read" in gave_up[0]
+    assert not any("no release accepted" in m for m in messages)
+
+
+class _RefusingSEC(_SEC):
+    """SEC refusing every submissions read with a definite 4xx (a plain `SECException`)."""
+
+    async def get_submissions(self, cik):
+        self.calls.append(f"sub:{cik}")
+        raise SECException("SEC 400", status_code=400)
+
+
+@pytest.mark.asyncio
+async def test_a_catch_up_sec_refuses_is_counted_and_given_up_as_refused(live, cache, clock,
+                                                                          caplog):
+    """A definite refusal would come back the same, so each counts as one of the three reads; it
+    is logged as a failed read (never "nothing found") and the give-up names the refusal, never
+    "no release accepted on that day found"."""
+    sec = _RefusingSEC()
+    live.observe_rows(REPORT, [_complete("INTC")], _at(REPORT, 22, 35), fetched=True)
+    read_at = []
+    with caplog.at_level(logging.INFO, logger=efs.__name__):
+        for minute in (0, 5, 15, 30, 45, 60):
+            before = len(sec.calls)
+            await _filing_tick(_at(_NEXT, 6) + timedelta(minutes=minute), sec, _Gemini(), clock)
+            if len(sec.calls) > before:
+                read_at.append(minute)
+    assert read_at == [0, 15, 30]
+    messages = [r.getMessage() for r in caplog.records]
+    assert sum("result=catch_up_read_failed" in m for m in messages) == 3
+    assert not any("result=catch_up_none" in m for m in messages)
+    gave_up = [m for m in messages if "result=catch_up_gave_up" in m]
+    assert len(gave_up) == 1 and "SEC refused its reads" in gave_up[0] and "errored=3" in gave_up[0]
+    assert not any("no release accepted" in m for m in messages)

@@ -528,9 +528,15 @@ struct EarningsLiveResponse: Codable, Equatable {
     /// tagged against the last release's guide. Optional (older backends never send it) and
     /// LOSSY: a row this build cannot read is dropped, never the answer it rides in.
     let outlook: EarningsOutlookRows?
+    /// The release was read and holds no revenue or EPS outlook the sheet can show (2026-12-07):
+    /// the sheet says so where the Outlook would be. The server decides, since only it knows a
+    /// verified row that may still be drawn once FMP's figures are final. Optional: older backends
+    /// never send it, and nil draws no note.
+    let noOutlook: Bool?
 
     enum CodingKeys: String, CodingKey {
         case ticker, status, preliminary, eps, revenue, filing, guidance, outlook
+        case noOutlook = "no_outlook"
         case companyName = "company_name"
         case reportDate = "report_date"
         case checkedAt = "checked_at"
@@ -606,7 +612,8 @@ extension EarningsLiveResponse {
         lastQuarters: nil,
         pollSeconds: 30,
         liveLabel: true,
-        outlook: nil
+        outlook: nil,
+        noOutlook: nil
     )
 
     /// SAMPLE DATA for `#Preview` only: the guide table with invented figures on an invented
@@ -641,7 +648,31 @@ extension EarningsLiveResponse {
             EarningsOutlookRowDTO(metric: "eps_adjusted", period: "full_year", label: "FY '27 EPS",
                                   low: 17.31, high: 17.33, change: "lowered",
                                   priorLow: 17.40, priorHigh: 17.42),
-        ])
+        ]),
+        noOutlook: false
+    )
+
+    /// SAMPLE DATA for `#Preview` only: a release read with no revenue or EPS outlook in it (a
+    /// homebuilder that guides deliveries and margins) — the link stands, with the note above it.
+    static let sampleLinkOnly = EarningsLiveResponse(
+        ticker: "SMPL",
+        companyName: "Sample Company (sample data)",
+        reportDate: "2026-12-07",
+        status: "reported",
+        checkedAt: "2026-12-08T11:00:00Z",
+        preliminary: false,
+        eps: EarningsLiveMetricDTO(estimate: 4.80, actual: 4.95, surprisePct: 3.1,
+                                   source: "fmp", basis: nil, checking: false),
+        revenue: EarningsLiveMetricDTO(estimate: 3.5e9, actual: 3.6e9, surprisePct: 2.9,
+                                       source: "fmp", basis: nil, checking: false),
+        filing: EarningsLiveFilingDTO(url: "https://www.sec.gov/", acceptedAt: "2026-12-07T21:40:00Z"),
+        guidance: nil,
+        yearAgo: nil,
+        lastQuarters: nil,
+        pollSeconds: 30,
+        liveLabel: true,
+        outlook: nil,
+        noOutlook: true
     )
 }
 #endif
@@ -650,16 +681,17 @@ extension EarningsLiveResponse {
 
 extension AppAlert.EarningsData {
 
-    /// "EPS Est: $1.00 · Rev Est: $20.0B", or empty when neither estimate is known.
+    /// "Rev Est: $20.0B · EPS Est: $1.00", or empty when neither estimate is known. Revenue
+    /// first, as on the results grid (owner, 2026-12-07).
     /// `EarningsFigureFormat`, not `%.2f` / `%.1fB`: those printed a loss estimate as "$-0.25"
     /// and a pre-revenue company's $23.5M consensus as "$0.0B".
     static func consensusText(epsEstimate: Double?, revenueEstimate: Double?) -> String {
         var parts: [String] = []
-        if let eps = epsEstimate {
-            parts.append("EPS Est: \(EarningsFigureFormat.eps(eps))")
-        }
         if let revenue = revenueEstimate {
             parts.append("Rev Est: \(EarningsFigureFormat.revenue(revenue))")
+        }
+        if let eps = epsEstimate {
+            parts.append("EPS Est: \(EarningsFigureFormat.eps(eps))")
         }
         return parts.joined(separator: " · ")
     }

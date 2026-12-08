@@ -788,6 +788,12 @@ class Settings(BaseSettings):
     EARNINGS_LIVE_INBOX_CORRECTIONS_ENABLED: bool = True
     EARNINGS_LIVE_LATE_READS_ENABLED: bool = True
     EARNINGS_LIVE_REVENUE_CHECK_ENABLED: bool = True
+    # CATCH-UP READS (owner 2026-12-07: "Next morning (Recommended)"): a previous day's release
+    # no read reached on its day (TOL, added to a watchlist at 22:29 ET, after EDGAR's day had
+    # closed) is read once from 06:00 ET the next weekday, for its outlook and its link only —
+    # no figure, no push (CATCH-UP READS in `earnings_filing_service`). Needs late reads on too.
+    # Off = such a release is never read, as before. About a cent a release; read at call time.
+    EARNINGS_LIVE_CATCH_UP_READS_ENABLED: bool = True
     # The Outlook as a table of guide figures (migration 217). ON since the replay over 37 real
     # releases found no wrong figure in 57 rows (owner 2026-12-03: "Turn it on"). `false` = the
     # Outlook shows the company's one sentence (`guidance`) exactly as before, the response's

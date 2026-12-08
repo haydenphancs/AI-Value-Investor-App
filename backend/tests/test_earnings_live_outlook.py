@@ -970,3 +970,140 @@ def _outlook_table_on(monkeypatch: pytest.MonkeyPatch) -> None:
     the switch's OFF state is pinned in `test_earnings_live_outlook_switch.py`."""
     from app.config import settings as _settings
     monkeypatch.setattr(_settings, "EARNINGS_LIVE_OUTLOOK_TABLE_ENABLED", True)
+
+
+# ── "No outlook" (owner 2026-12-07: "A short note (Recommended)") ───────────────────────────────
+# The sheet says "No revenue or EPS outlook we could confirm in the release." only when the SERVER
+# says the release was read and gave no outlook that verified: the 2026-12-07 review found the
+# phone, deciding alone, claiming none while a verified row waited for FMP's actual.
+
+
+def _payload_of(filing: Optional[efs.FilingFigures], *, eps=4.14, rev=11.6e9,
+                status=els.STATUS_REPORTED) -> Dict[str, Any]:
+    snap = SimpleNamespace(
+        eps=_eps(eps), revenue=_rev(rev), status=status, preliminary=False, checked_at=None,
+        filing=filing, poll_seconds=None, company_name="Toll Brothers, Inc.", live_label=False)
+    return els.live_payload("TOL", REPORT, snap, company_name=None, eps_estimate=None,
+                            revenue_estimate=None, extras=_extras(), today=REPORT)
+
+
+def _read_with(rows=None, guidance=None) -> efs.FilingFigures:
+    return efs.FilingFigures(accession=DEC_ACC, accepted_at=None, url="https://www.sec.gov/x",
+                             guidance=guidance, guidance_rows=rows)
+
+
+def test_a_release_read_with_no_outlook_says_so_and_validates():
+    payload = _payload_of(_read_with())
+    assert payload["no_outlook"] is True and payload["outlook"] is None
+    response = EarningsLiveResponse.model_validate(payload)
+    assert response.no_outlook is True
+    assert json.loads(response.model_dump_json())["no_outlook"] is True
+
+
+@pytest.mark.parametrize("filing", [
+    None,
+    _read_with(guidance="We expect revenue of $3.4 billion for the first quarter."),
+    _read_with(rows=_ALL),
+], ids=["no_release_read", "a_sentence", "rows_on_the_table"])
+def test_no_note_without_a_read_release_or_with_an_outlook(filing):
+    payload = _payload_of(filing)
+    assert payload["no_outlook"] is False
+    assert EarningsLiveResponse.model_validate(payload).no_outlook is False
+
+
+def test_no_note_while_a_verified_row_waits_for_fmps_actual():
+    """The review's case: no figure of the release verified, its rows unbanded, FMP not in yet. The
+    table has nothing to draw (`outlook_payload` drops each row, `no_actual`) and the next poll after
+    FMP's fill draws it, so the sheet must not claim there is none meanwhile."""
+    unbanded = (_guide("revenue", "next_quarter", 12.14e9, 12.29e9, banded=False),)
+    payload = _payload_of(_read_with(rows=unbanded), eps=None, rev=None, status=els.STATUS_LIVE)
+    assert payload["outlook"] is None and payload["no_outlook"] is False
+    filled = _payload_of(_read_with(rows=unbanded))
+    assert filled["outlook"] and filled["no_outlook"] is False
+
+
+def test_no_note_when_the_table_is_switched_off(monkeypatch):
+    monkeypatch.setattr(settings, "EARNINGS_LIVE_OUTLOOK_TABLE_ENABLED", False)
+    payload = _payload_of(_read_with(rows=_ALL))
+    assert payload["outlook"] is None and payload["no_outlook"] is False
+    assert _payload_of(_read_with())["no_outlook"] is True
+
+
+def test_a_restored_release_with_no_outlook_still_says_so(table_217):
+    """A row kept with NULL rows (migration 217's columns there) is a release that had none: the
+    note survives a restart, like the link it sits above."""
+    row = els.filing_cache_row("TOL", REPORT, _read_with(), _AT_KEPT)
+    assert row["guidance_rows"] is None
+    held = els.held_filing_from(row)
+    assert _payload_of(held.figures)["no_outlook"] is True
+    kept = els.held_filing_from(els.filing_cache_row("TOL", REPORT, _read_with(rows=_ALL), _AT_KEPT))
+    assert _payload_of(kept.figures)["no_outlook"] is False
+
+
+def test_a_late_reads_stripped_figures_keep_the_flag_true():
+    """A late or catch-up read keeps the outlook and the link alone (`_outlook_and_link_only`): a
+    release with none still says so."""
+    stripped = els._outlook_and_link_only(_figures(None))
+    assert not stripped.has_figures
+    assert _payload_of(stripped)["no_outlook"] is True
+
+
+def _payload_on(filing: efs.FilingFigures, eps: els.LiveMetric, revenue: els.LiveMetric, *,
+                preliminary: bool = False) -> Dict[str, Any]:
+    snap = SimpleNamespace(
+        eps=eps, revenue=revenue, status=els.STATUS_REPORTED, preliminary=preliminary,
+        checked_at=None, filing=filing, poll_seconds=None, company_name="Toll Brothers, Inc.",
+        live_label=False)
+    return els.live_payload("TOL", REPORT, snap, company_name=None, eps_estimate=None,
+                            revenue_estimate=None, extras=_extras(), today=REPORT)
+
+
+@pytest.mark.parametrize("rows,eps,revenue", [
+    # A GAAP-only EPS guide its release's own GAAP EPS could not measure, beside FMP's adjusted
+    # EPS: the table can measure it on no basis the sheet will ever show.
+    ((_guide("eps_gaap", "full_year", 10.63, 10.65, banded=False),),
+     _eps(4.14), _rev(11.6e9)),
+    # A revenue guide FMP's confirmed revenue puts out of band (`out_of_band_record`).
+    ((_guide("revenue", "next_quarter", 1.0e9, 1.1e9, banded=False),),
+     _eps(4.14), _rev(11.6e9)),
+], ids=["gaap_guide_beside_adjusted_eps", "out_of_band_of_the_confirmed_record"])
+def test_a_held_row_that_can_never_be_drawn_still_gives_the_note(rows, eps, revenue):
+    """The fix-pass review of 2026-12-07: a held row kept the note off for good while the table
+    dropped it on every poll, so the sheet showed no Outlook and no note, the very state the note
+    exists to end. Once the figures are final, a row the table could not draw never will be."""
+    payload = _payload_on(_read_with(rows=rows), eps, revenue)
+    assert payload["outlook"] is None and payload["guidance"] is None
+    assert payload["no_outlook"] is True
+    assert EarningsLiveResponse.model_validate(payload).no_outlook is True
+
+
+@pytest.mark.parametrize("eps,revenue,preliminary", [
+    # The release's own GAAP EPS stands (preliminary): FMP's adjusted figure, still to come, may
+    # measure the adjusted guide.
+    (_eps(3.80, basis=els.BASIS_GAAP), _rev(11.6e9), True),
+    # FMP's EPS held by a guard: the figure the row is measured against may still move.
+    (els.LiveMetric(None, actual=None, basis=els.BASIS_ADJUSTED, checking=True), _rev(11.6e9),
+     False),
+    # No EPS yet at all.
+    (_eps(None), _rev(11.6e9), False),
+], ids=["preliminary", "eps_checking", "eps_not_in"])
+def test_a_held_row_that_may_still_be_drawn_keeps_the_note_off(eps, revenue, preliminary):
+    rows = (_guide("eps_adjusted", "full_year", 17.31, 17.33, banded=False),)
+    payload = _payload_on(_read_with(rows=rows), eps, revenue, preliminary=preliminary)
+    assert payload["outlook"] is None, "nothing to draw yet"
+    assert payload["no_outlook"] is False
+
+
+def test_a_read_with_no_outlook_says_so_while_preliminary_too():
+    """The release's own figures stand (preliminary) and it holds no outlook at all: nothing about
+    that can change when FMP confirms the figures (the release is read once), so the note shows
+    now, like a table or a sentence would."""
+    payload = _payload_on(_read_with(), _eps(3.80, basis=els.BASIS_GAAP), _rev(11.6e9),
+                          preliminary=True)
+    assert payload["preliminary"] is True and payload["no_outlook"] is True
+
+
+def test_a_drawn_row_is_never_a_note():
+    rows = (_guide("eps_adjusted", "full_year", 17.31, 17.33, banded=False),)
+    payload = _payload_on(_read_with(rows=rows), _eps(4.14), _rev(11.6e9))
+    assert payload["outlook"] and payload["no_outlook"] is False

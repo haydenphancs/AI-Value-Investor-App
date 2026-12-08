@@ -296,6 +296,12 @@ class EarningsLiveResponse(BaseModel):
     # EPS, full-year EPS (adjusted; GAAP only where no adjusted guide). Null, never [], with none.
     # Optional for 1.04 and earlier, which read `guidance` alone.
     outlook: Optional[List[EarningsOutlookRow]] = None
+    # The release was read and the sheet has no outlook of it to show, no sentence and no row
+    # (owner 2026-12-07): the sheet says "No revenue or EPS outlook we could confirm in the
+    # release." False with no release read, and while a held row may still be drawn (the figures
+    # not yet final). Known residuals (`live_payload`): a row restored without migration 217's
+    # columns, and a release whose text was never read, read True. 1.05 and earlier never read it.
+    no_outlook: bool = False
     year_ago: Optional[EarningsLiveYearAgoResponse] = None
     last_quarters: List[EarningsLiveQuarterResponse] = Field(default_factory=list)
     # How often the client should ask again: 30 while `status == "live"`, on an `upcoming` or

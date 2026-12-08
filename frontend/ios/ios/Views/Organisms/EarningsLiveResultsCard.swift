@@ -146,6 +146,8 @@ struct EarningsLiveResultsCard: View {
                     outlookTable(rows)
                 } else if let guidance = live?.guidance, !guidance.isEmpty {
                     guidanceBlock(guidance)
+                } else if live?.filingURL != nil, live?.noOutlook == true {
+                    noOutlookNote
                 }
                 if !isPreliminary, let url = live?.filingURL { filingLink(url) }
 
@@ -461,6 +463,26 @@ struct EarningsLiveResultsCard: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// The release was read (its link is here) but no outlook in it could be confirmed: a release
+    /// that guides other things (a homebuilder's deliveries and margins, in a table), or none at
+    /// all (owner 2026-12-07: "A short note"). Without it the block simply vanished, which reads
+    /// as "not loaded yet". "We could confirm" keeps it true when a guide was there but failed a
+    /// check (a table cell, a year that did not fit). The server decides (`noOutlook`); like the
+    /// table and the sentence it shows while the release's own figures stand too, since the
+    /// release is read once and FMP's confirmation changes nothing about its outlook.
+    private var noOutlookNote: some View {
+        VStack(alignment: .leading, spacing: AppSpacing.xs) {
+            Text("Outlook")
+                .font(AppTypography.bodySmallEmphasis)
+                .foregroundColor(AppColors.textPrimary)
+            Text("No revenue or EPS outlook we could confirm in the release.")
+                .font(AppTypography.bodySmall)
+                .foregroundColor(AppColors.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
     /// The guide as numbers (owner 2026-12-03: "keep it very simple! only use the important
     /// numbers"): one line per guide — next quarter and full year, revenue and EPS — with a tag
     /// saying how the full-year guide moved since the last release. Every word but the tag is the
@@ -553,6 +575,14 @@ struct EarningsLiveResultsCard: View {
 #Preview("Outlook table") {
     ScrollView {
         EarningsLiveResultsCard(previewing: .sampleOutlook)
+            .padding()
+    }
+    .background(AppColors.background)
+}
+
+#Preview("No outlook") {
+    ScrollView {
+        EarningsLiveResultsCard(previewing: .sampleLinkOnly)
             .padding()
     }
     .background(AppColors.background)

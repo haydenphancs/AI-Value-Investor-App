@@ -211,7 +211,7 @@ _VM = "ViewModels/EarningsLiveViewModel.swift"
 _CARD = "Views/Organisms/EarningsLiveResultsCard.swift"
 _SCREEN = "Views/Screens/EarningsLiveScreen.swift"
 _DETAIL = "Views/Screens/AlertDetailView.swift"
-_CHIPS = "Views/Molecules/EarningsResultChips.swift"
+_CHIPS = "Views/Molecules/EarningsResultsGrid.swift"
 _UPDATED = "func updated(with live: EarningsLiveResponse) -> AppAlert.EarningsData {"
 _EPS_FIGURE = ("private nonisolated static func epsFigure(_ value: Double, "
                "extraDecimals extra: Int) -> String {")
@@ -937,11 +937,11 @@ def test_the_consensus_formatting_defects_stay_fixed():
     assert _norm(_body(fmt, "static func consensusText(epsEstimate: Double?, "
                             "revenueEstimate: Double?) -> String {")) == (
         "{ var parts: [String] = [] "
-        'if let eps = epsEstimate { parts.append("EPS Est: \\(EarningsFigureFormat.eps(eps))") } '
         "if let revenue = revenueEstimate { "
         'parts.append("Rev Est: \\(EarningsFigureFormat.revenue(revenue))") } '
+        'if let eps = epsEstimate { parts.append("EPS Est: \\(EarningsFigureFormat.eps(eps))") } '
         'return parts.joined(separator: " · ") }'
-    ), "each estimate under its own label, a loss as -$0.25 and $23.5M as $23.5M"
+    ), "each estimate under its own label, Rev first, a loss as -$0.25 and $23.5M as $23.5M"
     for code in (fmt, _code(_TRACKING_MODELS)):
         assert 'String(format: "EPS Est: $%.2f"' not in code
         assert 'String(format: "Rev Est: $%.1fB"' not in code
@@ -2493,14 +2493,50 @@ def test_either_figure_landing_counts_as_a_result():
     figure alone, the header waits above a shown revenue and a `none` answer wipes it."""
     data = _norm(_bracketed(_code(_TRACKING_MODELS), "struct EarningsData"))
     assert "var hasResults: Bool { epsActual != nil || revenueActual != nil }" in data
-    trailing = _norm(_body(_code("Views/Molecules/AlertCardView.swift"),
-                           "private var trailingView: some View {"))
+    # The grid once any figure is in (or held), the date badge before that: one predicate,
+    # `earningsCardLead`, decides the lead, the grid and the badge together, so the figures are
+    # always stated once — never by both the sentence and the grid, never by neither.
+    lead = _norm(_body(_code(_TRACKING_MODELS),
+                       "static func earningsCardLead(_ data: EarningsData) -> String? {"))
+    assert lead.startswith(
+        "{ guard data.hasResults || data.epsChecking || data.revenueChecking else { return nil }"
+    ), lead
+    assert "case .upcoming, .notScheduled: return nil" in lead
+    card = _code("Views/Molecules/AlertCardView.swift")
+    assert "subtitle: earningsLead ?? upcomingText ?? alert.description," in card
+    # The upcoming card leaves its date to the badge beside it (owner, 2026-12-07: "remove the
+    # 'On Dec 8', we already have 8 DEC"), only while it IS upcoming — the badge is drawn then —
+    # and keeps its report time and consensus.
+    assert _norm(_body(card, "private var upcomingText: String? {")) == (
+        "{ guard case .earnings(let data) = alert else { return nil } "
+        "return AppAlert.earningsUpcomingCardText(data) }"
+    )
+    upcoming = _norm(_body(_code(_TRACKING_MODELS),
+                           "static func earningsUpcomingCardText(_ data: EarningsData) -> String? {"))
+    assert upcoming == (
+        "{ guard data.status == .upcoming else { return nil } "
+        'var pieces: [String] = ["\\(data.ticker) reports earnings"] '
+        "if let timing = data.reportTime { pieces.append(timing.displayText) } "
+        'var sentence = pieces.joined(separator: " ") + "." '
+        'if !data.consensus.isEmpty { sentence += "\\n\\(data.consensus)" } '
+        "return sentence }"
+    ), upcoming
+    assert "detail: resultsGrid," in card
+    assert _norm(_body(card, "private var earningsLead: String? {")) == (
+        "{ guard case .earnings(let data) = alert else { return nil } "
+        "return AppAlert.earningsCardLead(data) }"
+    )
+    assert _norm(_body(card, "private var resultsGrid: AnyView? {")) == (
+        "{ guard case .earnings(let data) = alert, earningsLead != nil else { return nil } "
+        "return AnyView(EarningsResultsGrid(revenue: data.revenueOutcome, eps: data.epsOutcome, "
+        "status: data.status)) }"
+    ), "each metric's own outcome: crossed, EPS's beat is drawn on the Revenue row"
+    trailing = _norm(_body(card, "private var trailingView: some View {"))
     arm = trailing[trailing.index("case .earnings(let data):"): trailing.index("case .market(")]
     assert arm == (
-        "case .earnings(let data): if data.hasResults { "
-        "EarningsResultChips(eps: data.epsOutcome, revenue: data.revenueOutcome, status: data.status) "
-        "} else { EventDateBadge(day: data.formattedDay, month: data.formattedMonth) } "
-    ), "the chips once any figure is in, the date badge before that"
+        "case .earnings(let data): if earningsLead == nil { "
+        "EventDateBadge(day: data.formattedDay, month: data.formattedMonth) } "
+    ), "the date badge only while the grid is not drawn"
 
 
 # ── the sheet before its first answer ────────────────────────────────────────
@@ -2611,19 +2647,24 @@ def test_a_beat_and_a_miss_stay_the_right_way_round_in_every_signal():
     # The whole sentence, its size included: `test_voiceover_says_how_far_a_figure_beat_or_missed`.
     assert ('switch o.result { case .beat: return "\\(name) beat\\(by)" '
             'case .missed: return "\\(name) missed\\(by)"') in spoken
-    assert 'return say("Earnings per share", eps) + ". " + say("Revenue", revenue) + "."' in spoken
-    # The sentence above is all VoiceOver reads of the chips: the children are ignored.
+    assert 'return say("Revenue", revenue) + ". " + say("Earnings per share", eps) + "."' in spoken
+    # The sentence above is all VoiceOver reads of the grid: the children are ignored.
     assert (".accessibilityElement(children: .ignore) .accessibilityLabel(spoken)"
             in _norm(_body(chips, "var body: some View {")))
 
-    # The chips: label, arrow, value; the arrow and a landed value in the verdict's colour.
-    chip = _bracketed(chips, "private func chip(")
-    _in_order(_norm(chip), "Text(label)", "if let arrow = outcome.arrowSymbol { Image(systemName: arrow)",
+    # The grid's change cell: arrow, value; the arrow and a landed value in the verdict's colour.
+    change = _bracketed(chips, "private func change(")
+    _in_order(_norm(change), "if let arrow = outcome.arrowSymbol { Image(systemName: arrow)",
               "Text(value(outcome))")
-    assert _colours(chip) == [
-        "AppColors.textMuted", "outcome.color",
-        "outcome.hasLanded ? outcome.color : AppColors.textMuted",
+    assert _colours(change) == [
+        "outcome.color", "outcome.hasLanded ? outcome.color : AppColors.textMuted",
     ]
+    # The estimate gray in the subtitle's ink ("Keep the Est XXXX is gray", then "the same thickness as 'TOL reported DEC 7'"); the actual in the verdict's colour
+    # once it is in (owner, 2026-12-07: "Real and % change will have colors as red or green").
+    assert _colours(_bracketed(chips, "private func estimateText(")) == ["AppColors.textSecondary"]
+    actual = _bracketed(chips, "private func actualText(")
+    assert 'text = "Real \\(line.format(actual))"' in _norm(actual)
+    assert _colours(actual) == ["outcome.hasLanded ? outcome.color : AppColors.textMuted"]
 
     # The card: the word, its percentage and its arrow in one colour, the verdict's.
     card = _code(_CARD)
@@ -2826,11 +2867,23 @@ def test_each_figure_sits_under_its_own_label():
                          "                            format: (Double) -> String) -> String {")
     assert "if let actual = outcome.actual { return format(actual) }" in actual
     chips = _code(_CHIPS)
-    body = _body(chips, "var body: some View {")
-    assert 'chip(label: "EPS", outcome: eps)' in body
-    assert 'chip(label: "REV", outcome: revenue)' in body
-    # Each chip's value from its own outcome: `eps.surpriseText` here puts EPS's "+7.3%" in
-    # revenue's red chip.
+    # Revenue's row first, then EPS (owner, 2026-12-07: "REV on the top, EPS below it"), each
+    # with its own outcome and its own metric's format: crossed, EPS's "+0.9%" sits on the
+    # Revenue row, or "$1.11" prints as "$0.0B".
+    lines = _norm(_body(chips, "private var lines: [Line] {"))
+    _in_order(lines, 'Line(id: "revenue", label: "Rev", outcome: revenue, '
+                     "format: EarningsFigureFormat.revenueRow(actual: revenue.actual, "
+                     "estimate: revenue.estimate, beatOrMiss: revenue.isBeatOrMiss)),",
+              'Line(id: "eps", label: eps.isGAAP ? "GAAP EPS" : "EPS", outcome: eps, '
+              "format: EarningsFigureFormat.epsRow(actual: eps.actual, estimate: eps.estimate, "
+              "beatOrMiss: eps.isBeatOrMiss)),")
+    # A row is left out exactly when the card's sentence would leave it out.
+    assert ("line.outcome.hasLanded || line.outcome.isChecking "
+            "|| status == .live || line.estimate != nil") in lines
+    assert "var estimate: Double? { outcome.isGAAP ? nil : outcome.estimate }" in _norm(
+        _bracketed(chips, "private struct Line"))
+    # Each row's value from its own outcome: `eps.surpriseText` here puts EPS's "+7.3%" in
+    # revenue's red row.
     assert _norm(_body(chips, "private func value(_ outcome: EarningsMetricOutcome) -> String {")) == (
         "{ guard outcome.hasLanded else { "
         'return status == .live || outcome.isChecking ? "…" : "—" } '
@@ -2875,6 +2928,10 @@ def test_the_card_draws_every_block_its_answer_has():
         # The guide as numbers when the server read them, else the company's one sentence.
         "if let rows = live?.outlook?.rows, !rows.isEmpty { outlookTable(rows) } "
         "else if let guidance = live?.guidance, !guidance.isEmpty { guidanceBlock(guidance) } "
+        # The release was read (its link stands) but no outlook in it could be confirmed (owner
+        # 2026-12-07, "A short note"): said, never a block that silently vanishes; while the
+        # release's own figures stand too, like the table and the sentence.
+        "else if live?.filingURL != nil, live?.noOutlook == true { noOutlookNote } "
         # A release read after FMP's figures (2026-11-20, "Yes, read it once"): its link stands
         # on a confirmed sheet too, after the Outlook; while preliminary the note carries it.
         "if !isPreliminary, let url = live?.filingURL { filingLink(url) } "
@@ -2987,7 +3044,7 @@ def test_voiceover_says_how_far_a_figure_beat_or_missed():
         'case .missed: return "\\(name) missed\\(by)" '
         'case .matched: return "\\(name) in line" '
         'case .pending, .noEstimate: return "\\(name) reported" } } '
-        'return say("Earnings per share", eps) + ". " + say("Revenue", revenue) + "." }'
+        'return say("Revenue", revenue) + ". " + say("Earnings per share", eps) + "." }'
     )
 
 
@@ -3064,8 +3121,12 @@ def test_a_metric_is_awaited_only_while_the_report_is_live():
     chips = _code(_CHIPS)
     value = _body(chips, "private func value(_ outcome: EarningsMetricOutcome) -> String {")
     assert 'status == .live || outcome.isChecking ? "…" : "—"' in value
-    assert re.search(r"EarningsResultChips\(eps: data\.epsOutcome, revenue: data\.revenueOutcome,"
+    assert re.search(r"EarningsResultsGrid\(revenue: data\.revenueOutcome, eps: data\.epsOutcome,"
                      r"\s+status: data\.status\)", _code("Views/Molecules/AlertCardView.swift"))
+    # The grid's own "not out yet": "Waiting…" only while LIVE, "Confirming…" while held.
+    actual = _norm(_bracketed(chips, "private func actualText("))
+    _in_order(actual, "if let actual = outcome.actual {", 'else if outcome.isChecking { text = "Confirming…" }',
+              'else { text = status == .live ? "Waiting…" : "—" }')
 
     line = _body(_code(_TRACKING_MODELS),
                  "static func earningsResultsLine(_ data: EarningsData) -> String {")
@@ -3388,6 +3449,44 @@ def test_the_outlook_sample_is_preview_only():
     assert "static let sampleOutlook = EarningsLiveResponse(" in _debug_only(models)
     assert "sampleOutlook" not in _release(models)
     assert "EarningsLiveResultsCard(previewing: .sampleOutlook)" in _debug_only(_code(_CARD))
+    # The link-only sample (the "no outlook" note) is a preview's too.
+    assert "static let sampleLinkOnly = EarningsLiveResponse(" in _debug_only(models)
+    assert "sampleLinkOnly" not in _release(models)
+    assert "EarningsLiveResultsCard(previewing: .sampleLinkOnly)" in _debug_only(_code(_CARD))
+
+
+def test_a_read_release_with_no_outlook_says_so():
+    """Owner 2026-12-07, "A short note": a release the server read (its link is on the sheet) that
+    gave no outlook it could confirm — TOL guides deliveries and margins in a table, no revenue or
+    EPS — says so under the "Outlook" heading instead of dropping the block, which read as "not
+    loaded yet". Only once the release is read (`filingURL`), only when neither the table nor the
+    sentence came, and only when the SERVER says so (`no_outlook`, the 2026-12-07 review): a
+    verified guide row that may still be drawn (it waits for FMP's final figure) or is not drawn
+    (the table switched off) is not claimed absent, and an older backend that never sends the flag
+    draws no note. While the release's own figures stand (`isPreliminary`) too, like the table and
+    the sentence (the fix-pass review: the release is read once, so FMP's confirmation changes
+    nothing about its outlook). Never cut, like the sentence."""
+    body = _body(_code(_CARD), "var body: some View {")
+    chain = _norm(_bracketed(body, "} else {"))
+    # The note is the chain's LAST arm: after the table and the sentence, never before them.
+    table = chain.index("if let rows = live?.outlook?.rows, !rows.isEmpty { outlookTable(rows) }")
+    sentence = chain.index("else if let guidance = live?.guidance, !guidance.isEmpty")
+    note = chain.index("else if live?.filingURL != nil, live?.noOutlook == true { noOutlookNote }")
+    assert table < sentence < note
+    arm = chain[note:chain.index("{ noOutlookNote }", note)]
+    assert "isPreliminary" not in arm, "the note waits for no confirmation the outlook never gets"
+    assert chain.count("noOutlookNote") == 1
+    # The flag is decoded, optional (an older backend omits it), from the server's own key.
+    dto = _norm(_body(_code(_MODELS), "struct EarningsLiveResponse: Codable, Equatable {"))
+    assert "let noOutlook: Bool?" in dto
+    assert 'case noOutlook = "no_outlook"' in dto
+    block = _norm(_body(_code(_CARD), "private var noOutlookNote: some View {"))
+    assert 'Text("Outlook")' in block
+    assert 'Text("No revenue or EPS outlook we could confirm in the release.")' in block
+    assert ".fixedSize(horizontal: false, vertical: true)" in block
+    assert ".accessibilityElement(children: .combine)" in block
+    for cut in (".lineLimit", ".truncationMode", ".prefix("):
+        assert cut not in block
 
 
 def test_a_moved_line_shows_the_range_it_moved_from():

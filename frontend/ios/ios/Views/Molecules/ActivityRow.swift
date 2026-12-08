@@ -49,6 +49,9 @@ struct ActivityRow<Trailing: View>: View {
     /// Drawn ON the glyph (like the unread dot), so a LIVE card is as wide as any other and
     /// adjacent titles still line up. Only live earnings cards set it.
     var leadingBadge: ActivityRowBadge? = nil
+    /// Drawn under the subtitle, across the text column: a card whose facts read better as a
+    /// small table than as a sentence (the earnings card's results, `EarningsResultsGrid`).
+    var detail: AnyView? = nil
     var onTap: (() -> Void)?
     @ViewBuilder var trailing: () -> Trailing
 
@@ -107,6 +110,11 @@ struct ActivityRow<Trailing: View>: View {
                         // large Dynamic Type sizes.
                         .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
+
+                    if let detail {
+                        detail
+                            .padding(.top, 2)
+                    }
 
                     if let footnote, !footnote.isEmpty {
                         Text(footnote)

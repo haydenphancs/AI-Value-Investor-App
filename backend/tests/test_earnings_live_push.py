@@ -5788,6 +5788,11 @@ async def test_mondays_true_report_keeps_its_live_label_and_late_read_beside_a_s
         assert (snap.status, snap.live_label) == ("reported", True), (hour, minute)
         assert snap.poll_seconds == label_end_seconds(at)
     assert live_loop.service.late_filing_symbols(monday, ["INTC"]) == ["INTC"]
+    # The stale Friday row is caught up too, for what was accepted on Friday alone (none of
+    # Monday's release): the service cannot tell it from a true report FMP filled late.
+    assert live_loop.service.catch_up_filing_keys(monday, ["INTC"]) == [("INTC", friday)]
+    tuesday = date(2026, 11, 3)
+    assert live_loop.service.catch_up_filing_keys(tuesday, ["INTC"]) == [("INTC", monday)]
 
 
 @pytest.mark.asyncio

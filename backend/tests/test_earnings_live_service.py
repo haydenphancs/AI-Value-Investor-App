@@ -9631,8 +9631,8 @@ def test_a_release_eps_out_at_first_sight_still_logs_its_landing_line(caplog):
                          ids=["the_same_evening", "the_next_morning"])
 async def test_a_late_reads_link_alone_outlives_a_restart(cache, caplog, restart_at):
     """A late read of a release with no outlook keeps its link alone. Its row is a filing: dropped
-    at restore, the sheet lost "View the filing" for good after 22:00 ET (no read is left that
-    day), and every restart logged it as a row that could not be read."""
+    at restore, the sheet lost "View the filing" until a catch-up read the next morning at best
+    (no read is left that day), and every restart logged it as a row that could not be read."""
     cache.hold(_kept("INTC", REPORT, revenue=None, eps_adjusted=None, guidance=None,
                      accepted_at=_et(REPORT, 16, 18)))
     svc = _svc()
@@ -9645,6 +9645,8 @@ async def test_a_late_reads_link_alone_outlives_a_restart(cache, caplog, restart
     assert not [r for r in caplog.records if "could not be read" in r.getMessage()]
     assert svc.landed_snapshots(restart_at) == []
     assert svc.late_filing_symbols(REPORT, ["INTC"]) == [], "held: never read again"
+    assert svc.catch_up_filing_keys(REPORT + timedelta(days=1), ["INTC"]) == [], (
+        "held: never caught up either")
 
 
 @pytest.mark.asyncio

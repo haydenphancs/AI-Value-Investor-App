@@ -175,7 +175,49 @@ tick hands the watcher a second list (`EarningsLiveService.late_filing_symbols`,
     the read's own figures were dropped and are not read again (nor after a restart).
 A company FMP beat costs one to three more submissions reads, two document reads and one model
 call (about a cent); one whose release never comes that day costs a late read every 5 or 15 min
-until 22:00 ET.
+until 22:00 ET. A report whose late read never reached its release that day (added to a watchlist
+after EDGAR closed, FMP completing it overnight, a read starved, cut or throttled until 22:00) is
+read the next morning instead (CATCH-UP READS).
+
+CATCH-UP READS (owner, 2026-12-07: "Next morning (Recommended)"). From the next morning the tick
+asks about that day's reports alone, so a previous live day's report FMP completed with no release
+read on its day lost its outlook and its link for good: TOL filed at 16:39 ET on 2026-12-07, the
+owner added it to a watchlist at 22:29 ET, after EDGAR's day had closed, and its sheet never showed
+either. So the tick hands the watcher a third list (`EarningsLiveService.catch_up_filing_keys`,
+`run_once(catch_up=)`): each (ticker, day) of `live_days` before today that `late_filing_symbols`
+names for its own day (a stale row whose report a later row is included: the filter below keeps
+it from ever taking the later report's release, and it costs three reads at most), and nothing
+before the table has been taken back. The watcher (`_maybe_catch_up`):
+  * reads at most ONE a round, as the round's last step, like the prior read: only inside EDGAR's
+    day (06:00-22:00 ET on a weekday, the next business day's from 06:00 ET, Friday's on Monday),
+    never while parked, never in a round that asked the model anything, never without a slot and
+    the minute's room to spare, and never while a waiting ticker reads at the fast cadence
+    (`_busy_during`): it can win no figure, so it never holds one back. Its read counts in the
+    minute's room;
+  * keeps only the filings accepted on the report's own ET day (`accepted_on_day`): a day that is
+    over can no longer be the date of an evening filing, and the next morning's 2.02 8-K is another
+    row's report. A report whose release was filed the next morning is missed, never misread;
+  * rests a report it found nothing for `_CATCH_UP_REST_SECONDS` (15 min) and gives it up after
+    `_CATCH_UP_MAX_READS` (3) such reads in a process; ends at once on foreign forms alone or a
+    ticker SEC lists no company under; spends no read on a throttle, which parks the watcher, nor
+    on an SEC outage, which says nothing about the release: the report rests 15 min
+    (`catch_up_unavailable`). A release FOUND whose read failed spends none of the three either:
+    it rests 15 min, or the filing's own retry gap when longer (`catch_up_retry`), and is bounded
+    by the filing's own ladder (`_EXTRACT_RETRY_GAPS`), the tries of its own day included (the
+    catch-up keeps that day's watch); out of attempts, on its day or on a catch-up read, it is
+    given up at once, with no further read, as found and not read, never as "no release found".
+    A read SEC refuses (a 4xx) or that raises counts as one of the three, logged
+    `catch_up_read_failed`, and a give-up after it says so;
+  * learns no release window from a day that is over (`_check_one(learn=False)`);
+  * lands on the record as a late read does: its outlook and its link ALONE, always
+    (`_outlook_and_link_only`), never a landing and so never a push, kept in the table like any
+    other row, so no restart reads it again.
+It logs `result=catch_up` once per report, then `catch_up_found` / `catch_up_none` /
+`catch_up_unavailable` / `catch_up_retry` / `catch_up_read_failed` / `catch_up_gave_up` (its
+reason: found and not read, SEC refused, or no release accepted on that day found) /
+`catch_up_foreign` / `catch_up_no_cik`. A found release costs what a late read
+costs (about a cent); one never found, three submissions reads. Off with
+`EARNINGS_LIVE_CATCH_UP_READS_ENABLED`, or with LATE READS.
 
 A RESTART. The watch is per process, but what a read verified goes to `earnings_filing_cache` and
 a new process takes it back (`restore`, from `EarningsLiveService.restore_filings`), so a filing
@@ -184,7 +226,7 @@ failed write left out of the table or a failed read of it left unrestored, and o
 verifier kept (`FILING_VERIFIER_VERSION`), which is how a fix here reaches a filing already held.
 Each of those only while its report is today's, still pending or complete with no filing held
 (read late, LATE READS), and the watch is open (06:00–22:00 ET), and after 22:00 ET it waits for
-FMP like any other.
+FMP like any other, then, complete, for the next morning's catch-up read (CATCH-UP READS) at best.
 """
 
 from __future__ import annotations
@@ -288,6 +330,10 @@ _SLOW_POLL_SECONDS = 900
 #: and link inside its company's windows (LATE READS in the module docstring); outside them it
 #: keeps `_SLOW_POLL_SECONDS`. Speed no longer buys a figure, so a slot's minute is not spent on it.
 _LATE_POLL_SECONDS = 300
+#: CATCH-UP READS (module docstring): how many reads one earlier day's report gets, in this process,
+#: before it is given up, and the least rest between two of them.
+_CATCH_UP_MAX_READS = 3
+_CATCH_UP_REST_SECONDS = _SLOW_POLL_SECONDS
 #: What a loop reads on its minute comes due this much early, here and in the FMP cadences
 #: (`earnings_live_service.due_days`, `tracking_service._earnings_days_due`). Ticks start a minute
 #: apart give or take scheduling, and a stamp taken when a read returned sits past its tick's
@@ -663,7 +709,9 @@ def find_results_filings(data: Any, report_date: date, *,
     and on the Friday before a Saturday holiday, all of which the market trades through. A
     Friday evening's filing can so be dated the Tuesday, and a Thursday evening's the Monday. So
     this is a range, never a set of trading days. Its far end is harmless: the watcher only asks
-    about today, so a later date can only be such an evening filing.
+    about today, so a later date can only be such an evening filing. A catch-up read asks about a
+    day that is over, where a later date can be the next report's, so it keeps only the filings
+    accepted on the report's own day (`accepted_on_day`).
 
     It must also have been accepted on `report_date` or later, on the ET calendar. A filing's
     date can be the morning after the evening it was accepted, so that morning's row, a
@@ -777,6 +825,18 @@ def find_results_filings(data: Any, report_date: date, *,
     out.sort(key=lambda f: (f.filing_date, f.accepted_at or datetime.min.replace(tzinfo=timezone.utc)),
              reverse=True)
     return out
+
+
+def accepted_on_day(filing: ResultsFiling, day: date) -> bool:
+    """PURE. Was `filing` accepted on `day`, on the ET calendar? A CATCH-UP READ (module
+    docstring) takes only such a filing: it reads a day that is over, and `find_results_filings`'
+    range reaches two trading days past it, where another Item 2.02 8-K of the company (the one a
+    stale row's report filed the next day) would otherwise answer for it. With no acceptance time,
+    the filing date decides, which an evening filing dated the next business day fails: missed,
+    never misread."""
+    if filing.accepted_at is not None:
+        return filing.accepted_at.astimezone(ET).date() == day
+    return filing.filing_date == day
 
 
 def furnishes_on_6k(data: Any) -> bool:
@@ -7291,6 +7351,16 @@ class _Watch:
     # a round that starts with no waiting ticker at the fast cadence, or once a twin has read that
     # accession, which then costs no call (`_run_round`).
     cut_on: Optional[str] = None
+    # CATCH-UP READS (module docstring), for a report of an earlier day: the reads spent on it, the
+    # monotonic moment the next may start, whether it is over (found, foreign, no CIK, given up),
+    # the reads of a release found whose read failed (given back), the reads SEC refused or that
+    # raised (counted), and whether its start was logged.
+    catch_up_reads: int = 0
+    catch_up_next: float = 0.0
+    catch_up_over: bool = False
+    catch_up_failed: int = 0
+    catch_up_errored: int = 0
+    catch_up_logged: bool = False
 
     @property
     def wait_calm(self) -> bool:
@@ -7641,6 +7711,193 @@ class EarningsFilingWatcher:
         filed = (figures.accepted_at.astimezone(ET).date() if figures.accepted_at is not None
                  else item.report_day)
         self._queue_found_prior(item.symbol, cik, item.report_day, acc, filed, figures, data)
+
+    def _catch_up_due(self, key: Tuple[str, date], today: date, mono: float) -> bool:
+        """Is `key`, a report of a day before `today`, due its next CATCH-UP READ? Not once its
+        watch has ended (its release read, a restore, no CIK), the ticker shows foreign forms alone,
+        its catch-up is over or out of reads, or its rest since the last one is not served."""
+        if key[1] >= today or self._finished(key):
+            return False
+        w = self._watch.get(key)
+        if w is None:
+            return True
+        return (not w.foreign and not w.catch_up_over
+                and w.catch_up_reads < _CATCH_UP_MAX_READS
+                and mono >= w.catch_up_next - _DUE_SLACK_SECONDS)
+
+    async def _maybe_catch_up(
+        self, client: Any, gemini: Any, sleep: Any, now_et: datetime, wanted: Sequence[str],
+        report_day: date, mono: float, cik_map: Optional[Mapping[str, str]],
+        catch_up: Sequence[Tuple[str, date]], calls_at_start: int,
+        on_catch_up: Optional[Callable[[str, date, FilingFigures], Awaitable[None]]],
+    ) -> None:
+        """At most ONE catch-up read (CATCH-UP READS in the module docstring), the first due of
+        `catch_up`, as a round's last step. Only inside EDGAR's hours (06:00-22:00 ET on a
+        weekday), never while the watcher is parked, never in a round that asked the model
+        anything (`calls_at_start`, its prior read included), never without a slot and the
+        minute's room to spare under `EARNINGS_LIVE_SEC_MAX_SYMBOLS`, and only when no waiting
+        ticker of `report_day` reads at the fast cadence at any moment the whole read could span
+        (`_busy_during`): it can win no figure, so it never holds one back. Its read counts in the
+        minute's room. A release found goes to `on_catch_up`; nothing found rests the report
+        `_CATCH_UP_REST_SECONDS` and gives it up after `_CATCH_UP_MAX_READS` such reads. Three
+        failures spend none of those: a throttle parks the watcher; an SEC outage rests the report
+        `_CATCH_UP_REST_SECONDS`; a release found whose read failed rests it that long, or the
+        filing's own retry gap when longer, its own ladder bounding it. Never raises."""
+        if not catch_up or poll_interval_seconds(now_et) is None:
+            return
+        if time.monotonic() < self._parked_until or self.model_calls != calls_at_start:
+            return
+        cap = max(0, int(settings.EARNINGS_LIVE_SEC_MAX_SYMBOLS))
+        if len(wanted) >= cap or len(self._reads) >= cap:
+            return
+        started = now_et + timedelta(seconds=time.monotonic() - mono)
+        if self._busy_during(wanted, report_day, started, mono):
+            return
+        now_mono = time.monotonic()
+        key = next((k for k in catch_up if self._catch_up_due(k, report_day, now_mono)), None)
+        if key is None:
+            return
+        symbol, day = key
+        w = self._watch.setdefault(key, _Watch())
+        if self._ladder_spent(w, symbol, day, before=True):
+            return
+        if cik_map is None:
+            try:
+                from app.services.learn_weekly.signals import SignalsUnavailable, ticker_cik_map
+
+                cik_map = await ticker_cik_map(sec=client)
+            except SignalsUnavailable as e:
+                logger.warning("[earnings-live-filing] no CIK map (%s) — catch-up read skipped", e)
+                return
+            except Exception as e:
+                logger.warning("[earnings-live-filing] CIK map failed (%s: %s) — catch-up read "
+                               "skipped", type(e).__name__, e)
+                return
+        from app.services.learn_weekly.signals import cik_for
+
+        cik = cik_for(symbol, cik_map)
+        if cik is None:
+            w.done = w.catch_up_over = True
+            logger.info("EARNINGS_LIVE_FILING sym=%s day=%s result=catch_up_no_cik: SEC lists no "
+                        "company under this ticker", symbol, day.isoformat())
+            return
+        if not w.catch_up_logged:
+            w.catch_up_logged = True
+            logger.info(
+                "EARNINGS_LIVE_FILING sym=%s day=%s result=catch_up: FMP has the results and its "
+                "release was not read that day, so it is read now for its outlook and link",
+                symbol, day.isoformat(),
+            )
+        # The round's own stamp, like every read of it, so the minute's count drops it with them.
+        self._reads.append((self._ticked, mono))
+        w.catch_up_reads += 1
+        figures: Optional[FilingFigures] = None
+        try:
+            figures = await self._check_one(client, gemini, symbol, cik, day, w, sleep, 0.0,
+                                            late=True, learn=False, accepted_on=day)
+        except SECRateLimitException as e:
+            w.catch_up_reads -= 1
+            park = e.retry_after if isinstance(e.retry_after, (int, float)) and e.retry_after > 0 \
+                else _THROTTLE_PARK_SECONDS
+            self._parked_until = time.monotonic() + float(park)
+            logger.warning("[earnings-live-filing] SEC throttled on a catch-up read (%s) — every "
+                           "symbol parked for %.0fs", e, park)
+            return
+        except SECConfigException as e:
+            w.catch_up_reads -= 1
+            logger.warning("[earnings-live-filing] SEC not configured (%s)", e)
+            return
+        except SECUnavailableException as e:
+            # An outage says nothing about the release, and spends no attempt on the same-day watch
+            # either: the read is given back, and the report rests before it is tried again.
+            w.catch_up_reads -= 1
+            w.catch_up_next = time.monotonic() + float(_CATCH_UP_REST_SECONDS)
+            logger.warning(
+                "EARNINGS_LIVE_FILING sym=%s day=%s result=catch_up_unavailable rest=%ds: SEC "
+                "unavailable (%s: %s), the read not counted", symbol, day.isoformat(),
+                _CATCH_UP_REST_SECONDS, type(e).__name__, e,
+            )
+            return
+        except SECException as e:
+            # A refusal of the read itself (a 4xx), which would come back the same: it counts.
+            w.catch_up_errored += 1
+            logger.warning("EARNINGS_LIVE_FILING sym=%s day=%s result=catch_up_read_failed "
+                           "reads=%d: SEC refused the read (%s: %s)", symbol, day.isoformat(),
+                           w.catch_up_reads, type(e).__name__, e)
+        except Exception as e:      # a bug in one catch-up must never end the live loop
+            w.catch_up_errored += 1
+            logger.warning("EARNINGS_LIVE_FILING sym=%s day=%s result=catch_up_read_failed "
+                           "reads=%d: the read raised (%s: %s)", symbol, day.isoformat(),
+                           w.catch_up_reads, type(e).__name__, e, exc_info=True)
+        if figures is not None:
+            w.catch_up_over = True
+            logger.info("EARNINGS_LIVE_FILING sym=%s day=%s acc=%s result=catch_up_found reads=%d",
+                        symbol, day.isoformat(), w.found.accession if w.found else "-",
+                        w.catch_up_reads)
+            if on_catch_up is not None:
+                try:
+                    await on_catch_up(symbol, day, figures)
+                except Exception as e:
+                    logger.warning(
+                        "[earnings-live-filing] %s %s: caught-up release not delivered (%s: %s)",
+                        symbol, day.isoformat(), type(e).__name__, e, exc_info=True,
+                    )
+            return
+        if w.foreign:
+            w.catch_up_over = True
+            logger.info("EARNINGS_LIVE_FILING sym=%s day=%s result=catch_up_foreign: foreign "
+                        "forms alone, FMP only", symbol, day.isoformat())
+            return
+        if w.retry_gap > 0:
+            # The release is there and its read failed (the model, an answer cut off): the
+            # filing's own ladder bounds that (`_EXTRACT_RETRY_GAPS`, then out of attempts), so the
+            # read is not one of the catch-up's, and the report rests as long as the ladder says.
+            w.catch_up_reads -= 1
+            w.catch_up_failed += 1
+            rest = max(float(_CATCH_UP_REST_SECONDS), w.retry_gap)
+            w.catch_up_next = time.monotonic() + rest
+            logger.info("EARNINGS_LIVE_FILING sym=%s day=%s result=catch_up_retry failed=%d "
+                        "rest=%.0fs", symbol, day.isoformat(), w.catch_up_failed, rest)
+            return
+        if self._ladder_spent(w, symbol, day, before=False):
+            return
+        if w.catch_up_reads >= _CATCH_UP_MAX_READS:
+            w.catch_up_over = True
+            if w.catch_up_errored:
+                why = "SEC refused its reads or they raised"
+            else:
+                why = "no release accepted on that day found"
+            logger.warning(
+                "EARNINGS_LIVE_FILING sym=%s day=%s result=catch_up_gave_up reads=%d failed=%d "
+                "errored=%d: %s, so its sheet keeps FMP's figures alone", symbol, day.isoformat(),
+                w.catch_up_reads, w.catch_up_failed, w.catch_up_errored, why,
+            )
+            return
+        w.catch_up_next = time.monotonic() + float(_CATCH_UP_REST_SECONDS)
+        if w.catch_up_errored:
+            return      # logged as `catch_up_read_failed` above
+        logger.info("EARNINGS_LIVE_FILING sym=%s day=%s result=catch_up_none reads=%d rest=%ds",
+                    symbol, day.isoformat(), w.catch_up_reads, _CATCH_UP_REST_SECONDS)
+
+    def _ladder_spent(self, w: _Watch, symbol: str, day: date, *, before: bool) -> bool:
+        """Has a results filing of this watch run out of its read attempts (`_EXTRACT_RETRY_GAPS`,
+        then `result=gave_up`)? Then the catch-up is over, with no further read: the release was
+        FOUND and could not be read, on its own day (`before`, the watch kept from the report's
+        day, the review of 2026-12-07) or on the catch-up's last try, and every later read would
+        skip it (`_Watch.skipped`) and call that "no release found"."""
+        spent = sorted(acc for acc, tries in w.attempts.items()
+                       if tries > len(_EXTRACT_RETRY_GAPS))
+        if not spent:
+            return False
+        w.catch_up_over = True
+        when = "on its day" if before else "on a catch-up read"
+        logger.warning(
+            "EARNINGS_LIVE_FILING sym=%s day=%s acc=%s result=catch_up_gave_up reads=%d "
+            "failed=%d: its release was found and could not be read (out of attempts %s), so its "
+            "sheet keeps FMP's figures alone", symbol, day.isoformat(), spent[0],
+            w.catch_up_reads, w.catch_up_failed, when,
+        )
+        return True
 
     async def _maybe_read_prior(
         self, client: Any, gemini: Any, sleep: Any, now_et: datetime, wanted: Sequence[str],
@@ -8069,6 +8326,8 @@ class EarningsFilingWatcher:
         on_figures: Optional[Callable[[str, FilingFigures], Awaitable[None]]] = None,
         late: Sequence[str] = (),
         on_prior: Optional[Callable[[str, date, FilingFigures], Awaitable[None]]] = None,
+        catch_up: Sequence[Tuple[str, date]] = (),
+        on_catch_up: Optional[Callable[[str, date, FilingFigures], Awaitable[None]]] = None,
     ) -> Dict[str, FilingFigures]:
         """One round for the symbols reporting on `report_day`. Returns NEW figures by symbol,
         and hands each to `on_figures` the moment it verifies: a round is serial, with a model
@@ -8096,6 +8355,12 @@ class EarningsFilingWatcher:
         `late` are the reports FMP completed before their release was read, most-watched first
         (LATE READS in the module docstring): read after `symbols`, in the slots and the minute's
         room those leave, never placed, at most one model call a round.
+
+        `catch_up` are earlier days' reports FMP completed with no release read on their day,
+        `(symbol, day)`, oldest first (CATCH-UP READS in the module docstring): at most one read
+        a round, as its very last step, only in a round that made no model call, with a slot and
+        the minute's room to spare, and calm; what it finds goes to `on_catch_up`, never into the
+        round's answer.
         """
         if not settings.EARNINGS_LIVE_FILINGS_ENABLED or not user_agent_configured():
             return {}
@@ -8106,7 +8371,8 @@ class EarningsFilingWatcher:
         try:
             return await self._run_round(now, symbols, report_day, mono, sec=sec, gemini=gemini,
                                          cik_map=cik_map, sleep=sleep, on_figures=on_figures,
-                                         late=late, on_prior=on_prior)
+                                         late=late, on_prior=on_prior, catch_up=catch_up,
+                                         on_catch_up=on_catch_up)
         finally:
             self._round_ended = time.monotonic()
 
@@ -8124,12 +8390,16 @@ class EarningsFilingWatcher:
         on_figures: Optional[Callable[[str, FilingFigures], Awaitable[None]]],
         late: Sequence[str] = (),
         on_prior: Optional[Callable[[str, date, FilingFigures], Awaitable[None]]] = None,
+        catch_up: Sequence[Tuple[str, date]] = (),
+        on_catch_up: Optional[Callable[[str, date, FilingFigures], Awaitable[None]]] = None,
     ) -> Dict[str, FilingFigures]:
-        """The round of `run_once`, started at `mono` on the monotonic clock. Its last step is at
-        most one PRIOR READ (`_maybe_read_prior`), after every read of the round, so it never
-        delays a figure."""
+        """The round of `run_once`, started at `mono` on the monotonic clock. Its last steps are at
+        most one PRIOR READ (`_maybe_read_prior`) and then at most one CATCH-UP READ
+        (`_maybe_catch_up`), after every read of the round, so neither ever delays a figure."""
         if mono < self._parked_until:
             return {}
+        # A catch-up runs only in a round that asked the model nothing, its prior read included.
+        calls_at_start = self.model_calls
         now_et = now.astimezone(ET)
         cap = max(0, int(settings.EARNINGS_LIVE_SEC_MAX_SYMBOLS))
         placed = self._placed(symbols, report_day)
@@ -8158,6 +8428,10 @@ class EarningsFilingWatcher:
                 await self._maybe_read_prior(sec if sec is not None else get_sec_edgar_client(),
                                              gemini, sleep, now_et, wanted, report_day, mono,
                                              on_prior)
+            if catch_up:
+                await self._maybe_catch_up(sec if sec is not None else get_sec_edgar_client(),
+                                           gemini, sleep, now_et, wanted, report_day, mono,
+                                           cik_map, catch_up, calls_at_start, on_catch_up)
             return {}
         client = sec if sec is not None else get_sec_edgar_client()
         if cik_map is None:
@@ -8318,12 +8592,16 @@ class EarningsFilingWatcher:
             # A round that gave way leaves a ticker due again: the next one reads it first.
             await self._maybe_read_prior(client, gemini, sleep, now_et, wanted, report_day, mono,
                                          on_prior)
+            if catch_up:
+                await self._maybe_catch_up(client, gemini, sleep, now_et, wanted, report_day,
+                                           mono, cik_map, catch_up, calls_at_start, on_catch_up)
         return new
 
     async def _check_one(
         self, client: Any, gemini: Any, symbol: str, cik: str, report_day: date, w: _Watch,
         sleep: Any, day_ends: float, *, late: bool = False,
-        busy: Optional[Callable[[], bool]] = None,
+        busy: Optional[Callable[[], bool]] = None, learn: bool = True,
+        accepted_on: Optional[date] = None,
     ) -> Optional[FilingFigures]:
         """Walk the symbol's results filings, newest first, until one settles the report.
 
@@ -8339,7 +8617,9 @@ class EarningsFilingWatcher:
         for a calm round, or a twin's read (`_Watch.cut_on`). Its walk ends after a filing that cost
         a model call and settled nothing: the next filing waits for the next round. A release
         found that verified nothing still answers with its link alone (`_link_only`), for every
-        ticker of the issuer.
+        ticker of the issuer. A CATCH-UP READ (module docstring) learns no habit (`learn` False: it
+        reads a day that is over, and would switch today's windows back to that day's) and walks
+        only the filings accepted on the report's own day (`accepted_on`, `accepted_on_day`).
         """
         self.calls += 1
         # The round came due, so the rest is served: only a new failed read owes another. Reset
@@ -8347,8 +8627,11 @@ class EarningsFilingWatcher:
         # filing's first read or a report still to come to the last rest on the ladder.
         w.retry_gap = 0.0
         data = await client.get_submissions(cik)
-        self._learn_habit(symbol, report_day, data, day_ends)
+        if learn:
+            self._learn_habit(symbol, report_day, data, day_ends)
         filings = find_results_filings(data, report_day, symbol=symbol)
+        if accepted_on is not None:
+            filings = [f for f in filings if accepted_on_day(f, accepted_on)]
         foreign = not filings and furnishes_on_6k(data)
         if foreign and not w.foreign:
             logger.info("EARNINGS_LIVE_FILING sym=%s day=%s result=foreign_filer rest=%ds",

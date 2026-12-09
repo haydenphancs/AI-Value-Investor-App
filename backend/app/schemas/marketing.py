@@ -298,13 +298,21 @@ WORKER_CAPABILITY_VIDEO_V5 = "video_v5"
 #: names `mm_animated` only to a holder declaring it (`script_service._holder_video_features` / `worker_video_fields`
 #: strip it otherwise). NEVER required.
 WORKER_CAPABILITY_VIDEO_V6 = "video_v6"
+#: "build_up_lists" (2026-12-08, news-v29 — owner: "it should show each card step by step", approved "Yes, start
+#: those"): this worker draws the ROSTER build-up (BUILD_UP_ROSTER_SERIES — Congress Count and the Form 4 lists): the
+#: opening card's list revealed one row per narration line, exactly as the 13F's, with a per-series row cap
+#: (template_onscreen.BUILD_UP_MAX_ROWS_BY_SERIES: a Form 4 cover's five). A roster build-up is frozen only for a holder
+#: declaring this AND video_v3 + news_templates + look_v23 (`script_service._holder_video_features`), and the
+#: read-back strips it from any other holder (`script_service.worker_video_fields`: today's video). The FOURTEENTH,
+#: appended LAST (the claim takes 16); an older web drops it with a WARNING. NEVER required.
+WORKER_CAPABILITY_BUILD_UP_LISTS = "build_up_lists"
 WORKER_CAPABILITIES: Tuple[str, ...] = (WORKER_CAPABILITY_POST_IMAGE, WORKER_CAPABILITY_NEWS_TEMPLATES,
                                         WORKER_CAPABILITY_LAYOUTS_2B, WORKER_CAPABILITY_VIDEO_V2,
                                         WORKER_CAPABILITY_LAYOUT_FEATURE, WORKER_CAPABILITY_POST_ART,
                                         WORKER_CAPABILITY_LOOK_V23, WORKER_CAPABILITY_THEME_ANGLES,
                                         WORKER_CAPABILITY_VIDEO_V3, WORKER_CAPABILITY_BUILD_UP_BARS,
                                         WORKER_CAPABILITY_VIDEO_V4, WORKER_CAPABILITY_VIDEO_V5,
-                                        WORKER_CAPABILITY_VIDEO_V6)
+                                        WORKER_CAPABILITY_VIDEO_V6, WORKER_CAPABILITY_BUILD_UP_LISTS)
 #: The template image layouts only a WORKER_CAPABILITY_LAYOUTS_2B worker draws (template_onscreen.LAYOUTS
 #: members; pinned ⊆ template_onscreen.SHIPPED_LAYOUTS and the worker's cards.SHIPPED_LAYOUTS by the tests).
 WORKER_LAYOUTS_2B: Tuple[str, ...] = ("pair", "grid")
@@ -729,9 +737,14 @@ SERIES_BADGE_LESSON_IDS: Tuple[str, ...] = ("myth_vs_fact",)
 #: 13F LIST build-up (news-v26: the cover's rows, one per line, checked against the opening card) and, news-v27
 #: (owner 2026-12-04), the Money Map BARS build-up (the picture's three panels, one per line, checked against the
 #: `image_spec`; drawn only by a WORKER_CAPABILITY_BUILD_UP_BARS holder).
+#: news-v29 (owner 2026-12-08, "it should show each card step by step", "Yes, start those"): the ROSTER build-up —
+#: Congress Count and the Form 4 lists, the opening card's list revealed one row per narration line like the 13F's,
+#: checked by the same list rules with a per-series row cap (template_onscreen.BUILD_UP_MAX_ROWS_BY_SERIES); drawn only
+#: by a WORKER_CAPABILITY_BUILD_UP_LISTS holder, and frozen only while MARKETING_BUILD_UP_ROSTER_ENABLED is on.
 BUILD_UP_LIST_SERIES: Tuple[str, ...] = ("thirteen_f", "thirteen_f_spotlight")
 BUILD_UP_BARS_SERIES: Tuple[str, ...] = ("money_map",)
-BUILD_UP_SERIES: Tuple[str, ...] = BUILD_UP_LIST_SERIES + BUILD_UP_BARS_SERIES
+BUILD_UP_ROSTER_SERIES: Tuple[str, ...] = ("congress_count", "ceo_buys", "insider_buys", "insider_spotlight")
+BUILD_UP_SERIES: Tuple[str, ...] = BUILD_UP_LIST_SERIES + BUILD_UP_BARS_SERIES + BUILD_UP_ROSTER_SERIES
 #: `output.video_features` — the frozen list (sorted; absent = [] = today's video).
 VIDEO_FEATURES_KEY = "video_features"
 #: `output.video_build_up` — composed by `news_templates` for a 13F list and (news-v27) a Money Map, profit or loss year

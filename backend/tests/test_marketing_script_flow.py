@@ -23,7 +23,7 @@ import threading
 import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
 from postgrest.exceptions import APIError
@@ -7408,7 +7408,9 @@ def test_news_v26_the_alphabet_shaped_13f_composes_its_build_up():
     (_ALL_FEATURES, "f13", ["build_up", "entrance", "series_badge", "sfx", "short_end"]),
     ("build_up", "f13", ["build_up"]),
     ("push_in,short_end", "f13", ["push_in", "short_end"]),
-    (_ALL_FEATURES, "roundup", ["entrance", "push_in", "series_badge", "sfx", "short_end"]),  # a non-13F template: never a build-up (and no
+    # a Form 4 roundup: a roster series (news-v29) — with MARKETING_BUILD_UP_ROSTER_ENABLED off (the default) no
+    # build-up, push_in kept (and no
+    (_ALL_FEATURES, "roundup", ["entrance", "push_in", "series_badge", "sfx", "short_end"]),
                                                                     # data card: this output froze no formats)
     (_ALL_FEATURES, "lesson", ["entrance", "hook_card", "push_in", "sfx", "short_end"]),   # a lesson with no name
     (_ALL_FEATURES, "lesson_named", ["entrance", "hook_card", "push_in", "series_badge", "sfx", "short_end"]),
@@ -7421,8 +7423,9 @@ def test_news_v26_freeze_video_features(switch, kind, expected, caplog):
         got = ss.freeze_video_features(out, switch=ss.parse_video_features(switch), holder_v2=True, run_id="r-v26")
     assert got == expected
     if kind == "roundup" and "build_up" in switch:
-        # DESIGN_REVIEW_2 L7: a series that never builds up says so at INFO, never a WARNING every day
-        msgs = [r for r in caplog.records if "never builds up" in r.getMessage()]
+        # DESIGN_REVIEW_2 L7: a skipped build-up says so at INFO, never a WARNING every day (news-v29: the roster's
+        # switch is off)
+        msgs = [r for r in caplog.records if "MARKETING_BUILD_UP_ROSTER_ENABLED" in r.getMessage()]
         assert msgs and all(r.levelno == logging.INFO for r in msgs)
 
 
@@ -8453,3 +8456,89 @@ async def test_mm_anim_a_money_map_day_builds_with_its_history_and_freezes_the_a
     assert news_templates.revalidate(out, fact_sheet=_script_row(sb, mid)["fact_sheet"], run_date=SPOT_OFF_THU) == []
     sent = ss.worker_script(out, run_id=mid, capabilities=_MM6_CAPS)
     assert sent["mm_anim"] == {**block, "badge": "Out of Every $100"}
+
+
+# ── news-v29: the ROSTER build-up (owner 2026-12-08, "it should show each card step by step") ─────────────────────
+
+_RO_CAPS = [*_V3_CAPS, "build_up_lists"]
+
+
+def _ro_composed(make: str = "ceo_roundup") -> Tuple[Dict[str, Any], date]:
+    import test_marketing_news_templates as NT
+    day = {"congress": NT.CONGRESS_RUN, "isp_cluster": NT.SPOT_THU}.get(make, NT.MON)
+    out = news_templates.compose(getattr(NT, make)(), run_date=day, store_state="live", allow_x_url=False)
+    out["logos"] = [{"key": r["key"], "name": r["name"], "url": None, "sha256": None, "bytes": None,
+                     "width": None, "height": None} for r in news_templates.logo_refs(out)]
+    return out, day
+
+
+def _frozen_ro(make: str = "ceo_roundup", features=("build_up", "short_end")) -> Dict[str, Any]:
+    out, day = _ro_composed(make)
+    out[schemas.VIDEO_FEATURES_KEY] = sorted(features)
+    if "short_end" in features:
+        out[schemas.END_CARD_KEY] = post_copy.end_card(day, out["store_state"])
+    return out
+
+
+@pytest.mark.parametrize("make", ["ceo_roundup", "ceo_roundup5", "insider_mixed", "congress", "isp_cluster"])
+def test_news_v29_the_roster_switch_decides_the_freeze(monkeypatch, caplog, make):
+    """MARKETING_BUILD_UP_ROSTER_ENABLED (exact True only, read NOW): off keeps today's Form 4 / Congress video — the
+    feature is not frozen (INFO) and push_in stays; on, the build-up is frozen and push_in / data_card leave beside
+    it. The 13F and the Money Map never read the switch."""
+    out, _day = _ro_composed(make)
+    switch = ("build_up", "push_in", "short_end")
+    for off in (False, None, "true", 1):
+        monkeypatch.setattr(ss.settings, "MARKETING_BUILD_UP_ROSTER_ENABLED", off)
+        with caplog.at_level(logging.INFO, logger=ss.logger.name):
+            got = ss.freeze_video_features(copy.deepcopy(out), switch=switch, holder_v2=True, run_id="r-ro")
+        assert "build_up" not in got and "push_in" in got, (off, got)
+    assert any("MARKETING_BUILD_UP_ROSTER_ENABLED" in r.getMessage() and r.levelno == logging.INFO
+               for r in caplog.records)
+    monkeypatch.setattr(ss.settings, "MARKETING_BUILD_UP_ROSTER_ENABLED", True)
+    assert ss.freeze_video_features(copy.deepcopy(out), switch=switch, holder_v2=True, run_id="r-ro") == [
+        "build_up", "short_end"]
+    monkeypatch.setattr(ss.settings, "MARKETING_BUILD_UP_ROSTER_ENABLED", False)
+    f13 = _f13_composed()
+    assert "build_up" in ss.freeze_video_features(f13, switch=switch, holder_v2=True, run_id="r-13f")
+
+
+def test_news_v29_the_roster_switch_defaults_off():
+    from app.config import Settings
+    assert Settings.model_fields["MARKETING_BUILD_UP_ROSTER_ENABLED"].default is False
+
+
+def test_news_v29_holder_video_features_cuts_only_a_rosters_build_up(world, caplog):
+    sb, runs = world
+    svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
+    run = {"worker_version": "w", "metadata": {"worker_capabilities": list(_MM_CAPS)}}
+    holder = (run, None)
+    wanted = ("build_up", "push_in", "short_end")
+    with caplog.at_level(logging.WARNING, logger=ss.logger.name):
+        for series in schemas.BUILD_UP_ROSTER_SERIES:
+            assert svc._holder_video_features("r-h", "g", holder, wanted, series=series) == ("push_in", "short_end")
+        assert svc._holder_video_features("r-h", "g", holder, wanted, series="thirteen_f") == wanted
+        assert svc._holder_video_features("r-h", "g", holder, wanted, series="money_map") == wanted
+    hits = [r for r in caplog.records if "build_up_lists" in r.getMessage()]
+    assert len(hits) == len(schemas.BUILD_UP_ROSTER_SERIES) and all(r.levelno == logging.WARNING for r in hits)
+    run["metadata"]["worker_capabilities"] = list(_RO_CAPS)
+    for series in schemas.BUILD_UP_ROSTER_SERIES:
+        assert svc._holder_video_features("r-h", "g", holder, wanted, series=series) == wanted
+
+
+@pytest.mark.parametrize("make", ["ceo_roundup5", "congress", "isp_cluster"])
+def test_news_v29_the_read_back_sends_a_roster_block_only_to_a_build_up_lists_holder(make, caplog):
+    out = _frozen_ro(make)
+    for caps in (_RO_CAPS, None):
+        script = ss.worker_script(out, run_id="r", capabilities=caps)
+        assert script["video_features"] == ["build_up", "short_end"]
+        assert script["build_up"] == out[schemas.BUILD_UP_KEY]
+        assert schemas.WorkerScript.model_validate(script).build_up == out[schemas.BUILD_UP_KEY]
+    assert (script["hook"], script["video_script"]) == (out["hook"], out["video_script"])
+    # an older worker (video_v3 + build_up_bars, no build_up_lists) re-claiming the run: today's video, WARNING
+    with caplog.at_level(logging.WARNING, logger=ss.logger.name):
+        old = ss.worker_script(out, run_id="r-old", capabilities=_MM_CAPS)
+    assert old["build_up"] is None and old["video_features"] == ["short_end"] and old["end_card"] is not None
+    assert any("build_up_lists" in r.getMessage() and "r-old" in r.getMessage() for r in caplog.records)
+    # a holder without look_v23 is sent no list: no block either (ERROR), never frames over a missing list
+    no_look = ss.worker_script(out, run_id="r-nolook", capabilities=[c for c in _RO_CAPS if c != "look_v23"])
+    assert no_look["build_up"] is None

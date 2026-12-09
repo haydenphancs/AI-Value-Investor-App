@@ -66,7 +66,7 @@ from pathlib import Path
 
 import pytest
 
-from app.schemas.marketing import AUDIO_WORD_MAX_CHARS, image_post_problem
+from app.schemas.marketing import AUDIO_WORD_MAX_CHARS, BUILD_UP_ROSTER_SERIES, image_post_problem
 from app.services.marketing import company_news_rules as R
 from app.services.marketing import news_templates as T
 from app.services.marketing import post_copy, selection
@@ -5081,7 +5081,7 @@ def test_every_sample_composes_a_valid_deterministic_json_package(name, factory,
                                         "detail": "BREAKING needs its record: its freshness cannot be shown"}]
                                       if breaking else [])
     assert a["authorship"] == "template" and a["video_layout"] == "per_line"
-    assert a["template_version"] == T.TEMPLATE_VERSION == "news-v28"
+    assert a["template_version"] == T.TEMPLATE_VERSION == "news-v29"
     assert a["content_class"] == R.SERIES_CLASS[a["series"]] == selection.SERIES_BY_ID[a["series"]].content_class
     assert a["source_ref"] == R.ledger_key(factory())
     assert a["carousel_slides"] == [] and a["dropped_outlets"] == {}
@@ -5097,7 +5097,7 @@ def test_the_lexicon_is_pinned_verbatim_and_versioned():
     # news-v22: the closed first-line prefixes are pinned beside the lexicon, under their own key (kept out of
     # LEXICON, so the lexicon's word scan needs no exemption for "BREAKING" / "alert" / an emoji)
     assert set(doc) == {"_about", "version", "entries", "first_line_prefixes"}
-    assert doc["version"] == T.TEMPLATE_VERSION == "news-v28"
+    assert doc["version"] == T.TEMPLATE_VERSION == "news-v29"
     assert doc["entries"] == T.LEXICON
     assert list(doc["entries"]) == list(T.LEXICON)
     assert doc["first_line_prefixes"] == T.FIRST_LINE_PREFIXES
@@ -13544,7 +13544,7 @@ def test_v24_a_profit_year_never_says_costs_after_other_items():
 
 
 def test_v24_the_lexicon_carries_the_new_label_and_its_alt_twins_and_the_version_moved():
-    assert T.TEMPLATE_VERSION == "news-v28"                     # news-v25 / v26 (2026-11-28), v27, v28 moved it again
+    assert T.TEMPLATE_VERSION == "news-v29"                     # news-v25 / v26 (2026-11-28), v27, v28 moved it again
     assert T.LEXICON["mm.cost.total"] == "Costs and expenses"                      # unchanged: still the default
     assert T.LEXICON["mm.cost.total.after"] == "Costs, after other items"
     assert T.LEXICON["mm.alt.costs.after"].replace("costs after other items", "costs and expenses") == T.LEXICON[
@@ -14208,7 +14208,128 @@ def test_news_v26_no_other_series_composes_a_build_up():
             continue
         if factory().series == "money_map":      # news-v27 (owner 2026-12-04): the Money Map builds up too
             continue
+        if factory().series in BUILD_UP_ROSTER_SERIES:   # news-v29 (owner 2026-12-08): Congress and the Form 4 lists
+            continue
         assert "video_build_up" not in compose(factory(), run_date), name
+
+
+# ── news-v29: the ROSTER build-up (owner 2026-12-08, "it should show each card step by step") ─────────────────────
+
+def _roster_samples():
+    out = [(name, factory, run_date) for name, factory, run_date in SAMPLES
+           if factory().series in BUILD_UP_ROSTER_SERIES]
+    assert {f().series for _n, f, _d in out} == set(BUILD_UP_ROSTER_SERIES), "a roster series has no sample"
+    return out
+
+
+def test_news_v29_every_roster_sample_builds_up_one_short_line_per_cover_row():
+    """Congress Count and every Form 4 list compose a build-up: the hook, then ONE line per cover row in its order,
+    each starting with that row's company as narration reads it and speaking the row's own drawn figure — inside the
+    roster's short bounds (~3 s a row) — and the whole package still validates."""
+    for name, factory, run_date in _roster_samples():
+        rec = factory()
+        out = compose(rec, run_date)
+        block = out.get("video_build_up")
+        assert block is not None, name
+        cover = out["opening_card"]["list"]["rows"]
+        assert block["rows"] == list(range(1, len(cover) + 1)), name
+        assert len(block["video_script"]) == len(cover), name
+        lo, hi = T.RO_BU_LINE_WORDS
+        for line, row in zip(block["video_script"], cover):
+            assert line.startswith(f"{T.spoken_company(row['cells'][0])}:"), (name, line)
+            assert lo <= len(line.split()) <= hi, (name, line)
+        assert T.RO_BU_HOOK_WORDS[0] <= len(block["hook"].split()) <= T.RO_BU_HOOK_WORDS[1], name
+        assert T.validate_package(out, record=rec) == [], name
+
+
+def test_news_v29_the_roster_lines_say_exactly_what_the_rows_draw():
+    cg = compose(congress(), CONGRESS_RUN)["video_build_up"]
+    assert cg == {"hook": "Members of Congress disclosed purchases.",
+                  "video_script": ["Accenture: 3 members disclosed purchases.", "Contoso: 2 members disclosed purchases.",
+                                   "Northwind: 2 members disclosed purchases."],
+                  "rows": [1, 2, 3]}
+    ceo = compose(ceo_roundup(), MON)["video_build_up"]
+    assert ceo["hook"] == "At least 3 chief executives disclosed buying stock."
+    assert ceo["video_script"] == ["GameStop: $74.4 million.", "Lowe's: $2.3 million.", "Starbucks: $410 thousand."]
+    five = compose(ceo_roundup5(), MON)["video_build_up"]
+    assert five["rows"] == [1, 2, 3, 4, 5]
+    mixed = compose(insider_mixed(), MON)["video_build_up"]
+    assert mixed["hook"] == "At least 3 company insiders disclosed buying stock."
+    assert mixed["video_script"][1] == "Contoso: $640 thousand."
+    # the spotlight: the hook says who disclosed buying; each row its company and drawn total (the card draws the
+    # roles, the "+ at least N other insiders" lower bound included)
+    cluster = compose(isp_cluster(), SPOT_THU)
+    assert cluster["opening_card"]["list"]["rows"][0]["cells"][1] == "CEO + at least 2 other insiders"
+    assert cluster["video_build_up"]["hook"] == "Insiders at 3 companies disclosed buying stock."
+    assert cluster["video_build_up"]["video_script"] == ["Contoso: $2.7 million.", "Litware: $140 thousand.",
+                                                         "Proseware: $120 thousand."]
+
+
+@pytest.mark.parametrize("drawn, spoken", [
+    ("$850", "$850"), ("$410K", "$410 thousand"), ("$612.5K", "$612.5 thousand"), ("$9.5M", "$9.5 million"),
+    ("$1B", "$1 billion"), ("$1.2T", "$1.2 trillion"),
+    ("\u2212$4.3B", None), ("-$4.3B", None), ("$4.3B and $1B", None), ("4.3B", None), (None, None), ("", None),
+])
+def test_news_v29_a_drawn_amount_is_spoken_at_its_drawn_precision(drawn, spoken):
+    assert T._drawn_amount_spoken(drawn) == spoken
+    if spoken is not None:
+        assert T._money_tokens(spoken) == T._money_tokens(drawn)
+
+
+def test_news_v29_validate_refuses_a_roster_line_that_says_another_figure():
+    """Must-reject twins: a Congress line whose count is not its row's (or below two members), a Form 4 line whose
+    amount is not its row's drawn total, a Form 4 hook with a dollar figure, a line without "disclosed buying" —
+    each a `script_shape` violation; the honest block validates."""
+    def codes(o, rec):
+        return {(v["field"], v["code"]) for v in T.validate_package(o, record=rec)}
+
+    rec = congress()
+    out = compose(rec, CONGRESS_RUN)
+    lines = out["video_build_up"]["video_script"]
+    assert codes(out, rec) == set()
+    for bad in ("Accenture: 4 members disclosed purchases.", "Accenture: 1 members disclosed purchases.",
+                "Accenture: 3 members disclosed purchases of stock.", "Accenture: members disclosed purchases."):
+        assert ("video_build_up", "script_shape") in codes(_bu_tampered(out, video_script=[bad, *lines[1:]]), rec), bad
+    rec = ceo_roundup()
+    out = compose(rec, MON)
+    lines = out["video_build_up"]["video_script"]
+    assert codes(out, rec) == set()
+    assert lines[0] == "GameStop: $74.4 million."
+    for bad in ("GameStop: $74.5 million.", "GameStop: $74 million.", "GameStop: $74.4 million and $2.3 million.",
+                "GameStop: $74.4 thousand.", "GameStop: about $74.4 million.", "GameStop: stock.",
+                "GameStop: its chief executive bought $74.4 million.",
+                "GameStop: Ryan Cohen disclosed buying $74.4 million."):
+        assert ("video_build_up", "script_shape") in codes(_bu_tampered(out, video_script=[bad, *lines[1:]]), rec), bad
+    # review 2026-12-08: a malformed figure, a negative drawn cell and a trailing full-list line are refused too
+    assert ("video_build_up", "script_shape") in codes(
+        _bu_tampered(out, video_script=["GameStop: $74,4 million.", *lines[1:]]), rec)
+    neg = copy.deepcopy(out)
+    neg["opening_card"]["list"]["rows"][0]["cells"][-1] = "\u2212$74.4M"
+    assert T._roster_build_up_problem("ceo_buys", neg["video_build_up"], neg["opening_card"]) is not None
+    assert ("video_build_up", "script_shape") in codes(
+        _bu_tampered(out, video_script=[*lines, "Lowe's: $9 billion."], rows=[1, 2, 3, 3]), rec)
+    for hook in ("At least 3 chief executives disclosed buying $76 million.", "At least 3 chief executives bought."):
+        assert ("video_build_up", "script_shape") in codes(_bu_tampered(out, hook=hook), rec), hook
+    # a person's name and a class-C verb are refused by the scans that read every narrated string, too
+    assert codes(_bu_tampered(out, video_script=["GameStop: Ryan Cohen, $74.4 million.", *lines[1:]]), rec)
+    assert codes(_bu_tampered(out, hook="Ryan Cohen and 2 others disclosed buying stock."), rec)
+
+
+def test_news_v29_a_roster_row_that_cannot_be_spoken_composes_no_block(monkeypatch, caplog):
+    """A row whose drawn total cannot be spoken at its precision — or a block outside the roster bounds — composes NO
+    block (INFO): the video stays today's, never a refused post."""
+    monkeypatch.setattr(T, "_drawn_amount_spoken", lambda drawn: None)
+    out = compose(ceo_roundup(), MON)
+    assert "video_build_up" not in out
+    assert T.validate_package(out, record=ceo_roundup()) == []
+    monkeypatch.undo()
+    monkeypatch.setattr(T, "RO_BU_LINE_WORDS", (2, 4))
+    with caplog.at_level(logging.INFO, logger="app.services.marketing.news_templates"):
+        out = compose(ceo_roundup(), MON)
+        assert "video_build_up" in out                   # "GameStop: $74.4 million." is 3 words
+        out = compose(congress(), CONGRESS_RUN)
+    assert "video_build_up" not in out                   # "Accenture: 3 members disclosed purchases." is 5
+    assert any("no build-up narration fits" in r.getMessage() for r in caplog.records)
 
 
 def test_news_v26_a_build_up_that_does_not_fit_composes_none_and_the_post_still_goes(monkeypatch, caplog):
@@ -14253,10 +14374,11 @@ def test_news_v26_validate_refuses_a_build_up_that_breaks_a_rule():
     assert ("video_build_up.video_script[0]", "script_shape") in codes(swapped)
     # the shape (rows that skip one), and a block over a series that never builds up
     assert ("video_build_up", "script_shape") in codes(_bu_tampered(out, rows=[1, 3, 3]))
-    insider = compose(ceo_roundup(), MON)
-    insider["video_build_up"] = copy.deepcopy(out["video_build_up"])
+    # news-v29: the Form 4 lists build up now — the control is a series that never does (company stakes)
+    other = compose(nvidia_stakes(), STAKES_RUN)
+    other["video_build_up"] = copy.deepcopy(out["video_build_up"])
     assert ("video_build_up", "script_shape") in {(v["field"], v["code"])
-                                                  for v in T.validate_package(insider, record=ceo_roundup())}
+                                                  for v in T.validate_package(other, record=nvidia_stakes())}
     # a word outside the bounds
     long_line = lines[0][:-1] + " " + " ".join(["and"] * 20) + "."
     assert ("video_build_up", "script_shape") in codes(_bu_tampered(out, video_script=[long_line, *lines[1:]]))
@@ -14373,7 +14495,7 @@ _MM_BU_FACTORIES = {"costco": costco, "coca_cola": coca_cola, "mcdonalds": mcdon
 
 
 def test_news_v27_the_money_map_build_up_lexicon_and_bounds_are_pinned():
-    assert T.TEMPLATE_VERSION == "news-v28"                     # news-v28 (2026-12-06) moved it again
+    assert T.TEMPLATE_VERSION == "news-v29"                     # news-v28 (2026-12-06) moved it again
     assert T.LEXICON["mm.bu.hook"] == "Do you know how {co_sp} makes money?"
     assert T.LEXICON["mm.bu.callout.profit"] == "So for every $100 of revenue, {co_sp} kept {per100} as net income."
     assert T.LEXICON["mm.bu.callout.loss"] == ("So for every $100 of revenue, costs were {c100}, and the net loss was "
@@ -14541,10 +14663,11 @@ def test_news_v27_validate_and_revalidate_refuse_a_hand_edited_money_map_block(n
     # a 13F block over a Money Map, and a Money Map block over a series that never builds up
     f13 = compose(f13s_list5(), SPOT_SAT)
     assert ("video_build_up", "script_shape") in codes({**out, "video_build_up": f13["video_build_up"]})
-    insider = compose(ceo_roundup(), MON)
-    insider["video_build_up"] = copy.deepcopy(out["video_build_up"])
+    # news-v29: the Form 4 lists build up now — the control is a series that never does (company stakes)
+    other = compose(nvidia_stakes(), STAKES_RUN)
+    other["video_build_up"] = copy.deepcopy(out["video_build_up"])
     assert ("video_build_up", "script_shape") in {(v["field"], v["code"])
-                                                  for v in T.validate_package(insider, record=ceo_roundup())}
+                                                  for v in T.validate_package(other, record=nvidia_stakes())}
 
 
 def test_news_v27_hardening_a_record_never_has_one_segment_and_one_speakable_part_reads_alone():
@@ -14735,7 +14858,7 @@ def _words_of(variant):
 
 
 def test_news_v28_mm_anim_lexicon_and_bounds_are_pinned():
-    assert T.TEMPLATE_VERSION == "news-v28"
+    assert T.TEMPLATE_VERSION == "news-v29"
     assert {k: T.LEXICON[k] for k in _NEW_V28_IDS} == {
         "mm.bu.rev.one.nofy": "{co_sp} reported revenue of {rev}: {s1} brought in {v1}.",
         "mm.bu.rev.none.nofy": "{co_sp} reported revenue of {rev}.",

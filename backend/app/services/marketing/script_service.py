@@ -112,6 +112,7 @@ from app.schemas.marketing import (
     TEMPLATE_VIDEO_FEATURES,
     THREADS_VIDEO_CAPTION_MAX_BYTES,
     BUILD_UP_BARS_SERIES,
+    BUILD_UP_ROSTER_SERIES,
     BUILD_UP_SERIES,
     END_CARD_KEY,
     VIDEO_DOWNLOAD_CTA,
@@ -129,6 +130,7 @@ from app.schemas.marketing import (
     VIDEO_LEGACY_CTA,
     VIDEO_POSTS_KEY,
     WORKER_CAPABILITY_BUILD_UP_BARS,
+    WORKER_CAPABILITY_BUILD_UP_LISTS,
     WORKER_CAPABILITY_LAYOUT_FEATURE,
     WORKER_CAPABILITY_LAYOUTS_2B,
     WORKER_CAPABILITY_LOOK_V23,
@@ -960,6 +962,14 @@ def worker_video_fields(output: Dict[str, Any], sent: Mapping[str, Any], *,
         logger.warning("marketing script run_id=%s: the run's holder did not declare %s — its Money Map read-back is "
                        "sent without build_up (today's video)", run_id, WORKER_CAPABILITY_BUILD_UP_BARS)
         features.remove(VIDEO_FEATURE_BUILD_UP)
+    if (VIDEO_FEATURE_BUILD_UP in features and output.get("series") in BUILD_UP_ROSTER_SERIES
+            and capabilities is not None and WORKER_CAPABILITY_BUILD_UP_LISTS not in capabilities):
+        # news-v29: a roster build-up (Congress Count, the Form 4 lists) is drawn only by a worker that declared
+        # build_up_lists — an older video_v3 worker refuses the series ("only … build up") and cannot cut its cover
+        logger.warning("marketing script run_id=%s: the run's holder did not declare %s — its %s read-back is sent "
+                       "without build_up (today's video)", run_id, WORKER_CAPABILITY_BUILD_UP_LISTS,
+                       str(output.get("series"))[:40])
+        features.remove(VIDEO_FEATURE_BUILD_UP)
     if (VIDEO_FEATURE_BUILD_UP in features and output.get("series") in BUILD_UP_BARS_SERIES
             and sent.get("image_spec") is None):
         # news-v27: a Money Map build-up draws the picture this read-back SENDS; a read-back that sends none (the
@@ -1482,7 +1492,10 @@ def freeze_video_features(output: Dict[str, Any], *, switch: Iterable[str], hold
     DESIGN_REVIEW_2 L7) whose stored block draws over its own cover or picture (`run_service.build_up_block`, else
     WARNING; a Money Map's `switch` was cut for a holder without build_up_bars by `_holder_video_features`); beside it `push_in` is left out (a zoomed frame 1 then an
     unzoomed frame 2 would make every row jump) and so is `data_card` (a build-up draws no text card to replace),
-    each with an INFO. `short_end` applies to every video, both kinds (owner: "Every video (Recommended)"); its
+    each with an INFO. news-v29 (owner 2026-12-08): a roster series (BUILD_UP_ROSTER_SERIES — Congress Count and the
+    Form 4 lists) keeps `build_up` only while MARKETING_BUILD_UP_ROSTER_ENABLED is exactly True (read NOW; off: an
+    INFO, today's video) and its `switch` was cut for a holder without build_up_lists by `_holder_video_features`.
+    `short_end` applies to every video, both kinds (owner: "Every video (Recommended)"); its
     block is written by `_frozen_output` beside it.
 
     2026-12-06 (owner: "Yes, as recommended"): `mm_animated` — the ANIMATED Money Map — is frozen only under
@@ -1516,7 +1529,12 @@ def freeze_video_features(output: Dict[str, Any], *, switch: Iterable[str], hold
         series = output.get("series")
         if series not in BUILD_UP_SERIES:
             logger.info("marketing script run_id=%s: MARKETING_VIDEO_FEATURES lists build_up — a %s video never builds "
-                        "up (13F and Money Map only)", run_id, str(series)[:40])
+                        "up (13F, Money Map, Congress Count and the Form 4 lists only)", run_id, str(series)[:40])
+            features.remove(VIDEO_FEATURE_BUILD_UP)
+        elif series in BUILD_UP_ROSTER_SERIES and settings.MARKETING_BUILD_UP_ROSTER_ENABLED is not True:
+            # news-v29: the roster build-up has its own switch (off: today's Form 4 / Congress video, byte for byte)
+            logger.info("marketing script run_id=%s: MARKETING_VIDEO_FEATURES lists build_up — a %s video builds up "
+                        "only while MARKETING_BUILD_UP_ROSTER_ENABLED is on (today's video)", run_id, str(series)[:40])
             features.remove(VIDEO_FEATURE_BUILD_UP)
         elif build_up_block(output) is None:
             logger.warning("marketing script run_id=%s: MARKETING_VIDEO_FEATURES lists build_up, but the %s output "
@@ -4488,6 +4506,13 @@ class MarketingScriptService:
                            "cannot draw the Money Map's panels as build-up frames; no build-up this run, today's video "
                            "(deploy the build_up_bars marketing worker)", run_id,
                            str(run.get("worker_version") or "")[:64], WORKER_CAPABILITY_BUILD_UP_BARS)
+            can = tuple(f for f in can if f != VIDEO_FEATURE_BUILD_UP)
+        if (VIDEO_FEATURE_BUILD_UP in can and series in BUILD_UP_ROSTER_SERIES
+                and WORKER_CAPABILITY_BUILD_UP_LISTS not in declared):
+            logger.warning("marketing script: the worker holding run_id=%s (worker_version=%r) did not declare %r — it "
+                           "cannot draw a %s list as build-up frames; no build-up this run, today's video (deploy the "
+                           "build_up_lists marketing worker)", run_id, str(run.get("worker_version") or "")[:64],
+                           WORKER_CAPABILITY_BUILD_UP_LISTS, str(series)[:40])
             can = tuple(f for f in can if f != VIDEO_FEATURE_BUILD_UP)
         if VIDEO_FEATURE_DATA_CARD in can:
             needed = [WORKER_CAPABILITY_NEWS_TEMPLATES, *layout_capabilities(image_layout)]

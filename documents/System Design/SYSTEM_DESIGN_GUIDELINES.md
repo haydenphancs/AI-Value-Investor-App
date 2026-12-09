@@ -9939,6 +9939,40 @@ shorter flow line (`mm.bu.flow.short`) tried before the teaching line is dropped
   `MARKETING_VIDEO_FEATURES`. Rollback: remove the token first; roll the web or worker back only after that day's
   `media_ready` on both lanes; a web below news-v28 refuses any not-yet-posted news-v28 output (`template_changed`).
 
+### 12.31 The roster build-up: Congress Count and the Form 4 lists (news-v29, owner decisions 2026-12-08)
+
+Worker and web built 2026-12-08 (no migration; `TEMPLATE_VERSION` news-v29, worker cards/v10 + render/v12, the
+FOURTEENTH capability `build_up_lists`); nothing deployed, switch off. The owner: Congress and Form 4 videos "show too
+fast … they should show step by step" — today their cover draws the whole list at once for ~37 s. Approved: "Yes,
+start those" (step-by-step at about 3 s a row).
+
+- **What the video draws.** Exactly the 13F's build-up (§12.26): frame k is the FULL opening-card cover laid out once
+  with rows k+1.. left out (`news_layouts.cover_frame`), so nothing moves between frames. The Congress placer
+  (`_lay_congress`) and the insider placer (`_il_rows`, marks set only for the size plan that fit — `look.Page.rollback`
+  does not touch `reveal_rows`) record each row's marks; `news_layouts.list_build_up_cover` is the one predicate (a 13F,
+  Congress or Form 4 list COVER whose placer marks rows — a cover its placer refuses falls back to the plain card, "no
+  fit"). Row cap per series (`BUILD_UP_MAX_ROWS_BY_SERIES`: 13F 3, Congress 3, Form 4 5 — every cover row).
+- **What the voice says** (`cg.bu.*`, `ins.bu.*`, `isp.hook.short`): the hook (who disclosed: "Members of Congress
+  disclosed purchases." / "At least 5 chief executives disclosed buying stock." / "Insiders at 5 companies disclosed
+  buying stock."), then ONE short line per row: "{company}: {n} members disclosed purchases." (the drawn count, ≥ 2) or
+  "{company}: {amount}." (the row's DRAWN total at its precision, `_drawn_amount_spoken`: "$410K" → "$410 thousand"). A
+  role-and-verb line ("its chief executive disclosed buying $12.4 million") was built first and measured ~6 s a row with
+  Kokoro, slower than the 13F's 4.1 s; the short line measures ~3.5-4 s (a five-company Form 4 video 37 s → 25 s). Frame 1
+  holds the hook and row 1 (~7.6 s) as the 13F's does. `_roster_build_up_problem` (in `_pick_build_up` and
+  `validate_package`, so `revalidate`) holds every line to its row's own figure; a row that cannot be spoken, or a
+  block outside `RO_BU_*`, composes NO block (today's video, never a refused post). Congress's period, "counted once"
+  and reporting-delay lines (and a Form 4 lead's late / amended / indirect wording) stay in every caption, never in the
+  build-up's voice — owner 2026-12-08: "Yes, that's fine"; a build-up video drops the data card and the push-in, as
+  every build-up does.
+- **Gates.** Frozen only while `MARKETING_BUILD_UP_ROSTER_ENABLED` is exactly True (`freeze_video_features`, INFO when
+  off), and only for a holder declaring `build_up_lists` (`_holder_video_features`); the read-back strips it from any
+  other holder (`worker_video_fields`). The 13F and Money Map build-ups are unchanged byte for byte.
+- **Deploy.** Worker FIRST, then the web (news-v29) outside 10:00 / 16:00 ET until that day's `media_ready` (a news-v28
+  day not yet through create_posts is skipped `template_changed`); preview (`MARKETING_BUILD_UP_ROSTER_ENABLED=true
+  scripts/marketing_news_preview.py --fixture --series ceo_buys …`), then turn the switch on in the morning ET. Off
+  again = today's videos from the next write. Owner call open, as for the 13F: the platform cover pinned at 0.5 s is
+  frame 1 (the title and one row).
+
 ## Appendix A: Where things live
 
 ### iOS

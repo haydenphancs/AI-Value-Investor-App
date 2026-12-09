@@ -74,8 +74,8 @@ import math
 import re
 from typing import Any, Collection, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
-from app.schemas.marketing import (BUILD_UP_BARS_SERIES, BUILD_UP_LIST_SERIES, ONSCREEN_TEXT_MAX,
-                                   ONSCREEN_TEXT_MAX_CHARS)
+from app.schemas.marketing import (BUILD_UP_BARS_SERIES, BUILD_UP_LIST_SERIES, BUILD_UP_ROSTER_SERIES,
+                                   ONSCREEN_TEXT_MAX, ONSCREEN_TEXT_MAX_CHARS)
 from app.services.marketing.compliance import clean
 
 logger = logging.getLogger(__name__)
@@ -1185,20 +1185,31 @@ BUILD_UP_MAX_ROWS = 3
 #: The most narration lines a build-up block holds: one per revealed row, plus at most one line on the full frame.
 BUILD_UP_MAX_LINES = BUILD_UP_MAX_ROWS + 1
 BUILD_UP_BLOCK_KEYS: Tuple[str, ...] = ("hook", "video_script", "rows")
+#: news-v29 (owner 2026-12-08, "it should show each card step by step"): the most rows each LIST build-up series
+#: reveals — the 13F's BUILD_UP_MAX_ROWS; Congress Count's whole list (`company_news_rules.CONGRESS_MONTH_COMPANIES`'
+#: top, 3); a Form 4 list's whole cover (MAX_OPENING_ROWS, 5: owner 2026-11-20, "the cover draws EVERY row" — the
+#: compact cover rows already measured to fit, so its frames are its own cover cut to rows 1..k). Pinned equal to the
+#: rules by tests/test_marketing_template_onscreen.py and mirrored in the worker's `cards.BUILD_UP_MAX_ROWS_BY_SERIES`.
+BUILD_UP_MAX_ROWS_BY_SERIES: Dict[str, int] = {"thirteen_f": BUILD_UP_MAX_ROWS,
+                                               "thirteen_f_spotlight": BUILD_UP_MAX_ROWS,
+                                               "congress_count": 3, "ceo_buys": MAX_OPENING_ROWS,
+                                               "insider_buys": MAX_OPENING_ROWS,
+                                               "insider_spotlight": MAX_OPENING_ROWS}
 
 
 def _int_value(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def build_up_problem(block: Any, opening_card: Any) -> Optional[str]:
+def build_up_problem(block: Any, opening_card: Any, *, max_rows: int = BUILD_UP_MAX_ROWS) -> Optional[str]:
     """Why `block` (an output's `video_build_up`: {"hook": str, "video_script": [str, …], "rows": [int, …]}) cannot be
     drawn over `opening_card` (the card the read-back sends, or the stored one), or None when it can. The rules, each
     fail closed:
 
     * the block is exactly those three keys; the hook and every line one drawable string (`drawable_problem`: the
-      words are burned as captions); 1..BUILD_UP_MAX_LINES lines;
-    * the card is an object carrying a `list` of 2..BUILD_UP_MAX_ROWS rows, each an object whose `cells` start with a
+      words are burned as captions); 1..max_rows + 1 lines;
+    * the card is an object carrying a `list` of 2..max_rows rows (`max_rows`: the series' cap,
+      BUILD_UP_MAX_ROWS_BY_SERIES — the 13F's BUILD_UP_MAX_ROWS by default), each an object whose `cells` start with a
       drawable string (the company the line names) — a card whose list was stripped (an older holder) has none;
     * `rows` has one int per line: rows[0] == 1; each next one the same or one more, the same only once the list is
       complete (a line on the full frame); the last one the list's length — every row revealed exactly once, in order.
@@ -1213,16 +1224,17 @@ def build_up_problem(block: Any, opening_card: Any) -> Optional[str]:
     problem = drawable_problem(hook)
     if problem is not None:
         return f"hook: {problem}"
-    if not isinstance(lines, list) or not 1 <= len(lines) <= BUILD_UP_MAX_LINES:
-        return f"video_script is not a list of 1-{BUILD_UP_MAX_LINES} lines"
+    max_lines = max_rows + 1
+    if not isinstance(lines, list) or not 1 <= len(lines) <= max_lines:
+        return f"video_script is not a list of 1-{max_lines} lines"
     for i, line in enumerate(lines):
         problem = drawable_problem(line)
         if problem is not None:
             return f"video_script[{i}]: {problem}"
     lst = opening_card.get("list") if isinstance(opening_card, dict) else None
     cover_rows = lst.get("rows") if isinstance(lst, dict) else None
-    if not isinstance(cover_rows, list) or not 2 <= len(cover_rows) <= BUILD_UP_MAX_ROWS:
-        return f"the opening card carries no list of 2-{BUILD_UP_MAX_ROWS} rows"
+    if not isinstance(cover_rows, list) or not 2 <= len(cover_rows) <= max_rows:
+        return f"the opening card carries no list of 2-{max_rows} rows"
     for j, row in enumerate(cover_rows):
         cells = row.get("cells") if isinstance(row, dict) else None
         if not isinstance(cells, list) or not cells or drawable_problem(cells[0]) is not None:
@@ -1329,10 +1341,13 @@ def money_map_build_up_problem(block: Any, image_spec: Any) -> Optional[str]:
 def build_up_problem_for(series: Any, block: Any, opening_card: Any, image_spec: Any) -> Optional[str]:
     """`build_up_problem` per series (news-v27): a 13F list (BUILD_UP_LIST_SERIES) — `build_up_problem(block,
     opening_card)`, exactly as news-v26; a Money Map (BUILD_UP_BARS_SERIES) — `money_map_build_up_problem(block,
-    image_spec)`; any other series never builds up. The ONE dispatch the freeze, the read-back, the server's checks and
-    `news_templates` read. Pure; never raises."""
+    image_spec)`; news-v29, a roster list (BUILD_UP_ROSTER_SERIES: Congress Count, the Form 4 lists) — the same list
+    rules under its own row cap (BUILD_UP_MAX_ROWS_BY_SERIES); any other series never builds up. The ONE dispatch the
+    freeze, the read-back, the server's checks and `news_templates` read. Pure; never raises."""
     if series in BUILD_UP_LIST_SERIES:
         return build_up_problem(block, opening_card)
+    if series in BUILD_UP_ROSTER_SERIES:
+        return build_up_problem(block, opening_card, max_rows=BUILD_UP_MAX_ROWS_BY_SERIES[series])
     if series in BUILD_UP_BARS_SERIES:
         return money_map_build_up_problem(block, image_spec)
     return f"a {str(series)[:40]} video never builds up"

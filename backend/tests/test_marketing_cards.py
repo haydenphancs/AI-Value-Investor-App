@@ -239,7 +239,7 @@ def test_the_video_features_mirror_the_server():
     assert {"video_features", "end_card_cta", "build_up", "end_card",
             "series_badge", "mm_anim"} <= set(sch.WorkerScript.model_fields)
     assert cards.KINDS == ("brand", "text", "stat", "disclaimer", "opening", "hook", "data", "frame", "end")
-    assert cards.HOOK_CARD_KINDS == ("opening", "hook") and cards.CARD_RENDER_VERSION == "cards/v9"
+    assert cards.HOOK_CARD_KINDS == ("opening", "hook") and cards.CARD_RENDER_VERSION == "cards/v10"
 
 
 def test_the_mm_anim_app_scene_constants_are_pinned():
@@ -1152,7 +1152,7 @@ def test_the_post_image_constants_mirror_the_server():
     # v4: Batch 2; v5 (2026-11-15): the `feature` image + the art (C); v6 (news-v23, 2026-11-19): the approved look
     # on every card and picture; v7 (news-v26, 2026-11-28): the build-up's frame cards and the short end card; v9
     # (2026-12-05): the series badge
-    assert cards.CARD_RENDER_VERSION == "cards/v9"
+    assert cards.CARD_RENDER_VERSION == "cards/v10"
 
 
 def test_image_for_script_reads_the_worker_script_verbatim():
@@ -1555,7 +1555,7 @@ def _red_logo(path: Path) -> str:
 
 
 def test_the_opening_kind_and_the_template_mirrors():
-    assert "opening" in cards.KINDS and cards.CARD_RENDER_VERSION == "cards/v9"
+    assert "opening" in cards.KINDS and cards.CARD_RENDER_VERSION == "cards/v10"
     assert cards.LAYOUTS == tos.LAYOUTS and cards.OPENING_KEYS == tos.OPENING_KEYS
     assert cards.MAX_OPENING_LOGOS == tos.MAX_OPENING_LOGOS == 2
     assert cards.TEMPLATE_AUTHORSHIP == sch.TEMPLATE_AUTHORSHIP and cards.VIDEO_LAYOUT_PER_LINE == sch.VIDEO_LAYOUT_PER_LINE
@@ -3143,7 +3143,12 @@ def test_news_v26_the_build_up_and_end_card_mirrors_are_the_servers():
     from marketing import preview
 
     # news-v27 (2026-12-04): the Money Map joined (BUILD_UP_BARS_SERIES) — test_news_v27_* below
-    assert cards.BUILD_UP_SERIES == sch.BUILD_UP_SERIES == ("thirteen_f", "thirteen_f_spotlight", "money_map")
+    # news-v29 (2026-12-08): and the roster lists (BUILD_UP_ROSTER_SERIES)
+    assert cards.BUILD_UP_SERIES == sch.BUILD_UP_SERIES == ("thirteen_f", "thirteen_f_spotlight", "money_map",
+                                                            "congress_count", "ceo_buys", "insider_buys",
+                                                            "insider_spotlight")
+    assert cards.BUILD_UP_ROSTER_SERIES == sch.BUILD_UP_ROSTER_SERIES
+    assert cards.BUILD_UP_MAX_ROWS_BY_SERIES == tos.BUILD_UP_MAX_ROWS_BY_SERIES
     assert cards.BUILD_UP_FALLBACK_REASONS == sch.BUILD_UP_FALLBACK_REASONS
     assert cards.BUILD_UP_MAX_ROWS == tos.BUILD_UP_MAX_ROWS == _R26.THIRTEEN_F_COVER_ROWS == 3
     assert cards.BUILD_UP_MAX_LINES == tos.BUILD_UP_MAX_LINES and cards.BUILD_UP_BLOCK_KEYS == tos.BUILD_UP_BLOCK_KEYS
@@ -3234,7 +3239,7 @@ def test_news_v26_the_build_up_reader_fails_closed_to_todays_video(caplog):
     with caplog.at_level(logging.WARNING, logger="marketing.cards"):
         assert cards.build_up(_f13_readback(features=("short_end",), build_up=good["build_up"])) is None
     assert any("without a frozen build_up" in r.getMessage() for r in caplog.records)
-    for bad, why in [(dict(good, series="ceo_buys"), "only"), (dict(good, build_up=dict(good["build_up"], rows=[1, 1, 3])),
+    for bad, why in [(dict(good, series="earnings"), "only"), (dict(good, build_up=dict(good["build_up"], rows=[1, 1, 3])),
                                                               "cannot be drawn"),
                      (dict(good, build_up=None), "cannot be drawn")]:
         caplog.clear()
@@ -3810,7 +3815,8 @@ def _mm_readback(name: str = "costco_money_map", *, features=("build_up", "short
 def test_news_v27_the_money_map_build_up_mirrors_are_the_servers():
     assert cards.BUILD_UP_LIST_SERIES == sch.BUILD_UP_LIST_SERIES == ("thirteen_f", "thirteen_f_spotlight")
     assert cards.BUILD_UP_BARS_SERIES == sch.BUILD_UP_BARS_SERIES == ("money_map",)
-    assert cards.BUILD_UP_SERIES == cards.BUILD_UP_LIST_SERIES + cards.BUILD_UP_BARS_SERIES == sch.BUILD_UP_SERIES
+    assert cards.BUILD_UP_SERIES == (cards.BUILD_UP_LIST_SERIES + cards.BUILD_UP_BARS_SERIES
+                                     + cards.BUILD_UP_ROSTER_SERIES) == sch.BUILD_UP_SERIES
     assert cards.MONEY_MAP_BUILD_UP_ROWS == tos.MONEY_MAP_BUILD_UP_ROWS == (1, 2, 3)
     assert sch.WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"
 

@@ -1666,7 +1666,8 @@ def test_costs_the_cover_refuses_a_sub_line_alone_and_a_costs_card_beside_a_list
 
 def _bu_card(n=3, more=None):
     rows = [{"logo": s, "chip": s, "cells": [name, "New holding", "+3M"]}
-            for s, name in (("QCOM", "Qualcomm"), ("ETHO", "Ethos Technologies"), ("GTLB", "GitLab"))[:n]]
+            for s, name in (("QCOM", "Qualcomm"), ("ETHO", "Ethos Technologies"), ("GTLB", "GitLab"),
+                            ("NKE", "Nike"), ("HSY", "Hershey"), ("SBUX", "Starbucks"))[:n]]
     lst = {"heading": "Change in shares", "rows": rows}
     if more:
         lst["more"] = more
@@ -1677,7 +1678,9 @@ def _bu_card(n=3, more=None):
 def _bu_block(n=3):
     lines = ["Qualcomm: a new holding of 3 million shares.",
              "Ethos Technologies: reduced by about 3.1 million shares.",
-             "GitLab: closed out a holding of about 2.7 million shares."][:n]
+             "GitLab: closed out a holding of about 2.7 million shares.",
+             "Nike: a director disclosed buying $1.3 million.", "Hershey: a director disclosed buying $150 thousand.",
+             "Starbucks: its chief executive disclosed buying $410 thousand."][:n]
     return {"hook": "Trillion Club: Alphabet's portfolio.", "video_script": lines, "rows": list(range(1, n + 1))}
 
 
@@ -1687,6 +1690,42 @@ def test_news_v26_build_up_max_rows_is_the_covers_row_count():
     assert tos.BUILD_UP_MAX_ROWS == R.THIRTEEN_F_COVER_ROWS == 3
     assert tos.BUILD_UP_MAX_LINES == tos.BUILD_UP_MAX_ROWS + 1
     assert tos.BUILD_UP_BLOCK_KEYS == ("hook", "video_script", "rows")
+
+
+def test_news_v29_the_roster_row_caps_are_the_rules_whole_lists():
+    """news-v29 (owner 2026-12-08): each list build-up series reveals at most its cover's whole list — the 13F its
+    three, Congress Count its two-three companies, a Form 4 list its 3-5 (the cover draws EVERY row)."""
+    from app.schemas.marketing import BUILD_UP_LIST_SERIES, BUILD_UP_ROSTER_SERIES
+    from app.services.marketing import company_news_rules as R
+    from app.services.marketing import news_templates as T
+
+    caps = tos.BUILD_UP_MAX_ROWS_BY_SERIES
+    assert set(caps) == set(BUILD_UP_LIST_SERIES) | set(BUILD_UP_ROSTER_SERIES)
+    assert caps["thirteen_f"] == caps["thirteen_f_spotlight"] == tos.BUILD_UP_MAX_ROWS == R.THIRTEEN_F_COVER_ROWS
+    assert caps["congress_count"] == R.CONGRESS_MONTH_COMPANIES[1] == 3
+    for series in ("ceo_buys", "insider_buys", "insider_spotlight"):
+        assert caps[series] == R.INSIDER_MAX_ROWS == T.INS_COVER_ROWS == tos.MAX_OPENING_ROWS == 5
+    assert min(R.INSIDER_MIN_ROWS, R.CONGRESS_MONTH_COMPANIES[0]) >= 2     # the list rule's floor of two rows
+
+
+@pytest.mark.parametrize("series, n, ok", [
+    ("ceo_buys", 5, True), ("insider_buys", 4, True), ("insider_spotlight", 3, True), ("ceo_buys", 6, False),
+    ("congress_count", 2, True), ("congress_count", 3, True), ("congress_count", 4, False),
+    ("thirteen_f", 3, True), ("thirteen_f", 4, False), ("thirteen_f_spotlight", 5, False), ("earnings", 3, False),
+])
+def test_news_v29_the_dispatch_caps_each_series_list(series, n, ok):
+    problem = tos.build_up_problem_for(series, _bu_block(n), _bu_card(n), None)
+    assert (problem is None) == ok, problem
+
+
+def test_news_v29_a_roster_block_keeps_every_list_rule():
+    """The roster dispatch is the 13F's list check under a bigger cap: one int per line, rows[0] == 1, one row added
+    per step, the last line the whole list, lines ≤ rows + 1."""
+    good = _bu_block(5)
+    assert tos.build_up_problem_for("ceo_buys", good, _bu_card(5), None) is None
+    for bad in ({**good, "rows": [1, 2, 3, 4, 4]}, {**good, "rows": [2, 3, 4, 5, 5]}, {**good, "rows": [1, 3, 4, 5, 5]},
+                {**good, "video_script": good["video_script"] + ["a", "b"], "rows": good["rows"] + [5, 5]}):
+        assert tos.build_up_problem_for("ceo_buys", bad, _bu_card(5), None) is not None, bad
 
 
 @pytest.mark.parametrize("n", [2, 3])

@@ -117,8 +117,8 @@ from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from app.schemas.marketing import (AUDIO_WORD_MAX_CHARS, BUILD_UP_BARS_SERIES, BUILD_UP_KEY, BUILD_UP_SERIES,
-                                   MM_ANIM_INPUT_KEY, MM_ANIM_KEY, image_post_problem)
+from app.schemas.marketing import (AUDIO_WORD_MAX_CHARS, BUILD_UP_BARS_SERIES, BUILD_UP_KEY, BUILD_UP_ROSTER_SERIES,
+                                   BUILD_UP_SERIES, MM_ANIM_INPUT_KEY, MM_ANIM_KEY, image_post_problem)
 from app.services._earnings_common import eps_digit_shift_suspect
 from app.services.marketing import company_news_rules as rules
 from app.services.marketing import money_map_anim
@@ -446,7 +446,17 @@ logger = logging.getLogger(__name__)
 #: `mm.teach.*`, `mm.anim.app`). With no `mm_anim` input every key of every series is unchanged byte for byte
 #: (TEMPLATE_VERSION aside) — `video_mm_anim` / `mm_anim_input` are absent. A news-v27 day not yet through create_posts
 #: when this web deploys is skipped `template_changed` — deploy the web outside a lane's build-to-posts window.
-TEMPLATE_VERSION = "news-v28"
+#: news-v29 (owner 2026-12-08, "it should show each card step by step" on the Congress and Form 4 videos, "Yes, start
+#: those"): the ROSTER build-up — Congress Count (`_congress_parts`) and the Form 4 lists (`_insider_parts`: ceo_buys /
+#: insider_buys; `_insider_spotlight_parts`) compose `video_build_up` too: a short hook, then ONE short line per cover
+#: row ("Broadcom: 3 members disclosed purchases." / "JBS: a director disclosed buying $9.5 million."), each naming the
+#: row's company and speaking exactly the figure the row draws (`_validate_build_up`, `_roster_build_up_problem`) — a
+#: ~3 s row, the pace the research behind the decision targets. The lexicon gains five entries (`cg.bu.*`, `ins.bu.*`,
+#: `isp.bu.row.many`). Every other key of every series is unchanged byte for byte (TEMPLATE_VERSION aside); the block is
+#: read only by a worker declaring build_up_lists while MARKETING_BUILD_UP_ROSTER_ENABLED is on (script_service). A
+#: news-v28 day not yet through create_posts when this web deploys is skipped `template_changed` — deploy the web
+#: outside a lane's build-to-posts window.
+TEMPLATE_VERSION = "news-v29"
 AUTHORSHIP = post_copy.AUTHORSHIP_TEMPLATE
 NEWS_SCRIPT_LINES = 4
 HOOK_WORDS: Tuple[int, int] = (5, 14)
@@ -472,6 +482,14 @@ F13_BU_NARRATION_WORDS: Tuple[int, int] = (10, NARRATION_WORDS[1])
 MM_BU_HOOK_WORDS: Tuple[int, int] = (3, 14)
 MM_BU_LINE_WORDS: Tuple[int, int] = (4, 24)
 MM_BU_NARRATION_WORDS: Tuple[int, int] = (10, NARRATION_WORDS[1])
+#: news-v29: the ROSTER build-up's own bounds (Congress Count, the Form 4 lists) — short by design: a row line is its
+#: company and the drawn figure ("Broadcom: 3 members disclosed purchases." is 5 words, "GameStop: $74.4 million." 3),
+#: about 3-4 s of Kokoro each with the pause (measured 2026-12-08); the hook the cover's title said short ("At least 5
+#: chief executives disclosed buying stock." 8). A record whose block does not fit composes none (INFO): its video
+#: stays today's, never a refused post.
+RO_BU_HOOK_WORDS: Tuple[int, int] = (3, 12)
+RO_BU_LINE_WORDS: Tuple[int, int] = (2, 13)
+RO_BU_NARRATION_WORDS: Tuple[int, int] = (10, NARRATION_WORDS[1])
 NEWS_MIN_OUTLETS = 3
 CARD_TITLE_MAX_WORDS = 8
 CARD_BODY_MAX_WORDS = 28
@@ -1877,6 +1895,20 @@ LEXICON: Dict[str, str] = {
     "f13s.bu.row.more": "{co}: increased by {diff_w} {diff_noun}.",
     "f13s.bu.row.fewer": "{co}: reduced by {diff_w} {diff_noun}.",
     "f13s.bu.row.gone": "{co}: closed out a holding of {prev_w} {prev_noun}.",
+    # news-v29 (owner 2026-12-08, "it should show each card step by step", "Yes, start those"): the ROSTER build-up
+    # narration (`video_build_up`, read only by a build_up_lists worker while MARKETING_BUILD_UP_ROSTER_ENABLED is on) —
+    # a short hook saying who disclosed what, then ONE short line per cover row in its order: its company spoken, then
+    # the row's own drawn figure (~3-4 s a row with the production voice, measured 2026-12-08: "its chief executive
+    # disclosed buying $12.4 million" held a row ~6 s, slower than the 13F's 4.1 s the owner found "a bit slow").
+    # Congress: the row's count of DISTINCT members (≥ 2, the drawn digits), "disclosed purchases" — never a member, a
+    # party, a state, a chamber, never a dollar figure. Form 4: the hook carries "disclosed buying" and the roles (the
+    # card draws each row's role); a row line is its company and the amount at the row's DRAWN precision ("$9.5
+    # million" for "$9.5M", "$410 thousand" for "$410K") — never a name, never a cost per share. The insider
+    # spotlight's hook is its own `isp.hook.short` (the cover's title, spoken).
+    "cg.bu.hook": "Members of Congress disclosed purchases.",
+    "cg.bu.row": "{co_sp}: {n} members disclosed purchases.",
+    "ins.bu.hook": "At least {n} {roles_sp} disclosed buying stock.",
+    "ins.bu.row": "{co_sp}: {amt}.",
 }
 
 
@@ -2603,6 +2635,16 @@ def _group_role(roles: Sequence[str], form: str) -> str:
     return _role(key, form)
 
 
+def _roster_build_up(hook: str, lines: Sequence[Optional[str]], cover_rows: Sequence[Any]
+                     ) -> Optional[Tuple[str, List[str], List[int]]]:
+    """A ROSTER build-up (news-v29): the hook, one line per cover row (in its order), the rows each line's frame shows
+    (1 … n) — or None when a row's line cannot be spoken at its drawn precision (`_drawn_amount_spoken`): the video
+    stays today's. `_pick_build_up` checks the bounds and what each line says. Pure."""
+    if len(lines) != len(cover_rows) or any(x is None for x in lines):
+        return None
+    return hook, [x for x in lines if x is not None], list(range(1, len(cover_rows) + 1))
+
+
 # ── Form 4: ceo_buys / insider_buys ───────────────────────────────────────────
 
 
@@ -2920,6 +2962,14 @@ def _insider_parts(rec: rules.InsiderBuysWeek, run_date: date, suppressed: Froze
     if n > INS_COVER_ROWS:
         cover_list["more"] = _ins_more_line(n - INS_COVER_ROWS)
     opening = {"kicker": kicker, "logos": [sym], "headline": title, "list": cover_list}
+    # news-v29 (owner 2026-12-08): the ROSTER build-up — the cover's title said short (who disclosed buying), then one
+    # line per cover row: its company and the row's drawn total
+    bu_shown = shown[:len(cover_list["rows"])]
+    bu_amts = [_drawn_amount_spoken(money_image(r.amount_usd)) for r in bu_shown]
+    build_up = _roster_build_up(
+        _t("ins.bu.hook", n=n, roles_sp=_group_role([r.role for r in rows], "sp.plural")),
+        [None if a is None else _t("ins.bu.row", co_sp=spoken_company(r.company.name), amt=a)
+         for r, a in zip(bu_shown, bu_amts)], cover_list["rows"])
     alt_rows = "; ".join(_t("ins.alt.row", co=r.company.name, role=_role(r.role, "label"),
                             amt_s=money_image(r.amount_usd)) for r in shown)
     alt_paragraphs = [_t("ins.alt.rows", rows=alt_rows)] + (
@@ -3032,7 +3082,7 @@ def _insider_parts(rec: rules.InsiderBuysWeek, run_date: date, suppressed: Froze
                   video_headlines=one_heads, video_paragraphs=video_paras, youtube_titles=yt,
                   persons=persons, names=names, stated_by_headline=one_stated, picture_bound=True,
                   footer_when=footer_when, field_paragraphs=field_paragraphs, field_required=field_required,
-                  field_fallbacks=field_fallbacks, video_promise=tuple(cover_promise),
+                  field_fallbacks=field_fallbacks, video_promise=tuple(cover_promise), build_up=build_up,
                   video_promise_short=tuple(rest_anon for _ in cover_promise), text_paragraphs=text_paragraphs)
 
 
@@ -3193,6 +3243,14 @@ def _insider_spotlight_parts(rec: rules.InsiderSpotlight, run_date: date, suppre
     if n > INS_COVER_ROWS:
         cover_list["more"] = _ins_more_line(n - INS_COVER_ROWS)
     opening = {"kicker": kicker, "logos": [sym], "headline": title, "list": cover_list}
+    # news-v29 (owner 2026-12-08): the ROSTER build-up — the cover's title spoken (`isp.hook.short`), then one line per
+    # cover row: its company and the row's drawn total
+    bu_shown = shown[:len(cover_list["rows"])]
+    bu_amts = [_drawn_amount_spoken(money_image(r.total)) for r in bu_shown]
+    build_up = _roster_build_up(
+        _t("isp.hook.short", n=n),
+        [None if a is None else _t("ins.bu.row", co_sp=spoken_company(r.company.name), amt=a)
+         for r, a in zip(bu_shown, bu_amts)], cover_list["rows"])
     # the alt text describes the picture WITHOUT its cost per share (owner decision "Captions + picture")
     alt_items = "; ".join(_t("isp.alt.row", co=r.company.name, who=_isp_who(r, "label"), amt_s=money_image(r.total))
                           for r in shown)
@@ -3282,7 +3340,7 @@ def _insider_spotlight_parts(rec: rules.InsiderSpotlight, run_date: date, suppre
                   paragraph_limit=len(paras), field_paragraphs=field_paragraphs, field_required=field_required,
                   field_fallbacks=field_fallbacks, video_promise=tuple(cover_rest),
                   video_promise_short=tuple(short_rest for _ in cover_rest), footer_when=footer_when,
-                  text_paragraphs=list(row_anon))
+                  text_paragraphs=list(row_anon), build_up=build_up)
 
 
 # ── 13F Season ────────────────────────────────────────────────────────────────
@@ -4616,6 +4674,12 @@ def _congress_parts(rec: rules.CongressMonth, run_date: date) -> _Parts:
     }
     opening: Dict[str, Any] = {"kicker": kicker, "logos": [syms[0]], "headline": title,
                                "list": {"rows": rows[:onscreen.MAX_OPENING_ROWS]}}
+    # news-v29 (owner 2026-12-08): the ROSTER build-up — the title, spoken, then one line per cover row: its company and
+    # its drawn count of DISTINCT members (≥ 2), "disclosed purchases"; the period, "counted once" and the reporting
+    # delay stay in every caption (the build-up narrates the list only, like the 13F's)
+    bu_n = len(opening["list"]["rows"])
+    build_up = _roster_build_up(_t("cg.bu.hook"), [_t("cg.bu.row", co_sp=sp, n=k) for sp, k in zip(sps, ns)][:bu_n],
+                                opening["list"]["rows"])
 
     # narration: the hook is the LEAD company's count (`_validate_congress_wording`: "{n} members of Congress
     # disclosed …", n ≥ 2); line 1 the other companies' counts; then the period, counted once per company with the
@@ -4656,7 +4720,7 @@ def _congress_parts(rec: rules.CongressMonth, run_date: date) -> _Parts:
                   as_of=_t("cg.asof", **month), image_headlines=heads, image_paragraphs=paras,
                   video_headlines=heads, video_paragraphs=paras, youtube_titles=yt, persons=[],
                   names=dict(zip(syms, cos)), stated_by_headline=stated, paragraph_limit=len(paras),
-                  footer_when=_t("foot.month", **month))
+                  footer_when=_t("foot.month", **month), build_up=build_up)
 
 
 # ── Company Stakes (2b-2) ─────────────────────────────────────────────────────
@@ -6282,10 +6346,12 @@ def _pick_script(hook: Sequence[str], lines: Sequence[Sequence[str]]) -> Tuple[s
 
 
 def _build_up_bounds(series: Any) -> Tuple[Tuple[int, int], Tuple[int, int], Tuple[int, int]]:
-    """(hook, line, narration) word bounds of a series' build-up: a Money Map's MM_BU_* (news-v27), else the 13F's
-    F13_BU_* (news-v26, unchanged). Read at call time (a test may narrow them)."""
+    """(hook, line, narration) word bounds of a series' build-up: a Money Map's MM_BU_* (news-v27), a roster's RO_BU_*
+    (news-v29: Congress Count, the Form 4 lists), else the 13F's F13_BU_* (news-v26, unchanged). Read at call time (a test may narrow them)."""
     if series in BUILD_UP_BARS_SERIES:
         return MM_BU_HOOK_WORDS, MM_BU_LINE_WORDS, MM_BU_NARRATION_WORDS
+    if series in BUILD_UP_ROSTER_SERIES:
+        return RO_BU_HOOK_WORDS, RO_BU_LINE_WORDS, RO_BU_NARRATION_WORDS
     return F13_BU_HOOK_WORDS, F13_BU_LINE_WORDS, F13_BU_NARRATION_WORDS
 
 
@@ -6341,6 +6407,63 @@ def _mm_spoken(drawn: Any) -> Optional[str]:
     return f"${m.group(1)} {_UNIT_LETTER_WORD[m.group(2)]}" if m.group(2) else f"${m.group(1)}"
 
 
+#: news-v29: a roster row's DRAWN amount (`money_image`: "$850", "$410K", "$9.5M", "$1.2B") — a magnitude, plain or with
+#: its unit letter.
+_DRAWN_AMOUNT_RE = re.compile(r"\$(\d[\d,]*(?:\.\d+)?)([KMBT])?")
+_AMOUNT_LETTER_WORD = {"K": "thousand", **_UNIT_LETTER_WORD}
+
+
+def _drawn_amount_spoken(drawn: Any) -> Optional[str]:
+    """A Form 4 row's DRAWN total as the roster build-up speaks it, at exactly the drawn precision (news-v29): "$9.5M" →
+    "$9.5 million", "$410K" → "$410 thousand" (`money_words` would say "$410,123", a figure the row does not draw),
+    "$850" → "$850". None for anything else (a signed figure, not one amount): the record then composes no block
+    (its video stays today's). Pure."""
+    if not isinstance(drawn, str):
+        return None
+    m = _DRAWN_AMOUNT_RE.fullmatch(drawn)
+    if m is None:
+        return None
+    return f"${m.group(1)} {_AMOUNT_LETTER_WORD[m.group(2)]}" if m.group(2) else f"${m.group(1)}"
+
+
+#: news-v29: a Congress Count build-up row line, its company and count captured (`_roster_build_up_problem`).
+_CG_BU_ROW_RE = re.compile(r"(?P<co>.+): (?P<n>[0-9]{1,3}) members disclosed purchases\.")
+#: news-v29: a Form 4 build-up row line, its company and amount captured — the amount ONE spoken figure.
+_INS_BU_ROW_RE = re.compile(r"(?P<co>.+): (?P<amt>\$[0-9][0-9,]*(?:\.[0-9]+)?(?: (?:thousand|million|billion|trillion))?)\.")
+
+
+def _roster_build_up_problem(series: str, block: Mapping[str, Any], opening: Mapping[str, Any]) -> Optional[str]:
+    """What a ROSTER build-up block (shape already accepted against `opening`) SAYS against the rows its frames draw
+    (news-v29), or None: every line that reveals a row (`template_onscreen.build_up_revealing_lines`) speaks that row's
+    own figure and nothing else's — a Congress line is exactly "{company}: {n} members disclosed purchases." with n the
+    row's drawn count (≥ CONGRESS_MIN_MEMBERS); a Form 4 line is exactly "{company}: {amount}." with the amount the
+    row's drawn total (`_money_tokens`: "$9.5 million" ≡ "$9.5M"); a Form 4 hook says "disclosed buying" and speaks no
+    dollar figure. Pure."""
+    rows = opening["list"]["rows"]
+    if len(block["video_script"]) != len(rows):
+        # one line per row, no trailing full-list line (review 2026-12-08: such a line would escape the figure check)
+        return "a roster block holds exactly one line per cover row"
+    if series == "congress_count":
+        for i, j in onscreen.build_up_revealing_lines(block):
+            m = _CG_BU_ROW_RE.fullmatch(block["video_script"][i])
+            count = rows[j]["cells"][-1]
+            if (m is None or m.group("co") != spoken_company(rows[j]["cells"][0]) or m.group("n") != count
+                    or int(m.group("n")) < rules.CONGRESS_MIN_MEMBERS):
+                return f"line {i} does not speak its row's count of members (row {j + 1})"
+        return None
+    if _money_tokens(block["hook"]) or "disclosed buying" not in block["hook"]:
+        return "the hook does not say who disclosed buying (or speaks a dollar figure)"
+    for i, j in onscreen.build_up_revealing_lines(block):
+        m = _INS_BU_ROW_RE.fullmatch(block["video_script"][i])
+        # the amount EXACTLY as the drawn cell is spoken (review 2026-12-08: `_money_tokens` alone drops commas and a
+        # sign — "$4,10 thousand" ≡ "$410K", "$4.3 billion" ≡ "−$4.3B"); a cell `_drawn_amount_spoken` refuses fails
+        spoken = _drawn_amount_spoken(rows[j]["cells"][-1])
+        if m is None or m.group("co") != spoken_company(rows[j]["cells"][0]) or spoken is None \
+                or m.group("amt") != spoken:
+            return f"line {i} does not speak its row's drawn total (row {j + 1})"
+    return None
+
+
 def _money_map_build_up_problem(block: Mapping[str, Any], spec: Any, opening: Any) -> Optional[str]:
     """What a Money Map build-up block (shape already accepted) SAYS against the picture its frames draw (news-v27), or
     None: the hook names the company (as narration reads it) and speaks no figure frame 1 does not draw; each line j
@@ -6386,6 +6509,8 @@ def _pick_build_up(parts: "_Parts", opening: Mapping[str, Any], *, series: str, 
                or onscreen.build_up_problem_for(series, block, opening, image_spec))
     if problem is None and series in BUILD_UP_BARS_SERIES:
         problem = _money_map_build_up_problem(block, image_spec, opening)
+    if problem is None and series in BUILD_UP_ROSTER_SERIES:
+        problem = _roster_build_up_problem(series, block, opening)
     if problem is not None:
         logger.info("news template %s: source_ref=%s — no build-up narration fits (%s); the video stays today's",
                     series, source_ref, problem)
@@ -7293,13 +7418,14 @@ def _validate_script(output: Mapping[str, Any], v: Callable[..., None]) -> None:
 
 
 def _validate_build_up(output: Mapping[str, Any], spec: SeriesSpec, v: Callable[..., None]) -> None:
-    """The BUILD-UP narration (news-v26: a 13F list; news-v27: a Money Map), when the output carries one
+    """The BUILD-UP narration (news-v26: a 13F list; news-v27: a Money Map; news-v29: a roster list), when the output carries one
     (`video_build_up`; absent is fine): only on a BUILD_UP_SERIES output (DESIGN_REVIEW_2 L2), the shape and the frame
     rules (`template_onscreen.build_up_problem_for`: a 13F against the output's own opening card, a Money Map against
     its own picture), its word bounds (`_build_up_bound_problem`, the series' own), and what it says — a 13F line that
     adds a row SPEAKS that row (it starts with the row's company as narration reads it, then ":" — a frame never shows
     a row another line names); a Money Map's hook names the company and each line speaks only figures its frame draws,
-    its panel's own figure among them (`_money_map_build_up_problem`). Each a `script_shape` violation."""
+    its panel's own figure among them (`_money_map_build_up_problem`); a roster line also speaks its row's own drawn
+    count or total (`_roster_build_up_problem`). Each a `script_shape` violation."""
     if BUILD_UP_KEY not in output:
         return
     block = output[BUILD_UP_KEY]
@@ -7323,6 +7449,10 @@ def _validate_build_up(output: Mapping[str, Any], spec: SeriesSpec, v: Callable[
         company = spoken_company(cover_rows[j]["cells"][0])
         if not block["video_script"][i].startswith(f"{company}:"):
             v(f"{BUILD_UP_KEY}.video_script[{i}]", "script_shape", f"does not speak the row it reveals (row {j + 1})")
+    if spec.series in BUILD_UP_ROSTER_SERIES:
+        problem = _roster_build_up_problem(spec.series, block, output["opening_card"])
+        if problem is not None:
+            v(BUILD_UP_KEY, "script_shape", problem)
 
 
 _MM_ANIM_BLOCK_KEYS = frozenset({"variants", "ghost"})

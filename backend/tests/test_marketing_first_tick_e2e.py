@@ -1571,7 +1571,7 @@ def test_a_lesson_day_with_every_feature_on_opens_on_its_hook_card_through_the_r
     assert md["onscreen_text"] == [_LESSON["hook"], *_LESSON_CHROME,
                                    *[c[k] for c in _LESSON["cards"] for k in ("title", "body")],
                                    _LESSON["disclaimer_card"], _STORE_CTA]
-    assert md["render_version"] == "render/v11" and md["video_version"] == vd.VIDEO_RENDER_VERSION
+    assert md["render_version"] == "render/v12" and md["video_version"] == vd.VIDEO_RENDER_VERSION
     # What was APPLIED beside what was frozen: card 0 pushes in (no fallback), and a lesson has no data card.
     assert md["push_in"] is True and "push_in_fallback" not in md and md["data_card_slot"] is None
     assert not [r for r in caplog.records if "App Store end card" in r.getMessage()]   # on the store: no warning
@@ -3587,7 +3587,7 @@ def test_news_v27_a_money_map_day_builds_up_panel_by_panel_through_the_real_app(
     run = world._run_row()
     assert "build_up_bars" in run["metadata"]["worker_capabilities"]
     out, posts, md = _prod_check(world, run, wire, ffmpeg, kind="build_up", expect=_PROD_BUILD_UP)
-    assert out["series"] == "money_map" and out["template_version"] == "news-v28"
+    assert out["series"] == "money_map" and out["template_version"] == "news-v29"
     assert all(rb["build_up"] == out["video_build_up"] for rid, rb in wire["readbacks"] if rid == str(run["id"]))
     _mm_build_up_check(world, run, out, md, ffmpeg, loss=loss)
     assert {("facebook", "video"), ("linkedin", "video")} <= {(p["platform"], p["format"]) for p in posts}

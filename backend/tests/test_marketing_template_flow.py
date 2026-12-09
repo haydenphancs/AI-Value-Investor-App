@@ -2644,7 +2644,7 @@ async def test_news_v22_each_spotlight_series_builds_draws_and_records_end_to_en
     row = _script(sb, rid)
     out = row["output"]
     assert row["lane"] == "spotlight" and row["fact_sheet"]["selection"]["chain"][0] == series
-    assert out["template_version"] == news_templates.TEMPLATE_VERSION == "news-v28"
+    assert out["template_version"] == news_templates.TEMPLATE_VERSION == "news-v29"
     # owner decisions 2026-11-20 ("3 - 5 companies at once"): the insider LIST — a `rows` picture of three companies
     assert out["series"] == series and out["content_class"] == "C" and out["image_spec"]["layout"] == "rows"
     assert len(out["image_spec"]["sections"][0]["rows"]) == len(rec.companies) >= 3
@@ -4381,9 +4381,11 @@ def _with_the_search_line(out: Dict[str, Any]) -> None:
     ("news-v26", [("template_version", "template_changed")]),
     # news-v28 (2026-12-06): and one the news-v27 server accepted
     ("news-v27", [("template_version", "template_changed")]),
-    # a current-version output (news-v28) with the old line hand-written in: the YouTube caption is "not its caption
+    # news-v29 (2026-12-08): and one the news-v28 server accepted
+    ("news-v28", [("template_version", "template_changed")]),
+    # a current-version output (news-v29) with the old line hand-written in: the YouTube caption is "not its caption
     # composed by post_copy" (the live store line moved) and the recomposed posts differ — refused for both
-    ("news-v28", [("posts", "field_mismatch"), ("posts.youtube", "caption_invalid")]),
+    ("news-v29", [("posts", "field_mismatch"), ("posts.youtube", "caption_invalid")]),
 ])
 @pytest.mark.asyncio
 async def test_news_v26_slice4_a_template_output_with_the_old_live_line_is_refused_cleanly(tworld, caplog, version,

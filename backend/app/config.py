@@ -1731,6 +1731,13 @@ class Settings(BaseSettings):
     # never reads it. "↩ Post {SYM} after all" (restoring the original) does NOT read it, so the owner can still post
     # the original after switching replacements off.
     MARKETING_REPLACE_ENABLED: bool = False
+    # Owner 2026-12-08 ("it should show each card step by step", "Yes, start those"; news-v29): the ROSTER build-up —
+    # Congress Count and the Form 4 videos (ceo_buys, insider_buys, insider_spotlight) reveal their list one row per
+    # spoken line, like the 13F's. Read at freeze time (script_service.freeze_video_features), exact True only: off
+    # keeps today's Form 4 / Congress videos byte for byte even with build_up in MARKETING_VIDEO_FEATURES. Needs a
+    # worker that declares build_up_lists (deploy the worker first). Web only: the worker never reads it. Change it
+    # only in the morning ET (rules/marketing.md §3).
+    MARKETING_BUILD_UP_ROSTER_ENABLED: bool = False
     # The spotlight lane's run hour, MIRRORED here like MARKETING_RUN_HOUR_ET: the ET hour (0-23) from which the
     # worker's hourly tick may claim a spotlight run. It MUST equal the worker service's own
     # MARKETING_SPOTLIGHT_HOUR_ET (marketing/main.py; the defaults are pinned equal) — change both together.

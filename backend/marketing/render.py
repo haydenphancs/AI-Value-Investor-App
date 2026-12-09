@@ -196,7 +196,9 @@ RENDER_THREADS_MAX = 4
 #: SFX bed (`sfx` frozen), and the fallback dropping either; a video drawing neither changes only its key.
 #: v11 (2026-12-05, owner: "series names and badges: yes"): the SERIES BADGE on every card (`series_badge` frozen —
 #: cards/v9); a video drawing none changes only its key.
-RENDER_STAGE_VERSION = "render/v11"
+#: v12 (2026-12-08, news-v29): the ROSTER build-up's frames (Congress Count, the Form 4 lists — cards/v10), timed by the
+#: same `video.build_up_timeline`; a video drawing none changes only its key.
+RENDER_STAGE_VERSION = "render/v12"
 #: The values the server freezes into an accepted script's `post_formats` (mirrors
 #: app.schemas.marketing.FROZEN_POST_FORMATS; tests/test_marketing_worker.py pins them equal).
 FROZEN_FORMATS: Tuple[str, ...] = ("video", "image", "text")

@@ -7056,7 +7056,7 @@ def test_news_v26_a_frame_is_cut_only_from_a_13f_list_cover():
         nl.cover_frame(picture, 1)
     # a frame of any other placer is contract drift, never a silently full picture
     forged = dataclasses.replace(_composed_image(_F13L_OUTPUTS["f13s_list_club"]), reveal=1)
-    with pytest.raises(ValueError, match="13F list cover"):
+    with pytest.raises(ValueError, match="13F LIST cover"):
         nl.layout_data_card(forged, font_path=FONT, layout_engine="basic", cover=True)
     rows_image = _image(_rows_spec(4), _table())
     with pytest.raises(ValueError):
@@ -7325,3 +7325,167 @@ def test_news_v27_a_bars_cover_is_built_and_cut_only_as_designed():
         nl._place(dataclasses.replace(picture, reveal=1), 0, FONT, "basic")
     # the 4:5 PICTURE of a Money Map is the picture it was (its goldens pin its bytes): no panel marks drive it
     assert _mm_layout(cover) != nl.layout_template(picture, font_path=FONT, layout_engine="basic")
+
+
+# ── news-v29 (owner 2026-12-08, "it should show each card step by step"): the ROSTER build-up's frames ──────────────
+#
+# Congress Count and the Form 4 lists reveal their cover's rows one per narration line, as the 13F does: frame k is the
+# FULL cover (every size and position computed from all its rows) with rows k+1.. left out — the Congress placer and
+# the insider placer record each row's marks. Laid out on every composed roster record (the samples, the 3-5 spotlight
+# lists, the widest 32-character five-row lists, 535-member Congress counts of the widest names) on both engines.
+
+
+def _ro_cases() -> Dict[str, Dict[str, Any]]:
+    import test_marketing_news_templates as NT
+
+    outs = {n: _compose(f(), d) for n, f, d in NT.SAMPLES if f().series in sch.BUILD_UP_ROSTER_SERIES}
+    outs.update({f"il_{n}": o for n, o in _IL_OUTPUTS.items()})
+    counts = tuple(R.CongressCount(series="congress_count", company=_co(sym, name), month="2026-09", members=535,
+                                   fetched_on=date(2026, 10, 13)) for sym, name in _WORST_NAMES[:3])
+    outs["congress_worst_names"] = _compose(R.CongressMonth(series="congress_count", month="2026-09",
+                                                            fetched_on=date(2026, 10, 13), counts=counts),
+                                            date(2026, 10, 13))
+    outs["congress_two"] = _congress_out(1)
+    return outs
+
+
+_RO_OUTPUTS = _ro_cases()
+
+
+def test_news_v29_the_roster_cases_cover_every_series_and_size():
+    """Anti-vacuity: every roster series, two- and three-company Congress lists, three-to-five-row Form 4 lists and
+    the widest 32-character names — each composing a build-up block."""
+    by_series: Dict[str, set] = {}
+    for name, out in _RO_OUTPUTS.items():
+        assert sch.BUILD_UP_KEY in out, name
+        by_series.setdefault(out["series"], set()).add(len(out["opening_card"]["list"]["rows"]))
+    assert set(by_series) == set(sch.BUILD_UP_ROSTER_SERIES)
+    assert by_series["congress_count"] >= {2, 3}
+    assert {3, 4, 5} <= by_series["insider_spotlight"] and 5 in by_series["ceo_buys"]
+    widest = _RO_OUTPUTS["il_widest5"]["opening_card"]["list"]["rows"]
+    assert len(widest) == 5 and {len(r["cells"][0]) for r in widest} == {32}
+
+
+@pytest.mark.parametrize("engine", _F13_ENGINES)
+@pytest.mark.parametrize("name", sorted(_RO_OUTPUTS))
+def test_news_v29_every_roster_cover_frame_reveals_its_rows_on_the_covers_own_layout(engine, name):
+    out = _RO_OUTPUTS[name]
+    spec, full = _f13l_cover(out, engine)
+    assert spec.image is not None and nl.list_build_up_cover(spec.image), name
+    rows = spec.image.spec["sections"][0]["rows"]
+    n = len(rows)
+    assert 2 <= n <= cards.BUILD_UP_MAX_ROWS_BY_SERIES[out["series"]]
+    full_lines = {(ln.field, ln.text, ln.x, ln.y, ln.ink) for ln in full.lines}
+    seen_rows = 0
+    for k in range(1, n + 1):
+        frame = nl.cover_frame(spec.image, k)
+        assert list(frame.strings) == nl._strings(_frame_walk(spec.image.spec, k, spec.image.logos), spec.image.logos,
+                                                  every_name=False), (name, k)
+        layout = nl.layout_data_card(frame, font_path=FONT, layout_engine=engine, cover=True)
+        assert layout.step == full.step, (name, k)
+        _assert_draws_exactly_its_strings(frame, layout, items=_frame_walk(spec.image.spec, k, spec.image.logos))
+        lines = {(ln.field, ln.text, ln.x, ln.y, ln.ink) for ln in layout.lines}
+        assert lines <= full_lines, (name, k)                     # nothing moves: only later rows are missing
+        assert set(layout.rects) <= set(full.rects) and set(layout.discs) <= set(full.discs)
+        for ln in full.lines:
+            if (ln.field, ln.text, ln.x, ln.y, ln.ink) not in lines:
+                assert (ln.field.startswith(tuple(f"sections[0].rows[{j}]" for j in range(k, n)))
+                        or look.is_logo_standin(ln.field)), (name, k, ln.field)
+        drawn_rows = {int(ln.field.split("rows[")[1].split("]")[0]) for ln in layout.lines
+                      if ln.field.startswith("sections[0].rows[")}
+        assert drawn_rows == set(range(k)), (name, k, drawn_rows)  # exactly rows 1..k
+        assert len(layout.discs) > seen_rows or k == 1              # each frame adds its row's logo disc
+        seen_rows = len(layout.discs)
+        content = [ln for ln in layout.lines if ln.field not in ("brand", "kicker", "footer")
+                   and not look.is_logo_standin(ln.field)]
+        assert max(ln.ink[3] for ln in content) <= cards.CAPTION_BAND_Y[0], (name, k)
+    assert {(ln.field, ln.text, ln.x, ln.y, ln.ink) for ln in nl.layout_data_card(
+        nl.cover_frame(spec.image, n), font_path=FONT, layout_engine=engine, cover=True).lines} == full_lines
+
+
+def _ro_readback(out: Dict[str, Any]) -> Dict[str, Any]:
+    script = _f13l_script(out)
+    script.update(video_features=["build_up", "short_end"], build_up=out[sch.BUILD_UP_KEY],
+                  end_card=post_copy.end_card(date(2026, 12, 8), "live"), end_card_cta=cards.CTA)
+    return script
+
+
+@pytest.mark.parametrize("engine", _F13_ENGINES)
+@pytest.mark.parametrize("name", sorted(_RO_OUTPUTS))
+def test_news_v29_every_composed_roster_build_up_is_narrated_and_drawn(engine, name):
+    """Every roster record the templates compose carries a block the worker reads (its check agrees with the server's),
+    whose cover it draws on both engines: the voice stage narrates the block and the render draws one frame per row —
+    never a plain fallback for a record the web composes today."""
+    out = _RO_OUTPUTS[name]
+    script = _ro_readback(out)
+    block = out[sch.BUILD_UP_KEY]
+    assert tos.build_up_problem_for(out["series"], block, out["opening_card"], out.get("image_spec")) is None
+    assert cards.build_up_problem_for(out["series"], block, script["opening_card"], script.get("image_spec")) is None
+    plan = cards.narration_plan(script, font_path=FONT, layout_engine=engine)
+    assert plan.build_up and plan.build_up_skipped is None, (name, plan.build_up_skipped)
+    assert list(plan.lines) == [block["hook"], *block["video_script"], "Download Caydex on the App Store."]
+    report: Dict[str, Any] = {}
+    specs = cards.cards_for_script(script, font_path=FONT, layout_engine=engine, report=report, build_up=True)
+    rows = len(out["opening_card"]["list"]["rows"])
+    assert [s.kind for s in specs] == ["frame"] * rows + ["end"] and report == {}, (name, report)
+
+
+def test_news_v29_a_rolled_back_insider_plan_leaves_no_stale_marks(monkeypatch):
+    """The insider placer tries its size plans with page.mark / rollback (which does not touch reveal_rows): the marks
+    are set only for the plan that fit, so a failed plan's rows never become a frame's hidden range. Shown on the
+    PICTURE (several plans): the first plan lays its rows out, then fails; the page ends with exactly one mark pair per
+    row, each inside what the page still holds."""
+    out = _RO_OUTPUTS["il_isp_n3"]
+    image = _composed_image(out)
+    n = len(image.spec["sections"][0]["rows"])
+    real = nl._il_rows
+    calls = {"n": 0}
+
+    def flaky(page, *a, **kw):
+        calls["n"] += 1
+        end, marks = real(page, *a, **kw)
+        if calls["n"] == 1:
+            raise nl._NoFit("forced: the first plan does not fit")
+        return end, marks
+
+    monkeypatch.setattr(nl, "_il_rows", flaky)
+    seen = {}
+    real_place_rows = nl._lay_insider_list
+
+    def spy(page, img, top, bottom):
+        real_place_rows(page, img, top, bottom)
+        seen["page"] = page
+
+    monkeypatch.setattr(nl, "_lay_insider_list", spy)
+    nl.layout_template(image, font_path=FONT, layout_engine="basic")
+    page = seen["page"]
+    assert calls["n"] >= 2
+    assert len(page.reveal_rows) == n
+    now = page.mark()
+    for start, end in page.reveal_rows:
+        assert all(a <= b <= c for a, b, c in zip(start, end, now)), (start, end, now)
+
+
+def test_news_v29_a_frame_is_cut_only_from_a_list_cover_its_placer_marks():
+    out = _RO_OUTPUTS["ceo_roundup5"]
+    spec, _full = _f13l_cover(out)
+    with pytest.raises(ValueError, match="k must be"):
+        nl.cover_frame(spec.image, 6)
+    with pytest.raises(ValueError, match="13F LIST cover"):
+        nl.cover_frame(nl.cover_frame(spec.image, 1), 1)
+    picture = _composed_image(_RO_OUTPUTS["il_isp_n5"])                      # the insider PICTURE, not a cover
+    assert not nl.list_build_up_cover(picture)
+    with pytest.raises(ValueError, match="13F LIST cover"):
+        nl.cover_frame(picture, 1)
+    # a cover whose placer is not a marking one (a row without a logo: the generic rows) is no build-up cover
+    sec = dict(spec.image.spec["sections"][0])
+    sec["rows"] = [dict(r, logo=None) for r in sec["rows"]]
+    generic = dataclasses.replace(spec.image, spec=dict(spec.image.spec, sections=[sec]))
+    assert not nl.list_build_up_cover(generic)
+    with pytest.raises(ValueError):
+        nl._place(dataclasses.replace(generic, reveal=1), 0, FONT, "basic", look.VIDEO_FRAME)
+    # earnings / stakes covers never build up
+    import test_marketing_news_templates as NT
+    for rec, day in ((NT.nvidia_stakes(), NT.STAKES_RUN), (NT.earnings(), NT.EARNINGS_RUN)):
+        s, _l = _f13l_cover(_compose(rec, day))
+        assert s.image is None or not nl.list_build_up_cover(s.image)

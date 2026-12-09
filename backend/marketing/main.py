@@ -480,9 +480,12 @@ class BackendClient:
     #: (`mm_animated`, the read-back's `mm_anim` block) — any animation it cannot draw falls back to today's build-up
     #: video with a declared reason. The THIRTEENTH, appended LAST, ALWAYS declared (a fixed constant, never varied
     #: per host), never required.
+    #: "build_up_lists" (2026-12-08, news-v29 — owner: "it should show each card step by step"): this worker draws the
+    #: ROSTER build-up (Congress Count and the Form 4 lists: the cover's rows revealed one per narration line —
+    #: news_layouts.list_build_up_cover). The FOURTEENTH, appended LAST, never required.
     WORKER_CAPABILITIES = ("post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature", "post_art",
                            "look_v23", "theme_angles", "video_v3", "build_up_bars", "video_v4", "video_v5",
-                           "video_v6")
+                           "video_v6", "build_up_lists")
 
     def claim_run(
         self, run_date: date, worker_version: str, dry_run: bool, *,

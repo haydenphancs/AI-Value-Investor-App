@@ -116,6 +116,11 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 
 ### 2.1 Do now / verify once
 
+- [ ] **Congress + Form 4 videos reveal one row per line (news-v29, 2026-12-08; committed, switch OFF).** Your "Yes, start those"; spoken hedges stay in captions only ("Yes, that's fine").
+  1. Deploy the WORKER first, then the web, outside 10:00 / 16:00 ET until that day's posts are made (a day built before the web deploy is skipped `template_changed`).
+  2. Preview (spends nothing): `cd backend && MARKETING_BUILD_UP_ROSTER_ENABLED=true MARKETING_VIDEO_FEATURES=build_up,short_end ./venv/bin/python scripts/marketing_news_preview.py --fixture --series ceo_buys --series congress_count`.
+  3. Turn on in the morning ET: `MARKETING_BUILD_UP_ROSTER_ENABLED=true` on the web service. Off = today's videos from the next day written.
+
 - [ ] **Alerts follow your ACTIVE portfolio; whale alerts go to followers only (2026-12-03; PUSHED to `main` as `56312ece` 2026-12-03 (your "Yes, merge and push"), with `a4c6f417`; full suite on the exact commit 103,063 + 1,080 Swift-harness passed; Railway deploys it).** Your words: "No ticker alerts" (no active portfolio), "Always fire (Recommended)" (price alerts), "Re-check at send (Recommended)" (quiet hours). No migration, no app change.
   1. Deploy the backend any time. After it, a price move / earnings / insider alert reaches only people whose active portfolio holds the ticker; a 13F / Congress alert only the investor's followers. A user with no active portfolio gets no ticker alerts.
   2. Read-only check (Supabase SQL editor), before or after: devices of users with no active portfolio (they stop getting ticker alerts), and stored tickers not upper-case / trimmed (matched by neither read):

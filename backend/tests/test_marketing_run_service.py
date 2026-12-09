@@ -5420,11 +5420,13 @@ def test_phase3_the_claim_bound_is_sixteen_and_the_worker_still_fits_every_older
     # news-v27 (2026-12-04): the tenth, `build_up_bars` (the Money Map build-up), still inside the same 16 bound
     # and 2026-12-05 the eleventh, `video_v4` (the entrance and the sfx, §12.28), and the twelfth, `video_v5` (the
     # series badge, §12.29), still inside it; 2026-12-06 the thirteenth, `video_v6` (the animated Money Map)
-    assert len(schemas.WORKER_CAPABILITIES) == 13 <= 16 and schemas.WORKER_CAPABILITIES[-1] == "video_v6"
-    assert schemas.WORKER_CAPABILITIES[-2] == "video_v5"
-    assert schemas.WORKER_CAPABILITIES[-3] == "video_v4"
-    assert schemas.WORKER_CAPABILITIES[-4] == "build_up_bars"
-    assert schemas.WORKER_CAPABILITIES[-5] == "video_v3"
+    # 2026-12-08 the fourteenth, `build_up_lists` (news-v29: the Congress / Form 4 build-up)
+    assert len(schemas.WORKER_CAPABILITIES) == 14 <= 16 and schemas.WORKER_CAPABILITIES[-1] == "build_up_lists"
+    assert schemas.WORKER_CAPABILITIES[-2] == "video_v6"
+    assert schemas.WORKER_CAPABILITIES[-3] == "video_v5"
+    assert schemas.WORKER_CAPABILITIES[-4] == "video_v4"
+    assert schemas.WORKER_CAPABILITIES[-5] == "build_up_bars"
+    assert schemas.WORKER_CAPABILITIES[-6] == "video_v3"
     import ast
     import pathlib
 
@@ -6512,7 +6514,10 @@ def test_batch_2_constants_are_pinned():
     # news-v27 (owner 2026-12-04): the Money Map builds up too — its BARS frames, drawn by a build_up_bars worker
     assert schemas.BUILD_UP_LIST_SERIES == ("thirteen_f", "thirteen_f_spotlight")
     assert schemas.BUILD_UP_BARS_SERIES == ("money_map",)
-    assert schemas.BUILD_UP_SERIES == ("thirteen_f", "thirteen_f_spotlight", "money_map")
+    # news-v29 (owner 2026-12-08): and the ROSTER lists — Congress Count and the Form 4 series
+    assert schemas.BUILD_UP_ROSTER_SERIES == ("congress_count", "ceo_buys", "insider_buys", "insider_spotlight")
+    assert schemas.BUILD_UP_SERIES == ("thirteen_f", "thirteen_f_spotlight", "money_map", "congress_count", "ceo_buys",
+                                       "insider_buys", "insider_spotlight")
     assert (schemas.BUILD_UP_KEY, schemas.END_CARD_KEY) == ("video_build_up", "end_card")
     assert (schemas.ASSET_METADATA_BUILD_UP, schemas.ASSET_METADATA_BUILD_UP_FALLBACK, schemas.ASSET_METADATA_END_LINE) \
         == ("build_up", "build_up_fallback", "end_line")
@@ -6548,10 +6553,11 @@ async def test_batch_2_adds_the_video_v2_capability_and_a_claim_records_it(svc):
     # `post_art` (workstream C, the per-post art) after it, then `look_v23` (the restyle) and `theme_angles` (news-v23
     # phase 3, the weekly theme post's angles), then `video_v3` (news-v26: the 13F build-up and the short end card),
     # then `build_up_bars` (news-v27: the Money Map build-up), then `video_v4` (2026-12-05: the entrance and the sfx),
-    # then `video_v5` (2026-12-05: the series badge), then `video_v6` (2026-12-06: the animated Money Map)
+    # then `video_v5` (2026-12-05: the series badge), then `video_v6` (2026-12-06: the animated Money Map), then
+    # `build_up_lists` (2026-12-08: the Congress / Form 4 build-up)
     assert schemas.WORKER_CAPABILITIES == ("post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature",
                                            "post_art", "look_v23", "theme_angles", "video_v3", "build_up_bars",
-                                           "video_v4", "video_v5", "video_v6")
+                                           "video_v4", "video_v5", "video_v6", "build_up_lists")
     assert schemas.WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"
     assert schemas.WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
     req = schemas.RunClaimRequest.model_validate({**_CLAIM_BASE, "capabilities": list(schemas.WORKER_CAPABILITIES)})
@@ -9555,10 +9561,10 @@ def test_final_stale_template_problem_names_any_version_but_this_codes():
     assert mrs.stale_template_problem({"template_version": _TPL_VERSION}) is None
     # news-v24 (2026-11-27): the shipped news-v23 is now another version too; news-v25 (2026-11-28): so is news-v24;
     # news-v26 (2026-11-28): so is the shipped news-v25; news-v27 (2026-12-04): so is news-v26; news-v28 (2026-12-06):
-    # so is news-v27, and "news-v29" stands for a later one
+    # so is news-v27; news-v29 (2026-12-08): so is news-v28, and "news-v30" stands for a later one
     for out in ({"template_version": "news-v21"}, {"template_version": "news-v23"}, {"template_version": "news-v24"},
                 {"template_version": "news-v25"}, {"template_version": "news-v26"}, {"template_version": "news-v27"},
-                {"template_version": "news-v29"},
+                {"template_version": "news-v28"}, {"template_version": "news-v30"},
                 {}, {"template_version": None},
                 {"template_version": 26}, None, "news-v26"):
         problem = mrs.stale_template_problem(out)

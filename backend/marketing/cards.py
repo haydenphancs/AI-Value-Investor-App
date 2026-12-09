@@ -284,13 +284,21 @@ SERIES_BADGE_LESSON_IDS: Tuple[str, ...] = ("myth_vs_fact",)
 #: `money_map_build_up_problem`; drawn only by this worker, which declares `build_up_bars` in main.py) — and the bars
 #: block's rows (one line per panel). Mirrors of app.schemas.marketing.BUILD_UP_LIST_SERIES / BUILD_UP_BARS_SERIES /
 #: BUILD_UP_SERIES and template_onscreen.MONEY_MAP_BUILD_UP_ROWS (pinned equal by tests/test_marketing_cards.py).
+#: news-v29 (owner 2026-12-08, "it should show each card step by step"): the ROSTER build-up — Congress Count and the
+#: Form 4 lists, the opening card's list revealed one row per line exactly as the 13F's, under a per-series row cap
+#: (BUILD_UP_MAX_ROWS_BY_SERIES: a Form 4 cover's five); drawn only by this worker, which declares `build_up_lists` in
+#: main.py. Mirrors of app.schemas.marketing.BUILD_UP_ROSTER_SERIES / template_onscreen.BUILD_UP_MAX_ROWS_BY_SERIES.
 BUILD_UP_LIST_SERIES: Tuple[str, ...] = ("thirteen_f", "thirteen_f_spotlight")
 BUILD_UP_BARS_SERIES: Tuple[str, ...] = ("money_map",)
-BUILD_UP_SERIES: Tuple[str, ...] = BUILD_UP_LIST_SERIES + BUILD_UP_BARS_SERIES
+BUILD_UP_ROSTER_SERIES: Tuple[str, ...] = ("congress_count", "ceo_buys", "insider_buys", "insider_spotlight")
+BUILD_UP_SERIES: Tuple[str, ...] = BUILD_UP_LIST_SERIES + BUILD_UP_BARS_SERIES + BUILD_UP_ROSTER_SERIES
 MONEY_MAP_BUILD_UP_ROWS: Tuple[int, ...] = (1, 2, 3)
 BUILD_UP_FALLBACK_REASONS: Tuple[str, ...] = ("missing_glyphs", "no_fit")
 BUILD_UP_MAX_ROWS = 3
 BUILD_UP_MAX_LINES = BUILD_UP_MAX_ROWS + 1
+BUILD_UP_MAX_ROWS_BY_SERIES: Dict[str, int] = {
+    "thirteen_f": BUILD_UP_MAX_ROWS, "thirteen_f_spotlight": BUILD_UP_MAX_ROWS, "congress_count": 3,
+    "ceo_buys": 5, "insider_buys": 5, "insider_spotlight": 5}
 BUILD_UP_BLOCK_KEYS: Tuple[str, ...] = ("hook", "video_script", "rows")
 #: news-v26 — mirror of post_copy.END_CARD_KEYS (pinned equal): the frozen end-card block's keys, and the longest store
 #: line this worker speaks (the web's are 33 and 34 characters; anything longer is not the code-owned line).
@@ -324,7 +332,10 @@ END_VOICE_MAX_CHARS = 64
 #: that draws none of them keeps its v7 bytes (the goldens in tests/ pin them).
 #: v9 (2026-12-05 — owner: "series names and badges: yes"): the SERIES BADGE pill (its accent, INK text) in the brand
 #: row of every video card of a run that froze `series_badge`. Every card and picture that draws none keeps its v8 bytes.
-CARD_RENDER_VERSION = "cards/v9"
+#: v10 (2026-12-08, news-v29): the ROSTER build-up's `frame` cards — a Congress Count / Form 4 cover laid out ONCE, frame
+#: k its rows 1..k (the placers record each row's marks; marks draw nothing). Every card and picture that draws none
+#: keeps its v9 bytes.
+CARD_RENDER_VERSION = "cards/v10"
 
 #: news-v26 adds `frame` (one step of a 13F build-up: the cover with its first rows) and `end` (the short end card).
 KINDS: Tuple[str, ...] = ("brand", "text", "stat", "disclaimer", "opening", "hook", "data", "frame", "end")
@@ -1111,12 +1122,14 @@ def _int_value(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def build_up_problem(block: Any, opening_card: Any) -> Optional[str]:
+def build_up_problem(block: Any, opening_card: Any, *, max_rows: int = BUILD_UP_MAX_ROWS) -> Optional[str]:
     """Why `block` cannot be drawn over `opening_card` (the read-back's) — the worker's mirror of
     template_onscreen.build_up_problem (the same rules, pinned against it by tests/test_marketing_cards.py): exactly
     the keys hook / video_script / rows; drawable strings; 1-BUILD_UP_MAX_LINES lines; a card `list` of
-    2-BUILD_UP_MAX_ROWS rows each naming a company; one int per line, rows[0] == 1, each next one the same (only once
-    the list is complete) or one more, the last one the list's length. None when it can. Pure; never raises."""
+    2-`max_rows` rows each naming a company (news-v29: the series' cap, BUILD_UP_MAX_ROWS_BY_SERIES — a 13F's three);
+    1-(`max_rows` + 1) lines; one int per line, rows[0] == 1, each next one the same (only once the list is complete)
+    or one more, the last one the list's length. None when it can. Pure; never raises."""
+    max_lines = max_rows + 1
     if not isinstance(block, dict):
         return "not an object"
     if set(block) != set(BUILD_UP_BLOCK_KEYS):
@@ -1124,14 +1137,14 @@ def build_up_problem(block: Any, opening_card: Any) -> Optional[str]:
     hook, lines, rows = block["hook"], block["video_script"], block["rows"]
     if not drawable_text(hook):
         return "the hook is not one drawable string"
-    if not isinstance(lines, list) or not 1 <= len(lines) <= BUILD_UP_MAX_LINES:
-        return f"video_script is not a list of 1-{BUILD_UP_MAX_LINES} lines"
+    if not isinstance(lines, list) or not 1 <= len(lines) <= max_lines:
+        return f"video_script is not a list of 1-{max_lines} lines"
     if not all(drawable_text(line) for line in lines):
         return "a line is not one drawable string"
     lst = opening_card.get("list") if isinstance(opening_card, dict) else None
     cover_rows = lst.get("rows") if isinstance(lst, dict) else None
-    if not isinstance(cover_rows, list) or not 2 <= len(cover_rows) <= BUILD_UP_MAX_ROWS:
-        return f"the opening card carries no list of 2-{BUILD_UP_MAX_ROWS} rows"
+    if not isinstance(cover_rows, list) or not 2 <= len(cover_rows) <= max_rows:
+        return f"the opening card carries no list of 2-{max_rows} rows"
     for j, row in enumerate(cover_rows):
         cells = row.get("cells") if isinstance(row, dict) else None
         if not isinstance(cells, list) or not cells or not drawable_text(cells[0]):
@@ -1180,10 +1193,13 @@ def money_map_build_up_problem(block: Any, image_spec: Any) -> Optional[str]:
 def build_up_problem_for(series: Any, block: Any, opening_card: Any, image_spec: Any) -> Optional[str]:
     """`build_up_problem` per series (news-v27) — the worker's mirror of template_onscreen.build_up_problem_for: a 13F
     list (BUILD_UP_LIST_SERIES) — `build_up_problem(block, opening_card)`, exactly as news-v26; a Money Map
-    (BUILD_UP_BARS_SERIES) — `money_map_build_up_problem(block, image_spec)`; any other series never builds up. Pure;
+    (BUILD_UP_BARS_SERIES) — `money_map_build_up_problem(block, image_spec)`; news-v29 a roster
+    (BUILD_UP_ROSTER_SERIES) — `build_up_problem` under its own row cap; any other series never builds up. Pure;
     never raises."""
     if series in BUILD_UP_LIST_SERIES:
         return build_up_problem(block, opening_card)
+    if series in BUILD_UP_ROSTER_SERIES:
+        return build_up_problem(block, opening_card, max_rows=BUILD_UP_MAX_ROWS_BY_SERIES[series])
     if series in BUILD_UP_BARS_SERIES:
         return money_map_build_up_problem(block, image_spec)
     return f"a {str(series)[:40]} video never builds up"
@@ -1428,7 +1444,9 @@ def build_up_cover(script: Dict[str, Any], logos: Optional[Dict[str, LogoArt]] =
         except ValueError as e:
             logger.error("cards: the Money Map build-up's cover cannot be read (%s)", str(e)[:200])
             return None, "no_fit"
-    elif opening.image is None or not news_layouts._is_f13_list(opening.image):
+    elif opening.image is None or not news_layouts.list_build_up_cover(opening.image):
+        # a 13F, Congress Count or Form 4 list cover whose placer records each row's marks (news-v29); anything else
+        # (a row its placer refuses falls to the generic rows) has no frames to cut — the plain card
         return None, "no_fit"
     try:
         check_glyphs([opening], font_path)

@@ -925,6 +925,15 @@ def bars_cover_image(spec: Any, logos: Mapping[str, LogoArt], *, footer: str, se
                          cover=True, panels=True)
 
 
+def list_build_up_cover(image: TemplateImage) -> bool:
+    """Whether `image` is a LIST cover a build-up's frames can be cut from: a 13F list (news-v26) or — news-v29 (owner
+    2026-12-08) — a Congress Count or Form 4 list cover, each drawn by a placer that records every row's marks
+    (`look.Page.reveal_rows`) so a frame leaves its later rows out. A cover its placer refuses (a row without a logo:
+    the generic rows, no marks) is not one."""
+    return (isinstance(image, TemplateImage) and image.cover and image.layout == "rows"
+            and (_is_f13_list(image) or _is_congress_list(image) or _is_insider_list(image)))
+
+
 def cover_frame(image: TemplateImage, k: int) -> TemplateImage:
     """Frame `k` of a 13F BUILD-UP video (news-v26): the 13F LIST cover `image` (`cover_image`, `_is_f13_list`) drawing
     its title block, its plate, its column label and rows 1..k only — and the "+N more" line only when k is the list's
@@ -941,8 +950,10 @@ def cover_frame(image: TemplateImage, k: int) -> TemplateImage:
         items = [it for it in walk(image.spec, image.logos) if _bars_panel(it[1]) <= k]
         return dataclasses.replace(image, strings=tuple(_strings(items, image.logos, every_name=False)),
                                    allowed=tuple(_strings(items, image.logos, every_name=True)), reveal=k)
-    if not isinstance(image, TemplateImage) or not image.cover or image.reveal is not None or not _is_f13_list(image):
-        raise ValueError("cover_frame: the build-up reveals a 13F LIST cover's rows (news_layouts.cover_image)")
+    if not isinstance(image, TemplateImage) or image.reveal is not None or not list_build_up_cover(image):
+        # news-v29: a Congress Count or Form 4 list cover too (`list_build_up_cover`)
+        raise ValueError("cover_frame: the build-up reveals a 13F LIST cover's rows, or a Congress Count / Form 4 "
+                         "list cover's (news_layouts.cover_image)")
     rows = image.spec["sections"][0]["rows"]
     if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= len(rows):
         raise ValueError(f"cover_frame: k must be an int 1..{len(rows)}, not {k!r}")
@@ -1765,7 +1776,7 @@ def _lay_insider_list(page: look.Page, image: TemplateImage, top: int, bottom: i
     for sz in plans:
         mark = page.mark()
         try:
-            end = _il_rows(page, image, rows, sz, rows_top, avail, x0, x1, right, detail=detail)
+            end, marks = _il_rows(page, image, rows, sz, rows_top, avail, x0, x1, right, detail=detail)
         except _NoFit as e:
             page.rollback(mark)
             reason = str(e)
@@ -1773,11 +1784,16 @@ def _lay_insider_list(page: look.Page, image: TemplateImage, top: int, bottom: i
         break
     else:
         raise _NoFit(f"insider list: {reason}")
+    # news-v29: each row's marks, set only for the plan that fit (a rolled-back plan's never reach the page), so a
+    # build-up frame leaves the later rows out (`_place`)
+    page.reveal_rows = marks
     yy = end
     if more_t is not None:
         ink_top = page.font(label_px).getbbox(more_t.lines[0], anchor="ma")[1]
+        more_mark = page.mark()
         page.put("sections[0].more", more_t, (x0 + x1) / 2, yy + _gap(page, 20, 8) - ink_top, "ma", look.GREY,
                  page.frame.area)
+        page.reveal_more = (more_mark, page.mark())
         yy += _gap(page, 20, 8) + more_t.height
     if notes:
         yy = _notes_panel(page, notes, x0, x1, yy + _gap(page, 26, 10))
@@ -1786,9 +1802,10 @@ def _lay_insider_list(page: look.Page, image: TemplateImage, top: int, bottom: i
 
 
 def _il_rows(page: look.Page, image: TemplateImage, rows: Sequence[Mapping[str, Any]], sz: _IlSizes, top: int,
-             avail: int, x0: int, x1: int, right: int, *, detail: bool) -> int:
+             avail: int, x0: int, x1: int, right: int, *, detail: bool
+             ) -> Tuple[int, List[Tuple[Tuple[int, ...], Tuple[int, ...]]]]:
     """The row cards at one size set (mock_insider_multi.row_card) from `top`, sharing `avail` px; returns the last
-    card's bottom. ONE total size for the list (the largest, down to IL_AMOUNT_MIN_SHARE of the set's, at which every
+    card's bottom and each row's (start, end) marks (news-v29: what a build-up frame leaves out). ONE total size for the list (the largest, down to IL_AMOUNT_MIN_SHARE of the set's, at which every
     row's name — at its floor, with its chip — and roles line fit left of it); _NoFit when a row's text block does not
     fit its card."""
     logos = image.logos
@@ -1834,8 +1851,10 @@ def _il_rows(page: look.Page, image: TemplateImage, rows: Sequence[Mapping[str, 
         return cap_of[size]
 
     yy = top
+    marks: List[Tuple[Tuple[int, ...], Tuple[int, ...]]] = []
     for j, row in enumerate(rows):
         path = f"sections[0].rows[{j}]"
+        row_mark = page.mark()
         box = look.card(page, (x0, yy, x1, yy + h))
         cy = yy + h / 2
         page.disc(x0 + _gap(page, IL_DISC_INSET, 12) + r, cy, r, logos[row["logo"]])
@@ -1881,8 +1900,9 @@ def _il_rows(page: look.Page, image: TemplateImage, rows: Sequence[Mapping[str, 
         mid = (b1 - cap(ns) + b2) / 2
         page.line(f"{path}.cells[2]", total, amt_px, right, mid + cap(amt_px) / 2, "rs",
                   look.tone_colour(look.figure_tone(image.series, total)), box)
+        marks.append((row_mark, page.mark()))
         yy += h + gap
-    return yy - gap
+    return yy - gap, marks
 
 
 # ── the earnings table (news-v23, earnings_multi4.jpg / earnings_multi2.jpg / mock_earnings_multi.py) ──────────────
@@ -2497,9 +2517,11 @@ def _lay_congress(page: look.Page, image: TemplateImage, top: int, bottom: int) 
         g2 -= 1
     while g1 > CG_G1_FLOOR and max(block_of(j, g1, g2) for j in range(n)) > room:
         g1 -= 1
+    marks: List[Tuple[Tuple[int, ...], Tuple[int, ...]]] = []
     for j, (row, lines, name_lines) in enumerate(zip(rows, plans, names)):
         rp = f"{path}.rows[{j}]"
         cy0 = cards_top + j * (ch + gap)
+        row_mark = page.mark()          # news-v29: a build-up frame leaves this row out until its line (`_place`)
         card_box = look.card(page, (x0, cy0, x1, cy0 + ch))
         cy = cy0 + ch / 2
         tile_box = page.rect((x0 + pad, cy0 + pad, x0 + pad + tile, cy0 + pad + tile_h), 22, look.GREEN_TINT)
@@ -2523,6 +2545,9 @@ def _lay_congress(page: look.Page, image: TemplateImage, top: int, bottom: int) 
         rule_y = by + name_h + g2 / 2
         page.rect((tx, rule_y - 1, right, rule_y + 2), 0, look.DIVIDER)
         _cg_line(page, f"{rp}.cells[1]", lines, ls, tx, by + name_h + g2 + lcap, llh, card_box)
+        marks.append((row_mark, page.mark()))
+    # assigned whole, after every row laid out (a raise above leaves none half-recorded)
+    page.reveal_rows = marks
     if notes:
         _notes_panel(page, notes, x0, x1, cards_bot + _gap(page, 26, 10))
 
@@ -4955,10 +4980,11 @@ def _place(image: TemplateImage, step: int, font_path: str, engine: str,
            bars_level: Optional[Tuple[int, bool]] = None) -> TemplateLayout:
     """`image` laid out on `frame` at ramp `step` (_NoFit when it does not fit there). `head_px` / `bars_level`: a
     `bars` picture's HEAD LADDER size and card LEVEL (`_lay_bars`); None everywhere else."""
-    if image.reveal is not None and not (image.cover and (_is_f13_list(image) or image.panels)):
+    if image.reveal is not None and not (image.panels and image.cover) and not list_build_up_cover(image):
         # news-v26: only the 13F list placer records the rows a build-up frame can leave out; news-v27: and the Money
-        # Map build-up's panels (`_lay_bars_panels`)
-        raise ValueError(f"a build-up frame reveals the rows of a 13F list cover, not of a {image.layout} picture")
+        # Map build-up's panels (`_lay_bars_panels`); news-v29: and the Congress Count / Form 4 list placers
+        raise ValueError(f"a build-up frame reveals the rows of a 13F LIST cover (or a Congress Count / Form 4 list "
+                         f"cover's), not of a {image.layout} picture")
     if image.layout == "feature":
         return _place_feature(image, step, font_path, engine, frame, min_px)
     page = look.Page(frame, step, font_path, engine, min_px)
@@ -4995,9 +5021,9 @@ def _place(image: TemplateImage, step: int, font_path: str, engine: str,
         # the full cover's step and positions); now the rows it does not reveal yet, and the "+N more" line until the
         # last frame, are left out
         n = len(page.reveal_rows)
-        if not _is_f13_list(image) or not image.cover or not 1 <= image.reveal <= n \
+        if not list_build_up_cover(image) or not 1 <= image.reveal <= n \
                 or n != len(image.spec["sections"][0]["rows"]):
-            raise ValueError(f"a build-up frame reveals the rows of a 13F list cover (reveal={image.reveal!r}, "
+            raise ValueError(f"a build-up frame reveals the rows of a 13F LIST cover (reveal={image.reveal!r}, "
                              f"{n} rows laid out)")
         hidden = list(page.reveal_rows[image.reveal:])
         if image.reveal < n and page.reveal_more is not None:

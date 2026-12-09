@@ -240,6 +240,11 @@ _INFLIGHT_MODULES = [
     # service's `_inflight` only to skip a rebuild already being built; the rebuild itself
     # is the service's strict getter, so the joins stay that service's shielded ones.
     "_stale_while_revalidate.py",
+    # Added 2026-12-08 with the detail screens' after-hours line and 1D gray tail.
+    # Future-based, profit_power shape, keyed on (symbol, session tag): every viewer of one
+    # symbol in pre/after-hours shares ONE extended-bars read; joiners attach through
+    # `asyncio.shield`, and a cancelled leader fails the future with a RuntimeError.
+    "extended_hours_service.py",
 ]
 
 

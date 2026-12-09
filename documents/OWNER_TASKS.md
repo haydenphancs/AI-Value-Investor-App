@@ -116,11 +116,11 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 
 ### 2.1 Do now / verify once
 
-- [ ] **After-hours line + 1D gray tail on the stock / ETF / index / commodity detail screens (2026-12-08; committed, NOT pushed).** Your "Second line", "Gray after-hours tail", "Stocks", "ETFs", "check index and the other too (but not crypto)". No migration, no new switch.
+- [ ] **After-hours line + 1D gray tail on the stock / ETF / index / commodity detail screens (2026-12-08; PUSHED to `main` as `1ea03646` with HEAD `5ecfc54b` 2026-12-09 ~09:20 ET (your "push all"), full suite on the exact commit 105,686 + 1,080 Swift-harness passed; Railway deploys it).** Your "Second line", "Gray after-hours tail", "Stocks", "ETFs", "check index and the other too (but not crypto)". No migration, no new switch.
   1. Deploy the backend BEFORE shipping an iOS build with it: an older backend answers the new `/extended-hours` route 404 and the app then shows no line and no tail (quietly, by design).
   2. After deploy, off-session (pre-market or after 4 PM ET): open CRM, SPY, the S&P 500 and Gold — "☾ After hours …" under the change, and on 1D a gray line after 4:00 PM to ~8:00 PM. Bitcoin and WTI show neither.
 
-- [ ] **Terms of Use hardened + acceptance recorded (2026-12-08; committed 8458083e, NOT pushed).** Your "Text + record acceptance (Recommended)", no re-accept screen.
+- [ ] **Terms of Use hardened + acceptance recorded (2026-12-08; PUSHED to `main` as `8458083e` with HEAD `5ecfc54b` 2026-12-09 ~09:20 ET (your "push all"); Railway deploys it).** Your "Text + record acceptance (Recommended)", no re-accept screen.
   1. Done 2026-12-08: 218 applied; the re-dump shows `terms_acceptances` with RLS, one service_role policy, service_role-only grants and the cascading user FK; snapshot + Database Atlas regenerated.
   2. Notify existing users of the new Terms (email and/or an in-app notice): for anyone who accepted an earlier version, the new arbitration terms take effect 30 days AFTER that notice, and their 30-day opt-out runs from it (Terms §15-16). Until you send it, the old dispute terms apply to them. Keep a copy of what you sent and when.
   3. Have a licensed attorney read the new Terms (AI chat vs the publisher exclusion, the Congress-data clause, arbitration, persona names) before relying on them.

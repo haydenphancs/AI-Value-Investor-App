@@ -55,6 +55,18 @@ tile's own context prints — moves ≥ 0.5% the other way: its "moves with the 
 no longer stands (the writer's `market_card_lost`), and the writer rewrites it only while the
 scope stays in move mode.
 
+ALWAYS THE TITLE (owner, 2026-12-08: "i need the widget always show the insight title")
+------------------------------------------------------------------------------------
+SUPERSEDES the sentiment, z and wording gates above FOR THE WIDGET: TestFlight SOL −4.08%
+read "No clear catalyst in today's news." under a same-session Neutral card ("Solana sees
+mixed signals…"). Now any session card's headline is the tile's line ("Every sentiment"),
+tagged with the card's own sentiment — "Bullish News" / "Bearish News" / "Neutral News"
+(`daily_move_attribution.CARD_TITLE_TAGS`): what the news was, never a claimed cause. Kept:
+the session gate, the web-only hold, a no-cause move card, a market card the S&P 500
+contradicts, and the shape check (`_move_card_headline`). Ask Cay AI keeps the strict gate.
+The note under it is the group line: the industry for a stock, Bitcoin's 24 h move for any
+other coin ("Crypto market line", `_MarketContext.crypto_group_change`).
+
 THE REBUILD: ATTRIBUTION, NOT GENERATION
 ----------------------------------------
 "Why did it move today" has a small enumerable answer set, and almost none of it needs
@@ -357,6 +369,11 @@ class _MarketContext:
     # True when the news-card read succeeded. Same reasoning as the flags above: a failed
     # Supabase read must not become "no company news today".
     news_available: bool = True
+    # Bitcoin's rolling 24 h % change — the GROUP line for every other coin (owner
+    # 2026-12-08, "Crypto market line": a coin has no industry). Per request, from the Home
+    # Bitcoin tile's shared 600 s cache (`_crypto_tile`, never a new CoinGecko call); None ⇒
+    # unknown, and no group line is drawn.
+    crypto_group_change: Optional[float] = None
     # The ET session being attributed (YYYY-MM-DD). Compared against
     # `industry_snapshot_date` to refuse a cross-session comparison.
     session_date: Optional[str] = None
@@ -638,6 +655,43 @@ def _is_round_the_clock(ticker: str) -> bool:
     as a prior-session row.
     """
     return uses_coingecko_price(ticker or "")
+
+
+# The crypto group line's label and its anchor: a coin's group line is Bitcoin's own 24 h
+# move, named as what it is ("Bitcoin fell 2.1%; SOL moved with it.") — never "the crypto
+# market", which no single figure here measures.
+_CRYPTO_GROUP_NAME = "Bitcoin"
+_CRYPTO_GROUP_SYMBOL = "BTCUSD"
+
+
+def _display_ticker(ticker: str) -> str:
+    """A coin pair as the widget draws it — iOS `WidgetMover.displayTicker`: a trailing "USD"
+    dropped from a symbol longer than three characters ("SOLUSD" → "SOL")."""
+    t = ticker or ""
+    return t[:-3] if len(t) > 3 and t.endswith("USD") else t
+
+
+def _crypto_group_change(tile: Any) -> Optional[float]:
+    """Bitcoin's 24 h % change from the Home pulse tile, or None when unknown.
+
+    Only a BTCUSD tile whose change was MEASURED (`change_known`): an unknown move travels
+    as 0.0 on that schema, and "Bitcoin was flat" from an outage is a confident lie.
+    """
+    if tile is None:
+        return None
+    if str(getattr(tile, "symbol", "") or "").upper() != _CRYPTO_GROUP_SYMBOL:
+        return None
+    if getattr(tile, "change_known", True) is not True:
+        return None
+    return finite(getattr(tile, "change_percent", None))
+
+
+def _crypto_group_for(ticker: str, change: Optional[float]) -> tuple[Optional[str], Optional[float]]:
+    """The group `(name, change)` for a round-the-clock row: Bitcoin, except for Bitcoin
+    itself (it would "move with" its own figure — the SPY self-attribution trap)."""
+    if change is None or (ticker or "").upper() == _CRYPTO_GROUP_SYMBOL:
+        return None, None
+    return _CRYPTO_GROUP_NAME, change
 
 
 def newest_session(ranked: Sequence[RankedMover]) -> Optional[date]:
@@ -1944,6 +1998,7 @@ class WidgetMoversService:
                 type(crypto_tile).__name__, crypto_tile,
             )
             crypto_tile = None
+        ctx = replace(ctx, crypto_group_change=_crypto_group_change(crypto_tile))
         return self._payload(
             mode="market", ranked=ranked, cards=cards, ctx=ctx,
             basket=None, head_grades=grades,
@@ -2064,12 +2119,26 @@ class WidgetMoversService:
         movers: List[RankedMover] = [] if degraded else list(ranked)
         symbols = [m.ticker for m in movers]
         _, session_iso, _ = self._session_of(movers, session_trading_date())
-        ctx, sectors, grades = await asyncio.gather(
+        # The crypto group line (`_MarketContext.crypto_group_change`): only when a coin other
+        # than Bitcoin itself is on the tile. A held BTCUSD already carries Bitcoin's 24 h move
+        # on the same quote (the crypto board on an extension build) — no read at all then;
+        # otherwise the Home Bitcoin tile's shared cache.
+        btc_held = next(
+            (finite(m.change_percent) for m in movers
+             if m.ticker.upper() == _CRYPTO_GROUP_SYMBOL),
+            None,
+        )
+        needs_btc = btc_held is None and any(
+            _is_round_the_clock(m.ticker) and m.ticker.upper() != _CRYPTO_GROUP_SYMBOL
+            for m in movers
+        )
+        ctx, sectors, grades, crypto_tile = await asyncio.gather(
             self._market_context(symbols, index_rows, session_iso),
             self._sectors(user_id, symbols),
             # `_head_grades([])` returns before any call — no paid lookup for a headline
             # that will not be drawn.
             self._head_grades(movers),
+            self._crypto_tile() if needs_btc else _none(),
             return_exceptions=True,
         )
         if isinstance(ctx, BaseException):
@@ -2081,7 +2150,18 @@ class WidgetMoversService:
         if isinstance(grades, BaseException):
             logger.warning("widget: grades read failed: %s", grades)
             grades = None
-        ctx = replace(ctx, news_available=news_ok)
+        if isinstance(crypto_tile, BaseException):
+            logger.warning(
+                "widget: Bitcoin tile read failed for the crypto group line: %s: %s",
+                type(crypto_tile).__name__, crypto_tile,
+            )
+            crypto_tile = None
+        ctx = replace(
+            ctx, news_available=news_ok,
+            crypto_group_change=(
+                btc_held if btc_held is not None else _crypto_group_change(crypto_tile)
+            ),
+        )
 
         return self._payload(
             mode="portfolio", ranked=movers, cards=cards, ctx=ctx,
@@ -2540,10 +2620,15 @@ class WidgetMoversService:
             cards.get(m.ticker), had_news, m.ticker, m.company_name,
             rolling=rolling, day=(calendar_day if rolling else today),
         )
-        industry = ctx.industry_for(m.ticker)
+        industry = (
+            _crypto_group_for(m.ticker, ctx.crypto_group_change) if rolling
+            else ctx.industry_for(m.ticker)
+        )
 
         inputs: Dict[str, Any] = dict(
-            ticker=m.ticker,
+            # The name the SENTENCES use. A coin is drawn as "SOL", not "SOLUSD" (iOS
+            # `WidgetMover.displayTicker`), so its group line says "SOL moved with it."
+            ticker=_display_ticker(m.ticker) if rolling else m.ticker,
             change_percent=m.change_percent,
             today=today,
             z=m.z,
@@ -2561,6 +2646,9 @@ class WidgetMoversService:
             news_checked=ctx.news_available and card_checked,
             news_lean=lean,
         )
+        # ALWAYS the session card's title (owner 2026-12-08, "always show the insight
+        # title", "Every sentiment") — `detect_news_lean(always_title=True)`.
+        inputs["always_title"] = True
         a = attribute(**inputs, session_word=session_word)
         # `attribute` returns None only for an unreadable move, which `rank_movers`
         # has already filtered out — but degrade rather than crash if that changes.
@@ -3071,6 +3159,11 @@ class WidgetMoversService:
 
 
 _service: Optional[WidgetMoversService] = None
+
+
+async def _none() -> None:
+    """An awaitable None for an `asyncio.gather` leg that is skipped."""
+    return None
 
 
 def get_widget_movers_service() -> WidgetMoversService:

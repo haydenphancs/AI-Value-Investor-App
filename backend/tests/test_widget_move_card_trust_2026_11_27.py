@@ -170,9 +170,10 @@ def test_s2_a_company_move_card_below_two_sigma_with_no_company_name_is_the_caus
     cause = p.model_dump()["headline_mover"]["cause"]
     assert set(cause) == {"kind", "tag", "detail", "detail_aged", "note"}
     assert cause["kind"] in {"earnings", "analyst", "company_news", "sector", "market", "none"}
-    # CONTROL: the same card without its marker is the strict gate's withheld lean.
+    # 2026-12-08 ("always show the insight title"): without its marker the same card is
+    # still the widget's title (the strict gate's withheld lean is chat's only).
     plain = _head(monkeypatch, _plain(_card()))
-    assert plain.cause.kind == "none" and plain.cause.detail.endswith("Today's news leaned bullish.")
+    assert plain.cause.kind == "company_news" and plain.cause.detail == UP_HEADLINE + "."
 
 
 def test_s3_a_market_move_card_prints_its_composed_headline(monkeypatch):
@@ -219,17 +220,19 @@ def test_s5_a_no_cause_cards_headline_is_never_classified(monkeypatch):
     head = _head(monkeypatch, card)
     assert head.cause.kind == "none" and head.cause.tag is None
     assert head.cause.detail.endswith("No clear catalyst in today's news."), head.cause.detail
-    # CONTROL: unmarked, the classifier tags it.
+    # CONTROL: unmarked, it is the title, and the classifier's tag beats its sentiment badge.
     plain = _head(monkeypatch, _plain(card))
     assert plain.cause.kind == "company_news" and plain.cause.tag == "Guidance Raised"
+    assert plain.cause.detail == "CoreWeave raises guidance for the year."
 
 
-def test_s6_a_move_card_for_the_other_direction_is_refused(monkeypatch):
+def test_s6_a_move_card_for_the_other_direction_is_the_title_with_its_own_badge(monkeypatch):
+    """2026-12-08 "Every sentiment": an up-card under a fall is still the session's Insight
+    title, badged with what the news was ("Bullish News"); it is not marked trusted."""
     head = _head(monkeypatch, _card(), ranked=[_crwv(pct=-6.0, z=1.6), _other()],
                  ctx=_ctx(ind=-1.0))
-    assert head.cause.kind == "none"
-    assert UP_HEADLINE not in head.cause.detail and "leaned" not in head.cause.detail
-    assert head.cause.detail.endswith("No clear catalyst in today's news.")
+    assert head.cause.kind == "company_news" and head.cause.tag == "Bullish News"
+    assert head.cause.detail == UP_HEADLINE + "."
 
 
 # ── S7-S10: the gates that are kept ────────────────────────────────────────────
@@ -305,14 +308,14 @@ async def test_s8_a_web_only_move_card_keeps_the_web_only_hold(monkeypatch):
     assert fmp.cause.kind == "company_news"
 
 
-def test_s9_an_after_close_move_card_on_a_report_day_only_leans(monkeypatch):
+def test_s9_an_after_close_move_card_on_a_report_day_is_still_the_title(monkeypatch):
     earnings = {"CRWV": {"date": WED_ISO, "time": "amc", "epsActual": -0.21, "epsEstimated": 0.05}}
     head = _head(monkeypatch, _card(headline="CoreWeave Misses Revenue Estimates",
                                     sentiment="Bearish", move=("company", "down"),
                                     generated_at="2026-10-14T20:40:00Z"),
                  ranked=[_crwv(pct=-15.46), _other()], ctx=_ctx(ind=-4.0, earnings=earnings))
-    assert head.cause.kind == "none"
-    assert head.cause.detail.endswith("Today's news leaned bearish."), head.cause.detail
+    assert head.cause.kind == "company_news", head.cause.detail
+    assert head.cause.detail == "CoreWeave Misses Revenue Estimates."
 
 
 def _btc(monkeypatch, generated_at, move=("company", "up")):
@@ -335,8 +338,8 @@ def test_s10_a_coins_move_card_on_its_own_calendar_day_is_trusted(monkeypatch):
     assert head.ticker == "BTCUSD"
     assert head.cause.kind == "company_news"
     assert head.cause.detail == "Hong Kong approves new spot Bitcoin funds."
-    # CONTROL: unmarked, a σ-less +3% is below the 5% fixed band.
-    assert _btc(monkeypatch, "2026-10-17T15:00:00Z", move=None).cause.kind != "company_news"
+    # 2026-12-08: unmarked, a σ-less +3% is still the title (no band gate on the widget).
+    assert _btc(monkeypatch, "2026-10-17T15:00:00Z", move=None).cause.kind == "company_news"
 
 
 def test_s10_a_coins_friday_move_card_is_not_saturdays_cause(monkeypatch):

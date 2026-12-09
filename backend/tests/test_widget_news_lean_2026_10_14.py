@@ -156,26 +156,56 @@ def test_installed_builds_decode_the_lean_as_an_established_cause(monkeypatch):
     assert set(cause) == {"kind", "tag", "detail", "detail_aged", "note"}
 
 
-def test_a_neutral_card_keeps_the_honest_line(monkeypatch):
+# ── 2026-12-08 (owner: "i need the widget always show the insight title", "Every
+# sentiment"): the widget prints the session card's title whatever its sentiment, tagged with
+# the card's OWN sentiment. These three used to pin the strict gate's fallback line; the strict
+# gate itself is still pinned for Ask Cay AI below and in `test_daily_move_attribution.py`.
+
+
+def test_a_neutral_card_is_the_title_tagged_neutral(monkeypatch):
     head = _payload(monkeypatch, cards={"CRWV": _card(sentiment="Neutral")}).headline_mover
-    assert head.cause.kind == "none"
-    assert head.cause.detail == NOTE + " No clear catalyst in today's news."
-    assert head.cause.note is None
+    assert head.cause.kind == "company_news"
+    assert head.cause.tag == "Neutral News"
+    assert head.cause.detail == HEADLINE + "."
+    assert head.cause.detail_aged == head.cause.detail
+    assert head.cause.note == NOTE
+    assert head.cause_card is True
 
 
-def test_an_opposite_card_keeps_the_honest_line(monkeypatch):
+def test_an_opposite_card_is_the_title_tagged_with_its_own_sentiment(monkeypatch):
     head = _payload(monkeypatch, cards={"CRWV": _card(sentiment="Bullish")}).headline_mover
-    assert head.cause.kind == "none"
-    assert "No clear catalyst" in head.cause.detail
+    assert head.cause.kind == "company_news"
+    assert head.cause.tag == "Bullish News"
+    assert head.cause.detail == HEADLINE + "."
+    assert "No clear catalyst" not in head.cause.detail
 
 
-def test_a_routine_move_with_an_agreeing_card_says_the_news_leaned(monkeypatch):
+def test_a_routine_move_still_shows_the_title(monkeypatch):
     head = _payload(monkeypatch, cards={"CRWV": _card()},
                     ranked=[_crwv(pct=-6.9, z=1.64), _other()]).headline_mover
-    assert head.cause.kind == "none"
-    assert head.cause.detail.endswith("Today's news leaned bearish."), head.cause.detail
-    assert HEADLINE not in head.cause.detail
-    assert head.cause.detail_aged.endswith("Wednesday's news leaned bearish."), head.cause.detail_aged
+    assert head.cause.kind == "company_news" and head.cause.tag == "Bearish News"
+    assert head.cause.detail == HEADLINE + "."
+    assert head.cause.detail_aged == head.cause.detail
+
+
+@pytest.mark.parametrize("sentiment", [None, "", "Mixed"])
+def test_an_unknown_sentiment_is_the_title_tagged_news(monkeypatch, sentiment):
+    head = _payload(monkeypatch, cards={"CRWV": _card(sentiment=sentiment)}).headline_mover
+    assert head.cause.kind == "company_news" and head.cause.tag == "News"
+    assert head.cause.detail == HEADLINE + "."
+
+
+@pytest.mark.parametrize("headline", [
+    "CoreWeave…",                                          # too short and clipped
+    "CoreWeave Faces Investor Scrutiny Amid Rising Bond…",  # clipped
+    "CoreWeave Faces Investor Scrutiny Yesterday",          # relative day (reused as aged)
+    "CoreWeave " + "x" * 120,                               # longer than the tile line
+    "Is CoreWeave Facing Investor Scrutiny?",               # a question
+])
+def test_a_badly_shaped_title_falls_back_to_the_honest_line(monkeypatch, headline):
+    head = _payload(monkeypatch, cards={"CRWV": _card(headline=headline)}).headline_mover
+    assert head.cause.kind != "company_news" or head.cause.detail != headline + ".", head.cause
+    assert headline not in head.cause.detail
 
 
 def test_a_card_from_a_prior_session_is_no_lean(monkeypatch):
@@ -201,14 +231,16 @@ def test_a_card_blanked_behind_a_failure_is_no_lean(monkeypatch):
     assert "leaned" not in head.cause.detail and HEADLINE not in head.cause.detail
 
 
-def test_an_after_close_card_on_a_report_day_is_withheld(monkeypatch):
+def test_an_after_close_card_on_a_report_day_is_still_the_title(monkeypatch):
+    """2026-12-08 "always": the strict gate withholds it (pinned for chat); the widget
+    prints the card's own title."""
     ctx = _ctx(earnings={"CRWV": {"date": WED_ISO, "time": "amc",
                                   "epsActual": -0.21, "epsEstimated": 0.05}})
     head = _payload(monkeypatch, ctx=ctx, cards={
         "CRWV": _card(headline="CoreWeave Misses Revenue Estimates",
                       generated_at="2026-10-14T20:40:00Z")}).headline_mover
-    assert head.cause.kind == "none"
-    assert head.cause.detail.endswith("Today's news leaned bearish."), head.cause.detail
+    assert head.cause.kind == "company_news", head.cause.detail
+    assert head.cause.detail == "CoreWeave Misses Revenue Estimates."
 
 
 def test_rows_below_the_headline_carry_the_lean_but_never_an_aged_wording(monkeypatch):
@@ -255,15 +287,18 @@ def test_a_round_the_clock_rows_friday_card_is_not_saturdays_lean(monkeypatch):
     assert "leaned" not in out.headline_mover.cause.detail
 
 
-def test_spy_in_a_portfolio_never_leans_on_a_story_about_the_market(monkeypatch):
+def test_spy_in_a_portfolio_shows_its_own_card_title_never_a_market_self_line(monkeypatch):
     spy = RankedMover(ticker="SPY", change_percent=-3.5, price=640.0,
                       company_name="SPDR S&P 500 ETF Trust", sigma_daily=0.01, z=3.5,
                       tier="Extreme", change_session=WED_ISO)
     head = _payload(monkeypatch, ranked=[spy, _other()], ctx=_MarketContext(news_available=True),
                     cards={"SPY": _card(headline="Wall Street Falls as Treasury Yields Jump")}
                     ).headline_mover
-    assert head.cause.kind == "none", head.cause.detail
-    assert head.cause.detail.endswith("Today's news leaned bearish.")
+    # 2026-12-08 "always": SPY's own Insights card title is the line, tagged with its
+    # sentiment. The SPY self-attribution guard still holds: no "moved with the market".
+    assert head.cause.kind == "company_news", head.cause.detail
+    assert head.cause.detail == "Wall Street Falls as Treasury Yields Jump."
+    assert "moved with" not in (head.cause.note or "")
 
 
 # ── Ask Cay AI gives the widget's answer ───────────────────────────────────────

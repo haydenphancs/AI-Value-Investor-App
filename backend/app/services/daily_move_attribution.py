@@ -132,6 +132,14 @@ _FLAT_PCT = 0.005
 # card's own pill on the Updates screen. Chat pins these strings (`test_chat_market_tools`).
 NEWS_LEAN_TAGS: Dict[str, str] = {"bearish": "Bearish News", "bullish": "Bullish News"}
 
+# The widget's ALWAYS-TITLE badges (owner 2026-12-08: "i need the widget always show the
+# insight title", "Every sentiment"). The Home Screen widget prints the session's Insights card
+# headline whatever its sentiment, tagged with the card's OWN sentiment — what the news was,
+# not a claim that it moved the price. Chat keeps the strict gate and `NEWS_LEAN_TAGS`.
+CARD_TITLE_TAGS: Dict[str, str] = {**NEWS_LEAN_TAGS, "neutral": "Neutral News"}
+# A card whose sentiment is missing or outside the closed vocabulary.
+CARD_TITLE_FALLBACK_TAG = "News"
+
 # "Unusual" in the shared z→tier vocabulary (`price_volatility._tier_for_z`). Owner: "Unusual,
 # ≥2σ". Below it an agreeing card is reported as a lean ("Today's news leaned bearish.") and
 # its headline is withheld — a generic PR card agrees with a routine day's sign by coin flip,
@@ -1011,8 +1019,17 @@ def detect_news_lean(
     earnings_row: Optional[Dict[str, Any]] = None,
     *,
     market_change: Optional[float] = None,
+    always_title: bool = False,
 ) -> Tuple[Optional[Attribution], Optional[str]]:
     """The session's Insights card as the reason — `(attribution, leaned)`.
+
+    `always_title=True` is the Home Screen widget's gate (owner 2026-12-08, "always show the
+    insight title", "Every sentiment"): any sentiment, any move size, any report day, tagged
+    with the card's own sentiment (`CARD_TITLE_TAGS`). Kept: steps 1-3 (session, not flat, a
+    no-cause move card), step 5 (a market card the S&P 500 contradicts is FALSE, not just
+    unproven), and the SHAPE check `_move_card_headline` (the title is reused verbatim as
+    `detail_aged`, so it may name no relative day). `leaned` keeps its meaning — set only when
+    the sentiment agrees with the move. Default False is the strict gate below (chat).
 
     `leaned` is "bearish" / "bullish" whenever the card's sentiment points the way the stock
     moved, shown or not; `attribution` is set only when the headline may stand as the cause.
@@ -1068,6 +1085,8 @@ def detect_news_lean(
     if move_kind == KIND_NONE:
         return None, None
     sentiment = str(getattr(lean, "sentiment", "") or "").strip().lower()
+    if always_title:
+        return _always_title(ticker, c, lean, sentiment, move_kind, market_change)
     tag = NEWS_LEAN_TAGS.get(sentiment)
     if tag is None or (sentiment == "bearish") != (c < 0):
         return None, None
@@ -1162,6 +1181,48 @@ def describe_context(
     return parts
 
 
+def _always_title(
+    ticker: str,
+    c: float,
+    lean: NewsLean,
+    sentiment: str,
+    move_kind: Optional[str],
+    market_change: Optional[float],
+) -> Tuple[Optional[Attribution], Optional[str]]:
+    """`detect_news_lean(always_title=True)` past steps 1-3 — see its docstring."""
+    from app.services.insight_move import (
+        DIRECTION_DOWN,
+        DIRECTION_UP,
+        KIND_COMPANY,
+        KIND_MARKET,
+    )
+
+    # `move_card` keeps the strict gate's meaning: a move card in the move's direction.
+    trusted = move_kind in (KIND_COMPANY, KIND_MARKET) and getattr(
+        lean, "move_direction", None
+    ) == (DIRECTION_DOWN if c < 0 else DIRECTION_UP)
+    agrees = sentiment in NEWS_LEAN_TAGS and (sentiment == "bearish") == (c < 0)
+    leaned = sentiment if agrees else None
+    if move_kind == KIND_MARKET:
+        m = _finite(market_change)
+        if m is not None and abs(m) >= _MARKET_CARD_AGAINST_MIN_PCT and (m < 0) != (c < 0):
+            return None, leaned
+    raw = getattr(lean, "headline", None)
+    h, code = _move_card_headline(raw)
+    if h is None:
+        logger.info(
+            "daily_move_attribution: widget title withheld for %s (%s) — card %s",
+            ticker, code, getattr(lean, "generated_at", None),
+        )
+        return None, leaned
+    tag = CARD_TITLE_TAGS.get(sentiment, CARD_TITLE_FALLBACK_TAG)
+    detail = h if h.endswith(".") else h + "."
+    return Attribution(
+        kind=CauseKind.COMPANY_NEWS, tag=tag, detail=detail, lean=leaned,
+        move_card=move_kind if trusted else None,
+    ), leaned
+
+
 def context_note(ticker: str, ctx: Optional[MoveContext]) -> Optional[str]:
     """`describe_context` as one line for `Attribution.note`, or None when there is none."""
     if ctx is None:
@@ -1240,6 +1301,8 @@ def attribute(
     session_word: str = "today",
     # The session's Insights card (already session-gated by the caller), or None.
     news_lean: Optional[NewsLean] = None,
+    # The widget's always-title gate (`detect_news_lean`); chat keeps the strict default.
+    always_title: bool = False,
 ) -> Optional[Attribution]:
     """Best available same-day explanation, plus always-true context.
 
@@ -1287,6 +1350,7 @@ def attribute(
         lean_hit, leaned = detect_news_lean(
             ticker, change, z, today, news_lean, earnings_row,
             market_change=ctx.market_change_percent,
+            always_title=always_title,
         )
     except Exception as e:  # a malformed card must never break the widget
         logger.warning(
@@ -1295,9 +1359,24 @@ def attribute(
         )
         lean_hit, leaned = None, None
     if lean_hit is not None:
+        tag = lean_hit.tag
+        if always_title and lean_hit.move_card is None:
+            # The same card's headline, classified into a catalyst ("Guidance Raised") by the
+            # one shared classifier, is more specific than its sentiment badge. A trusted move
+            # card keeps its badge, as under the strict gate.
+            try:
+                classified_hit = detect_company_news(ticker, classified_news)
+            except Exception as e:
+                logger.warning(
+                    "daily_move_attribution: company_news detector raised for %s (%s: %s)",
+                    ticker, type(e).__name__, e,
+                )
+                classified_hit = None
+            if classified_hit is not None and classified_hit.tag:
+                tag = classified_hit.tag
         return Attribution(
             kind=lean_hit.kind,
-            tag=lean_hit.tag,
+            tag=tag,
             detail=lean_hit.detail,
             context=ctx,
             # Nothing was checked and ruled out before it.
@@ -1363,6 +1442,7 @@ __all__ = [
     "Attribution",
     "NewsLean",
     "NEWS_LEAN_TAGS",
+    "CARD_TITLE_TAGS",
     "attribute",
     "compute_gap",
     "detect_earnings",

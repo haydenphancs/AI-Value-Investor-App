@@ -335,13 +335,14 @@ async def test_an_fmp_card_backs_the_cause_for_every_build(links, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_card_that_does_not_back_the_cause_sets_no_flag(monkeypatch):
-    """A Bullish card under a −15% move is refused by the lean gate: the cause is the industry or
-    none, so the row must not open the card as if it explained the move."""
+async def test_an_opposite_card_is_the_title_and_the_row_links_to_it(monkeypatch):
+    """2026-12-08 (owner: "always show the insight title", "Every sentiment"): a Bullish card
+    under a −15% move is now the tile's line, badged "Bullish News", so the row links to the
+    card it prints. Before, the strict gate refused it and the flag stayed off."""
     svc, _ = _service(monkeypatch, {"CRWV": _card(sentiment="Bullish"), "NYAX": None})
     head = (await svc.get_portfolio_mover("u1", ["CRWV", "NYAX"], links_web_only=True)).headline_mover
-    assert head.cause.kind != "company_news"
-    assert head.cause_card is False
+    assert head.cause.kind == "company_news" and head.cause.tag == "Bullish News"
+    assert head.cause_card is True
 
 
 @pytest.mark.asyncio

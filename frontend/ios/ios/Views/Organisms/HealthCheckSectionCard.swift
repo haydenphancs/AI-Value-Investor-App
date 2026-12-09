@@ -64,12 +64,12 @@ struct HealthCheckSectionCard: View {
                 totalCount: healthCheckData.totalCount
             )
 
-            // Info icon
+            Spacer()
+
+            // Info icon, trailing (as on the Valuation card)
             HealthCheckInfoIcon {
                 showInfoSheet = true
             }
-
-            Spacer()
 
             // The "Details" affordance is hidden: all six handlers in
             // TickerDetailViewModel are `print()` stubs — no detail screen

@@ -197,23 +197,17 @@ struct EarningsSectionCard: View {
 
     private var headerSection: some View {
         HStack {
-            HStack(spacing: AppSpacing.sm) {
-                Text("Earnings")
-                    .font(AppTypography.headingSmall)
-                    .foregroundColor(AppColors.textPrimary)
-
-                // Info button
-                Button {
-                    showInfoSheet = true
-                } label: {
-                    Image(systemName: "info.circle")
-                        .font(AppTypography.iconSmall).fontWeight(.medium)
-                        .foregroundColor(AppColors.textMuted)
-                }
-                .buttonStyle(.plain)
-            }
+            Text("Earnings")
+                .font(AppTypography.headingSmall)
+                .foregroundColor(AppColors.textPrimary)
 
             Spacer()
+
+            // Info button at the trailing end of the title row, styled like the
+            // Valuation card's (AnalysisSectionHeader `.info`).
+            GrowthInfoIcon {
+                showInfoSheet = true
+            }
 
             // The "Details" affordance is hidden: all six handlers in
             // TickerDetailViewModel are `print()` stubs — no detail screen

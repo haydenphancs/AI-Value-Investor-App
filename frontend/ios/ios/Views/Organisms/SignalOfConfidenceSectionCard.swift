@@ -127,17 +127,15 @@ struct SignalOfConfidenceSectionCard: View {
 
     private var headerSection: some View {
         HStack {
-            HStack(spacing: AppSpacing.sm) {
-                Text("Signal of Confidence")
-                    .font(AppTypography.heading)
-                    .foregroundColor(AppColors.textPrimary)
-
-                SignalOfConfidenceInfoIcon {
-                    showInfoSheet = true
-                }
-            }
+            Text("Signal of Confidence")
+                .font(AppTypography.heading)
+                .foregroundColor(AppColors.textPrimary)
 
             Spacer()
+
+            SignalOfConfidenceInfoIcon {
+                showInfoSheet = true
+            }
 
             // The "Details" affordance is hidden: all six handlers in
             // TickerDetailViewModel are `print()` stubs — no detail screen

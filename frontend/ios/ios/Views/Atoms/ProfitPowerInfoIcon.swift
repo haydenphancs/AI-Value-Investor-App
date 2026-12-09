@@ -12,9 +12,13 @@ struct ProfitPowerInfoIcon: View {
 
     var body: some View {
         Button(action: action) {
+            // Same glyph, colour and tap box as AnalysisSectionHeader's `.info` icon (the
+            // Valuation card): it sits at the trailing end of the card's title row.
             Image(systemName: "info.circle")
-                .font(AppTypography.iconSmall).fontWeight(.medium)
-                .foregroundColor(AppColors.textMuted)
+                .font(AppTypography.iconDefault).fontWeight(.medium)
+                .foregroundColor(AppColors.textSecondary)
+                .frame(width: HitSlop.minimumTarget, height: 24, alignment: .trailing)
+                .hitSlop()
         }
         .buttonStyle(.plain)
     }

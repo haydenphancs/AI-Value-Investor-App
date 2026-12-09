@@ -51,9 +51,11 @@ struct CaydexFairValueRow: View {
                     .foregroundColor(AppColors.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: AppSpacing.md)
+                // Same size, weight and colour as the Valuation card's header "i"
+                // (AnalysisSectionHeader `.info`). Decorative: the whole row is the button.
                 Image(systemName: "info.circle")
-                    .font(AppTypography.caption)
-                    .foregroundColor(AppColors.textMuted)
+                    .font(AppTypography.iconDefault).fontWeight(.medium)
+                    .foregroundColor(AppColors.textSecondary)
                     .accessibilityHidden(true)
             }
 

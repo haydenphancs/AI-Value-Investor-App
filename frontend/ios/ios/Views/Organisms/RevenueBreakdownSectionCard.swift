@@ -53,11 +53,11 @@ struct RevenueBreakdownSectionCard: View {
                     .font(AppTypography.heading)
                     .foregroundColor(AppColors.textPrimary)
 
+                Spacer()
+
                 GrowthInfoIcon {
                     showInfoSheet = true
                 }
-
-                Spacer()
 
                 // The "Details" affordance is hidden: all six handlers in
             // TickerDetailViewModel are `print()` stubs — no detail screen

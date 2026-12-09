@@ -151,17 +151,15 @@ struct ProfitPowerSectionCard: View {
 
     private var headerSection: some View {
         HStack {
-            HStack(spacing: AppSpacing.sm) {
-                Text("Profit Power")
-                    .font(AppTypography.heading)
-                    .foregroundColor(AppColors.textPrimary)
-
-                ProfitPowerInfoIcon {
-                    showInfoSheet = true
-                }
-            }
+            Text("Profit Power")
+                .font(AppTypography.heading)
+                .foregroundColor(AppColors.textPrimary)
 
             Spacer()
+
+            ProfitPowerInfoIcon {
+                showInfoSheet = true
+            }
 
             // The "Details" affordance is hidden: all six handlers in
             // TickerDetailViewModel are `print()` stubs — no detail screen

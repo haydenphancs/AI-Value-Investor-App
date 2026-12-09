@@ -1,0 +1,9 @@
+{
+  "id" : "9947ef12-9cab-48ac-9e6a-23926bd6dde1",
+  "targets" : [
+    {
+      "id" : "5F069C05-C7A9-4BE0-97E3-0400D0C229F3",
+      "name" : "ios"
+    }
+  ]
+}

@@ -901,8 +901,10 @@ _MUTATIONS = [
        f"{_I8}sessionEpoch += 1\n{_I8}let epoch = sessionEpoch\n"),),
      _T_ADOPT, "AuthService.confirmEmail no longer adopts the session in signIn's order"),
     ("confirm-remembers-a-proof", _AUTH,
-     ((f"{_I8}await apiClient.setAuthToken(response.accessToken)\n\n{_I8}return try await adoptedSessionProfile(epoch: epoch)\n    }}\n\n    /// Sign up",
-       f"{_I8}await apiClient.setAuthToken(response.accessToken)\n{_I8}DeviceProofStore.remember(response.deviceToken, for: email)\n\n"
+     # Anchored on confirmEmail's closing profile read (the only one followed by `/// Sign up`),
+     # not on the line above it: that line moved once already (Terms acceptance, 8458083e).
+     ((f"\n\n{_I8}return try await adoptedSessionProfile(epoch: epoch)\n    }}\n\n    /// Sign up",
+       f"\n{_I8}DeviceProofStore.remember(response.deviceToken, for: email)\n\n"
        f"{_I8}return try await adoptedSessionProfile(epoch: epoch)\n    }}\n\n    /// Sign up"),),
      _T_ADOPT, "confirmEmail remembers a device proof"),
     ("app-confirm-skips-fence", _APP,

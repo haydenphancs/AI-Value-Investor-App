@@ -799,6 +799,14 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
             if code == "SETTINGS_UNAVAILABLE" {
                 return .apiError(code: code, message: message)
             }
+            // Terms-of-Use acceptance record (migration 218). Never shown to the user: the call
+            // runs in the background after sign-in. UNAVAILABLE (503) is retryable and keeps the
+            // acceptance queued; UNKNOWN (422) means this build's Terms version was never
+            // published, so `TermsAcceptanceRecorder` drops it. Both keep the backend's own code
+            // so the recorder (and the log) can tell them apart.
+            if code == "TERMS_ACCEPTANCE_UNAVAILABLE" || code == "TERMS_VERSION_UNKNOWN" {
+                return .apiError(code: code, message: message)
+            }
             // 500 ACCOUNT_DELETE_INCOMPLETE: the deletion got part way and STOPPED, and the
             // auth row was deliberately kept so a retry can reach the rest — which means the
             // account still exists. That is the one thing the user has to be told, and it is

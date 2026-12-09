@@ -1044,6 +1044,10 @@ SearchTrendingRateLimit = Depends(UserIdRateLimitChecker("search_trending", 20, 
 #: how far one account can push "Trending searches" (with the per-ticker de-dup and the
 #: per-day cap in `search_pick_service`).
 SearchPickRateLimit = Depends(UserIdRateLimitChecker("search_pick", 30, 60))
+#: Terms of Use acceptance records (`POST /users/me/terms-acceptance`, migration 218). One call
+#: per explicit sign-in tap plus a queued retry, so 10/min is only reached by a loop that would
+#: otherwise fill the table.
+TermsAcceptanceRateLimit = Depends(UserIdRateLimitChecker("terms_acceptance", 10, 60))
 
 # A report generation is ~20x the cost of a chat turn (~17 Gemini + ~20 FMP calls
 # on a cache miss), so its window is far tighter than chat's. This is the ONLY

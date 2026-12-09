@@ -209,6 +209,7 @@ final class AuthService {
 
         // Update API client
         await apiClient.setAuthToken(response.accessToken)
+        TermsAcceptanceRecorder.shared.noteAcceptance(surface: .signIn, accountId: response.userId)
 
         return try await adoptedSessionProfile(epoch: epoch)
     }
@@ -235,6 +236,7 @@ final class AuthService {
         let epoch = sessionEpoch
 
         await apiClient.setAuthToken(response.accessToken)
+        TermsAcceptanceRecorder.shared.noteAcceptance(surface: .signUp, accountId: response.userId)
 
         return try await adoptedSessionProfile(epoch: epoch)
     }
@@ -265,6 +267,7 @@ final class AuthService {
         sessionEpoch += 1
         let epoch = sessionEpoch
         await apiClient.setAuthToken(accessToken)
+        TermsAcceptanceRecorder.shared.noteAcceptance(surface: .signUp, accountId: response.userId)
         return .signedIn(try await adoptedSessionProfile(epoch: epoch))
     }
 
@@ -398,6 +401,9 @@ final class AuthService {
         sessionEpoch += 1
         let epoch = sessionEpoch
         await apiClient.setAuthToken(response.accessToken)
+        TermsAcceptanceRecorder.shared.noteAcceptance(
+            surface: isApple ? .apple : .google, accountId: response.userId
+        )
         let profile = try await adoptedSessionProfile(epoch: epoch)
         // The address is only known once the profile is back; the proof is bound to it.
         DeviceProofStore.remember(response.deviceToken, for: profile.email)
@@ -415,6 +421,8 @@ final class AuthService {
         sessionEpoch += 1
         let epoch = sessionEpoch
         await apiClient.setAuthToken(response.accessToken)
+        // The web OAuth flow is Google's (`SocialSignInService`, prompt=select_account).
+        TermsAcceptanceRecorder.shared.noteAcceptance(surface: .google, accountId: response.userId)
         let profile = try await adoptedSessionProfile(epoch: epoch)
         DeviceProofStore.remember(response.deviceToken, for: profile.email)
         return profile

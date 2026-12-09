@@ -105,6 +105,41 @@ struct DisclaimersView: View {
                         ]
                     )
 
+                    // Models & Estimates — mirrors the Terms "Not Financial Advice" model-output paragraph.
+                    DisclaimerCard(
+                        icon: "function",
+                        iconColor: AppColors.textSecondary,
+                        title: "Models & Estimates",
+                        items: [
+                            "Fair-value estimates, valuation and technical meters, scores, and persona views are model outputs produced under stated assumptions.",
+                            "They are forward-looking and hypothetical. They are not predictions, statements of fact, or guarantees, and forward-looking statements may not come true.",
+                            "Our methods may change over time. Do not rely on any single output."
+                        ]
+                    )
+
+                    // Public Records Data — mirrors the Terms "Public records data" paragraph.
+                    DisclaimerCard(
+                        icon: "doc.text.magnifyingglass",
+                        iconColor: AppColors.textSecondary,
+                        title: "Public Records Data",
+                        items: [
+                            "Insider (Form 4), institutional (13F), and US Congress trade disclosures come from public filings made days to weeks after the trade or quarter end, and may be amended or incomplete.",
+                            "A disclosed trade does not imply wrongdoing, inside knowledge, or any view on the security by any person.",
+                            "This data is shown for general informational and news purposes. It may not be used for any commercial purpose, to solicit anyone, or to target any person."
+                        ]
+                    )
+
+                    // Alerts & Notifications — mirrors the Terms "Notifications & Alerts" section.
+                    DisclaimerCard(
+                        icon: "bell.badge",
+                        iconColor: AppColors.textSecondary,
+                        title: "Alerts & Notifications",
+                        items: [
+                            "Price alerts, push notifications, and widgets depend on Apple, your device, and your network, and may be delayed, missed, or out of date.",
+                            "They are not trading signals or recommendations. Do not rely on them to time trades."
+                        ]
+                    )
+
                     // No Guarantee
                     DisclaimerCard(
                         icon: "shield.slash",

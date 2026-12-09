@@ -178,6 +178,9 @@ enum APIEndpoint: Sendable {
     case getMyInvestorProfile                              // how this reader likes to LEARN
     case updateMyInvestorProfile(body: UpdateInvestorProfileBody)
     case registerDevice(token: String, platform: String, environment: String?)
+    /// Record that the signed-in user accepted a Terms of Use version (migration 218). Posted by
+    /// `TermsAcceptanceRecorder` after an explicit sign-in / sign-up / Apple / Google tap.
+    case recordTermsAcceptance(termsVersion: String, surface: String)
     /// Detach this device's APNs token on sign-out. Without it the token stays bound to the
     /// account that registered it (`device_tokens.token` is UNIQUE and only a NEW registration
     /// re-binds it), so a signed-out phone keeps receiving the previous account's alerts.
@@ -559,6 +562,8 @@ enum APIEndpoint: Sendable {
             return "/api/v1/users/me/investor-profile"
         case .registerDevice, .unregisterDevice:
             return "/api/v1/users/me/devices"
+        case .recordTermsAcceptance:
+            return "/api/v1/users/me/terms-acceptance"
 
         // Notifications / price alerts
         case .listNotifications:
@@ -900,7 +905,7 @@ enum APIEndpoint: Sendable {
              .registerWidgetPushToken:
             return .PUT
 
-        case .registerDevice, .markNotificationsRead, .createPriceAlert:
+        case .registerDevice, .markNotificationsRead, .createPriceAlert, .recordTermsAcceptance:
             return .POST
 
         case .updatePriceAlert:
@@ -1041,6 +1046,7 @@ enum APIEndpoint: Sendable {
             if let interval = interval { params["interval"] = interval }
             return params
 
+
         case .getCommodityQuote(_, let range, let interval),
              .getETFQuote(_, let range, let interval),
              .getIndexQuote(_, let range, let interval):
@@ -1145,6 +1151,9 @@ enum APIEndpoint: Sendable {
 
         case .registerDevice(let token, let platform, let environment):
             return DeviceRegisterRequestBody(token: token, platform: platform, environment: environment)
+
+        case .recordTermsAcceptance(let termsVersion, let surface):
+            return TermsAcceptanceRequestBody(termsVersion: termsVersion, surface: surface)
 
         case .unregisterDevice(let token):
             // Same body shape; the backend reads only `token` and scopes the delete to the caller.
@@ -1517,6 +1526,11 @@ enum APIEndpoint: Sendable {
              .registerDevice, .unregisterDevice, .verifyPurchase:
             return .signInRequired
 
+        // An acceptance is bound to an ACCOUNT (strict `get_current_user_id`, migration 218's
+        // FK to public.users): a guest has nothing to bind it to.
+        case .recordTermsAcceptance:
+            return .signInRequired
+
         // The investor profile is captured during FIRST-RUN onboarding, before an account
         // exists, so it MUST be guest-allowed — `get_profile_identity` resolves a signed-out
         // caller to a per-install identity and `user_investor_profile.user_id` has no FK
@@ -1850,6 +1864,12 @@ nonisolated struct UpdatePriceAlertRequestBody: Encodable, Sendable {
     let threshold: Double?
     let isActive: Bool?
     let repeatMode: String?
+}
+
+/// `termsVersion` goes out as `terms_version` (the encoder's convertToSnakeCase).
+nonisolated struct TermsAcceptanceRequestBody: Encodable, Sendable {
+    let termsVersion: String
+    let surface: String
 }
 
 nonisolated struct DeviceRegisterRequestBody: Encodable, Sendable {

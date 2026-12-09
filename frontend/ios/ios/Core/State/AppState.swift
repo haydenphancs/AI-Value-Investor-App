@@ -296,6 +296,11 @@ final class AppState {
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in await self?.checkAppleCredentialState(trigger: "foreground") }
+            // A Terms acceptance a sign-in could not send (offline, 503) is retried here, and
+            // only for the account it belongs to (`TermsAcceptanceRecorder`, migration 218).
+            Task { @MainActor [weak self] in
+                await TermsAcceptanceRecorder.shared.flush(for: self?.user.profile?.id)
+            }
         }
         NotificationCenter.default.addObserver(
             forName: ASAuthorizationAppleIDProvider.credentialRevokedNotification, object: nil, queue: .main
@@ -877,6 +882,9 @@ final class AppState {
         // registered when the launch's own didBecomeActive arrives. Unstructured, so a slow
         // Apple answer never delays anything above; a no-op for a session not made with Apple.
         Task { [weak self] in await self?.checkAppleCredentialState(trigger: "session-established") }
+        // Same gap for a queued Terms acceptance (an offline sign-in, then a relaunch that
+        // stays in the foreground): send it now. A no-op unless one is queued for THIS account.
+        Task { await TermsAcceptanceRecorder.shared.flush(for: userId) }
     }
 
     // MARK: - Sign in with Apple credential state (SOC-04)
@@ -1717,6 +1725,9 @@ final class AppState {
         // Synchronous (two deletes, like `clearToken`'s), so a sign-in that follows can never be
         // overtaken by this clear and lose what it just wrote.
         AppleSignInStore.clearForEndedSession()
+        // A Terms acceptance still queued for the ended session must never be sent under the
+        // next account's token. Synchronous, like the clear above.
+        TermsAcceptanceRecorder.shared.clearForEndedSession()
 
         // Everything below used to sit OUTSIDE this funnel, called only from `signOut()`. That
         // covered exactly one of the three ways a session ends — the other two (a dead access

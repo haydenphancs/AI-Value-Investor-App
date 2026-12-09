@@ -98,6 +98,14 @@ class ErrorCode(str, Enum):
     # On a fresh install that is close to nothing — and it propagates everywhere.
     SETTINGS_UNAVAILABLE = "SETTINGS_UNAVAILABLE"
 
+    # --- Terms of Use acceptance record (POST /users/me/terms-acceptance, migration 218) ----
+    # UNKNOWN: the app sent a Terms version this server never published — a stale or hand-built
+    # request. Recording it would be false evidence, so it is refused (422, nothing retried).
+    # UNAVAILABLE: the write failed (table missing before 218 is applied, or Supabase down) —
+    # retryable; the app keeps the acceptance queued and sign-in is never affected.
+    TERMS_VERSION_UNKNOWN = "TERMS_VERSION_UNKNOWN"
+    TERMS_ACCEPTANCE_UNAVAILABLE = "TERMS_ACCEPTANCE_UNAVAILABLE"
+
     # --- Profile picture upload -------------------------------------------------------
     # Split into three because each maps to a DIFFERENT thing the user can do, and
     # collapsing them would put "try again" in front of a problem retrying cannot fix.
@@ -548,6 +556,12 @@ _USER_MESSAGES: Dict[ErrorCode, str] = {
     ErrorCode.SETTINGS_UNAVAILABLE: (
         "We couldn't load your settings right now. They'll sync automatically in a moment."
     ),
+    ErrorCode.TERMS_VERSION_UNKNOWN: (
+        "Please update Caydex to the latest version."
+    ),
+    ErrorCode.TERMS_ACCEPTANCE_UNAVAILABLE: (
+        "We couldn't save that right now. We'll try again automatically."
+    ),
     ErrorCode.AUTH_PASSWORD_REJECTED: (
         "That password isn't safe to use. Please choose a different one."
     ),
@@ -731,6 +745,7 @@ _DEFAULT_ACTIONS: Dict[ErrorCode, str] = {
     ErrorCode.CHAT_DAILY_LIMIT_REACHED: "retry_later",
     ErrorCode.WATCHLIST_UNAVAILABLE: "retry_later",
     ErrorCode.SETTINGS_UNAVAILABLE: "retry_later",
+    ErrorCode.TERMS_ACCEPTANCE_UNAVAILABLE: "retry_later",
     ErrorCode.NOTIFICATIONS_UNAVAILABLE: "retry_later",
     # fix_input: the user is looking at a form and must type a different password. NOT
     # `sign_in` — they are already signed in (change-password) or mid-registration, and NOT
@@ -855,6 +870,10 @@ _DEFAULT_STATUS: Dict[ErrorCode, int] = {
     # to tell "couldn't read your settings" from "you have no settings yet" — the
     # second opens its push gate, the first must not.
     ErrorCode.SETTINGS_UNAVAILABLE: 503,
+    # 422: the request names a Terms version that was never published; nothing to retry.
+    ErrorCode.TERMS_VERSION_UNKNOWN: 422,
+    # 503: retryable write failure; the app keeps the acceptance queued.
+    ErrorCode.TERMS_ACCEPTANCE_UNAVAILABLE: 503,
     # Retryable, and distinguishable from "you have no notifications yet".
     ErrorCode.NOTIFICATIONS_UNAVAILABLE: 503,
     # 400, not 401/422: the credential situation is fine and the session is untouched — the

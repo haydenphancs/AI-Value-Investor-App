@@ -116,6 +116,13 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 
 ### 2.1 Do now / verify once
 
+- [ ] **Terms of Use hardened + acceptance recorded (2026-12-08; built, NOT committed).** Your "Text + record acceptance (Recommended)", no re-accept screen.
+  1. Apply `backend/database/migrations/218_terms_acceptances.sql` (Supabase SQL editor) BEFORE deploying the backend; run its VERIFY query; then `scripts/dump_schema.sh` + `scripts/generate_schema_doc.py`. Applied late = the route answers 503 and the app keeps retrying; sign-in is never affected.
+  2. Notify existing users of the new Terms (email and/or an in-app notice): for anyone who accepted an earlier version, the new arbitration terms take effect 30 days AFTER that notice, and their 30-day opt-out runs from it (Terms §15-16). Until you send it, the old dispute terms apply to them. Keep a copy of what you sent and when.
+  3. Have a licensed attorney read the new Terms (AI chat vs the publisher exclusion, the Congress-data clause, arbitration, persona names) before relying on them.
+  4. Form an LLC (the single biggest liability reducer; App Review 5.1.1(ix) expects a legal entity for finance apps), then put its name in the Terms' "Caydex" references and the Apple App Store Terms section.
+  5. Next Terms change: bump "Last updated" in all three copies, APPEND the date to `TERMS_VERSIONS` (`backend/app/legal_versions.py`) and set `LegalVersions.terms` in the app (tests fail otherwise).
+
 - [ ] **Congress + Form 4 videos reveal one row per line (news-v29, 2026-12-08; committed, switch OFF).** Your "Yes, start those"; spoken hedges stay in captions only ("Yes, that's fine").
   1. Deploy the WORKER first, then the web, outside 10:00 / 16:00 ET until that day's posts are made (a day built before the web deploy is skipped `template_changed`).
   2. Preview (spends nothing): `cd backend && MARKETING_BUILD_UP_ROSTER_ENABLED=true MARKETING_VIDEO_FEATURES=build_up,short_end ./venv/bin/python scripts/marketing_news_preview.py --fixture --series ceo_buys --series congress_count`.

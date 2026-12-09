@@ -22,6 +22,7 @@ from app.dependencies import (
     get_access_token_claims,
     AvatarRateLimit,
     ProfileRateLimit,
+    TermsAcceptanceRateLimit,
     get_current_user,
     get_current_user_id,
     get_current_user_or_guest,  # TEMP: guest fallback
@@ -31,6 +32,12 @@ from app.dependencies import (
 from app.schemas.investor_profile import (
     InvestorProfileResponse,
     UpdateInvestorProfileRequest,
+)
+from app.legal_versions import TERMS_VERSION, TERMS_VERSIONS
+from app.schemas.terms_acceptance import TermsAcceptanceRequest, TermsAcceptanceResponse
+from app.services.terms_acceptance_service import (
+    TermsAcceptanceUnavailable,
+    record_acceptance,
 )
 from app.services.agents.investor_profile_prompt import may_apply_profile
 from app.services.entitlements import required_tier_for_signals
@@ -494,6 +501,45 @@ async def update_my_investor_profile(
     except ProfileUnreadable as e:
         return make_error_response(ErrorCode.SETTINGS_UNAVAILABLE, message=str(e))
     return _profile_response(profile, user)
+
+
+@router.post("/me/terms-acceptance", response_model=TermsAcceptanceResponse)
+async def record_terms_acceptance(
+    request: TermsAcceptanceRequest,
+    user_id: str = Depends(get_current_user_id),
+    _rate: None = TermsAcceptanceRateLimit,
+    x_app_version: Optional[str] = Header(default=None),
+    x_platform: Optional[str] = Header(default=None),
+):
+    """Record that the signed-in user accepted a published version of the Terms of Use.
+
+    Posted by the app right after an explicit sign-in / sign-up / Apple / Google tap (the
+    sign-in-wrap line names all four), never on a silent restore. Append-only evidence
+    (migration 218). A version this server never published is refused: recording it would be
+    false evidence. Account-only (strict `get_current_user_id`): a guest has no account to bind
+    an acceptance to.
+    """
+    if request.terms_version not in TERMS_VERSIONS:
+        logger.warning(
+            "[terms-acceptance] unknown version refused user_id=%s version=%s surface=%s "
+            "published=%s",
+            user_id, request.terms_version, request.surface, TERMS_VERSIONS,
+        )
+        return make_error_response(
+            ErrorCode.TERMS_VERSION_UNKNOWN,
+            message=f"terms_version {request.terms_version!r} was never published",
+            details={"current_version": TERMS_VERSION},
+        )
+    try:
+        accepted_at = await asyncio.to_thread(
+            record_acceptance,
+            user_id, request.terms_version, request.surface, x_app_version, x_platform,
+        )
+    except TermsAcceptanceUnavailable as e:
+        return make_error_response(ErrorCode.TERMS_ACCEPTANCE_UNAVAILABLE, message=str(e))
+    return TermsAcceptanceResponse(
+        recorded=True, terms_version=request.terms_version, accepted_at=accepted_at,
+    )
 
 
 @router.post("/me/devices", response_model=DeviceRegisterResponse)

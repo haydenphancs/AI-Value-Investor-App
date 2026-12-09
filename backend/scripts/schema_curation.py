@@ -208,6 +208,13 @@ CURATION: dict[str, TableDoc] = {
         note="Written by /auth/oauth from the sign-in's single-use authorization code (app "
              ">= 1.04); read once by DELETE /users/me BEFORE admin.delete_user, then cascades. "
              "A credential — never logged; unusable without the .p8-signed client secret."),
+    "public.terms_acceptances": T("identity",
+        purpose="Evidence of Terms of Use acceptance: one append-only row per explicit "
+                "sign-in / sign-up / Apple / Google tap, with the Terms version and server time.",
+        key=("user_id", "terms_version", "surface", "accepted_at"),
+        note="Posted by the app to POST /users/me/terms-acceptance (never on a silent restore); "
+             "the route refuses any version not in TERMS_VERSIONS (app/legal_versions.py), so an older "
+             "build records the older Terms it showed. Cascades with the account."),
     "public.device_tokens": T("identity",
         purpose="APNs device tokens for push. One row per install per user; `environment` "
                 "separates sandbox from production so a TestFlight token never gets a prod push.",

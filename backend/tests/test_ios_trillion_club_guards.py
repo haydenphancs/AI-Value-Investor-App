@@ -507,7 +507,6 @@ def test_the_plans_exact_copy_is_present():
     required = [
         TITLE,
         "What the $1 trillion companies own in other companies",
-        "From SEC filings and company reports · Not a recommendation",
         "Informational only — not a recommendation to buy, sell or hold any security.",
         "13F filer",
         "Private", "Non-U.S. listed", "Tied to a deal", "Commitment", "Club member",

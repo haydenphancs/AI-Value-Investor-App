@@ -1670,7 +1670,6 @@ nonisolated extension TrillionClubDetail {
 nonisolated enum TrillionClubCopy {
     static let title = "Trillion-Dollar Club Bets"
     static let subtitle = "What the $1 trillion companies own in other companies"
-    static let footer = "From SEC filings and company reports · Not a recommendation"
     static let detailFooter = "Informational only — not a recommendation to buy, sell or hold any security."
     static let membershipRule = "A company joins after 10 straight trading days closing at $1 trillion or more and leaves after 20 straight days below."
     static let lockedHoldingsHint = "See every holding with Pro"

@@ -140,17 +140,16 @@ struct SmartMoneySection: View {
 
     private var headerSection: some View {
         HStack {
-            HStack(spacing: AppSpacing.sm) {
-                Text("Smart Money")
-                    .font(AppTypography.heading)
-                    .foregroundColor(AppColors.textPrimary)
-
-                SmartMoneyInfoIcon {
-                    showInfoSheet = true
-                }
-            }
+            Text("Smart Money")
+                .font(AppTypography.heading)
+                .foregroundColor(AppColors.textPrimary)
 
             Spacer()
+
+            // Trailing end of the title row, like the Valuation card's "i".
+            SmartMoneyInfoIcon {
+                showInfoSheet = true
+            }
         }
     }
 }

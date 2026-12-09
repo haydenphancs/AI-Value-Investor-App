@@ -136,17 +136,16 @@ struct RecentActivitiesSection: View {
 
     private var headerSection: some View {
         HStack {
-            HStack(spacing: AppSpacing.sm) {
-                Text("Recent Activities")
-                    .font(AppTypography.heading)
-                    .foregroundColor(AppColors.textPrimary)
-
-                RecentActivitiesInfoIcon {
-                    showInfoSheet = true
-                }
-            }
+            Text("Recent Activities")
+                .font(AppTypography.heading)
+                .foregroundColor(AppColors.textPrimary)
 
             Spacer()
+
+            // Trailing end of the title row, like the Valuation card's "i".
+            RecentActivitiesInfoIcon {
+                showInfoSheet = true
+            }
         }
     }
 

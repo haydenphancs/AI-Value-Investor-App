@@ -208,11 +208,16 @@ EXPECTED: dict[str, int] = {
     #                          marketing_request_replacement, marketing_restore_replaced (215)
     #   216's trigger sits on auth_refresh_families, and 215's marketing_runs changes are
     #   columns plus a UNIQUE key: no counted delta.
-    "tables": 162,
-    "public": 121,
-    "fk": 42,
-    "policies": 128,
-    "rls": 121,
+    # Refreshed 2026-12-08 after the owner applied 218 and the snapshot was re-dumped:
+    #   +1 table / +1 public / +1 rls / +1 policy / +1 fk -> terms_acceptances (218), one
+    #                          service_role policy, user_id → users ON DELETE CASCADE.
+    #   The same dump caught up earnings_filing_cache's guidance columns and a function
+    #   body edit: no counted delta.
+    "tables": 163,
+    "public": 122,
+    "fk": 43,
+    "policies": 129,
+    "rls": 122,
     "functions": 82,
     "enums": 14,
     "views": 1,

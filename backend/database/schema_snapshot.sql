@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict qCAjKn1CFz4sOoznq9AvB4lF6Fufm8L4gaaavdXYLYplvcDP9YeM0X89Ii9i4lV
+\restrict 6EFhKFBYmxEP2iaJUOviA8TceMITjbkibLYzJvSD0eaFLeK0wMhkPvxkAetf7tc
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 18.4
@@ -6795,8 +6795,8 @@ BEGIN
   BEGIN
     generated_id := gen_random_uuid();
 
-    -- Check if payload has an 'id' key, if not, add the generated UUID
-    IF payload ? 'id' THEN
+    -- Add the generated UUID as 'id' to object payloads that don't have one
+    IF jsonb_typeof(payload) <> 'object' OR payload ? 'id' THEN
       final_payload := payload;
     ELSE
       final_payload := jsonb_set(payload, '{id}', to_jsonb(generated_id));
@@ -10895,7 +10895,10 @@ CREATE TABLE public.earnings_filing_cache (
     guidance text,
     revenue_rounding double precision,
     eps_rounding double precision,
-    computed_at timestamp with time zone DEFAULT now() NOT NULL
+    computed_at timestamp with time zone DEFAULT now() NOT NULL,
+    guidance_rows jsonb,
+    prior_guidance_rows jsonb,
+    prior_accession text
 );
 
 
@@ -11002,6 +11005,27 @@ COMMENT ON COLUMN public.earnings_filing_cache.eps_rounding IS 'Half the last di
 --
 
 COMMENT ON COLUMN public.earnings_filing_cache.computed_at IS 'The moment the figures reached their record. The sheet''s "updated" time comes back from it.';
+
+
+--
+-- Name: COLUMN earnings_filing_cache.guidance_rows; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.earnings_filing_cache.guidance_rows IS 'The release''s own guidance figures for revenue and EPS, next quarter and full year: a list of {metric, period, low, high, banded}, each number read by code from a verbatim span of the release and measured against the quarter''s own actuals. NULL when none verified.';
+
+
+--
+-- Name: COLUMN earnings_filing_cache.prior_guidance_rows; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.earnings_filing_cache.prior_guidance_rows IS 'The same rows from the company''s PREVIOUS results release (45-200 days earlier), read once for the Raised / Lowered / Maintained tag. An empty list when that release gave none; NULL while it was never read or the read failed.';
+
+
+--
+-- Name: COLUMN earnings_filing_cache.prior_accession; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.earnings_filing_cache.prior_accession IS 'SEC accession number of that previous release, set once its read settled, so a restart never reads it again. NULL while it was never read or the read failed.';
 
 
 --
@@ -13057,6 +13081,72 @@ COMMENT ON COLUMN public.subscriptions.max_period_end IS 'The latest current_per
 
 
 --
+-- Name: terms_acceptances; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.terms_acceptances (
+    id bigint NOT NULL,
+    user_id uuid NOT NULL,
+    terms_version text NOT NULL,
+    surface text NOT NULL,
+    app_version text,
+    platform text,
+    accepted_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT terms_acceptances_app_version_check CHECK (((app_version IS NULL) OR ((char_length(app_version) >= 1) AND (char_length(app_version) <= 32)))),
+    CONSTRAINT terms_acceptances_platform_check CHECK (((platform IS NULL) OR ((char_length(platform) >= 1) AND (char_length(platform) <= 16)))),
+    CONSTRAINT terms_acceptances_surface_check CHECK ((surface = ANY (ARRAY['sign_in'::text, 'sign_up'::text, 'apple'::text, 'google'::text]))),
+    CONSTRAINT terms_acceptances_terms_version_check CHECK ((terms_version ~ '^\d{4}-\d{2}-\d{2}$'::text))
+);
+
+
+--
+-- Name: TABLE terms_acceptances; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.terms_acceptances IS 'Evidence that a user accepted a version of the Terms of Use: one append-only row per explicit sign-in / sign-up / Apple / Google tap, posted by the app to POST /users/me/terms-acceptance. Account-only; cascades with the account. Service-role-only.';
+
+
+--
+-- Name: COLUMN terms_acceptances.terms_version; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.terms_acceptances.terms_version IS 'The Terms'' "Last updated" date as YYYY-MM-DD (app/legal_versions.py TERMS_VERSION).';
+
+
+--
+-- Name: COLUMN terms_acceptances.surface; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.terms_acceptances.surface IS 'Which acceptance act: sign_in, sign_up, apple or google (the sign-in-wrap line covers all four).';
+
+
+--
+-- Name: COLUMN terms_acceptances.accepted_at; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.terms_acceptances.accepted_at IS 'Server time the acceptance was recorded (not the client''s clock).';
+
+
+--
+-- Name: terms_acceptances_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.terms_acceptances_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: terms_acceptances_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.terms_acceptances_id_seq OWNED BY public.terms_acceptances.id;
+
+
+--
 -- Name: theme_daily_insights; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -14787,6 +14877,13 @@ ALTER TABLE ONLY public.subscription_transactions ALTER COLUMN id SET DEFAULT ne
 
 
 --
+-- Name: terms_acceptances id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.terms_acceptances ALTER COLUMN id SET DEFAULT nextval('public.terms_acceptances_id_seq'::regclass);
+
+
+--
 -- Name: theme_rotation_decisions id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -16187,6 +16284,14 @@ ALTER TABLE ONLY public.subscription_transactions
 
 ALTER TABLE ONLY public.subscriptions
     ADD CONSTRAINT subscriptions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: terms_acceptances terms_acceptances_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.terms_acceptances
+    ADD CONSTRAINT terms_acceptances_pkey PRIMARY KEY (id);
 
 
 --
@@ -18171,6 +18276,13 @@ CREATE INDEX idx_subscriptions_user ON public.subscriptions USING btree (user_id
 
 
 --
+-- Name: idx_terms_acceptances_user; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_terms_acceptances_user ON public.terms_acceptances USING btree (user_id, accepted_at DESC);
+
+
+--
 -- Name: idx_theme_daily_insights_latest; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -19313,6 +19425,14 @@ ALTER TABLE ONLY public.subscription_transactions
 
 ALTER TABLE ONLY public.subscriptions
     ADD CONSTRAINT subscriptions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: terms_acceptances terms_acceptances_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.terms_acceptances
+    ADD CONSTRAINT terms_acceptances_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -20843,6 +20963,19 @@ CREATE POLICY subscriptions_select_own ON public.subscriptions FOR SELECT TO aut
 --
 
 CREATE POLICY subscriptions_service_all ON public.subscriptions TO service_role USING (true) WITH CHECK (true);
+
+
+--
+-- Name: terms_acceptances; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.terms_acceptances ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: terms_acceptances terms_acceptances_service_all; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY terms_acceptances_service_all ON public.terms_acceptances TO service_role USING (true) WITH CHECK (true);
 
 
 --
@@ -23902,6 +24035,20 @@ GRANT ALL ON TABLE public.subscriptions TO service_role;
 
 
 --
+-- Name: TABLE terms_acceptances; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.terms_acceptances TO service_role;
+
+
+--
+-- Name: SEQUENCE terms_acceptances_id_seq; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT SELECT,USAGE ON SEQUENCE public.terms_acceptances_id_seq TO service_role;
+
+
+--
 -- Name: TABLE theme_daily_insights; Type: ACL; Schema: public; Owner: -
 --
 
@@ -24497,5 +24644,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict qCAjKn1CFz4sOoznq9AvB4lF6Fufm8L4gaaavdXYLYplvcDP9YeM0X89Ii9i4lV
+\unrestrict 6EFhKFBYmxEP2iaJUOviA8TceMITjbkibLYzJvSD0eaFLeK0wMhkPvxkAetf7tc
 

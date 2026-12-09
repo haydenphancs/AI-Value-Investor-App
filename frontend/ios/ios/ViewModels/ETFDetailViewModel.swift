@@ -140,6 +140,12 @@ class ETFDetailViewModel: ObservableObject {
     }
     private var lastChartStamp: ChartBarsStamp?
     private let log = Logger(subsystem: "com.caydex.ios", category: "ETFDetailViewModel")
+    /// The pre-market / after-hours print and the last session's after-hours bars of the
+    /// instrument this screen SHOWS (owner, 2026-12-08): the header's second line and the 1D
+    /// chart's gray tail. See `TickerDetailViewModel.extendedHours`.
+    @Published private(set) var extendedHours: ExtendedHoursSnapshot?
+    /// Owns the `/extended-hours` reads and their cadence; republished as `extendedHours`.
+    private let extendedHoursFeed: ExtendedHoursFeed
 
     // MARK: - Initialization
 
@@ -151,6 +157,7 @@ class ETFDetailViewModel: ObservableObject {
         // `repository` is a fixed `.shared`, not injected, so the loader takes the same
         // default.
         self.chartHistory = ChartHistoryLoader(asset: .etfs)
+        self.extendedHoursFeed = ExtendedHoursFeed(asset: .etfs, symbol: etfSymbol)
         self.selectedTab = initialTab
 
         // Seed the range AND interval as a resolved pair BEFORE the sinks are wired — the
@@ -182,6 +189,8 @@ class ETFDetailViewModel: ObservableObject {
                 self.suppressIntervalReload = true
                 self.chartSettings.selectedInterval = ChartSelectionMemory.rememberedInterval(for: newRange, in: self.chartAssetContext)
                 self.suppressIntervalReload = false
+                self.extendedHoursFeed.setInterval(ExtendedHoursFeed.tailInterval(
+                    range: newRange, interval: self.chartSettings.selectedInterval))
 
                 // Restart or stop chart refresh timer based on new range
                 // The timer runs on EVERY range — same correction as IndexDetailViewModel
@@ -200,10 +209,13 @@ class ETFDetailViewModel: ObservableObject {
         chartSettings.$selectedInterval
             .dropFirst()
             .removeDuplicates()
-            .sink { [weak self] _ in
+            .sink { [weak self] interval in
                 guard let self = self else { return }
                 // Skip the reload the range sink already owns (see suppress flag).
                 guard !self.suppressIntervalReload else { return }
+                // `interval` is the NEW value (the sink fires before the property is set).
+                self.extendedHoursFeed.setInterval(ExtendedHoursFeed.tailInterval(
+                    range: self.selectedChartRange, interval: interval))
                 Task { await self.fetchChartForRange(self.selectedChartRange) }
             }
             .store(in: &cancellables)
@@ -213,6 +225,15 @@ class ETFDetailViewModel: ObservableObject {
         chartHistory.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+
+        extendedHoursFeed.onChange = { [weak self] snapshot in
+            self?.extendedHours = snapshot
+        }
+    }
+
+    /// The tail's interval for the chart on screen (5 minutes off 1D).
+    private var extendedHoursInterval: String {
+        ExtendedHoursFeed.tailInterval(range: selectedChartRange, interval: chartSettings.selectedInterval)
     }
 
     // MARK: - Data Loading
@@ -220,6 +241,8 @@ class ETFDetailViewModel: ObservableObject {
     func loadETFData() {
         isLoading = true
         errorMessage = nil
+        // In parallel with the first read, so the after-hours line paints with the header.
+        extendedHoursFeed.resume(interval: extendedHoursInterval)
 
         Task { [weak self] in
             guard let self = self else { return }
@@ -636,10 +659,12 @@ class ETFDetailViewModel: ObservableObject {
     /// Was `connectLivePrice()`. The 30s live-slice timer is the whole mechanism now.
     func startLivePriceUpdates() {
         startChartRefreshTimer()
+        extendedHoursFeed.resume(interval: extendedHoursInterval)
     }
 
     func stopLivePriceUpdates() {
         stopChartRefreshTimer()
+        extendedHoursFeed.stop()
     }
 
     // MARK: - Chart Refresh Timer

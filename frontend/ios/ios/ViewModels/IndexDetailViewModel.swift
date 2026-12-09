@@ -145,6 +145,12 @@ class IndexDetailViewModel: ObservableObject {
     }
     private var lastChartStamp: ChartBarsStamp?
     private let log = Logger(subsystem: "com.caydex.ios", category: "IndexDetailViewModel")
+    /// The pre-market / after-hours print and the last session's after-hours bars of the
+    /// instrument this screen SHOWS (owner, 2026-12-08): the header's second line and the 1D
+    /// chart's gray tail. See `TickerDetailViewModel.extendedHours`.
+    @Published private(set) var extendedHours: ExtendedHoursSnapshot?
+    /// Owns the `/extended-hours` reads and their cadence; republished as `extendedHours`.
+    private let extendedHoursFeed: ExtendedHoursFeed
 
     // MARK: - Initialization
 
@@ -153,6 +159,7 @@ class IndexDetailViewModel: ObservableObject {
         // No repository is injected into this view model (it reads `StockRepository.shared`
         // throughout), so the loader takes the same default.
         self.chartHistory = ChartHistoryLoader(asset: .indices)
+        self.extendedHoursFeed = ExtendedHoursFeed(asset: .indices, symbol: indexSymbol)
 
         // Seed the range AND interval as a resolved pair BEFORE the sinks are wired — the
         // user's remembered range and that range's interval, resolved for an index (a 2Y
@@ -183,6 +190,8 @@ class IndexDetailViewModel: ObservableObject {
                 self.suppressIntervalReload = true
                 self.chartSettings.selectedInterval = ChartSelectionMemory.rememberedInterval(for: newRange, in: self.chartAssetContext)
                 self.suppressIntervalReload = false
+                self.extendedHoursFeed.setInterval(ExtendedHoursFeed.tailInterval(
+                    range: newRange, interval: self.chartSettings.selectedInterval))
 
                 // The timer runs on EVERY range. It used to be stopped here whenever the
                 // new range was not intraday — which permanently killed the 30-second
@@ -204,10 +213,13 @@ class IndexDetailViewModel: ObservableObject {
         chartSettings.$selectedInterval
             .dropFirst()
             .removeDuplicates()
-            .sink { [weak self] _ in
+            .sink { [weak self] interval in
                 guard let self = self else { return }
                 // Skip the reload the range sink already owns (see suppress flag).
                 guard !self.suppressIntervalReload else { return }
+                // `interval` is the NEW value (the sink fires before the property is set).
+                self.extendedHoursFeed.setInterval(ExtendedHoursFeed.tailInterval(
+                    range: self.selectedChartRange, interval: interval))
                 Task {
                     await self.loadChartData(range: self.selectedChartRange)
                 }
@@ -219,6 +231,15 @@ class IndexDetailViewModel: ObservableObject {
         chartHistory.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+
+        extendedHoursFeed.onChange = { [weak self] snapshot in
+            self?.extendedHours = snapshot
+        }
+    }
+
+    /// The tail's interval for the chart on screen (5 minutes off 1D).
+    private var extendedHoursInterval: String {
+        ExtendedHoursFeed.tailInterval(range: selectedChartRange, interval: chartSettings.selectedInterval)
     }
 
     // MARK: - Public Methods
@@ -226,6 +247,8 @@ class IndexDetailViewModel: ObservableObject {
     func loadIndexData() {
         isLoading = true
         errorMessage = nil
+        // In parallel with the first read, so the after-hours line paints with the header.
+        extendedHoursFeed.resume(interval: extendedHoursInterval)
 
         Task { [weak self] in
             guard let self = self else { return }
@@ -400,10 +423,12 @@ class IndexDetailViewModel: ObservableObject {
     /// answered 401. The 30s live-slice timer is the whole mechanism.
     func startLivePriceUpdates() {
         startChartRefreshTimer()
+        extendedHoursFeed.resume(interval: extendedHoursInterval)
     }
 
     func stopLivePriceUpdates() {
         stopChartRefreshTimer()
+        extendedHoursFeed.stop()
     }
 
     // MARK: - Chart Refresh Timer

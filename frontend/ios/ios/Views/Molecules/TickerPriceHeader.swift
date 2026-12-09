@@ -25,6 +25,10 @@ struct TickerPriceHeader: View {
     /// no session, so a clock-based "Market Open" would be false), the day change to "Last
     /// close · Nov 6, 2026", and the price never flashes. Nil for every other caller.
     var delisting: DelistedListing? = nil
+    /// The pre-market / after-hours move (owner, 2026-12-08: "Second line"), drawn under the
+    /// day change. Nil in the regular session, when nothing traded after the bell, and for
+    /// every caller that has none (crypto). Never drawn for a delisting, whatever is passed.
+    var extendedMove: ExtendedHoursMove? = nil
 
     @State private var priceFlashColor: Color?
 
@@ -77,6 +81,12 @@ struct TickerPriceHeader: View {
                             .foregroundColor(changeColor)
                             .contentTransition(.numericText())
                             .animation(.snappy(duration: 0.3), value: priceChange)
+                    }
+
+                    // The move since the bell, from the price above: a second line, so the
+                    // big number keeps meaning the regular close.
+                    if let extendedMove {
+                        ExtendedHoursPriceLine(move: extendedMove)
                     }
                 }
             }
@@ -156,6 +166,19 @@ struct TickerPriceHeader: View {
             priceChangePercent: "(-1.35%)",
             isPositive: false,
             marketStatus: .open
+        )
+
+        // After the bell: the close stays the big number, the after-hours move sits under it.
+        TickerPriceHeader(
+            companyName: "Salesforce, Inc.",
+            symbol: "CRM",
+            price: "$183.38",
+            priceChange: "+3.17",
+            priceChangePercent: "(+1.76%)",
+            isPositive: true,
+            marketStatus: .afterHours,
+            extendedMove: ExtendedHoursMove(
+                session: .afterHours, price: 182.20, change: -1.18, changePercent: -0.64)
         )
 
         // Unknown change: em dash, no arrow, neutral — never a red decline.

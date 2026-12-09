@@ -401,6 +401,9 @@ def test_strict_endpoints_are_signInRequired(case_name):
         # The ETF / index / commodity bars-only chart (`/{asset}/{symbol}/chart`, 2026-10-21):
         # the same licensed price bars as their detail payloads — born gated.
         "getAssetChart",
+        # The detail header's after-hours line + 1D gray tail
+        # (`/{asset}/{symbol}/extended-hours`, 2026-12-08): licensed intraday bars — born gated.
+        "getExtendedHours",
     ],
 )
 def test_account_only_endpoints_are_gated(case_name):

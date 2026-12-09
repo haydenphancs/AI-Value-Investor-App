@@ -125,7 +125,13 @@ struct CommodityDetailView: View {
                             priceChangePercent: commodityData.formattedChangePercent,
                             isPositive: commodityData.isPositive,
                             marketStatus: commodityData.marketStatus,
-                            changeKnown: commodityData.changeKnown
+                            changeKnown: commodityData.changeKnown,
+                            extendedMove: ExtendedHoursMove.make(
+                                snapshot: viewModel.extendedHours,
+                                regularPrice: commodityData.currentPrice,
+                                changeKnown: commodityData.changeKnown,
+                                isDelisted: false
+                            )
                         )
                         .padding(.top, AppSpacing.sm)
 
@@ -151,7 +157,8 @@ struct CommodityDetailView: View {
                             history: viewModel.chartHistory.state,
                             onNeedOlderBars: { viewModel.loadOlderChartBars(userInitiated: $0) },
                             dataRange: viewModel.chartDataRange,
-                            dataInterval: viewModel.chartDataInterval
+                            dataInterval: viewModel.chartDataInterval,
+                            afterHoursTail: viewModel.extendedHours?.tail
                         )
                         .padding(.top, AppSpacing.lg)
                     } else if let errorMessage = viewModel.errorMessage {

@@ -165,6 +165,12 @@ class TickerDetailViewModel: ObservableObject {
     // MARK: - API Data (live from backend)
     @Published var stockDetail: StockDetail?
     @Published var stockQuote: StockQuote?
+    /// The pre-market / after-hours print and the last session's after-hours bars (owner,
+    /// 2026-12-08): the header's second line (`ExtendedHoursMove`, measured from the header's
+    /// own price) and the 1D chart's gray tail. Nil in the regular session and when nothing
+    /// traded after the bell. Kept OUT of `TickerDetailData` on purpose: the snapshot store,
+    /// the quote poll's last-bar patch and the chart's own bars never see it.
+    @Published private(set) var extendedHours: ExtendedHoursSnapshot?
 
     // MARK: - Private Properties
 
@@ -179,6 +185,8 @@ class TickerDetailViewModel: ObservableObject {
     private let newsPageSize: Int = 10
     private var chartRefreshTask: Task<Void, Never>?
     private var quotePollTask: Task<Void, Never>?
+    /// Owns the `/extended-hours` reads and their cadence; republished as `extendedHours`.
+    private let extendedHoursFeed: ExtendedHoursFeed
     /// The in-flight full load, so `refresh()` can await it and a second
     /// concurrent load can be coalesced instead of racing.
     private var loadTask: Task<Void, Never>?
@@ -274,6 +282,7 @@ class TickerDetailViewModel: ObservableObject {
         // Same repository as every other fetch here, so an injected one serves the older
         // pages too.
         self.chartHistory = ChartHistoryLoader(asset: .stocks, repository: repository)
+        self.extendedHoursFeed = ExtendedHoursFeed(asset: .stocks, symbol: tickerSymbol)
         self.selectedTab = initialTab
         self.initialHoldersSection = initialHoldersSection
 
@@ -299,6 +308,8 @@ class TickerDetailViewModel: ObservableObject {
                 self.suppressIntervalReload = true
                 self.chartSettings.selectedInterval = ChartSelectionMemory.rememberedInterval(for: range, in: self.chartAssetContext)
                 self.suppressIntervalReload = false
+                self.extendedHoursFeed.setInterval(ExtendedHoursFeed.tailInterval(
+                    range: range, interval: self.chartSettings.selectedInterval))
 
                 // Restart or stop chart refresh timer based on new range
                 // Gated on the interval ALONE. This used to also require
@@ -322,10 +333,13 @@ class TickerDetailViewModel: ObservableObject {
         chartSettings.$selectedInterval
             .dropFirst()
             .removeDuplicates()
-            .sink { [weak self] _ in
+            .sink { [weak self] interval in
                 guard let self = self else { return }
                 // Skip the re-fetch the range observer already owns (see suppress flag).
                 guard !self.suppressIntervalReload else { return }
+                // `interval` is the NEW value (the sink fires before the property is set).
+                self.extendedHoursFeed.setInterval(ExtendedHoursFeed.tailInterval(
+                    range: self.selectedChartRange, interval: interval))
                 Task { [weak self] in
                     guard let self = self else { return }
                     await self.fetchChartData(self.tickerSymbol, range: self.selectedChartRange)
@@ -358,11 +372,26 @@ class TickerDetailViewModel: ObservableObject {
         chartHistory.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+
+        extendedHoursFeed.onChange = { [weak self] snapshot in
+            self?.extendedHours = snapshot
+        }
+    }
+
+    /// The tail's interval for the chart on screen (5 minutes off 1D).
+    private var extendedHoursInterval: String {
+        ExtendedHoursFeed.tailInterval(range: selectedChartRange, interval: chartSettings.selectedInterval)
     }
 
     // MARK: - Public Methods
 
     func loadTickerData() {
+        // In parallel with the first core read, so the after-hours line paints with the
+        // header rather than a round trip after it. A delisted listing stops it in
+        // `startLivePriceUpdates`; the move itself is never shown for one.
+        if delisting == nil {
+            extendedHoursFeed.resume(interval: extendedHoursInterval)
+        }
         // Coalesce concurrent loads. Without this, repeated pull-to-refresh (or
         // a refresh landing on top of the initial .task) ran N overlapping
         // loads that all wrote the same @Published properties with no ordering
@@ -708,6 +737,7 @@ class TickerDetailViewModel: ObservableObject {
         // used to be armed only from the initial load, so after a background/foreground
         // cycle the price kept polling while the intraday chart stayed frozen.
         startChartRefreshTimer()
+        extendedHoursFeed.resume(interval: extendedHoursInterval)
         quotePollTask?.cancel()
         quotePollTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -725,6 +755,7 @@ class TickerDetailViewModel: ObservableObject {
     func stopLivePriceUpdates() {
         stopChartRefreshTimer()
         stopQuotePoll()
+        extendedHoursFeed.stop()
     }
 
     private func stopQuotePoll() {
@@ -780,8 +811,14 @@ class TickerDetailViewModel: ObservableObject {
             // Update the last candle when the bars ON SCREEN are intraday — the interval they
             // were fetched for, not the pill: right after a 3M→1D tap the bars are still
             // daily, and the live price must not be written into a daily candle.
+            //
+            // And only while the newest bar is still trading: during the session, or when it is
+            // itself a pre/after-hours bar (the Extended Hours view). Outside the session the
+            // newest regular bar is the 15:55 bar — writing an off-hours quote into it would
+            // paint an after-hours price in session colours, beside the gray after-hours tail.
             if (self.chartDataInterval ?? self.chartSettings.selectedInterval).isIntraday,
-               !data.chartPricePoints.isEmpty {
+               let newest = data.chartPricePoints.last,
+               MarketHoursUtil.isRegularSessionOpen() || newest.isExtendedHours {
                 let lastIndex = data.chartPricePoints.count - 1
                 let last = data.chartPricePoints[lastIndex]
                 let updatedPoint = StockPricePoint(

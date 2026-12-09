@@ -40,6 +40,9 @@ struct MainChartCanvas: View, Equatable {
     /// Folded into the y-range so it's always visible. Falls back to the current
     /// price when nil.
     var baselineClose: Double? = nil
+    /// The gray after-hours tail (1D, after the bell), or nil. Drawn only on the time-mapped
+    /// 1D chart and never together with the gear's extended-hours shading.
+    var afterHoursTail: ChartAfterHoursTail? = nil
 
     static func == (lhs: MainChartCanvas, rhs: MainChartCanvas) -> Bool {
         lhs.series.revision == rhs.series.revision
@@ -54,6 +57,7 @@ struct MainChartCanvas: View, Equatable {
             && lhs.useIntradayTimeMapping == rhs.useIntradayTimeMapping
             && lhs.sessionWindow == rhs.sessionWindow
             && lhs.baselineClose == rhs.baselineClose
+            && lhs.afterHoursTail == rhs.afterHoursTail
     }
 
     private var lineColor: Color {
@@ -63,6 +67,11 @@ struct MainChartCanvas: View, Equatable {
     /// Extended-hours shading only exists on the 1D session view, where every bar is drawn.
     private var shadesExtendedHours: Bool {
         showExtendedHours && useIntradayTimeMapping
+    }
+
+    /// The tail the renderers draw: 1D only, and never over the extended-hours view.
+    private var drawnTail: ChartAfterHoursTail? {
+        useIntradayTimeMapping && !shadesExtendedHours ? afterHoursTail : nil
     }
 
     var body: some View {
@@ -79,13 +88,18 @@ struct MainChartCanvas: View, Equatable {
                 // Main chart
                 switch chartType {
                 case .line:
-                    LineChartRenderer(series: series, frame: frame, yRange: yRange, lineColor: lineColor, showExtendedHours: shadesExtendedHours)
+                    LineChartRenderer(series: series, frame: frame, yRange: yRange, lineColor: lineColor,
+                                      showExtendedHours: shadesExtendedHours, afterHoursTail: drawnTail)
                 case .candle:
-                    CandlestickChartRenderer(series: series, frame: frame, yRange: yRange, showExtendedHours: shadesExtendedHours)
+                    // Candles and bars keep their own after-hours look (muted), tail or toggle.
+                    CandlestickChartRenderer(series: series, frame: frame, yRange: yRange,
+                                             showExtendedHours: shadesExtendedHours || drawnTail != nil)
                 case .area:
-                    AreaChartRenderer(series: series, frame: frame, yRange: yRange, lineColor: lineColor, showExtendedHours: shadesExtendedHours)
+                    AreaChartRenderer(series: series, frame: frame, yRange: yRange, lineColor: lineColor,
+                                      showExtendedHours: shadesExtendedHours, afterHoursTail: drawnTail)
                 case .bar:
-                    OHLCBarChartRenderer(series: series, frame: frame, yRange: yRange, showExtendedHours: shadesExtendedHours)
+                    OHLCBarChartRenderer(series: series, frame: frame, yRange: yRange,
+                                         showExtendedHours: shadesExtendedHours || drawnTail != nil)
                 }
 
                 // Overlays (MA lines, Bollinger Bands)

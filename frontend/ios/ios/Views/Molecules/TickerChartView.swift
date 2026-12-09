@@ -42,6 +42,10 @@ struct TickerChartView: View {
     /// (3M→1D used to filter DAILY bars to "the latest day" and flash "No chart data").
     var dataRange: ChartTimeRange? = nil
     var dataInterval: ChartInterval? = nil
+    /// The after-hours trading that followed the session (the screen's `ExtendedHoursFeed`).
+    /// Drawn on 1D, in gray after the bell, only when `AfterHoursTail.accepted` lets it in;
+    /// `pricePoints` stays the regular session either way. Crypto screens never pass one.
+    var afterHoursTail: AfterHoursTail? = nil
 
     @State private var showSettingsSheet = false
     @State private var showIntervalMenu = false
@@ -113,12 +117,17 @@ struct TickerChartView: View {
             && usesIntradayTimeMapping
             && hasExtendedBars
         let window = TradingDayHelper.window(for: assetContext, extendedHours: wantsExtended)
+        // The gray after-hours tail runs the bell on to 20:00 ET (17:00 on a half-day) — only
+        // while the tail is IN the series built, and only from the regular bell (the tail is
+        // refused whenever the bars carry extended prints of their own, and on crypto).
+        let tailed = window == .regular && seriesHasTail
         // Early close (13:00 ET bell): judged from the bars' OWN date, so the axis and the
         // line follow the session the data describes. Only the equity bell narrows — a
         // round-the-clock window has no early close.
         if usesIntradayTimeMapping, window != .roundTheClock,
            let last = pricePoints.last?.date, last.count >= 10,
            MarketHoursUtil.isEarlyClose(String(last.prefix(10))) {
+            if tailed { return TradingDayHelper.afterHoursTailWindow(earlyClose: true).window }
             // Extended hours on a half-day: pre-market is unchanged and after-hours runs
             // 13:00–17:00 ET (the exchanges do trade it; the backend passes those bars
             // through unfiltered), so the extended window ends at 17:00, not 13:00 —
@@ -127,7 +136,44 @@ struct TickerChartView: View {
                 ? TradingDayHelper.SessionWindow.extendedHalfDay
                 : .halfDay
         }
-        return window
+        return tailed ? TradingDayHelper.afterHoursTailWindow(earlyClose: false).window : window
+    }
+
+    /// The after-hours bars to append after the session on 1D — `[]` unless
+    /// `AfterHoursTail.accepted` lets them in (1D, off-session, same day, same interval, no
+    /// extended bars of the chart's own, never crypto).
+    private var acceptedTailBars: [StockPricePoint] {
+        AfterHoursTail.accepted(
+            afterHoursTail,
+            regular: pricePoints,
+            isOneDay: usesIntradayTimeMapping,
+            hasAfterHoursSession: assetContext != .crypto,
+            chartInterval: displayedInterval.rawValue,
+            regularHasExtendedBars: hasExtendedBars
+        )
+    }
+
+    /// True when the series DRAWN carries the tail — read from the built key, so the window,
+    /// the renderers and the bars always describe the same series. `series` is read first in
+    /// every pass that reads this.
+    private var seriesHasTail: Bool {
+        usesIntradayTimeMapping && (seriesBox.builtKey?.tailCount ?? 0) > 0
+    }
+
+    /// Where the tail starts in the drawn series and where the bell sits on the axis, or nil.
+    private var tailLayout: ChartAfterHoursTail? {
+        guard seriesHasTail, let count = seriesBox.builtKey?.tailCount else { return nil }
+        let series = seriesBox.series
+        guard count < series.count, let lastDate = series.dates.last else { return nil }
+        let earlyClose = MarketHoursUtil.isEarlyClose(String(lastDate.prefix(10)))
+        let (window, bell) = TradingDayHelper.afterHoursTailWindow(earlyClose: earlyClose)
+        guard window.length > 0 else { return nil }
+        return ChartAfterHoursTail(
+            start: series.count - count,
+            bellMinute: bell,
+            bellFraction: CGFloat(bell - window.openMinute) / CGFloat(window.length),
+            intervalMinutes: displayedInterval.minutes ?? 5
+        )
     }
 
     /// Shading, boundary dashes and the EXT badge follow the same rule as the window.
@@ -205,6 +251,7 @@ struct TickerChartView: View {
     private var series: ChartSeries {
         _ = seriesTick
         let older = usesIntradayTimeMapping ? [] : history.olderBars
+        let tail = acceptedTailBars
         let last = pricePoints.last
         let key = ChartSeriesBox.Key(
             historyRevision: usesIntradayTimeMapping ? 0 : history.revision,
@@ -216,11 +263,17 @@ struct TickerChartView: View {
             lastHigh: last?.high,
             lastLow: last?.low,
             lastVolume: last?.volume,
+            tailCount: tail.count,
+            tailLast: tail.last?.date,
+            tailLastClose: tail.last?.close,
             cutoff: seriesBox.cutoff(for: displayedRange, crypto: assetContext == .crypto, lastDate: last?.date),
             stamp: stamp,
             reachedStart: usesIntradayTimeMapping ? false : history.reachedStart
         )
-        return seriesBox.series(for: key, older: older, payload: pricePoints) {
+        // The tail rides AFTER the payload, in the series only: `pricePoints` stays the
+        // screen's regular bars, so the extended-bar test, the half-day check and the pane
+        // guards read exactly what they read without it.
+        return seriesBox.series(for: key, older: older, payload: tail.isEmpty ? pricePoints : pricePoints + tail) {
             seriesTick &+= 1
         }
     }
@@ -349,7 +402,8 @@ struct TickerChartView: View {
                         chartEventDates: chartSettings.showEarningsDates ? chartEventDates : nil,
                         useIntradayTimeMapping: usesIntradayTimeMapping,
                         sessionWindow: sessionWindow,
-                        baselineClose: baseline
+                        baselineClose: baseline,
+                        afterHoursTail: tailLayout
                     )
                     .equatable()
 
@@ -389,7 +443,9 @@ struct TickerChartView: View {
                     series: series,
                     frame: frame,
                     displayedRange: displayedRange,
-                    showsExtendedBadge: { point in drawsExtendedHours && point.isExtendedHours }
+                    showsExtendedBadge: { point in
+                        (drawsExtendedHours && point.isExtendedHours) || (seriesHasTail && point.isExtendedHours)
+                    }
                 )
             }
             .onGeometryChange(for: CGRect.self) { proxy in
@@ -887,6 +943,11 @@ final class ChartSeriesBox {
         let lastHigh: Double?
         let lastLow: Double?
         let lastVolume: Double?
+        /// The after-hours tail appended after the payload (1D, after the bell): its size and
+        /// newest bar. 0 / nil without one — a tail arriving, growing or leaving rebuilds.
+        let tailCount: Int
+        let tailLast: String?
+        let tailLastClose: Double?
         let cutoff: String?
         let stamp: ChartDataStamp
         /// The loader's `reachedStart` for these bars — the floor is read from the BUILT key.

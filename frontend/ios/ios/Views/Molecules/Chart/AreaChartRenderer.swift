@@ -14,6 +14,9 @@ struct AreaChartRenderer: View {
     let lineColor: Color
     /// Mute the pre/after-hours runs (1D with extended bars only).
     var showExtendedHours: Bool = false
+    /// The gray after-hours tail after the session (1D, after the bell) — see
+    /// `ChartAfterHoursTail`. Never with `showExtendedHours`.
+    var afterHoursTail: ChartAfterHoursTail? = nil
 
     var body: some View {
         Canvas { context, size in
@@ -24,7 +27,30 @@ struct AreaChartRenderer: View {
             let fill = Gradient(colors: [lineColor.opacity(0.4), lineColor.opacity(0.05)])
             let mutedFill = Gradient(colors: [lineColor.opacity(0.15), lineColor.opacity(0.02)])
 
-            if showExtendedHours {
+            if let tail = afterHoursTail {
+                let (regular, tailPoints) = tail.split(range: range, series: series, coord: coord)
+                if !regular.isEmpty {
+                    let line = ChartPath.line(range: regular, coord: coord) { series.close[$0] }
+                    var area = line
+                    area.addLine(to: CGPoint(x: coord.xPosition(for: regular.upperBound - 1), y: size.height))
+                    area.addLine(to: CGPoint(x: coord.xPosition(for: regular.lowerBound), y: size.height))
+                    area.closeSubpath()
+                    context.fill(area, with: .linearGradient(fill, startPoint: top, endPoint: bottom))
+                    context.stroke(line, with: .color(lineColor), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                }
+                if tailPoints.count > 1, let first = tailPoints.first, let last = tailPoints.last {
+                    let tone = ChartAfterHoursTail.tone
+                    var line = Path()
+                    line.addLines(tailPoints)
+                    var area = line
+                    area.addLine(to: CGPoint(x: last.x, y: size.height))
+                    area.addLine(to: CGPoint(x: first.x, y: size.height))
+                    area.closeSubpath()
+                    let grayFill = Gradient(colors: [tone.opacity(0.15), tone.opacity(0.02)])
+                    context.fill(area, with: .linearGradient(grayFill, startPoint: top, endPoint: bottom))
+                    context.stroke(line, with: .color(tone), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                }
+            } else if showExtendedHours {
                 for (run, extended) in runs(range) {
                     let area = areaPath(run, coord: coord, height: size.height)
                     context.fill(area, with: .linearGradient(extended ? mutedFill : fill, startPoint: top, endPoint: bottom))

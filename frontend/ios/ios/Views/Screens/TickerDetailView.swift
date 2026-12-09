@@ -201,7 +201,13 @@ struct TickerDetailView: View {
                             isPositive: tickerData.isPositive,
                             marketStatus: tickerData.marketStatus,
                             changeKnown: tickerData.changeKnown,
-                            delisting: tickerData.delisting
+                            delisting: tickerData.delisting,
+                            extendedMove: ExtendedHoursMove.make(
+                                snapshot: viewModel.extendedHours,
+                                regularPrice: tickerData.currentPrice,
+                                changeKnown: tickerData.changeKnown,
+                                isDelisted: tickerData.delisting != nil
+                            )
                         )
                         .padding(.top, AppSpacing.sm)
                     } else if let core = viewModel.coreData {
@@ -215,7 +221,13 @@ struct TickerDetailView: View {
                             isPositive: core.isPositive,
                             marketStatus: core.marketStatus,
                             changeKnown: core.changeKnown,
-                            delisting: core.delisting
+                            delisting: core.delisting,
+                            extendedMove: ExtendedHoursMove.make(
+                                snapshot: viewModel.extendedHours,
+                                regularPrice: core.currentPrice,
+                                changeKnown: core.changeKnown,
+                                isDelisted: core.delisting != nil
+                            )
                         )
                         .padding(.top, AppSpacing.sm)
                     } else if let errorMessage = viewModel.errorMessage {
@@ -252,7 +264,8 @@ struct TickerDetailView: View {
                             history: viewModel.chartHistory.state,
                             onNeedOlderBars: { viewModel.loadOlderChartBars(userInitiated: $0) },
                             dataRange: viewModel.chartDataRange,
-                            dataInterval: viewModel.chartDataInterval
+                            dataInterval: viewModel.chartDataInterval,
+                            afterHoursTail: viewModel.extendedHours?.tail
                         )
                         .padding(.top, AppSpacing.lg)
                     }

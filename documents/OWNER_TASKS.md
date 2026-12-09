@@ -116,7 +116,11 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 
 ### 2.1 Do now / verify once
 
-- [ ] **Terms of Use hardened + acceptance recorded (2026-12-08; built, NOT committed).** Your "Text + record acceptance (Recommended)", no re-accept screen.
+- [ ] **After-hours line + 1D gray tail on the stock / ETF / index / commodity detail screens (2026-12-08; committed, NOT pushed).** Your "Second line", "Gray after-hours tail", "Stocks", "ETFs", "check index and the other too (but not crypto)". No migration, no new switch.
+  1. Deploy the backend BEFORE shipping an iOS build with it: an older backend answers the new `/extended-hours` route 404 and the app then shows no line and no tail (quietly, by design).
+  2. After deploy, off-session (pre-market or after 4 PM ET): open CRM, SPY, the S&P 500 and Gold — "☾ After hours …" under the change, and on 1D a gray line after 4:00 PM to ~8:00 PM. Bitcoin and WTI show neither.
+
+- [ ] **Terms of Use hardened + acceptance recorded (2026-12-08; committed 8458083e, NOT pushed).** Your "Text + record acceptance (Recommended)", no re-accept screen.
   1. Apply `backend/database/migrations/218_terms_acceptances.sql` (Supabase SQL editor) BEFORE deploying the backend; run its VERIFY query; then `scripts/dump_schema.sh` + `scripts/generate_schema_doc.py`. Applied late = the route answers 503 and the app keeps retrying; sign-in is never affected.
   2. Notify existing users of the new Terms (email and/or an in-app notice): for anyone who accepted an earlier version, the new arbitration terms take effect 30 days AFTER that notice, and their 30-day opt-out runs from it (Terms §15-16). Until you send it, the old dispute terms apply to them. Keep a copy of what you sent and when.
   3. Have a licensed attorney read the new Terms (AI chat vs the publisher exclusion, the Congress-data clause, arbitration, persona names) before relying on them.
@@ -136,7 +140,7 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
   3. In the web log: `push: audience of <TICKER>: N candidate(s) → M with an active portfolio → K holder(s)`, and held rows ending `suppressed on flush: ticker no longer in the active portfolio` / `no longer follows this investor`. An ERROR `smart_money: whale … follower read failed … the cursor is held` = that filing NOT sent, retried next run; on repeat, check the `whale_follows` grants.
 
 - [ ] **Earnings Results sheet: next-morning catch-up read + "no outlook" note (2026-12-07; PUSHED to `main` as `c29f0b04` 2026-12-08 ~10:25 ET (your "push everything"), with `4444e978` and `6e66703c`; full suite on the exact commit 105,773 + 816 Swift-harness passed; Railway deploys it).** No migration. New switch `EARNINGS_LIVE_CATCH_UP_READS_ENABLED` (on).
-  1. Confirm the Railway deploy finished. TOL's Dec 7 sheet gets its outlook note and link the first calm round after it (before 22:00 ET Dec 8; its watch ends Dec 9).
+  1. Done 2026-12-08: deploy `0cd180ad` (`c29f0b04`) SUCCESS 10:32 ET; at 10:34 ET the web log showed TOL `result=catch_up` then `catch_up_found reads=1` (`guidance=absent`, as expected), 0 errors.
   2. Check the web log from 06:00 ET the next weekday: `EARNINGS_LIVE_FILING sym=… result=catch_up`, then `catch_up_found` (or `catch_up_none` / `catch_up_gave_up` after 3 reads). `catch_up_unavailable` (SEC down) and `catch_up_retry` (release found, read failed) cost none of the 3; `catch_up_read_failed` = SEC refused the read. A `catch_up_gave_up` line says why (found and not read / SEC refused / no release that day). No push comes from it.
   3. The app half ("No revenue or EPS outlook we could confirm in the release." above "View the filing") ships in the next build and needs the backend deployed first (the server sends `no_outlook`; without it the app shows no note). Off: `EARNINGS_LIVE_CATCH_UP_READS_ENABLED=false` on Railway.
 

@@ -19,6 +19,10 @@ struct CommodityPriceHeader: View {
     /// caller's `isPositive` is then a placeholder, so the header must not assert a
     /// direction — neutral colour, no arrow. Defaults `true` for callers without the flag.
     var changeKnown: Bool = true
+    /// The pre-market / after-hours move of the fund this screen shows (GLD for gold), drawn
+    /// under the day change (owner, 2026-12-08). Nil for a FRED daily series and in the
+    /// regular session.
+    var extendedMove: ExtendedHoursMove? = nil
 
     private var changeColor: Color {
         guard changeKnown else { return AppColors.textSecondary }
@@ -60,6 +64,10 @@ struct CommodityPriceHeader: View {
                         .font(AppTypography.labelSmall)
                         .fontWeight(.semibold)
                         .foregroundColor(changeColor)
+                }
+
+                if let extendedMove {
+                    ExtendedHoursPriceLine(move: extendedMove)
                 }
             }
         }

@@ -1050,6 +1050,31 @@ async def fetch_extended_bars(
 _AFTER_HOURS_MINUTES = 4 * 60
 
 
+def _last_regular_bar(bars: Any) -> Optional[Tuple[int, Tuple[int, int], str]]:
+    """``(index, (open, close), "YYYY-MM-DD")`` of the newest REGULAR-session bar in
+    ``bars``, or None (not a list, or no bar inside its own day's bell).
+
+    The one scan behind `latest_extended_print`, `after_hours_series` and
+    `after_hours_bars`, so the three always hang the session on the same bar. The bell
+    comes from `_session_window`, so a half-day's session closes at 13:00 and its
+    13:00-17:00 trading is after-hours.
+    """
+    if not isinstance(bars, list):
+        return None
+    found: Optional[Tuple[int, Tuple[int, int], str]] = None
+    for idx, bar in enumerate(bars):
+        if not isinstance(bar, dict):
+            continue
+        stamp = bar.get("date")
+        minute = _bar_minute_of_day(stamp)
+        bar_window = _session_window(stamp, extended_hours=False)
+        if minute is None or bar_window is None:
+            continue
+        if bar_window[0] <= minute < bar_window[1]:
+            found = (idx, bar_window, str(stamp)[:10])
+    return found
+
+
 def latest_extended_print(bars: Any) -> Optional[Dict[str, Any]]:
     """The newest pre-market / after-hours print after the last regular-session bar.
 
@@ -1072,23 +1097,23 @@ def latest_extended_print(bars: Any) -> Optional[Dict[str, Any]]:
     2025-11-28 and 2025-12-24 half-days (their bars end at 16:55; checked 2026-11-12); the
     bound makes the agreement hold by construction rather than by the feed's habits.
     """
-    if not isinstance(bars, list):
+    found = latest_extended_bar(bars)
+    if found is None:
         return None
-    last_regular: Optional[int] = None
-    window: Optional[Tuple[int, int]] = None
-    day = ""
-    for idx, bar in enumerate(bars):
-        if not isinstance(bar, dict):
-            continue
-        stamp = bar.get("date")
-        minute = _bar_minute_of_day(stamp)
-        bar_window = _session_window(stamp, extended_hours=False)
-        if minute is None or bar_window is None:
-            continue
-        if bar_window[0] <= minute < bar_window[1]:
-            last_regular, window, day = idx, bar_window, str(stamp)[:10]
-    if last_regular is None or window is None:
+    return {"price": found["price"], "session": found["session"]}
+
+
+def latest_extended_bar(bars: Any) -> Optional[Dict[str, Any]]:
+    """`latest_extended_print` plus the print's own ET stamp:
+    ``{"price", "session", "date": "YYYY-MM-DD HH:MM:SS"}`` or None.
+
+    The one scan behind the Holdings chip and the detail screens' after-hours line
+    (`extended_hours_service`), so both always name the same bar.
+    """
+    found = _last_regular_bar(bars)
+    if found is None:
         return None
+    last_regular, window, day = found
     after_hours_close = window[1] + _AFTER_HOURS_MINUTES
     for bar in reversed(bars[last_regular + 1:]):
         if not isinstance(bar, dict):
@@ -1104,7 +1129,7 @@ def latest_extended_print(bars: Any) -> Optional[Dict[str, Any]]:
             WIRE_STATUS_PRE_MARKET if minute < _REGULAR_OPEN_MINUTE
             else WIRE_STATUS_AFTER_HOURS
         )
-        return {"price": close, "session": session}
+        return {"price": close, "session": session, "date": str(stamp)}
     return None
 
 
@@ -1144,23 +1169,10 @@ def after_hours_series(
     """
     if interval_minutes <= 0:
         raise ValueError(f"after_hours_series: interval_minutes must be positive, got {interval_minutes}")
-    if not isinstance(bars, list):
+    found = _last_regular_bar(bars)
+    if found is None:
         return None
-    last_regular: Optional[int] = None
-    window: Optional[Tuple[int, int]] = None
-    day = ""
-    for idx, bar in enumerate(bars):
-        if not isinstance(bar, dict):
-            continue
-        stamp = bar.get("date")
-        minute = _bar_minute_of_day(stamp)
-        bar_window = _session_window(stamp, extended_hours=False)
-        if minute is None or bar_window is None:
-            continue
-        if bar_window[0] <= minute < bar_window[1]:
-            last_regular, window, day = idx, bar_window, str(stamp)[:10]
-    if last_regular is None or window is None:
-        return None
+    last_regular, window, day = found
 
     open_minute, close_minute = window
     tail_close = close_minute + _AFTER_HOURS_MINUTES
@@ -1206,6 +1218,143 @@ def after_hours_series(
         "regular_share": round(regular_share, 4),
         "span_to": round(span_to, 4),
     }
+
+
+# ── Detail-screen after-hours tail (stock / ETF / index proxy / commodity ETF) ──────
+
+
+def after_hours_bars(bars: Any) -> Optional[Dict[str, Any]]:
+    """The LAST regular session's own after-hours bars, for the detail 1D chart's gray
+    tail (owner, 2026-12-08: "Gray after-hours tail").
+
+    ``bars`` is `fetch_extended_bars` output. Returns
+    ``{"session_date": "YYYY-MM-DD", "bars": [row, ...]}`` — real 5-minute rows of that
+    session's day from its bell (16:00; a half-day's 13:00) up to, not including, the
+    after-hours close four hours later, oldest first, one row per stamp — or None when
+    there is no regular bar to hang them on or nothing traded after it.
+
+    Unlike `after_hours_series` (the Holdings sparkline, which spreads its points evenly
+    and so needs a clock grid), the detail chart places every bar by its own time, so
+    the rows go out as traded: no forward-filled slots, which would feed the indicators
+    and the scrub readout with trades that never happened.
+
+    Only that session's day: before the open the window also holds today's pre-market,
+    and those bars are left out (the Holdings rule — before the open the chart keeps
+    "yesterday's after-hours"; the ☀ line carries the pre-market move). The bound is
+    `latest_extended_print`'s, so in after-hours the tail's last bar IS the printed one.
+    """
+    found = _last_regular_bar(bars)
+    if found is None:
+        return None
+    last_regular, window, day = found
+    bell = window[1]
+    tail_close = bell + _AFTER_HOURS_MINUTES
+    by_stamp: Dict[str, Dict[str, Any]] = {}
+    for bar in bars[last_regular + 1:]:
+        if not isinstance(bar, dict):
+            continue
+        stamp = bar.get("date")
+        if not isinstance(stamp, str) or stamp[:10] != day:
+            continue  # a later day's pre-market: not this session's tail
+        minute = _bar_minute_of_day(stamp)
+        close = _finite_or_none(bar.get("close"))
+        if minute is None or close is None or close <= 0:
+            continue
+        if not bell <= minute < tail_close:
+            continue
+        # Re-checked here although `_normalize_prices` already ran: this list leaves the
+        # process as JSON, and one NaN token fails the whole iOS decode.
+        by_stamp[stamp] = {
+            "date": stamp,
+            "open": _positive_or_none(bar.get("open")),
+            "high": _positive_or_none(bar.get("high")),
+            "low": _positive_or_none(bar.get("low")),
+            "close": close,
+            "volume": _volume_or_none(bar.get("volume")),
+        }
+    if not by_stamp:
+        return None
+    return {"session_date": day, "bars": [by_stamp[k] for k in sorted(by_stamp)]}
+
+
+#: The detail chart's 1D intervals → the bucket the 5-minute tail is folded into. The
+#: tail is read once at 5 minutes and never finer: a 1-minute chart gets 5-minute bars
+#: rather than a second, five-times-larger FMP read.
+INTRADAY_INTERVAL_MINUTES: Dict[str, int] = {
+    "1min": 5,
+    "5min": 5,
+    "15min": 15,
+    "30min": 30,
+    "1hour": 60,
+}
+
+
+def aggregate_intraday(bars: List[Dict[str, Any]], minutes: int) -> List[Dict[str, Any]]:
+    """Fold 5-minute rows into ``minutes``-wide OHLCV buckets, oldest first.
+
+    A bucket starts on the clock (``⌊minute / n⌋ · n``), which for 15, 30 and 60 minutes
+    is also the 16:00 and 13:00 bells, and is stamped at its start as FMP stamps its own
+    bars. open = the first row's open (unknown stays unknown, never borrowed from a later
+    row); close = the last row's close; volume = the sum of the known volumes (None when
+    none is known); high / low = the extreme of the known highs / lows AND every close —
+    a close can never lie outside its bar, so this is never wider than the truth, and it
+    is None only when no row knew one. ``minutes <= 5`` returns the rows unchanged (copied).
+    Rows without a parseable intraday stamp or a finite positive close are skipped.
+    """
+    if minutes <= 0:
+        raise ValueError(f"aggregate_intraday: minutes must be positive, got {minutes}")
+    rows = sorted(
+        (b for b in bars if isinstance(b, dict) and isinstance(b.get("date"), str)),
+        key=lambda b: b["date"],
+    )
+    if minutes <= 5:
+        return [dict(b) for b in rows]
+    buckets: Dict[str, Dict[str, Any]] = {}
+    # Per bucket: the closes, the known highs / lows. Resolved after the pass.
+    closes: Dict[str, List[float]] = {}
+    known_highs: Dict[str, List[float]] = {}
+    known_lows: Dict[str, List[float]] = {}
+    for bar in rows:
+        stamp = bar["date"]
+        minute = _bar_minute_of_day(stamp)
+        close = _finite_or_none(bar.get("close"))
+        if minute is None or close is None or close <= 0:
+            continue
+        start = (minute // minutes) * minutes
+        key = f"{stamp[:10]} {start // 60:02d}:{start % 60:02d}:00"
+        volume = _volume_or_none(bar.get("volume"))
+        agg = buckets.get(key)
+        if agg is None:
+            buckets[key] = {
+                "date": key,
+                "open": _positive_or_none(bar.get("open")),
+                "close": close,
+                "volume": volume,
+            }
+            closes[key], known_highs[key], known_lows[key] = [], [], []
+        else:
+            agg["close"] = close
+            if volume is not None:
+                agg["volume"] = volume if agg["volume"] is None else agg["volume"] + volume
+        closes[key].append(close)
+        high = _positive_or_none(bar.get("high"))
+        low = _positive_or_none(bar.get("low"))
+        if high is not None:
+            known_highs[key].append(high)
+        if low is not None:
+            known_lows[key].append(low)
+    out: List[Dict[str, Any]] = []
+    for key in sorted(buckets):
+        agg = buckets[key]
+        out.append({
+            "date": agg["date"],
+            "open": agg["open"],
+            "high": max(known_highs[key] + closes[key]) if known_highs[key] else None,
+            "low": min(known_lows[key] + closes[key]) if known_lows[key] else None,
+            "close": agg["close"],
+            "volume": agg["volume"],
+        })
+    return out
 
 
 def _filter_regular_hours(prices: List[Dict]) -> List[Dict]:

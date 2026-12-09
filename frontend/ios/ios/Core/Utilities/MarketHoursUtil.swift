@@ -33,7 +33,8 @@ enum MarketHoursUtil {
     ]
 
     /// Half-days: the market shuts at 13:00 ET, with no after-hours session.
-    private static let earlyCloses: Set<String> = [
+    /// `nonisolated` like `holidays`: `ChartSeries.build` (off the main actor) reads the bell.
+    nonisolated private static let earlyCloses: Set<String> = [
         "2025-07-03", "2025-11-28", "2025-12-24",
         "2026-11-27", "2026-12-24",
         "2027-11-26",
@@ -43,7 +44,7 @@ enum MarketHoursUtil {
 
     /// Whether `ymd` ("YYYY-MM-DD", ET) is a 13:00 early close. The set stays private;
     /// the chart asks this to narrow its session axis to the half-day bell.
-    static func isEarlyClose(_ ymd: String) -> Bool {
+    nonisolated static func isEarlyClose(_ ymd: String) -> Bool {
         earlyCloses.contains(ymd)
     }
 

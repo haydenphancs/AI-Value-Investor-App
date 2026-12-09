@@ -33,7 +33,9 @@ from app.api.error_response import (
     make_error_response,
     upstream_error_response,
 )
-from app.services.commodity_service import get_commodity_service
+from app.services.commodity_service import etf_ref_for, get_commodity_service
+from app.schemas.extended_hours import ExtendedHoursResponse
+from app.services.extended_hours_service import empty_extended_hours, get_extended_hours_service
 from app.schemas.commodity import (
     CommodityCoreResponse,
     CommodityDetailResponse,
@@ -270,6 +272,46 @@ async def get_commodity_chart(
             message=f"{type(e).__name__} building the {chart_range} commodity chart",
             details={"ticker": symbol, "step": "commodity_chart", "range": chart_range},
         )
+
+
+@router.get("/{symbol}/extended-hours", response_model=ExtendedHoursResponse)
+async def get_commodity_extended_hours(
+    symbol: str,
+    interval: str = Query("5min", pattern="^(1min|5min|15min|30min|1hour)$"),
+):
+    """Pre-market / after-hours of the listed fund a metal screen shows (GC → GLD, SI →
+    SLV, PL → PPLT, PA → PALL). A FRED daily series (CL, NG), a withdrawn root and an
+    unprofiled symbol answer empty without a read. ``symbol`` in the answer is the fund."""
+    symbol = symbol.upper().strip()
+    if len(symbol) > 3 and symbol.endswith("USD"):
+        symbol = symbol[:-3]
+    if not _COMMODITY_SYMBOL_RE.match(symbol):
+        return make_error_response(
+            ErrorCode.INVALID_INPUT,
+            status_code=422,
+            message=f"Invalid commodity symbol for extended hours: {symbol[:32]!r}",
+            user_message="That symbol isn't valid.",
+            details={"symbol": symbol[:32]},
+        )
+    fund = etf_ref_for(symbol)
+    if fund is None:
+        return empty_extended_hours(symbol)
+    try:
+        return await get_extended_hours_service().get(fund, interval=interval, stored_type="etf")
+    except HTTPException:
+        raise
+    except Exception as e:
+        if (resp := upstream_error_response(e, ticker=symbol, step="commodity_extended_hours")) is not None:
+            logger.warning(
+                "Commodity extended hours failed for %s (fund %s, upstream): %s: %s",
+                symbol, fund, type(e).__name__, e,
+            )
+            return resp
+        logger.error(
+            "Commodity extended hours failed for %s (fund %s, unexpected): %s: %s",
+            symbol, fund, type(e).__name__, e, exc_info=True,
+        )
+        return error_response_from_exception(e, ticker=symbol, step="commodity_extended_hours")
 
 
 @router.get("/{symbol}/core", response_model=CommodityCoreResponse)

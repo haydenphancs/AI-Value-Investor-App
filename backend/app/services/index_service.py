@@ -168,6 +168,17 @@ def _proxy_for(symbol: str) -> str:
     return (profile or {}).get("proxy_symbol") or symbol
 
 
+def profiled_proxy_symbol(symbol: str) -> Optional[str]:
+    """The proxy ETF behind a PROFILED index screen (^GSPC → SPY), or None.
+
+    Unlike `_proxy_for` there is no fall-back to the symbol itself: the after-hours line
+    (`extended_hours_service`) is decoration, so an unprofiled index answers "nothing"
+    without a read instead of failing loudly.
+    """
+    profile = _INDEX_PROFILES.get((symbol or "").upper())
+    return (profile or {}).get("proxy_symbol") or None
+
+
 # ── Per-section in-memory cache ──────────────────────────────────
 #
 # This service used to have NO in-memory tier for the assembled response at all: every

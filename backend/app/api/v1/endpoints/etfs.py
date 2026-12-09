@@ -31,6 +31,8 @@ from app.api.error_response import (
     upstream_error_response,
 )
 from app.services.etf_service import get_etf_service
+from app.schemas.extended_hours import ExtendedHoursResponse
+from app.services.extended_hours_service import get_extended_hours_service
 from app.schemas.etf import (
     ETFCoreResponse,
     ETFDetailResponse,
@@ -142,6 +144,40 @@ async def get_etf_chart(
             message=f"{type(e).__name__} building the {chart_range} ETF chart",
             details={"ticker": symbol, "step": "etf_chart", "range": chart_range},
         )
+
+
+@router.get("/{symbol}/extended-hours", response_model=ExtendedHoursResponse)
+async def get_etf_extended_hours(
+    symbol: str,
+    interval: str = Query("5min", pattern="^(1min|5min|15min|30min|1hour)$"),
+):
+    """Pre-market / after-hours for the ETF header's second line and 1D gray tail — see
+    `GET /stocks/{ticker}/extended-hours`. A failed FMP read is a typed error body."""
+    symbol = symbol.upper().strip()
+    if not _ETF_SYMBOL_RE.match(symbol):
+        return make_error_response(
+            ErrorCode.INVALID_INPUT,
+            status_code=422,
+            message=f"Invalid ETF symbol for extended hours: {symbol[:32]!r}",
+            user_message="That symbol isn't valid.",
+            details={"symbol": symbol[:32]},
+        )
+    try:
+        return await get_extended_hours_service().get(symbol, interval=interval, stored_type="etf")
+    except HTTPException:
+        raise
+    except Exception as e:
+        if (resp := upstream_error_response(e, ticker=symbol, step="etf_extended_hours")) is not None:
+            logger.warning(
+                "ETF extended hours failed for %s (upstream): %s: %s",
+                symbol, type(e).__name__, e,
+            )
+            return resp
+        logger.error(
+            "ETF extended hours failed for %s (unexpected): %s: %s",
+            symbol, type(e).__name__, e, exc_info=True,
+        )
+        return error_response_from_exception(e, ticker=symbol, step="etf_extended_hours")
 
 
 @router.get("/{symbol}/core", response_model=ETFCoreResponse)

@@ -386,6 +386,8 @@ protocol CommodityHeaderRenderable {
     var symbol: String { get }
     var name: String { get }
     var formattedPrice: String { get }
+    /// The price the header shows, unformatted — the after-hours line measures its move from it.
+    var currentPrice: Double { get }
     var formattedChange: String { get }
     var formattedChangePercent: String { get }
     var isPositive: Bool { get }

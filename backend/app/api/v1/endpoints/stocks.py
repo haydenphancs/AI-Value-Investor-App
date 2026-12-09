@@ -47,6 +47,8 @@ from app.services.stock_search_service import (  # noqa: F401 — re-exported, s
 )
 from app.schemas.stock_overview import StockOverviewResponse, StockOverviewCoreResponse
 from app.schemas.chart_history import ChartHistoryResponse, ChartPricesResponse
+from app.schemas.extended_hours import ExtendedHoursResponse
+from app.services.extended_hours_service import get_extended_hours_service
 from app.api.chart_history_http import (
     BEFORE_MAX_LENGTH,
     FMP_HISTORY_INTERVAL_PATTERN,
@@ -883,6 +885,25 @@ async def get_stock_quote(ticker: str):
         return _detail_error_response(e, ticker=ticker, step="quote")
 
 
+@router.get("/{ticker}/extended-hours", response_model=ExtendedHoursResponse)
+async def get_stock_extended_hours(
+    ticker: str,
+    interval: str = Query("5min", pattern="^(1min|5min|15min|30min|1hour)$"),
+):
+    """Pre-market / after-hours for the detail header's second line and the 1D chart's gray
+    tail (owner, 2026-12-08). `extended_hours_service` owns the rules: an empty answer (200)
+    in the regular session, for a coin and whenever nothing traded after the bell; a failed
+    FMP read is a typed error, never an empty answer. ``interval`` is the 1D chart's — the
+    tail is folded into it, never finer than 5 minutes."""
+    ticker = _validate_ticker(ticker)
+    try:
+        return await get_extended_hours_service().get(ticker, interval=interval)
+    except HTTPException:
+        raise
+    except Exception as e:
+        return _detail_error_response(e, ticker=ticker, step="extended_hours")
+
+
 @router.get("/{ticker}/fundamentals")
 async def get_stock_fundamentals(ticker: str, _fanout: None = MarketFanoutRateLimit):
     """Get key financial metrics and ratios from FMP."""
@@ -1226,6 +1247,7 @@ _DETAIL_SECTION_NAMES: Dict[str, str] = {
     "chart-events": "chart events",
     "technical_analysis": "technical analysis",
     "technical_analysis_detail": "technical analysis",
+    "extended_hours": "after-hours prices",
 }
 
 

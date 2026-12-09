@@ -478,6 +478,19 @@ def _ref_of(symbol: str) -> str:
     return meta.get("ref") or _resolve_fmp_symbol(symbol)
 
 
+def etf_ref_for(symbol: str) -> Optional[str]:
+    """The listed fund behind an ETF-sourced commodity screen (GC → GLD), or None.
+
+    None for a FRED daily series (CL, NG: no intraday at all), a withdrawn root and an
+    unprofiled symbol — the after-hours line (`extended_hours_service`) reads nothing for
+    those, rather than guessing at an instrument the screen does not show.
+    """
+    meta = _get_meta(symbol)
+    if not meta or meta.get("source") != _COMMODITY_SOURCE_ETF:
+        return None
+    return meta.get("ref") or None
+
+
 
 def _normalized_published_at(article: Dict[str, Any]) -> str:
     """FMP's publishedDate as a true UTC instant, falling back to the raw string.

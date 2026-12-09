@@ -219,6 +219,19 @@ enum TradingDayHelper {
         /// chart on the 390-minute bell, so the 04:00–09:29 prints piled up on the
         /// left edge under the `max(0, …)` clamp (TestFlight, build 1.0 (8)).
         static let extended = SessionWindow(openMinute: 4 * 60, closeMinute: 20 * 60)
+        /// The regular session plus its gray after-hours tail: 09:30 – 20:00 ET (owner,
+        /// 2026-12-08: "Gray after-hours tail"). No pre-market — the tail is the after-hours
+        /// trading that FOLLOWS the bell. Chosen by `TickerChartView` only while the tail is in
+        /// the series; the gear's Extended Hours view keeps `.extended`.
+        static let afterHoursTail = SessionWindow(openMinute: 9 * 60 + 30, closeMinute: 20 * 60)
+        /// The same on an early-close day: the 13:00 bell, after-hours to 17:00 ET.
+        static let afterHoursTailHalfDay = SessionWindow(openMinute: 9 * 60 + 30, closeMinute: 17 * 60)
+    }
+
+    /// The tail window for a session, and where its bell sits on it (a share of the width):
+    /// 16:00 on a full day, 13:00 on a half-day.
+    static func afterHoursTailWindow(earlyClose: Bool) -> (window: SessionWindow, bellMinute: Int) {
+        earlyClose ? (.afterHoursTailHalfDay, 13 * 60) : (.afterHoursTail, 16 * 60)
     }
 
     /// The session an asset class trades in with Extended Hours OFF. Agrees with the

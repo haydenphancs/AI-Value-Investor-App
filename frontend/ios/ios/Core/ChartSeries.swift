@@ -51,7 +51,9 @@ nonisolated struct ChartSeries: Sendable {
     let low: [Double?]
     let close: [Double]
     let volume: [Double?]
-    /// Pre/after-hours bar (intraday only) — same rule as `StockPricePoint.isExtendedHours`.
+    /// Pre/after-hours bar (intraday only): before 09:30 or at/after the bell — 16:00 ET, or
+    /// 13:00 on a half-day (`MarketHoursUtil.isEarlyClose`, judged from the bar's OWN date), so
+    /// a half-day's 13:00-17:00 after-hours bars are never drawn as session bars.
     let isExtended: [Bool]
     /// ET minute of day for intraday bars, -1 for daily and coarser.
     let minuteOfDay: [Int]
@@ -132,6 +134,9 @@ nonisolated struct ChartSeries: Sendable {
         var isExtended = [Bool](); isExtended.reserveCapacity(total)
         var minuteOfDay = [Int](); minuteOfDay.reserveCapacity(total)
 
+        // The bell per day, looked up once per DAY (consecutive bars share it).
+        var bellDay: Substring = ""
+        var bellMinute = 16 * 60
         func append(_ p: StockPricePoint) {
             dates.append(p.date)
             // A non-positive or non-finite open/high/low is a missing field, never a price.
@@ -142,7 +147,14 @@ nonisolated struct ChartSeries: Sendable {
             volume.append(p.volume.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil })
             let minute = minuteOfDayET(p.date)
             minuteOfDay.append(minute)
-            isExtended.append(minute >= 0 && (minute < 570 || minute >= 960))
+            if minute >= 0 {
+                let day = p.date.prefix(10)
+                if day != bellDay {
+                    bellDay = day
+                    bellMinute = MarketHoursUtil.isEarlyClose(String(day)) ? 13 * 60 : 16 * 60
+                }
+            }
+            isExtended.append(minute >= 0 && (minute < 570 || minute >= bellMinute))
         }
         for p in older { append(p) }
         for p in payload { append(p) }

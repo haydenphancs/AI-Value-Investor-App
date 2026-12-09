@@ -34,7 +34,9 @@ from app.api.error_response import (
     make_error_response,
     upstream_error_response,
 )
-from app.services.index_service import get_index_service
+from app.services.index_service import get_index_service, profiled_proxy_symbol
+from app.schemas.extended_hours import ExtendedHoursResponse
+from app.services.extended_hours_service import empty_extended_hours, get_extended_hours_service
 from app.schemas.index import (
     IndexCoreResponse,
     IndexDetailResponse,
@@ -258,6 +260,46 @@ async def get_index_chart(
             message=f"{type(e).__name__} building the {chart_range} index chart",
             details={"ticker": symbol, "step": "index_chart", "range": chart_range},
         )
+
+
+@router.get("/{symbol}/extended-hours", response_model=ExtendedHoursResponse)
+async def get_index_extended_hours(
+    symbol: str,
+    interval: str = Query("5min", pattern="^(1min|5min|15min|30min|1hour)$"),
+):
+    """Pre-market / after-hours of the PROXY ETF this screen shows (^GSPC → SPY, ^IXIC →
+    ONEQ, ^DJI → DIA): the header's big number is that fund's price, so its after-hours
+    trades are the honest second line. An unprofiled index answers empty without a read.
+    ``symbol`` in the answer is the proxy actually read."""
+    raw_symbol = symbol
+    symbol = _normalize_index_symbol(symbol)
+    if not _INDEX_SYMBOL_RE.match(symbol):
+        return make_error_response(
+            ErrorCode.INVALID_INPUT,
+            status_code=422,
+            message=f"Invalid index symbol for extended hours: {raw_symbol[:32]!r}",
+            user_message="That symbol isn't valid.",
+            details={"symbol": raw_symbol[:32]},
+        )
+    proxy = profiled_proxy_symbol(symbol)
+    if proxy is None:
+        return empty_extended_hours(symbol)
+    try:
+        return await get_extended_hours_service().get(proxy, interval=interval, stored_type="etf")
+    except HTTPException:
+        raise
+    except Exception as e:
+        if (resp := upstream_error_response(e, ticker=symbol, step="index_extended_hours")) is not None:
+            logger.warning(
+                "Index extended hours failed for %s (proxy %s, upstream): %s: %s",
+                symbol, proxy, type(e).__name__, e,
+            )
+            return resp
+        logger.error(
+            "Index extended hours failed for %s (proxy %s, unexpected): %s: %s",
+            symbol, proxy, type(e).__name__, e, exc_info=True,
+        )
+        return error_response_from_exception(e, ticker=symbol, step="index_extended_hours")
 
 
 @router.get("/{symbol}/core", response_model=IndexCoreResponse)

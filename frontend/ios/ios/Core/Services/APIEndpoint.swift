@@ -331,6 +331,12 @@ enum APIEndpoint: Sendable {
     /// a screen opening on a remembered 3M+ (or a pill tapped during the cold first load)
     /// waited 2-5 s for the whole detail to draw a chart this answers in ~0.1-0.7 s.
     case getAssetChart(asset: ChartHistoryAsset, symbol: String, range: String, interval: String?)
+    /// The newest pre-market / after-hours print and the last session's after-hours bars,
+    /// for the detail header's second line and the 1D chart's gray tail (2026-12-08):
+    /// `GET /{stocks|etfs|indices|commodities}/{symbol}/extended-hours?interval=`. Never
+    /// `.crypto` (a coin has no extended session; the backend would answer empty anyway).
+    /// `interval` is the 1D chart's; the tail is never finer than 5 minutes.
+    case getExtendedHours(asset: ChartHistoryAsset, symbol: String, interval: String)
 
     // MARK: - Watchlist
     case getWatchlist
@@ -701,6 +707,8 @@ enum APIEndpoint: Sendable {
             return "/api/v1/\(asset.rawValue)/\(symbol)/chart/history"
         case .getAssetChart(let asset, let symbol, _, _):
             return "/api/v1/\(asset.rawValue)/\(symbol)/chart"
+        case .getExtendedHours(let asset, let symbol, _):
+            return "/api/v1/\(asset.rawValue)/\(symbol)/extended-hours"
 
         // Watchlist
         case .getWatchlist:
@@ -1046,6 +1054,8 @@ enum APIEndpoint: Sendable {
             if let interval = interval { params["interval"] = interval }
             return params
 
+        case .getExtendedHours(_, _, let interval):
+            return ["interval": interval]
 
         case .getCommodityQuote(_, let range, let interval),
              .getETFQuote(_, let range, let interval),
@@ -1404,6 +1414,11 @@ enum APIEndpoint: Sendable {
         // strict at the router level (`get_current_user_id`), and the bars are the same
         // licensed price data as the detail payloads they extend.
         case .getChartHistory, .getAssetChart:
+            return .signInRequired
+
+        // The detail header's after-hours line and the 1D gray tail (2026-12-08): licensed
+        // FMP intraday bars behind the same router-level strict dependency — born gated.
+        case .getExtendedHours:
             return .signInRequired
 
         // Home, Updates, themes, and the research meta lists.

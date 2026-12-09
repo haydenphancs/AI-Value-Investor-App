@@ -147,7 +147,13 @@ struct IndexDetailView: View {
                             priceChangePercent: indexData.formattedChangePercent,
                             isPositive: indexData.isPositive,
                             marketStatus: indexData.marketStatus,
-                            changeKnown: indexData.changeKnown
+                            changeKnown: indexData.changeKnown,
+                            extendedMove: ExtendedHoursMove.make(
+                                snapshot: viewModel.extendedHours,
+                                regularPrice: indexData.currentPrice,
+                                changeKnown: indexData.changeKnown,
+                                isDelisted: false
+                            )
                         )
                         .padding(.top, AppSpacing.sm)
 
@@ -165,7 +171,8 @@ struct IndexDetailView: View {
                             history: viewModel.chartHistory.state,
                             onNeedOlderBars: { viewModel.loadOlderChartBars(userInitiated: $0) },
                             dataRange: viewModel.chartDataRange,
-                            dataInterval: viewModel.chartDataInterval
+                            dataInterval: viewModel.chartDataInterval,
+                            afterHoursTail: viewModel.extendedHours?.tail
                         )
                         .padding(.top, AppSpacing.lg)
                     } else if let errorMessage = viewModel.errorMessage {

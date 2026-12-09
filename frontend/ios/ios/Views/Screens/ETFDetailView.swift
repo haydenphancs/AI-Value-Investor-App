@@ -117,7 +117,13 @@ struct ETFDetailView: View {
                             priceChangePercent: etfData.formattedChangePercent,
                             isPositive: etfData.isPositive,
                             marketStatus: etfData.marketStatus,
-                            changeKnown: etfData.changeKnown
+                            changeKnown: etfData.changeKnown,
+                            extendedMove: ExtendedHoursMove.make(
+                                snapshot: viewModel.extendedHours,
+                                regularPrice: etfData.currentPrice,
+                                changeKnown: etfData.changeKnown,
+                                isDelisted: false
+                            )
                         )
                         .padding(.top, AppSpacing.sm)
 
@@ -134,7 +140,8 @@ struct ETFDetailView: View {
                             history: viewModel.chartHistory.state,
                             onNeedOlderBars: { viewModel.loadOlderChartBars(userInitiated: $0) },
                             dataRange: viewModel.chartDataRange,
-                            dataInterval: viewModel.chartDataInterval
+                            dataInterval: viewModel.chartDataInterval,
+                            afterHoursTail: viewModel.extendedHours?.tail
                         )
                         .padding(.top, AppSpacing.lg)
                     } else if let errorMessage = viewModel.errorMessage {

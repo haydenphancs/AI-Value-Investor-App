@@ -49,8 +49,19 @@ def _assert_no_extended(tile: MarketPulseItemResponse) -> None:
 
 
 def _live_extended_leg(svc: hds.HomeDashboardService) -> None:
-    """`_fresh_service` stubs the leg out (its tests pin call counts); put the real one back."""
+    """`_fresh_service` stubs the leg out (its tests pin call counts); put the real one back.
+
+    The Bitcoin tile is stubbed too: `_build_pulse` builds it in the same gather, and its
+    real path is CoinGecko (blocked by the hermetic guard). A canned tile keeps the strip
+    complete, so "no tile lost" is asserted against all six, and lets us check the crypto
+    tile never carries a chip."""
     del svc._pulse_extended_map
+
+    async def _btc_tile() -> MarketPulseItemResponse:
+        return MarketPulseItemResponse(symbol="BTCUSD", name="Bitcoin", type="crypto",
+                                       price=97_000.0, change_percent=1.2, spark=[])
+
+    svc._get_crypto_pulse_tile = _btc_tile  # type: ignore[method-assign]
 
 
 # ── 1. A print reaches its own tile, measured from the tile's price ────────────────────

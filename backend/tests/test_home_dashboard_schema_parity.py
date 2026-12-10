@@ -68,6 +68,11 @@ _ITEM_KEYS = {
     # session, as fractions of the tile width. Without these iOS spread N points
     # edge-to-edge and a 10:15 tile was pixel-identical to a closed day.
     "spark_from", "spark_to",
+    # The pre-market / after-hours chip and its gray tail (2026-12-10) — the Assets rows'
+    # own six fields (`tracking_service.extended_fields`). All Optional on iOS: the saved
+    # Home snapshot and an older backend omit them.
+    "extended_price", "extended_change_percent", "extended_session",
+    "extended_sparkline", "extended_regular_share", "extended_span_to",
     # The "Delisted" label (2026-11-13, `app/schemas/listing_status.py`): four Optional keys,
     # all null unless a Your Watchlist tile's delisting is confirmed. `MarketPulseItemDTO`
     # MUST decode them as Optional — a required key here blanks the whole dashboard.
@@ -387,6 +392,14 @@ def _fresh_service() -> tuple[HomeDashboardService, _FakeFMP]:
     fake = _FakeFMP()
     svc.fmp = fake  # type: ignore[assignment]
     svc.price = PriceFromFMPFake(svc.fmp)
+
+    # These PULSE tests pin call counts. Outside 09:30-16:00 ET the extended-hours leg reads
+    # this same fake's intraday bars, so the counts would depend on the wall clock. The leg
+    # is exercised clock-pinned in test_home_pulse_extended_hours.py.
+    async def _no_extended_prints() -> dict:
+        return {}
+
+    svc._pulse_extended_map = _no_extended_prints  # type: ignore[method-assign]
     return svc, fake
 
 

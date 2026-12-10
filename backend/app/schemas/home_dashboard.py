@@ -16,7 +16,7 @@ strings the views consume (price text, signed percent, green/red), mirroring
 how the mock repository built those strings.
 """
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import List, Literal, Optional
 
 from app.schemas.trillion_club import TrillionClubGroupResponse
@@ -56,6 +56,23 @@ class MarketPulseItemResponse(BaseModel):
     # loses nothing.
     spark_from: float = 0.0
     spark_to: float = 1.0
+    # The newest pre-market / after-hours print (`tracking_service.extended_fields`, the
+    # Assets rows' own rule), outside the regular session only, for the ETF tiles (never
+    # the crypto tile: it trades round the clock; never a Your Watchlist tile). `price`
+    # stays the regular-session price; `extended_change_percent` is the print's move FROM
+    # it. `extended_session` is "pre_market" | "after_hours". All three set together, or
+    # all None; older clients ignore them.
+    extended_price: Optional[float] = None
+    extended_change_percent: Optional[float] = None
+    extended_session: Optional[str] = None
+    # The after-hours trading of the session `spark` shows, drawn GRAY after the line —
+    # the Assets rows' tail (`schemas/tracking.py`). `extended_regular_share` is the
+    # regular session's share of the open→end-of-after-hours axis (≈ 0.619) and the tail
+    # ends at `extended_span_to`. All three or none ([] / None / None), and only beside a
+    # print (`extended_change_percent` set). `spark_from` / `spark_to` keep their meaning.
+    extended_sparkline: List[float] = Field(default_factory=list)
+    extended_regular_share: Optional[float] = None
+    extended_span_to: Optional[float] = None
     # The "Delisted" label (`app/schemas/listing_status.py`), set only on a Your Watchlist
     # tile: all four together for a CONFIRMED delisting, else all None (every Market Pulse
     # index tile is None). Optional and last — a required key here would blank the whole

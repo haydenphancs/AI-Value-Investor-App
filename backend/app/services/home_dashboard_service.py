@@ -101,6 +101,7 @@ from app.schemas.themes_detail import (
 )
 from app.services.price_service import _UNIVERSE_TTL as _PRICE_UNIVERSE_TTL_SECONDS, price_source
 from app.services.listing_status_service import get_delisted_many
+from app.services.tracking_service import extended_fields, get_extended_prints
 from app.services.market_movers_service import (
     _UNIVERSE_TTL as _MOVERS_UNIVERSE_TTL_SECONDS,
     get_market_movers_service,
@@ -220,6 +221,10 @@ _CACHE_DEGRADED_TTL_SECONDS = 45
 # (30s httpx read timeout + retries) blew past the iOS 30s URLSession ceiling and
 # turned the WHOLE Home screen into an error banner.
 _PULSE_BUILD_TIMEOUT_SECONDS = 6
+# Ceiling on the pulse's pre-market / after-hours read (`_pulse_extended_map`). It runs in
+# the build's first gather, beside the quote and the sparklines, so it never adds to the
+# 6 s guard serially; at the ceiling the tiles ship without a chip — never without a tile.
+_PULSE_EXTENDED_TIMEOUT_SECONDS = 3
 # Ceiling on serving a STALE strip from the guard's degraded paths. Unlike the
 # scanners (a 20-min ranked list, where "any age" is fine), the pulse is live
 # PRICES rendered under a freshly-computed "Markets Open" header with a green
@@ -2019,6 +2024,36 @@ class HomeDashboardService:
             )
         return quote_map
 
+    async def _pulse_extended_map(self) -> Dict[str, Dict[str, Any]]:
+        """The newest pre-market / after-hours print per ETF tile, keyed by upper-cased
+        symbol. NEVER raises.
+
+        The Assets rows' own read (`tracking_service.get_extended_prints`) and its cache,
+        so a symbol held on the Assets tab and shown here costs ONE FMP read per session
+        phase, shared. 0 calls in the regular session; at most one per ETF a minute in
+        pre-market / after-hours and one per 15 min when closed. The crypto tile is never
+        asked (it trades round the clock). A failure or a read past
+        `_PULSE_EXTENDED_TIMEOUT_SECONDS` costs every tile its chip, never the tile.
+        """
+        symbols = [cfg["symbol"] for cfg in _PULSE_SYMBOLS]
+        try:
+            prints = await asyncio.wait_for(
+                get_extended_prints(
+                    self.fmp, symbols,
+                    {cfg["symbol"]: cfg.get("type", "") for cfg in _PULSE_SYMBOLS},
+                    now=_pulse_now(),
+                ),
+                timeout=_PULSE_EXTENDED_TIMEOUT_SECONDS,
+            )
+        except Exception as e:
+            logger.warning(
+                "[HomePulse] extended-hours read failed (%s: %s) — tiles ship without a "
+                "pre-market / after-hours chip",
+                type(e).__name__, e,
+            )
+            return {}
+        return {str(sym).upper(): found for sym, found in (prints or {}).items() if found}
+
     async def _build_pulse(self) -> List[MarketPulseItemResponse]:
         # ONE gather for every independent upstream read: the batch quote, the five
         # intraday sparklines and the crypto tile. The sparklines used to start only
@@ -2040,9 +2075,21 @@ class HomeDashboardService:
                 for cfg in _PULSE_SYMBOLS
             ],
             self._get_crypto_pulse_tile(),
+            self._pulse_extended_map(),
             return_exceptions=True,
         )
         quote_res, spark_results, crypto_res = gathered[0], gathered[1:1 + n], gathered[1 + n]
+        extended_res = gathered[2 + n]
+        if isinstance(extended_res, BaseException):
+            # `_pulse_extended_map` never raises; this is a cancelled child (or a patched one).
+            logger.warning(
+                "[HomePulse] extended-hours read did not finish (%s: %s) — tiles ship "
+                "without a pre-market / after-hours chip",
+                type(extended_res).__name__, extended_res,
+            )
+            extended_map: Dict[str, Dict[str, Any]] = {}
+        else:
+            extended_map = extended_res or {}
         if isinstance(quote_res, BaseException):
             # `_pulse_quote_map` never raises; this is a cancelled child (or a patched one).
             logger.warning(
@@ -2068,7 +2115,10 @@ class HomeDashboardService:
 
         results = await asyncio.gather(
             *[
-                self._fetch_pulse_item(cfg, quote_map.get(cfg["symbol"].upper()), spark=spark)
+                self._fetch_pulse_item(
+                    cfg, quote_map.get(cfg["symbol"].upper()), spark=spark,
+                    extended=extended_map.get(cfg["symbol"].upper()),
+                )
                 for cfg, spark in zip(_PULSE_SYMBOLS, sparks)
             ],
             return_exceptions=True,
@@ -2922,8 +2972,14 @@ class HomeDashboardService:
         quote: Optional[Dict[str, Any]] = None,
         *,
         spark: Optional[Tuple[List[float], float, float]] = None,
+        extended: Optional[Dict[str, Any]] = None,
     ) -> Optional[MarketPulseItemResponse]:
         """Build one tile from a pre-fetched quote + an intraday sparkline.
+
+        `extended` is this tile's `get_extended_prints` entry (`_pulse_extended_map`), or
+        None: the pre-market / after-hours chip and gray tail, measured by the Assets rows'
+        own rule (`extended_fields`) from this tile's regular price and drawn only beside a
+        MEASURED day change (never a chip next to a "—").
 
         `quote` comes from the single `batch-quote` request in `_build_pulse`. When it
         is None (batch failed, or this symbol was missing from the response) the tile
@@ -3026,6 +3082,7 @@ class HomeDashboardService:
             spark=spark_series,
             spark_from=spark_from,
             spark_to=spark_to,
+            **extended_fields(extended if change_known else None, price_f, spark_series),
         )
 
     async def _fetch_sparkline(
@@ -3290,6 +3347,12 @@ def _finite_series(values: Any) -> List[float]:
         return []
     out = [_finite_float(v) for v in values]
     return [v for v in out if v is not None] if all(v is not None for v in out) else []
+
+
+def _pulse_now() -> datetime:
+    """New York's clock for the pulse's extended-hours read, from the module's own
+    `time.time()` so a test that pins `time` pins this too."""
+    return datetime.fromtimestamp(time.time(), _ET_ZONE)
 
 
 def _theme_insights_now() -> datetime:

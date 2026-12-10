@@ -77,7 +77,12 @@ struct MarketPulseCard: View {
                         // Bitcoin and the S&P fill different fractions at the same
                         // instant — their sessions are 00:00-24:00 and 09:30-16:00.
                         spanFrom: item.sparkFrom,
-                        spanTo: item.sparkTo
+                        spanTo: item.sparkTo,
+                        // After the bell the session's after-hours trading continues the
+                        // line in gray — the Assets rows' tail (owner, 2026-12-10: "just
+                        // like how we did for the assets portfolio"). Never for Bitcoin:
+                        // it has no extended session, so the backend sends no tail.
+                        tail: afterHoursTail
                     )
                     .frame(height: 22)
                 }
@@ -85,12 +90,20 @@ struct MarketPulseCard: View {
                 // Had NO line limit at all, so it wrapped instead of truncating and grew
                 // the tile vertically rather than clipping — a different symptom of the
                 // same 68pt squeeze. None for a delisted tile: it has no day change.
+                //
+                // The day change sits on the RIGHT and the pre-market / after-hours chip
+                // just LEFT of it, on the same line — the Assets rows' layout (`AssetRow`),
+                // so the tile is no taller. The line FILLS the tile, trailing.
                 if !item.isDelisted {
-                    Text(item.changeText)
-                        .font(AppTypography.dataSmall)
-                        .foregroundColor(changeColor)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                    HStack(spacing: 0) {
+                        extendedMoveChip
+                        Text(item.changeText)
+                            .font(AppTypography.dataSmall)
+                            .foregroundColor(changeColor)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
             // `minWidth: 88` is a FLOOR, never a hard width: the strip is a horizontal
@@ -122,6 +135,66 @@ struct MarketPulseCard: View {
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
+        // The chip is read whether or not it found room on screen.
+        .accessibilityValue(extendedAccessibilityValue)
+    }
+
+    /// The pre-market / after-hours move this tile shows NOW, or nil — `AssetRow`'s rule.
+    ///
+    /// The backend sends a print only outside the regular session, but a saved Home
+    /// snapshot (`HomeDashboardSnapshotStore`, up to 96 h old) can still paint this
+    /// morning's pre-market print after the bell — so the bell decides here too, on New
+    /// York's clock (owner rule 2026-10-29, "ET for markets"), never the phone's.
+    private var extendedMove: (session: ExtendedSession, percent: Double)? {
+        guard !item.isDelisted, item.changeKnown,
+              let session = item.extendedSession,
+              let percent = item.extendedChangePercent, percent.isFinite else { return nil }
+        if case .open? = MarketHoursUtil.liveSessionStatus() { return nil }
+        return (session, percent)
+    }
+
+    /// `☾ +0.08%` (after hours) or `☀ -0.35%` (pre-market), left of the day change.
+    ///
+    /// Shown WHOLE or not at all: when it does not fit beside the day change (two
+    /// double-digit moves, a large text size), `ViewThatFits` falls back to the zero-size
+    /// view instead of squeezing a number into "…". `.layoutPriority(-1)` lets the day
+    /// change take its full width first.
+    ///
+    /// ⚠️ `idealWidth: 0` is what keeps it from WIDENING the strip. `EqualWidthHStack`
+    /// sizes every tile from the widest tile's IDEAL width, so a slot that reported the
+    /// chip's width would make every tile in the row wider instead of letting the chip
+    /// drop. At ideal size the slot is zero wide; placed in the real cell it takes what the
+    /// day change leaves, and the chip shows only if it fits there.
+    @ViewBuilder
+    private var extendedMoveChip: some View {
+        if let move = extendedMove {
+            ViewThatFits(in: .horizontal) {
+                PriceChangeLabel(
+                    changePercent: move.percent,
+                    leadingSymbol: move.session.symbolName,
+                    fontSize: 9
+                )
+                .padding(.trailing, AppSpacing.xs)
+                Color.clear.frame(width: 0, height: 0)
+            }
+            .frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity, alignment: .trailing)
+            .layoutPriority(-1)
+        }
+    }
+
+    /// The gray after-hours tail, outside New York's regular session only — the chip's own
+    /// clock rule, so a saved snapshot painted after the bell never draws yesterday's
+    /// after-hours over the new day's line, and only beside a chip.
+    private var afterHoursTail: SparklineTail? {
+        guard extendedMove != nil else { return nil }
+        return item.afterHoursTail
+    }
+
+    /// "After hours +0.08%" — VoiceOver hears the move whether or not the chip had room.
+    private var extendedAccessibilityValue: String {
+        guard let move = extendedMove else { return "" }
+        let normalized = move.percent == 0 ? 0 : move.percent
+        return "\(move.session.spokenName) \(normalized >= 0 ? "+" : "")\(String(format: "%.2f", normalized))%"
     }
 
     /// The "Delisted" pill: `textSecondary` ink on the pill's own opaque surface (never
@@ -144,6 +217,42 @@ struct MarketPulseCard: View {
         ))
     }
     .padding()
+    .background(AppColors.background)
+}
+
+// Outside New York's regular session: the ☾ / ☀ chip sits left of the day change and the
+// line continues in gray. The third tile's two double-digit moves cannot both fit, so its
+// chip drops whole (the tile must NOT widen the row); Bitcoin never gets one. During the
+// regular session the chips correctly vanish (they follow New York's clock).
+#Preview("Extended hours") {
+    func tile(_ name: String, _ symbol: String, _ price: String, _ change: Double,
+              session: ExtendedSession?, extended: Double?) -> MarketPulseItem {
+        MarketPulseItem(
+            name: name, symbol: symbol, type: .etf,
+            priceText: price, changeText: String(format: "%+.2f%%", change),
+            isPositive: change >= 0,
+            spark: [100, 100.4, 99.8, 100.2, 100.9, 101.1, 100.8, 101.3],
+            previousClose: 100.2,
+            sparkFrom: 0, sparkTo: 1,
+            extendedSession: session,
+            extendedChangePercent: extended,
+            extendedSparkline: extended == nil ? [] : [101.3, 101.4, 101.2, 101.6],
+            extendedRegularShare: extended == nil ? nil : 0.619,
+            extendedSpanTo: extended == nil ? nil : 0.9
+        )
+    }
+    return ScrollView(.horizontal) {
+        EqualWidthHStack(spacing: 10) {
+            MarketPulseCard(item: tile("S&P 500 ETF", "SPY", "724.36", 0.45,
+                                       session: .afterHours, extended: 0.12))
+            MarketPulseCard(item: tile("Nasdaq ETF", "ONEQ", "94.86", -0.84,
+                                       session: .preMarket, extended: -0.35))
+            MarketPulseCard(item: tile("Russell 2000 ETF", "IWM", "250.10", -12.37,
+                                       session: .afterHours, extended: -10.25))
+            MarketPulseCard(item: MockHomeRepository.pulse[5])   // Bitcoin: never a chip
+        }
+        .padding()
+    }
     .background(AppColors.background)
 }
 

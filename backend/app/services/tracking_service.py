@@ -558,6 +558,118 @@ def _after_hours_tail(
     return [round(c, digits) for c in sampled], round(share, 4), round(span_to, 4)
 
 
+async def get_extended_prints(
+    fmp: FMPClient,
+    tickers: List[str],
+    asset_types: Optional[Dict[str, str]] = None,
+    *,
+    now: Optional[datetime] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """The newest pre-market / after-hours print per ticker: ``{ticker: {price, session}}``.
+
+    Outside the regular session only. The row's own price comes from the screener /
+    profile, which hold the regular-session price until the next bell (the screener
+    still reports Friday's close at 07:00 Monday), so this is the one place an
+    extended-hours price reaches the Assets tab — read from the licensed
+    `extended=true` 5-minute bars (`chart_helper.fetch_extended_bars`).
+
+    During the regular session this returns ``{}`` WITHOUT an FMP call: the live
+    price already is the latest trade. Overnight and at weekends the last
+    after-hours print stays until pre-market starts at 04:00 ET (owner decision
+    2026-10-30), held for `EXTENDED_PRINT_CLOSED_TTL`.
+
+    ``asset_types`` maps ticker → the STORED ``asset_type`` column, a hint only, as
+    in `_get_all_sparklines`. A row that cannot have a print (`_has_extended_session`)
+    costs no call. A failed read logs and costs that row its print, nothing more,
+    and is not cached, so the next build retries it. ``now`` is injectable for tests;
+    the feed build passes none.
+
+    Module-level (not a method) so Home's Market Pulse (`home_dashboard_service`) reads the
+    SAME cache with its own client: one FMP read per (ticker, session) serves both.
+    """
+    asset_types = asset_types or {}
+    if now is None:
+        now = datetime.now(ET)
+    phase = session_phase(now)
+    if phase == SESSION_REGULAR:
+        return {}
+    tag = f"{last_regular_session(now).isoformat()}:{phase}"
+    ttl = EXTENDED_PRINT_CLOSED_TTL if phase == SESSION_CLOSED else EXTENDED_PRINT_TTL
+    gate = asyncio.Semaphore(_PER_TICKER_FANOUT_CONCURRENCY)
+
+    async def _fetch_one(ticker: str) -> Tuple[str, Optional[Dict[str, Any]]]:
+        if not _has_extended_session(ticker, asset_types.get(ticker)):
+            return ticker, None
+        hit, held = _extended_cache_get(ticker, tag, ttl)
+        if hit:
+            return ticker, held
+        async with gate:
+            try:
+                bars = await fetch_extended_bars(fmp, ticker, now=now)
+            except Exception as exc:
+                logger.warning(
+                    "Extended-hours print for %s failed: %s: %s",
+                    ticker, type(exc).__name__, exc,
+                )
+                return ticker, None
+        found = latest_extended_print(bars)
+        # The same bars also hold the session's after-hours trading: the Holdings
+        # sparkline's gray tail (`chart_helper.after_hours_series`), at no extra call.
+        # Cached WITH the print, so the two always describe the same read.
+        tail = after_hours_series(bars) if found is not None else None
+        if tail is not None:
+            found = {**found, "after_hours": tail}
+        _extended_cache_set(ticker, tag, found)
+        return ticker, found
+
+    results = await asyncio.gather(*[_fetch_one(t) for t in tickers])
+    return {t: found for t, found in results if found}
+
+
+def extended_fields(
+    ext: Optional[Dict[str, Any]], price: Optional[float], sparkline: List[float]
+) -> Dict[str, Any]:
+    """The six ``extended_*`` wire fields for one row, from its `get_extended_prints` entry.
+
+    Shared by the Assets rows and Home's Market Pulse tiles, so the two can never state a
+    different move for the same print. The move is measured from ``price`` — the
+    regular-session price on screen (the screener holds the close until the next bell) —
+    so the chip and the number beside it agree. Print, move and session: all three or none
+    (a print with nothing to measure it from has no move to show). The gray after-hours
+    tail (`_after_hours_tail`) only beside a chip. Never raises; every value is finite.
+    """
+    ext = ext if isinstance(ext, dict) else {}
+    ext_price = _finite_or_none(ext.get("price"))
+    price_f = _finite_or_none(price)
+    session = ext.get("session")
+    ext_change: Optional[float] = None
+    if (
+        ext_price is not None and ext_price > 0
+        and price_f is not None and price_f > 0
+        and session in ("pre_market", "after_hours")
+    ):
+        ext_change = _finite_or_none((ext_price - price_f) / price_f * 100.0)
+    if ext_change is None:
+        return {
+            "extended_price": None,
+            "extended_change_percent": None,
+            "extended_session": None,
+            "extended_sparkline": [],
+            "extended_regular_share": None,
+            "extended_span_to": None,
+        }
+    tail_closes, tail_share, tail_to = _after_hours_tail(ext.get("after_hours"), sparkline)
+    return {
+        "extended_price": round(ext_price, 2),
+        # `+ 0.0`: the same signed-zero guard as `change_percent`.
+        "extended_change_percent": round(ext_change, 2) + 0.0,
+        "extended_session": session,
+        "extended_sparkline": tail_closes,
+        "extended_regular_share": tail_share,
+        "extended_span_to": tail_to,
+    }
+
+
 # ── Market-wide earnings calendar (process-wide, Tier 1 only) ─────────
 #
 # `_get_earnings_alerts` used to download the WHOLE market's 15-day `earnings-calendar`
@@ -1341,17 +1453,10 @@ class TrackingService:
                 # regular-session price on screen (the screener holds the close until the
                 # next bell), so the chip and the number beside it agree. All three fields
                 # or none — a print with nothing to measure it from has no move to show.
-                ext = extended_map.get(ticker) or {}
-                ext_price = _finite_or_none(ext.get("price"))
-                ext_change: Optional[float] = None
-                if ext_price is not None and ext_price > 0 and price_f is not None and price_f > 0:
-                    ext_change = _finite_or_none((ext_price - price_f) / price_f * 100.0)
-                # The sparkline's gray after-hours tail — only beside a chip, so a row
-                # never draws extended trading it does not also state as a number.
-                tail_closes, tail_share, tail_to = (
-                    _after_hours_tail(ext.get("after_hours"), sparkline)
-                    if ext_change is not None else ([], None, None)
-                )
+                # The sparkline's gray after-hours tail rides only beside a chip
+                # (`extended_fields`), so a row never draws extended trading it does not
+                # also state as a number.
+                extended = extended_fields(extended_map.get(ticker), price_f, sparkline)
 
                 # Holding info — these columns live on watchlist_items and
                 # are populated by the Portfolio Insights config sheet. iOS
@@ -1390,19 +1495,7 @@ class TrackingService:
                         # RESOLVED, not the raw column: the 'Stock' default was published
                         # verbatim for every coin/ETF row (see home_dashboard_service).
                         asset_type=resolve_asset_class(ticker, item.get("asset_type")),
-                        extended_price=(
-                            round(ext_price, 2) if ext_change is not None else None
-                        ),
-                        # `+ 0.0`: the same signed-zero guard as `change_percent`.
-                        extended_change_percent=(
-                            round(ext_change, 2) + 0.0 if ext_change is not None else None
-                        ),
-                        extended_session=(
-                            ext.get("session") if ext_change is not None else None
-                        ),
-                        extended_sparkline=tail_closes,
-                        extended_regular_share=tail_share,
-                        extended_span_to=tail_to,
+                        **extended,
                         # The STAR date (`watchlist_items.added_at`, never rewritten), the
                         # Holdings "Date Added" sort key. Never raises: an unreadable value
                         # is None + a WARNING, never this row's `except` below.
@@ -1725,62 +1818,10 @@ class TrackingService:
         *,
         now: Optional[datetime] = None,
     ) -> Dict[str, Dict[str, Any]]:
-        """The newest pre-market / after-hours print per ticker: ``{ticker: {price, session}}``.
-
-        Outside the regular session only. The row's own price comes from the screener /
-        profile, which hold the regular-session price until the next bell (the screener
-        still reports Friday's close at 07:00 Monday), so this is the one place an
-        extended-hours price reaches the Assets tab — read from the licensed
-        `extended=true` 5-minute bars (`chart_helper.fetch_extended_bars`).
-
-        During the regular session this returns ``{}`` WITHOUT an FMP call: the live
-        price already is the latest trade. Overnight and at weekends the last
-        after-hours print stays until pre-market starts at 04:00 ET (owner decision
-        2026-10-30), held for `EXTENDED_PRINT_CLOSED_TTL`.
-
-        ``asset_types`` maps ticker → the STORED ``asset_type`` column, a hint only, as
-        in `_get_all_sparklines`. A row that cannot have a print (`_has_extended_session`)
-        costs no call. A failed read logs and costs that row its print, nothing more,
-        and is not cached, so the next build retries it. ``now`` is injectable for tests;
-        the feed build passes none.
-        """
-        asset_types = asset_types or {}
-        if now is None:
-            now = datetime.now(ET)
-        phase = session_phase(now)
-        if phase == SESSION_REGULAR:
-            return {}
-        tag = f"{last_regular_session(now).isoformat()}:{phase}"
-        ttl = EXTENDED_PRINT_CLOSED_TTL if phase == SESSION_CLOSED else EXTENDED_PRINT_TTL
-        gate = asyncio.Semaphore(_PER_TICKER_FANOUT_CONCURRENCY)
-
-        async def _fetch_one(ticker: str) -> Tuple[str, Optional[Dict[str, Any]]]:
-            if not _has_extended_session(ticker, asset_types.get(ticker)):
-                return ticker, None
-            hit, held = _extended_cache_get(ticker, tag, ttl)
-            if hit:
-                return ticker, held
-            async with gate:
-                try:
-                    bars = await fetch_extended_bars(self.fmp, ticker, now=now)
-                except Exception as exc:
-                    logger.warning(
-                        "Extended-hours print for %s failed: %s: %s",
-                        ticker, type(exc).__name__, exc,
-                    )
-                    return ticker, None
-            found = latest_extended_print(bars)
-            # The same bars also hold the session's after-hours trading: the Holdings
-            # sparkline's gray tail (`chart_helper.after_hours_series`), at no extra call.
-            # Cached WITH the print, so the two always describe the same read.
-            tail = after_hours_series(bars) if found is not None else None
-            if tail is not None:
-                found = {**found, "after_hours": tail}
-            _extended_cache_set(ticker, tag, found)
-            return ticker, found
-
-        results = await asyncio.gather(*[_fetch_one(t) for t in tickers])
-        return {t: found for t, found in results if found}
+        """The newest pre-market / after-hours print per ticker — `get_extended_prints`
+        with this service's FMP client (the Assets feed's leg; Home's Market Pulse calls
+        the module function directly, sharing the one `_extended_cache`)."""
+        return await get_extended_prints(self.fmp, tickers, asset_types, now=now)
 
     # ── Earnings Alerts ─────────────────────────────────────────────
 

@@ -55,8 +55,31 @@ struct MarketPulseItem: Identifiable, Hashable {
     /// tile then shows a "Delisted" pill in place of its price, and no sparkline or change
     /// (owner decision 2026-11-13, D1). Only the Your Watchlist strip can hold one.
     let delisting: DelistedListing?
+    /// The newest pre-market / after-hours print's session and its move FROM the regular
+    /// price on the tile — the Assets rows' ☾ / ☀ chip (`AssetRow`). Both nil in the regular
+    /// session, for the Bitcoin tile (24/7), for a Your Watchlist tile, and from an older
+    /// backend. The card still gates on New York's clock (`MarketPulseCard.extendedMove`).
+    var extendedSession: ExtendedSession? = nil
+    var extendedChangePercent: Double? = nil
+    /// The gray after-hours tail's raw inputs (`TrackedAsset.extendedSparkline` & co.).
+    /// Stored raw, not as a `SparklineTail`: that type is only Equatable and this one is
+    /// Hashable. Read through `afterHoursTail`.
+    var extendedSparkline: [Double] = []
+    var extendedRegularShare: Double? = nil
+    var extendedSpanTo: Double? = nil
 
     var isDelisted: Bool { delisting != nil }
+
+    /// The drawable gray tail, or nil — the exact guards of `TrackedAsset.afterHoursTail`
+    /// (a tail the session line cannot hang off is dropped whole, never half-drawn).
+    var afterHoursTail: SparklineTail? {
+        let data = extendedSparkline.filter(\.isFinite)
+        guard !data.isEmpty,
+              let share = extendedRegularShare, share.isFinite,
+              let spanTo = extendedSpanTo, spanTo.isFinite,
+              share > 0, share < spanTo, spanTo <= 1 else { return nil }
+        return SparklineTail(data: data, regularShare: share, spanTo: spanTo)
+    }
 
     // Explicit init with defaults for the trailing fields so existing call sites
     // (the mock fixtures) keep compiling while the live repository supplies them.
@@ -65,8 +88,18 @@ struct MarketPulseItem: Identifiable, Hashable {
          spark: [Double], previousClose: Double? = nil,
          sparkFrom: Double = 0, sparkTo: Double = 1,
          changeKnown: Bool = true,
+         extendedSession: ExtendedSession? = nil,
+         extendedChangePercent: Double? = nil,
+         extendedSparkline: [Double] = [],
+         extendedRegularShare: Double? = nil,
+         extendedSpanTo: Double? = nil,
          delisting: DelistedListing? = nil) {
         self.delisting = delisting
+        self.extendedSession = extendedSession
+        self.extendedChangePercent = extendedChangePercent
+        self.extendedSparkline = extendedSparkline
+        self.extendedRegularShare = extendedRegularShare
+        self.extendedSpanTo = extendedSpanTo
         self.changeKnown = changeKnown
         self.name = name
         self.symbol = symbol
@@ -492,9 +525,25 @@ struct MarketPulseItemDTO: Decodable {
     let delistedDate: String?
     let delistedExchange: String?
     let lastTradeDate: String?
+    /// The pre-market / after-hours print and its gray tail (`MarketPulseItem.extended*`).
+    /// ⚠️ ALL Optional, for the same reason as `sparkFrom`: `HomeDashboardSnapshotStore`
+    /// re-decodes saved raw bytes (up to 96 h old) through this DTO, and an older backend
+    /// omits them — a non-Optional key would blank the WHOLE Home dashboard.
+    let extendedPrice: Double?
+    let extendedChangePercent: Double?
+    let extendedSession: String?
+    let extendedSparkline: [Double]?
+    let extendedRegularShare: Double?
+    let extendedSpanTo: Double?
 
     enum CodingKeys: String, CodingKey {
         case symbol, name, type, price, spark
+        case extendedPrice = "extended_price"
+        case extendedChangePercent = "extended_change_percent"
+        case extendedSession = "extended_session"
+        case extendedSparkline = "extended_sparkline"
+        case extendedRegularShare = "extended_regular_share"
+        case extendedSpanTo = "extended_span_to"
         case changePercent = "change_percent"
         case changeKnown = "change_known"
         case previousClose = "previous_close"

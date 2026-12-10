@@ -156,6 +156,14 @@ final class HomeRepository: HomeRepositoryProtocol {
             sparkFrom: tile.sparkFrom,
             sparkTo: tile.sparkTo,
             changeKnown: tile.changeKnown,
+            // Forwarded like every other field: today the backend sends none for a
+            // watchlist tile, but a rebuild that dropped them would silently lose the chip
+            // the day it does.
+            extendedSession: tile.extendedSession,
+            extendedChangePercent: tile.extendedChangePercent,
+            extendedSparkline: tile.extendedSparkline,
+            extendedRegularShare: tile.extendedRegularShare,
+            extendedSpanTo: tile.extendedSpanTo,
             // The ONLY Home strip that can hold a delisted symbol: dropping this here would
             // show its stale last close as a live price (the init defaults it to nil).
             delisting: tile.delisting
@@ -180,6 +188,13 @@ final class HomeRepository: HomeRepositoryProtocol {
         let change = dto.changePercent == 0 ? 0 : dto.changePercent
         // `?? true` — absent means the backend predates the flag, i.e. "measured".
         let changeKnown = dto.changeKnown ?? true
+        // The pre-market / after-hours chip: a known session AND a finite move, and only
+        // beside a MEASURED day change (a chip next to a "—" states a move from a number the
+        // tile does not have). The backend applies the same rule; this holds against any
+        // other producer. A tail rides only beside the chip, as on the Assets rows.
+        let extendedSession = dto.extendedSession.flatMap(ExtendedSession.init(rawValue:))
+        let extendedPercent = dto.extendedChangePercent.flatMap { $0.isFinite ? $0 : nil }
+        let showsExtended = changeKnown && extendedSession != nil && extendedPercent != nil
         return MarketPulseItem(
             name: dto.name,
             symbol: dto.symbol,
@@ -209,6 +224,12 @@ final class HomeRepository: HomeRepositoryProtocol {
             // a RED "—", i.e. a fabricated decline, which is the exact regression the
             // flag exists to prevent.
             changeKnown: changeKnown,
+            extendedSession: showsExtended ? extendedSession : nil,
+            // `== 0 ? 0`: the signed-zero collapse `change` gets above.
+            extendedChangePercent: showsExtended ? extendedPercent.map { $0 == 0 ? 0 : $0 } : nil,
+            extendedSparkline: showsExtended ? (dto.extendedSparkline ?? []).filter(\.isFinite) : [],
+            extendedRegularShare: showsExtended ? dto.extendedRegularShare : nil,
+            extendedSpanTo: showsExtended ? dto.extendedSpanTo : nil,
             // A confirmed delisting (all four keys set together by the backend), through the
             // one wire rule. Absent / null → nil → the tile renders as it always has.
             delisting: DelistedListing.from(status: dto.listingStatus, delistedDate: dto.delistedDate,

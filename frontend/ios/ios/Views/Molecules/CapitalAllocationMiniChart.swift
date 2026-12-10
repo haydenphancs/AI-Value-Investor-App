@@ -56,9 +56,13 @@ struct CapitalAllocationMiniChart: View {
         // room and don't get clipped.
         .chartXScale(range: .plotDimension(startPadding: 14, endPadding: 14))
         .chartXAxis {
+            // The label is gated on the tick set too: on a categorical (String) axis
+            // Swift Charts runs this closure for EVERY quarter despite `values:`, so all
+            // eight quarter labels drew on top of each other (RKLB report, 2026-12-10).
             AxisMarks(values: xTickPeriods) { value in
                 AxisValueLabel {
-                    if let period = value.as(String.self) {
+                    if let period = value.as(String.self),
+                       xTickPeriodSet.contains(period) {
                         Text(period)
                             .font(.system(size: 11))
                             .foregroundColor(AppColors.textMuted)
@@ -281,6 +285,11 @@ struct CapitalAllocationMiniChart: View {
             i -= stride
         }
         return idxs.sorted().map { dataPoints[$0].period }
+    }
+
+    /// `xTickPeriods` as a set — the x-axis label closure draws only these.
+    private var xTickPeriodSet: Set<String> {
+        Set(xTickPeriods)
     }
 
     // MARK: - Scaling

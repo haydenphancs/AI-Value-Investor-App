@@ -124,6 +124,11 @@ struct SmartMoneyFlowChart: View {
         return idxs.map { flowData[$0].month }
     }
 
+    /// `xAxisLabels` as a set — the x-axis label closure draws only these.
+    private var xAxisLabelSet: Set<String> {
+        Set(xAxisLabels)
+    }
+
     /// Format label for x-axis display
     private func formatMonthLabel(_ month: String) -> String {
         // Quarterly keys like "Q1\n'24" — return as-is
@@ -346,9 +351,13 @@ struct SmartMoneyFlowChart: View {
         }
         .chartXScale(domain: allMonths, range: .plotDimension(padding: barWidth / 2))
         .chartXAxis {
+            // The label is gated on the tick set too: on a categorical (String) axis
+            // Swift Charts runs this closure for EVERY month despite `values:`, so all
+            // 13 "MM/YY" labels drew on top of each other (RKLB report, 2026-12-10).
             AxisMarks(values: xAxisLabels) { value in
                 AxisValueLabel {
-                    if let stringValue = value.as(String.self) {
+                    if let stringValue = value.as(String.self),
+                       xAxisLabelSet.contains(stringValue) {
                         Text(formatMonthLabel(stringValue))
                             // size 10 to match the Capital Allocation chart axis.
                             .font(.system(size: 11))

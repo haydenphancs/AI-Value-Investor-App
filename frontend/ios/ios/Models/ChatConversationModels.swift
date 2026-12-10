@@ -380,6 +380,30 @@ struct ChatThinking: Codable, Sendable {
     /// Where this turn's web search stands — the card's "Searching the web…" header and its
     /// "Web search" badge. nil: no web search on this turn (every legacy row).
     let webSearchState: WebSearchState?
+    /// The step the active card's header names ("Checking company financials…", "Reading 3
+    /// sources…", "Writing the answer…"), from the `status` SSE frame and the first answer
+    /// token. LIVE ONLY: it has no wire key, is never encoded or decoded, so a stored row, the
+    /// `done` message and the non-stream reply always carry nil.
+    let liveStatus: LiveStatus?
+
+    /// The live step, as the active card's header words it.
+    enum LiveStatus: Sendable, Equatable {
+        /// A Caydex data tool is running. `label` is its thinking label ("Checking company
+        /// financials"), or "Reading Caydex data" for a tool this build has no label for.
+        case caydexData(label: String)
+        /// Web results reached the answer (`count` is 1...20).
+        case readingSources(count: Int)
+        /// The answer's text is streaming.
+        case writing
+
+        var headerText: String {
+            switch self {
+            case .caydexData(let label): return "\(label)…"
+            case .readingSources(let count): return "Reading \(count) source\(count == 1 ? "" : "s")…"
+            case .writing: return "Writing the answer…"
+            }
+        }
+    }
 
     /// Report chat's live web search, as the card shows it.
     enum WebSearchState: Sendable, Equatable {
@@ -402,17 +426,19 @@ struct ChatThinking: Codable, Sendable {
     // Defaulted init so callers can construct without every field (a `let` optional is otherwise
     // required by the synthesized memberwise init).
     init(stages: [String] = [], sourceCount: Int? = nil, elapsedMs: Int? = nil, reasoning: String? = nil,
-         webSearchState: WebSearchState? = nil) {
+         webSearchState: WebSearchState? = nil, liveStatus: LiveStatus? = nil) {
         self.stages = stages
         self.sourceCount = sourceCount
         self.elapsedMs = elapsedMs
         self.reasoning = reasoning
         self.webSearchState = webSearchState
+        self.liveStatus = liveStatus
     }
 
     /// Written by hand only because `webSearchState` has no wire key of its own: the wire carries
     /// `web_searched: true` for `.done` and nothing for any other state (the live-only states never
     /// leave the device). The other four fields encode exactly as the synthesized version did.
+    /// `liveStatus` is never written: it has no key.
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(stages, forKey: .stages)
@@ -430,6 +456,8 @@ struct ChatThinking: Codable, Sendable {
     /// backend (it always writes `stages: []` + an int `elapsed_ms`), but a future/hand-edited row
     /// must never be able to blank a user's history.
     init(from decoder: Decoder) throws {
+        // A stored or `done` row never carries a live step: the card it builds is finished.
+        self.liveStatus = nil
         guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
             self.stages = []; self.sourceCount = nil; self.elapsedMs = nil; self.reasoning = nil
             self.webSearchState = nil

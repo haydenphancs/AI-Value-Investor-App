@@ -13,6 +13,10 @@
 //  that open the article. The card never presents anything itself — a tap hands the URL to
 //  `onOpenSource`, and the chat screen shows it in an in-app browser sheet.
 //
+//  Live steps (2026-12-10): while active, the header names what runs now — "Checking company
+//  financials…", "Reading 3 sources…", "Writing the answer…" (`ChatThinking.liveStatus`, from
+//  the `status` SSE frame) — so the user knows to wait. Only "Searching the web…" outranks it.
+//
 
 import SwiftUI
 
@@ -26,6 +30,8 @@ struct ThinkingProcessCard: View {
     @State private var isExpanded = false
     /// Once the user taps the header we stop auto-collapsing so we don't fight them.
     @State private var didUserToggle = false
+    /// The header's crossfade between steps becomes an instant swap.
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// The web search is running right now. Takes priority over "Thinking…" in the header.
     private var isSearchingWeb: Bool {
@@ -48,15 +54,27 @@ struct ThinkingProcessCard: View {
         return n > 0 ? "\(n) source\(n == 1 ? "" : "s")" : nil
     }
 
+    /// While active, ranked: the web search, then the live step (streaming reasoning text must
+    /// not hide it), then today's reasoning / stage fallback.
     private var headerText: String {
         if thinking.isActive {
             if isSearchingWeb { return "Searching the web…" }
+            if let step = thinking.liveStatus { return step.headerText }
             return thinking.reasoningText != nil ? "Thinking…" : (thinking.stages.last ?? "Thinking…")
         }
         let done = "Done in \(thinking.elapsedSeconds)s"
         // With the badge, the source count is drawn after it instead (see `header`).
         if showsWebSearchBadge { return done }
         return sourcesText.map { "\(done) · \($0)" } ?? done
+    }
+
+    /// Each step crossfades into the next; under Reduce Motion it swaps at once.
+    private var headerTransition: ContentTransition {
+        reduceMotion ? .identity : .opacity
+    }
+
+    private var headerAnimation: Animation? {
+        reduceMotion ? nil : .easeInOut(duration: 0.2)
     }
 
     /// One spoken line for the header, so VoiceOver reads the badge as words rather than as
@@ -99,11 +117,43 @@ struct ThinkingProcessCard: View {
         )
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         // Auto-expanded while thinking (so the user sees the steps), auto-collapsed when done.
-        .onAppear { isExpanded = thinking.isActive }
+        .onAppear {
+            isExpanded = thinking.isActive
+            // A bubble whose first frame was the search's start appears already searching, and
+            // `onChange` never sees that transition.
+            if isSearchingWeb {
+                AccessibilityNotification.Announcement("Searching the web").post()
+            }
+        }
         .onChange(of: thinking.elapsedMs) { _, elapsed in
             if elapsed != nil && !didUserToggle {
                 withAnimation(.easeInOut(duration: 0.22)) { isExpanded = false }
             }
+        }
+        // VoiceOver hears the web search start and finish — and nothing else: a spoken line
+        // per data step would talk over the answer.
+        .onChange(of: thinking.webSearchState) { old, new in
+            if let line = Self.webSearchAnnouncement(from: old, to: new) {
+                AccessibilityNotification.Announcement(line).post()
+            }
+        }
+    }
+
+    /// The one spoken line for a web-search transition, or nil. Started: entering `.searching`.
+    /// Finished: leaving it for `.done` / `.skipped` (a cleared state is a lost frame or a
+    /// fallback, not a finish the user should hear).
+    private static func webSearchAnnouncement(
+        from old: ChatThinking.WebSearchState?, to new: ChatThinking.WebSearchState?
+    ) -> String? {
+        switch (old, new) {
+        case (let before, .searching?) where before != .searching:
+            return "Searching the web"
+        case (.searching?, .done?):
+            return "Web search finished"
+        case (.searching?, .skipped?):
+            return "Web search didn't run"
+        default:
+            return nil
         }
     }
 
@@ -128,6 +178,8 @@ struct ThinkingProcessCard: View {
                 .foregroundColor(thinking.isActive ? AppColors.textSecondary : AppColors.textMuted)
                 .lineLimit(1)
                 .layoutPriority(1)
+                .contentTransition(headerTransition)
+                .animation(headerAnimation, value: headerText)
             if showsWebSearchBadge {
                 webSearchBadge
             }
@@ -166,8 +218,9 @@ struct ThinkingProcessCard: View {
     private var expandedBody: some View {
         VStack(alignment: .leading, spacing: AppSpacing.sm) {
             if let reasoning = thinking.reasoningText {
-                // The model's streamed reasoning (grows sentence-by-sentence while active).
-                Text(reasoning)
+                // The model's streamed reasoning (grows sentence-by-sentence while active); its
+                // "**step title**" lines render bold, never as raw asterisks.
+                Text(ReasoningMarkup.attributed(reasoning))
                     .font(AppTypography.captionSmall)
                     .foregroundColor(AppColors.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -278,6 +331,41 @@ struct ThinkingProcessCard: View {
 #Preview {
     ScrollView {
         VStack(alignment: .leading, spacing: 20) {
+            // Live step, a Caydex data tool running: "Checking company financials…" — the
+            // streaming reasoning below no longer hides it behind "Thinking…".
+            ThinkingProcessCard(
+                thinking: ChatThinking(stages: [], sourceCount: 0, elapsedMs: nil,
+                                       reasoning: "Looking at the balance sheet and cash runway.",
+                                       liveStatus: .caydexData(label: "Checking company financials"))
+            )
+            // Live step, a tool this build has no label for: "Reading Caydex data…".
+            ThinkingProcessCard(
+                thinking: ChatThinking(stages: [], sourceCount: 0, elapsedMs: nil,
+                                       liveStatus: .caydexData(label: "Reading Caydex data"))
+            )
+            // Live step after the search: "Reading 3 sources…".
+            ThinkingProcessCard(
+                thinking: ChatThinking(stages: ["Searching the web"], sourceCount: 3, elapsedMs: nil,
+                                       webSearchState: .done, liveStatus: .readingSources(count: 3)),
+                sources: [ChatSource(label: "Web", detail: "Example News", kind: "web",
+                                     title: "Company outlines its product roadmap",
+                                     url: "https://www.example.com/articles/roadmap",
+                                     publishedAt: "2026-10-01")],
+                onOpenSource: { _ in }
+            )
+            // Live step, the answer streaming: "Writing the answer…".
+            ThinkingProcessCard(
+                thinking: ChatThinking(stages: ["Checking company financials"], sourceCount: 1,
+                                       elapsedMs: nil, liveStatus: .writing),
+                sources: [ChatSource(label: "Cay research report", detail: "AAPL")]
+            )
+            // Active, web search running: the header reads "Searching the web…" — it outranks a
+            // live step still set from before the search.
+            ThinkingProcessCard(
+                thinking: ChatThinking(stages: [], sourceCount: 0, elapsedMs: nil,
+                                       webSearchState: .searching,
+                                       liveStatus: .caydexData(label: "Checking company financials"))
+            )
             // Active, web search running: the header reads "Searching the web…".
             ThinkingProcessCard(
                 thinking: ChatThinking(stages: ["Consulting the report"], sourceCount: 1,

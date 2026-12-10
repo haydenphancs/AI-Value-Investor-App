@@ -653,37 +653,24 @@ actor APIClient {
     /// the actor hop (auth/headers/session) happens inside `openStream`, and SSE
     /// line-parsing runs off the actor. Throws on a non-2xx status or transport
     /// error — the caller (ChatViewModel) falls back to the non-streaming endpoint.
+    ///
+    /// ⚠️ Framed from the RAW BYTES by `SSEFrameParser`, never `bytes.lines`: that sequence
+    /// drops empty lines, the only frame terminator, so no frame reached the app until the
+    /// connection closed (see SSEFrameParser.swift).
     nonisolated func stream(endpoint: APIEndpoint) -> AsyncThrowingStream<SSEEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     let bytes = try await self.openStream(endpoint: endpoint)
-                    var eventName = ""
-                    var dataLines: [String] = []
-
-                    func flush() {
-                        guard !dataLines.isEmpty || !eventName.isEmpty else { return }
-                        continuation.yield(SSEEvent(
-                            event: eventName.isEmpty ? "message" : eventName,
-                            data: dataLines.joined(separator: "\n")
-                        ))
-                        eventName = ""
-                        dataLines = []
-                    }
-
-                    for try await line in bytes.lines {
-                        if line.isEmpty {           // blank line = end of one SSE frame
-                            flush()
-                        } else if line.hasPrefix(":") {
-                            continue                // comment / heartbeat
-                        } else if line.hasPrefix("event:") {
-                            eventName = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
-                        } else if line.hasPrefix("data:") {
-                            let raw = line.dropFirst(5)
-                            dataLines.append(raw.hasPrefix(" ") ? String(raw.dropFirst()) : String(raw))
+                    var parser = SSEFrameParser()
+                    for try await byte in bytes {
+                        if let frame = parser.feed(byte) {
+                            continuation.yield(frame)   // the moment its blank line arrives
                         }
                     }
-                    flush()                          // frame without a trailing blank line
+                    if let frame = parser.finish() {     // a frame without a trailing blank line
+                        continuation.yield(frame)
+                    }
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -1345,14 +1332,7 @@ enum TokenRefreshOutcome: Sendable {
     case credentialRejected
 }
 
-// MARK: - Server-Sent Event
-
-/// One parsed SSE frame: an event name (e.g. "token", "done", "error") + its
-/// raw JSON `data` payload, which the caller decodes per event type.
-nonisolated struct SSEEvent: Sendable {
-    let event: String
-    let data: String
-}
+// `SSEEvent` (one parsed frame) and its parser live in SSEFrameParser.swift.
 
 // MARK: - API Error Response (Backend Format)
 

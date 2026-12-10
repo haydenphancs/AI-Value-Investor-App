@@ -1087,13 +1087,18 @@ class ChatViewModel: ObservableObject {
                     )
 
                 case "tool_start":
-                    // A tool is about to run. The server forwards this for report chat's web
-                    // search only — the one tool slow enough, and visible enough, to need a live
-                    // status — and the card then reads "Searching the web…" until its step lands.
+                    // A tool is about to run. The server forwards this for the web search only
+                    // (every chat tier, not report chat alone) — the one tool slow enough, and
+                    // visible enough, to need its own status — and the card then reads
+                    // "Searching the web…" until its step lands. Caydex's own tools announce
+                    // themselves through `status` instead.
                     guard let start = Self.decodeToolFrame(event.data),
                           start.name == "web_search"
                     else { continue }
                     setWebSearchState(id: ensureBubble(), state: .searching)
+                    // Whatever step the card named before the search is over: once the search
+                    // settles, the header must not fall back to a stale "Checking …" line.
+                    setLiveStatus(id: ensureBubble(), status: nil)
 
                 case "tool_step":
                     // A real tool call completing — genuine progress, not a synthesized label.
@@ -1101,6 +1106,10 @@ class ChatViewModel: ObservableObject {
                     if step.name == "web_search" {
                         let settled: ChatThinking.WebSearchState = step.skipped ? .skipped : .done
                         setWebSearchState(id: ensureBubble(), state: settled)
+                    } else {
+                        // A Caydex data step landed: its "Checking …" line is no longer true.
+                        // Only ITS line — a second tool still running keeps the one it set.
+                        clearLiveDataStatus(id: ensureBubble(), tool: step.name)
                     }
                     // A skipped step never ran (the day's web-search limit, or unavailable on
                     // this turn), so it claims no progress on the card.
@@ -1138,6 +1147,10 @@ class ChatViewModel: ObservableObject {
                     if webSearchState(id: id) == .searching {
                         setWebSearchState(id: id, state: nil)
                     }
+                    // Answer text is on screen: the live step is "Writing the answer…". Set on
+                    // every token, not the first only, so a tool round between two runs of text
+                    // hands the line back when the text resumes (a no-op once it reads writing).
+                    setLiveStatus(id: id, status: .writing)
                     if streamingMessageId == nil {
                         // First token: show the caret + start metering the reveal. Thoughts precede
                         // the answer, so reasoning is complete now — let its reveal drain + stop.
@@ -1163,6 +1176,8 @@ class ChatViewModel: ObservableObject {
                         // Same for the web-search status: the fallback emits no tool frames, so a
                         // "Searching the web…" left here would sit over the whole regeneration.
                         setWebSearchState(id: id, state: nil)
+                        // And the live step ("Writing the answer…" over an emptied bubble).
+                        setLiveStatus(id: id, status: nil)
                     }
 
                 case "done":
@@ -1188,6 +1203,8 @@ class ChatViewModel: ObservableObject {
                     }
                     if let id = liveId, let idx = messages.firstIndex(where: { $0.id == id }) {
                         // Same id → the row updates in place (no ForEach tear-down/flicker).
+                        // `base.thinking` is decoded, so its `liveStatus` is nil: the finished
+                        // card names no live step.
                         messages[idx] = RichChatMessage(
                             id: id, role: base.role, content: base.content, timestamp: base.timestamp,
                             thinking: base.thinking, sources: base.sources, suggestions: base.suggestions,
@@ -1219,6 +1236,8 @@ class ChatViewModel: ObservableObject {
                     // refund) from a recoverable one (INTERNAL_ERROR "couldn't be saved",
                     // which reconcile exists for). It used to throw a bare
                     // `ChatStreamError.serverError`, discarding the code and the copy.
+                    // The live step stops being true here, whatever the catch does next.
+                    if let id = liveId { setLiveStatus(id: id, status: nil) }
                     if let data = event.data.data(using: .utf8),
                        let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                        let code = obj["error_code"] as? String, !code.isEmpty {
@@ -1274,6 +1293,21 @@ class ChatViewModel: ObservableObject {
                     // message in the `done` arm, so the chip and the answer land together.
                     if let data = event.data.data(using: .utf8) {
                         turnCost = try? JSONDecoder().decode(ChatTurnCostDTO.self, from: data)
+                    }
+                    continue
+
+                case "status":
+                    // The live step the thinking card names: a Caydex data tool started
+                    // ("Checking company financials…") or web results reached the answer
+                    // ("Reading 3 sources…"). A closed vocabulary — any other phase, or a
+                    // malformed frame, is ignored. `none` clears the line (the server sends it
+                    // when it falls back to the non-stream path), and never creates a bubble.
+                    guard let frame = Self.decodeLiveStatus(event.data) else { continue }
+                    switch frame {
+                    case .show(let status):
+                        setLiveStatus(id: ensureBubble(), status: status)
+                    case .clear:
+                        if let id = liveId { setLiveStatus(id: id, status: nil) }
                     }
                     continue
 
@@ -1558,7 +1592,8 @@ class ChatViewModel: ObservableObject {
         // stage list until the next reasoning delta arrived.
         messages[idx].thinking = ChatThinking(
             stages: stages, sourceCount: messages[idx].sources?.count ?? t?.sourceCount,
-            elapsedMs: t?.elapsedMs, reasoning: t?.reasoning, webSearchState: t?.webSearchState
+            elapsedMs: t?.elapsedMs, reasoning: t?.reasoning, webSearchState: t?.webSearchState,
+            liveStatus: t?.liveStatus
         )
     }
 
@@ -1571,7 +1606,8 @@ class ChatViewModel: ObservableObject {
         // Same rule as `appendThinkingStage`: one channel's frame must not clobber another's.
         messages[idx].thinking = ChatThinking(
             stages: t?.stages ?? [], sourceCount: sources.count,
-            elapsedMs: t?.elapsedMs, reasoning: t?.reasoning, webSearchState: t?.webSearchState
+            elapsedMs: t?.elapsedMs, reasoning: t?.reasoning, webSearchState: t?.webSearchState,
+            liveStatus: t?.liveStatus
         )
     }
 
@@ -1588,8 +1624,47 @@ class ChatViewModel: ObservableObject {
         guard t?.webSearchState != state else { return }
         messages[idx].thinking = ChatThinking(
             stages: t?.stages ?? [], sourceCount: t?.sourceCount,
-            elapsedMs: t?.elapsedMs, reasoning: t?.reasoning, webSearchState: state
+            elapsedMs: t?.elapsedMs, reasoning: t?.reasoning, webSearchState: state,
+            liveStatus: t?.liveStatus
         )
+    }
+
+    /// Patch ONLY the live step of the (active) assistant bubble — same rule as above. A no-op
+    /// when it already reads `status`, so the per-token `.writing` costs no re-render.
+    private func setLiveStatus(id: UUID, status: ChatThinking.LiveStatus?) {
+        guard let idx = messages.firstIndex(where: { $0.id == id }) else { return }
+        let t = messages[idx].thinking
+        guard t?.liveStatus != status else { return }
+        messages[idx].thinking = ChatThinking(
+            stages: t?.stages ?? [], sourceCount: t?.sourceCount,
+            elapsedMs: t?.elapsedMs, reasoning: t?.reasoning, webSearchState: t?.webSearchState,
+            liveStatus: status
+        )
+    }
+
+    /// A Caydex data tool's step landed: clear the live line only if it is still THAT tool's
+    /// ("Checking company financials"). Another tool's line, the reading-sources line and the
+    /// writing line all stay.
+    private func clearLiveDataStatus(id: UUID, tool: String) {
+        guard let label = Self.liveDataLabel(forTool: tool),
+              let current = messages.first(where: { $0.id == id })?.thinking?.liveStatus,
+              current == .caydexData(label: label)
+        else { return }
+        setLiveStatus(id: id, status: nil)
+    }
+
+    /// The live "Checking company financials…" words for a Caydex data tool (the `status`
+    /// frame's `caydex_data` phase): `thinkingLabel(forTool:)` for a tool this build labels, and
+    /// "Reading Caydex data" for one it does not — never a de-snake-cased identifier. nil for a
+    /// blank name and for `web_search`, whose own frames drive "Searching the web…" (the
+    /// Caydex-data line must never claim the web).
+    static func liveDataLabel(forTool name: String) -> String? {
+        guard !name.isEmpty, name != "web_search" else { return nil }
+        let label = thinkingLabel(forTool: name)
+        // `thinkingLabel`'s `default:` arm, replayed: a label equal to it means no written case.
+        let words = name.replacingOccurrences(of: "_", with: " ")
+        let unlabelled = words.prefix(1).uppercased() + words.dropFirst()
+        return label == unlabelled ? "Reading Caydex data" : label
     }
 
     /// Set the visible text of the streaming bubble in place (preserves thinking/sources).
@@ -1604,7 +1679,7 @@ class ChatViewModel: ObservableObject {
         let t = messages[idx].thinking
         messages[idx].thinking = ChatThinking(
             stages: t?.stages ?? [], sourceCount: t?.sourceCount, elapsedMs: t?.elapsedMs, reasoning: text,
-            webSearchState: t?.webSearchState
+            webSearchState: t?.webSearchState, liveStatus: t?.liveStatus
         )
     }
 
@@ -1742,7 +1817,15 @@ class ChatViewModel: ObservableObject {
         struct Done: Decodable { let message: ChatMessageDTO }
         guard let data = json.data(using: .utf8) else { return nil }
         // ChatMessageDTO uses explicit snake_case CodingKeys — no keyDecodingStrategy.
-        return (try? JSONDecoder().decode(Done.self, from: data))?.message
+        do {
+            return try JSONDecoder().decode(Done.self, from: data).message
+        } catch {
+            // Logged, not swallowed: a `done` that stops decoding is backend↔iOS contract drift
+            // (or broken framing — every frame glued into one, 2026-12-10), and the caller only
+            // says "malformedDone". The error names the key / position, never the answer text.
+            print("⚠️ [ChatVM] `done` frame did not decode (\(data.count) bytes): \(error)")
+            return nil
+        }
     }
 
     private static func decodeThinkingStage(_ json: String) -> String? {
@@ -1778,6 +1861,47 @@ class ChatViewModel: ObservableObject {
               let name = frame.name, !name.isEmpty
         else { return nil }
         return (name: name, skipped: frame.skipped == true)
+    }
+
+    /// What one `status` frame asks of the card: name a live step, or clear the line.
+    private enum LiveStatusFrame: Equatable {
+        case show(ChatThinking.LiveStatus)
+        case clear
+    }
+
+    /// The `status` frame's closed vocabulary, decoded TOTALLY:
+    /// `{"phase":"caydex_data","tool":<name>}`, `{"phase":"web_reading","count":1...20}`,
+    /// `{"phase":"none"}`. Any other phase, a missing or wrong-typed field, an out-of-range
+    /// count or `web_search` as a Caydex tool is nil — the frame is ignored, never guessed at,
+    /// and never a decode failure that aborts the stream.
+    private static func decodeLiveStatus(_ json: String) -> LiveStatusFrame? {
+        struct Payload: Decodable {
+            let phase: String?
+            let tool: String?
+            let count: Int?
+            enum CodingKeys: String, CodingKey { case phase, tool, count }
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                phase = try? c.decode(String.self, forKey: .phase)
+                tool = try? c.decode(String.self, forKey: .tool)
+                count = try? c.decode(Int.self, forKey: .count)
+            }
+        }
+        guard let data = json.data(using: .utf8),
+              let frame = try? JSONDecoder().decode(Payload.self, from: data)
+        else { return nil }
+        switch frame.phase {
+        case "caydex_data":
+            guard let tool = frame.tool, let label = liveDataLabel(forTool: tool) else { return nil }
+            return .show(.caydexData(label: label))
+        case "web_reading":
+            guard let count = frame.count, (1...20).contains(count) else { return nil }
+            return .show(.readingSources(count: count))
+        case "none":
+            return .clear
+        default:
+            return nil
+        }
     }
 
     /// `{"context_grounded": Bool}` from the `grounding` frame. A malformed frame is nil —

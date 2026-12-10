@@ -2130,7 +2130,8 @@ def test_apply_tam_scope_from_dossier_us_and_global():
             current_tam=1700.0, future_tam=2100.0,
             current_year="2024", future_year="2029",
             source_label="src", cagr_5y_pct=4.3,
-            industry="X", sector="Technology", tam_scope=scope,
+            # A MAPPED industry: a stored row of an unmapped one is hidden (2026-12-10).
+            industry="Software - Application", sector="Technology", tam_scope=scope,
         )
 
     # US dossier (proxy wins the pair) → "us".
@@ -2552,7 +2553,7 @@ def test_apply_tam_dossier_lifecycle_overrides_default_mature():
         current_tam=100.0, future_tam=200.0,
         current_year="2023", future_year="2028",
         source_label="test", cagr_5y_pct=18.0,
-        industry="Foo", sector="Technology",
+        industry="Software - Application", sector="Technology",   # mapped (2026-12-10 check)
         lifecycle_phase="secular_growth",
         source_grain="industry",
     )

@@ -466,6 +466,45 @@ def test_broad_grain_lifecycle_scores_as_mature(grain, phase, expected):
     assert subs["lifecycle_phase"] == expected
 
 
+@pytest.mark.parametrize(
+    "industry,expected",
+    [
+        # Withdrawn 2026-12-10: the stored row still says 'industry' until the dossier refresh.
+        ("Software - Services", 5.0),
+        ("Marine Shipping", 5.0),
+        ("Renewable Utilities", 5.0),
+        # Still mapped: its own phase scores as it stands.
+        ("Software - Application", 7.0),
+        # No name (a live IndustryTAM): unchanged.
+        ("", 7.0),
+        (None, 7.0),
+    ],
+)
+def test_a_stored_row_of_a_withdrawn_industry_lends_no_phase(industry, expected):
+    """Same rule as the report card (`stored_row_lost_its_source`): the card hides a withdrawn
+    industry's row, so the radar must not score that row's growth phase either."""
+    from types import SimpleNamespace
+
+    row = SimpleNamespace(hhi=867, lifecycle_phase="secular_growth", source_grain="industry",
+                          industry=industry)
+    assert _network_sub_scores(row)["lifecycle_phase"] == expected
+
+
+def test_the_withdrawn_check_failing_keeps_the_phase_and_logs(monkeypatch, caplog):
+    from types import SimpleNamespace
+
+    import app.services.industry_tam_service as its
+
+    def boom(_):
+        raise RuntimeError("mapping unreadable")
+    monkeypatch.setattr(its, "stored_row_lost_its_source", boom)
+    row = SimpleNamespace(hhi=867, lifecycle_phase="secular_growth", source_grain="industry",
+                          industry="Marine Shipping")
+    with caplog.at_level("ERROR"):
+        assert _network_sub_scores(row)["lifecycle_phase"] == 7.0
+    assert "step=own_source_check" in caplog.text
+
+
 def test_broad_grain_gate_reads_an_object_without_a_grain_attribute():
     """A plain `IndustryTAM` has no `source_grain` at all; it is industry-level."""
 

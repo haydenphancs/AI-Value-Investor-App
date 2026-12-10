@@ -1579,16 +1579,6 @@
     27
    ]
   },
-  "Marine Shipping": {
-   "tier": "bls_output",
-   "naics_2017": [
-    "483"
-   ],
-   "kind": "exact",
-   "bls_sectors": [
-    87
-   ]
-  },
   "Medical - Care Facilities": {
    "tier": "bls_output",
    "naics_2017": [
@@ -1747,14 +1737,20 @@
    ]
   },
   "REIT - Office": {
-   "tier": "gdp_path",
+   "tier": "measured_only",
    "naics_2017": [
     "531120"
    ],
    "kind": "proxy",
    "bls_sectors": [
     105
-   ]
+   ],
+   "exception": {
+    "rule_tier": "gdp_path",
+    "owner_decision": "Yes, start them",
+    "date": "2026-12-10"
+   },
+   "note": "NAICS 531120 is all nonresidential lessors; office is the one shrinking segment, so no public path projects it (the GDP path would draw a rising office market)"
   },
   "REIT - Residential": {
    "tier": "bls_output",
@@ -1804,16 +1800,6 @@
    "kind": "exact",
    "bls_sectors": [
     14
-   ]
-  },
-  "Renewable Utilities": {
-   "tier": "bls_output",
-   "naics_2017": [
-    "22111"
-   ],
-   "kind": "proxy",
-   "bls_sectors": [
-    12
    ]
   },
   "Rental & Leasing Services": {
@@ -1868,16 +1854,6 @@
    ]
   },
   "Software - Infrastructure": {
-   "tier": "bls_output",
-   "naics_2017": [
-    "5112"
-   ],
-   "kind": "exact",
-   "bls_sectors": [
-    94
-   ]
-  },
-  "Software - Services": {
    "tier": "bls_output",
    "naics_2017": [
     "5112"

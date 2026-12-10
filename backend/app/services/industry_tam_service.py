@@ -142,7 +142,7 @@ INDUSTRY_TO_FRED_SERIES: Dict[str, str] = {
     "Aerospace & Defense": "USOTRANEQMANNGSP",           # 3364-3369, not allow-listed
     "Airlines, Airports & Air Services": "USAIRTRANNGSP",  # 481
     "Construction Materials": "USNMMPMANNGSP",           # 327
-    "Marine Shipping": "USWATTRANNGSP",                  # 483
+    "Marine Shipping": "USWATTRANNGSP",                  # 483, not allow-listed since 2026-12-10
     "Oil & Gas Equipment & Services": "USSAMINNGSP",     # 213, not allow-listed
     "Oil & Gas Exploration & Production": "USOILGASNGSP",  # 211
     "Oil & Gas Refining & Marketing": "USPETCOALMANNGSP",  # 324, not allow-listed
@@ -206,7 +206,8 @@ FRED_SERIES_MATCHES_INDUSTRY: frozenset[str] = frozenset({
     "Insurance - Diversified",        # USINSCRANGSP = NAICS 524; carriers (5241) are ~85% of it, and a
                                       # diversified insurer's market is all lines (BRK-B, AIG)
     "Airlines, Airports & Air Services",  # USAIRTRANNGSP = NAICS 481 air transportation (DAL, UAL, LUV)
-    "Marine Shipping",                # USWATTRANNGSP = NAICS 483 water transportation (MATX, KEX, ZIM)
+    # "Marine Shipping" removed 2026-12-10: NAICS 483 counts US-located carriers, while the FMP
+    # members are mostly foreign-flag fleets (see INDUSTRY_TO_CENSUS).
     "Oil & Gas Exploration & Production",  # USOILGASNGSP = NAICS 211 oil & gas extraction (COP, EOG, OXY)
 })
 
@@ -239,7 +240,8 @@ def fred_mapping_grain(industry: str) -> str:
 # apparel, footwear) fail the second test — Census counts US plant
 # shipments, not the US market — and are listed as deliberately unmapped
 # in that test file. A code shared by several FMP industries is their SUM
-# (5112 covers the three Software industries).
+# (5112 covers Software - Infrastructure and - Application; Software - Services left it
+# 2026-12-10).
 #
 # A value is a NAICS code string, or — for an industry no single code measures — a
 # `CensusComposite` of disjoint codes whose revenues are SUMMED (one today: Aerospace &
@@ -288,7 +290,9 @@ INDUSTRY_TO_CENSUS: Dict[str, CensusMapping] = {
     # (vs. FRED's broader Information sector ≈ $1.7T).
     "Software - Infrastructure": "5112",
     "Software - Application": "5112",
-    "Software - Services": "5112",
+    # "Software - Services" is NOT mapped (owner 2026-12-10, "Yes, start them"): its members are
+    # VRSK (insurance data), IREN (bitcoin mining / GPU hosting) and the like, not software
+    # publishers, so 5112 put a $568B market under them. The card shows "—".
     # Computer Systems Design Services (NAICS 5415) — 2023 ≈ $631B
     "Information Technology Services": "5415",
     # Semiconductor and Other Electronic Component Mfg (NAICS 3344) —
@@ -478,8 +482,10 @@ INDUSTRY_TO_CENSUS: Dict[str, CensusMapping] = {
     "Integrated Freight & Logistics": "492",
     # NAICS 313 textile mills — MAGN (nonwovens). 2024: $23.9B, -2.0%/yr since 2017.
     "Manufacturing - Textiles": "313",
-    # NAICS 483 water transportation — MATX, KEX, ZIM. 2024: $66.7B, +6.5%/yr since 2017.
-    "Marine Shipping": "483",
+    # "Marine Shipping" is NOT mapped (owner 2026-12-10, "Yes, start them"): NAICS 483 counts
+    # US-located carriers (Jones Act, inland barges, cruise passengers), while the FMP members are
+    # mostly foreign-flag tanker, bulk and container owners (FRO, STNG, ZIM, SBLK). Its BEA 483
+    # series is off FRED_SERIES_MATCHES_INDUSTRY for the same reason. The card shows "—".
     # NAICS 532 rental & leasing services — URI, AER, CAR, R. 2024: $239.1B, +6.1%/yr since 2017.
     "Rental & Leasing Services": "532",
     # NAICS 5613 employment services incl. PEOs — ADP, PAYX, RHI, TNET.
@@ -515,8 +521,9 @@ INDUSTRY_TO_CENSUS: Dict[str, CensusMapping] = {
     # ── Utilities and restaurants (upgraded from BEA value added to Census revenue) ──
     # NAICS 22111 electric power generation — VST, NRG, TLN. 2024: $159.5B, +4.2%/yr since 2017.
     "Independent Power Producers": "22111",
-    # NAICS 22111 electric power generation — CEG, BEP, ORA. 2024: $159.5B, +4.2%/yr since 2017.
-    "Renewable Utilities": "22111",
+    # "Renewable Utilities" is NOT mapped (owner 2026-12-10, "Yes, start them"): NAICS 22111 is ALL
+    # US power generation (coal, gas, nuclear too) — the same $159.5B as Independent Power
+    # Producers — and AIES publishes no renewable-only code. The card shows "—".
     # NAICS 2212 natural gas distribution — ATO, NI, SWX, OGS. 2024: $156.2B, +6.5%/yr since 2017.
     "Regulated Gas": "2212",
     # NAICS 2213 water, sewage & other systems (private systems) — AWK, WTRG, AWR.
@@ -539,6 +546,19 @@ def expects_industry_grain(industry: str) -> bool:
     that resolves such an industry to anything broader hit a transient miss
     on that source, not a change of truth."""
     return industry in INDUSTRY_TO_CENSUS or industry in FRED_SERIES_MATCHES_INDUSTRY
+
+
+def stored_row_lost_its_source(row: Any) -> bool:
+    """True for a STORED dossier row that names an industry the code no longer maps to an
+    industry-grain source (`expects_industry_grain`). Such a row keeps its old 'industry' grain
+    until the next dossier refresh rewrites it, so its readers — the report's market row and the
+    moat Network Effects input — treat it as broad until then (2026-12-10: Software - Services,
+    Marine Shipping and Renewable Utilities were withdrawn). A row without a name (a live
+    `IndustryTAM`, just resolved from the current mapping) → False."""
+    name = getattr(row, "industry", None)
+    if not isinstance(name, str) or not name.strip():
+        return False
+    return not expects_industry_grain(name)
 
 
 @dataclass

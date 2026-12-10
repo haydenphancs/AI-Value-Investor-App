@@ -30,7 +30,7 @@ _FIXTURES = Path(__file__).resolve().parent / "fixtures" / "industry_tam"
 
 _GDP_TIER = {
     "Restaurants", "Airlines, Airports & Air Services", "Insurance - Property & Casualty",
-    "REIT - Industrial", "REIT - Office", "REIT - Retail", "Agricultural Inputs",
+    "REIT - Industrial", "REIT - Retail", "Agricultural Inputs",
     "Insurance - Diversified", "Auto - Dealerships", "Paper, Lumber & Forest Products",
     "Advertising Agencies", "Staffing & Employment Services",
 }
@@ -40,6 +40,7 @@ _MEASURED_ONLY = {
     "Insurance - Reinsurance", "Travel Lodging", "REIT - Hotel & Motel", "Steel",
     "Technology Distributors", "Apparel - Retail", "Department Stores", "Internet Retail",
     "Internet Content & Information", "Publishing", "Broadcasting",
+    "REIT - Office",   # owner exception 2026-12-10 (the rule gives gdp_path)
 }
 
 
@@ -65,7 +66,7 @@ def test_tier_counts_and_the_owners_lists(table):
     for name, ind in table["industries"].items():
         by_tier.setdefault(ind["tier"], set()).add(name)
     assert {k: len(v) for k, v in by_tier.items()} == {
-        "bls_output": 58, "cms_nhe": 2, "gdp_path": 12, "measured_only": 15}
+        "bls_output": 55, "cms_nhe": 2, "gdp_path": 11, "measured_only": 16}
     assert by_tier["gdp_path"] == _GDP_TIER
     assert by_tier["cms_nhe"] == _CMS_TIER
     assert by_tier["measured_only"] == _MEASURED_ONLY
@@ -75,9 +76,15 @@ def test_the_rule_reproduces_every_pinned_tier(table, census):
     assert tier_changes(table, census) == []
 
 
-def test_the_only_exception_is_health_plans_and_it_is_still_needed(table, census):
+def test_the_only_exceptions_are_health_plans_and_reit_office_and_both_are_still_needed(table, census):
     exceptions = {n: i["exception"] for n, i in table["industries"].items() if i.get("exception")}
-    assert set(exceptions) == {"Medical - Healthcare Plans"}
+    assert set(exceptions) == {"Medical - Healthcare Plans", "REIT - Office"}
+    # REIT - Office (owner 2026-12-10, "Yes, start them"): NAICS 531120 is all nonresidential
+    # lessors, and the GDP path the rule picks would draw a rising OFFICE market.
+    office = exceptions["REIT - Office"]
+    assert office == {"rule_tier": "gdp_path", "owner_decision": "Yes, start them", "date": "2026-12-10"}
+    assert table["industries"]["REIT - Office"]["tier"] == "measured_only"
+    assert rule_for_industry(table, "REIT - Office", census)[0] == "gdp_path"
     exc = exceptions["Medical - Healthcare Plans"]
     assert exc["owner_decision"] == "Measured, Health Plans via CMS" and exc["date"] == "2026-10-22"
     rule, gaps = rule_for_industry(table, "Medical - Healthcare Plans", census)

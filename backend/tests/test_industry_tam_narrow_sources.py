@@ -437,6 +437,13 @@ _UNMAPPED_ON_PURPOSE = {
     "Financial - Credit Services": "payment networks (522320) vs card issuers (522210)",
     "Real Estate - Services": "brokerage (5312) and property management (5313), equal halves",
     "REIT - Healthcare Facilities": "senior-housing operations (6233) vs net-lease rent (5311)",
+    # Withdrawn 2026-12-10 (owner: "Yes, start them"), each shown before under a wrong market:
+    "Software - Services": "members are VRSK (insurance data) and IREN (bitcoin mining / hosting), "
+                           "not software publishers (5112, $568B)",
+    "Marine Shipping": "NAICS 483 counts US-located carriers; the members are foreign-flag "
+                       "tanker, bulk and container fleets",
+    "Renewable Utilities": "NAICS 22111 is ALL US power generation (the Independent Power "
+                           "Producers figure); AIES has no renewable-only code",
 }
 
 
@@ -450,8 +457,9 @@ def test_deliberately_unmapped_industries_stay_unmapped():
 def test_phase_a_coverage_of_the_universe():
     universe = _universe()
     covered = {i for i in universe if its.expects_industry_grain(i)}
-    # 16 before 2026-10-01's narrow-source pass (Census + allow-listed BEA), 85 after.
-    assert len(covered) >= 85, sorted(set(universe) - covered)
+    # 16 before 2026-10-01's narrow-source pass (Census + allow-listed BEA), 85 after, 82 after
+    # 2026-12-10 withdrew Software - Services, Marine Shipping and Renewable Utilities.
+    assert len(covered) >= 82, sorted(set(universe) - covered)
 
 
 # ── The Aerospace & Defense composite (owner decision 2026-10-22) ──────────

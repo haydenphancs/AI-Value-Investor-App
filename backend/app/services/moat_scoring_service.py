@@ -272,6 +272,19 @@ def _hhi_to_score(hhi: Optional[float]) -> Optional[float]:
     return 8.5      # monopoly-adjacent
 
 
+def _row_lost_its_source(industry_tam: Any) -> bool:
+    """`industry_tam_service.stored_row_lost_its_source`, failing to False (score as before) and
+    logged: the Network Effects input must never fail on this check."""
+    try:
+        from app.services.industry_tam_service import stored_row_lost_its_source
+
+        return stored_row_lost_its_source(industry_tam)
+    except Exception as e:  # noqa: BLE001
+        logger.exception("[moat-scoring] industry=%r step=own_source_check: %s: %s — phase kept",
+                         getattr(industry_tam, "industry", None), type(e).__name__, e)
+        return False
+
+
 def _lifecycle_to_score(phase: Optional[str]) -> Optional[float]:
     """Industry lifecycle → network-effect maturity."""
     return {
@@ -771,6 +784,10 @@ class MoatScoringService:
         phase = getattr(industry_tam, "lifecycle_phase", None) if industry_tam else None
         grain = getattr(industry_tam, "source_grain", None) if industry_tam else None
         if phase is not None and grain not in (None, "industry"):
+            phase = "mature"
+        elif phase is not None and _row_lost_its_source(industry_tam):
+            # A stored row of an industry withdrawn from the code (2026-12-10) — the card hides it
+            # through the same rule (`stored_row_lost_its_source`), so it lends no phase here.
             phase = "mature"
         drivers.append(MetricDriver(
             metric="lifecycle_phase",

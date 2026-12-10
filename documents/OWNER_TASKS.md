@@ -503,6 +503,12 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
   - Never re-apply 194 after 196 (194 refuses).
 - [x] **Migration 197: refresh the `subscriptions` ordering comments** — done 2026-10-16. Every hand-written `UPDATE subscriptions` must set `updated_at` (no trigger sets it).
 - [x] **Migration 198: one subscription row per Apple subscription, a refund register, a keyed credit clawback** — applied and verified 2026-10-16. Still open (Claude): `scripts/dump_schema.sh`, `scripts/generate_schema_doc.py`, remove `public.subscription_transactions` from `_PENDING_MIGRATION_TABLES` in `backend/tests/test_schema_doc_generator.py`.
+- [ ] **Moat card market row audit — five fixes: deploy, then refresh the dossier** (2026-12-10, "Yes, start them"). No migration, no iOS build.
+  1. Deploy after an 18:00 ET close (reports already cached that close cycle keep the old row until the next close; no floor bump needed unless you want it sooner).
+  2. Check `GET /api/v1/stocks/{t}/report` → `moat_competition.market_dynamics`: VRSK (Software - Services), ZIM (Marine Shipping), BEP (Renewable Utilities) → `current_tam` 0 and no `projection_*`; BXP (REIT - Office) → `current_tam` 166.1, no `projection_*`; AWK (Regulated Water) → `market_size_label` "US private water revenue", `projection_tam` present.
+  3. Next weekday after the deploy, `POST /api/v1/admin/refresh-industry-dossier` (rewrites the three withdrawn rows as hidden sector rows; until then the report hides them by rule). The 2027-01-03 quarterly run does the same if you skip it.
+  4. Still open from the audit (your call): Census combinations for Insurance - Diversified (minus health insurers), Paper (321 + 322), Medical - Devices (+ electromedical) and REIT - Industrial (+ self-storage); the concentration rule for tiny or foreign rosters (Banks, Consulting, Staffing).
+
   - **Never roll the backend back past this work once 198 has run with it** without telling Claude: a pre-198 backend restores the plan on an Apple refund reversal but NOT the credits. If it happens: redeploy, then ask affected users to Restore Purchases.
   - **A DATABASE restore to before 2026-10-16:** re-apply 197, 198, then 200 and 201, before the web service takes traffic, and check Railway shows `IAP: migration 198 detected`.
   - Never re-apply 196 or 194 after it (both refuse); since 200, 198 refuses too once 200 is applied. Paying-twice signal: the WARNING `IAP TWO PAID SUBSCRIPTIONS` in §2.4.

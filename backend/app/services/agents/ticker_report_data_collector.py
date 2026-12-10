@@ -9099,6 +9099,19 @@ _US_REVENUE_SCOPE_NOTE = (
 )
 _COMPANY_TAM_SCOPE_NOTE = "Company's own figure — scope as stated."
 
+# A Census row whose figure covers less than the industry name says (owner 2026-12-10, "Yes, start
+# them"): its own header and scope line instead of "US industry revenue". A header is drawn on ONE
+# line at >= 75% scale on iOS, so keep it within the longest shipped one ("Global advertising
+# market", 25 characters) — pinned by a test.
+_MARKET_SIZE_OVERRIDES: Dict[str, Tuple[str, str]] = {
+    # NAICS 2213 in the Census business surveys counts PRIVATELY owned systems only.
+    "Regulated Water": (
+        "US private water revenue",
+        "Revenue of investor-owned water and sewer systems; municipal systems, most of the US "
+        "market, are not counted.",
+    ),
+}
+
 
 def _apply_tam_source(
     market_dynamics: Dict[str, Any],
@@ -9206,6 +9219,7 @@ def _apply_tam_source(
         dossier_tam is not None
         and dossier_tam > 0
         and getattr(industry_tam, "source_grain", None) in (None, "industry")
+        and _industry_keeps_its_own_source(industry_tam, ticker)
     )
 
     if not ai_tam_applied and industry_tam is not None:
@@ -9289,6 +9303,29 @@ def _apply_tam_source(
                         market_dynamics["lifecycle_phase"] = promoted
 
 
+def _industry_keeps_its_own_source(industry_tam: Any, ticker: Optional[str]) -> bool:
+    """False for a stored dossier row whose industry the code no longer maps to an industry-grain
+    source (`industry_tam_service.stored_row_lost_its_source`, shared with the moat Network Effects
+    input). Such a row keeps its old 'industry' grain until the next dossier refresh, so an industry
+    withdrawn on purpose (2026-12-10: Software - Services, Marine Shipping, Renewable Utilities)
+    would otherwise keep its figure, growth and phase until someone ran that refresh. A live
+    `IndustryTAM` carries no name → True. A failure → True and logged: the check only ever HIDES
+    the industry's figures, it never invents them."""
+    try:
+        from app.services.industry_tam_service import stored_row_lost_its_source
+
+        if not stored_row_lost_its_source(industry_tam):
+            return True
+    except Exception as e:  # noqa: BLE001 — the check must never cost the report its market row
+        logger.exception("[report-industry-tam] ticker=%s industry=%r step=own_source_check: %s: %s — "
+                         "row kept", ticker, getattr(industry_tam, "industry", None), type(e).__name__, e)
+        return True
+    logger.info("[report-industry-tam] ticker=%s industry=%r: stored industry-grain row, but the industry "
+                "has no own source in code any more — its TAM, growth and phase are not used (the next "
+                "dossier refresh rewrites the row)", ticker, getattr(industry_tam, "industry", None))
+    return False
+
+
 def _apply_tam_projection(
     market_dynamics: Dict[str, Any],
     industry_tam: Any,
@@ -9319,8 +9356,10 @@ def _apply_tam_projection(
             if global_row is not None:
                 added.update(global_row.response_fields())
             else:
-                added["market_size_label"] = _US_REVENUE_LABEL
-                added["scope_note"] = _US_REVENUE_SCOPE_NOTE
+                header, note = _MARKET_SIZE_OVERRIDES.get(
+                    industry, (_US_REVENUE_LABEL, _US_REVENUE_SCOPE_NOTE))
+                added["market_size_label"] = header
+                added["scope_note"] = note
                 projection = project_industry_tam(
                     industry=industry,
                     measured_tam_b=_finite_or_none(getattr(industry_tam, "current_tam", None)),

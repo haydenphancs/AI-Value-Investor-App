@@ -455,8 +455,8 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
   - **Decide on three overrides.** `LEGAL_DISCLAIMER`, `APP_NAME` and `APP_VERSION` are set on Railway and override the code. Railway's disclaimer is SHORTER than the one in `config.py`; delete it if that isn't intended.
 - [ ] **Migration 177 check** (the demo-tier code is live in 95ea9b25). In Studio: `SELECT column_name FROM information_schema.columns WHERE table_name='users' AND column_name='comp_tier';` should return 1 row, and `SELECT email, comp_tier FROM public.users WHERE comp_tier IS NOT NULL;` should show the App Review demo account as `premium`.
 - [ ] **Moat card market row: apply migration 203, deploy, rebuild the universe, refresh dossier + moat** (2026-10-22).
-  Steps 1, 8: done 2026-10-22.
-  2. Check `ADMIN_TOKEN` is set on the Railway web service (setting it redeploys).
+  Steps 1, 8: done 2026-10-22. Steps 2, 5, 7: done 2026-12-10 (A&D row 342.8 / 2024 / 0.9 / mature; 153 dossier rows, 129 moat industries rewritten). Step 6: not needed — no code changed, and the report caches roll over at the 18:00 ET close.
+  2. ✅ `ADMIN_TOKEN` set on the Railway web service 2026-12-10. ⚠️ Its value was pasted into a Claude chat: generate a new one (`openssl rand -hex 32`) and replace it on Railway.
   3. Deploy after an 18:00 ET close, never Sun 02:00–08:00 UTC; Claude re-stamps `CACHE_SCHEMA_FLOOR` at the push moment. From then the ±1% band applies on read (A&D's stored −0.2 reads "mature").
   4. Rebuild the industry universe WITH revenues: download the live `industry_universe.json` from the `universe-data` bucket into `backend/data/`, run `cd backend && ./venv/bin/python -m scripts.discover_industries` (~19 min, ~5,600 FMP calls), read the WARNINGs and the new "revenue leaders" lines, upload (keep the old file as `industry_universe.backup-2026-10-22.json`), restart the web service. Skipping it is safe (one ERROR "carry no 'revenues'").
      - Build from a commit that includes branch `claude/moat-universe-hand-checked`. Run the moat refresh after the upload. Expected: ~5,554 → ~5,520 rows; each affected pillar loses one peer (all stay ≥ 5); only Real Estate - Development Brand Power 4.0 → 4.1 and Regulated Gas Network Effects 4.7 → 4.6 move; "Real Estate - Diversified" (1 ticker) empties.
@@ -477,7 +477,7 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 - [ ] **Moat card 2026 → 2031 projection: deploy, verify, ship the app** (2026-10-22). No migration.
   1. ✅ DEPLOYED 2026-10-22 (07677140); `CACHE_SCHEMA_FLOOR` bumped 2026-10-25 (with the global rows' scope-line push).
   2. Check `GET /api/v1/stocks/{t}/report` JSON → `moat_competition.market_dynamics`: WMT (Discount Stores) `projection_tam` ≈ 934.8 → `projection_target_tam` ≈ 1109.0; UNH (Health Plans) ≈ 1801.2 → 2338.2; MCK (Medical Distribution) ≈ 1871.7 → 2384.4; MCD (Restaurants) ≈ 947.8 → 1170.6; JPM (Banks) `market_size_label` "US industry revenue" and NO `projection_*`. Railway logs: one INFO "industry TAM projections loaded … 0 disabled", no "PROJECTIONS DISABLED" ERROR.
-  3. Aerospace & Defense (RKLB) projects ($400.0B → $494.6B) only AFTER the item above's steps 4–5; until then expect one WARNING "a stale dossier row".
+  3. ✅ Aerospace & Defense (RKLB) projects $400.0B (2026e) → $494.6B (2031e) since the 2026-12-10 dossier refresh; reports built after that day's 18:00 ET close show it.
   4. Ship the iOS build carrying it: header "US industry revenue", "$400B → $495B (2026e)(2031e)" (the "e" is set by the backend, `PROJECTED_YEAR_MARK` in `industry_tam_projection.py`), no scope line under a measured row (your words 2026-10-25: "remove the line below 'Revenue of US-located....'"; a company quote keeps "Company's own figure — scope as stated."), no source line. The PDF export shows the source lines.
 
 - [ ] **Moat card global rows: deploy, verify, ship the app** (2026-10-24). No migration.

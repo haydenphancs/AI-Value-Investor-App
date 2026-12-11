@@ -230,7 +230,10 @@ _NO_CONTEXT = {"", "NONE", "GENERAL", "NORMAL"}
 #: Context types whose client string is a CONTROL token for the resolver (Updates sends
 #: `window=90`, the chart's window), never text to ground on: when the resolver builds
 #: nothing, times out or fails, the chat is ungrounded — the token is not passed through.
-_CONTROL_CONTEXT = {"UPDATES_SCOPE"}
+#: PORTFOLIO is one too, for a different reason: its block is SERVER-BUILT or absent, never
+#: the phone's text (the privacy copy promises no name, share count or dollar amount reaches
+#: the AI, and a client string could carry any of them).
+_CONTROL_CONTEXT = {"UPDATES_SCOPE", "PORTFOLIO"}
 _UPDATES_WINDOW_RE = re.compile(r"window=(\d{1,3})")
 
 
@@ -1793,7 +1796,7 @@ class ChatContextResolver:
         Two keys, both TICKER_REPORT only: `report_persona_key` — the persona of the row the block
         was built from (its stored `agent` tag), which decides the report chat's mode voice — and
         `report_as_of` — the report's own as-of date (`_report_date`), which the web-results
-        caveat names. Written
+        caveat names. PORTFOLIO writes its `portfolio_*` keys (`portfolio_chat_context`). Written
         only when the handler finished inside the ceiling: a timed-out or failed resolve leaves
         it untouched, so a late-finishing shielded task can never change a turn already built."""
         if not context_type:
@@ -1814,13 +1817,19 @@ class ChatContextResolver:
             )
             return client_context
 
-        # TICKER_REPORT is the only screen whose grounding is OWNER-SCOPED (it can read
-        # the caller's own frozen report row), so it is the only handler that takes an
-        # identity. Special-cased here rather than widening all eight signatures with a
-        # parameter seven of them would ignore.
+        # TICKER_REPORT and PORTFOLIO are the screens whose grounding is OWNER-SCOPED (the
+        # caller's own frozen report row; the caller's own portfolio), so they are the only
+        # handlers that take an identity. Special-cased here rather than widening every
+        # signature with a parameter the others would ignore.
         handler_meta: Dict[str, Any] = {}
         if ctype == "TICKER_REPORT":
             coro = self._resolve_ticker_report(
+                reference_id, client_context, user_id=user_id, meta=handler_meta,
+            )
+        elif ctype == "PORTFOLIO":
+            # Never the client's string (a CONTROL context): the handler builds the block from
+            # the caller's own rows, or the turn is ungrounded.
+            coro = self._resolve_portfolio(
                 reference_id, client_context, user_id=user_id, meta=handler_meta,
             )
         elif ctype == "UPDATES_SCOPE":
@@ -1875,7 +1884,28 @@ class ChatContextResolver:
             "MONEY_MOVES_ARTICLE": cls._resolve_money_move,
             "JOURNEY_LESSON": cls._resolve_journey_lesson,
             "UPDATES_SCOPE": cls._resolve_updates_scope,
+            "PORTFOLIO": cls._resolve_portfolio,
         }
+
+    async def _resolve_portfolio(
+        self,
+        reference_id: Optional[str],
+        client_context: Optional[str] = None,
+        *,
+        user_id: Optional[str] = None,
+        meta: Optional[Dict[str, Any]] = None,
+    ) -> Optional[str]:
+        """One portfolio the CALLER owns → the PORTFOLIO DATA block, else None.
+
+        `client_context` is ignored on purpose (a CONTROL context). Without an identity — the
+        generic dispatch call shape — it grounds nothing. Every gate (the switch, the
+        endpoint/service hooks, the consent, ownership) lives in `portfolio_chat_context`;
+        imported lazily, like the other handlers' services."""
+        if not user_id:
+            return None
+        from app.services.portfolio_chat_context import resolve_portfolio_grounding
+
+        return await resolve_portfolio_grounding(reference_id, user_id=user_id, meta=meta)
 
     @staticmethod
     def _as_dict(obj: Any) -> Dict[str, Any]:

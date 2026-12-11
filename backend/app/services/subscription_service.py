@@ -15,7 +15,7 @@ from typing import Dict, List, Optional, Tuple
 
 from app.config import settings
 from app.database import get_supabase
-from app.services.plan_features import features_for_tier
+from app.services.plan_features import features_for_tier, portfolio_digest_cap
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +67,8 @@ def normalize_catalog(
     *,
     report_cost: Optional[int] = None,
     chat_cost: Optional[int] = None,
+    portfolio_digest_enabled: Optional[bool] = None,
+    portfolio_digest_max_per_week: Optional[int] = None,
 ) -> List[dict]:
     """Pure: sort a plan_credits result cheapest → most expensive and stamp each row with
     a `price_label` and its paywall `features`. Tolerant of missing/None `price_cents` and
@@ -80,11 +82,31 @@ def normalize_catalog(
 
     Costs default to `settings` when omitted so existing callers keep working; they are
     parameters at all so the copy builder can stay pure and the tests can vary them.
+
+    ``portfolio_digest_enabled`` is the weekly-digest switch (`PORTFOLIO_DIGEST_ENABLED`),
+    defaulting the same way; only ``True`` exactly emits the digest's paywall row
+    (`plan_features.features_for_tier`). `get_plan_catalog` reads the switch ONCE and passes
+    it, so the rows it memoises and the memo slot it stores them under always agree.
+
+    ``portfolio_digest_max_per_week`` is the per-account weekly cap the digest row states
+    (`PORTFOLIO_DIGEST_MAX_PER_USER_WEEK`, the number `claim_portfolio_digest_attempt`
+    enforces), defaulting the same way and read once by `get_plan_catalog` for the same reason.
     """
     if report_cost is None:
         report_cost = settings.REPORT_CREDIT_COST
     if chat_cost is None:
         chat_cost = settings.CHAT_CREDIT_COST
+    if portfolio_digest_enabled is None:
+        portfolio_digest_enabled = settings.PORTFOLIO_DIGEST_ENABLED is True
+    digest_on = portfolio_digest_enabled is True
+    if portfolio_digest_max_per_week is None:
+        portfolio_digest_max_per_week = settings.PORTFOLIO_DIGEST_MAX_PER_USER_WEEK
+    if digest_on and portfolio_digest_cap(portfolio_digest_max_per_week) is None:
+        logger.warning(
+            "PLAN_CATALOG digest row: weekly cap %r is not a positive int — the row states "
+            "the limit without a number",
+            portfolio_digest_max_per_week,
+        )
 
     out = [dict(r) for r in rows]
     out.sort(
@@ -105,6 +127,8 @@ def normalize_catalog(
             monthly_credits=credits,
             report_cost=report_cost,
             chat_cost=chat_cost,
+            portfolio_digest_enabled=digest_on,
+            portfolio_digest_max_per_week=portfolio_digest_max_per_week,
         )
     return out
 
@@ -143,8 +167,26 @@ def normalize_pack_catalog(rows: List[dict]) -> List[dict]:
 #: seeded catalogue is what we serve when the read FAILED or came back empty, and pinning
 #: that for a TTL is the "a cached failure is byte-identical to a real answer" trap this
 #: codebase keeps re-learning. Only a successful, non-empty read is memoised.
+#:
+#: The plan catalogue's rows depend on ONE switch, `PORTFOLIO_DIGEST_ENABLED` (the weekly
+#: digest's paywall row is emitted only while it is on), and, while it is on, on the weekly
+#: cap that row states (`PORTFOLIO_DIGEST_MAX_PER_USER_WEEK`), so its memo SLOT names both:
+#: `_plans_memo_key`. A switch flip or a new cap therefore never reads another slot's memo — in
+#: production a flip is a Railway variable change, i.e. a restart and an empty memo anyway;
+#: in-process (a test, or any future runtime reload of settings) the very next call reads
+#: the other slot. Every slot still expires after `_CATALOG_TTL_SECONDS`, so nothing here
+#: can freeze a catalogue for longer than two minutes.
 _CATALOG_TTL_SECONDS = 120
 _catalog_cache: Dict[str, Tuple[float, List[dict]]] = {}
+
+
+def _plans_memo_key(portfolio_digest_enabled: bool, digest_max_per_week: object = None) -> str:
+    """The memo slot for the plan catalogue. Switch off → "plans", today's key byte for byte
+    (no digest row, so the cap changes nothing). Switch on → the slot also names the cap the
+    digest row states, as that row will state it (`portfolio_digest_cap`)."""
+    if portfolio_digest_enabled is not True:
+        return "plans"
+    return f"plans+portfolio_digest:cap={portfolio_digest_cap(digest_max_per_week)}"
 
 
 def _catalog_cached(key: str) -> Optional[List[dict]]:
@@ -174,8 +216,16 @@ class SubscriptionService:
         precomputed `price_label`. Falls back to the seeded values on any error.
 
         Memoised for `_CATALOG_TTL_SECONDS` on SUCCESS only — see the note above the cache.
+
+        The weekly digest's switch and its per-account weekly cap are read ONCE here and drive
+        both the rows (`normalize_catalog`) and the memo slot (`_plans_memo_key`), so a slot
+        never holds another switch position's or another cap's rows. The route, not this method, withholds the digest
+        row from an app too old to draw it (`billing.get_plans`).
         """
-        cached = _catalog_cached("plans")
+        digest_on = settings.PORTFOLIO_DIGEST_ENABLED is True
+        digest_max = settings.PORTFOLIO_DIGEST_MAX_PER_USER_WEEK
+        memo_key = _plans_memo_key(digest_on, digest_max)
+        cached = _catalog_cached(memo_key)
         if cached is not None:
             return cached
         served_fallback = False
@@ -198,9 +248,11 @@ class SubscriptionService:
             rows = [dict(r) for r in _FALLBACK_PLANS]
             served_fallback = True
 
-        out = normalize_catalog(rows)
+        out = normalize_catalog(
+            rows, portfolio_digest_enabled=digest_on, portfolio_digest_max_per_week=digest_max,
+        )
         if not served_fallback:
-            _catalog_store("plans", out)
+            _catalog_store(memo_key, out)
         return out
 
     def get_credit_pack_catalog(self) -> List[dict]:

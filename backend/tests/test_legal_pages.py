@@ -1639,3 +1639,572 @@ def test_the_updates_search_trigger_matches_the_code():
             assert len(prose) > 1500, f"{path.name} scan returned {len(prose)} chars"
             for stale in _STALE_UPDATES_TRIGGERS:
                 assert stale not in prose, f"{path.name} still says {stale!r}"
+
+
+# ── Portfolio AI (2026-12-10): a Cay AI chat about a portfolio, and its weekly summary ──────
+#
+# Owner 2026-12-10: "Build it, switched off until a lawyer OKs" and "Re-ask the AI consent once,
+# v4"; the weekly summary is "Pro/Max only". When a user asks Cay AI about one of their portfolios
+# (or asks for its weekly summary) the AI provider receives a description of that one portfolio:
+# tickers, percentage weights, sectors / industries / sizes, concentration and score, Caydex
+# quality ratings, dated events and weekly moves — never the dollar amounts or share counts
+# entered, never the portfolio's name, and no web search in a portfolio chat. Until then every
+# copy said "watchlist, portfolio and holdings are not sent", which those features make false.
+#
+# The copy is CONDITIONAL ("if you ask …", "available only after you have allowed AI chat on a
+# permission screen that describes them"), so it is true both while the switches are off and
+# after counsel approves them — the same shape as the second-provider copy above. The Terms carry
+# the describe-never-assess carve-out (SYSTEM_DESIGN_GUIDELINES §9c.1). Website and in-app
+# mirrors are pinned TOGETHER; the consent sheet is versioned, so it is pinned by its version.
+# No pinned phrase carries an apostrophe or a dash (see the reward-credit note above).
+
+_PORTFOLIO_AI_SECTION3 = [
+    # §3's opening names what withdrawing the consent stops. The weekly summary is a Portfolio
+    # screen feature, not chat, so "chat then stops working … and the rest of the App is
+    # unaffected" alone became false once withdrawal also stops it (skeptic 2026-12-10). The two
+    # older pinned halves (`_AI_CONSENT_CLAUSES`) stay intact around the inserted clause.
+    "chat then stops working until you allow it again, portfolio weekly summaries can no longer "
+    "be requested, and the rest of the app is unaffected",
+    "what is not sent: your name, email, account identifier, or watchlist. your portfolios and "
+    "holdings are not sent either, except as described in the next paragraph when you ask about "
+    "one of your portfolios",
+    "portfolio questions and weekly summaries: if you ask cay ai about one of your portfolios",
+    "weekly summary (pro and max plans), we send our ai provider a description of that one "
+    "portfolio, built from the figures you entered: its tickers;",
+    "weight as a percentage of the portfolio",
+    "sectors, industries, and company sizes; how concentrated the portfolio is and its "
+    "diversification score;",
+    # Moves are NOT scoped to the weekly summary: the shared PORTFOLIO DATA block both surfaces
+    # hand the model names recent price moves (`test_the_moves_disclosure_covers_every_surface…`).
+    "quality ratings for its holdings; dated events such as upcoming earnings; and how each "
+    "holding has moved recently",
+    "we never send the dollar amounts or share counts you entered, or the portfolio",
+    "a chat about a portfolio never runs a web search",
+    # The web-search paragraph opens "in any chat, Cay AI may run a web search" (pinned in
+    # `_WEB_SEARCH_CLAUSES`); without this sentence beside it, §3 contradicts itself.
+    "the one exception is a chat about one of your portfolios, which never runs a web search",
+    # The chat half says what the code does (2026-12-10 review): the advice check on a chat answer
+    # only logs, so Cay AI is INSTRUCTED; only the weekly summary (code-rendered numbers, text
+    # checked before it is shown) keeps the flat "does not".
+    "in such a chat, cay ai is instructed to describe only the portfolio you entered, not to "
+    "recommend trades or assess whether the portfolio suits you; ai output can still be wrong",
+    "a weekly summary only describes the portfolio you entered",
+    "it does not recommend trades or assess whether the portfolio suits you",
+    "portfolio questions and weekly summaries are available only after you have allowed ai chat on "
+    "a permission screen that describes them, and withdrawing that permission stops them too",
+    "a chat about a portfolio is saved like any other conversation",
+    "a weekly summary is stored with the portfolio it describes, may be replaced or removed when a "
+    "newer one is written, and is deleted when you delete that portfolio or your account",
+]
+
+_PORTFOLIO_AI_CLAUSES = {
+    "privacy": (
+        "privacy.html",
+        "PrivacyPolicyView.swift",
+        [
+            # §1: the entered figures themselves never go.
+            "the share counts and values themselves are never sent to our ai provider; section 3 "
+            "describes what is sent if you ask cay ai about one of your portfolios",
+            # §6: where the weekly summary lives and when it goes.
+            "weekly summary is stored with that portfolio and is deleted with it",
+            "portfolios and holdings (with their weekly summaries)",
+        ],
+    ),
+    "terms": (
+        "terms.html",
+        "TermsOfUseView.swift",
+        [
+            "chat answers, personalized explanations, portfolio insights, and weekly portfolio "
+            "summaries respond to what you ask or enter, but they use the same impersonal "
+            "methodology and are never tailored advice",
+            "where a feature uses figures you enter yourself",
+            "portfolio insights or a portfolio",
+            "it only describes the data you provided, by the same methodology for every portfolio",
+            "it does not recommend that you buy, sell, hold, add to, or reduce anything, does not "
+            "suggest how much of anything to own, and does not assess whether a portfolio or a "
+            "security is suitable for you, your goals, or your circumstances",
+            # The chat half: instructed, and fallible (its advice check only logs).
+            "if you ask cay ai about one of your portfolios, it is instructed to describe the data "
+            "you provided in the same way and not to make any such recommendation, suggestion, or "
+            "assessment; ai output can still be wrong",
+            # §3.
+            "if you ask cay ai about one of your portfolios, it is instructed to describe only the "
+            "figures you entered and not to recommend changes to the portfolio; ai output can "
+            "still be wrong",
+            "weekly summary describes only the figures you entered and does not recommend changes "
+            "to the portfolio",
+            "cay ai does not know your wider finances, goals, or other accounts",
+        ],
+    ),
+    "support": (
+        "support.html",
+        "SupportView.swift",
+        [
+            "if you ask cay ai about one of your portfolios, it is instructed to describe only the "
+            "figures you entered, not to recommend trades or judge whether a portfolio or a "
+            "security suits you; ai output can still be wrong",
+            "weekly summary (pro and max plans) only describes the figures you entered: it never "
+            "recommends trades and never judges whether a portfolio or a security suits you",
+            "your name, email, account identifier and watchlist are not sent with them",
+            "your portfolios and holdings are not sent either, unless you ask about one of your "
+            "portfolios or ask for its weekly summary",
+            "tickers and their percentage weights, figures caydex computes from them (such as how "
+            "concentrated the portfolio is), and market data and caydex ratings about them are sent",
+            "never the dollar amounts or share counts you entered or the portfolio",
+            "a chat about a portfolio never runs a web search",
+            # The "general and impersonal" paragraph is SCOPED, as in the Terms: an answer about
+            # one portfolio is adapted to that portfolio, so the flat "is not adapted to your
+            # portfolio" beside the portfolio sentence was false once the switches are on.
+            "it is generated by the same methodology for every user, and its ratings, scores, "
+            "estimates and research are not adapted to your portfolio, holdings, financial "
+            "situation, risk tolerance, or objectives",
+        ],
+    ),
+}
+
+# The privacy summary lives in the Swift intro's multi-line literal, which the literal scanner
+# does not read — so, like `test_the_summary_box_covers_the_web_search_on_both_sides`, the raw
+# source is checked there (comments removed).
+_PORTFOLIO_AI_SUMMARY = [
+    "your name, email, account identifier and watchlist are not transmitted with your message or "
+    "with a web search",
+    "your portfolios and holdings are not sent either, unless you ask cay ai about one of your "
+    "portfolios or ask for its weekly summary",
+    # The "only" list names everything §3 names in kind: the portfolio-level figures (concentration,
+    # the diversification score) are computed from the entered weights, not market data.
+    "even then we send only its tickers and their percentage weights, figures caydex computes "
+    "from them (such as how concentrated the portfolio is), and market data and caydex ratings "
+    "about them, never the dollar amounts or share counts you entered or the portfolio",
+]
+
+# The one in-app disclaimer card with no web twin (`DisclaimersView`, Financial Disclaimer).
+_PORTFOLIO_AI_DISCLAIMER = (
+    "if you ask cay ai about a portfolio you entered, it is instructed to describe only those "
+    "figures, not to recommend trades or judge whether anything suits you; ai output can still be "
+    "wrong",
+    "weekly summary only describes the figures you entered and never recommends trades or judges "
+    "whether anything suits you",
+)
+
+# What every copy said before 2026-12-10, which a portfolio chat or weekly summary makes false.
+# Beside the new conditional clause each reads as the narrower promise a reader would rely on.
+_STALE_PORTFOLIO_CLAIMS = (
+    "account identifier, watchlist, portfolio and holdings are not transmitted",
+    "what is not sent: your name, email, account identifier, watchlist, portfolio, or holdings",
+    "account identifier, watchlist, portfolio and holdings are not sent with them",
+    # The Terms' old one-example sentence, replaced by the describe-never-assess carve-out.
+    "it returns neutral descriptive diagnostics about the data you provided",
+    # Support's unscoped impersonality sentence (now scoped to ratings, scores, estimates and
+    # research, as the Terms are).
+    "is generated by the same methodology for every user and is not adapted to your portfolio",
+    # First drafts of 2026-12-10, each narrower than what is sent (skeptic review): moves for the
+    # weekly summary only, and an "only" list without the computed portfolio figures.
+    "for the weekly summary, how each holding moved",
+    "even then we send only its tickers, their percentage weights, and market data",
+    "tickers, their percentage weights, and market data and caydex ratings about them are sent",
+)
+_STALE_PORTFOLIO_COPIES = [
+    _SERVED / "privacy.html",
+    _AUTHORED / "privacy.html",
+    _SERVED / "terms.html",
+    _AUTHORED / "terms.html",
+    _SERVED / "support.html",
+    _IOS_SCREENS_DIR / "PrivacyPolicyView.swift",
+    _IOS_SCREENS_DIR / "TermsOfUseView.swift",
+    _IOS_SCREENS_DIR / "SupportView.swift",
+]
+
+_PORTFOLIO_SWITCHES = ("PORTFOLIO_CHAT_ENABLED", "PORTFOLIO_DIGEST_ENABLED")
+_PORTFOLIO_CONSENT_GATE = "PORTFOLIO_AI_MIN_CONSENT_VERSION"
+_CONSENT_SHEET = _IOS_SCREENS_DIR / "AIDataConsentView.swift"
+_CONSENT_STORE = _IOS_SCREENS_DIR.parent.parent / "Core" / "Services" / "AIConsentStore.swift"
+# What consent text 4 must disclose (the sheet's rows), and the v3 row it retires.
+_CONSENT_V4_CLAUSES = [
+    "if you ask cay ai about one of your portfolios, or ask for its weekly summary, a description "
+    "of that portfolio: its tickers",
+    "weight as a percentage, and data and caydex ratings about those holdings",
+    "your watchlist.",
+    "the dollar amounts or share counts in your portfolios, or their names.",
+]
+_CONSENT_V3_PORTFOLIO_ROW = "your watchlist, portfolio, or holdings."
+
+
+def _raw_without_comments(path: Path) -> str:
+    """Comment-free source, lowercased and whitespace-collapsed (the Swift summary is one
+    multi-line literal the literal scanner does not read)."""
+    return re.sub(r"\s+", " ", _prose_only(path)).strip()
+
+
+def _web_copies(html_name: str) -> list:
+    return [_SERVED / html_name] + [p for p in (_AUTHORED / html_name,) if p.is_file()]
+
+
+@pytest.mark.parametrize("doc", sorted(_PORTFOLIO_AI_CLAUSES))
+def test_the_published_pages_state_the_portfolio_ai_clauses(doc):
+    html_name, _, clauses = _PORTFOLIO_AI_CLAUSES[doc]
+    for path in _web_copies(html_name):
+        prose = _copy_prose(path)
+        assert len(prose) > 3000, f"{path.name} scan returned {len(prose)} chars"
+        for clause in clauses:
+            assert clause in prose, f"{path} no longer states {clause!r}"
+
+
+@pytest.mark.parametrize("doc", sorted(_PORTFOLIO_AI_CLAUSES))
+def test_the_in_app_mirrors_state_the_portfolio_ai_clauses(doc):
+    """The half that gets forgotten: the in-app document is the one a user reads without leaving
+    the app, and it must not keep promising that portfolios are never sent."""
+    _, screen, clauses = _PORTFOLIO_AI_CLAUSES[doc]
+    prose = _copy_prose(_IOS_SCREENS_DIR / screen)
+    assert len(prose) > 3000, f"{screen} scan returned {len(prose)} chars"
+    for clause in clauses:
+        assert clause in prose, (
+            f"{screen} does not state {clause!r}, but the published /{doc} page does"
+        )
+
+
+@pytest.mark.parametrize("path", _PRIVACY_COPIES, ids=lambda p: str(p.relative_to(_BACKEND.parent)))
+def test_privacy_section_3_states_what_portfolio_ai_sends(path):
+    """Bound to §3 "AI Processing": the same words in the summary or §6 cannot satisfy it."""
+    if not path.is_file():
+        pytest.skip(f"{path} not present (expected outside the repo checkout)")
+    section3 = _privacy_ai_section(path)
+    for clause in _PORTFOLIO_AI_SECTION3:
+        assert clause in section3, f"{path.name} §3 does not state {clause!r}"
+    # The web-search promise beside it stays true: a portfolio chat never searches.
+    assert "are never sent with it" in section3
+
+
+def test_the_privacy_summary_states_the_portfolio_exception_on_both_sides(client):
+    web = _normalized_prose(client.get("/privacy").text, strip_tags=True)
+    swift = _raw_without_comments(_IOS_SCREENS_DIR / "PrivacyPolicyView.swift")
+    for haystack, name in ((web, "/privacy"), (swift, "PrivacyPolicyView.swift")):
+        for clause in _PORTFOLIO_AI_SUMMARY:
+            assert clause in haystack, f"{name}'s summary does not state {clause!r}"
+
+
+def test_the_in_app_disclaimer_card_states_the_portfolio_carve_out():
+    prose = _copy_prose(_IOS_SCREENS_DIR / "DisclaimersView.swift")
+    assert "general and impersonal" in prose, "DisclaimersView scan drifted"
+    for clause in _PORTFOLIO_AI_DISCLAIMER:
+        assert clause in prose, clause
+
+
+@pytest.mark.parametrize(
+    "path", _STALE_PORTFOLIO_COPIES, ids=lambda p: str(p.relative_to(_BACKEND.parent)),
+)
+def test_no_copy_still_promises_portfolios_are_never_sent(path):
+    if not path.is_file():
+        pytest.skip(f"{path} not present (expected outside the repo checkout)")
+    # Positive anchor first, so an empty or mis-parsed haystack cannot pass the ban below.
+    texts = [_copy_prose(path), _raw_without_comments(path)]
+    assert "cay ai" in texts[0] and len(texts[0]) > 1500, f"{path.name} scan drifted"
+    for text in texts:
+        for stale in _STALE_PORTFOLIO_CLAIMS:
+            assert stale not in text, f"{path.name} still says {stale!r}"
+
+
+# ── The portfolio CHAT half says only what the code does (2026-12-10 review, finding 12) ──────
+#
+# The advice check on a portfolio chat answer only LOGS (`portfolio_chat_context
+# .scan_portfolio_answer`, monitor-only: a streamed answer cannot be rewritten), so no copy may
+# promise as fact that such an answer never recommends a trade or judges suitability. A sentence
+# about asking Cay AI about a portfolio says Cay AI is INSTRUCTED to describe and not to recommend
+# or judge, and the copy says AI output can be wrong. The flat "never" / "does not" stays only on
+# the weekly summary, whose numbers Caydex renders and whose text is checked before it is shown
+# (`portfolio_ai_compliance`, enforced in digest mode). Sentence-level, so a reworded promise is
+# caught too; the exact first-draft wordings are banned as well, for the sentences that point at
+# the chat only through the one before them ("The answer only describes …").
+_PORTFOLIO_CHAT_MARKERS = (
+    "about one of your portfolios", "about a portfolio", "chat about", "such a chat",
+)
+_NO_ADVICE_CLAIM_WORDS = (
+    "recommend", "judge", "suits", "suitab", "assess", "only describes", "describes only",
+    # A promise worded around the trade itself ("it never tells you to buy or sell", "never
+    # gives trading advice", "never says what to trade") is the same promise.
+    "buy", "sell", "trade", "trading", "advi",
+)
+_FLAT_NO_ADVICE_CLAIMS = (
+    "never recommend", "never judge", "never assess", "never suggest", "does not recommend",
+    "doesn't recommend", "does not judge", "does not assess", "only describes", "describes only",
+    "never tell", "never give", "never say", "never advis", "will not", "won't",
+    "does not tell", "does not give", "does not advis",
+)
+_STALE_PORTFOLIO_CHAT_PROMISES = (
+    "or ask for its weekly summary (pro and max plans), the answer only describes",
+    "or for its weekly summary, it only describes those figures and never recommends",
+    "even about a portfolio you entered, it only describes the figures",
+    "the answer only describes the portfolio you entered",
+    "a cay ai chat about one of your portfolios, or a portfolio",
+    "or ask for its weekly summary, the answer describes only the figures",
+)
+_PORTFOLIO_CHAT_COPIES = [
+    _SERVED / "privacy.html",
+    _AUTHORED / "privacy.html",
+    _SERVED / "terms.html",
+    _AUTHORED / "terms.html",
+    _SERVED / "support.html",
+    _IOS_SCREENS_DIR / "PrivacyPolicyView.swift",
+    _IOS_SCREENS_DIR / "TermsOfUseView.swift",
+    _IOS_SCREENS_DIR / "SupportView.swift",
+    _IOS_SCREENS_DIR / "DisclaimersView.swift",
+    _CONSENT_SHEET,
+]
+
+
+def _portfolio_chat_claim_problems(prose: str) -> list:
+    """Every way one copy's prose overstates what a portfolio chat answer is held to."""
+    problems = [f"first-draft promise {s!r}" for s in _STALE_PORTFOLIO_CHAT_PROMISES if s in prose]
+    chat_claims = [
+        s for s in re.split(r"(?<=[.!?])\s+", prose)
+        if any(m in s for m in _PORTFOLIO_CHAT_MARKERS)
+        and any(w in s for w in _NO_ADVICE_CLAIM_WORDS)
+    ]
+    for sentence in chat_claims:
+        if "instructed" not in sentence:
+            problems.append(f"states as fact: {sentence!r}")
+        for flat in _FLAT_NO_ADVICE_CLAIMS:
+            if flat in sentence:
+                problems.append(f"says {flat!r} of a chat answer: {sentence!r}")
+    if chat_claims and "can still be wrong" not in prose and "can be wrong" not in prose:
+        problems.append("describes a portfolio chat answer without saying AI output can be wrong")
+    return problems
+
+
+@pytest.mark.parametrize(
+    "path", _PORTFOLIO_CHAT_COPIES, ids=lambda p: str(p.relative_to(_BACKEND.parent)),
+)
+def test_no_copy_promises_a_portfolio_chat_answer_never_advises(path):
+    if not path.is_file():
+        pytest.skip(f"{path} not present (expected outside the repo checkout)")
+    prose = _copy_prose(path)
+    # Positive anchor: each copy still makes the INSTRUCTED claim, so an empty or mis-parsed
+    # haystack (or the chat sentence deleted outright) cannot pass the bans.
+    assert "is instructed to describe" in prose, f"{path.name} lost its portfolio chat sentence"
+    assert _portfolio_chat_claim_problems(prose) == [], path.name
+
+
+@pytest.mark.parametrize("planted, caught", [
+    # Each first wording of the review, as prose: caught.
+    ("If you ask Cay AI about one of your portfolios, or ask for its weekly summary (Pro and Max "
+     "plans), the answer only describes the figures you entered: it never recommends trades.", True),
+    ("Even about a portfolio you entered, it only describes the figures and never judges whether "
+     "anything suits you.", True),
+    ("A chat about a portfolio never runs a web search. The answer only describes the portfolio "
+     "you entered. AI output can still be wrong.", True),
+    # A reworded promise is still caught at the sentence level (fallibility stated or not).
+    ("When you ask Cay AI about a portfolio, it will not recommend trades. AI output can still "
+     "be wrong.", True),
+    ("If you ask Cay AI about a portfolio, it is instructed to describe it and never recommends "
+     "trades. AI output can still be wrong.", True),
+    # A flat promise worded around the trade, with or without fallibility (2026-12-10
+    # re-check): caught.
+    ("If you ask Cay AI about one of your portfolios, it never tells you to buy or sell. AI "
+     "output can still be wrong.", True),
+    ("If you ask Cay AI about a portfolio, it never gives trading advice.", True),
+    ("If you ask Cay AI about a portfolio, the answer never says what to trade.", True),
+    ("If you ask Cay AI about a portfolio, it is instructed to describe it and will not tell "
+     "you to buy or sell. AI output can still be wrong.", True),
+    # Instructed, but no word that the output can be wrong: caught.
+    ("If you ask Cay AI about a portfolio, it is instructed not to recommend trades.", True),
+    # The shipped shapes: chat instructed and fallible, summary flat. Not caught.
+    ("If you ask Cay AI about one of your portfolios, it is instructed to describe only the "
+     "figures you entered, not to recommend trades; AI output can still be wrong. A portfolio's "
+     "weekly summary only describes the figures you entered and never recommends trades.", False),
+    # Mentions of a portfolio chat that promise nothing about advice: not caught.
+    ("A chat about a portfolio never runs a web search. A chat about a portfolio is saved like "
+     "any other conversation.", False),
+])
+def test_the_portfolio_chat_claim_scan_is_not_vacuous(tmp_path, planted, caught):
+    page = _write(tmp_path / "support.html",
+                  f"<p>Cay AI.</p>\n<!-- {planted} -->\n<p>{planted}</p>\n")
+    assert bool(_portfolio_chat_claim_problems(_copy_prose(page))) is caught
+    # The same text only inside a comment is never read.
+    commented = _write(tmp_path / "c.html", f"<p>Cay AI.</p>\n<!-- {planted} -->\n")
+    assert _portfolio_chat_claim_problems(_copy_prose(commented)) == []
+
+
+def _app_consent_version() -> int:
+    code = "\n".join(l for l in _CONSENT_STORE.read_text(encoding="utf-8").splitlines()
+                     if not l.lstrip().startswith("//"))
+    found = re.findall(r"static let currentVersion\s*=\s*(\d+)", code)
+    assert len(found) == 1, f"AIConsentStore.currentVersion not found once: {found}"
+    return int(found[0])
+
+
+def test_the_consent_sheet_discloses_portfolio_ai_once_the_app_can_open_it():
+    """The sheet is VERSIONED text: a consent covers only what it said. The server opens portfolio
+    AI only for an accepted consent of at least PORTFOLIO_AI_MIN_CONSENT_VERSION (4, never lower:
+    `ge=4`). So a build whose sheet reaches that version must disclose the portfolio row and drop
+    the v3 "portfolio never sent" row; a build below it keeps the v3 row, which stays true for it
+    only because the server refuses it the portfolio features."""
+    from app.config import Settings
+
+    field = Settings.model_fields[_PORTFOLIO_CONSENT_GATE]
+    floor = [m.ge for m in field.metadata if getattr(m, "ge", None) is not None]
+    assert field.default >= 4 and floor and floor[0] >= 4
+    sheet = _copy_prose(_CONSENT_SHEET)
+    assert "cay ai can be wrong" in sheet and "what never gets sent" in sheet, (
+        "AIDataConsentView scan drifted"
+    )
+    version = _app_consent_version()
+    if version >= field.default:
+        for clause in _CONSENT_V4_CLAUSES:
+            assert clause in sheet, f"consent text {version} does not disclose {clause!r}"
+        assert _CONSENT_V3_PORTFOLIO_ROW not in sheet, (
+            "the sheet still says the portfolio is never sent, beside the row that sends it"
+        )
+        for vendor in ("google", "gemini", "brave", "openai", "price"):
+            assert vendor not in sheet, vendor
+    else:
+        assert floor[0] > version, (
+            f"the app's consent text {version} still says portfolios are never sent, so the server "
+            f"must refuse portfolio AI to it — and an environment value below {floor[0]} must fail"
+        )
+        assert _CONSENT_V3_PORTFOLIO_ROW in sheet
+
+
+def test_the_portfolio_ai_features_ship_off_and_every_published_copy_already_discloses_them():
+    """Both switches ship OFF until counsel approves (owner 2026-12-10), and the copy they need is
+    already published — so turning one on never sends a recipient data the Policy does not name."""
+    from app.config import Settings
+
+    for name in _PORTFOLIO_SWITCHES:
+        assert Settings.model_fields[name].default is False, (
+            f"{name} must ship False: the owner turns it on in the environment once counsel has "
+            f"approved the feature and this copy"
+        )
+    for path in _PRIVACY_COPIES[:2]:
+        if path.is_file():
+            section3 = _privacy_ai_section(path)
+            assert all(c in section3 for c in _PORTFOLIO_AI_SECTION3), path
+    for doc in ("terms", "support"):
+        html_name, _, clauses = _PORTFOLIO_AI_CLAUSES[doc]
+        for path in _web_copies(html_name):
+            prose = _copy_prose(path)
+            assert all(c in prose for c in clauses), path
+
+
+def test_the_portfolio_ai_scans_are_not_vacuous(tmp_path):
+    """Guard against the guard: a stale claim planted in a comment is unseen, the same claim in
+    prose is caught, and the §3 binding does not read the summary or §6."""
+    html = ("<h2>3. AI Processing</h2>\n<!-- {s} -->\n<p>Cay AI chat sends what you type.</p>\n"
+            "<h2>4. Service Providers</h2>\n<p>{t}</p>\n")
+    stale = ("What is NOT sent: your name, email, account identifier, watchlist, portfolio, "
+             "or holdings.")
+    planted = tmp_path / "privacy.html"
+    planted.write_text(html.format(s=stale, t="x"), encoding="utf-8")
+    assert not any(c in _copy_prose(planted) for c in _STALE_PORTFOLIO_CLAIMS)
+    planted.write_text(html.format(s="", t=stale), encoding="utf-8")
+    assert any(c in _copy_prose(planted) for c in _STALE_PORTFOLIO_CLAIMS)
+    assert "a chat about a portfolio never runs a web search" not in _privacy_ai_section(
+        _write(tmp_path / "p2.html", html.format(s="", t="A chat about a portfolio never runs a web search."))
+    )
+
+
+def test_the_moves_disclosure_covers_every_surface_that_sends_moves():
+    """Privacy §3 must name what EITHER surface sends. Both the portfolio chat and the weekly
+    summary hand the model the same PORTFOLIO DATA block, and the shared boundary that describes
+    it (`agents/portfolio_boundary.py`) lists recent price moves among its figures — so §3 may not
+    scope the moves to the weekly summary alone (the first 2026-12-10 draft did). Web copies here;
+    the in-app mirror is held to the same clause by `test_privacy_section_3_states_…`."""
+    from app.services.agents.portfolio_boundary import (
+        PORTFOLIO_DATA_LABEL,
+        PORTFOLIO_DESCRIPTIVE_BOUNDARY,
+    )
+
+    boundary = PORTFOLIO_DESCRIPTIVE_BOUNDARY.lower()
+    assert PORTFOLIO_DATA_LABEL.lower() in boundary, "boundary scan drifted"
+    sends_moves = "price moves" in boundary or "what moved" in boundary
+    for path in _PRIVACY_COPIES[:2]:
+        if not path.is_file():
+            continue
+        section3 = _privacy_ai_section(path)
+        assert "portfolio questions and weekly summaries: if you ask cay ai" in section3, (
+            f"{path.name} §3 scan drifted"
+        )
+        if sends_moves:
+            assert "how each holding has moved recently" in section3, (
+                f"{path.name} §3 does not disclose the moves the shared PORTFOLIO DATA block sends"
+            )
+            assert "for the weekly summary, how each holding moved" not in section3, (
+                f"{path.name} §3 scopes the moves to the weekly summary, but a portfolio chat "
+                f"sends them too"
+            )
+
+
+# The Settings withdrawal alert is shown at the moment a user withdraws, so it must name what
+# withdrawal stops once consent text 4 (the portfolio row) ships — the sheet and Privacy §3 say
+# portfolio questions and weekly summaries stop too. Below that version the server refuses the
+# portfolio features to the app, so the chat-only wording stays true and is all that is pinned.
+_SETTINGS_SCREEN = _IOS_SCREENS_DIR / "AppSettingsView.swift"
+_WITHDRAW_ALERT = (
+    '.alert("withdraw ai chat permission", ispresented: $showwithdrawaiconsentconfirmation)'
+)
+_WITHDRAW_ALERT_V4 = (
+    "cay ai chat, portfolio questions and weekly summaries will stop working until you allow it "
+    "again. everything else in caydex keeps working."
+)
+
+
+def _withdraw_alert_message(src: str) -> str:
+    """The withdrawal alert's `message:` closure, brace-bound, from comment-free lowercased
+    source — never another alert's message, and never the action closure above it."""
+    start = src.index(_WITHDRAW_ALERT)
+    nxt = src.find(".alert(", start + len(_WITHDRAW_ALERT))
+    msg = src.index("} message: {", start)
+    assert nxt == -1 or msg < nxt, "the withdrawal alert has no message closure of its own"
+    open_at = msg + len("} message: ")
+    depth = 0
+    for i in range(open_at, len(src)):
+        if src[i] == "{":
+            depth += 1
+        elif src[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[open_at:i + 1]
+    raise AssertionError("unterminated withdrawal alert message")
+
+
+def test_the_settings_withdraw_alert_names_what_withdrawal_stops():
+    from app.config import Settings
+
+    message = _normalized_prose(
+        _swift_literals_in(_withdraw_alert_message(_prose_only(_SETTINGS_SCREEN))),
+        strip_tags=False,
+    )
+    assert "will stop working until you allow it again" in message, "alert scan drifted"
+    assert "everything else in caydex keeps working" in message, "alert scan drifted"
+    if _app_consent_version() >= Settings.model_fields[_PORTFOLIO_CONSENT_GATE].default:
+        assert _WITHDRAW_ALERT_V4 in message, (
+            "consent text 4 sends a portfolio description, but the withdrawal alert still says "
+            "only chat stops and everything else keeps working"
+        )
+
+
+def test_the_withdraw_alert_scan_is_not_vacuous(tmp_path):
+    """The bound reads this alert's message only: the same words in the alert above it, or in a
+    commented-out literal inside it, do not satisfy it."""
+    src = (
+        '.alert("Other", isPresented: $x) {\n} message: {\n'
+        f'    Text("{_WITHDRAW_ALERT_V4}")\n}}\n'
+        f'{_WITHDRAW_ALERT} {{\n    Button("Cancel", role: .cancel) {{}}\n}} message: {{\n'
+        '    // Text("Cay AI chat, portfolio questions and weekly summaries will stop working")\n'
+        '    Text("Cay AI chat will stop working until you allow it again.")\n}\n'
+    )
+    path = _write(tmp_path / "AppSettingsView.swift", src)
+    message = _normalized_prose(
+        _swift_literals_in(_withdraw_alert_message(_prose_only(path))), strip_tags=False
+    )
+    assert "will stop working until you allow it again" in message
+    assert "portfolio questions" not in message
+    # …and the same text as a live literal in THIS message is seen.
+    path = _write(tmp_path / "b.swift", src.replace("    // Text(", "    Text("))
+    message = _normalized_prose(
+        _swift_literals_in(_withdraw_alert_message(_prose_only(path))), strip_tags=False
+    )
+    assert "portfolio questions" in message
+
+
+def _write(path: Path, text: str) -> Path:
+    path.write_text(text, encoding="utf-8")
+    return path

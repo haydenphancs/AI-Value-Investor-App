@@ -20,6 +20,8 @@ class _FMP:
 async def test_coin_index_and_commodity_rows_are_never_sent_to_fmp_profiles(monkeypatch):
     fmp = _FMP()
     monkeypatch.setattr(pis, "get_fmp_client", lambda: fmp)
+    # The "FMP has nothing more" memo is process-wide; start each test empty.
+    monkeypatch.setattr(pis, "_profile_checked", {})
     svc = pis.PortfolioInsightsService.__new__(pis.PortfolioInsightsService)
     rows = [
         {"ticker": "BTCUSD", "asset_type": "crypto", "sector": None, "market_cap": None},
@@ -38,6 +40,8 @@ async def test_coin_index_and_commodity_rows_are_never_sent_to_fmp_profiles(monk
 async def test_nothing_missing_means_no_call(monkeypatch):
     fmp = _FMP()
     monkeypatch.setattr(pis, "get_fmp_client", lambda: fmp)
+    # The "FMP has nothing more" memo is process-wide; start each test empty.
+    monkeypatch.setattr(pis, "_profile_checked", {})
     svc = pis.PortfolioInsightsService.__new__(pis.PortfolioInsightsService)
     await svc._enrich_missing("u", [{"ticker": "BTCUSD", "sector": None, "market_cap": None}])
     assert fmp.asked == []

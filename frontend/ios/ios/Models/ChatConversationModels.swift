@@ -35,6 +35,12 @@ enum ChatContextType: String {
     /// `UpdatesScope.market`); the backend reads that feed's Insights card, headlines and
     /// news-tone trend itself.
     case updatesScope = "UPDATES_SCOPE"
+    /// One portfolio the user entered (batch 2, 2026-12-10). `reference_id` is the portfolio's
+    /// server uuid and NOTHING else is sent: the backend builds the description itself from the
+    /// owner's rows (owner-scoped, re-checked every turn, consent v4) and pins the session to
+    /// that portfolio. The chip never names the portfolio (`groundingReferenceLabel` → nil).
+    /// Opened only from `PortfolioAskCayAIEntry`.
+    case portfolio = "PORTFOLIO"
     case none = "NONE"
 
     /// Short human label + glyph for the "Grounded on …" chip.
@@ -50,6 +56,7 @@ enum ChatContextType: String {
         case .journeyLesson: return "Lesson"
         case .book: return "Book"
         case .updatesScope: return "Updates"
+        case .portfolio: return "Portfolio"
         case .none: return ""
         }
     }
@@ -87,6 +94,7 @@ enum ChatContextType: String {
         case .journeyLesson: return "map.fill"
         case .book: return "book.fill"
         case .updatesScope: return "newspaper"
+        case .portfolio: return "briefcase.fill"
         case .none: return AppSymbols.ai
         }
     }
@@ -1063,6 +1071,8 @@ struct ChatSessionDTO: Codable, Identifiable, Sendable {
         case "CONCEPT": return .concept
         case "JOURNEY": return .journey
         case "REPORT": return .report
+        // The backend's session type for a PORTFOLIO chat. Older builds fall to `.normal`.
+        case "PORTFOLIO": return .portfolio
         default: return .normal
         }
     }

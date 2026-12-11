@@ -81,7 +81,26 @@ class ChatViewModel: ObservableObject {
         // attempts and twice the wait, on the path EVERY user takes during an outage.
         "GEMINI_QUOTA_EXCEEDED",
         "GEMINI_UNAVAILABLE",
+        // The two portfolio-chat refusals (403, batch 2). Both are decided BEFORE the charge
+        // and re-fail identically on the non-streaming door.
+        "AI_CONSENT_REQUIRED",
+        "PORTFOLIO_CHAT_UNAVAILABLE",
     ]
+
+    /// Codes whose refusal of a NEW session (`createChatSession`) carries a sentence the user
+    /// must read — the portfolio chat is switched off, or this device's AI permission is older
+    /// than a portfolio chat needs — instead of the seed's generic "Failed to start".
+    private static let sessionRefusalCodes: Set<String> = [
+        "AI_CONSENT_REQUIRED",
+        "PORTFOLIO_CHAT_UNAVAILABLE",
+    ]
+
+    static func isSessionRefusalToExplain(_ error: Error) -> Bool {
+        if case APIError.businessError(let code, _) = error {
+            return sessionRefusalCodes.contains(code)
+        }
+        return false
+    }
 
     /// A failure of the TRANSPORT, not a verdict from the server: the request may have
     /// completed server-side. Matched on the `AppError` the client would render, since that
@@ -132,8 +151,45 @@ class ChatViewModel: ObservableObject {
         let appError = AppError.from(error)
         guard !appError.isCancellation else { return }
         print("⚠️ [ChatVM] Turn failed: \(appError.analyticsCode) — \(appError.message)")
+        // The consent sheet IS the explanation and the action for this one: no banner asking
+        // for a permission the user may grant a second later, and no global toast over it.
+        if offerConsentAgainAfterServerRefusal(appError) { return }
+        notePortfolioChatRefusal(appError)
         errorMessage = appError.message
         appState?.handleError(error)
+    }
+
+    /// The portfolio whose chat the server refused as switched off (403
+    /// `PORTFOLIO_CHAT_UNAVAILABLE`) in THIS conversation. `PortfolioAskCayAIEntry` reads it and
+    /// steps aside for that id once the chat is closed — tapping again would only meet the same
+    /// refusal. Keyed by the portfolio id, and cleared whenever the conversation is reset or a
+    /// different subject is prepared, so it never outlives its portfolio or its account.
+    @Published private(set) var portfolioChatRefusedId: String?
+
+    private func notePortfolioChatRefusal(_ appError: AppError) {
+        guard case .portfolioChatUnavailable = appError,
+              currentContextType == .portfolio,
+              let portfolioId = currentReferenceId else { return }
+        portfolioChatRefusedId = portfolioId
+    }
+
+    /// 403 `AI_CONSENT_REQUIRED`: the server wants a newer AI data permission than this device
+    /// sent (a portfolio chat needs consent v4). Refused before any charge, and never a session
+    /// problem — nothing here touches the session or the conversation.
+    ///
+    /// Brings the consent sheet back ONLY while this build's consent is not held (withdrawn or
+    /// reset between the local gate and the request); the user sends again once it is allowed.
+    /// When it IS held, the server needs a NEWER text than this build can show, so asking again
+    /// would loop: the server's sentence (which says to update the app) stays in the banner and
+    /// the global host shows it. Returns true when the sheet was presented.
+    private func offerConsentAgainAfterServerRefusal(_ appError: AppError) -> Bool {
+        guard case .aiConsentRequired = appError else { return false }
+        guard !AIConsentStore.shared.hasConsented else { return false }
+        // Nothing is replayed automatically: the refused message stays on screen, and sending
+        // it again is the user's choice once the newer permission is given.
+        pendingConsentSend = nil
+        needsAIConsent = true
+        return true
     }
 
     /// Pull a fresh balance after a turn that MOVED credits.
@@ -373,6 +429,7 @@ class ChatViewModel: ObservableObject {
         isStreaming = false
         streamingMessageId = nil
         errorMessage = nil
+        portfolioChatRefusedId = nil
 
         currentStockId = stockId
         currentSessionType = stockId != nil ? "STOCK" : "NORMAL"
@@ -498,7 +555,14 @@ class ChatViewModel: ObservableObject {
                 // is cleared by whichever seed IS current.)
                 guard !Task.isCancelled, seed == seedGeneration else { return }
                 isAITyping = false
-                errorMessage = "Failed to start conversation. Please try again."
+                // A portfolio chat refused at session create (switched off, or this device's
+                // AI permission is older than it needs) says WHY, in the server's words —
+                // "Please try again" there invites a retry that meets the same refusal.
+                if Self.isSessionRefusalToExplain(error) {
+                    reportTurnFailure(error)
+                } else {
+                    errorMessage = "Failed to start conversation. Please try again."
+                }
             }
         }
         // Seeded: `messages` now holds this conversation's first turn, so presenting shows
@@ -843,6 +907,7 @@ class ChatViewModel: ObservableObject {
         isStreaming = false
         streamingMessageId = nil
         errorMessage = nil
+        portfolioChatRefusedId = nil
         cancelReveal()
     }
 
@@ -860,6 +925,11 @@ class ChatViewModel: ObservableObject {
     /// nothing tears it down between accounts.
     func resetForIdentityChange() {
         resetConversation()
+        // A send held for the consent sheet belongs to the account that typed it. Left in place,
+        // the next account to open this chat would see the stale sheet, and "Allow" would
+        // replay the previous account's text under the new one (`grantAIConsentAndResume`).
+        needsAIConsent = false
+        pendingConsentSend = nil
         historySessions = []
         historyGroups = []
         historyLoadFailed = false

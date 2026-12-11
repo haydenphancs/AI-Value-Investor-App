@@ -45,7 +45,7 @@
 <body>
   <div class="wrap">
     <h1>Privacy Policy</h1>
-    <p class="updated">Last updated: November 27, 2026</p>
+    <p class="updated">Last updated: December 10, 2026</p>
 
     <p>This Privacy Policy explains how Caydex (&ldquo;we,&rdquo; &ldquo;us,&rdquo; or &ldquo;our&rdquo;)
       collects, uses, and shares information when you use the Caydex mobile application and related services
@@ -64,8 +64,12 @@
         <li><strong>We never connect to your brokerage.</strong> We hold no money or securities and cannot
           place trades. Any holdings in Portfolio Insights are figures you typed in yourself.</li>
         <li><strong>Your identity is not sent to the AI or to our web search provider.</strong> When you use
-          Cay AI, your name, email, account identifier, watchlist, portfolio and holdings are not transmitted
-          with your message or with a web search.</li>
+          Cay AI, your name, email, account identifier and watchlist are not transmitted with your message or
+          with a web search. Your portfolios and holdings are not sent either, unless you ask Cay AI about one
+          of your portfolios or ask for its weekly summary &mdash; and even then we send only its tickers and
+          their percentage weights, figures Caydex computes from them (such as how concentrated the portfolio
+          is), and market data and Caydex ratings about them, never the dollar amounts or share counts you
+          entered or the portfolio&rsquo;s name.</li>
         <li><strong>You can delete your account and its data, from inside the app.</strong>
           Profile &rarr; Settings &rarr; Delete Account permanently removes your account and its data.
           Emails you send to support are kept until you ask us to delete them.</li>
@@ -96,7 +100,8 @@
       error-monitoring logs, which are kept only for those providers&rsquo; short retention periods.</p>
     <p><strong>Holdings you enter:</strong> if you use Portfolio Insights, the share counts or position
       values you type in. These are self-reported by you &mdash; we never connect to a brokerage and never see
-      your actual account.</p>
+      your actual account. The share counts and values themselves are never sent to our AI provider; section 3
+      describes what is sent if you ask Cay AI about one of your portfolios.</p>
     <p><strong>Support reports you send us:</strong> if you use Help Us Improve, what you type, your
       app version, device model and iOS version, your plan, a short report code, and &mdash; only if you
       choose to attach one &mdash; a screenshot you pick yourself. If you are signed in, the report also
@@ -131,14 +136,33 @@
     <p>Cay AI chat sends what you type to a third-party AI provider for processing. We ask for your explicit
       permission before this happens for the first time, and chat does not work until you give it. You can
       withdraw that permission at any time in Settings &rarr; General &bull; AI Chat Data Permission; chat then
-      stops working until you allow it again, and the rest of the App is unaffected.</p>
+      stops working until you allow it again, portfolio weekly summaries can no longer be requested, and the
+      rest of the App is unaffected.</p>
     <p><strong>What is sent for chat:</strong> your message, the recent messages in that conversation, and
       market data for whatever you are viewing so the answer is relevant. <strong>What is NOT sent:</strong>
-      your name, email, account identifier, watchlist, portfolio, or holdings.</p>
+      your name, email, account identifier, or watchlist. Your portfolios and holdings are not sent either,
+      except as described in the next paragraph when you ask about one of your portfolios.</p>
+    <p><strong>Portfolio questions and weekly summaries:</strong> if you ask Cay AI about one of your
+      portfolios, or ask for that portfolio&rsquo;s weekly summary (Pro and Max plans), we send our AI provider
+      a description of that one portfolio, built from the figures you entered: its tickers; each
+      holding&rsquo;s weight as a percentage of the portfolio; the holdings&rsquo; sectors, industries, and
+      company sizes; how concentrated the portfolio is and its diversification score; Caydex&rsquo;s quality
+      ratings for its holdings; dated events such as upcoming earnings; and how each holding has moved
+      recently. We never send the dollar amounts or share counts you entered, or the
+      portfolio&rsquo;s name. A chat about a portfolio never runs a web search. In such a chat, Cay AI is
+      instructed to describe only the portfolio you entered, not to recommend trades or assess whether the
+      portfolio suits you; AI output can still be wrong. A weekly summary only describes the portfolio you
+      entered &mdash; it does not recommend trades or assess whether the portfolio suits you. Portfolio
+      questions and weekly summaries are available only after you have allowed AI chat on a
+      permission screen that describes them, and withdrawing that permission stops them too. A chat about a
+      portfolio is saved like any other conversation. A weekly summary is stored with the portfolio it
+      describes, may be replaced or removed when a newer one is written, and is deleted when you delete that
+      portfolio or your account.</p>
     <p><strong>Web search in chat:</strong> in any chat, Cay AI may run a web search when you ask it to
       search the web, look something up, or double-check something (for example, &ldquo;check the latest
       news&rdquo;), and automatically when Caydex&rsquo;s own data cannot answer your question (for example, a
-      question about a lawsuit or a product launch). Cay AI is instructed not to use web search for prices or
+      question about a lawsuit or a product launch). The one exception is a chat about one of your
+      portfolios, which never runs a web search. Cay AI is instructed not to use web search for prices or
       other market data. A short search query that Cay AI writes from your question &mdash; such as the
       company or its ticker, the topic, and a time period &mdash; is sent to our web search provider. Amounts,
       percentages, links, and email addresses are removed from the query before it is sent, and your name,
@@ -197,12 +221,13 @@
     <p>Content you create &mdash; chat conversations, generated research reports, watchlists, holdings,
       learning progress, and bookmarks &mdash; is kept until you delete it or delete your account. We do not
       expire it on a timer, so that your saved research stays available. You can delete individual
-      conversations and reports at any time.</p>
+      conversations and reports at any time. A portfolio&rsquo;s weekly summary is stored with that portfolio
+      and is deleted with it.</p>
     <p>Short-lived operational records are cleared automatically: fair-usage counters are deleted after 7 days,
       anonymous search counts after 14 days, and cached market data expires on its own schedule.</p>
     <p>Deleting your account removes your account record and everything linked to it: chat conversations and
-      messages, research reports and their generated PDF files, watchlists, portfolios and holdings, saved
-      items, followed entities, settings, learning progress, notification tokens, credit balance, and credit
+      messages, research reports and their generated PDF files, watchlists, portfolios and holdings (with
+      their weekly summaries), saved items, followed entities, settings, learning progress, notification tokens, credit balance, and credit
       history. This happens immediately, not on a delay. Error-monitoring records may persist for a short
       retention period at our monitoring provider; these contain diagnostic information and a pseudonymous
       account identifier, not your name or email. Emails you send to support, including Help Us Improve

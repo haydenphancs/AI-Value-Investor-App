@@ -102,6 +102,16 @@ class TrackingViewModel: ObservableObject {
     /// Bumped by every insights request and by an identity change; an answer whose token is no
     /// longer current is dropped (a newer request, or another identity, owns the card now).
     private var insightsRequestToken = 0
+    /// The score scale of the last LIVE score this process published (`scoring_version`; a v1
+    /// server sends none → 1). The offline estimate is computed on that scale, so it never
+    /// stands in on a scale the card was not showing. Server-wide, not about any one group.
+    /// At launch: the last live scale this DEVICE saw (`TrackingScoringScale`, review b2 #11), so
+    /// once a live answer after a server rollback of the score was seen, later launches do not
+    /// compute the estimate on the other scale (the first launch after the rollback still starts
+    /// on the old one: nothing tells the device sooner). Before any live score was ever seen
+    /// here: this build's scale.
+    private var lastLiveScoringVersion: Int = TrackingScoringScale.storedLiveVersion()
+        ?? DiversificationBreadth.scoringVersion
 
     // MARK: Device snapshot (display-only)
 
@@ -217,6 +227,9 @@ class TrackingViewModel: ObservableObject {
     /// made the whole screen wait for them.
     @Published private(set) var isLoadingWhales: Bool = false
     @Published var isRefreshing: Bool = false
+    /// Bumped by every `refresh()` (pull-to-refresh, Retry), once its reload has landed. The
+    /// weekly summary card keys its read on it, so a refresh re-reads the summary too.
+    @Published private(set) var refreshGeneration: Int = 0
 
     /// User-facing copy when the assets feed could not be loaded, mapped through
     /// `AppError` (never a raw backend string). Without this an outage was
@@ -743,7 +756,7 @@ class TrackingViewModel: ObservableObject {
 
     /// Mirrors backend `_format_amount` in tracking_service.py so re-aggregated
     /// totals look identical to alerts that come straight from the server.
-    private static func formatDollars(_ value: Double) -> String {
+    static func formatDollars(_ value: Double) -> String {
         let amt = abs(value)
         // Roll up to the next unit when rounding would render a 4-digit
         // mantissa in the lower unit (mirrors backend _format_amount):
@@ -760,13 +773,26 @@ class TrackingViewModel: ObservableObject {
     /// share-count entries can be converted to dollars) and the price-feed
     /// metadata (sector, asset_type, country, company name) that the
     /// calculator needs but the per-portfolio item doesn't carry.
+    ///
+    /// On the v2 scale it is WITHHELD (nil → the card shows the failure with Retry) for a group
+    /// holding a fund: the server scores a fund through its holdings and sectors (ETF
+    /// look-through), which this device cannot reproduce. Also withheld on v2 when an entered
+    /// holding has no row in the price feed: its class is unknown here, and it may be a fund.
     var portfolioDiversificationScore: DiversificationScore? {
         guard let active = portfolioStore.activePortfolio else { return nil }
+        let breadthScale: Bool = lastLiveScoringVersion >= DiversificationBreadth.scoringVersion
         // first-wins: `.uppercased()` COLLAPSES case-differing rows ("brk.b" and
         // "BRK.B") onto one key, and `uniqueKeysWithValues:` traps on that.
         let assetsByTicker = Dictionary(
             trackedAssets.map { ($0.ticker.uppercased(), $0) },
             uniquingKeysWith: { first, _ in first })
+        // v2: a holding the feed does not list (a ticker added since the last feed load, a feed
+        // that left it out) would read as a US stock with no sector. If it is a fund, the
+        // estimate would be the fund-blind number the fund rule withholds — so none is shown.
+        let unlistedHolding: Bool = active.items.contains { item in
+            item.isHolding && assetsByTicker[item.ticker.uppercased()] == nil
+        }
+        if breadthScale && unlistedHolding { return nil }
 
         let holdings: [PortfolioHolding] = active.items.compactMap { item in
             guard item.isHolding else { return nil }
@@ -777,12 +803,15 @@ class TrackingViewModel: ObservableObject {
             // calculator gets a non-zero dollar weight — without this the
             // score collapses to nil whenever every holding was entered as
             // shares (the storage column for market_value stays null).
+            // Same precedence as the server (`_read_portfolio`): shares × a live price first,
+            // the stored dollar amount otherwise — so the estimate weighs a row the way the
+            // score it stands in for did.
             let effectiveMarketValue: Double
-            if let mv = item.marketValue, mv > 0 {
-                effectiveMarketValue = mv
-            } else if let shares = item.shares, shares > 0,
-                      let price = asset?.price, price > 0 {
+            if let shares = item.shares, shares > 0,
+               let price = asset?.price, price > 0, (shares * price).isFinite {
                 effectiveMarketValue = shares * price
+            } else if let mv = item.marketValue, mv > 0, mv.isFinite {
+                effectiveMarketValue = mv
             } else {
                 effectiveMarketValue = 0
             }
@@ -790,25 +819,39 @@ class TrackingViewModel: ObservableObject {
             let assetTypeLower = (asset?.assetType ?? "stock").lowercased()
             let mappedAssetType: AssetType
             switch assetTypeLower {
-            case "etf":     mappedAssetType = .etf
+            // A declared "fund" (mutual / closed-end) is a fund like an ETF (the server's
+            // `declared_wire_class`): either one withholds the v2 estimate.
+            case "etf", "fund": mappedAssetType = .etf
             case "bond":    mappedAssetType = .bond
             case "crypto":  mappedAssetType = .crypto
             case "cash":    mappedAssetType = .cash
             default:
                 mappedAssetType = (asset?.country ?? "US") == "US" ? .stock : .internationalStock
             }
+            // v2: an index or a commodity has no sector by nature — its value is UNKNOWN to
+            // Sector Spread whatever the feed carried (the server's `_v2_group`).
+            let ticker = item.ticker.uppercased()
+            let sectorless = assetTypeLower == "index" || assetTypeLower == "commodity"
+                || ticker.hasPrefix("^")
+            let sector: String? = (breadthScale && sectorless) ? nil : asset?.sector
             return PortfolioHolding(
-                ticker: item.ticker.uppercased(),
+                ticker: ticker,
                 companyName: asset?.companyName ?? item.ticker,
                 marketValue: effectiveMarketValue,
                 shares: item.shares,
-                sector: asset?.sector,
+                sector: sector,
                 assetType: mappedAssetType,
                 country: asset?.country ?? "US",
                 marketCap: asset?.marketCap
             )
         }
-        return DiversificationCalculator.calculate(holdings: holdings)
+        guard var estimate = DiversificationCalculator.calculate(
+            holdings: holdings, scoringVersion: lastLiveScoringVersion
+        ) else { return nil }
+        // Labelled on the card ("Estimate · offline"): it is computed on this device from the
+        // last prices it saw, not the server's answer.
+        estimate.isOfflineEstimate = true
+        return estimate
     }
 
     /// Caption shown next to the diversification score telling the user how
@@ -827,6 +870,13 @@ class TrackingViewModel: ObservableObject {
         // total: the score is the LAST server answer, and an in-tab removal shrinks
         // `active.items` before the insights reload lands — "3 of 2" otherwise.
         let total = active.items.count
+        // The server's per-ticker statuses, when it sent them, are the one source for the
+        // caption, the hint and the "Not counted" names — so the three can never disagree.
+        if let statuses = statusesForPresentedGroup {
+            let used = statuses.filter { $0.status == .scored }.count
+            let noun = statuses.count == 1 ? "ticker" : "tickers"
+            return "Based on \(used) of \(statuses.count) \(noun)"
+        }
         let used = min(
             displayedDiversificationScore?.holdingsCount
                 ?? active.items.filter { $0.isHolding }.count,
@@ -836,6 +886,29 @@ class TrackingViewModel: ObservableObject {
         return "Based on \(used) of \(total) \(noun)"
     }
 
+    /// The shown score's per-ticker statuses, when it carries them AND they describe the group
+    /// on screen (same ticker set). nil for the offline estimate, an older backend, or an
+    /// answer that predates an in-tab add or remove (the clamp path above then applies).
+    private var statusesForPresentedGroup: [PortfolioHoldingStatus]? {
+        guard let score = displayedDiversificationScore, !score.isOfflineEstimate,
+              !score.holdingStatuses.isEmpty,
+              let active = presentedPortfolio else { return nil }
+        let shown = Set(active.items.map { $0.ticker.uppercased() })
+        let answered = Set(score.holdingStatuses.map(\.ticker))
+        return shown == answered ? score.holdingStatuses : nil
+    }
+
+    /// "Not counted: AMD, SMCI +4" — the tickers the shown score left out, named. nil when
+    /// every ticker counted or the score carries no statuses.
+    var portfolioInsightsUncountedLine: String? {
+        guard let statuses = statusesForPresentedGroup else { return nil }
+        let left = statuses.filter { $0.status != .scored }.map(\.ticker)
+        guard !left.isEmpty else { return nil }
+        let shown = left.prefix(3).joined(separator: ", ")
+        let more = left.count > 3 ? " +\(left.count - 3)" : ""
+        return "Not counted: \(shown)\(more)"
+    }
+
     /// The one-line hint under the Diversification verdict, or nil. Keyed on the SCORED
     /// count (server online, calculator offline) so it can never disagree with the
     /// coverage note above it; a score that carries no count says nothing.
@@ -843,12 +916,141 @@ class TrackingViewModel: ObservableObject {
         guard let score = displayedDiversificationScore,
               let scored = score.holdingsCount,
               let active = presentedPortfolio else { return nil }
+        if let statuses = statusesForPresentedGroup {
+            // "Entered" = the server could count it once priced: scored, or shares with no
+            // price. A zero or blank row is the gap the hint asks the user to fill.
+            let entered = statuses.filter { $0.status == .scored || $0.status == .unpriced }.count
+            return DiversificationHint.make(
+                scoredHoldings: statuses.filter { $0.status == .scored }.count,
+                enteredTickers: entered,
+                totalTickers: statuses.count
+            )
+        }
         // Same clamp as the coverage note: the scored count is the last server answer.
         return DiversificationHint.make(
             scoredHoldings: min(scored, active.items.count),
             enteredTickers: enteredHoldingsCount,
             totalTickers: active.items.count
         )
+    }
+
+    /// Tickers the server could not price in `portfolioId` (shares entered, no quote) — the
+    /// holdings sheet badges them. Empty unless the last server answer is about that group.
+    func unpricedTickers(forPortfolio portfolioId: String?) -> Set<String> {
+        guard let portfolioId, portfolioInsightsPortfolioId == portfolioId,
+              portfolioInsightsPhase == .known, let score = portfolioInsights else { return [] }
+        return Set(score.holdingStatuses.filter { $0.status == .unpriced }.map(\.ticker))
+    }
+
+    /// Earnings reports of the presented group's holdings due in the next 7 days (today
+    /// included, New York calendar), soonest first. From the feed already on screen: no request.
+    var upcomingHoldingEarnings: [AppAlert] {
+        guard presentedPortfolio != nil else { return [] }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York") ?? .current
+        let today = calendar.startOfDay(for: Date())
+        guard let horizon = calendar.date(byAdding: .day, value: 6, to: today) else { return [] }
+        let fmt = DateFormatter()
+        fmt.calendar = calendar
+        fmt.timeZone = calendar.timeZone
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyy-MM-dd"
+        let first = fmt.string(from: today), last = fmt.string(from: horizon)
+        var seen = Set<String>()
+        let due: [(String, AppAlert)] = filteredAlerts.compactMap { alert in
+            guard case .earnings(let data) = alert,
+                  data.status == .upcoming || data.status == .live,
+                  let date = data.reportDate, date.count == 10,
+                  date >= first, date <= last,
+                  seen.insert(data.ticker.uppercased()).inserted else { return nil }
+            return (date, alert)
+        }
+        return due.sorted { $0.0 == $1.0 ? $0.1.id < $1.1.id : $0.0 < $1.0 }.map(\.1)
+    }
+
+    // MARK: Quality mix (on demand — GET /portfolios/{id}/insights/quality)
+
+    @Published private(set) var portfolioQuality: PortfolioQualityDTO?
+    @Published private(set) var portfolioQualityPhase: PortfolioQualityPhase = .idle
+    /// The group `portfolioQuality` describes. Shown only while it is the active group.
+    private var portfolioQualityPortfolioId: String?
+    /// The group's holdings when the mix was asked for: an edit made any other way (a ticker
+    /// added or removed from the list) hides the old mix instead of mislabelling the new book.
+    private var portfolioQualitySignature: String?
+    private var qualityRequestToken = 0
+
+    private func qualitySignature(for portfolioId: String?) -> String? {
+        guard let portfolioId,
+              let group = portfolioStore.portfolios.first(where: { $0.id == portfolioId }) else { return nil }
+        return group.items.filter(\.isHolding)
+            .map { "\($0.ticker.uppercased()):\($0.shares ?? -1):\($0.marketValue ?? -1)" }
+            .sorted().joined(separator: "|")
+    }
+
+    /// True when the stored mix is about the ACTIVE group as it stands now.
+    private var qualityIsForActiveGroup: Bool {
+        guard let id = portfolioQualityPortfolioId, id == portfolioStore.activePortfolioId,
+              presentedSnapshot == nil else { return false }
+        return portfolioQualitySignature == qualitySignature(for: id)
+    }
+
+    /// The quality mix for the ACTIVE group, or nil (never another group's).
+    var displayedPortfolioQuality: PortfolioQualityDTO? {
+        guard portfolioQualityPhase == .loaded, qualityIsForActiveGroup else { return nil }
+        return portfolioQuality
+    }
+
+    /// The phase as it applies to the ACTIVE group (another group's phase reads `.idle`).
+    var activePortfolioQualityPhase: PortfolioQualityPhase {
+        qualityIsForActiveGroup ? portfolioQualityPhase : .idle
+    }
+
+    /// Loads the quality mix for the active group. Called when the user opens it — up to 10
+    /// holdings' snapshot reads on the server, so never on screen load.
+    func loadPortfolioQuality() async {
+        guard !portfolioInsightsIsGated, presentedSnapshot == nil,
+              let portfolioId = portfolioStore.activePortfolioId else { return }
+        qualityRequestToken &+= 1
+        let token = qualityRequestToken
+        portfolioQuality = nil
+        portfolioQualityPortfolioId = portfolioId
+        portfolioQualitySignature = qualitySignature(for: portfolioId)
+        portfolioQualityPhase = .loading
+        do {
+            let answer = try await apiClient.request(
+                endpoint: .getPortfolioQuality(id: portfolioId),
+                // `null` = fewer than two holdings with a value: a KNOWN answer, not a failure.
+                responseType: PortfolioQualityDTO?.self
+            )
+            guard token == qualityRequestToken else { return }
+            // The group moved under the request: nothing is loading for it any more.
+            guard portfolioId == portfolioStore.activePortfolioId else {
+                portfolioQualityPhase = .idle
+                return
+            }
+            portfolioQuality = answer
+            portfolioQualityPhase = .loaded
+        } catch {
+            guard token == qualityRequestToken else { return }
+            let appError = AppError.from(error)
+            if appError.isCancellation || Task.isCancelled {
+                portfolioQualityPhase = .idle
+                return
+            }
+            portfolioQualityPhase = .failed
+            Self.log.warning("tracking: portfolio quality failed portfolio=\(portfolioId, privacy: .public) — \(type(of: error), privacy: .public): \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    /// Forget the quality mix (holdings changed, group switched, identity changed). Bumps the
+    /// token so an answer still on the wire is dropped on arrival.
+    func invalidatePortfolioQuality(for portfolioId: String? = nil) {
+        if let portfolioId, portfolioId != portfolioQualityPortfolioId { return }
+        qualityRequestToken &+= 1
+        portfolioQuality = nil
+        portfolioQualityPortfolioId = nil
+        portfolioQualitySignature = nil
+        portfolioQualityPhase = .idle
     }
 
     /// How many of the active portfolio's tickers have shares or a dollar
@@ -1002,8 +1204,13 @@ class TrackingViewModel: ObservableObject {
             var insightsBody: Data?
             var insights: TrackingSnapshot.Insights = .unknown
             if case .answered(let portfolioId, let score, let body)? = settled, portfolioId == capturedActiveId {
-                insightsBody = body
-                insights = .known(score)
+                // The snapshot's keep rule, for the bytes AND the payload held in memory: an
+                // older score scale is not kept, and the Ask Cay AI cue never is.
+                if let kept = TrackingSnapshot.keptInsightsPart(body: body, score: score,
+                                                                liveVersion: lastLiveScoringVersion) {
+                    insightsBody = kept.body
+                    insights = kept.insights
+                }
             }
             var parts: [String: Data] = [:]
             parts[TrackingSnapshot.assetsPart] = feedBody
@@ -1089,6 +1296,12 @@ class TrackingViewModel: ObservableObject {
             portfolioInsightsLoadFailed = false
             portfolioInsightsPortfolioId = portfolioId
             portfolioInsightsPhase = .known
+            // The server's scale (not about any one group): the offline estimate follows it, and
+            // it is stored so the next launch's snapshot keep rule and estimate do too.
+            if let score {
+                lastLiveScoringVersion = score.scoringVersion ?? 1
+                TrackingScoringScale.recordLiveVersion(lastLiveScoringVersion)
+            }
             return true
         case .failed(let portfolioId, let network, let cancelled, let detail):
             guard !cancelled, portfolioId == portfolioStore.activePortfolioId else { return false }
@@ -1214,6 +1427,21 @@ class TrackingViewModel: ObservableObject {
     /// the on-device estimate only when the server call failed for connectivity.
     var displayedDiversificationScore: DiversificationScore? {
         presentedInsightsAnswer.score
+    }
+
+    /// The group the Ask Cay AI portfolio entry may be offered for, or nil. Only from the LIVE
+    /// answer about the group that is active now — `ask_cay_ai` holds for one response, so
+    /// never from a snapshot, a carried answer or the offline estimate — never under the
+    /// account gate, and never while a snapshot of another group is on screen. The card hands
+    /// THIS id to the chat, so a group switch in between can never ask about another group.
+    var portfolioInsightsAskCayAIPortfolioId: String? {
+        guard !portfolioInsightsIsGated, portfolioInsightsPhase == .known,
+              let groupId = portfolioInsightsPortfolioId,
+              groupId == portfolioStore.activePortfolioId,
+              let score = portfolioInsights, !score.isOfflineEstimate,
+              score.askCayAI == true else { return nil }
+        if let seed = presentedSnapshot, seed.activePortfolioId != groupId { return nil }
+        return groupId
     }
 
     /// The answer could not be had — the insights request failed, or there is no live group
@@ -1632,6 +1860,25 @@ class TrackingViewModel: ObservableObject {
         isRefreshing = true
         await loadData()
         isRefreshing = false
+        // The weekly summary card re-reads on this count (its load key): after the reload, so
+        // it reads the portfolio list this refresh just loaded. A GET only, never a generate.
+        refreshGeneration &+= 1
+        // A quality mix that failed, or still had ratings loading, is asked for again; its
+        // up-to-20 s fan-out runs on its own so the pull-to-refresh spinner never waits.
+        // A complete answer is kept (ratings move once a day).
+        if Self.qualityNeedsReask(phase: activePortfolioQualityPhase,
+                                  quality: displayedPortfolioQuality) {
+            Task { await self.loadPortfolioQuality() }
+        }
+    }
+
+    static func qualityNeedsReask(phase: PortfolioQualityPhase,
+                                  quality: PortfolioQualityDTO?) -> Bool {
+        switch phase {
+        case .failed: return true
+        case .loaded: return quality?.isIncomplete == true
+        case .idle, .loading: return false
+        }
     }
 
     /// The signed-in identity changed — these tracked assets belong to the previous one.
@@ -1669,6 +1916,7 @@ class TrackingViewModel: ObservableObject {
         portfolioInsightsLoadFailed = false
         portfolioInsightsPortfolioId = nil
         portfolioInsightsPhase = .idle
+        invalidatePortfolioQuality()
         assetsErrorMessage = nil
         // Cleared with the rest, ABOVE the gate: a latched "sign in" from a load that raced
         // session restore is exactly what this reload exists to heal.
@@ -2509,15 +2757,23 @@ class TrackingViewModel: ObservableObject {
     /// `null` for both fields on a row clears that ticker's holding values —
     /// the row stays in the portfolio but stops counting toward the
     /// diversification score.
-    func savePortfolioHoldings(_ items: [HoldingUpdateItem]) async throws {
+    ///
+    /// `portfolioId` is the portfolio the holdings sheet was OPENED for — never the one
+    /// active at Save time (a refresh can move the active portfolio while the sheet is up,
+    /// and the old read wrote one portfolio's numbers into another).
+    func savePortfolioHoldings(_ items: [HoldingUpdateItem], in portfolioId: String) async throws {
         guard canEditPortfolio else {
             throw APIError.unknown(message: Self.portfolioStillLoadingMessage)
         }
-        guard let portfolioId = portfolioStore.activePortfolioId else {
-            throw APIError.unknown(message: "No active portfolio selected.")
+        guard portfolioStore.portfolios.contains(where: { $0.id == portfolioId }) else {
+            throw APIError.unknown(message: "This portfolio is no longer available.")
         }
         try await portfolioStore.setHoldings(items, in: portfolioId)
+        // The score shown is the ACTIVE portfolio's; refresh it (a no-op change when the
+        // saved portfolio is another one, which the request token handles).
         await loadPortfolioInsights()
+        // The quality mix was computed from the old holdings.
+        invalidatePortfolioQuality(for: portfolioId)
     }
 
     // MARK: - Navigation

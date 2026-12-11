@@ -405,6 +405,11 @@ struct AIChatScreen: View {
             // "Grounded on 2" is noise, not a reference.
             return LibraryBook.sampleData
                 .first(where: { String($0.curriculumOrder) == ref })?.title
+        case .portfolio:
+            // The reference is the portfolio's uuid: never shown, and the portfolio's NAME is
+            // never shown either (it is not sent to the AI, so the chip must not imply it was).
+            // The chip reads exactly "Grounded on Portfolio".
+            return nil
         default:
             return nil
         }

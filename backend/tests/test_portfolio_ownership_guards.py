@@ -531,6 +531,15 @@ def test_the_route_detector_is_not_over_matching():
     assert routes == {
         "rename_portfolio", "delete_portfolio", "activate_portfolio",
         "set_portfolio_tickers", "set_portfolio_holdings", "get_portfolio_insights",
+        # Audited 2026-12-10: read-only, calls `_get_portfolio_or_404(supabase, user["id"],
+        # portfolio_id)` first, then reads only that portfolio's items.
+        "get_portfolio_quality",
+        # Audited 2026-12-10 (weekly AI digest, migration 219): both call
+        # `_get_portfolio_or_404(supabase, user["id"], portfolio_id)` before the service runs
+        # (only the feature-switch answer, which reads nothing, comes first). The service
+        # writes only `portfolio_digest_cache` / `portfolio_digest_attempts`, each row keyed on
+        # the caller's user_id AND the portfolio id; it never writes `portfolio_items`.
+        "get_portfolio_digest", "generate_portfolio_digest",
     }, f"the /{{portfolio_id}} route set changed: {sorted(routes)} — update this and audit the new route"
     assert not routes & {"list_portfolios", "create_portfolio", "reorder_portfolios"}
 

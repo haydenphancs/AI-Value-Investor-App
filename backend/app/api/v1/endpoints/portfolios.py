@@ -25,6 +25,8 @@ Routes:
   DELETE /portfolios/{portfolio_id}          → message
   PUT    /portfolios/{portfolio_id}/tickers  → PortfolioResponse  (membership; preserves holdings)
   PUT    /portfolios/{portfolio_id}/holdings → PortfolioResponse  (per-portfolio shares / market_value)
+  GET    /portfolios/{portfolio_id}/digest   → PortfolioDigestResponse (reads the weekly AI digest; never generates)
+  POST   /portfolios/{portfolio_id}/digest   → PortfolioDigestResponse (generates it on an explicit tap)
 """
 
 from datetime import datetime
@@ -37,10 +39,37 @@ from supabase import Client
 
 from app.utils.supabase_errors import retry_idempotent_async
 from app.database import get_supabase
-from app.dependencies import get_watchlist_identity
-from app.schemas.tracking import PortfolioInsightsResponse
+from app.config import settings
+from app.core.ai_consent import (
+    portfolio_ai_consent_ok,
+    portfolio_ai_consent_refusal,
+    portfolio_ai_min_consent_version,
+    read_client_ai_consent_version,
+)
+from app.dependencies import UserIdRateLimitChecker, get_watchlist_identity
+from app.schemas.portfolio_digest import (
+    STATUS_CONSENT_REQUIRED,
+    STATUS_DISABLED,
+    STATUS_LOCKED,
+    PortfolioDigestResponse,
+)
+from app.schemas.tracking import PortfolioInsightsResponse, PortfolioQualityResponse
+from app.services.entitlements import (
+    portfolio_digest_unlocked,
+    required_tier_for_portfolio_digest,
+)
+from app.services.portfolio_digest_service import (
+    current_week as digest_current_week,
+    get_portfolio_digest_service,
+    status_response as digest_status_response,
+)
+from app.api.error_response import error_response_from_exception
 from app.services.asset_class import canonical_stored_symbol
-from app.services.portfolio_insights_service import PortfolioInsightsService
+from app.services.portfolio_insights_service import (
+    PortfolioInsightsService,
+    PortfolioPricingUnavailableError,
+)
+from app.services.portfolio_chat_context import portfolio_chat_available
 from app.services.tracking_service import invalidate_feed_cache
 from app.utils.supabase_errors import is_unique_violation
 from app.utils.supabase_async import sb_exec
@@ -1326,4 +1355,120 @@ async def get_portfolio_insights(
     """
     (await asyncio.to_thread(_get_portfolio_or_404, supabase, user["id"], portfolio_id))
     service = PortfolioInsightsService()
-    return await service.compute_insights_for_portfolio(user["id"], portfolio_id)
+    try:
+        result = await service.compute_insights_for_portfolio(user["id"], portfolio_id)
+    except PortfolioPricingUnavailableError as e:
+        # The quote feed is down and share-based holdings have no value: a typed
+        # "try again" (FMP_UNAVAILABLE), never `200 null` — which every build shows as
+        # the first-run "Enter shares or amounts" card. The service logged the detail.
+        return error_response_from_exception(e, step="portfolio_insights")
+    if result is None:
+        return None
+    # The app's ONLY cue to offer "Ask Cay AI about this portfolio": read at call time,
+    # per response, on a copy — never stored on a cached or snapshotted object.
+    return result.model_copy(update={"ask_cay_ai": portfolio_chat_available()})
+
+
+@router.get(
+    "/{portfolio_id}/insights/quality",
+    response_model=Optional[PortfolioQualityResponse],
+)
+async def get_portfolio_quality(
+    portfolio_id: str,
+    user: dict = Depends(get_watchlist_identity),
+    supabase: Client = Depends(get_supabase),
+):
+    """The portfolio's value-weighted mix of the per-company Financial Health / Growth /
+    Profitability ratings — the same 1-5 ratings the stock detail screen shows. Asked for
+    ON DEMAND (the card's "Show quality mix"), never on every Tracking load: a cold ticker
+    costs upstream calls. Rates at most the 10 largest scored holdings, companies only.
+    ``null`` when fewer than the minimum holdings are scored. Descriptive only: no verdict
+    on the portfolio, no suggestion.
+    """
+    (await asyncio.to_thread(_get_portfolio_or_404, supabase, user["id"], portfolio_id))
+    service = PortfolioInsightsService()
+    try:
+        return await service.compute_quality_for_portfolio(user["id"], portfolio_id)
+    except PortfolioPricingUnavailableError as e:
+        return error_response_from_exception(e, step="portfolio_quality")
+
+
+# ── Weekly AI portfolio digest (owner 2026-12-10: Pro/Max only, switched off until counsel OKs) ──
+#
+# Every content outcome is a 200 `PortfolioDigestResponse` whose `status` says what happened
+# (schemas/portfolio_digest.py). Order on both routes: the switch → the caller owns the
+# portfolio (404 otherwise) → the plan. POST then needs the AI consent; GET never sends
+# holdings anywhere, so it does not. The service never runs before all of them pass.
+
+#: One account's generate taps. The weekly caps bound the model spend; this bounds the
+#: reads a tap costs before the cap is consulted (holdings, insights, weekly closes).
+PortfolioDigestRateLimit = Depends(UserIdRateLimitChecker("portfolio_digest", 6, 600))
+
+
+def _digest_gate(user: dict, portfolio_id: str) -> Optional[PortfolioDigestResponse]:
+    """The plan gate shared by both routes (after the switch and the ownership check)."""
+    tier = user.get("tier")
+    if not portfolio_digest_unlocked(tier):
+        return digest_status_response(
+            STATUS_LOCKED, portfolio_id, week=digest_current_week(),
+            required_tier=required_tier_for_portfolio_digest(tier) or "",
+        )
+    return None
+
+
+@router.get("/{portfolio_id}/digest", response_model=PortfolioDigestResponse)
+async def get_portfolio_digest(
+    portfolio_id: str,
+    user: dict = Depends(get_watchlist_identity),
+    supabase: Client = Depends(get_supabase),
+):
+    """The weekly AI digest of ONE portfolio, read from the cache. NEVER generates: no FMP
+    and no model call on this path, so a screen open can ask for it. ``status`` is ``ready``
+    (this week, these holdings), ``outdated`` (an earlier digest, with ``stale_reason``),
+    ``none``, ``generating``, ``not_enough_data``, ``unavailable`` (a read failed — never
+    reported as ``none``), ``locked`` (not Pro/Max) or ``disabled`` (switch off)."""
+    if settings.PORTFOLIO_DIGEST_ENABLED is not True:
+        return digest_status_response(STATUS_DISABLED, portfolio_id)
+    (await asyncio.to_thread(_get_portfolio_or_404, supabase, user["id"], portfolio_id))
+    locked = _digest_gate(user, portfolio_id)
+    if locked is not None:
+        return locked
+    return await get_portfolio_digest_service().read_digest(user["id"], portfolio_id)
+
+
+@router.post(
+    "/{portfolio_id}/digest",
+    response_model=PortfolioDigestResponse,
+    dependencies=[PortfolioDigestRateLimit],
+)
+async def generate_portfolio_digest(
+    portfolio_id: str,
+    user: dict = Depends(get_watchlist_identity),
+    supabase: Client = Depends(get_supabase),
+    consent_version: Optional[int] = Depends(read_client_ai_consent_version),
+):
+    """Generate this week's AI digest of ONE portfolio — on the user's explicit tap only
+    (never from a pre-warm, snapshot, widget or boot warm). A digest already generated for
+    this week and these holdings is returned free. Otherwise one attempt is claimed against
+    the weekly caps (``capped`` when used up; ``unavailable`` when the ledger cannot be read
+    — the cap fails closed) and the digest is written under one overall deadline
+    (``PORTFOLIO_DIGEST_DEADLINE_SECONDS``). Also ``consent_required`` when the request's
+    ``X-AI-Consent-Version`` is below ``PORTFOLIO_AI_MIN_CONSENT_VERSION``, ``degraded`` when
+    the write-up failed its checks twice (not cached; it counts), ``generating`` when the
+    caller's wait ran out (the generation goes on)."""
+    if settings.PORTFOLIO_DIGEST_ENABLED is not True:
+        return digest_status_response(STATUS_DISABLED, portfolio_id)
+    (await asyncio.to_thread(_get_portfolio_or_404, supabase, user["id"], portfolio_id))
+    locked = _digest_gate(user, portfolio_id)
+    if locked is not None:
+        return locked
+    if not portfolio_ai_consent_ok(consent_version):
+        logger.info(
+            "portfolios: digest refused before any read — consent %s user=%s portfolio=%s",
+            portfolio_ai_consent_refusal(), user["id"], portfolio_id,
+        )
+        return digest_status_response(
+            STATUS_CONSENT_REQUIRED, portfolio_id, week=digest_current_week(),
+            min_consent_version=portfolio_ai_min_consent_version(),
+        )
+    return await get_portfolio_digest_service().generate_digest(user["id"], portfolio_id)

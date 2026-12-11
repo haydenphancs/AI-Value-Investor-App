@@ -1103,3 +1103,537 @@ async def test_a_landed_write_ends_a_blip_streak(monkeypatch):
 
     assert await PriceService().refresh_close_snapshot("2026-09-04") == 2
     assert ps_module._eod_failed_cycles == 0
+
+
+# ── get_quotes_checked: an outage is REPORTED, not only absorbed (2026-12-10) ─────────
+#
+# `get_quotes` folds every failed leg into "absent" (its contract: 18 callers rely on
+# it). The portfolio score must tell "the feed was down" from "this symbol has no quote",
+# or a screener outage reads as "you entered nothing" / a score over a different book.
+# These drive the REAL folding, never a fake that raises.
+
+
+class _DownScreenerFMP(_FakeFMP):
+    async def get_company_screener(self, **kw):
+        raise ps_module.FMPUnavailableException("screener 503 (simulated outage)")
+
+
+@pytest.mark.asyncio
+async def test_quotes_checked_reports_a_dead_universe_that_get_quotes_absorbs(monkeypatch):
+    fmp = _install(monkeypatch, _DownScreenerFMP())
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+    svc = PriceService()
+
+    assert await svc.get_quotes(["AAPL", "MSFT"]) == {}, "get_quotes' contract is unchanged"
+    # The second read meets the degraded memo, not the screener: still an outage.
+    quotes, failed = await svc.get_quotes_checked(["AAPL", " msft "])
+    assert quotes == {}
+    assert failed == frozenset({"AAPL", "MSFT"})
+    assert fmp.profile_calls == [], "the outage must still not fan out per symbol"
+
+
+@pytest.mark.asyncio
+async def test_quotes_checked_never_calls_a_missing_symbol_an_outage(monkeypatch):
+    """A blocked index and an off-universe ticker are 'no quote', not a failed feed."""
+    fmp = _install(monkeypatch, _FakeFMP(screener=[_screener_row("AAPL", 319.97)]))
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+
+    quotes, failed = await PriceService().get_quotes_checked(["AAPL", "^GSPC", "ZZZZ"])
+
+    assert set(quotes) == {"AAPL"}
+    assert failed == frozenset()
+    assert fmp.profile_calls == ["ZZZZ"], "the off-universe fallback still runs"
+
+
+@pytest.mark.asyncio
+async def test_quotes_checked_reports_a_coingecko_outage_and_forgets_it_on_recovery(monkeypatch):
+    _install(monkeypatch, _FakeFMP(screener=[_screener_row("AAPL", 319.97)]))
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+    cg = FakeCoinGecko({"BTC": 78_813.0}, fail=True)
+    monkeypatch.setattr("app.integrations.coingecko.get_coingecko_client", lambda: cg)
+    svc = PriceService()
+
+    quotes, failed = await svc.get_quotes_checked(["AAPL", "BTCUSD"])
+    assert set(quotes) == {"AAPL"}, "the equity half survives"
+    assert failed == frozenset({"BTCUSD"})
+    assert await svc.get_quotes(["BTCUSD"]) == {}, "get_quotes' contract is unchanged"
+
+    cg.fail = False
+    quotes, failed = await svc.get_quotes_checked(["BTCUSD"])
+    assert set(quotes) == {"BTCUSD"}
+    assert failed == frozenset(), "a success clears the failure mark"
+    assert ps_module._crypto_failed_key(["BTCUSD"]) not in ps_module._cache
+
+
+@pytest.mark.asyncio
+async def test_a_joiner_of_a_failed_crypto_fetch_also_reports_the_outage(monkeypatch):
+    """The second caller joins the leader's fetch and gets `{}` back — it must still see
+    that the `{}` was an outage."""
+    _install(monkeypatch, _FakeFMP(screener=[_screener_row("AAPL", 1.0)]))
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+    gate = asyncio.Event()
+
+    class _SlowDownCoinGecko(FakeCoinGecko):
+        async def get_markets(self, symbols, *, sparkline=False, strict=False):
+            self.markets_calls.append(list(symbols))
+            await gate.wait()
+            raise RuntimeError("coingecko down")
+
+    cg = _SlowDownCoinGecko({"BTC": 1.0})
+    monkeypatch.setattr("app.integrations.coingecko.get_coingecko_client", lambda: cg)
+    svc = PriceService()
+    key = ps_module._crypto_batch_key(["BTCUSD"])
+
+    leader = asyncio.create_task(svc.get_quotes_checked(["BTCUSD"]))
+    for _ in range(100):
+        if key in ps_module._inflight:
+            break
+        await asyncio.sleep(0)
+    assert key in ps_module._inflight, "the leader never registered its fetch"
+    joiner = asyncio.create_task(svc.get_quotes_checked(["BTCUSD"]))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    gate.set()
+    (q1, f1), (q2, f2) = await asyncio.gather(leader, joiner)
+
+    assert len(cg.markets_calls) == 1, "the joiner must share the leader's fetch"
+    assert q1 == q2 == {}
+    assert f1 == f2 == frozenset({"BTCUSD"})
+
+
+@pytest.mark.asyncio
+async def test_a_dead_universe_is_not_charged_to_a_crypto_only_request(monkeypatch):
+    _install(monkeypatch, _DownScreenerFMP())
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+    monkeypatch.setattr("app.integrations.coingecko.get_coingecko_client",
+                        lambda: FakeCoinGecko({"BTC": 78_813.0}))
+
+    quotes, failed = await PriceService().get_quotes_checked(["BTCUSD"])
+
+    assert set(quotes) == {"BTCUSD"}
+    assert failed == frozenset()
+
+
+# ── Review round 2 (2026-12-10): an off-universe profile that RAISES; the crypto mark race ──
+
+class _ProfileDownFMP(_FakeFMP):
+    async def get_company_profile(self, ticker):
+        self.profile_calls.append(ticker)
+        raise ps_module.FMPRateLimitException("profile 429 (simulated)")
+
+
+@pytest.mark.asyncio
+async def test_quotes_checked_reports_an_off_universe_profile_that_raised(monkeypatch):
+    """The universe is cached and up, the profile endpoint answers 429: FXAIX (a mutual
+    fund, never in the screener universe) is missing to an OUTAGE, not "no quote"."""
+    fmp = _install(monkeypatch, _ProfileDownFMP(screener=[_screener_row("ORCL", 100.0)]))
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+    svc = PriceService()
+
+    quotes, failed = await svc.get_quotes_checked(["ORCL", "FXAIX"])
+
+    assert set(quotes) == {"ORCL"}
+    assert failed == frozenset({"FXAIX"})
+    assert fmp.profile_calls == ["FXAIX"]
+    # The unchecked contract is unchanged: absent, never raised.
+    assert set(await svc.get_quotes(["ORCL", "FXAIX"])) == {"ORCL"}
+
+
+@pytest.mark.asyncio
+async def test_quotes_checked_keeps_the_profile_cache_and_key(monkeypatch):
+    """The checked fallback reads and fills the SAME `price:quote:{sym}` entry as
+    `get_quote`: a warm quote costs no profile call on either path."""
+    fmp = _install(monkeypatch, _FakeFMP(
+        screener=[_screener_row("ORCL", 100.0)],
+        profiles={"TCEHY": {"symbol": "TCEHY", "price": 60.0, "companyName": "Tencent ADR"}},
+    ))
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+    svc = PriceService()
+
+    quotes, failed = await svc.get_quotes_checked(["ORCL", "TCEHY"])
+    assert set(quotes) == {"ORCL", "TCEHY"} and failed == frozenset()
+    assert "price:quote:TCEHY" in ps_module._cache
+    await svc.get_quote("TCEHY")
+    await svc.get_quotes_checked(["TCEHY"])
+    assert fmp.profile_calls == ["TCEHY"], "the warm quote was re-read"
+
+
+@pytest.mark.asyncio
+async def test_a_crypto_failure_is_reported_even_if_a_later_fetch_clears_the_mark(monkeypatch):
+    """Review round 2: the mark used to be read after the WHOLE gather. A slow equity leg
+    gave another caller time to re-fetch the coin successfully and clear the mark, so this
+    call's `{}` for BTCUSD read as "no price" and the score left the coin out."""
+    gate = asyncio.Event()
+
+    class _SlowScreenerFMP(_FakeFMP):
+        async def get_company_screener(self, **kw):
+            await gate.wait()
+            return await super().get_company_screener(**kw)
+
+    _install(monkeypatch, _SlowScreenerFMP(screener=[_screener_row("AAPL", 1.0)]))
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+    cg = FakeCoinGecko({"BTC": 78_813.0}, fail=True)
+    monkeypatch.setattr("app.integrations.coingecko.get_coingecko_client", lambda: cg)
+    svc = PriceService()
+
+    checked = asyncio.create_task(svc.get_quotes_checked(["AAPL", "BTCUSD"]))
+    failed_key = ps_module._crypto_failed_key(["BTCUSD"])
+    for _ in range(200):
+        if failed_key in ps_module._cache:
+            break
+        await asyncio.sleep(0)
+    assert failed_key in ps_module._cache, "the crypto leg never failed"
+    # CoinGecko recovers; another surface (the Home Bitcoin tile) re-fetches the coin.
+    cg.fail = False
+    assert set(await svc._crypto_quotes(["BTCUSD"])) == {"BTCUSD"}
+    assert failed_key not in ps_module._cache, "the recovery cleared the mark"
+    gate.set()
+
+    quotes, failed = await checked
+    assert set(quotes) == {"AAPL"}
+    assert failed == frozenset({"BTCUSD"}), "this call's crypto read failed"
+
+
+# ── Review round 3: a PERMANENT profile refusal is "no quote", never an outage ──────────
+
+def _http_status_error(status):
+    import httpx as _httpx
+    request = _httpx.Request("GET", "https://example.invalid/stable/profile")
+    return _httpx.HTTPStatusError(
+        f"{status}", request=request, response=_httpx.Response(status, request=request),
+    )
+
+
+@pytest.mark.parametrize("exc_factory", [
+    lambda: ps_module.FMPNotEntitledException("402 Restricted Endpoint (simulated)"),
+    lambda: _http_status_error(400),
+    lambda: _http_status_error(403),
+    lambda: _http_status_error(404),
+], ids=["402-not-entitled", "400", "403", "404"])
+@pytest.mark.asyncio
+async def test_quotes_checked_never_calls_a_permanent_profile_refusal_an_outage(monkeypatch, exc_factory):
+    """Retry can never succeed against FMP's definite "no": counting it as an outage made
+    Portfolio Insights answer "Couldn't load · Retry" on EVERY load for that portfolio."""
+    class _Refusing(_FakeFMP):
+        async def get_company_profile(self, ticker):
+            self.profile_calls.append(ticker)
+            raise exc_factory()
+
+    _install(monkeypatch, _Refusing(screener=[_screener_row("ORCL", 100.0)]))
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+
+    quotes, failed = await PriceService().get_quotes_checked(["ORCL", "XYZ.F"])
+
+    assert set(quotes) == {"ORCL"}
+    assert failed == frozenset()
+
+
+@pytest.mark.parametrize("exc_factory", [
+    lambda: ps_module.FMPRateLimitException("429 (simulated)"),
+    lambda: ps_module.FMPUnavailableException("503 x3 (simulated)"),
+    lambda: _http_status_error(408),
+    lambda: _http_status_error(429),
+    lambda: _http_status_error(501),
+    lambda: RuntimeError("unexpected"),
+], ids=["rate-limit", "unavailable", "408", "429", "501", "unexpected"])
+@pytest.mark.asyncio
+async def test_quotes_checked_counts_a_passing_profile_failure_as_an_outage(monkeypatch, exc_factory):
+    class _Failing(_FakeFMP):
+        async def get_company_profile(self, ticker):
+            self.profile_calls.append(ticker)
+            raise exc_factory()
+
+    _install(monkeypatch, _Failing(screener=[_screener_row("ORCL", 100.0)]))
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+
+    quotes, failed = await PriceService().get_quotes_checked(["ORCL", "FXAIX"])
+
+    assert set(quotes) == {"ORCL"}
+    assert failed == frozenset({"FXAIX"})
+
+
+# ── Review round 3: a failed coin-id LOOKUP is an outage, never "no such coin" ──────────
+
+@pytest.mark.asyncio
+async def test_a_failed_coin_lookup_is_reported_and_never_cached_as_no_price(monkeypatch):
+    """XYZ is outside the shipped id map and its `/search` fails (429). The old path
+    folded that into "no such coin", cached `{}` for 60 s, cleared the mark — and the
+    portfolio score left the coin out instead of refusing over an outage."""
+    _install(monkeypatch, _FakeFMP(screener=[_screener_row("AAPL", 1.0)]))
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+    cg = FakeCoinGecko({"XYZ": 2.0}, lookup_fail={"XYZ"})
+    monkeypatch.setattr("app.integrations.coingecko.get_coingecko_client", lambda: cg)
+    svc = PriceService()
+
+    quotes, failed = await svc.get_quotes_checked(["AAPL", "XYZUSD"])
+    assert set(quotes) == {"AAPL"}
+    assert failed == frozenset({"XYZUSD"})
+    assert ps_module._crypto_batch_key(["XYZUSD"]) not in ps_module._cache, (
+        "an outage was cached as 'this coin has no price'"
+    )
+    assert await svc.get_quotes(["XYZUSD"]) == {}, "get_quotes' contract is unchanged"
+
+    cg.lookup_fail.clear()
+    quotes, failed = await svc.get_quotes_checked(["XYZUSD"])
+    assert set(quotes) == {"XYZUSD"} and failed == frozenset(), "recovery clears it"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_lookup_beside_a_priced_coin_marks_only_the_missing_one(monkeypatch):
+    _install(monkeypatch, _FakeFMP(screener=[]))
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+    cg = FakeCoinGecko({"BTC": 78_813.0, "XYZ": 2.0}, lookup_fail={"XYZ"})
+    monkeypatch.setattr("app.integrations.coingecko.get_coingecko_client", lambda: cg)
+    svc = PriceService()
+
+    quotes, failed = await svc.get_quotes_checked(["BTCUSD", "XYZUSD"])
+    assert set(quotes) == {"BTCUSD"}, "the coin that resolved is still priced"
+    assert failed == frozenset({"XYZUSD"})
+    # A cache hit on the partial answer still reports the outage.
+    quotes, failed = await svc.get_quotes_checked(["BTCUSD", "XYZUSD"])
+    assert len(cg.markets_calls) == 1, "the partial answer is served from the cache"
+    assert set(quotes) == {"BTCUSD"} and failed == frozenset({"XYZUSD"})
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_coin_is_still_no_price_not_an_outage(monkeypatch):
+    _install(monkeypatch, _FakeFMP(screener=[]))
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+    cg = FakeCoinGecko({"BTC": 78_813.0})
+    monkeypatch.setattr("app.integrations.coingecko.get_coingecko_client", lambda: cg)
+
+    quotes, failed = await PriceService().get_quotes_checked(["BTCUSD", "NOPEUSD"])
+    assert set(quotes) == {"BTCUSD"}
+    assert failed == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_resolve_coin_id_strict_raises_only_a_failed_search(monkeypatch):
+    from app.integrations import coingecko as cg_mod
+
+    client = cg_mod.CoinGeckoClient.__new__(cg_mod.CoinGeckoClient)
+    client._dynamic_id_cache = {}
+    monkeypatch.setattr(client, "_check_coin_id_db", lambda symbol: None, raising=True)
+
+    async def _search_down(path, params=None):
+        raise cg_mod.CoinGeckoRateLimitException("429 (simulated)")
+
+    monkeypatch.setattr(client, "_make_request", _search_down)
+    assert await client.resolve_coin_id("ZZZQ") is None, "the default stays None"
+    with pytest.raises(cg_mod.CoinGeckoException):
+        await client.resolve_coin_id("ZZZQ", strict=True)
+    assert await client.resolve_coin_id("BTC", strict=True) == "bitcoin", "the map needs no search"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [{"status": {"error_code": 429}}, [{"symbol": "btc", "current_price": 1.0}]],
+                         ids=["not-a-list", "rows-without-ids"])
+async def test_a_malformed_markets_answer_is_an_outage_and_never_cached(monkeypatch, body):
+    """Review round 4: a 200 that is not a list (folded to `[]` by the client) or whose rows
+    name no coin used to read as "these coins have no price": cached for 60 s, the outage
+    mark cleared, and the portfolio scored without the coin instead of refusing."""
+    _install(monkeypatch, _FakeFMP(screener=[_screener_row("AAPL", 1.0)]))
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+    cg = FakeCoinGecko({"BTC": 78_813.0}, markets_body=body)
+    monkeypatch.setattr("app.integrations.coingecko.get_coingecko_client", lambda: cg)
+    svc = PriceService()
+
+    quotes, failed = await svc.get_quotes_checked(["AAPL", "BTCUSD"])
+    assert set(quotes) == {"AAPL"}
+    assert failed == frozenset({"BTCUSD"}), "a malformed answer read as 'no price'"
+    assert ps_module._crypto_batch_key(["BTCUSD"]) not in ps_module._cache, (
+        "a malformed answer was cached as 'this coin has no price'"
+    )
+
+    cg.markets_body = None
+    quotes, failed = await svc.get_quotes_checked(["BTCUSD"])
+    assert set(quotes) == {"BTCUSD"} and failed == frozenset(), "recovery is not seen at once"
+
+
+@pytest.mark.asyncio
+async def test_an_empty_markets_list_is_still_no_price(monkeypatch):
+    """`[]` is CoinGecko's real answer for an id it no longer knows (a renamed coin): no
+    price, cached like any other answer — never an outage, or a stale id would read
+    "Couldn't load" forever."""
+    _install(monkeypatch, _FakeFMP(screener=[]))
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+    cg = FakeCoinGecko({"BTC": 78_813.0}, markets_body=[])
+    monkeypatch.setattr("app.integrations.coingecko.get_coingecko_client", lambda: cg)
+
+    quotes, failed = await PriceService().get_quotes_checked(["BTCUSD"])
+    assert quotes == {} and failed == frozenset()
+    assert ps_module._cache_get(ps_module._crypto_batch_key(["BTCUSD"]), 60) == {}
+
+
+@pytest.mark.asyncio
+async def test_get_markets_strict_raises_only_a_body_that_is_not_a_list(monkeypatch):
+    from app.integrations import coingecko as cg_mod
+
+    client = cg_mod.CoinGeckoClient.__new__(cg_mod.CoinGeckoClient)
+    client._dynamic_id_cache = {}
+    monkeypatch.setattr(client, "_check_coin_id_db", lambda symbol: None, raising=True)
+    answer = {"body": {"status": {"error_code": 429}}}
+
+    async def _markets(path, params=None):
+        return answer["body"]
+
+    monkeypatch.setattr(client, "_make_request", _markets)
+    assert await client.get_markets(["BTC"]) == [], "the default still folds it to []"
+    with pytest.raises(cg_mod.CoinGeckoUnavailableException):
+        await client.get_markets(["BTC"], strict=True)
+    answer["body"] = []
+    assert await client.get_markets(["BTC"], strict=True) == [], "an empty list is an answer"
+
+
+
+def _coin_names(n):
+    # Four letters: a three-letter base can be a currency ("ZARUSD" is an FX pair).
+    letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    return [f"ZZ{a}{b}" for a in letters for b in letters][:n]
+
+
+@pytest.mark.asyncio
+async def test_a_set_past_one_markets_page_is_asked_in_pages(monkeypatch):
+    """Fix check (round 4): `/coins/markets` answers 100 rows by default even when `ids`
+    names more, so coins 101+ read as "no price" — cached, the outage mark cleared."""
+    _install(monkeypatch, _FakeFMP(screener=[]))
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+    names = _coin_names(150)
+    cg = FakeCoinGecko({n: 1.0 + i for i, n in enumerate(names)}, page_cut=100)
+    monkeypatch.setattr("app.integrations.coingecko.get_coingecko_client", lambda: cg)
+
+    quotes, failed = await PriceService().get_quotes_checked([f"{n}USD" for n in names])
+    assert len(quotes) == 150 and failed == frozenset(), f"{len(quotes)} priced, {len(failed)} failed"
+    assert [len(c) for c in cg.markets_calls] == [150], "one full page, not 100-coin pages"
+
+
+@pytest.mark.asyncio
+async def test_a_set_past_the_largest_page_is_asked_in_full_pages(monkeypatch):
+    _install(monkeypatch, _FakeFMP(screener=[]))
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+    names = _coin_names(300)
+    cg = FakeCoinGecko({n: 1.0 for n in names}, page_cut=100)
+    monkeypatch.setattr("app.integrations.coingecko.get_coingecko_client", lambda: cg)
+
+    quotes, failed = await PriceService().get_quotes_checked([f"{n}USD" for n in names])
+    assert len(quotes) == 300 and failed == frozenset()
+    assert sorted(len(c) for c in cg.markets_calls) == [50, 250]
+
+
+@pytest.mark.asyncio
+async def test_a_set_within_one_page_keeps_its_single_request(monkeypatch):
+    _install(monkeypatch, _FakeFMP(screener=[]))
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+    names = _coin_names(100)
+    cg = FakeCoinGecko({n: 2.0 for n in names}, page_cut=100)
+    monkeypatch.setattr("app.integrations.coingecko.get_coingecko_client", lambda: cg)
+
+    quotes, failed = await PriceService().get_quotes_checked([f"{n}USD" for n in names])
+    assert len(quotes) == 100 and failed == frozenset()
+    assert [len(c) for c in cg.markets_calls] == [100]
+
+
+@pytest.mark.asyncio
+async def test_one_failed_markets_page_is_an_outage_for_its_coins_only(monkeypatch):
+    _install(monkeypatch, _FakeFMP(screener=[]))
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+    names = _coin_names(300)
+    cg = FakeCoinGecko({n: 3.0 for n in names}, page_cut=100, fail_pages_with={names[120]})
+    monkeypatch.setattr("app.integrations.coingecko.get_coingecko_client", lambda: cg)
+    svc = PriceService()
+
+    quotes, failed = await svc.get_quotes_checked([f"{n}USD" for n in names])
+    assert sorted(len(c) for c in cg.markets_calls) == [50, 250]
+    bad_page = next(c for c in cg.markets_calls if names[120] in c)
+    good_page = next(c for c in cg.markets_calls if names[120] not in c)
+    assert set(quotes) == {f"{n}USD" for n in good_page}
+    assert failed == frozenset(f"{n}USD" for n in bad_page), "a failed page read as 'no price'"
+    # Served again from the cache within its TTL: the mark is still read.
+    quotes, failed = await svc.get_quotes_checked([f"{n}USD" for n in names])
+    assert failed == frozenset(f"{n}USD" for n in bad_page) and len(cg.markets_calls) == 2
+
+    cg.fail_pages_with.clear()
+    ps_module._cache.clear()
+    quotes, failed = await svc.get_quotes_checked([f"{n}USD" for n in names])
+    assert len(quotes) == 300 and failed == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_every_markets_page_failing_is_the_outage_arm(monkeypatch):
+    _install(monkeypatch, _FakeFMP(screener=[]))
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+    names = _coin_names(300)
+    cg = FakeCoinGecko({n: 3.0 for n in names}, page_cut=100, fail_pages_with=set(names))
+    monkeypatch.setattr("app.integrations.coingecko.get_coingecko_client", lambda: cg)
+
+    quotes, failed = await PriceService().get_quotes_checked([f"{n}USD" for n in names])
+    assert quotes == {} and len(failed) == 300
+    assert ps_module._crypto_batch_key([f"{n}USD" for n in names]) not in ps_module._cache
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [None, {}, {"status": {"error_code": 429}}, {"coins": "x"}],
+                         ids=["null", "empty", "error-object", "coins-not-a-list"])
+async def test_resolve_coin_id_strict_raises_a_search_answer_with_no_coins_list(monkeypatch, body):
+    """Fix check (round 4): such a 200 was "no such coin" — and memoised for an hour."""
+    from app.integrations import coingecko as cg_mod
+
+    client = cg_mod.CoinGeckoClient.__new__(cg_mod.CoinGeckoClient)
+    client._dynamic_id_cache = {}
+    monkeypatch.setattr(client, "_check_coin_id_db", lambda symbol: None, raising=True)
+
+    async def _search(path, params=None):
+        return body
+
+    monkeypatch.setattr(client, "_make_request", _search)
+    with pytest.raises(cg_mod.CoinGeckoUnavailableException):
+        await client.resolve_coin_id("ZZZQ", strict=True)
+    assert "ZZZQ" not in client.__dict__.get("_unresolved_until", {}), "an outage was memoised"
+    assert await client.resolve_coin_id("ZZZQ") is None, "the default stays None"
+    assert "ZZZQ" not in client.__dict__.get("_unresolved_until", {}), "no answer was memoised"
+
+
+@pytest.mark.asyncio
+async def test_resolve_coin_id_strict_still_reads_no_results_as_no_such_coin(monkeypatch):
+    from app.integrations import coingecko as cg_mod
+
+    client = cg_mod.CoinGeckoClient.__new__(cg_mod.CoinGeckoClient)
+    client._dynamic_id_cache = {}
+    monkeypatch.setattr(client, "_check_coin_id_db", lambda symbol: None, raising=True)
+
+    async def _search(path, params=None):
+        return {"coins": []}
+
+    monkeypatch.setattr(client, "_make_request", _search)
+    assert await client.resolve_coin_id("ZZZQ", strict=True) is None
+    assert "ZZZQ" in client.__dict__.get("_unresolved_until", {})
+
+
+
+def test_the_quote_page_is_the_largest_markets_page():
+    from app.integrations.coingecko import MARKETS_MAX_PER_PAGE
+    assert ps_module._CRYPTO_QUOTE_PAGE == MARKETS_MAX_PER_PAGE
+    assert ps_module._CRYPTO_QUOTE_DEFAULT_PAGE == 100
+
+
+@pytest.mark.asyncio
+async def test_a_page_of_rows_naming_no_coin_is_an_outage_for_its_coins(monkeypatch):
+    """Final check: a page answering rows without coin ids beside good pages read as "no
+    price" — the batch-level malformed check sees the good pages' ids."""
+    _install(monkeypatch, _FakeFMP(screener=[]))
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+    names = _coin_names(300)
+
+    class _OnePageIdless(FakeCoinGecko):
+        async def get_markets(self, symbols, *, sparkline=False, strict=False, per_page=None):
+            rows = await super().get_markets(symbols, sparkline=sparkline, strict=strict, per_page=per_page)
+            if names[120] in symbols:
+                return [{k: v for k, v in r.items() if k != "id"} for r in rows]
+            return rows
+
+    cg = _OnePageIdless({n: 3.0 for n in names}, page_cut=100)
+    monkeypatch.setattr("app.integrations.coingecko.get_coingecko_client", lambda: cg)
+    quotes, failed = await PriceService().get_quotes_checked([f"{n}USD" for n in names])
+    bad_page = next(c for c in cg.markets_calls if names[120] in c)
+    assert failed == frozenset(f"{n}USD" for n in bad_page), "an id-less page read as 'no price'"
+    assert len(quotes) == 300 - len(bad_page)

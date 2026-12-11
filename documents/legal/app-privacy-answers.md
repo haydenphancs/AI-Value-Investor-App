@@ -45,7 +45,7 @@ and **Purposes**. Answer *Used for tracking = No* for every row.
 | Contact Info → **Name** | Yes | App Functionality | Optional profile display name; `public.users.display_name` |
 | Identifiers → **User ID** | Yes | App Functionality | Account UUID. Since 2026-10-17 a signed-in Help Us Improve report also carries it (`Account ID: <uuid>` in the email body), so a confirmed report can be credited to that account — see the note below |
 | Identifiers → **Device ID** | Yes | App Functionality | Random per-install UUID in the Keychain, sent as `X-Guest-Id` (`GuestIdentity.swift`). Rate limiting + pre-sign-in learning progress |
-| Financial Info → **Other Financial Info** | Yes | App Functionality | Self-entered share counts / position values for the diversification score (`portfolio_items.shares`, `market_value`) |
+| Financial Info → **Other Financial Info** | Yes | App Functionality | Self-entered share counts / position values for the diversification score (`portfolio_items.shares`, `market_value`). Since 2026-12-10 (built, switched OFF until counsel approves: `PORTFOLIO_CHAT_ENABLED` / `PORTFOLIO_DIGEST_ENABLED`): a Cay AI chat about one portfolio, or that portfolio's weekly summary (Pro/Max), sends the AI provider (a service provider, Privacy Policy §3/§4) that portfolio's tickers and the percentage weights derived from these figures, figures Caydex computes from them (concentration, the diversification score), and market data (the weekly summary adds each holding's move that week) and Caydex ratings about them — never the amounts, the share counts or the portfolio's name — and only for a user who accepted AI consent v4 (`X-AI-Consent-Version` ≥ 4). A portfolio chat never runs a web search; its answers are stored with the conversation like any chat (Other User Content). A weekly summary, with the figures sent for it, is stored server-side with its portfolio and deleted with the portfolio or the account. No new data type: derived from the Other Financial Info already declared (Linked, App Functionality, no tracking) |
 | User Content → **Other User Content** | Yes | App Functionality | Chat messages, report ratings and written feedback. Since 2026-10-02, when Cay AI runs a web search, a short query the AI writes from that message (company, ticker, topic, a time period; amounts and percentages in digits or words, links and email addresses removed by `sanitize_web_query`; no identity sent with it) goes to Brave Search, a service provider (Privacy Policy §3/§4). In a report chat, when the user asks (app ≥ 1.1). As of 2026-11-15, production also searches in any chat (checked in the running container after the 18:43 UTC deploy: `CHAT_WEB_SEARCH_ALL_CHATS_ENABLED` is true and `CHAT_AUTO_WEB_SEARCH_MODE` is on; owner decision 2026-11-14: "On now, every chat (Recommended)"; the code defaults stay off), when asked or automatically when Caydex's data cannot answer (never automatically in a Learn chat or a deep dive), and only for a user who has accepted AI consent v3 (`X-AI-Consent-Version` ≥ 3, the 1.01 permission screen); never for prices or other market data. No new data type: the query is derived from User Content already declared |
 | User Content → **Photos or Videos** | Yes | App Functionality | Optional screenshot the user attaches to a Help Us Improve bug report, emailed to support@. Out-of-process `PhotosPicker`, one image at a time, visible in the composer before it sends |
 | Usage Data → **Product Interaction** | Yes | App Functionality | Watchlist contents, lesson/book completion, bookmarks, followed entities, and the optional learning preferences (experience level, explanation style, answer length, topics of interest) in `user_investor_profile` |
@@ -219,6 +219,18 @@ for an app in this category. This is the text `backend/scripts/asc_review_resubm
 writes; applied to App Store Connect on 2026-09-24 and read back unchanged (the 1.0 (9) rejection under 2.5.4 was
 answered by the "Background audio" paragraph; `remote-notification` was removed from the
 build). Edit the script, not this copy, and re-run it; ASC caps the field at 4,000 chars.
+
+**Portfolio AI (built 2026-12-10, switched off).** The text below keeps the approved sentence
+"All portfolio figures are self-entered by the user for an educational diversification score."
+When portfolio AI is on in production for the whole review window (`PORTFOLIO_CHAT_ENABLED` and/or
+`PORTFOLIO_DIGEST_ENABLED`) and the build under review ships AI consent v4, re-run
+`backend/scripts/asc_review_resubmit.py --apply --portfolio-ai-is-on` (add
+`--all-chats-web-search-is-on` while that is live). It replaces that sentence with "Self-entered
+portfolios: when asked, Cay AI describes one and is told not to recommend trades."
+(`PORTFOLIO_SENTENCE_AI`), and it refuses to
+run until `config.py` declares a portfolio switch, the consent gate
+(`PORTFOLIO_AI_MIN_CONSENT_VERSION`) is at least 4 and the app's AI consent version reaches it.
+Then update the text below to match.
 
 > Caydex is an information and education tool for researching publicly traded companies. It
 > is not a broker-dealer, investment adviser, or financial institution; it holds no client

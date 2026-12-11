@@ -1,0 +1,702 @@
+[
+ {
+  "name": "ready_full",
+  "json": {
+   "status": "ready",
+   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+   "week": {
+    "label": "2026-W49",
+    "start_date": "2026-11-30",
+    "end_date": "2026-12-04",
+    "flips_at": "2026-12-12T05:00:00+00:00"
+   },
+   "digest": {
+    "headline": "Technology holds the largest share.",
+    "sections": [
+     {
+      "key": "movers",
+      "title": "This week's moves",
+      "status": "ok",
+      "text": "NVDA rose.",
+      "rows": [
+       {
+        "label": "NVDA",
+        "value": "+6.3%",
+        "detail": null,
+        "ticker": "NVDA",
+        "change_pct": 6.3
+       },
+       {
+        "label": "MSFT",
+        "value": "0.0%",
+        "detail": null,
+        "ticker": "MSFT",
+        "change_pct": 0.04
+       },
+       {
+        "label": "AAPL",
+        "value": "-0.1%",
+        "detail": null,
+        "ticker": "AAPL",
+        "change_pct": -0.05
+       }
+      ],
+      "note": "Change from close to close."
+     },
+     {
+      "key": "events",
+      "title": "Earnings in the next 7 days",
+      "status": "unavailable",
+      "text": "",
+      "rows": [],
+      "note": "Not known: could not be read just now."
+     }
+    ],
+    "holdings_count": 6,
+    "generated_at": "2026-12-12T20:00:07+00:00",
+    "disclaimer": "Educational only, not a recommendation; may contain errors."
+   },
+   "stale_reason": null,
+   "message": null,
+   "required_tier": null,
+   "min_consent_version": null
+  },
+  "expect": "status=.ready, 2 visible sections, movers signs [+1, 0, -1] (0.04 renders 0.0%; -0.05 renders -0.1%)"
+ },
+ {
+  "name": "unknown_status",
+  "json": {
+   "status": "brand_new_status",
+   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+   "week": {
+    "label": "2026-W49",
+    "start_date": "2026-11-30",
+    "end_date": "2026-12-04",
+    "flips_at": "2026-12-12T05:00:00+00:00"
+   },
+   "digest": {
+    "headline": "Technology holds the largest share.",
+    "sections": [
+     {
+      "key": "movers",
+      "title": "This week's moves",
+      "status": "ok",
+      "text": "NVDA rose.",
+      "rows": [
+       {
+        "label": "NVDA",
+        "value": "+6.3%",
+        "detail": null,
+        "ticker": "NVDA",
+        "change_pct": 6.3
+       },
+       {
+        "label": "MSFT",
+        "value": "0.0%",
+        "detail": null,
+        "ticker": "MSFT",
+        "change_pct": 0.04
+       },
+       {
+        "label": "AAPL",
+        "value": "-0.1%",
+        "detail": null,
+        "ticker": "AAPL",
+        "change_pct": -0.05
+       }
+      ],
+      "note": "Change from close to close."
+     },
+     {
+      "key": "events",
+      "title": "Earnings in the next 7 days",
+      "status": "unavailable",
+      "text": "",
+      "rows": [],
+      "note": "Not known: could not be read just now."
+     }
+    ],
+    "holdings_count": 6,
+    "generated_at": "2026-12-12T20:00:07+00:00",
+    "disclaimer": "Educational only, not a recommendation; may contain errors."
+   },
+   "stale_reason": null,
+   "message": null,
+   "required_tier": null,
+   "min_consent_version": null
+  },
+  "expect": "status=.unavailable, rawStatus logged, no throw; a NON-EMPTY unknown status HIDES the card (main-session decision 2026-12-10)"
+ },
+ {
+  "name": "missing_status",
+  "json": {
+   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+   "week": {
+    "label": "2026-W49",
+    "start_date": "2026-11-30",
+    "end_date": "2026-12-04",
+    "flips_at": "2026-12-12T05:00:00+00:00"
+   },
+   "digest": {
+    "headline": "Technology holds the largest share.",
+    "sections": [
+     {
+      "key": "movers",
+      "title": "This week's moves",
+      "status": "ok",
+      "text": "NVDA rose.",
+      "rows": [
+       {
+        "label": "NVDA",
+        "value": "+6.3%",
+        "detail": null,
+        "ticker": "NVDA",
+        "change_pct": 6.3
+       },
+       {
+        "label": "MSFT",
+        "value": "0.0%",
+        "detail": null,
+        "ticker": "MSFT",
+        "change_pct": 0.04
+       },
+       {
+        "label": "AAPL",
+        "value": "-0.1%",
+        "detail": null,
+        "ticker": "AAPL",
+        "change_pct": -0.05
+       }
+      ],
+      "note": "Change from close to close."
+     },
+     {
+      "key": "events",
+      "title": "Earnings in the next 7 days",
+      "status": "unavailable",
+      "text": "",
+      "rows": [],
+      "note": "Not known: could not be read just now."
+     }
+    ],
+    "holdings_count": 6,
+    "generated_at": "2026-12-12T20:00:07+00:00",
+    "disclaimer": "Educational only, not a recommendation; may contain errors."
+   },
+   "stale_reason": null,
+   "message": null,
+   "required_tier": null,
+   "min_consent_version": null
+  },
+  "expect": "status=.unavailable, no throw"
+ },
+ {
+  "name": "unknown_section_key",
+  "json": {
+   "status": "ready",
+   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+   "week": {
+    "label": "2026-W49",
+    "start_date": "2026-11-30",
+    "end_date": "2026-12-04",
+    "flips_at": "2026-12-12T05:00:00+00:00"
+   },
+   "digest": {
+    "headline": "Technology holds the largest share.",
+    "sections": [
+     {
+      "key": "movers",
+      "title": "This week's moves",
+      "status": "ok",
+      "text": "NVDA rose.",
+      "rows": [
+       {
+        "label": "NVDA",
+        "value": "+6.3%",
+        "detail": null,
+        "ticker": "NVDA",
+        "change_pct": 6.3
+       },
+       {
+        "label": "MSFT",
+        "value": "0.0%",
+        "detail": null,
+        "ticker": "MSFT",
+        "change_pct": 0.04
+       },
+       {
+        "label": "AAPL",
+        "value": "-0.1%",
+        "detail": null,
+        "ticker": "AAPL",
+        "change_pct": -0.05
+       }
+      ],
+      "note": "Change from close to close."
+     },
+     {
+      "key": "events",
+      "title": "Earnings in the next 7 days",
+      "status": "unavailable",
+      "text": "",
+      "rows": [],
+      "note": "Not known: could not be read just now."
+     },
+     {
+      "key": "future_key",
+      "title": "X",
+      "status": "ok",
+      "rows": []
+     }
+    ],
+    "holdings_count": 6,
+    "generated_at": "2026-12-12T20:00:07+00:00",
+    "disclaimer": "Educational only, not a recommendation; may contain errors."
+   },
+   "stale_reason": null,
+   "message": null,
+   "required_tier": null,
+   "min_consent_version": null
+  },
+  "expect": "decodes; visibleSections excludes future_key"
+ },
+ {
+  "name": "row_missing_value",
+  "json": {
+   "status": "ready",
+   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+   "week": {
+    "label": "2026-W49",
+    "start_date": "2026-11-30",
+    "end_date": "2026-12-04",
+    "flips_at": "2026-12-12T05:00:00+00:00"
+   },
+   "digest": {
+    "headline": "Technology holds the largest share.",
+    "sections": [
+     {
+      "key": "movers",
+      "title": "This week's moves",
+      "status": "ok",
+      "text": "NVDA rose.",
+      "rows": [
+       {
+        "label": "NVDA",
+        "value": "+6.3%",
+        "detail": null,
+        "ticker": "NVDA",
+        "change_pct": 6.3
+       },
+       {
+        "label": "MSFT",
+        "value": "0.0%",
+        "detail": null,
+        "ticker": "MSFT",
+        "change_pct": 0.04
+       },
+       {
+        "label": "AAPL",
+        "value": "-0.1%",
+        "detail": null,
+        "ticker": "AAPL",
+        "change_pct": -0.05
+       },
+       {
+        "label": "BAD"
+       }
+      ],
+      "note": "Change from close to close."
+     },
+     {
+      "key": "events",
+      "title": "Earnings in the next 7 days",
+      "status": "unavailable",
+      "text": "",
+      "rows": [],
+      "note": "Not known: could not be read just now."
+     }
+    ],
+    "holdings_count": 6,
+    "generated_at": "2026-12-12T20:00:07+00:00",
+    "disclaimer": "Educational only, not a recommendation; may contain errors."
+   },
+   "stale_reason": null,
+   "message": null,
+   "required_tier": null,
+   "min_consent_version": null
+  },
+  "expect": "the bad row is dropped (logged); others kept"
+ },
+ {
+  "name": "null_change_pct",
+  "json": {
+   "status": "ready",
+   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+   "week": {
+    "label": "2026-W49",
+    "start_date": "2026-11-30",
+    "end_date": "2026-12-04",
+    "flips_at": "2026-12-12T05:00:00+00:00"
+   },
+   "digest": {
+    "headline": "Technology holds the largest share.",
+    "sections": [
+     {
+      "key": "movers",
+      "title": "This week's moves",
+      "status": "ok",
+      "text": "NVDA rose.",
+      "rows": [
+       {
+        "label": "NVDA",
+        "value": "+6.3%",
+        "detail": null,
+        "ticker": "NVDA",
+        "change_pct": null
+       },
+       {
+        "label": "MSFT",
+        "value": "0.0%",
+        "detail": null,
+        "ticker": "MSFT",
+        "change_pct": 0.04
+       },
+       {
+        "label": "AAPL",
+        "value": "-0.1%",
+        "detail": null,
+        "ticker": "AAPL",
+        "change_pct": -0.05
+       }
+      ],
+      "note": "Change from close to close."
+     },
+     {
+      "key": "events",
+      "title": "Earnings in the next 7 days",
+      "status": "unavailable",
+      "text": "",
+      "rows": [],
+      "note": "Not known: could not be read just now."
+     }
+    ],
+    "holdings_count": 6,
+    "generated_at": "2026-12-12T20:00:07+00:00",
+    "disclaimer": "Educational only, not a recommendation; may contain errors."
+   },
+   "stale_reason": null,
+   "message": null,
+   "required_tier": null,
+   "min_consent_version": null
+  },
+  "expect": "row kept, renderedSign 0 (textPrimary)"
+ },
+ {
+  "name": "string_change_pct",
+  "json": {
+   "status": "ready",
+   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+   "week": {
+    "label": "2026-W49",
+    "start_date": "2026-11-30",
+    "end_date": "2026-12-04",
+    "flips_at": "2026-12-12T05:00:00+00:00"
+   },
+   "digest": {
+    "headline": "Technology holds the largest share.",
+    "sections": [
+     {
+      "key": "movers",
+      "title": "This week's moves",
+      "status": "ok",
+      "text": "NVDA rose.",
+      "rows": [
+       {
+        "label": "NVDA",
+        "value": "+6.3%",
+        "detail": null,
+        "ticker": "NVDA",
+        "change_pct": "6.3"
+       },
+       {
+        "label": "MSFT",
+        "value": "0.0%",
+        "detail": null,
+        "ticker": "MSFT",
+        "change_pct": 0.04
+       },
+       {
+        "label": "AAPL",
+        "value": "-0.1%",
+        "detail": null,
+        "ticker": "AAPL",
+        "change_pct": -0.05
+       }
+      ],
+      "note": "Change from close to close."
+     },
+     {
+      "key": "events",
+      "title": "Earnings in the next 7 days",
+      "status": "unavailable",
+      "text": "",
+      "rows": [],
+      "note": "Not known: could not be read just now."
+     }
+    ],
+    "holdings_count": 6,
+    "generated_at": "2026-12-12T20:00:07+00:00",
+    "disclaimer": "Educational only, not a recommendation; may contain errors."
+   },
+   "stale_reason": null,
+   "message": null,
+   "required_tier": null,
+   "min_consent_version": null
+  },
+  "expect": "row kept, changePct nil (field dropped, logged)"
+ },
+ {
+  "name": "fractional_generated_at",
+  "json": {
+   "status": "ready",
+   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+   "week": {
+    "label": "2026-W49",
+    "start_date": "2026-11-30",
+    "end_date": "2026-12-04",
+    "flips_at": "2026-12-12T05:00:00+00:00"
+   },
+   "digest": {
+    "headline": "Technology holds the largest share.",
+    "sections": [
+     {
+      "key": "movers",
+      "title": "This week's moves",
+      "status": "ok",
+      "text": "NVDA rose.",
+      "rows": [
+       {
+        "label": "NVDA",
+        "value": "+6.3%",
+        "detail": null,
+        "ticker": "NVDA",
+        "change_pct": 6.3
+       },
+       {
+        "label": "MSFT",
+        "value": "0.0%",
+        "detail": null,
+        "ticker": "MSFT",
+        "change_pct": 0.04
+       },
+       {
+        "label": "AAPL",
+        "value": "-0.1%",
+        "detail": null,
+        "ticker": "AAPL",
+        "change_pct": -0.05
+       }
+      ],
+      "note": "Change from close to close."
+     },
+     {
+      "key": "events",
+      "title": "Earnings in the next 7 days",
+      "status": "unavailable",
+      "text": "",
+      "rows": [],
+      "note": "Not known: could not be read just now."
+     }
+    ],
+    "holdings_count": 6,
+    "generated_at": "2026-12-12T20:00:07.123456+00:00",
+    "disclaimer": "Educational only, not a recommendation; may contain errors."
+   },
+   "stale_reason": null,
+   "message": null,
+   "required_tier": null,
+   "min_consent_version": null
+  },
+  "expect": "decodes; footer date parsed via fractional fallback"
+ },
+ {
+  "name": "bad_holdings_count",
+  "json": {
+   "status": "ready",
+   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+   "week": {
+    "label": "2026-W49",
+    "start_date": "2026-11-30",
+    "end_date": "2026-12-04",
+    "flips_at": "2026-12-12T05:00:00+00:00"
+   },
+   "digest": {
+    "headline": "Technology holds the largest share.",
+    "sections": [
+     {
+      "key": "movers",
+      "title": "This week's moves",
+      "status": "ok",
+      "text": "NVDA rose.",
+      "rows": [
+       {
+        "label": "NVDA",
+        "value": "+6.3%",
+        "detail": null,
+        "ticker": "NVDA",
+        "change_pct": 6.3
+       },
+       {
+        "label": "MSFT",
+        "value": "0.0%",
+        "detail": null,
+        "ticker": "MSFT",
+        "change_pct": 0.04
+       },
+       {
+        "label": "AAPL",
+        "value": "-0.1%",
+        "detail": null,
+        "ticker": "AAPL",
+        "change_pct": -0.05
+       }
+      ],
+      "note": "Change from close to close."
+     },
+     {
+      "key": "events",
+      "title": "Earnings in the next 7 days",
+      "status": "unavailable",
+      "text": "",
+      "rows": [],
+      "note": "Not known: could not be read just now."
+     }
+    ],
+    "holdings_count": "six",
+    "generated_at": "2026-12-12T20:00:07+00:00",
+    "disclaimer": "Educational only, not a recommendation; may contain errors."
+   },
+   "stale_reason": null,
+   "message": null,
+   "required_tier": null,
+   "min_consent_version": null
+  },
+  "expect": "decodes; holdingsCount nil"
+ },
+ {
+  "name": "digest_wrong_type",
+  "json": {
+   "status": "ready",
+   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+   "week": {
+    "label": "2026-W49",
+    "start_date": "2026-11-30",
+    "end_date": "2026-12-04",
+    "flips_at": "2026-12-12T05:00:00+00:00"
+   },
+   "digest": "oops",
+   "stale_reason": null,
+   "message": null,
+   "required_tier": null,
+   "min_consent_version": null
+  },
+  "expect": "decodes; digest nil -> display .unavailable for ready"
+ },
+ {
+  "name": "disabled",
+  "json": {
+   "status": "disabled",
+   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+   "week": null,
+   "digest": null,
+   "stale_reason": null,
+   "message": "The weekly AI digest is not available yet.",
+   "required_tier": null,
+   "min_consent_version": null
+  },
+  "expect": "status=.disabled -> .hidden"
+ },
+ {
+  "name": "consent_required",
+  "json": {
+   "status": "consent_required",
+   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+   "week": {
+    "label": "2026-W49",
+    "start_date": "2026-11-30",
+    "end_date": "2026-12-04",
+    "flips_at": "2026-12-12T05:00:00+00:00"
+   },
+   "digest": null,
+   "stale_reason": null,
+   "message": "Review the updated AI data consent to get a digest.",
+   "required_tier": null,
+   "min_consent_version": 4
+  },
+  "expect": "consentRequired(canGrantHere: currentVersion >= 4)"
+ },
+ {
+  "name": "outdated_unknown_reason",
+  "json": {
+   "status": "outdated",
+   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+   "week": {
+    "label": "2026-W49",
+    "start_date": "2026-11-30",
+    "end_date": "2026-12-04",
+    "flips_at": "2026-12-12T05:00:00+00:00"
+   },
+   "digest": {
+    "headline": "Technology holds the largest share.",
+    "sections": [
+     {
+      "key": "movers",
+      "title": "This week's moves",
+      "status": "ok",
+      "text": "NVDA rose.",
+      "rows": [
+       {
+        "label": "NVDA",
+        "value": "+6.3%",
+        "detail": null,
+        "ticker": "NVDA",
+        "change_pct": 6.3
+       },
+       {
+        "label": "MSFT",
+        "value": "0.0%",
+        "detail": null,
+        "ticker": "MSFT",
+        "change_pct": 0.04
+       },
+       {
+        "label": "AAPL",
+        "value": "-0.1%",
+        "detail": null,
+        "ticker": "AAPL",
+        "change_pct": -0.05
+       }
+      ],
+      "note": "Change from close to close."
+     },
+     {
+      "key": "events",
+      "title": "Earnings in the next 7 days",
+      "status": "unavailable",
+      "text": "",
+      "rows": [],
+      "note": "Not known: could not be read just now."
+     }
+    ],
+    "holdings_count": 6,
+    "generated_at": "2026-12-12T20:00:07+00:00",
+    "disclaimer": "Educational only, not a recommendation; may contain errors."
+   },
+   "stale_reason": "something_new",
+   "message": null,
+   "required_tier": null,
+   "min_consent_version": null
+  },
+  "expect": "outdated, staleReason nil -> generic stale copy"
+ }
+]

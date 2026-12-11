@@ -1716,6 +1716,9 @@ final class AppState {
         // with shares and values, in Library/Caches. Same rule as Home's: unbind and delete.
         UpdatesFeedSnapshotStore.shared.clearForEndedSession()
         TrackingSnapshotStore.shared.clearForEndedSession()
+        // The last diversification scale the server answered with (UserDefaults, device-wide):
+        // it chooses which kept score may paint before the live one, so it ends with the session.
+        TrackingScoringScale.clearForEndedSession()
         // The stock detail snapshots: per ticker, the ended account's last overview,
         // Financials, plan-shaped Holders and Analysis. Same rule: unbind and delete.
         TickerDetailSnapshotStore.shared.clearForEndedSession()

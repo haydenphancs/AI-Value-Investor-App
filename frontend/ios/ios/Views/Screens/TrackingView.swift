@@ -578,7 +578,18 @@ struct AssetsTabContent: View {
     /// Portfolio Insights with its honest states: answered, loading, failed (Retry), or the
     /// account gate's neutral line — never "Set up" for an answer that is not known.
     private var insightsSection: some View {
-        PortfolioInsightsSection(
+        // Only over the LIVE group: the snapshot's rows are display-only.
+        let loadQuality: (() -> Void)?
+        if viewModel.canEditHoldings {
+            loadQuality = { Task { await viewModel.loadPortfolioQuality() } }
+        } else {
+            loadQuality = nil
+        }
+        // The weekly summary is about the ACTIVE portfolio, and only over its LIVE rows (never a
+        // snapshot's); the card keys itself on this id, so a switch remounts it.
+        let digestPortfolioId: String? = viewModel.canEditHoldings
+            ? viewModel.portfolioStore.activePortfolioId : nil
+        return PortfolioInsightsSection(
             score: viewModel.displayedDiversificationScore,
             coverageNote: viewModel.portfolioInsightsCoverageNote,
             hint: viewModel.portfolioInsightsHint,
@@ -590,7 +601,18 @@ struct AssetsTabContent: View {
             configureEnabled: viewModel.canEditPortfolio,
             isEnabled: $viewModel.isInsightsEnabled,
             onConfigureTapped: { viewModel.openPortfolioConfigSheet() },
-            onRetry: { viewModel.retryPortfolioInsights() }
+            onRetry: { viewModel.retryPortfolioInsights() },
+            uncountedLine: viewModel.portfolioInsightsUncountedLine,
+            upcomingEarnings: viewModel.upcomingHoldingEarnings,
+            onEarningsTapped: { alert in viewModel.viewAlertDetail(alert) },
+            quality: viewModel.displayedPortfolioQuality,
+            qualityPhase: viewModel.activePortfolioQualityPhase,
+            onLoadQuality: loadQuality,
+            digestPortfolioId: digestPortfolioId,
+            // Pull-to-refresh re-reads the summary too (a GET; a failed read comes back).
+            digestRefreshToken: viewModel.refreshGeneration,
+            // Only from the LIVE answer for the active group (never a snapshot or the estimate).
+            askCayAIPortfolioId: viewModel.portfolioInsightsAskCayAIPortfolioId
         )
     }
 }
@@ -1694,17 +1716,20 @@ private enum HoldingsNumberField {
 }
 
 private struct PortfolioConfigRow: Identifiable {
-    let id: String      // ticker — stable, unique per row
+    let id: String      // ticker — stable, unique per row (rows only ever come from ONE portfolio)
     let ticker: String
     let companyName: String
     var inputMode: HoldingInputMode
     var sharesInput: String
     var dollarsInput: String
+    /// Whether the row had shares or an amount when the sheet opened (orders the first fill).
+    let hasInitialValue: Bool
 
     init(item: PortfolioItem, companyName: String) {
         self.id = item.ticker
         self.ticker = item.ticker
         self.companyName = companyName
+        self.hasInitialValue = item.isHolding
         if let s = item.shares, s > 0 {
             self.inputMode = .shares
             self.sharesInput = Self.formatNumber(s)
@@ -1783,6 +1808,23 @@ private struct PortfolioConfigRow: Identifiable {
     /// sheet blocks Save on it — an unparseable field must never become a clear.
     var isValid: Bool { parsedActiveInput != .invalid }
 
+    /// The dollar value the active field stands for right now, or nil when it is empty,
+    /// unparseable, or shares with no usable price. Preview only — the score is the server's.
+    func enteredValue(price: Double?) -> Double? {
+        guard let value = parsedActiveInput.valueOrNil, value > 0, value.isFinite else { return nil }
+        switch inputMode {
+        case .dollars:
+            return value
+        case .shares:
+            guard let price, price > 0, price.isFinite else { return nil }
+            let dollars = value * price
+            return dollars.isFinite ? dollars : nil
+        }
+    }
+
+    /// Nothing typed in the active field.
+    var isEmptyInput: Bool { parsedActiveInput.valueOrNil == nil && isValid }
+
     /// Build the wire payload for this row. A row with an EMPTY input becomes a
     /// clear (both fields nil) on the server. Only call when `isValid`.
     func toUpdateItem() -> HoldingUpdateItem {
@@ -1803,6 +1845,26 @@ struct PortfolioConfigSheet: View {
     @State private var rows: [PortfolioConfigRow] = []
     @State private var isSubmitting: Bool = false
     @State private var saveError: String?
+    /// The portfolio this sheet edits, captured when it OPENS. Rows are read from it and Save
+    /// writes to it — never to "whatever is active at Save time". The active portfolio can
+    /// move while the sheet is up (a refresh adopting a switch made on another device), and
+    /// the old code then kept portfolio A's typed values (rows are keyed by ticker) and saved
+    /// them into portfolio B. `nil` until `onAppear`.
+    @State private var lockedPortfolioId: String?
+    /// True once the locked portfolio has been read at least once (so "gone" is not
+    /// confused with "not loaded yet").
+    @State private var didLoadLockedPortfolio = false
+
+    /// The locked portfolio as the store holds it now, or nil when it is gone.
+    private var lockedPortfolio: Portfolio? {
+        guard let lockedPortfolioId else { return nil }
+        return viewModel.portfolioStore.portfolios.first { $0.id == lockedPortfolioId }
+    }
+
+    /// The locked portfolio was there and is not any more (deleted on another device).
+    private var lockedPortfolioIsGone: Bool {
+        didLoadLockedPortfolio && lockedPortfolioId != nil && lockedPortfolio == nil
+    }
 
     var body: some View {
         NavigationView {
@@ -1810,7 +1872,9 @@ struct PortfolioConfigSheet: View {
                 AppColors.background
                     .ignoresSafeArea()
 
-                if rows.isEmpty {
+                if lockedPortfolioIsGone {
+                    goneState
+                } else if rows.isEmpty {
                     emptyState
                 } else {
                     ScrollView {
@@ -1825,10 +1889,16 @@ struct PortfolioConfigSheet: View {
                                 let priceByTicker = Dictionary(
                                     viewModel.trackedAssets.map { ($0.ticker.uppercased(), $0.price) },
                                     uniquingKeysWith: { first, _ in first })
+                                let enteredTotal = rows.reduce(0.0) { sum, row in
+                                    sum + (row.enteredValue(price: priceByTicker[row.ticker.uppercased()]) ?? 0)
+                                }
+                                let unpriced = viewModel.unpricedTickers(forPortfolio: lockedPortfolioId)
                                 ForEach($rows) { $row in
                                     PortfolioConfigRowView(
                                         row: $row,
-                                        price: priceByTicker[$row.wrappedValue.ticker.uppercased()]
+                                        price: priceByTicker[$row.wrappedValue.ticker.uppercased()],
+                                        enteredTotal: enteredTotal,
+                                        serverCouldNotPrice: unpriced.contains($row.wrappedValue.ticker.uppercased())
                                     )
                                 }
                             }
@@ -1851,7 +1921,9 @@ struct PortfolioConfigSheet: View {
                     }
                 }
             }
-            .navigationTitle("Portfolio Insights")
+            // The NAME of the portfolio being edited, so a user with several never has to guess
+            // which one Save writes to.
+            .navigationTitle(lockedPortfolio.map { "Holdings · \($0.name)" } ?? "Edit holdings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1867,20 +1939,42 @@ struct PortfolioConfigSheet: View {
                     .fontWeight(.semibold)
                     // A row whose field does not parse must not be saveable: the
                     // payload it would produce is a CLEAR of the holding it is editing.
-                    .disabled(isSubmitting || !allRowsValid)
+                    .disabled(isSubmitting || !allRowsValid || lockedPortfolioId == nil || lockedPortfolioIsGone)
                 }
             }
         }
-        .onAppear { syncRows() }
-        // The active portfolio is the source of truth — re-sync whenever its
-        // membership changes (user added/removed a ticker while the sheet
-        // was open, or the portfolio just finished loading).
-        .onChange(of: viewModel.portfolioStore.activePortfolio?.items.count ?? 0) { _, _ in
+        .onAppear {
+            // Lock once. `onAppear` can fire again (e.g. after a nested presentation); the
+            // portfolio the sheet was opened for never changes under it.
+            if lockedPortfolioId == nil {
+                lockedPortfolioId = viewModel.portfolioStore.activePortfolioId
+            }
             syncRows()
         }
-        .onChange(of: viewModel.portfolioStore.activePortfolioId) { _, _ in
+        // Re-sync when the LOCKED portfolio's membership changes (a ticker added or removed
+        // while the sheet was open, or the list finished loading). A change of the ACTIVE
+        // portfolio does not retarget the sheet: it keeps editing the one it was opened for.
+        .onChange(of: lockedPortfolio?.items.map(\.ticker) ?? []) { _, _ in
             syncRows()
         }
+    }
+
+    /// The portfolio the sheet was opened for was deleted (on another device). Nothing here
+    /// can be saved; say so instead of showing an empty list.
+    private var goneState: some View {
+        VStack(spacing: AppSpacing.md) {
+            Image(systemName: "folder.badge.minus")
+                .font(AppTypography.iconHero)
+                .foregroundColor(AppColors.textMuted)
+                .accessibilityHidden(true)
+
+            Text("This portfolio is no longer available. Close this sheet and pick a portfolio again.")
+                .font(AppTypography.body)
+                .foregroundColor(AppColors.textSecondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, AppSpacing.xl)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var emptyState: some View {
@@ -1898,31 +1992,47 @@ struct PortfolioConfigSheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// Reconcile `rows` with the active portfolio's items. Reads directly
-    /// from `PortfolioStore.activePortfolio.items` (which loads with the
-    /// portfolio response) instead of `viewModel.filteredAssets` — the
-    /// latter is async and previously caused the sheet to render blank when
-    /// it opened before the trackedAssets fetch resolved. Joins with
+    /// Reconcile `rows` with the LOCKED portfolio's items (see `lockedPortfolioId`). Reads
+    /// `PortfolioStore.portfolios` directly (it loads with the portfolio response) instead of
+    /// `viewModel.filteredAssets` — the latter is async and previously caused the sheet to
+    /// render blank when it opened before the trackedAssets fetch resolved. Joins with
     /// trackedAssets only for the company-name display label.
+    ///
+    /// Typed values survive a membership change of the SAME portfolio (rows are reused by
+    /// ticker); they can never carry into another portfolio, because the rows only ever
+    /// come from the locked one.
     private func syncRows() {
-        guard let active = viewModel.portfolioStore.activePortfolio else {
+        guard let locked = lockedPortfolio else {
             rows = []
             return
         }
+        didLoadLockedPortfolio = true
         // first-wins on both — see the note above; a duplicate key traps the sheet open.
         let companyByTicker = Dictionary(
             viewModel.trackedAssets.map { ($0.ticker.uppercased(), $0.companyName) },
             uniquingKeysWith: { first, _ in first })
         let existingByTicker = Dictionary(
             rows.map { ($0.ticker, $0) }, uniquingKeysWith: { first, _ in first })
-        rows = active.items.map { item in
-            if let existing = existingByTicker[item.ticker] {
-                return existing
-            }
-            return PortfolioConfigRow(
+        let fresh = locked.items.map { item in
+            existingByTicker[item.ticker] ?? PortfolioConfigRow(
                 item: item,
                 companyName: companyByTicker[item.ticker.uppercased()] ?? item.ticker
             )
+        }
+        if rows.isEmpty {
+            // First fill: the tickers that do not count yet come FIRST — nothing entered, or
+            // shares the server could not price — so the rows that need input are the ones
+            // in view. Stable within each group.
+            let unpriced = viewModel.unpricedTickers(forPortfolio: lockedPortfolioId)
+            let needsInput: (PortfolioConfigRow) -> Bool = {
+                !$0.hasInitialValue || unpriced.contains($0.ticker.uppercased())
+            }
+            rows = fresh.filter(needsInput) + fresh.filter { !needsInput($0) }
+        } else {
+            // Later syncs keep the order the user is looking at; new tickers go last.
+            let order = Dictionary(rows.enumerated().map { ($1.ticker, $0) },
+                                   uniquingKeysWith: { first, _ in first })
+            rows = fresh.sorted { (order[$0.ticker] ?? Int.max) < (order[$1.ticker] ?? Int.max) }
         }
     }
 
@@ -1936,17 +2046,24 @@ struct PortfolioConfigSheet: View {
             saveError = HoldingsNumberField.invalidHint
             return
         }
+        guard let portfolioId = lockedPortfolioId, !lockedPortfolioIsGone else {
+            saveError = "This portfolio is no longer available."
+            return
+        }
         isSubmitting = true
         saveError = nil
         let items = rows.map { $0.toUpdateItem() }
         Task { @MainActor in
             do {
-                try await viewModel.savePortfolioHoldings(items)
+                try await viewModel.savePortfolioHoldings(items, in: portfolioId)
                 isSubmitting = false
                 dismiss()
             } catch {
-                print("[PortfolioConfigSheet] ❌ Save failed: \(error)")
-                saveError = "Couldn't save. Pull down and try again."
+                // Typed, never a raw backend string, and never "pull down" — in a sheet that
+                // gesture closes it and throws away what was typed. The global reporter logs
+                // it, records it, and runs the session logic for an auth failure.
+                saveError = "Couldn't save your holdings. \(AppError.from(error).message)"
+                AppActions.shared.reportMutationFailure(error, action: "save your holdings")
                 isSubmitting = false
             }
         }
@@ -1956,14 +2073,27 @@ struct PortfolioConfigSheet: View {
 private struct PortfolioConfigRowView: View {
     @Binding var row: PortfolioConfigRow
     let price: Double?
+    /// Sum of every row's `enteredValue` — the denominator of this row's "% of entered".
+    var enteredTotal: Double = 0
+    /// The last server answer for THIS portfolio said this ticker's shares had no price.
+    var serverCouldNotPrice: Bool = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            HStack(spacing: AppSpacing.sm) {
+            // At accessibility text sizes the fixed-width picker beside the name truncated
+            // both: stack them instead.
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: AppSpacing.sm))
+                : AnyLayout(HStackLayout(spacing: AppSpacing.sm))
+            layout {
                 VStack(alignment: .leading, spacing: AppSpacing.xxs) {
-                    Text(row.ticker)
-                        .font(AppTypography.bodyEmphasis)
-                        .foregroundColor(AppColors.textPrimary)
+                    HStack(spacing: AppSpacing.xs) {
+                        Text(row.ticker)
+                            .font(AppTypography.bodyEmphasis)
+                            .foregroundColor(AppColors.textPrimary)
+                        statusBadge
+                    }
 
                     Text(row.companyName)
                         .font(AppTypography.caption)
@@ -1971,15 +2101,15 @@ private struct PortfolioConfigRowView: View {
                         .lineLimit(1)
                 }
 
-                Spacer()
+                if !dynamicTypeSize.isAccessibilitySize { Spacer() }
 
-                Picker("Input mode", selection: inputModeBinding) {
+                Picker("Input mode for \(row.ticker)", selection: inputModeBinding) {
                     ForEach(HoldingInputMode.allCases, id: \.self) { mode in
                         Text(mode.rawValue).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 160)
+                .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 160)
             }
 
             if row.inputMode == .shares {
@@ -1996,10 +2126,56 @@ private struct PortfolioConfigRowView: View {
                 Text(HoldingsNumberField.invalidHint)
                     .font(AppTypography.caption)
                     .foregroundColor(AppColors.loss)
+            } else if let preview = previewText {
+                Text(preview)
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.textSecondary)
             }
         }
         .padding(AppSpacing.md)
         .cardSurface(cornerRadius: AppCornerRadius.medium)
+    }
+
+    /// "Not counted" for an empty row; "No price" for a shares row the server could not
+    /// price (an index or a commodity entered as shares) — the fix is a dollar amount.
+    /// Opaque chip on the card (never a text token on a tint of itself); the hue is the ink.
+    @ViewBuilder
+    private var statusBadge: some View {
+        if row.isEmptyInput {
+            badge("Not counted", ink: AppColors.textSecondary)
+        } else if serverCouldNotPrice && row.inputMode == .shares {
+            badge("No price", ink: AppColors.caution)
+        }
+    }
+
+    private func badge(_ text: String, ink: Color) -> some View {
+        Text(text)
+            .font(AppTypography.caption)
+            .foregroundColor(ink)
+            .padding(.horizontal, AppSpacing.xs)
+            .padding(.vertical, AppSpacing.xxs)
+            .background(Capsule().fill(AppColors.cardBackgroundLight))
+            .accessibilityLabel(text == "No price"
+                ? "No price for these shares. Enter a dollar amount instead."
+                : "Not counted in the score yet.")
+    }
+
+    /// "≈ $12K · 31% of what you entered" — a live preview from the device's price; the score
+    /// itself is computed by the server. Shares with no usable price say so.
+    private var previewText: String? {
+        if row.inputMode == .shares, row.parsedActiveInput.valueOrNil != nil,
+           !(price.map { $0 > 0 && $0.isFinite } ?? false) || serverCouldNotPrice {
+            return "No live price for \(row.ticker) — enter a dollar amount to count it."
+        }
+        guard let value = row.enteredValue(price: price) else { return nil }
+        let dollars = TrackingViewModel.formatDollars(value)
+        guard enteredTotal > 0 else { return "≈ \(dollars)" }
+        let share = value / enteredTotal
+        let pct: String
+        if share >= 0.995 && share < 1 - 1e-9 { pct = ">99%" }
+        else if share > 0 && share < 0.005 { pct = "<1%" }
+        else { pct = "\(Int((share * 100).rounded()))%" }
+        return "≈ \(dollars) · \(pct) of what you entered"
     }
 
     /// Routes the picker through `setInputMode` so the destination field

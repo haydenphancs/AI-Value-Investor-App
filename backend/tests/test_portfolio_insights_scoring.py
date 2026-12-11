@@ -12,6 +12,12 @@ Three layers:
      the weight-responsiveness regression, allocations, edge cases.
   3. The per-portfolio data path with INLINE fakes for Supabase + FMP.
 
+These are the v1 (evenness) pins. Since 2026-12-10 v2 (fixed-scale breadth + ETF
+look-through) is the default; v1 stays the exact answer with
+`PORTFOLIO_SCORING_V2_ENABLED` off, so every test here runs with the switch OFF (the
+autouse fixture below). v2 is pinned by test_portfolio_breadth.py and
+test_portfolio_lookthrough.py.
+
 No live network / Supabase — fakes are injected inline per the suite rules.
 """
 
@@ -33,6 +39,13 @@ from app.services.portfolio_insights_service import (
     score_holdings,
 )
 from _price_fakes import PriceFromFMPFake
+from app.config import settings
+
+
+@pytest.fixture(autouse=True)
+def _scoring_v1(monkeypatch):
+    """Every pin in this file is the v1 answer: run it with the v2 switch off."""
+    monkeypatch.setattr(settings, "PORTFOLIO_SCORING_V2_ENABLED", False)
 
 
 def _h(
@@ -328,11 +341,31 @@ class _FakeFMP:
         return out
 
 
+async def _cache_miss(ticker):
+    return None
+
+
+_ALL_MISS_PEEKERS = {"health": _cache_miss, "growth": _cache_miss, "profitability": _cache_miss}
+
+
 def _install_fakes(monkeypatch, supabase, fmp):
+    # The "FMP has nothing more" memo is process-wide; start each test empty.
+    monkeypatch.setattr(svc, "_profile_checked", {})
+    # The quality mix's cache reads miss by default (the real ones read the snapshot
+    # services' Supabase tier); a test that needs a warm cache installs its own.
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_peekers",
+                        staticmethod(lambda: _ALL_MISS_PEEKERS))
     monkeypatch.setattr(svc, "get_supabase", lambda: supabase)
     monkeypatch.setattr(svc, "get_fmp_client", lambda: fmp)
     monkeypatch.setattr(svc, "price_source",
                         lambda owner=None: PriceFromFMPFake(fmp))
+    # v2 look-through reads funds through this seam; a fund read must never reach the
+    # real ETF service (Supabase + FMP) from a test.
+    async def _no_fund(symbol):
+        return {"symbol": symbol, "available": False}
+
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_fund_composition_source",
+                        staticmethod(lambda: _no_fund))
 
 
 @pytest.mark.asyncio
@@ -729,3 +762,1299 @@ async def test_enrich_missing_keeps_a_namibian_country_code(monkeypatch):
     writes = [vals for name, vals in supabase.updates if name == "watchlist_items"]
     assert writes == [{"sector": "Energy", "industry": "Uranium", "country": "NA", "market_cap": 2e9}], writes
 
+
+
+# ════════════════ 4. 2026-12: statuses, outage, concentration, detail ═══════════════
+#
+# Hardening for the batch-1 additions: every ticker's status, the quote-outage refusal
+# (never `200 null`, which iOS shows as "enter shares"), concentration + the per-bar
+# detail lines (facts only, never advice), one rounding rule with iOS, the profile memo,
+# and the on-demand quality mix ("not rated" on any failure, never "soft").
+
+import asyncio as _asyncio  # noqa: E402
+
+from app.services.portfolio_insights_service import (  # noqa: E402
+    PortfolioPricingUnavailableError,
+    QUALITY_MAX_HOLDINGS,
+    _pct_text,
+    _round_half_up,
+)
+
+_ADVICE_WORDS = ("should", "consider", "add ", "reduce", "buy", "sell", "rebalance", "trim",
+                 "recommend", "too much", "too little", "overweight", "underweight")
+
+
+class _OutageFMP(_FakeFMP):
+    async def get_batch_quotes_bulk(self, symbols):
+        raise RuntimeError("batch-quote 503 (simulated outage)")
+
+
+def _meta(ticker, sector="Technology", mc=4e11, asset_type="Stock", industry=None):
+    return {"ticker": ticker, "user_id": "u1", "company_name": ticker, "sector": sector,
+            "market_cap": mc, "country": "US", "asset_type": asset_type, "industry": industry}
+
+
+@pytest.mark.asyncio
+async def test_quote_outage_with_share_rows_raises_typed_never_null(monkeypatch):
+    supabase = _FakeSupabase({
+        "portfolio_items": [
+            {"ticker": "ORCL", "shares": 10, "market_value": None},
+            {"ticker": "JNJ", "shares": None, "market_value": 4000},
+            {"ticker": "KO", "shares": 5, "market_value": None},
+        ],
+        "watchlist_items": [_meta("ORCL"), _meta("JNJ", "Healthcare"), _meta("KO", "Consumer Defensive")],
+    })
+    _install_fakes(monkeypatch, supabase, _OutageFMP())
+    with pytest.raises(PortfolioPricingUnavailableError) as exc:
+        await svc.PortfolioInsightsService().compute_insights_for_portfolio("u1", "p1")
+    assert sorted(exc.value.unpriced) == ["KO", "ORCL"]
+    assert exc.value.portfolio_id == "p1"
+
+    from app.api.error_response import ErrorCode, classify_exception
+    assert classify_exception(exc.value) == (ErrorCode.FMP_UNAVAILABLE, 502)
+
+
+@pytest.mark.asyncio
+async def test_quote_outage_with_only_amount_rows_still_scores(monkeypatch):
+    """No share row → no quote is needed → an outage changes nothing."""
+    supabase = _FakeSupabase({
+        "portfolio_items": [
+            {"ticker": "ORCL", "shares": None, "market_value": 6000},
+            {"ticker": "JNJ", "shares": None, "market_value": 4000},
+        ],
+        "watchlist_items": [_meta("ORCL"), _meta("JNJ", "Healthcare")],
+    })
+    _install_fakes(monkeypatch, supabase, _OutageFMP())
+    res = await svc.PortfolioInsightsService().compute_insights_for_portfolio("u1", "p1")
+    assert res is not None and res.holdings_count == 2
+
+
+@pytest.mark.asyncio
+async def test_unquoted_symbol_is_named_unpriced_and_the_rest_still_score(monkeypatch):
+    """Not an outage: one symbol simply has no quote (an index entered as shares)."""
+    supabase = _FakeSupabase({
+        "portfolio_items": [
+            {"ticker": "ORCL", "shares": 10, "market_value": None},
+            {"ticker": "JNJ", "shares": None, "market_value": 3000},
+            {"ticker": "^GSPC", "shares": 2, "market_value": None},
+            {"ticker": "KO", "shares": 0, "market_value": None},
+            {"ticker": "PEP", "shares": None, "market_value": None},
+        ],
+        "watchlist_items": [_meta("ORCL"), _meta("JNJ", "Healthcare"),
+                            _meta("^GSPC", None, None, "index"), _meta("KO"), _meta("PEP")],
+    })
+    _install_fakes(monkeypatch, supabase, _FakeFMP(prices={"ORCL": 100.0}))
+    res = await svc.PortfolioInsightsService().compute_insights_for_portfolio("u1", "p1")
+    assert res is not None and res.holdings_count == 2
+    by = {r.ticker: r for r in res.holdings}
+    assert by["ORCL"].status == "scored" and by["JNJ"].status == "scored"
+    assert by["^GSPC"].status == "unpriced"
+    assert by["KO"].status == "zero"
+    assert by["PEP"].status == "not_entered"
+    # Every portfolio ticker is listed exactly once; scored first, largest first.
+    # ORCL = 10 x $100 = $1,000 < JNJ $3,000.
+    assert [r.ticker for r in res.holdings][:2] == ["JNJ", "ORCL"]
+    assert len(res.holdings) == 5
+    assert sum(r.weight for r in res.holdings if r.status == "scored") == pytest.approx(100, abs=0.2)
+    assert all(r.weight is None for r in res.holdings if r.status != "scored")
+    assert res.computed_at and res.computed_at.endswith("+00:00")
+
+
+@pytest.mark.asyncio
+async def test_duplicate_and_blank_ticker_rows_never_double_count_a_status(monkeypatch):
+    supabase = _FakeSupabase({
+        "portfolio_items": [
+            {"ticker": "ORCL", "shares": None, "market_value": 5000},
+            {"ticker": "ORCL", "shares": None, "market_value": None},
+            {"ticker": "", "shares": None, "market_value": 100},
+            {"ticker": "JNJ", "shares": None, "market_value": 5000},
+        ],
+        "watchlist_items": [_meta("ORCL"), _meta("JNJ", "Healthcare")],
+    })
+    _install_fakes(monkeypatch, supabase, _FakeFMP())
+    res = await svc.PortfolioInsightsService().compute_insights_for_portfolio("u1", "p1")
+    tickers = [r.ticker for r in res.holdings]
+    assert sorted(tickers) == ["JNJ", "ORCL"]
+
+
+def test_concentration_top_n_and_industries():
+    hs = [
+        _h("NVDA", 4000, "Technology"), _h("AMD", 2000, "Technology"),
+        _h("MSFT", 1500, "Technology"), _h("JPM", 1000, "Financial Services"),
+        _h("KO", 900, "Consumer Defensive"), _h("XOM", 600, "Energy"),
+    ]
+    hs[0].industry = "Semiconductors"
+    hs[1].industry = "Semiconductors"
+    hs[2].industry = "Software - Infrastructure"
+    c = score_holdings(hs).concentration
+    assert c.largest_ticker == "NVDA" and c.largest_pct == pytest.approx(40.0)
+    assert c.top3_pct == pytest.approx(75.0)
+    assert c.top5_pct == pytest.approx(94.0)
+    assert c.top_sector == "Technology" and c.top_sector_pct == pytest.approx(75.0)
+    assert [a.name for a in c.top_sector_industries] == ["Semiconductors", "Software - Infrastructure"]
+    assert sum(a.percentage for a in c.top_sector_industries) == pytest.approx(75.0, abs=0.2)
+
+
+def test_concentration_no_industry_row_for_crypto_other_or_unknown_industries():
+    crypto_top = score_holdings([
+        _h("BTCUSD", 9000, None, market_cap=None, asset_type="crypto"),
+        _h("AAPL", 1000),
+    ]).concentration
+    assert crypto_top.top_sector == "Crypto" and crypto_top.top_sector_industries == []
+    no_industry = score_holdings([_h("AAPL", 6000), _h("MSFT", 4000)]).concentration
+    assert no_industry.top_sector_industries == []
+
+
+def test_concentration_ties_are_stable_by_ticker():
+    c = score_holdings([_h("ZZZ", 5000), _h("AAA", 5000)]).concentration
+    assert c.largest_ticker == "AAA"
+
+
+@pytest.mark.parametrize("book", [
+    [("NVDA", 9970, "Technology"), ("BTCUSD", 30, None)],
+    [("A", 5000, "Technology"), ("B", 5000, "Healthcare")],
+    [("A", 5000, None), ("B", 5000, None)],
+    [("A", 1, "Technology"), ("B", 1_000_000, "Energy"), ("C", 3, "Utilities")],
+])
+def test_detail_lines_are_facts_never_advice(book):
+    hs = [_h(t, v, s, market_cap=(None if t.endswith("USD") else 3e11),
+             asset_type=("crypto" if t.endswith("USD") else "Stock")) for t, v, s in book]
+    res = score_holdings(hs)
+    assert res is not None
+    for sub in res.sub_scores:
+        assert sub.detail, sub.key
+        low = sub.detail.lower()
+        assert not any(w in low for w in _ADVICE_WORDS), sub.detail
+        assert "100%" not in sub.detail or len(book) == 1
+        assert " 0%" not in sub.detail
+
+
+def test_detail_one_sector_and_unknown_sector_wording():
+    one = score_holdings([_h("A", 5000), _h("B", 5000)])
+    sector = next(s for s in one.sub_scores if s.key == "sector")
+    assert sector.detail == "All of the value is in Technology"
+    unknown = score_holdings([_h("A", 5000, None), _h("B", 5000, None)])
+    sector = next(s for s in unknown.sub_scores if s.key == "sector")
+    assert sector.detail == "No sector is known for these holdings"
+
+
+def test_pct_text_never_overstates():
+    assert _pct_text(1.0, is_whole=True) == "100%"
+    assert _pct_text(0.997, is_whole=False) == ">99%"
+    assert _pct_text(0.003, is_whole=False) == "<1%"
+    assert _pct_text(0.0, is_whole=False) == "0%"
+    assert _pct_text(0.125, is_whole=False) == "13%"   # half-up, not to-even
+    # Review round 2: rounded from the 1-decimal percent the app receives (40.5), not the
+    # raw 40.46 — or the reason line read "40%" above a legend reading "41%".
+    assert _pct_text(0.4046, is_whole=False) == "41%"
+    assert _pct_text(0.4044, is_whole=False) == "40%"
+    assert _pct_text(0.9949, is_whole=False) == ">99%"    # sent as 99.5: legend ">99%" too
+    assert _pct_text(0.00004, is_whole=False) == "<1%"    # sent as 0.0, still a listed sliver
+    assert _pct_text(0.0049, is_whole=False) == "1%"      # sent as 0.5, read as "1%"
+    assert _pct_text(0.0044, is_whole=False) == "<1%"     # sent as 0.4
+    # Review round 3: wholeness is STRUCTURE (one slice), as in the app — never an epsilon.
+    assert _pct_text(1.0 - 1e-10, is_whole=False) == ">99%"
+    assert _pct_text(1.0, is_whole=False) == ">99%"
+    assert _pct_text(0.9999999999999998, is_whole=True) == "100%"
+
+
+def test_a_sliver_beside_the_whole_book_never_makes_the_reason_line_read_100():
+    """NVDA $100k + a coin worth $0.00005: the app lists two slices and prints ">99%"; the
+    server's epsilon used to swallow the sliver and print "100%" on the same card."""
+    r = score_holdings([_h("NVDA", 100_000, "Technology", market_cap=3e12),
+                        _h("DOGEUSD", 0.00005, None, market_cap=None, asset_type="crypto")])
+    details = {s.key: s.detail for s in r.sub_scores}
+    assert details["position"].startswith("Largest: NVDA >99%"), details["position"]
+    assert "holds >99% of value · 2" in details["sector"], details["sector"]
+    assert "100%" not in " ".join(d for d in details.values() if d)
+
+
+def test_round_half_up_matches_ios_and_the_1_3_6_book_scores_41():
+    """Python's round(40.5) is 40 (to even); Swift's .rounded() is 41. One rule now."""
+    assert _round_half_up(40.5) == 41
+    assert _round_half_up(0.5) == 1
+    assert _round_half_up(2.4999) == 2
+    res = score_holdings([_h("A", 1000), _h("B", 3000), _h("C", 6000)])
+    assert res.score == 41
+    assert sum(s.points for s in res.sub_scores) == res.score
+
+
+# ── The "FMP has nothing more" profile memo ──
+
+class _CountingFMP(_FakeFMP):
+    def __init__(self, profiles=None, prices=None):
+        super().__init__(profiles, prices)
+        self.asked = []
+
+    async def get_company_profiles_batch(self, tickers):
+        self.asked.append(sorted(tickers))
+        return await super().get_company_profiles_batch(tickers)
+
+
+@pytest.mark.asyncio
+async def test_profile_memo_stops_reasking_for_an_etf_with_no_sector(monkeypatch):
+    fmp = _CountingFMP(profiles=[{"symbol": "SPY", "sector": "", "marketCap": 5e11}])
+    supabase = _FakeSupabase({})
+    _install_fakes(monkeypatch, supabase, fmp)
+    s = svc.PortfolioInsightsService()
+    await s._enrich_missing("u1", [{"ticker": "SPY", "asset_type": "etf", "sector": None, "market_cap": None}])
+    # The cap was written back; the next load reads it from the row. Only the sector is
+    # still empty, and FMP was seen to have none.
+    assert supabase.updates and supabase.updates[0][1].get("market_cap") == 5e11
+    await s._enrich_missing("u1", [{"ticker": "SPY", "asset_type": "etf", "sector": None, "market_cap": 5e11}])
+    assert fmp.asked == [["SPY"]]
+    assert set(svc._profile_checked) == {"SPY|sector"}
+
+
+@pytest.mark.asyncio
+async def test_profile_memo_never_records_a_symbol_fmp_did_not_answer(monkeypatch):
+    """The batch swallows per-symbol failures: an absent profile may be transient."""
+    fmp = _CountingFMP(profiles=[])
+    _install_fakes(monkeypatch, _FakeSupabase({}), fmp)
+    s = svc.PortfolioInsightsService()
+    row = {"ticker": "AAPL", "asset_type": "Stock", "sector": None, "market_cap": None}
+    await s._enrich_missing("u1", [dict(row)])
+    await s._enrich_missing("u1", [dict(row)])
+    assert fmp.asked == [["AAPL"], ["AAPL"]]
+
+
+@pytest.mark.asyncio
+async def test_profile_memo_skips_a_filled_row_and_expires(monkeypatch):
+    fmp = _CountingFMP(profiles=[{"symbol": "SPY", "sector": None, "marketCap": None}])
+    _install_fakes(monkeypatch, _FakeSupabase({}), fmp)
+    s = svc.PortfolioInsightsService()
+    row = {"ticker": "SPY", "asset_type": "etf", "sector": None, "market_cap": None}
+    await s._enrich_missing("u1", [dict(row)])
+    # Both fields lacked: the next load skips the row entirely.
+    await s._enrich_missing("u1", [dict(row)])
+    assert fmp.asked == [["SPY"]]
+    # A day later the memo has expired: FMP is asked again.
+    for key in ("SPY|sector", "SPY|market_cap"):
+        svc._profile_checked[key] -= svc._PROFILE_CHECKED_TTL_SECONDS + 1
+    await s._enrich_missing("u1", [dict(row)])
+    assert fmp.asked == [["SPY"], ["SPY"]]
+
+
+@pytest.mark.asyncio
+async def test_profile_memo_never_blocks_a_field_fmp_has_after_a_failed_write_back(monkeypatch):
+    """Review 2026-12-10: the memo was keyed by ticker alone. SPY's profile has a cap but no
+    sector; the cap's write-back failed, so the row still lacked it — and SPY was memoised
+    for a day, so its size bucket read "Unknown" on every load. Now only the SECTOR is
+    memoised (FMP lacked it); the cap is asked for again."""
+    fmp = _CountingFMP(profiles=[{"symbol": "SPY", "sector": "", "marketCap": 5e11}])
+    _install_fakes(monkeypatch, _FakeSupabase({}, raise_on_update=True), fmp)
+    s = svc.PortfolioInsightsService()
+    row = {"ticker": "SPY", "asset_type": "etf", "sector": None, "market_cap": None}
+    first = dict(row)
+    await s._enrich_missing("u1", [first])
+    assert first["market_cap"] == 5e11, "the in-memory row is still filled for this load"
+    # Next load: the DB row never got its cap.
+    second = dict(row)
+    await s._enrich_missing("u1", [second])
+    assert fmp.asked == [["SPY"], ["SPY"]]
+    assert second["market_cap"] == 5e11
+    assert set(svc._profile_checked) == {"SPY|sector"}
+
+
+@pytest.mark.asyncio
+async def test_profile_memo_is_about_fmp_not_one_users_row(monkeypatch):
+    """The memo is process-wide: user 1's SPY row being complete except the sector must not
+    stop user 2's SPY row (whose add-time fetch failed) from getting its cap."""
+    fmp = _CountingFMP(profiles=[{"symbol": "SPY", "sector": "N/A", "marketCap": 5e11}])
+    _install_fakes(monkeypatch, _FakeSupabase({}), fmp)
+    s = svc.PortfolioInsightsService()
+    await s._enrich_missing("u1", [{"ticker": "SPY", "asset_type": "etf", "sector": None, "market_cap": 5e11}])
+    other = {"ticker": "SPY", "asset_type": "etf", "sector": None, "market_cap": None}
+    await s._enrich_missing("u2", [other])
+    assert fmp.asked == [["SPY"], ["SPY"]]
+    assert other["market_cap"] == 5e11
+    assert other["sector"] is None, '"N/A" is a placeholder, never a sector'
+    # And a third row missing ONLY the sector is now skipped.
+    await s._enrich_missing("u3", [{"ticker": "SPY", "asset_type": "etf", "sector": None, "market_cap": 5e11}])
+    assert fmp.asked == [["SPY"], ["SPY"]]
+
+
+@pytest.mark.parametrize("cap", [0, None, "", "abc", -5])
+def test_profile_lacks_treats_an_unusable_cap_as_missing(cap):
+    assert svc._profile_lacks({"sector": "Technology", "marketCap": cap}) == ["market_cap"]
+
+
+def test_profile_lacks_reads_mktcap_and_a_real_sector():
+    assert svc._profile_lacks({"sector": "Technology", "mktCap": "2.5e12"}) == []
+    assert svc._profile_lacks({"sector": "  ", "marketCap": 1e9}) == ["sector"]
+    assert svc._profile_lacks({}) == ["sector", "market_cap"]
+
+
+def test_profile_memo_is_bounded(monkeypatch):
+    monkeypatch.setattr(svc, "_profile_checked", {})
+    monkeypatch.setattr(svc, "_PROFILE_CHECKED_MAX", 10)
+    svc._mark_checked([f"T{i}" for i in range(8)], now=1000.0)
+    svc._mark_checked([f"U{i}" for i in range(8)], now=2000.0)
+    assert len(svc._profile_checked) <= 10
+    assert all(f"U{i}" in svc._profile_checked for i in range(8))
+
+
+# ── Quality mix (on demand) ──
+
+class _Snap:
+    def __init__(self, rating):
+        self.rating = rating
+
+
+def _quality_book(n):
+    items = [{"ticker": f"S{i:02d}", "shares": None, "market_value": 1000 * (n - i)} for i in range(n)]
+    meta = [_meta(f"S{i:02d}") for i in range(n)]
+    return _FakeSupabase({"portfolio_items": items, "watchlist_items": meta})
+
+
+@pytest.mark.asyncio
+async def test_quality_mix_buckets_and_not_rated_on_failure(monkeypatch):
+    supabase = _FakeSupabase({
+        "portfolio_items": [
+            {"ticker": "AAPL", "shares": None, "market_value": 5000},
+            {"ticker": "XOM", "shares": None, "market_value": 3000},
+            {"ticker": "SPY", "shares": None, "market_value": 1000},
+            {"ticker": "BTCUSD", "shares": None, "market_value": 1000},
+        ],
+        "watchlist_items": [_meta("AAPL"), _meta("XOM", "Energy"),
+                            _meta("SPY", None, 5e11, "etf"), _meta("BTCUSD", None, None, "crypto")],
+    })
+    _install_fakes(monkeypatch, supabase, _FakeFMP())
+    asked = []
+
+    async def health(t):
+        asked.append(t)
+        return {"AAPL": _Snap(5), "XOM": _Snap(2)}[t]
+
+    async def growth(t):
+        raise RuntimeError("growth build failed")
+
+    async def profit(t):
+        return _Snap({"AAPL": 3, "XOM": 0}[t])
+
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
+                        staticmethod(lambda: {"health": health, "growth": growth,
+                                              "profitability": profit}))
+    q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+    assert sorted(asked) == ["AAPL", "XOM"]   # never an ETF or a coin
+    assert q.considered == 4 and q.scored == 4 and q.considered_value_pct == 100.0
+    dims = {d.key: {b.key: b for b in d.buckets} for d in q.dimensions}
+    assert dims["health"]["strong"].tickers == ["AAPL"] and dims["health"]["strong"].weight_pct == 50.0
+    assert dims["health"]["soft"].tickers == ["XOM"]
+    assert sorted(dims["health"]["not_rated"].tickers) == ["BTCUSD", "SPY"]
+    # A failed rating is "Not rated", never "Soft".
+    assert dims["growth"]["soft"].count == 0
+    assert dims["growth"]["not_rated"].count == 4
+    # A rating of 0 is "unavailable" → not rated.
+    assert dims["profitability"]["moderate"].tickers == ["AAPL"]
+    assert "XOM" in dims["profitability"]["not_rated"].tickers
+    for d in q.dimensions:
+        assert sum(b.count for b in d.buckets) == q.considered
+        assert sum(b.weight_pct for b in d.buckets) == pytest.approx(100.0, abs=0.3)
+
+
+@pytest.mark.asyncio
+async def test_quality_mix_caps_the_holdings_rated(monkeypatch):
+    n = QUALITY_MAX_HOLDINGS + 5
+    _install_fakes(monkeypatch, _quality_book(n), _FakeFMP())
+    asked = []
+
+    async def rate(t):
+        asked.append(t)
+        return _Snap(4)
+
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
+                        staticmethod(lambda: {"health": rate, "growth": rate, "profitability": rate}))
+    q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+    assert q.considered == QUALITY_MAX_HOLDINGS and q.scored == n
+    assert len(set(asked)) == QUALITY_MAX_HOLDINGS
+    assert set(asked) == {f"S{i:02d}" for i in range(QUALITY_MAX_HOLDINGS)}  # the largest
+    assert 0 < q.considered_value_pct < 100
+
+
+@pytest.mark.asyncio
+async def test_quality_mix_timeout_is_not_rated(monkeypatch):
+    _install_fakes(monkeypatch, _quality_book(2), _FakeFMP())
+    monkeypatch.setattr(svc, "QUALITY_TOTAL_BUDGET_SECONDS", 0.05)
+
+    async def slow(t):
+        await _asyncio.sleep(1)
+        return _Snap(5)
+
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
+                        staticmethod(lambda: {"health": slow, "growth": slow, "profitability": slow}))
+    q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+    for d in q.dimensions:
+        assert {b.key: b.count for b in d.buckets}["not_rated"] == 2
+        assert d.pending == 2, "not read in time is PENDING, so the app offers Refresh"
+    # The builds that hit the budget are left RUNNING (they warm the caches a re-tap
+    # reads), never cancelled — and a build holds its slot to the end, so only one wave
+    # (`QUALITY_CONCURRENCY`) ever started. Clean them up so they do not outlive the loop.
+    left = list(svc._QUALITY_BUILDS)
+    assert len(left) == svc.QUALITY_CONCURRENCY and not any(t.done() for t in left)
+    await _cancel_quality_builds()
+
+
+@pytest.mark.asyncio
+async def test_quality_mix_none_below_min_and_outage_raises(monkeypatch):
+    _install_fakes(monkeypatch, _quality_book(1), _FakeFMP())
+    assert await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1") is None
+
+    supabase = _FakeSupabase({
+        "portfolio_items": [{"ticker": "ORCL", "shares": 3, "market_value": None},
+                            {"ticker": "JNJ", "shares": None, "market_value": 100}],
+        "watchlist_items": [_meta("ORCL"), _meta("JNJ")],
+    })
+    _install_fakes(monkeypatch, supabase, _OutageFMP())
+    with pytest.raises(PortfolioPricingUnavailableError):
+        await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+
+
+@pytest.mark.asyncio
+async def test_insights_route_answers_fmp_unavailable_on_a_quote_outage(monkeypatch):
+    """The route turns the typed refusal into the iOS error body — never a bare 500."""
+    import json
+    from app.api.v1.endpoints import portfolios as route
+
+    monkeypatch.setattr(route, "_get_portfolio_or_404", lambda *a, **k: {"id": "p1"})
+
+    class _Svc:
+        async def compute_insights_for_portfolio(self, user_id, portfolio_id):
+            raise PortfolioPricingUnavailableError(portfolio_id, ["ORCL"])
+
+        async def compute_quality_for_portfolio(self, user_id, portfolio_id):
+            raise PortfolioPricingUnavailableError(portfolio_id, ["ORCL"])
+
+    monkeypatch.setattr(route, "PortfolioInsightsService", _Svc)
+    for fn in (route.get_portfolio_insights, route.get_portfolio_quality):
+        resp = await fn("p1", user={"id": "u1"}, supabase=object())
+        assert resp.status_code == 502
+        body = json.loads(resp.body)
+        assert body["error_code"] == "FMP_UNAVAILABLE"
+        assert body["user_message"]
+
+
+# ── The outage refusal through the REAL price service (review 2026-12-10) ──────────────
+#
+# `_OutageFMP` above raises from the price source, which the production `PriceService`
+# never does: it folds a dead screener / CoinGecko into "absent". These drive the real
+# service so the refusal is proven against what production actually returns.
+
+import app.services.price_service as _ps  # noqa: E402
+from _price_fakes import FakeCoinGecko  # noqa: E402
+
+
+class _ScreenerFMP:
+    """The price service's upstream: a screener (up or down) and an empty profile."""
+
+    def __init__(self, prices=None, down=False):
+        self.prices = dict(prices or {})
+        self.down = down
+        self.profile_calls = []
+
+    async def get_company_screener(self, **kw):
+        if self.down:
+            raise _ps.FMPUnavailableException("screener 503 (simulated outage)")
+        if kw.get("page", 0):
+            return []
+        return [{"symbol": s, "companyName": s, "price": p, "volume": 1_000_000,
+                 "avgVolume": 2_000_000, "marketCap": 5_000_000_000,
+                 "exchangeShortName": "NYSE", "isEtf": False, "isFund": False}
+                for s, p in self.prices.items()]
+
+    async def get_company_profile(self, ticker):
+        self.profile_calls.append(ticker)
+        return {}
+
+
+def _install_real_prices(monkeypatch, supabase, upstream, coingecko=None):
+    monkeypatch.setattr(svc, "_profile_checked", {})
+    monkeypatch.setattr(svc, "get_supabase", lambda: supabase)
+    monkeypatch.setattr(svc, "get_fmp_client", lambda: _FakeFMP())
+    monkeypatch.setattr(_ps, "_cache", {})
+    monkeypatch.setattr(_ps, "_inflight", {})
+    monkeypatch.setattr(_ps, "get_fmp_client", lambda: upstream)
+    monkeypatch.setattr(_ps.PriceService, "_select_closes", staticmethod(lambda syms: []))
+    monkeypatch.setattr("app.integrations.coingecko.get_coingecko_client",
+                        lambda: coingecko or FakeCoinGecko({"BTC": 50_000.0}))
+    real = _ps.PriceService()
+    monkeypatch.setattr(svc, "price_source", lambda owner=None: real)
+    return real
+
+
+@pytest.mark.asyncio
+async def test_real_price_service_screener_outage_refuses_never_null(monkeypatch):
+    """The reviewer's repro: ORCL/KO in shares, JNJ in dollars, screener down."""
+    supabase = _FakeSupabase({
+        "portfolio_items": [
+            {"ticker": "ORCL", "shares": 10, "market_value": None},
+            {"ticker": "JNJ", "shares": None, "market_value": 4000},
+            {"ticker": "KO", "shares": 5, "market_value": None},
+        ],
+        "watchlist_items": [_meta("ORCL"), _meta("JNJ", "Healthcare"),
+                            _meta("KO", "Consumer Defensive")],
+    })
+    upstream = _ScreenerFMP(down=True)
+    _install_real_prices(monkeypatch, supabase, upstream)
+    service = svc.PortfolioInsightsService()
+    with pytest.raises(PortfolioPricingUnavailableError) as exc:
+        await service.compute_insights_for_portfolio("u1", "p1")
+    assert exc.value.unpriced == ["ORCL", "KO"]
+    with pytest.raises(PortfolioPricingUnavailableError):
+        await service.compute_quality_for_portfolio("u1", "p1")
+    assert upstream.profile_calls == [], "the outage must not fan out per holding"
+
+
+@pytest.mark.asyncio
+async def test_real_price_service_outage_never_scores_a_different_portfolio(monkeypatch):
+    """Two dollar rows would score on their own — a score that leaves ORCL out silently."""
+    supabase = _FakeSupabase({
+        "portfolio_items": [
+            {"ticker": "ORCL", "shares": 10, "market_value": None},
+            {"ticker": "JNJ", "shares": None, "market_value": 4000},
+            {"ticker": "PEP", "shares": None, "market_value": 3000},
+        ],
+        "watchlist_items": [_meta("ORCL"), _meta("JNJ", "Healthcare"),
+                            _meta("PEP", "Consumer Defensive")],
+    })
+    _install_real_prices(monkeypatch, supabase, _ScreenerFMP(down=True))
+    with pytest.raises(PortfolioPricingUnavailableError) as exc:
+        await svc.PortfolioInsightsService().compute_insights_for_portfolio("u1", "p1")
+    assert exc.value.unpriced == ["ORCL"]
+
+
+@pytest.mark.asyncio
+async def test_real_price_service_coingecko_outage_refuses_only_for_the_coin(monkeypatch):
+    """Screener up, CoinGecko down: the coin held in units is the outage, ORCL is priced."""
+    supabase = _FakeSupabase({
+        "portfolio_items": [
+            {"ticker": "ORCL", "shares": 10, "market_value": None},
+            {"ticker": "BTCUSD", "shares": 0.5, "market_value": None},
+            {"ticker": "JNJ", "shares": None, "market_value": 3000},
+        ],
+        "watchlist_items": [_meta("ORCL"), _meta("BTCUSD", "Crypto", None, "Crypto"),
+                            _meta("JNJ", "Healthcare")],
+    })
+    _install_real_prices(monkeypatch, supabase, _ScreenerFMP({"ORCL": 100.0}),
+                         FakeCoinGecko({"BTC": 50_000.0}, fail=True))
+    with pytest.raises(PortfolioPricingUnavailableError) as exc:
+        await svc.PortfolioInsightsService().compute_insights_for_portfolio("u1", "p1")
+    assert exc.value.unpriced == ["BTCUSD"]
+
+
+@pytest.mark.asyncio
+async def test_real_price_service_healthy_feed_unquoted_symbol_is_not_an_outage(monkeypatch):
+    """Anti-vacuity twin: with the feed UP, an index entered as shares is 'unpriced' and
+    the rest still scores — the refusal is for outages only."""
+    supabase = _FakeSupabase({
+        "portfolio_items": [
+            {"ticker": "ORCL", "shares": 10, "market_value": None},
+            {"ticker": "BTCUSD", "shares": 0.1, "market_value": None},
+            {"ticker": "^GSPC", "shares": 2, "market_value": None},
+            {"ticker": "JNJ", "shares": None, "market_value": 3000},
+        ],
+        "watchlist_items": [_meta("ORCL"), _meta("BTCUSD", "Crypto", None, "Crypto"),
+                            _meta("^GSPC", None, None, "index"), _meta("JNJ", "Healthcare")],
+    })
+    _install_real_prices(monkeypatch, supabase, _ScreenerFMP({"ORCL": 100.0}))
+    res = await svc.PortfolioInsightsService().compute_insights_for_portfolio("u1", "p1")
+    assert res is not None and res.holdings_count == 3
+    by = {r.ticker: r.status for r in res.holdings}
+    assert by == {"ORCL": "scored", "BTCUSD": "scored", "JNJ": "scored", "^GSPC": "unpriced"}
+
+
+# ── Quality mix: bounded in total, never cancels a shared build (review 2026-12-10) ────
+
+import re as _re  # noqa: E402
+from pathlib import Path as _Path  # noqa: E402
+
+import app.services.growth_snapshot_service as _gs  # noqa: E402
+from app.schemas.stock_overview import SnapshotItemResponse  # noqa: E402
+
+# The real cache-read seam, captured before any test replaces it.
+_ORIGINAL_QUALITY_PEEKERS = svc.PortfolioInsightsService._quality_peekers
+
+
+async def _cancel_quality_builds():
+    left = list(svc._QUALITY_BUILDS)
+    for t in left:
+        t.cancel()
+    await _asyncio.gather(*left, return_exceptions=True)
+
+
+def _letter_book(n):
+    """Like `_quality_book`, with tickers the snapshot services accept (no digits): a
+    digit ticker fails `_validate_ticker` and reads "Not rated" for the WRONG reason."""
+    tickers = ["S" + chr(ord("A") + i) for i in range(n)]
+    items = [{"ticker": t, "shares": None, "market_value": 1000 * (n - i)}
+             for i, t in enumerate(tickers)]
+    return _FakeSupabase({"portfolio_items": items,
+                          "watchlist_items": [_meta(t) for t in tickers]})
+
+
+def _growth_card(rating):
+    return SnapshotItemResponse(category="Growth", rating=rating, metrics=[])
+
+
+def _real_growth_service(monkeypatch, *, delay, rating, degraded):
+    """The REAL GrowthSnapshotService (its tiers, in-flight dedup and cancel handling),
+    with only the FMP build and the Supabase tier stubbed."""
+    monkeypatch.setattr(_gs, "_cache", {})
+    monkeypatch.setattr(_gs, "_inflight", {})
+    monkeypatch.setattr(_gs, "_degraded_by_key", {})
+    inst = _gs.GrowthSnapshotService.__new__(_gs.GrowthSnapshotService)
+    inst.supabase = None
+    builds = []
+
+    async def compute(ticker):
+        builds.append(ticker)
+        await _asyncio.sleep(delay)
+        return _growth_card(rating), list(degraded)
+
+    monkeypatch.setattr(inst, "_check_supabase_cache", lambda t: None)
+    monkeypatch.setattr(inst, "_compute_with_status", compute)
+    monkeypatch.setattr(inst, "_upsert_supabase_cache", lambda t, r: None)
+    monkeypatch.setattr(_gs, "get_growth_snapshot_service", lambda: inst)
+    return inst, builds
+
+
+def _with_real_growth(monkeypatch, other):
+    """`_quality_raters`' (and `_quality_peekers`') real growth reader beside stub health /
+    profitability ones."""
+    real = svc.PortfolioInsightsService._quality_raters()
+    raters = {"health": other, "growth": real["growth"], "profitability": other}
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
+                        staticmethod(lambda: raters))
+    # `_install_fakes` replaced the cache-read seam; take the real growth reader back.
+    peekers = {**_ALL_MISS_PEEKERS, "growth": _REAL_PEEKERS()["growth"]}
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_peekers",
+                        staticmethod(lambda: peekers))
+
+
+async def _rated_four(t):
+    return _Snap(4)
+
+
+@pytest.mark.asyncio
+async def test_quality_timeout_never_fails_the_shared_build_its_joiners_wait_on(monkeypatch):
+    """A quality tap that LEADS a cold growth build and times out must not cancel it: the
+    stock overview / a report / a chat tool joined on the same build get its answer, not
+    `RuntimeError("in-flight fetch was cancelled")`, and a re-tap reads the warm cache."""
+    _install_fakes(monkeypatch, _letter_book(2), _FakeFMP())
+    monkeypatch.setattr(svc, "QUALITY_TOTAL_BUDGET_SECONDS", 0.05)
+    inst, builds = _real_growth_service(monkeypatch, delay=0.3, rating=4, degraded=[])
+    _with_real_growth(monkeypatch, _rated_four)
+
+    async def join_when_led():
+        for _ in range(200):
+            if "growth_snapshot:SA" in _gs._inflight:
+                break
+            await _asyncio.sleep(0.005)
+        assert "growth_snapshot:SA" in _gs._inflight, "the quality call never led the build"
+        return await inst.get_growth_snapshot("SA")
+
+    joiner = _asyncio.create_task(join_when_led())
+    q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+    growth = {d.key: {b.key: b for b in d.buckets} for d in q.dimensions}["growth"]
+    assert growth["not_rated"].count == 2, "the quality call itself gave up in time"
+    assert next(d for d in q.dimensions if d.key == "growth").pending == 2
+
+    card = await joiner
+    assert card.rating == 4, "the joiner got the build's answer, not a cancelled build"
+    await _asyncio.gather(*list(svc._QUALITY_BUILDS), return_exceptions=True)
+
+    q2 = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+    growth2 = {d.key: {b.key: b for b in d.buckets} for d in q2.dimensions}["growth"]
+    assert growth2["strong"].count == 2, "a re-tap reads the cache the build filled"
+    assert next(d for d in q2.dimensions if d.key == "growth").pending == 0
+    assert sorted(builds) == ["SA", "SB"], "each ticker was built once, not per tap"
+
+
+@pytest.mark.asyncio
+async def test_growth_with_no_values_is_not_rated_never_moderate(monkeypatch):
+    """Growth answers a build with no metric value with the neutral 3 + "no_values"."""
+    _install_fakes(monkeypatch, _letter_book(2), _FakeFMP())
+    _real_growth_service(monkeypatch, delay=0, rating=3, degraded=["no_values"])
+    _with_real_growth(monkeypatch, _rated_four)
+
+    q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+    growth = {d.key: {b.key: b for b in d.buckets} for d in q.dimensions}["growth"]
+    assert growth["moderate"].count == 0
+    assert growth["not_rated"].count == 2
+
+
+@pytest.mark.asyncio
+async def test_growth_three_from_real_values_stays_moderate(monkeypatch):
+    """Anti-vacuity twin: a clean build rated 3 (or degraded for another reason) is a
+    real rating — only the no-values mark makes it "Not rated"."""
+    for degraded in ([], ["annual_cashflow"], ["status_unknown"]):
+        _install_fakes(monkeypatch, _letter_book(2), _FakeFMP())
+        _real_growth_service(monkeypatch, delay=0, rating=3, degraded=degraded)
+        _with_real_growth(monkeypatch, _rated_four)
+        q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+        growth = {d.key: {b.key: b for b in d.buckets} for d in q.dimensions}["growth"]
+        assert growth["moderate"].count == 2, degraded
+
+
+@pytest.mark.asyncio
+async def test_quality_fan_out_is_bounded_in_total_not_per_wave(monkeypatch):
+    """10 holdings x 3 dimensions behind 3 slots used to queue ~10 waves x 20 s on a
+    stalled FMP. The whole fan-out now ends at the budget; the rest is "Not rated"."""
+    n = QUALITY_MAX_HOLDINGS
+    _install_fakes(monkeypatch, _quality_book(n), _FakeFMP())
+    monkeypatch.setattr(svc, "QUALITY_TOTAL_BUDGET_SECONDS", 0.2)
+    started = []
+
+    async def stalled(t):
+        started.append(t)
+        await _asyncio.sleep(30)
+        return _Snap(5)
+
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
+                        staticmethod(lambda: {"health": stalled, "growth": stalled,
+                                              "profitability": stalled}))
+    loop = _asyncio.get_running_loop()
+    t0 = loop.time()
+    q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+    elapsed = loop.time() - t0
+    try:
+        assert elapsed < 1.0, f"the fan-out ran {elapsed:.2f}s past a 0.2 s budget"
+        for d in q.dimensions:
+            assert {b.key: b.count for b in d.buckets}["not_rated"] == n
+        # Only the first wave ever started a build: the rest were skipped, not queued.
+        assert len(started) == svc.QUALITY_CONCURRENCY
+    finally:
+        await _cancel_quality_builds()
+
+
+def _swift_timeout_arm(case):
+    src = (_Path(__file__).resolve().parents[2]
+           / "frontend/ios/ios/Core/Services/APIEndpoint.swift").read_text()
+    src = _re.sub(r"/\*.*?\*/", "", src, flags=_re.S)
+    src = _re.sub(r"//[^\n]*", "", src)
+    head = src.index("nonisolated var timeout: TimeInterval {")
+    depth, i = 0, src.index("{", head)
+    for j in range(i, len(src)):
+        depth += {"{": 1, "}": -1}.get(src[j], 0)
+        if depth == 0:
+            block = src[i:j]
+            break
+    assert block.count(case) == 1, f"{case} shares or lacks a timeout arm"
+    m = _re.search(_re.escape(case) + r":\s*return (\d+)\b", block)
+    assert m, f"no `{case}` timeout arm — the app cuts the request at the 30 s default"
+    return int(m.group(1))
+
+
+def test_quality_server_budget_fits_inside_the_app_timeout():
+    """The server's whole quality fan-out + the reads before it must answer before the
+    app gives up, or "Not rated" rows arrive as "Couldn't load the quality mix"."""
+    app_timeout = _swift_timeout_arm(".getPortfolioQuality")
+    # One wave of slow builds may use at most a quarter of the budget, or cold builds at
+    # the head of the queue starve every warm rating behind them (review round 2).
+    assert svc.QUALITY_TICKER_TIMEOUT_SECONDS * 4 <= svc.QUALITY_TOTAL_BUDGET_SECONDS
+    assert svc.QUALITY_MAX_ORPHAN_BUILDS >= svc.QUALITY_CONCURRENCY
+    # 15 s of headroom for the portfolio read, the enrichment and the price read.
+    assert svc.QUALITY_TOTAL_BUDGET_SECONDS + 15 <= app_timeout, (
+        f"server budget {svc.QUALITY_TOTAL_BUDGET_SECONDS}s does not fit the app's "
+        f"{app_timeout}s timeout"
+    )
+
+
+class _ProfileRaisesScreenerFMP(_ScreenerFMP):
+    async def get_company_profile(self, ticker):
+        self.profile_calls.append(ticker)
+        raise _ps.FMPRateLimitException("profile 429 (simulated)")
+
+
+@pytest.mark.asyncio
+async def test_real_price_service_off_universe_profile_outage_refuses_never_scores(monkeypatch):
+    """Review round 2: the screener universe is up (cached), the profile endpoint answers
+    429. FXAIX (a mutual fund, never in the universe) is priced only through the profile,
+    so the old code scored ORCL + JNJ and called FXAIX "unpriced" — a 200 describing a
+    different portfolio, and the sheet asked the user to re-enter a correct holding."""
+    supabase = _FakeSupabase({
+        "portfolio_items": [
+            {"ticker": "ORCL", "shares": 10, "market_value": None},
+            {"ticker": "FXAIX", "shares": 500, "market_value": None},
+            {"ticker": "JNJ", "shares": None, "market_value": 3000},
+        ],
+        "watchlist_items": [_meta("ORCL"), _meta("FXAIX", None, None, "Mutual Fund"),
+                            _meta("JNJ", "Healthcare")],
+    })
+    upstream = _ProfileRaisesScreenerFMP({"ORCL": 100.0})
+    _install_real_prices(monkeypatch, supabase, upstream)
+    s = svc.PortfolioInsightsService()
+
+    with pytest.raises(PortfolioPricingUnavailableError) as exc:
+        await s.compute_insights_for_portfolio("u1", "p1")
+    assert exc.value.unpriced == ["FXAIX"]
+    with pytest.raises(PortfolioPricingUnavailableError):
+        await s.compute_quality_for_portfolio("u1", "p1")
+
+
+# ── Review round 2: warm ratings never starve behind cold builds; orphans are bounded ──
+
+def _scaled_quality_clock(monkeypatch, budget=0.2):
+    """The production budget/per-job RATIO at test speed: if the production constants
+    drift back to per-job == budget, the starvation test below fails again."""
+    ratio = svc.QUALITY_TICKER_TIMEOUT_SECONDS / svc.QUALITY_TOTAL_BUDGET_SECONDS
+    monkeypatch.setattr(svc, "QUALITY_TOTAL_BUDGET_SECONDS", budget)
+    monkeypatch.setattr(svc, "QUALITY_TICKER_TIMEOUT_SECONDS", budget * ratio)
+
+
+@pytest.mark.asyncio
+async def test_warm_ratings_are_never_starved_by_cold_builds_at_the_queue_head(monkeypatch):
+    """Three cold health builds for the three LARGEST holdings stall; the other 27 ratings
+    are warm cache hits. With the per-job wait equal to the budget, the three stalled jobs
+    held every slot to the deadline and all 30 read "Not rated"."""
+    n = QUALITY_MAX_HOLDINGS
+    _install_fakes(monkeypatch, _quality_book(n), _FakeFMP())
+    _scaled_quality_clock(monkeypatch)
+    cold = {"S00", "S01", "S02"}
+
+    async def health(t):
+        if t in cold:
+            await _asyncio.sleep(30)
+        return _Snap(4)
+
+    async def warm(t):
+        return _Snap(4)
+
+    async def health_cached(t):
+        return None if t in cold else _Snap(4)
+
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
+                        staticmethod(lambda: {"health": health, "growth": warm,
+                                              "profitability": warm}))
+    # Warm = what the snapshot caches already hold (the cache read, phase 1).
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_peekers",
+                        staticmethod(lambda: {"health": health_cached, "growth": warm,
+                                              "profitability": warm}))
+    try:
+        q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+        counts = {d.key: {b.key: b.count for b in d.buckets} for d in q.dimensions}
+        assert counts["health"]["not_rated"] == 3 and counts["health"]["strong"] == n - 3
+        assert next(d for d in q.dimensions if d.key == "health").pending == 3
+        assert counts["growth"]["strong"] == n and counts["profitability"]["strong"] == n
+        health = {b.key: b for b in next(d for d in q.dimensions if d.key == "health").buckets}
+        assert sorted(health["not_rated"].tickers) == sorted(cold)
+    finally:
+        await _cancel_quality_builds()
+
+
+async def _stalled_orphans(k):
+    """`k` running builds nobody waits on (earlier taps' builds on a stalled upstream)."""
+    async def _stall():
+        await _asyncio.sleep(30)
+    tasks = [svc._spawn_quality_build(_stall(), "health", f"OLD{i}") for i in range(k)]
+    for t in tasks:
+        svc._orphan_quality_build(t)
+    await _asyncio.sleep(0)
+    return tasks
+
+
+@pytest.mark.asyncio
+async def test_no_new_build_starts_while_too_many_orphans_run(monkeypatch):
+    """A stalled upstream: earlier taps' builds keep calling FMP with nobody waiting. Past
+    `QUALITY_MAX_ORPHAN_BUILDS` no further build is started at all — but what the caches
+    already hold is still rated (review round 3: the cap used to block warm hits too)."""
+    n = QUALITY_MAX_HOLDINGS
+    _install_fakes(monkeypatch, _quality_book(n), _FakeFMP())
+    _scaled_quality_clock(monkeypatch)
+    started = []
+    warm = {"S00", "S03", "S07"}
+
+    async def build(t):
+        started.append(t)
+        return _Snap(5)
+
+    async def cached(t):
+        return _Snap(4) if t in warm else None
+
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
+                        staticmethod(lambda: {"health": build, "growth": build,
+                                              "profitability": build}))
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_peekers",
+                        staticmethod(lambda: {"health": cached, "growth": cached,
+                                              "profitability": cached}))
+    await _stalled_orphans(svc.QUALITY_MAX_ORPHAN_BUILDS)
+    try:
+        q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+        assert started == [], f"{len(started)} builds started past the orphan cap"
+        for d in q.dimensions:
+            b = {x.key: x for x in d.buckets}
+            assert sorted(b["strong"].tickers) == sorted(warm), d.key
+            assert b["not_rated"].count == n - len(warm) and d.pending == n - len(warm)
+    finally:
+        await _cancel_quality_builds()
+    assert not svc._QUALITY_ORPHANS and not svc._QUALITY_BUILDS
+
+    # Anti-vacuity twin: one orphan under the cap, and the same request builds.
+    _install_fakes(monkeypatch, _quality_book(n), _FakeFMP())
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
+                        staticmethod(lambda: {"health": build, "growth": build,
+                                              "profitability": build}))
+    await _stalled_orphans(svc.QUALITY_MAX_ORPHAN_BUILDS - 1)
+    try:
+        q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+        assert len(started) == 3 * n
+        assert all(d.pending == 0 for d in q.dimensions)
+    finally:
+        await _cancel_quality_builds()
+
+
+@pytest.mark.asyncio
+async def test_one_tap_never_runs_more_builds_at_once_than_its_slots(monkeypatch):
+    """Review round 3: the slot used to be freed when a build's WAIT timed out while the
+    build kept running, so a slow FMP let one tap run 12 builds at once. A build now holds
+    its slot to its end (or the budget's)."""
+    n = QUALITY_MAX_HOLDINGS
+    _install_fakes(monkeypatch, _quality_book(n), _FakeFMP())
+    _scaled_quality_clock(monkeypatch, budget=0.6)
+    running = {"now": 0, "peak": 0}
+
+    async def slowish(t):
+        running["now"] += 1
+        running["peak"] = max(running["peak"], running["now"])
+        try:
+            # Slower than the per-read timeout (0.15 s), well inside the budget.
+            await _asyncio.sleep(0.2)
+            return _Snap(4)
+        finally:
+            running["now"] -= 1
+
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
+                        staticmethod(lambda: {"health": slowish, "growth": slowish,
+                                              "profitability": slowish}))
+    try:
+        q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+        assert running["peak"] <= svc.QUALITY_CONCURRENCY, running
+        rated = sum(next(b.count for b in d.buckets if b.key == "strong") for d in q.dimensions)
+        assert rated >= svc.QUALITY_CONCURRENCY, "the builds that ended in time were rated"
+        assert sum(d.pending for d in q.dimensions) == 3 * n - rated
+    finally:
+        await _cancel_quality_builds()
+
+
+@pytest.mark.asyncio
+async def test_pending_counts_only_ratings_not_read_in_time(monkeypatch):
+    """`pending` = not read in time. A failed build, a rating of 0 and an ETF are "Not
+    rated" but NOT pending: asking again would not change them."""
+    supabase = _FakeSupabase({
+        "portfolio_items": [
+            {"ticker": "AAPL", "shares": None, "market_value": 5000},
+            {"ticker": "XOM", "shares": None, "market_value": 3000},
+            {"ticker": "SPY", "shares": None, "market_value": 1000},
+        ],
+        "watchlist_items": [_meta("AAPL"), _meta("XOM", "Energy"),
+                            _meta("SPY", None, 5e11, "etf")],
+    })
+    _install_fakes(monkeypatch, supabase, _FakeFMP())
+    monkeypatch.setattr(svc, "QUALITY_TOTAL_BUDGET_SECONDS", 0.1)
+
+    async def health(t):
+        if t == "AAPL":
+            await _asyncio.sleep(30)        # still building at the budget → pending
+        raise RuntimeError("XOM build failed")
+
+    async def growth(t):
+        return _Snap(0)                     # no rating → not rated, not pending
+
+    async def profit(t):
+        return _Snap(4)
+
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
+                        staticmethod(lambda: {"health": health, "growth": growth,
+                                              "profitability": profit}))
+    try:
+        q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+        dims = {d.key: d for d in q.dimensions}
+        assert dims["health"].pending == 1
+        assert {b.key: b.count for b in dims["health"].buckets}["not_rated"] == 3
+        assert dims["growth"].pending == 0 and dims["profitability"].pending == 0
+    finally:
+        await _cancel_quality_builds()
+
+
+def _REAL_PEEKERS():
+    """The class's own `_quality_peekers` (before any test replaced the seam)."""
+    return _ORIGINAL_QUALITY_PEEKERS()
+
+
+@pytest.mark.asyncio
+async def test_real_peekers_read_both_cache_tiers_and_never_build(monkeypatch):
+    """The real cache reads: the memory tier, then the Supabase tier (promoted to memory
+    and noted clean), growth's "no_values" mark read — and a miss NEVER builds."""
+    import app.services.health_snapshot_service as _hs
+    import app.services.profitability_snapshot_service as _prs
+
+    built = []
+    for mod, cls_name, getter in (
+        (_hs, "HealthSnapshotService", "get_health_snapshot_service"),
+        (_prs, "ProfitabilitySnapshotService", "get_profitability_snapshot_service"),
+        (_gs, "GrowthSnapshotService", "get_growth_snapshot_service"),
+    ):
+        monkeypatch.setattr(mod, "_cache", {})
+        monkeypatch.setattr(mod, "_inflight", {})
+        monkeypatch.setattr(mod, "_degraded_by_key", {})
+        inst = getattr(mod, cls_name).__new__(getattr(mod, cls_name))
+        inst.supabase = None
+        db = {"SB": SnapshotItemResponse(category="x", rating=2, metrics=[])}
+        monkeypatch.setattr(inst, "_check_supabase_cache", lambda t, _db=db: _db.get(t))
+
+        async def _never(ticker, _m=mod.__name__):
+            built.append((_m, ticker))
+            raise AssertionError("a cache read must never build")
+
+        monkeypatch.setattr(inst, "_compute_with_status", _never)
+        monkeypatch.setattr(mod, getter, lambda _i=inst: _i)
+
+    # Memory tier: health / profitability as is; growth with "no_values" → rating 0.
+    _hs._cache_set("health_snapshot:SA", _growth_card(5))
+    _hs._note_degraded("health_snapshot:SA", _hs._cache_get("health_snapshot:SA"), [])
+    _prs._cache_set("prof_snapshot:SA", _growth_card(4))
+    _gs._cache_set("growth_snapshot:SA", _growth_card(3))
+    _gs._note_degraded("growth_snapshot:SA", _gs._cache_get("growth_snapshot:SA"), ["no_values"])
+
+    peek = _REAL_PEEKERS()
+    assert (await peek["health"]("SA")).rating == 5
+    assert (await peek["profitability"]("SA")).rating == 4
+    assert (await peek["growth"]("SA")).rating == 0, "no metric value is not a rating"
+    # Supabase tier: promoted to memory and noted clean.
+    assert (await peek["growth"]("SB")).rating == 2
+    assert _gs._cache_get("growth_snapshot:SB") is not None
+    assert _gs._degraded_of("growth_snapshot:SB", _gs._cache_get("growth_snapshot:SB")) == []
+    # A miss is None, never a build.
+    for key in ("health", "growth", "profitability"):
+        assert await peek[key]("SC") is None
+    assert built == []
+
+
+@pytest.mark.asyncio
+async def test_an_orphan_build_that_fails_later_is_logged_with_its_stack(monkeypatch, caplog):
+    _install_fakes(monkeypatch, _quality_book(2), _FakeFMP())
+    monkeypatch.setattr(svc, "QUALITY_TOTAL_BUDGET_SECONDS", 0.02)
+
+    async def late_bug(t):
+        await _asyncio.sleep(0.05)
+        raise KeyError("a bug in the build")
+
+    async def early_bug(t):
+        raise TypeError("fails while waited on")
+
+    async def fine(t):
+        return _Snap(4)
+
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
+                        staticmethod(lambda: {"health": late_bug, "growth": early_bug,
+                                              "profitability": fine}))
+    with caplog.at_level("INFO", logger="app.services.portfolio_insights_service"):
+        await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+        for _ in range(50):
+            if not svc._QUALITY_BUILDS:
+                break
+            await _asyncio.sleep(0.01)
+    late = [r for r in caplog.records if "failed after its wait gave up" in r.getMessage()]
+    assert len(late) == 2 and all(r.levelname == "WARNING" and r.exc_info for r in late)
+    assert all("dimension=health" in r.getMessage() for r in late)
+    # A failure its waiter saw is reported ONCE, by the waiter, with the stack.
+    early = [r for r in caplog.records if "dimension=growth" in r.getMessage()]
+    assert len(early) == 2 and all("quality rating unavailable" in r.getMessage()
+                                   and r.exc_info for r in early)
+    assert not svc._QUALITY_ORPHANS
+
+
+@pytest.mark.asyncio
+async def test_the_quality_mix_never_runs_the_profile_backfill(monkeypatch):
+    """It reads none of the enriched fields, and the backfill ran before the budget with
+    no time limit (an FMP stall could push the request past the app's 45 s)."""
+    _install_fakes(monkeypatch, _quality_book(3), _FakeFMP())
+    calls = []
+
+    async def _enrich(self, user_id, rows):
+        calls.append(user_id)
+
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_enrich_missing", _enrich)
+
+    async def fine(t):
+        return _Snap(4)
+
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
+                        staticmethod(lambda: {"health": fine, "growth": fine, "profitability": fine}))
+    s = svc.PortfolioInsightsService()
+    await s.compute_quality_for_portfolio("u1", "p1")
+    assert calls == []
+    await s.compute_insights_for_portfolio("u1", "p1")
+    assert calls == ["u1"], "the score itself still backfills sector / market cap"
+
+
+@pytest.mark.asyncio
+async def test_builds_run_largest_holding_first(monkeypatch):
+    """When the budget ends part-way, what was rated is the value that matters most: every
+    dimension of the largest holding is built before the next holding's."""
+    _install_fakes(monkeypatch, _quality_book(4), _FakeFMP())
+    order = []
+
+    async def rec(t):
+        order.append(t)
+        return _Snap(4)
+
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
+                        staticmethod(lambda: {"health": rec, "growth": rec, "profitability": rec}))
+    await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+    assert order == [t for t in ("S00", "S01", "S02", "S03") for _ in range(3)]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_cache_read_falls_back_to_a_build(monkeypatch, caplog):
+    _install_fakes(monkeypatch, _quality_book(2), _FakeFMP())
+
+    async def broken(t):
+        raise RuntimeError("cache read bug")
+
+    async def build(t):
+        return _Snap(4)
+
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
+                        staticmethod(lambda: {"health": build, "growth": build, "profitability": build}))
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_peekers",
+                        staticmethod(lambda: {"health": broken, "growth": _cache_miss,
+                                              "profitability": _cache_miss}))
+    with caplog.at_level("WARNING", logger="app.services.portfolio_insights_service"):
+        q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+    health = {b.key: b.count for b in next(d for d in q.dimensions if d.key == "health").buckets}
+    assert health["strong"] == 2
+    failed = [r for r in caplog.records if "quality cache read failed" in r.getMessage()]
+    assert len(failed) == 2 and all(r.exc_info for r in failed)
+
+
+@pytest.mark.asyncio
+async def test_a_fund_added_as_fund_is_never_rated_as_a_company(monkeypatch):
+    """Review round 3: the search route's "fund" was stored as "stock", so FXAIX passed the
+    "companies only" filter — three company-rating builds per fund per tap."""
+    from app.services.asset_class import stored_asset_type
+
+    stored = stored_asset_type("FXAIX", "fund")
+    supabase = _FakeSupabase({
+        "portfolio_items": [{"ticker": "FXAIX", "shares": None, "market_value": 9000},
+                            {"ticker": "AAPL", "shares": None, "market_value": 1000}],
+        "watchlist_items": [_meta("FXAIX", None, None, stored), _meta("AAPL")],
+    })
+    _install_fakes(monkeypatch, supabase, _FakeFMP())
+    asked = []
+
+    async def rate(t):
+        asked.append(t)
+        return _Snap(4)
+
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
+                        staticmethod(lambda: {"health": rate, "growth": rate, "profitability": rate}))
+    q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+    assert set(asked) == {"AAPL"}
+    assert all("FXAIX" in next(b for b in d.buckets if b.key == "not_rated").tickers
+               and d.pending == 0 for d in q.dimensions)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["rated", "failed"])
+async def test_a_build_ending_in_the_deadline_pass_keeps_its_own_outcome(monkeypatch, caplog, outcome):
+    """Review round 4: a build whose last wakeup lands in the SAME loop pass as the deadline
+    finishes before the shield's outer future does, so `wait_for` raises TimeoutError on a
+    finished build. That read as a failed build: a company it had just rated showed "Not
+    rated" (not pending), and a real failure was logged as a TimeoutError.
+
+    Made deterministic by blocking the loop past both timers IN THE SAME STEP that arms the
+    build's wake-up (a separate step could let that timer fire a pass early): the build's
+    wake-up and the deadline then fire in one pass."""
+    import time as _time
+
+    supabase = _FakeSupabase({
+        "portfolio_items": [{"ticker": "AAPL", "shares": None, "market_value": 5000},
+                            {"ticker": "XOM", "shares": None, "market_value": 3000}],
+        "watchlist_items": [_meta("AAPL"), _meta("XOM", "Energy")],
+    })
+    _install_fakes(monkeypatch, supabase, _FakeFMP())
+    monkeypatch.setattr(svc, "QUALITY_TOTAL_BUDGET_SECONDS", 0.05)
+
+    async def health(t):
+        if t != "AAPL":
+            return _Snap(3)
+        loop = _asyncio.get_running_loop()
+        woke = loop.create_future()
+        loop.call_later(0.01, woke.set_result, None)   # the build's wake-up...
+        _time.sleep(0.12)                              # ...and the deadline, both past now
+        await woke
+        if outcome == "failed":
+            raise RuntimeError("health build failed (simulated)")
+        return _Snap(4)
+
+    async def other(t):
+        return _Snap(3)
+
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
+                        staticmethod(lambda: {"health": health, "growth": other,
+                                              "profitability": other}))
+    caplog.set_level("WARNING")
+    try:
+        q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+    finally:
+        await _cancel_quality_builds()
+    # XOM's builds start after the blocked loop spent the budget: pending, by design.
+    health = {b.key: b.tickers for b in next(d for d in q.dimensions if d.key == "health").buckets}
+    unavailable = [r.getMessage() for r in caplog.records
+                   if "quality rating unavailable" in r.getMessage() and "ticker=AAPL" in r.getMessage()]
+    if outcome == "rated":
+        assert "AAPL" in health["strong"], f"a rating the build read shows elsewhere: {health}"
+        assert not unavailable, "a finished build was logged as unavailable"
+    else:
+        assert "AAPL" in health["not_rated"]
+        assert len(unavailable) == 1 and "RuntimeError" in unavailable[0], (
+            f"the build's own failure is not the one logged: {unavailable}"
+        )
+
+
+
+@pytest.mark.asyncio
+async def test_a_build_failing_in_the_cancel_pass_is_still_logged(monkeypatch, caplog):
+    """Fix check (round 4): the request goes away in the same loop pass as its build fails.
+    The build is done before `_build` sees the CancelledError, so it is never orphaned — and
+    `_spawn_quality_build`'s callback logs only orphaned builds: the failure vanished."""
+    import time as _time
+
+    supabase = _FakeSupabase({
+        "portfolio_items": [{"ticker": "AAPL", "shares": None, "market_value": 5000},
+                            {"ticker": "XOM", "shares": None, "market_value": 3000}],
+        "watchlist_items": [_meta("AAPL"), _meta("XOM", "Energy")],
+    })
+    _install_fakes(monkeypatch, supabase, _FakeFMP())
+    request = {}
+
+    async def health(t):
+        if t != "AAPL":
+            return _Snap(3)
+        loop = _asyncio.get_running_loop()
+        woke = loop.create_future()
+        loop.call_later(0.001, request["task"].cancel)    # the request goes away...
+        loop.call_later(0.002, woke.set_result, None)     # ...as the build fails: one pass
+        _time.sleep(0.05)
+        await woke
+        raise RuntimeError("health build failed (simulated)")
+
+    async def other(t):
+        return _Snap(3)
+
+    monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
+                        staticmethod(lambda: {"health": health, "growth": other,
+                                              "profitability": other}))
+    caplog.set_level("WARNING")
+    task = _asyncio.ensure_future(
+        svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1"))
+    request["task"] = task
+    try:
+        with pytest.raises(_asyncio.CancelledError):
+            await task
+    finally:
+        await _cancel_quality_builds()
+    logged = [r.getMessage() for r in caplog.records
+              if "ticker=AAPL" in r.getMessage() and "RuntimeError" in r.getMessage()]
+    assert logged, "a build that failed as its request went away was never logged"

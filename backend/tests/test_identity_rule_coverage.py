@@ -49,6 +49,16 @@ _EXEMPT = {
 }
 
 
+# Builders that apply BOTH guards themselves, so a call site passing one inline is guarded. The
+# portfolio digest's builder (2026-12-10) wraps its body in `neutral_system_instruction` after
+# adding the portfolio boundary; `test_the_portfolio_digest_builder_applies_both_guards` pins that.
+# Import the name and call it bare: the scan reads only 40 characters after the `=`.
+_GUARDED_BUILDERS = (
+    "neutral_system_instruction(",
+    "portfolio_digest_system_instruction(",
+)
+
+
 def _rel(path: Path) -> str:
     return str(path.relative_to(_SERVICES))
 
@@ -60,6 +70,33 @@ def test_the_helper_applies_both_guards_in_the_right_order():
     assert out.endswith(ADVICE_BOUNDARY), "the advice boundary must be last"
 
 
+def test_the_portfolio_digest_builder_applies_both_guards():
+    """The scan below accepts `portfolio_digest_system_instruction(` inline, so the builder itself
+    must lead with the identity rule and end with the byte-identical advice boundary."""
+    from app.services.agents.portfolio_boundary import (
+        PORTFOLIO_DESCRIPTIVE_BOUNDARY,
+        portfolio_digest_system_instruction,
+    )
+
+    out = portfolio_digest_system_instruction("DIGEST TASK")
+    assert out.startswith(IDENTITY_RULE), "the identity rule must lead"
+    assert out.endswith(ADVICE_BOUNDARY), "the advice boundary must be last"
+    assert "DIGEST TASK" in out and PORTFOLIO_DESCRIPTIVE_BOUNDARY in out
+    assert out.count(IDENTITY_RULE) == 1 and out.count(ADVICE_BOUNDARY) == 1
+
+
+def test_the_builder_allow_list_is_not_vacuous():
+    """Each accepted builder must exist as a function in app/services, or the allow-list is a
+    free pass for any name that happens to end in `_system_instruction(`."""
+    defined = {
+        m.group(1)
+        for path in _SERVICES.rglob("*.py")
+        for m in re.finditer(r"^def (\w+_system_instruction)\(", path.read_text(), re.M)
+    }
+    for builder in _GUARDED_BUILDERS:
+        assert builder[:-1] in defined, f"{builder} is allowed but defined nowhere"
+
+
 def test_every_user_visible_generator_is_guarded():
     offenders = []
     for path in _SERVICES.rglob("*.py"):
@@ -69,7 +106,7 @@ def test_every_user_visible_generator_is_guarded():
         for m in re.finditer(r"system_instruction\s*=\s*(.{0,40})", src, re.S):
             tail = m.group(1)
             # A variable reference is fine — the definition site is checked separately below.
-            if "neutral_system_instruction(" in tail:
+            if any(builder in tail for builder in _GUARDED_BUILDERS):
                 continue
             if re.match(r"\s*[\w.\[\]\"']+\s*[,)]", tail):
                 continue

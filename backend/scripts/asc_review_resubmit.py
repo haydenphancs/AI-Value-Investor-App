@@ -34,11 +34,20 @@ for the whole review — the script refuses it while this checkout's backend has
 Step 2 now reports a MISSING Order Form attachment (the notes promise it) and never fills the
 only slot with the recording unless `--allow-video-in-empty-slot` is passed.
 
+Portfolio AI (2026-12-10; a Cay AI chat about a portfolio and its weekly summary, both shipped
+switched OFF until counsel approves): the intro paragraph's last sentence has TWO versions. By
+default it stays exactly as approved (and a sentence an earlier `--portfolio-ai-is-on` run wrote is
+put back); with `--portfolio-ai-is-on` it says Cay AI can describe a portfolio when asked. The
+owner passes that flag only after turning PORTFOLIO_CHAT_ENABLED and/or PORTFOLIO_DIGEST_ENABLED on
+in production for the whole review, and the script refuses it while this checkout's backend has no
+such switch or the app's AI consent is older than the server's portfolio gate (v4).
+
 DEFAULTS TO --dry-run. The original notes are written to a backup directory first.
 
     ./venv/bin/python scripts/asc_review_resubmit.py                     # 1.04, dry run
     ./venv/bin/python scripts/asc_review_resubmit.py --apply             # 1.04, write
     ./venv/bin/python scripts/asc_review_resubmit.py --apply --all-chats-web-search-is-on   # switch ON in prod
+    ./venv/bin/python scripts/asc_review_resubmit.py --apply --portfolio-ai-is-on           # portfolio AI ON in prod
     ./venv/bin/python scripts/asc_review_resubmit.py --version 1.0 --video ~/Desktop/caydex-bg-audio.mov
 
 Credentials: ASC_KEY_ID / ASC_ISSUER_ID / ASC_PRIVATE_KEY_PATH from the environment, else from
@@ -53,6 +62,7 @@ import difflib
 import hashlib
 import importlib.util
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -227,6 +237,116 @@ def all_chats_web_search_problem(config_path: Path = _CONFIG_PY) -> Optional[str
     return None
 
 
+# ── Portfolio AI (2026-12-10) ─────────────────────────────────────────────────────────────
+#
+# The intro paragraph's last sentence exactly as 1.0 was APPROVED with it (line 1 of
+# tests/data/asc_review_notes_1_0_2026_10_05.txt).
+PORTFOLIO_SENTENCE_APPROVED = (
+    "All portfolio figures are self-entered by the user for an educational diversification score."
+)
+# ⚠️ TRUE ONLY while PORTFOLIO_CHAT_ENABLED and/or PORTFOLIO_DIGEST_ENABLED is ON in production
+# for the WHOLE review window AND the build under review ships AI consent v4 (the server refuses
+# a portfolio chat or weekly summary for an older consent). Selected only by
+# `--portfolio-ai-is-on`. "when asked" holds for both features (a portfolio chat answers a
+# question; a weekly summary is written only on an explicit tap). "is told not to" because the
+# advice check on a portfolio CHAT answer only logs (`portfolio_chat_context.scan_portfolio_answer`):
+# the model is instructed, so the notes never say it cannot happen (2026-12-10 review). The
+# surrounding AI paragraph already says the chat is model-generated and carries a not-advice
+# disclaimer. Budget: it replaces a 92-char sentence, and the any-chat rewrite of the live notes is
+# 3,947 chars of the 3,950 the test allows, so it may be at most 3 chars longer (pinned for every
+# flag combination by tests/test_asc_review_resubmit.py).
+PORTFOLIO_SENTENCE_AI = (
+    "Self-entered portfolios: when asked, Cay AI describes one and is told not to recommend trades."
+)
+# The backend switches (either one may be on) and the consent gate beside them. The sentence is
+# refused while config.py declares neither switch on `Settings`, while the gate is missing or
+# below 4, or while the app's own consent version (AIConsentStore.currentVersion) is below the
+# gate — a reviewer on that build would be refused the feature the notes describe.
+PORTFOLIO_SWITCHES = ("PORTFOLIO_CHAT_ENABLED", "PORTFOLIO_DIGEST_ENABLED")
+PORTFOLIO_CONSENT_GATE_SETTING = "PORTFOLIO_AI_MIN_CONSENT_VERSION"
+MIN_CONSENT_FOR_PORTFOLIO_AI = 4
+_CONSENT_STORE_SWIFT = (
+    _HERE.parents[1] / "frontend" / "ios" / "ios" / "Core" / "Services" / "AIConsentStore.swift"
+)
+
+
+def _app_consent_version(path: Path) -> Optional[int]:
+    """`static let currentVersion = N` in the app's AIConsentStore.swift, comments removed; None
+    when the file is unreadable or the declaration is missing or appears more than once."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+    code = "\n".join("" if line.strip().startswith("//") else re.sub(r"\s//.*$", "", line)
+                     for line in text.splitlines())
+    found = re.findall(r"\bstatic\s+let\s+currentVersion\s*(?::\s*Int\s*)?=\s*(\d+)\b", code)
+    return int(found[0]) if len(found) == 1 else None
+
+
+def portfolio_ai_problem(
+    config_path: Path = _CONFIG_PY, consent_store_path: Path = _CONSENT_STORE_SWIFT,
+) -> Optional[str]:
+    """Why the portfolio-AI sentence cannot be submitted yet, or None.
+
+    Source checks, the same way as `all_chats_web_search_problem` (this script never imports
+    `app.*`): a switch DECLARED on `class Settings`, the consent gate declared there with an int
+    default of at least 4, and an app whose consent version reaches that gate."""
+    try:
+        tree = ast.parse(config_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, SyntaxError, ValueError) as e:
+        return (f"cannot read {config_path.name} to confirm {' / '.join(PORTFOLIO_SWITCHES)} "
+                f"exists ({type(e).__name__})")
+    switches: List[str] = []
+    gate: Optional[int] = None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and node.name == "Settings":
+            for stmt in node.body:
+                if not (isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)):
+                    continue
+                if stmt.target.id in PORTFOLIO_SWITCHES:
+                    switches.append(stmt.target.id)
+                elif stmt.target.id == PORTFOLIO_CONSENT_GATE_SETTING:
+                    gate = _declared_int_default(stmt.value)
+    if not switches:
+        return (
+            f"{config_path.name} declares neither {' nor '.join(PORTFOLIO_SWITCHES)}, so no portfolio "
+            f"AI can be on in production. Submit without --portfolio-ai-is-on."
+        )
+    if gate is None or gate < MIN_CONSENT_FOR_PORTFOLIO_AI:
+        return (
+            f"{config_path.name} declares {', '.join(switches)} but its consent gate "
+            f"{PORTFOLIO_CONSENT_GATE_SETTING} is missing or below {MIN_CONSENT_FOR_PORTFOLIO_AI} "
+            f"({gate!r}): portfolio data would reach the model under a consent that never disclosed it. "
+            f"Submit without --portfolio-ai-is-on."
+        )
+    app_consent = _app_consent_version(consent_store_path)
+    if app_consent is None or app_consent < gate:
+        return (
+            f"the app's AI consent ({consent_store_path.name} currentVersion {app_consent!r}) is below "
+            f"the server's portfolio gate ({gate}): the reviewer's build would be refused the feature "
+            f"the notes describe. Submit without --portfolio-ai-is-on."
+        )
+    return None
+
+
+def apply_portfolio_sentence(notes: str, portfolio_ai_on: bool) -> str:
+    """Swap the intro's approved portfolio sentence for the portfolio-AI one (flag on), or put an
+    earlier run's portfolio-AI sentence back to the approved one (flag off).
+
+    Exact-sentence swaps through `swap_text`, so idempotent and refusing (NotesError) when the
+    sentence to replace is missing or ambiguous with the flag on. With the flag off, notes that
+    never received the portfolio-AI sentence are returned untouched: the default path does not
+    depend on the intro's wording. Both sentences at once is refused, never guessed around."""
+    old, new = ((PORTFOLIO_SENTENCE_APPROVED, PORTFOLIO_SENTENCE_AI) if portfolio_ai_on
+                else (PORTFOLIO_SENTENCE_AI, PORTFOLIO_SENTENCE_APPROVED))
+    if old in notes and new in notes:
+        raise NotesError("the notes carry both portfolio sentences — ambiguous, not touching them")
+    if not portfolio_ai_on and old not in notes:
+        return notes
+    return swap_text(notes, old, new)
+
+
 def replacements(all_chats_web_search_on: bool = False) -> List[Tuple[object, str]]:
     """Every paragraph swap, with the AI paragraph's web-search sentence chosen by the owner's
     confirmation that the every-chat switch is ON in production (default: off → report chat)."""
@@ -239,11 +359,19 @@ def replacements(all_chats_web_search_on: bool = False) -> List[Tuple[object, st
     ]
 
 
-def choose_replacements(all_chats_web_search_on: bool) -> Tuple[List[Tuple[object, str]], Optional[str]]:
+def choose_replacements(
+    all_chats_web_search_on: bool, portfolio_ai_on: bool = False,
+) -> Tuple[List[Tuple[object, str]], Optional[str]]:
     """(the swaps to apply, a refusal) — refused when the owner claims the every-chat switch is
-    on but this checkout's backend has no such switch."""
+    on but this checkout's backend has no such switch, or claims portfolio AI is on while
+    `portfolio_ai_problem` says it cannot be. The portfolio sentence itself is applied by
+    `apply_replacements(..., portfolio_ai_on=...)`."""
     if all_chats_web_search_on:
         why = all_chats_web_search_problem()
+        if why:
+            return [], why
+    if portfolio_ai_on:
+        why = portfolio_ai_problem()
         if why:
             return [], why
     return replacements(all_chats_web_search_on), None
@@ -366,8 +494,11 @@ def replace_paragraph(notes: str, start: str, new_paragraph: str, limit: int = N
     return out
 
 
-def apply_replacements(notes: str, replacements, limit: int = NOTES_LIMIT) -> str:
-    """Apply every (start, paragraph) swap, then enforce the limit ONCE on the result.
+def apply_replacements(
+    notes: str, replacements, limit: int = NOTES_LIMIT, *, portfolio_ai_on: bool = False,
+) -> str:
+    """Apply every (start, paragraph) swap and the intro's portfolio sentence
+    (`apply_portfolio_sentence`), then enforce the limit ONCE on the result.
 
     Checked at the end, not per step: an intermediate state may be longer than the final one
     (a later paragraph can shrink), and it is only the final text App Store Connect stores.
@@ -375,6 +506,7 @@ def apply_replacements(notes: str, replacements, limit: int = NOTES_LIMIT) -> st
     out = notes
     for start, paragraph in replacements:
         out = replace_paragraph(out, start, paragraph, limit=10**9)
+    out = apply_portfolio_sentence(out, portfolio_ai_on)
     if len(out) > limit:
         raise NotesError(
             f"rewritten notes would be {len(out)} chars, over the {limit} limit — shorten "
@@ -496,19 +628,30 @@ def main() -> int:
     ap.add_argument("--all-chats-web-search-is-on", action="store_true",
                     help=f"the owner confirms {ALL_CHATS_SWITCH} is ON in production for the whole review, "
                          f"so the notes may give the any-chat web-search recipe (default: report chat only)")
+    ap.add_argument("--portfolio-ai-is-on", action="store_true",
+                    help=f"the owner confirms {' and/or '.join(PORTFOLIO_SWITCHES)} is ON in production for "
+                         f"the whole review, so the intro may say Cay AI describes a portfolio when asked "
+                         f"(default: the approved intro sentence)")
     args = ap.parse_args()
     version_string: str = args.version
     print(f"\n\033[33m▸ {'APPLY' if args.apply else 'DRY RUN — nothing will be written'}\033[0m")
 
-    # Before any credential or network work: an any-chat recipe the backend cannot serve is a
-    # false note, so it is refused outright rather than reported after the fact.
-    notes_replacements, refusal = choose_replacements(args.all_chats_web_search_is_on)
+    # Before any credential or network work: an any-chat recipe or a portfolio-AI sentence the
+    # backend (or the app's consent) cannot serve is a false note, so it is refused outright
+    # rather than reported after the fact.
+    notes_replacements, refusal = choose_replacements(
+        args.all_chats_web_search_is_on, args.portfolio_ai_is_on,
+    )
     if refusal:
         print(f"\033[31m✗\033[0m {refusal}")
         return 1
     print("  web-search sentence: "
           + ("ANY chat (owner confirmed the switch is on)" if args.all_chats_web_search_is_on
              else "report chat only (pass --all-chats-web-search-is-on once that switch is on)"))
+    print("  portfolio sentence: "
+          + ("Cay AI describes a portfolio when asked (owner confirmed portfolio AI is on)"
+             if args.portfolio_ai_is_on
+             else "the approved one (pass --portfolio-ai-is-on once portfolio AI is on)"))
 
     import httpx  # noqa: PLC0415 — keep the pure helpers importable without it
 
@@ -542,7 +685,9 @@ def main() -> int:
         # ── 1. notes ────────────────────────────────────────────────────────
         print(f"\n[1] review notes ({len(notes)} chars)")
         try:
-            new_notes = apply_replacements(notes, notes_replacements)
+            new_notes = apply_replacements(
+                notes, notes_replacements, portfolio_ai_on=args.portfolio_ai_is_on,
+            )
         except NotesError as e:
             problems.append(f"notes: {e}")
             new_notes = notes

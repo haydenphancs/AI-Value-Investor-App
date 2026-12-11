@@ -81,17 +81,34 @@ _TRUSTED_STORED_CLASSES = frozenset({"crypto", "commodity", "index", "etf"})
 WIRE_CLASSES = frozenset({"stock", "etf", "index", "commodity", "crypto"})
 
 
+# A declared class the app sends that is not itself a wire class, and the wire class it IS.
+# The search route labels a mutual fund / closed-end fund "fund"; iOS opens it on the ETF
+# screen (`MarketTickerType.resolve`: "fund" → `.etf`). Stored as "stock" (the old
+# fallback), a fund passed every "companies only" filter — the portfolio quality mix ran
+# three company-rating builds per fund per tap (review round 3).
+_DECLARED_ALIASES = {"fund": "etf"}
+
+
+def declared_wire_class(declared: Optional[str]) -> Optional[str]:
+    """The wire class a client DECLARED, lower-cased (``"fund"`` → ``"etf"``), or None when
+    the declaration is missing or names no wire class."""
+    normalized = (declared or "").strip().lower()
+    normalized = _DECLARED_ALIASES.get(normalized, normalized)
+    return normalized if normalized in WIRE_CLASSES else None
+
+
 def stored_asset_type(symbol: Optional[str], declared: Optional[str]) -> Optional[str]:
     """The `asset_type` a writer should persist for *symbol*, or None to OMIT the key.
 
-    A declared wire class is authoritative (lower-cased). Without one, the class is
-    derived from the symbol — and returned only when it is SPECIFIC: a derived
-    ``"stock"`` is the same information as the column default, and writing it on an
-    upsert would clobber a stored ``'crypto'``/``'etf'`` the row already carries.
+    A declared wire class is authoritative (lower-cased; a declared "fund" is "etf").
+    Without one, the class is derived from the symbol — and returned only when it is
+    SPECIFIC: a derived ``"stock"`` is the same information as the column default, and
+    writing it on an upsert would clobber a stored ``'crypto'``/``'etf'`` the row already
+    carries.
     """
-    normalized = (declared or "").strip().lower()
-    if normalized in WIRE_CLASSES:
-        return normalized
+    declared_class = declared_wire_class(declared)
+    if declared_class is not None:
+        return declared_class
     derived = resolve_asset_class(symbol, None)
     return derived if derived != "stock" else None
 

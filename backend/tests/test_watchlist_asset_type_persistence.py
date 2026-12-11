@@ -224,3 +224,31 @@ def test_a_declared_crypto_remove_falls_back_to_the_bare_row_when_no_pair_exists
     sb = _SB({"watchlist_items": [{"user_id": _USER, "ticker": "DOGE", "company_name": "Dogecoin"}]})
     _remove(sb, "DOGE", "crypto")
     assert sb.store["watchlist_items"] == []
+
+
+# ── Review round 3: a fund is stored as what the app opens it as ("etf") ────────────────
+
+def test_a_declared_fund_is_stored_etf(wired):
+    sb = _SB()
+    _add(sb, "FXAIX", "fund")
+    assert _inserted(sb)["asset_type"] == "etf"
+
+
+class _FundFMP(_FMP):
+    async def get_company_profile(self, ticker):
+        self.calls.append(ticker)
+        return {"companyName": "Fidelity 500 Index", "isEtf": False, "isFund": True}
+
+
+def test_an_undeclared_add_whose_profile_says_fund_is_stored_etf(monkeypatch, wired):
+    monkeypatch.setattr(wl, "get_fmp_client", lambda: _FundFMP())
+    sb = _SB()
+    _add(sb, "FXAIX")
+    assert _inserted(sb)["asset_type"] == "etf"
+
+
+def test_a_declared_stock_add_is_never_overridden_by_the_profile(monkeypatch, wired):
+    monkeypatch.setattr(wl, "get_fmp_client", lambda: _FundFMP())
+    sb = _SB()
+    _add(sb, "GAB", "stock")
+    assert _inserted(sb)["asset_type"] == "stock"

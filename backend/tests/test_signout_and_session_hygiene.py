@@ -494,6 +494,29 @@ def test_the_ticker_detail_snapshot_is_cleared_at_session_end():
         "TickerDetailSnapshotStore.clearForEndedSession no longer deletes the files")
 
 
+_TRACKING_SNAPSHOT = _IOS / "Core" / "Repositories" / "TrackingSnapshot.swift"
+
+
+def test_the_tracking_scoring_scale_is_cleared_at_session_end():
+    """(7) Review b2 #11: the last LIVE score scale (`TrackingScoringScale`, a UserDefaults key
+    with no user id in it) is device-global state beside the Tracking snapshot, so the session
+    end clears it with the snapshot, synchronously (auth.md §7). It names no account, but the
+    rule has no exceptions: every device-global store goes through the one funnel."""
+    discard = _block(_code(_APP_STATE), _DISCARD)
+    assert "LearnIdentityEpoch.bump()" in discard, "not discardDataForEndedSession — re-derive"
+    call = re.search(r"^\s*TrackingScoringScale\.clearForEndedSession\(\)\s*$", discard, re.M)
+    assert call, (
+        "discardDataForEndedSession no longer clears the stored tracking score scale")
+    assert not re.search(r"\bTask\s*\{[^{}]*TrackingScoringScale", discard), (
+        "the stored tracking score scale clear is deferred into a Task — it must be synchronous")
+    scale = _block(_code(_TRACKING_SNAPSHOT), "nonisolated enum TrackingScoringScale {")
+    clear = _block(scale, "static func clearForEndedSession(defaults: UserDefaults = .standard) {")
+    assert "defaults.removeObject(forKey: defaultsKey)" in clear, (
+        "TrackingScoringScale.clearForEndedSession no longer removes the stored scale")
+    assert "await" not in clear and "Task" not in clear, (
+        "the stored tracking score scale clear is deferred into a Task — it must be synchronous")
+
+
 def test_transient_launch_failure_disarms_the_client_token():
     """The UI renders a guest; the wire identity must agree, or writes land on the real account."""
     src = _read("Core/State/AppState.swift")
@@ -565,6 +588,7 @@ _T_BACKSTOP = test_finish_signout_keeps_the_rearm_backstop
 _T_KEYCHAIN = test_keychain_is_cleared_before_the_awaited_logout_call
 _T_GRANT_MARKER = test_the_widget_grant_marker_goes_first_at_session_end
 _T_TICKER_SNAPSHOT = test_the_ticker_detail_snapshot_is_cleared_at_session_end
+_T_SCORING_SCALE = test_the_tracking_scoring_scale_is_cleared_at_session_end
 _W_MARKER = f"{_I8}let endedGrantFingerprint = WidgetHoldingsGrant.removeMarker()\n"
 _W_SLOTS = f"{_I8}WidgetSnapshotStore.clearAll()\n"
 
@@ -676,6 +700,19 @@ _MUTATIONS = [
      ((f"{_I8}dropPending()\n{_I8}enqueueDeleteAll()\n{_I8}tickerSnapshotLog.info(\"ticker-detail-snapshot: cleared",
        f"{_I8}dropPending()\n{_I8}tickerSnapshotLog.info(\"ticker-detail-snapshot: cleared"),),
      _T_TICKER_SNAPSHOT, "no longer deletes the files"),
+    ("scoring-scale-not-cleared", _APP_STATE,
+     ((f"{_I8}TrackingScoringScale.clearForEndedSession()\n", ""),),
+     _T_SCORING_SCALE, "no longer clears the stored tracking score scale"),
+    ("scoring-scale-deferred", _APP_STATE,
+     ((f"{_I8}TrackingScoringScale.clearForEndedSession()\n",
+       f"{_I8}Task {{ TrackingScoringScale.clearForEndedSession() }}\n"),),
+     _T_SCORING_SCALE, "no longer clears the stored tracking score scale"),
+    ("scoring-scale-clear-keeps-value", _TRACKING_SNAPSHOT,
+     (("    static func clearForEndedSession(defaults: UserDefaults = .standard) {\n"
+       "        defaults.removeObject(forKey: defaultsKey)\n",
+       "    static func clearForEndedSession(defaults: UserDefaults = .standard) {\n"
+       "        _ = defaults\n"),),
+     _T_SCORING_SCALE, "no longer removes the stored scale"),
 ]
 
 
@@ -705,7 +742,7 @@ def test_each_mutation_is_killed(monkeypatch, name, path, edits, guard, message)
 def test_the_mutation_table_covers_every_signout_guard():
     covered = {m[3] for m in _MUTATIONS}
     for guard in (_T_APP, _T_BEGIN, _T_DISARM, _T_SLOT, _T_REARM, _T_EXPLICIT, _T_TRANSPORT,
-                  _T_BACKSTOP, _T_KEYCHAIN, _T_GRANT_MARKER, _T_TICKER_SNAPSHOT):
+                  _T_BACKSTOP, _T_KEYCHAIN, _T_GRANT_MARKER, _T_TICKER_SNAPSHOT, _T_SCORING_SCALE):
         assert guard in covered, f"{guard.__name__} has no mutation in _MUTATIONS"
 
 

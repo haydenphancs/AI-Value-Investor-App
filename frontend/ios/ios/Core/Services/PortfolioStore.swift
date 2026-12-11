@@ -244,6 +244,15 @@ final class PortfolioStore: ObservableObject {
         // Also captured BEFORE the request: a membership write queued after this point may not
         // be in the answer (see `keepingLocalMembership`).
         let revisionsAtRequest = writeSequencer.revisionSnapshot()
+        // And the creation count: a group created after this point cannot be in the answer.
+        let creationsAtRequest = creationSequence
+        // And the switch generation: a tap made while this list is on the wire is newer than
+        // the list's `is_active`.
+        let switchAtRequest = switchGeneration
+        // And whether an activate was on the wire: this list may be read before the server
+        // applies it, so its `is_active` can be the group the user just left — even when the
+        // activate has finished by the time the list lands.
+        let switchBusyAtRequest = switchTurnTaken
         isLoading = true
         defer {
             isLoading = false
@@ -272,15 +281,23 @@ final class PortfolioStore: ObservableObject {
             let fetched = response.portfolios
                 .map { $0.toPortfolio() }
                 .sorted { $0.sortOrder < $1.sortOrder }
-            let loaded = keepingLocalMembership(over: fetched, revisionsAtRequest: revisionsAtRequest)
+            let loaded = keepingLocalMembership(over: fetched, revisionsAtRequest: revisionsAtRequest,
+                                                creationsAtRequest: creationsAtRequest)
             self.portfolios = loaded
             // The SERVER decides which group is active (migration 126). Home and the
             // Updates chips read it straight from the database, so if this device kept
             // its own opinion the three surfaces would disagree — which is the entire
             // class of bug this change exists to remove. The local key is now only a
             // cold-start hint for the window before the first successful load.
-            if let serverActive = loaded.first(where: \.isActive) {
+            if switchBusyAtRequest || switchMovedSince(switchAtRequest),
+               let tapped = activePortfolioId, loaded.contains(where: { $0.id == tapped }) {
+                // The user switched while this list was on the wire (or a switch is still
+                // being sent): the list's `is_active` predates the tap. Keep the tap; its own
+                // activate request settles the server, and its failure reverts it.
+                applyActiveFlag(tapped)
+            } else if let serverActive = loaded.first(where: \.isActive) {
                 activePortfolioId = serverActive.id
+                confirmedActiveId = serverActive.id
                 Self.storeActiveIdHint(serverActive.id)
             } else {
                 ensureActiveSelection()
@@ -322,12 +339,23 @@ final class PortfolioStore: ObservableObject {
     /// screen was reported for — and the next whole-list write would then have sent that old
     /// list to the server. The local items of such a group are the newest confirmed or still
     /// optimistic state, and its own write settles them.
+    ///
+    /// A group CREATED after the request went out is kept too: the answer cannot hold it, and
+    /// dropping it left the picker without the new group while its own switch moved the
+    /// server, Home and Updates to it.
     private func keepingLocalMembership(
-        over fetched: [Portfolio], revisionsAtRequest: [String: Int]
+        over fetched: [Portfolio], revisionsAtRequest: [String: Int], creationsAtRequest: Int
     ) -> [Portfolio] {
         let local: [String: Portfolio] = Dictionary(
             portfolios.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var seeded: [String: [PortfolioItem]] = [:]
+        let fetchedIds = Set(fetched.map(\.id))
+        let createdSince: [Portfolio] = portfolios.filter { group in
+            !fetchedIds.contains(group.id) && (createdAtSequence[group.id] ?? 0) > creationsAtRequest
+        }
+        for group in createdSince {
+            seeded[group.id] = confirmedItems[group.id] ?? group.items
+        }
         let merged: [Portfolio] = fetched.map { server in
             let written = writeSequencer.hasPending(server.id)
                 || writeSequencer.revision(server.id) != (revisionsAtRequest[server.id] ?? 0)
@@ -342,7 +370,9 @@ final class PortfolioStore: ObservableObject {
         }
         // Groups the server no longer has take their confirmed lists with them.
         confirmedItems = seeded
-        return merged
+        guard !createdSince.isEmpty else { return merged }
+        let all: [Portfolio] = merged + createdSince
+        return all.sorted { $0.sortOrder < $1.sortOrder }
     }
 
     // MARK: - Active selection
@@ -367,8 +397,19 @@ final class PortfolioStore: ObservableObject {
         // next account's active flag to it.
         let epoch = identityEpoch
         let previous = activePortfolioId
+        // The NEWEST tap wins. Two quick switches used to race: the older one's failure
+        // reverted the newer pick, its success wrote the older id into the hint, and the two
+        // activate requests could reach the server in either order.
+        switchGeneration &+= 1
+        let generation = switchGeneration
         activePortfolioId = id
         applyActiveFlag(id)
+
+        // One activate on the wire at a time, in tap order — so the server ends on the last
+        // tap. A switch superseded while it waited never leaves the device.
+        await acquireSwitchTurn()
+        defer { releaseSwitchTurn() }
+        guard generation == switchGeneration, epoch == identityEpoch else { return }
 
         do {
             _ = try await apiClient.request(
@@ -376,6 +417,15 @@ final class PortfolioStore: ObservableObject {
                 responseType: PortfolioDTO.self
             )
             guard epoch == identityEpoch else { return }
+            confirmedActiveId = id
+            // A newer tap is queued behind this one: it owns the selection, the hint and the
+            // announcement. This one only moved the server one step along — remembered, so
+            // that if the newer tap FAILS and falls back to this id, the fallback announces it.
+            guard generation == switchGeneration else {
+                unannouncedConfirmedId = id
+                return
+            }
+            unannouncedConfirmedId = nil
             Self.storeActiveIdHint(id)
             confirmedMutationCount &+= 1
             // Only AFTER the server confirms. Announcing optimistically would make Home
@@ -384,11 +434,101 @@ final class PortfolioStore: ObservableObject {
             announceActiveGroupChange()
         } catch {
             guard epoch == identityEpoch else { return }
-            activePortfolioId = previous
-            applyActiveFlag(previous)
+            // A newer tap owns the selection now; this failure changes nothing on screen —
+            // but it is still logged, or a misbehaving burst cannot be diagnosed.
+            guard generation == switchGeneration else {
+                let detail = "\(type(of: error)): \(error)"
+                portfolioStoreLog.warning("superseded switch to \(id, privacy: .public) failed — \(detail, privacy: .public)")
+                return
+            }
+            // Back to what the SERVER last confirmed (an earlier switch in the same burst may
+            // have landed), if this store still HOLDS it (it may have been deleted while the
+            // activate was out). Never to the selection before this tap: that can be a tap the
+            // server never received (superseded in the queue) or a cold-start hint. With
+            // nothing confirmed, the server is asked below.
+            let fallback = confirmedActiveId.flatMap { confirmed in
+                portfolios.contains(where: { $0.id == confirmed }) ? confirmed : nil
+            }
+            activePortfolioId = fallback
+            applyActiveFlag(fallback)
+            // An earlier tap in this burst landed on the server but was superseded before it
+            // could announce. The screen now settles on it, so Home, Updates and the hint must
+            // hear about it — otherwise they stay on the group before the burst.
+            if let landed = unannouncedConfirmedId, landed == fallback {
+                Self.storeActiveIdHint(landed)
+                confirmedMutationCount &+= 1
+                announceActiveGroupChange()
+            }
+            unannouncedConfirmedId = nil
             AppActions.shared.reportMutationFailure(
                 error, action: "switch to that list"
             )
+            if fallback == nil {
+                // Nothing the server confirmed is here (none yet, or that group was deleted —
+                // the server then promoted a replacement). Ask it rather than guess locally
+                // (its order can differ — see `deletePortfolio`). AWAITED, not a Task: the
+                // caller re-reads the score for the active group right after this returns
+                // (`TrackingViewModel`), and a detached load landed after that read, leaving
+                // the card on a nil group's answer with nothing to re-ask. Still holding the
+                // switch turn is fine: with no tapped id the load takes the server's
+                // `is_active`.
+                let reloaded = await loadPortfolios()
+                guard epoch == identityEpoch, generation == switchGeneration else { return }
+                if reloaded {
+                    confirmedMutationCount &+= 1
+                    announceActiveGroupChange()
+                } else if activePortfolioId == nil {
+                    // The server cannot be asked either (offline). Show the selection before
+                    // this tap — on screen only: no hint, no announcement, never confirmed —
+                    // rather than no group at all ("Set up Portfolio Insights" over a user's
+                    // groups). The next live load takes the server's word.
+                    let shown = previous.flatMap { earlier in
+                        portfolios.contains(where: { $0.id == earlier }) ? earlier : nil
+                    } ?? portfolios.first?.id
+                    activePortfolioId = shown
+                    applyActiveFlag(shown)
+                }
+            }
+        }
+    }
+
+    // MARK: Switch ordering
+
+    /// Bumped by every switch tap. A load issued before the newest tap does not adopt the
+    /// server's `is_active`, which predates it.
+    private var switchGeneration = 0
+    /// The active id the server last confirmed (a live load, or an activate answer).
+    private var confirmedActiveId: String?
+    /// An activate the server confirmed after a newer tap superseded it, so nothing announced
+    /// it. Announced if that newer tap fails and the screen falls back to it.
+    private var unannouncedConfirmedId: String?
+    /// Bumped by every group this device creates; `createdAtSequence` stamps each new group
+    /// with it. A load captures it before its request, and keeps every group created after.
+    private var creationSequence = 0
+    private var createdAtSequence: [String: Int] = [:]
+    /// True while an activate request holds the turn; queued switches wait in order.
+    private var switchTurnTaken = false
+    private var switchTurnWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /// Whether a switch is on the wire or queued, or one was tapped since `generation`.
+    private func switchMovedSince(_ generation: Int) -> Bool {
+        generation != switchGeneration || switchTurnTaken
+    }
+
+    private func acquireSwitchTurn() async {
+        guard switchTurnTaken else {
+            switchTurnTaken = true
+            return
+        }
+        await withCheckedContinuation { switchTurnWaiters.append($0) }
+        // The turn was handed over by `releaseSwitchTurn`: `switchTurnTaken` stays true.
+    }
+
+    private func releaseSwitchTurn() {
+        if switchTurnWaiters.isEmpty {
+            switchTurnTaken = false
+        } else {
+            switchTurnWaiters.removeFirst().resume()
         }
     }
 
@@ -426,6 +566,9 @@ final class PortfolioStore: ObservableObject {
         unannouncedChanges = [:]
         portfolios = []
         activePortfolioId = nil
+        confirmedActiveId = nil
+        unannouncedConfirmedId = nil
+        createdAtSequence = [:]
         hasLoadedOnce = false
         // The next session has proven nothing yet: no write-back until ITS first live load.
         hasLiveData = false
@@ -459,6 +602,10 @@ final class PortfolioStore: ObservableObject {
         portfolios.append(new)
         portfolios.sort { $0.sortOrder < $1.sortOrder }
         confirmedItems[new.id] = new.items
+        // Stamped so a `GET /portfolios` issued BEFORE this create keeps the new group
+        // (`keepingLocalMembership`) instead of dropping it and its pending switch.
+        creationSequence &+= 1
+        createdAtSequence[new.id] = creationSequence
         confirmedMutationCount &+= 1
         // The server deliberately does NOT auto-activate a new group — doing it there
         // would move Home and Updates as a side effect of an action that only said "make
@@ -499,6 +646,10 @@ final class PortfolioStore: ObservableObject {
         unannouncedChanges.removeValue(forKey: id)
         writeSequencer.forget(id)
         writeTails.removeValue(forKey: id)
+        createdAtSequence.removeValue(forKey: id)
+        // A deleted group is no switch's fallback any more (a failed tap must never land on it).
+        if confirmedActiveId == id { confirmedActiveId = nil }
+        if unannouncedConfirmedId == id { unannouncedConfirmedId = nil }
         confirmedMutationCount &+= 1
         if wasActive {
             // The SERVER already promoted a replacement (`ensure_active_portfolio`, called

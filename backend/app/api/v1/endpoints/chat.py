@@ -105,6 +105,14 @@ from app.services.chat_web_search_service import (
 )
 from app.schemas.chat_starters import ChatStartersResponse
 from app.services.chat_starters_service import get_chat_starters_service
+# Portfolio chat (PORTFOLIO context, v1): session pinning, the consent gate before the charge,
+# the legal line on every answer and the log-only advice scan.
+from app.services.portfolio_ai_compliance import forces_portfolio_disclaimer
+from app.services.portfolio_chat_context import (
+    authorize_portfolio_turn,
+    prepare_new_session_context,
+    scan_portfolio_answer,
+)
 from app.schemas.chat import (
     CreateChatSessionRequest,
     SendChatMessageRequest,
@@ -652,6 +660,9 @@ _CONTEXT_TO_SESSION_TYPE = {
     "MONEY_MOVES_ARTICLE": "CONCEPT",
     "JOURNEY_LESSON": "JOURNEY",
     "BOOK": "BOOK",
+    # Builds that predate it read an unknown session_type as a plain chat (historyItemType's
+    # default), so it is safe on the wire.
+    "PORTFOLIO": "PORTFOLIO",
 }
 
 
@@ -663,6 +674,20 @@ def _session_type_for(context_type: Optional[str], stock_id: Optional[str]) -> s
         if mapped:
             return mapped
     return "STOCK" if stock_id else "NORMAL"
+
+
+def _portfolio_refusal_response(decision, *, door: str):
+    """A refused PORTFOLIO turn or new session (`portfolio_chat_context`, logged there), answered
+    BEFORE the charge with the decision's own code: 403 `PORTFOLIO_CHAT_UNAVAILABLE` while the
+    switch is off, 403 `AI_CONSENT_REQUIRED` for an old consent, 422 `INVALID_INPUT` for a bad
+    id or a per-message override into / out of / between portfolios. Server-authored copy only."""
+    return make_error_response(
+        ErrorCode(decision.error_code),
+        status_code=decision.status_code,
+        message=f"portfolio chat refused ({door}): {decision.refusal}",
+        user_message=decision.user_message,
+        details={"step": f"chat_portfolio_{decision.refusal}"[:64]},
+    )
 
 
 def _may_record_memory_facts(user: dict) -> bool:
@@ -1853,6 +1878,16 @@ async def create_chat_session(
     # that is not symbol-shaped, which downgrades a crafted payload to a generic chat
     # rather than rejecting a legitimate request. See its docstring for the full story.
     stock_id = sanitize_symbol(request.stock_id)
+    # A portfolio chat stores only canonical values — "PORTFOLIO", the lower-case portfolio
+    # UUID, session type "PORTFOLIO" and no stock id. Ownership is checked on every turn by
+    # the resolver (a foreign id never grounds); an id that is not a UUID is refused here.
+    portfolio_session = prepare_new_session_context(request.context_type, request.reference_id)
+    if portfolio_session is not None and portfolio_session.refusal is not None:
+        logger.info("CHAT_PORTFOLIO_SESSION_REFUSED reason=%s user=%s",
+                    portfolio_session.refusal, user["id"])
+        return _portfolio_refusal_response(portfolio_session, door="create_session")
+    if portfolio_session is not None:
+        stock_id = None
     session_data = {
         "user_id": user["id"],
         "session_type": _session_type_for(request.context_type, stock_id),
@@ -1862,6 +1897,12 @@ async def create_chat_session(
         "title": f"Chat about {stock_id}" if stock_id else "New Chat",
         "last_message_at": now_iso,
     }
+    if portfolio_session is not None:
+        session_data.update(
+            session_type=portfolio_session.session_type,
+            context_type=portfolio_session.context_type,
+            reference_id=portfolio_session.reference_id,
+        )
 
     try:
         result = supabase.table("chat_sessions").insert(session_data).execute()
@@ -1942,6 +1983,16 @@ async def send_chat_message(
     if not session.data:
         raise HTTPException(status_code=404, detail="Chat session not found")
 
+    # A portfolio chat (v1): pinned to its portfolio and gated on the portfolio AI consent
+    # BEFORE the charge, so a refused turn costs nothing. Any other chat: not a portfolio
+    # turn, and nothing below changes.
+    portfolio_turn = authorize_portfolio_turn(
+        session.data, request.context_type, request.reference_id,
+        user_id=user["id"], session_id=session_id,
+    )
+    if portfolio_turn.refusal is not None:
+        return _portfolio_refusal_response(portfolio_turn, door="send")
+
     # Reserve this turn's quota BEFORE spending Gemini tokens: authenticated users are
     # charged CHAT_CREDIT_COST credits (pre-flight + atomic deduction → 402 if broke);
     # guests use the durable per-install daily-turn budget.
@@ -1982,6 +2033,12 @@ async def send_chat_message(
         # True only when a stored snapshot is being replayed (reopen) — so the
         # prompt labels it as a point-in-time copy, not live data.
         context_is_replayed = not req_ctx and bool(effective_context)
+        if portfolio_turn.is_portfolio:
+            # The SESSION's portfolio, never the request's — and nothing from the phone: the
+            # block is built server-side from the holdings, and no snapshot is ever stored.
+            ctx_type, ref_id = portfolio_turn.context_type, portfolio_turn.reference_id
+            req_ctx = effective_context = None
+            context_is_replayed = False
 
         # Skips the DB round trip when it cannot apply, and never blocks the loop
         # when it does (see _reader_lens_for_async).
@@ -2103,8 +2160,13 @@ async def send_chat_message(
         except Exception as e:  # noqa: BLE001 — log-only
             logger.warning("CHAT_ANSWER_SHAPE (send) hook failed (%s: %s) — answer unaffected",
                            type(e).__name__, e)
+        if portfolio_turn.is_portfolio:
+            scan_portfolio_answer(clean_answer, door="send", session_id=session_id)  # log-only
+        # A PORTFOLIO answer carries the legal line EVERY time (owner 2026-12-10), whatever the
+        # intent classifier says; the answer-shape log above keeps the classifier's verdict.
         ai_result["content"], _ = finalize_answer_notes(
-            clean_answer, trade_intent=trade_intent, web_used=web_used,
+            clean_answer, trade_intent=trade_intent or forces_portfolio_disclaimer(ctx_type),
+            web_used=web_used,
             report_as_of=ai_result.get("report_as_of"),
             # An automatic search (the user did not ask) is announced by code, in the caveat.
             web_auto=ai_result.get("web_search_automatic") is True,
@@ -2424,6 +2486,14 @@ async def stream_chat_message(
     if not session.data:
         raise HTTPException(status_code=404, detail="Chat session not found")
 
+    # A portfolio chat: pinned + consent-gated BEFORE the charge (see the send door).
+    portfolio_turn = authorize_portfolio_turn(
+        session.data, request.context_type, request.reference_id,
+        user_id=user["id"], session_id=session_id,
+    )
+    if portfolio_turn.refusal is not None:
+        return _portfolio_refusal_response(portfolio_turn, door="stream")
+
     # Reserve this turn's quota BEFORE the stream starts (pre-flight): authenticated users
     # are charged CHAT_CREDIT_COST credits (→ 402 if broke), guests use the daily-turn
     # budget. Returning a clean JSON error here (not an SSE frame) mirrors the 404s above;
@@ -2456,6 +2526,11 @@ async def stream_chat_message(
         # True only when a stored snapshot is being replayed (reopen) — labels it as
         # a point-in-time copy in the prompt so stale figures aren't answered as live.
         context_is_replayed = not req_ctx and bool(effective_context)
+        if portfolio_turn.is_portfolio:
+            # The SESSION's portfolio and nothing from the phone (see the send door).
+            ctx_type, ref_id = portfolio_turn.context_type, portfolio_turn.reference_id
+            req_ctx = effective_context = None
+            context_is_replayed = False
         session_type = sdata.get("session_type", "NORMAL")
         stock_id = sdata.get("stock_id")
         # "First turn of this session" — the same trigger-maintained counter the auto-title
@@ -2703,6 +2778,11 @@ async def stream_chat_message(
                 prep, warmed = await asyncio.gather(prep_coro, _warm_if_ungrounded())
                 route = {"specialists": ["general"], "mode": "single", "labels": ["General"]}
 
+            if prep.get("portfolio") is True:
+                # A PORTFOLIO turn (v1): one general answer under the portfolio boundary — no
+                # specialist lens, no synthesis (their focus text is not written for it). A route
+                # with no `degraded` key keeps the flagship model (`select_model`).
+                route = {"specialists": ["general"], "mode": "single", "labels": ["General"]}
             # Decided BEFORE the `routing` frame below promises any lenses: the synthesis merge is
             # a tool-less pass over 1,200-char summaries that would strip the publisher/date
             # attributions, and two specialists would each reach for the search. So a turn the
@@ -2808,6 +2888,9 @@ async def stream_chat_message(
                 ).items()
                 if name in allowed
             }
+            if prep.get("portfolio") is True:
+                # No tools on a PORTFOLIO turn (v1): the model reads the holdings block alone.
+                tools, handlers = [], {}
 
             # Start with the deterministic base widget on the FIRST turn only (so an
             # asset-detail chat shows its chart once, under the first answer, where it
@@ -3456,8 +3539,12 @@ async def stream_chat_message(
         # results reached THIS answer (`web_search_used`, the fallback's own verdict after a
         # fallback); a model-written copy is stripped on every turn. One live token carries the
         # whole suffix (legal line + caveat) so the visible reveal matches the stored content.
+        if portfolio_turn.is_portfolio:
+            scan_portfolio_answer(content, door="stream", session_id=session_id)  # log-only
+        # A PORTFOLIO answer carries the legal line EVERY time (see the send door).
         content, _suffix = finalize_answer_notes(
-            content, trade_intent=trade_intent, web_used=web_search_used,
+            content, trade_intent=trade_intent or forces_portfolio_disclaimer(ctx_type),
+            web_used=web_search_used,
             report_as_of=report_as_of,
             # An automatic search (the user did not ask) is announced by code, in the caveat.
             web_auto=web_search_automatic,
@@ -3969,6 +4056,10 @@ async def get_chat_history(
         (session.data or {}).get("context_type") if isinstance(session.data, dict) else None,
         user.get("id") if isinstance(user, dict) else None,
     )
+    # A PORTFOLIO chat keeps its legal line on EVERY replayed answer (it was forced live).
+    portfolio_history = forces_portfolio_disclaimer(
+        (session.data or {}).get("context_type") if isinstance(session.data, dict) else None
+    )
     for row in rows:
         if row.get("role") == "user":
             last_question = row.get("content") or ""
@@ -3977,7 +4068,10 @@ async def get_chat_history(
         stored = row.get("content") or ""
         # `scan_answer` is re-run because the tag was never persisted; a handful of
         # compiled regexes is what keeps replay symmetric with the live decision.
-        keep = is_trade_intent(last_question) or ("advice_directive" in scan_answer(stored))
+        keep = (
+            portfolio_history or is_trade_intent(last_question)
+            or ("advice_directive" in scan_answer(stored))
+        )
         replayed.append(_row_to_message(row, strip_disclaimer=not keep,
                                         drop_web_search_chips=drop_web_chips))
 

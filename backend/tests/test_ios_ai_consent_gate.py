@@ -309,10 +309,19 @@ def test_the_every_chat_and_automatic_search_row_carries_consent_v3():
     assert "In any chat" in view and "can't answer your question" in view, (
         "scan drifted — the consent sheet no longer carries the every-chat / automatic row"
     )
-    assert _current_version() == 3, (
+    # 2026-12-10: consent text 4 keeps this row and adds the portfolio row (asking Cay AI about
+    # one of your portfolios, or for its weekly summary). The server gates portfolio AI on an
+    # `X-AI-Consent-Version` of 4+ (`PORTFOLIO_AI_MIN_CONSENT_VERSION`), so the v3 consents
+    # (which never described a portfolio being sent) must not count for it.
+    assert "one of your portfolios" in view and "weekly summary" in view, (
+        "consent text 4 must carry the portfolio row — without it the bump re-prompts everyone "
+        "for nothing, and the server's v4 gate has no text behind it"
+    )
+    assert _current_version() == 4, (
         f"currentVersion is {_current_version()}: the every-chat + automatic web-search row is "
-        f"consent text 3. Lower and the v2 consents (report chat, explicit ask only) still count "
-        f"for a flow they never described; higher without a new row re-prompts everyone for nothing"
+        f"consent text 3 and the portfolio row is consent text 4. Lower and the v3 consents "
+        f"(which never described a portfolio being sent) still count for portfolio AI; higher "
+        f"without a new row re-prompts everyone for nothing"
     )
 
 

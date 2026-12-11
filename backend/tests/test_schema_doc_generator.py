@@ -673,7 +673,11 @@ def test_every_public_table_is_curated():
 # 2026-11-13: 209's live earnings filing cache (earnings_filing_cache) was applied and re-dumped,
 # so it left the list. Each entry below leaves once the owner has applied its migration and
 # dump_schema.sh has run — the test below fails until then.
-_PENDING_MIGRATION_TABLES: set[str] = set()
+_PENDING_MIGRATION_TABLES: set[str] = {
+    # 2026-12-10: 219 (the weekly AI portfolio digest) — not applied yet.
+    "public.portfolio_digest_cache",
+    "public.portfolio_digest_attempts",
+}
 # 2026-12-08: 218's terms_acceptances (the Terms of Use acceptance record) was applied and
 # re-dumped, so it left the list.
 # 2026-11-27 (later): 216's widget_holdings_grants (the Home Screen widget's Holdings grants)

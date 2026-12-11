@@ -228,6 +228,29 @@ LEARN_AUDIO_UNLOCKED_TIERS = SIGNALS_UNLOCKED_TIERS
 # tests/test_learn_audio_entitlement.py pins that these two are NOT the same object.
 JOURNEY_AUDIO_UNLOCKED_TIERS = frozenset(TIER_ORDER)
 
+# ── The weekly AI portfolio digest: Pro and Max only ────────────────────────────────
+#
+# Owner decision 2026-12-10: "Pro/Max only". A Free account gets a 200 `status: "locked"`
+# with `required_tier` (no credits are charged on any tier — the weekly caps bound the
+# cost instead). Applied by `GET`/`POST /portfolios/{id}/digest` before any read. The
+# feature itself is built switched OFF (`PORTFOLIO_DIGEST_ENABLED`) until counsel approves.
+#
+# Same floor as the other paid surfaces, and deliberately the same frozenset so they
+# cannot drift into "Pro unlocks one, Max another".
+PORTFOLIO_DIGEST_UNLOCKED_TIERS = SIGNALS_UNLOCKED_TIERS
+
+# The first app version that can DRAW the digest card. The shipped MARKETING_VERSION is 1.04
+# (2026-12-10) and has no digest card; the card ships in the NEXT version, 1.05. Below this,
+# `billing.get_plans` withholds the digest's paywall row (a per-request copy), so an app
+# that cannot show the digest is never sold it. FAIL CLOSED (`client_is_at_least`): no
+# `X-App-Version`, an unparseable one or an over-long one gets no row — unlike the theme
+# gate above, which fails open, because withholding a row a newer client could show
+# costs nothing, while selling a feature the caller cannot open is false copy.
+# ⚠️ Owner check: the iOS digest card must ship in exactly this version (or this constant
+# moves with it). A card shipped in 1.04 would only miss its paywall row; a constant
+# lowered to 1.04 would sell the digest on a 1.04 build that has no card.
+PORTFOLIO_DIGEST_MIN_APP_VERSION = "1.05"
+
 
 def normalize_tier(tier: Optional[str]) -> str:
     """Pure: map any incoming tier value onto a known key, defaulting to the least privileged."""
@@ -393,6 +416,20 @@ def journey_audio_unlocked(tier: Optional[str]) -> bool:
     and so re-gating is a single edit to the frozenset.
     """
     return normalize_tier(tier) in JOURNEY_AUDIO_UNLOCKED_TIERS
+
+
+def portfolio_digest_unlocked(tier: Optional[str]) -> bool:
+    """Pure: may this tier generate and read the weekly AI portfolio digest?
+
+    False for Free, for guests (identity dict hardcodes ``"free"``), and for anything
+    unrecognised — the unknown case must fall CLOSED onto the paid surface.
+    """
+    return normalize_tier(tier) in PORTFOLIO_DIGEST_UNLOCKED_TIERS
+
+
+def required_tier_for_portfolio_digest(tier: Optional[str]) -> Optional[str]:
+    """Pure: the plan that unlocks the digest, or None if already unlocked (a floor)."""
+    return None if portfolio_digest_unlocked(tier) else TIER_PRO
 
 
 def required_tier_for_learn_audio(tier: Optional[str]) -> Optional[str]:

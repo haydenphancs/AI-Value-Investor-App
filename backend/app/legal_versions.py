@@ -13,5 +13,13 @@ APPEND the new date — never remove one an app in the field may still send.
 
 from __future__ import annotations
 
-TERMS_VERSIONS: tuple[str, ...] = ("2026-12-08",)
+TERMS_VERSIONS: tuple[str, ...] = (
+    "2026-12-08",
+    # §2/§3: what a Cay AI chat about a portfolio and a portfolio's weekly summary may do (describe
+    # the figures entered, never recommend or assess suitability). Both features ship switched off
+    # (PORTFOLIO_CHAT_ENABLED / PORTFOLIO_DIGEST_ENABLED) until counsel approves. Recording an
+    # acceptance of this version needs no re-accept screen: the app records LegalVersions.terms
+    # only at an explicit sign-in, and builds still sending "2026-12-08" stay accepted.
+    "2026-12-10",
+)
 TERMS_VERSION: str = TERMS_VERSIONS[-1]

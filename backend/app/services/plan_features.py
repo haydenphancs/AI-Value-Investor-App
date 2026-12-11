@@ -70,6 +70,9 @@ KEY_LEARN_TEXT = "learn_text"
 KEY_MARKET_DATA = "market_data"
 KEY_TRACKING_TOOLS = "tracking_tools"
 KEY_PDF_EXPORT = "pdf_export"
+# Emitted ONLY while the caller passes `portfolio_digest_enabled=True` (the feature ships
+# switched off; a paywall row for a feature that never runs would sell nothing).
+KEY_PORTFOLIO_DIGEST = "portfolio_digest"
 
 # ── Accents ──────────────────────────────────────────────────────────────────────────
 #
@@ -348,6 +351,56 @@ def _learn_audio_row(tier: str) -> Dict[str, Any]:
     )
 
 
+def portfolio_digest_cap(value: Any) -> Optional[int]:
+    """The per-account weekly digest cap as the paywall may state it, or None.
+
+    Only a real positive int counts (a bool is an int in Python and is refused). None means
+    the row states the limit without a number, never a wrong one."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return value
+
+
+def _portfolio_digest_row(tier: str, max_per_week: Any = None) -> Dict[str, Any]:
+    """The weekly AI portfolio digest (owner 2026-12-10: "Pro/Max only").
+
+    A lock, like the signals row: `included` is the boolean the digest routes enforce
+    (`entitlements.portfolio_digest_unlocked`). The copy describes, never promises advice —
+    the digest is descriptive by rule (`portfolio_ai_compliance`) — and names what Free
+    KEEPS on the same screen. Emitted only while the feature switch is on (see
+    `features_for_tier`).
+
+    The summary is written only when the user asks for it (`POST /portfolios/{id}/digest`,
+    an explicit tap; nothing is sent on a schedule), and an account gets at most
+    `max_per_week` attempts a week (`claim_portfolio_digest_attempt`; a degraded attempt
+    counts). So the copy says "on request" and states that cap — never "each portfolio every
+    week", which an account with more portfolios than the cap could never get (2026-12-10
+    review). The caller passes the cap (`PORTFOLIO_DIGEST_MAX_PER_USER_WEEK`); this module
+    reads no settings."""
+    unlocked = entitlements.portfolio_digest_unlocked(tier)
+    cap = portfolio_digest_cap(max_per_week)
+    limit = (
+        f"Up to {cap} a week per account." if cap is not None
+        else "A weekly limit per account applies."
+    )
+    detail = (
+        "On request, a short AI write-up of a portfolio's week: where the value sits, its "
+        f"biggest moves, upcoming earnings and Caydex ratings. {limit} "
+        "Descriptive, never advice."
+        if unlocked else
+        "Free keeps the diversification score, upcoming earnings and the quality mix on "
+        "every portfolio. The weekly AI digest is paid."
+    )
+    return _row(
+        KEY_PORTFOLIO_DIGEST,
+        "Weekly AI portfolio digest",
+        detail,
+        "doc.text.magnifyingglass",
+        ACCENT_SIGNALS,
+        included=unlocked,
+    )
+
+
 def _always_rows(tier: str) -> List[Dict[str, Any]]:
     """What every plan includes, Free among them.
 
@@ -418,6 +471,8 @@ def features_for_tier(
     monthly_credits: int,
     report_cost: int,
     chat_cost: int,
+    portfolio_digest_enabled: bool = False,
+    portfolio_digest_max_per_week: Any = None,
 ) -> List[Dict[str, Any]]:
     """Pure: the paywall rows for one plan, with every number read from `entitlements`.
 
@@ -426,6 +481,15 @@ def features_for_tier(
     under a "Platinum" header is a worse failure than rendering none — it would state
     limits the server is not enforcing for that plan. An empty list makes the client fall
     back to its bundled table, which is keyed by a tier it *does* know.
+
+    ``portfolio_digest_enabled`` — the caller passes the feature switch
+    (`settings.PORTFOLIO_DIGEST_ENABLED`); this module reads no settings. False (the default)
+    emits no digest row on any tier, so the paywall never sells a feature that is off. Only
+    ``True`` exactly turns it on.
+
+    ``portfolio_digest_max_per_week`` — the per-account weekly cap the digest row states
+    (`settings.PORTFOLIO_DIGEST_MAX_PER_USER_WEEK`, passed by the caller). Anything but a
+    positive int states the limit without a number (`portfolio_digest_cap`).
     """
     key = entitlements.normalize_tier(tier)
     if key != tier:
@@ -444,5 +508,7 @@ def features_for_tier(
         _whale_tracking_row(key),
         _whale_detail_row(key),
         _learn_audio_row(key),
+        *([_portfolio_digest_row(key, portfolio_digest_max_per_week)]
+          if portfolio_digest_enabled is True else []),
         *_always_rows(key),
     ]

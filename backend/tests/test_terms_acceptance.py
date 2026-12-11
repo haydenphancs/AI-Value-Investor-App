@@ -289,4 +289,251 @@ def test_the_recorder_only_sends_for_the_account_it_belongs_to():
     src = _strip_comments((_IOS / "Core/Services/TermsAcceptanceRecorder.swift").read_text())
     body = _func_body(src, "func flush(for accountId:")
     assert "pending.accountId == accountId" in body
-    assert "TERMS_VERSION_UNKNOWN" in body    # a never-published version is dropped, not retried
+    # An unknown version is KEPT for a bounded time, then dropped (review b2 #13; pinned below).
+    assert "TERMS_VERSION_UNKNOWN" in body
+
+
+# ── An unknown version is kept for a bounded time (review b2 #13) ───────────────────────
+#
+# A build that reaches users before the backend publishing its Terms date gets 422
+# TERMS_VERSION_UNKNOWN. Dropping the acceptance at once lost the legal record for every
+# sign-in in that window; it is now kept for 30 days from when it was queued and sent again
+# only on the existing triggers (a sign-in, a foreground), never from a timer or a loop.
+
+_RECORDER = _IOS / "Core/Services/TermsAcceptanceRecorder.swift"
+_UNKNOWN_BRANCH = 'if case .apiError(let code, _) = AppError.from(error), code == "TERMS_VERSION_UNKNOWN" {'
+_KEEP_SECONDS = 30 * 24 * 60 * 60
+
+
+def _check_unknown_version_is_kept_for_a_bounded_time(src: str) -> None:
+    """`src` is comment-stripped recorder source."""
+    pending = _func_body(src, "private struct Pending: Codable, Equatable")
+    assert re.search(r"\blet queuedAt: Date\?", pending), "the queued payload carries no queued-at date"
+    keys = _func_body(pending, "enum CodingKeys: String, CodingKey")
+    assert re.search(r"case id, accountId, version, surface, queuedAt\b", keys), (
+        "the payload keys moved: an older build's queued payload no longer decodes"
+    )
+    decode = _func_body(pending, "init(from decoder: Decoder) throws")
+    for field in ("id", "accountId", "version", "surface"):
+        assert f"{field} = try c.decode(String.self, forKey: .{field})" in decode, (
+            f"`{field}` is no longer decoded strictly"
+        )
+    lossy = _func_body(decode, "do {")
+    assert "stamp = try c.decodeIfPresent(Date.self, forKey: .queuedAt)" in lossy, (
+        "a payload with no queued-at date (an older build's) no longer decodes"
+    )
+    after_do = decode[decode.index(lossy) + len(lossy):]
+    catch = _func_body(after_do, "catch {")
+    assert "stamp = nil" in catch and "decodeLog.warning(" in catch, (
+        "an unreadable queued-at date must decode as nil, and say so"
+    )
+    assert "queuedAt = stamp" in decode
+
+    note = _func_body(src, "func noteAcceptance(")
+    assert "queuedAt: Date()" in note, "a new acceptance is queued without its date"
+
+    m = re.search(r"static let unknownVersionKeepSeconds: TimeInterval = ([0-9_]+)\s*\n", src)
+    assert m and int(m.group(1).replace("_", "")) == _KEEP_SECONDS, "the keep window is not 30 days"
+    keeps = _func_body(src, "static func keepsUnknownVersion(queuedAt: Date?, now: Date) -> Bool")
+    assert "guard let queuedAt else { return false }" in keeps, "a payload with no date is kept forever"
+    assert "let age: TimeInterval = now.timeIntervalSince(queuedAt)" in keeps
+    assert "guard age.isFinite, age >= -86_400 else { return false }" in keeps, (
+        "a queued date far in the future (a moved clock) would keep the acceptance forever"
+    )
+    assert "return age < unknownVersionKeepSeconds" in keeps
+
+    flush = _func_body(src, "func flush(for accountId:")
+    branch = _func_body(flush, _UNKNOWN_BRANCH)
+    keep_at = "if Self.keepsUnknownVersion(queuedAt: pending.queuedAt, now: Date()) {"
+    kept = _func_body(branch, keep_at)
+    assert "removeIfStill(" not in kept, "a fresh unknown-version acceptance is dropped at once"
+    assert "log.error(" in kept, "keeping an unknown-version acceptance must be logged loudly"
+    after_keep = branch[branch.index(kept) + len(kept):]
+    dropped = _func_body(after_keep, "else {")
+    assert "removeIfStill(pending)" in dropped and "log.error(" in dropped, (
+        "an expired unknown-version acceptance is never dropped (or silently)"
+    )
+    assert branch.count("removeIfStill(") == 1
+    assert re.search(r"\breturn\b", branch[branch.index(dropped) + len(dropped):]), (
+        "the unknown-version branch falls through to the generic retry log"
+    )
+
+    # Never a tight loop: no timer, sleep or loop anywhere in the recorder, and `flush` is
+    # started only by `noteAcceptance` here (the foreground observer lives in AppState).
+    for token in ("Task.sleep", "Timer", "asyncAfter", "while ", "repeat {"):
+        assert token not in src, f"the recorder retries on its own ({token})"
+    assert "flush(for:" not in flush[1:], "flush re-runs itself"
+    assert src.count("flush(for: ") == 1 and "flush(for: accountId)" in note
+
+
+def test_an_unknown_version_is_kept_for_a_bounded_time_then_dropped():
+    _check_unknown_version_is_kept_for_a_bounded_time(_strip_comments(_RECORDER.read_text(encoding="utf-8")))
+
+
+_UNKNOWN_MUTATIONS = [
+    # (label, old, new) — applied to the RAW source, then comment-stripped like the real check.
+    ("dropped-at-once",
+     "                if Self.keepsUnknownVersion(queuedAt: pending.queuedAt, now: Date()) {\n",
+     "                if Self.keepsUnknownVersion(queuedAt: pending.queuedAt, now: Date()) {\n"
+     "                    removeIfStill(pending)\n"),
+    ("never-dropped",
+     "                    removeIfStill(pending)\n                    log.error(\"terms acceptance refused: version",
+     "                    log.error(\"terms acceptance refused: version"),
+    ("kept-silently",
+     "log.error(\"terms acceptance refused: version \\(pending.version, privacy: .public) unknown to the server; kept",
+     "log.debug(\"terms acceptance refused: version \\(pending.version, privacy: .public) unknown to the server; kept"),
+    ("no-date-kept-forever", "guard let queuedAt else { return false }", "guard let queuedAt else { return true }"),
+    ("future-date-kept-forever", "guard age.isFinite, age >= -86_400 else { return false }",
+     "guard age.isFinite else { return false }"),
+    ("window-90-days", "TimeInterval = 2_592_000", "TimeInterval = 7_776_000"),
+    ("unbounded", "return age < unknownVersionKeepSeconds", "return true"),
+    ("old-payload-unreadable", "stamp = try c.decodeIfPresent(Date.self, forKey: .queuedAt)",
+     "stamp = try c.decode(Date.self, forKey: .queuedAt)"),
+    ("key-renamed", "case id, accountId, version, surface, queuedAt", "case id, accountId = \"account_id\", version, surface, queuedAt"),
+    ("not-stamped", "            queuedAt: Date()\n", "            queuedAt: nil\n"),
+    ("retry-loop", "        Task { await self.flush(for: accountId) }\n",
+     "        Task { while true { await self.flush(for: accountId); try? await Task.sleep(nanoseconds: 1_000_000_000) } }\n"),
+    ("revert-kept-as-trailing-comment",
+     "                if Self.keepsUnknownVersion(queuedAt: pending.queuedAt, now: Date()) {\n",
+     "                if Self.keepsUnknownVersion(queuedAt: pending.queuedAt, now: Date()) {\n"
+     "                    removeIfStill(pending) // was: kept\n"),
+]
+
+
+@pytest.mark.parametrize("label, old, new", _UNKNOWN_MUTATIONS, ids=[m[0] for m in _UNKNOWN_MUTATIONS])
+def test_the_unknown_version_guard_fails_on_its_mutation(label, old, new):
+    raw = _RECORDER.read_text(encoding="utf-8")
+    assert raw.count(old) == 1, f"[{label}] the mutation anchor moved: update the mutation, not the guard"
+    _check_unknown_version_is_kept_for_a_bounded_time(_strip_comments(raw))
+    with pytest.raises(AssertionError):
+        _check_unknown_version_is_kept_for_a_bounded_time(_strip_comments(raw.replace(old, new, 1)))
+
+
+# ── A Terms bump (2026-12-10) never forces a re-accept ──────────────────────────────────
+#
+# Owner 2026-12-08: no re-accept screen. A new Terms date is APPENDED to TERMS_VERSIONS, so a
+# build in the field that still sends an older published date keeps recording it (the truth: it
+# shows that build's bundled Terms), and nothing in the app or the backend compares a user's
+# accepted version with the current one to gate a screen or a route.
+
+@pytest.mark.parametrize("version", TERMS_VERSIONS)
+def test_every_published_version_is_still_recorded(client, monkeypatch, version):
+    fake = _FakeSupabase()
+    monkeypatch.setattr(svc, "get_supabase", lambda: fake)
+    _as(f"u-{version}")
+    r = client.post(_ROUTE, json={"terms_version": version, "surface": "sign_in"})
+    assert r.status_code == 200, r.text
+    assert r.json()["terms_version"] == version
+    (row,) = fake.rows
+    assert row["terms_version"] == version
+
+
+def test_the_previous_terms_version_stays_published():
+    """The 2026-12-08 Terms shipped with builds that send "2026-12-08"; removing it would turn every
+    one of their sign-ins into a TERMS_VERSION_UNKNOWN."""
+    assert "2026-12-08" in TERMS_VERSIONS
+    assert len(TERMS_VERSIONS) >= 2
+
+
+def _swift_files_naming(token: str) -> list:
+    root = _BACKEND.parent / "frontend" / "ios"
+    hits = []
+    for path in sorted(root.rglob("*.swift")):
+        if "/build/" in str(path) or "DerivedData" in str(path):
+            continue
+        if token in _strip_comments(path.read_text(encoding="utf-8", errors="replace")):
+            hits.append(path.relative_to(root).as_posix())
+    return hits
+
+
+def test_a_terms_bump_never_gates_the_app_behind_a_re_accept_screen():
+    """`LegalVersions` is read in exactly one place, the recorder that sends it after an explicit
+    sign-in. A second reader (a screen comparing a stored acceptance with the current date) is the
+    re-accept gate the owner declined; adding one needs that decision first."""
+    assert _swift_files_naming("LegalVersions") == ["ios/Core/Services/TermsAcceptanceRecorder.swift"]
+    src = _strip_comments((_IOS / "Core/Services/TermsAcceptanceRecorder.swift").read_text())
+    uses = [m.start() for m in re.finditer(r"\bLegalVersions\.terms\b", src)]
+    assert len(uses) == 1, "LegalVersions.terms is read somewhere besides noteAcceptance"
+    assert uses[0] > src.index("func noteAcceptance(")
+
+
+_TERMS_NAMES = ("TERMS_VERSION", "TERMS_VERSIONS")
+
+
+def _reads_terms_versions(tree) -> bool:
+    """True when a module can reach the published Terms versions by ANY spelling: a bare name
+    (`from app.legal_versions import TERMS_VERSION`), an attribute (`legal_versions.TERMS_VERSION`,
+    `app.legal_versions.TERMS_VERSIONS`), or any import of the module itself (`from app import
+    legal_versions`, `import app.legal_versions as lv`, a relative import, or its dotted name as
+    a string for `importlib`). A bare-name scan alone missed the attribute form (skeptic
+    2026-12-10)."""
+    import ast as _ast
+
+    for n in _ast.walk(tree):
+        if isinstance(n, _ast.Name) and n.id in _TERMS_NAMES:
+            return True
+        if isinstance(n, _ast.Attribute) and n.attr in _TERMS_NAMES:
+            return True
+        if isinstance(n, _ast.ImportFrom):
+            module = n.module or ""
+            if module == "legal_versions" or module.endswith(".legal_versions"):
+                return True
+            if any(a.name == "legal_versions" for a in n.names):
+                return True
+        if isinstance(n, _ast.Import) and any(
+            a.name == "legal_versions" or a.name.endswith(".legal_versions") for a in n.names
+        ):
+            return True
+        if isinstance(n, _ast.Constant) and n.value == "app.legal_versions":
+            return True
+    return False
+
+
+def test_the_terms_version_reader_scan_sees_every_spelling():
+    """Guard against the guard: each spelling below is a reader, and a module that only mentions
+    the name in a comment or a longer identifier is not."""
+    import ast as _ast
+
+    readers = [
+        "from app.legal_versions import TERMS_VERSION\n",
+        "from app import legal_versions\nx = legal_versions.TERMS_VERSION\n",
+        "import app.legal_versions as lv\n",
+        "import app\nx = app.legal_versions.TERMS_VERSIONS\n",
+        "from ..legal_versions import TERMS_VERSIONS\n",
+        "from .. import legal_versions\n",
+        "import importlib\nm = importlib.import_module('app.legal_versions')\n",
+        "def f(mod):\n    return mod.TERMS_VERSIONS\n",
+    ]
+    for src in readers:
+        assert _reads_terms_versions(_ast.parse(src)), src
+    clean = [
+        "# TERMS_VERSION is read only by users.py\nx = 1\n",
+        "TERMS_VERSION_UNKNOWN = 'TERMS_VERSION_UNKNOWN'\n",
+        "from app.api.error_response import ErrorCode\nc = ErrorCode.TERMS_VERSION_UNKNOWN\n",
+    ]
+    for src in clean:
+        assert not _reads_terms_versions(_ast.parse(src)), src
+
+
+def test_the_backend_reads_the_terms_versions_only_to_validate_a_recorded_acceptance():
+    import ast as _ast
+
+    readers = []
+    scanned = 0
+    for path in sorted((_BACKEND / "app").rglob("*.py")):
+        if path.name == "legal_versions.py":
+            continue
+        scanned += 1
+        if _reads_terms_versions(_ast.parse(path.read_text(encoding="utf-8"))):
+            readers.append(path.relative_to(_BACKEND).as_posix())
+    assert scanned > 200, f"scanned only {scanned} app modules"
+    assert readers == ["app/api/v1/endpoints/users.py"], readers
+    from app.api.v1.endpoints import users
+    import inspect
+
+    module_src = inspect.getsource(users)
+    route_src = inspect.getsource(users.record_terms_acceptance)
+    for name in ("TERMS_VERSIONS", "TERMS_VERSION"):
+        outside = module_src.replace(route_src, "").replace(
+            "from app.legal_versions import TERMS_VERSION, TERMS_VERSIONS", "")
+        assert not re.search(rf"\b{name}\b", outside), f"{name} is read outside the acceptance route"

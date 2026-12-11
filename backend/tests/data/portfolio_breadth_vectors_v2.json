@@ -1,0 +1,2807 @@
+{
+ "scoring_version": 2,
+ "about": "Portfolio breadth v2 replay vectors (backend/app/services/portfolio_breadth.py). Each input is either direct rows (ticker, value, group | excluded; no group = unknown) or look-through exposures (shares) plus the largest entered holding. Integers must match exactly; effective_* to 1e-9 relative; strings byte for byte. Regenerate only with the Python module, never by hand.",
+ "constants": {
+  "target_effective_holdings": 20.0,
+  "target_effective_sectors": 6.0,
+  "quality_scale": 1000000,
+  "position_budget": 60,
+  "sector_budget": 40,
+  "position_budget_alone": 100,
+  "message_bands": [
+   [
+    85,
+    "Excellent diversification"
+   ],
+   [
+    70,
+    "Well diversified"
+   ],
+   [
+    55,
+    "Moderately diversified"
+   ],
+   [
+    40,
+    "Somewhat concentrated"
+   ]
+  ],
+  "message_floor": "Highly concentrated",
+  "zone_bands": [
+   [
+    70,
+    "green"
+   ],
+   [
+    40,
+    "yellow"
+   ]
+  ],
+  "zone_floor": "red",
+  "position_label": "Holdings Spread",
+  "sector_label": "Sector Spread"
+ },
+ "vectors": [
+  {
+   "name": "golden: AAPL+JPM equal",
+   "input": {
+    "rows": [
+     {
+      "ticker": "AAPL",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "JPM",
+      "value": 1.0,
+      "group": "Financial Services"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 2.0,
+    "effective_sectors": 2.0,
+    "position_quality_micro": 231378,
+    "sector_quality_micro": 386853,
+    "position_points": 14,
+    "position_max": 60,
+    "sector_points": 15,
+    "sector_max": 40,
+    "score": 29,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "red",
+    "sector_count": 2,
+    "position_detail": "Largest: AAPL 50% · weighted like 2 equal-size holdings",
+    "sector_detail": "Financial Services holds 50% of value · 2 sectors"
+   }
+  },
+  {
+   "name": "golden: + XOM 1%",
+   "input": {
+    "rows": [
+     {
+      "ticker": "AAPL",
+      "value": 49.5,
+      "group": "Technology"
+     },
+     {
+      "ticker": "JPM",
+      "value": 49.5,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "XOM",
+      "value": 1.0,
+      "group": "Energy"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 2.040191778027135,
+    "effective_sectors": 2.040191778027135,
+    "position_quality_micro": 238020,
+    "sector_quality_micro": 397957,
+    "position_points": 14,
+    "position_max": 60,
+    "sector_points": 16,
+    "sector_max": 40,
+    "score": 30,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "yellow",
+    "sector_count": 3,
+    "position_detail": "Largest: AAPL 50% · weighted like 2 equal-size holdings",
+    "sector_detail": "Financial Services holds 50% of value · 3 sectors"
+   }
+  },
+  {
+   "name": "golden: 3 equal / 3 sectors",
+   "input": {
+    "rows": [
+     {
+      "ticker": "T00",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T01",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "T02",
+      "value": 1.0,
+      "group": "Energy"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 3.0,
+    "effective_sectors": 3.0,
+    "position_quality_micro": 366726,
+    "sector_quality_micro": 613147,
+    "position_points": 22,
+    "position_max": 60,
+    "sector_points": 25,
+    "sector_max": 40,
+    "score": 47,
+    "message": "Somewhat concentrated",
+    "zone": "yellow",
+    "position_zone": "red",
+    "sector_zone": "yellow",
+    "sector_count": 3,
+    "position_detail": "Largest: T00 33% · weighted like 3 equal-size holdings",
+    "sector_detail": "Energy holds 33% of value · 3 sectors"
+   }
+  },
+  {
+   "name": "golden: 5 equal / 1 sector",
+   "input": {
+    "rows": [
+     {
+      "ticker": "T00",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T01",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T02",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T03",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T04",
+      "value": 1.0,
+      "group": "Technology"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 4.999999999999999,
+    "effective_sectors": 1.0,
+    "position_quality_micro": 537244,
+    "sector_quality_micro": 0,
+    "position_points": 32,
+    "position_max": 60,
+    "sector_points": 0,
+    "sector_max": 40,
+    "score": 32,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "yellow",
+    "sector_zone": "red",
+    "sector_count": 1,
+    "position_detail": "Largest: T00 20% · weighted like 5 equal-size holdings",
+    "sector_detail": "All of the value is in Technology"
+   }
+  },
+  {
+   "name": "golden: 5 equal / 5 sectors",
+   "input": {
+    "rows": [
+     {
+      "ticker": "T00",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T01",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "T02",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "T03",
+      "value": 1.0,
+      "group": "Healthcare"
+     },
+     {
+      "ticker": "T04",
+      "value": 1.0,
+      "group": "Industrials"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 4.999999999999999,
+    "effective_sectors": 4.999999999999999,
+    "position_quality_micro": 537244,
+    "sector_quality_micro": 898244,
+    "position_points": 32,
+    "position_max": 60,
+    "sector_points": 36,
+    "sector_max": 40,
+    "score": 68,
+    "message": "Moderately diversified",
+    "zone": "yellow",
+    "position_zone": "yellow",
+    "sector_zone": "green",
+    "sector_count": 5,
+    "position_detail": "Largest: T00 20% · weighted like 5 equal-size holdings",
+    "sector_detail": "Energy holds 20% of value · 5 sectors"
+   }
+  },
+  {
+   "name": "golden: 10 equal / 1 sector",
+   "input": {
+    "rows": [
+     {
+      "ticker": "T00",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T01",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T02",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T03",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T04",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T05",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T06",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T07",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T08",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T09",
+      "value": 1.0,
+      "group": "Technology"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 9.999999999999995,
+    "effective_sectors": 1.0,
+    "position_quality_micro": 768622,
+    "sector_quality_micro": 0,
+    "position_points": 46,
+    "position_max": 60,
+    "sector_points": 0,
+    "sector_max": 40,
+    "score": 46,
+    "message": "Somewhat concentrated",
+    "zone": "yellow",
+    "position_zone": "green",
+    "sector_zone": "red",
+    "sector_count": 1,
+    "position_detail": "Largest: T00 10% · weighted like 10 equal-size holdings",
+    "sector_detail": "All of the value is in Technology"
+   }
+  },
+  {
+   "name": "golden: 10 equal / 6 sectors 2/2/2/2/1/1",
+   "input": {
+    "rows": [
+     {
+      "ticker": "T00",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T01",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T02",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "T03",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "T04",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "T05",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "T06",
+      "value": 1.0,
+      "group": "Healthcare"
+     },
+     {
+      "ticker": "T07",
+      "value": 1.0,
+      "group": "Healthcare"
+     },
+     {
+      "ticker": "T08",
+      "value": 1.0,
+      "group": "Industrials"
+     },
+     {
+      "ticker": "T09",
+      "value": 1.0,
+      "group": "Utilities"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 9.999999999999995,
+    "effective_sectors": 5.5555555555555545,
+    "position_quality_micro": 768622,
+    "sector_quality_micro": 957047,
+    "position_points": 46,
+    "position_max": 60,
+    "sector_points": 38,
+    "sector_max": 40,
+    "score": 84,
+    "message": "Well diversified",
+    "zone": "green",
+    "position_zone": "green",
+    "sector_zone": "green",
+    "sector_count": 6,
+    "position_detail": "Largest: T00 10% · weighted like 10 equal-size holdings",
+    "sector_detail": "Energy holds 20% of value · 6 sectors"
+   }
+  },
+  {
+   "name": "golden: 10 equal / 6 sectors 5/1/1/1/1/1",
+   "input": {
+    "rows": [
+     {
+      "ticker": "T00",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T01",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T02",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T03",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T04",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T05",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "T06",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "T07",
+      "value": 1.0,
+      "group": "Healthcare"
+     },
+     {
+      "ticker": "T08",
+      "value": 1.0,
+      "group": "Industrials"
+     },
+     {
+      "ticker": "T09",
+      "value": 1.0,
+      "group": "Utilities"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 9.999999999999995,
+    "effective_sectors": 3.3333333333333335,
+    "position_quality_micro": 768622,
+    "sector_quality_micro": 671950,
+    "position_points": 46,
+    "position_max": 60,
+    "sector_points": 27,
+    "sector_max": 40,
+    "score": 73,
+    "message": "Well diversified",
+    "zone": "green",
+    "position_zone": "green",
+    "sector_zone": "yellow",
+    "sector_count": 6,
+    "position_detail": "Largest: T00 10% · weighted like 10 equal-size holdings",
+    "sector_detail": "Technology holds 50% of value · 6 sectors"
+   }
+  },
+  {
+   "name": "golden: 15 equal / 6 sectors 3/3/3/2/2/2",
+   "input": {
+    "rows": [
+     {
+      "ticker": "T00",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T01",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T02",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T03",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "T04",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "T05",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "T06",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "T07",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "T08",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "T09",
+      "value": 1.0,
+      "group": "Healthcare"
+     },
+     {
+      "ticker": "T10",
+      "value": 1.0,
+      "group": "Healthcare"
+     },
+     {
+      "ticker": "T11",
+      "value": 1.0,
+      "group": "Industrials"
+     },
+     {
+      "ticker": "T12",
+      "value": 1.0,
+      "group": "Industrials"
+     },
+     {
+      "ticker": "T13",
+      "value": 1.0,
+      "group": "Utilities"
+     },
+     {
+      "ticker": "T14",
+      "value": 1.0,
+      "group": "Utilities"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 14.999999999999995,
+    "effective_sectors": 5.769230769230768,
+    "position_quality_micro": 903969,
+    "sector_quality_micro": 978111,
+    "position_points": 54,
+    "position_max": 60,
+    "sector_points": 39,
+    "sector_max": 40,
+    "score": 93,
+    "message": "Excellent diversification",
+    "zone": "green",
+    "position_zone": "green",
+    "sector_zone": "green",
+    "sector_count": 6,
+    "position_detail": "Largest: T00 7% · weighted like 15 equal-size holdings",
+    "sector_detail": "Energy holds 20% of value · 6 sectors"
+   }
+  },
+  {
+   "name": "golden: 20 equal / 6 sectors 4/4/3/3/3/3",
+   "input": {
+    "rows": [
+     {
+      "ticker": "T00",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T01",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T02",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T03",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T04",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "T05",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "T06",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "T07",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "T08",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "T09",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "T10",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "T11",
+      "value": 1.0,
+      "group": "Healthcare"
+     },
+     {
+      "ticker": "T12",
+      "value": 1.0,
+      "group": "Healthcare"
+     },
+     {
+      "ticker": "T13",
+      "value": 1.0,
+      "group": "Healthcare"
+     },
+     {
+      "ticker": "T14",
+      "value": 1.0,
+      "group": "Industrials"
+     },
+     {
+      "ticker": "T15",
+      "value": 1.0,
+      "group": "Industrials"
+     },
+     {
+      "ticker": "T16",
+      "value": 1.0,
+      "group": "Industrials"
+     },
+     {
+      "ticker": "T17",
+      "value": 1.0,
+      "group": "Utilities"
+     },
+     {
+      "ticker": "T18",
+      "value": 1.0,
+      "group": "Utilities"
+     },
+     {
+      "ticker": "T19",
+      "value": 1.0,
+      "group": "Utilities"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 20.0,
+    "effective_sectors": 5.882352941176469,
+    "position_quality_micro": 1000000,
+    "sector_quality_micro": 988948,
+    "position_points": 60,
+    "position_max": 60,
+    "sector_points": 40,
+    "sector_max": 40,
+    "score": 100,
+    "message": "Excellent diversification",
+    "zone": "green",
+    "position_zone": "green",
+    "sector_zone": "green",
+    "sector_count": 6,
+    "position_detail": "Largest: T00 5% · weighted like 20 equal-size holdings",
+    "sector_detail": "Financial Services holds 20% of value · 6 sectors"
+   }
+  },
+  {
+   "name": "golden: 20 equal / 1 sector",
+   "input": {
+    "rows": [
+     {
+      "ticker": "T00",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T01",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T02",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T03",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T04",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T05",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T06",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T07",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T08",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T09",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T10",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T11",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T12",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T13",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T14",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T15",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T16",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T17",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T18",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T19",
+      "value": 1.0,
+      "group": "Technology"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 20.0,
+    "effective_sectors": 1.0,
+    "position_quality_micro": 1000000,
+    "sector_quality_micro": 0,
+    "position_points": 60,
+    "position_max": 60,
+    "sector_points": 0,
+    "sector_max": 40,
+    "score": 60,
+    "message": "Moderately diversified",
+    "zone": "yellow",
+    "position_zone": "green",
+    "sector_zone": "red",
+    "sector_count": 1,
+    "position_detail": "Largest: T00 5% · weighted like 20 equal-size holdings",
+    "sector_detail": "All of the value is in Technology"
+   }
+  },
+  {
+   "name": "golden: BTC/ETH/SOL 60/30/10",
+   "input": {
+    "rows": [
+     {
+      "ticker": "BTCUSD",
+      "value": 60.0,
+      "group": "Crypto"
+     },
+     {
+      "ticker": "ETHUSD",
+      "value": 30.0,
+      "group": "Crypto"
+     },
+     {
+      "ticker": "SOLUSD",
+      "value": 10.0,
+      "group": "Crypto"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 2.173913043478261,
+    "effective_sectors": 1.0,
+    "position_quality_micro": 259212,
+    "sector_quality_micro": 0,
+    "position_points": 16,
+    "position_max": 60,
+    "sector_points": 0,
+    "sector_max": 40,
+    "score": 16,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "red",
+    "sector_count": 1,
+    "position_detail": "Largest: BTCUSD 60% · weighted like 2.2 equal-size holdings",
+    "sector_detail": "All of the value is in Crypto"
+   }
+  },
+  {
+   "name": "golden: $1k/$3k/$6k tech",
+   "input": {
+    "rows": [
+     {
+      "ticker": "A",
+      "value": 1000.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "B",
+      "value": 3000.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "C",
+      "value": 6000.0,
+      "group": "Technology"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 2.173913043478261,
+    "effective_sectors": 1.0,
+    "position_quality_micro": 259212,
+    "sector_quality_micro": 0,
+    "position_points": 16,
+    "position_max": 60,
+    "sector_points": 0,
+    "sector_max": 40,
+    "score": 16,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "red",
+    "sector_count": 1,
+    "position_detail": "Largest: C 60% · weighted like 2.2 equal-size holdings",
+    "sector_detail": "All of the value is in Technology"
+   }
+  },
+  {
+   "name": "golden: ^GSPC + GCUSD + AAPL",
+   "input": {
+    "rows": [
+     {
+      "ticker": "^GSPC",
+      "value": 1.0
+     },
+     {
+      "ticker": "GCUSD",
+      "value": 1.0
+     },
+     {
+      "ticker": "AAPL",
+      "value": 1.0,
+      "group": "Technology"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 3.0,
+    "effective_sectors": 1.0,
+    "position_quality_micro": 366726,
+    "sector_quality_micro": 0,
+    "position_points": 22,
+    "position_max": 60,
+    "sector_points": 0,
+    "sector_max": 40,
+    "score": 22,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "red",
+    "sector_count": 1,
+    "position_detail": "Largest: AAPL 33% · weighted like 3 equal-size holdings",
+    "sector_detail": "Technology holds 33% of value · sector unknown for 67%"
+   }
+  },
+  {
+   "name": "golden: VOO 90 + AAPL 10, no look-through",
+   "input": {
+    "rows": [
+     {
+      "ticker": "VOO",
+      "value": 90.0
+     },
+     {
+      "ticker": "AAPL",
+      "value": 10.0,
+      "group": "Technology"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 1.2195121951219512,
+    "effective_sectors": 1.0,
+    "position_quality_micro": 66245,
+    "sector_quality_micro": 0,
+    "position_points": 4,
+    "position_max": 60,
+    "sector_points": 0,
+    "sector_max": 40,
+    "score": 4,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "red",
+    "sector_count": 1,
+    "position_detail": "Largest: VOO 90% · weighted like 1.2 equal-size holdings",
+    "sector_detail": "Technology holds 10% of value · sector unknown for 90%"
+   }
+  },
+  {
+   "name": "golden: NVDA 60 + DOGE 40",
+   "input": {
+    "rows": [
+     {
+      "ticker": "NVDA",
+      "value": 60.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "DOGEUSD",
+      "value": 40.0,
+      "group": "Crypto"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 1.923076923076923,
+    "effective_sectors": 1.923076923076923,
+    "position_quality_micro": 218286,
+    "sector_quality_micro": 364963,
+    "position_points": 13,
+    "position_max": 60,
+    "sector_points": 15,
+    "sector_max": 40,
+    "score": 28,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "red",
+    "sector_count": 2,
+    "position_detail": "Largest: NVDA 60% · weighted like 1.9 equal-size holdings",
+    "sector_detail": "Technology holds 60% of value · 2 groups"
+   }
+  },
+  {
+   "name": "golden: AAPL 50 + JPM 25 + unknown 25",
+   "input": {
+    "rows": [
+     {
+      "ticker": "AAPL",
+      "value": 50.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "JPM",
+      "value": 25.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "X",
+      "value": 25.0
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 2.6666666666666665,
+    "effective_sectors": 1.6,
+    "position_quality_micro": 327409,
+    "sector_quality_micro": 262314,
+    "position_points": 20,
+    "position_max": 60,
+    "sector_points": 10,
+    "sector_max": 40,
+    "score": 30,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "red",
+    "sector_count": 2,
+    "position_detail": "Largest: AAPL 50% · weighted like 2.7 equal-size holdings",
+    "sector_detail": "Technology holds 50% of value · 2 sectors · sector unknown for 25%"
+   }
+  },
+  {
+   "name": "pinned: 6 equal in 5 sectors (70)",
+   "input": {
+    "rows": [
+     {
+      "ticker": "AAPL",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "MSFT",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "JPM",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "JNJ",
+      "value": 1.0,
+      "group": "Healthcare"
+     },
+     {
+      "ticker": "XOM",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "CAT",
+      "value": 1.0,
+      "group": "Industrials"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 5.999999999999998,
+    "effective_sectors": 4.5,
+    "position_quality_micro": 598104,
+    "sector_quality_micro": 839442,
+    "position_points": 36,
+    "position_max": 60,
+    "sector_points": 34,
+    "sector_max": 40,
+    "score": 70,
+    "message": "Well diversified",
+    "zone": "green",
+    "position_zone": "yellow",
+    "sector_zone": "green",
+    "sector_count": 5,
+    "position_detail": "Largest: AAPL 17% · weighted like 6 equal-size holdings",
+    "sector_detail": "Technology holds 33% of value · 5 sectors"
+   }
+  },
+  {
+   "name": "pinned: + NVDA Technology (69)",
+   "input": {
+    "rows": [
+     {
+      "ticker": "AAPL",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "MSFT",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "JPM",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "JNJ",
+      "value": 1.0,
+      "group": "Healthcare"
+     },
+     {
+      "ticker": "XOM",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "CAT",
+      "value": 1.0,
+      "group": "Industrials"
+     },
+     {
+      "ticker": "NVDA",
+      "value": 1.0,
+      "group": "Technology"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 6.999999999999997,
+    "effective_sectors": 3.7692307692307696,
+    "position_quality_micro": 649561,
+    "sector_quality_micro": 740541,
+    "position_points": 39,
+    "position_max": 60,
+    "sector_points": 30,
+    "sector_max": 40,
+    "score": 69,
+    "message": "Moderately diversified",
+    "zone": "yellow",
+    "position_zone": "yellow",
+    "sector_zone": "green",
+    "sector_count": 5,
+    "position_detail": "Largest: AAPL 14% · weighted like 7 equal-size holdings",
+    "sector_detail": "Technology holds 43% of value · 5 sectors"
+   }
+  },
+  {
+   "name": "pinned: 40/20/15 (40)",
+   "input": {
+    "rows": [
+     {
+      "ticker": "AAPL",
+      "value": 40.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "JPM",
+      "value": 20.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "XOM",
+      "value": 15.0,
+      "group": "Energy"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 2.5280898876404496,
+    "effective_sectors": 2.5280898876404496,
+    "position_quality_micro": 309595,
+    "sector_quality_micro": 517628,
+    "position_points": 19,
+    "position_max": 60,
+    "sector_points": 21,
+    "sector_max": 40,
+    "score": 40,
+    "message": "Somewhat concentrated",
+    "zone": "yellow",
+    "position_zone": "red",
+    "sector_zone": "yellow",
+    "sector_count": 3,
+    "position_detail": "Largest: AAPL 53% · weighted like 2.5 equal-size holdings",
+    "sector_detail": "Technology holds 53% of value · 3 sectors"
+   }
+  },
+  {
+   "name": "pinned: + MSFT $1 same sector (39)",
+   "input": {
+    "rows": [
+     {
+      "ticker": "AAPL",
+      "value": 40.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "JPM",
+      "value": 20.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "XOM",
+      "value": 15.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "MSFT",
+      "value": 1.0,
+      "group": "Technology"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 2.5947888589398027,
+    "effective_sectors": 2.5047701647875105,
+    "position_quality_micro": 318288,
+    "sector_quality_micro": 512455,
+    "position_points": 19,
+    "position_max": 60,
+    "sector_points": 20,
+    "sector_max": 40,
+    "score": 39,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "yellow",
+    "sector_count": 3,
+    "position_detail": "Largest: AAPL 53% · weighted like 2.6 equal-size holdings",
+    "sector_detail": "Technology holds 54% of value · 3 sectors"
+   }
+  },
+  {
+   "name": "pinned: + ^GSPC $1 unknown (39)",
+   "input": {
+    "rows": [
+     {
+      "ticker": "AAPL",
+      "value": 40.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "JPM",
+      "value": 20.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "XOM",
+      "value": 15.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "^GSPC",
+      "value": 1.0
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 2.5947888589398027,
+    "effective_sectors": 2.5047701647875105,
+    "position_quality_micro": 318288,
+    "sector_quality_micro": 512455,
+    "position_points": 19,
+    "position_max": 60,
+    "sector_points": 20,
+    "sector_max": 40,
+    "score": 39,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "yellow",
+    "sector_count": 3,
+    "position_detail": "Largest: AAPL 53% · weighted like 2.6 equal-size holdings",
+    "sector_detail": "Technology holds 53% of value · 3 sectors · sector unknown for 1%"
+   }
+  },
+  {
+   "name": "fold: 4 equal all unknown",
+   "input": {
+    "rows": [
+     {
+      "ticker": "T00",
+      "value": 1.0
+     },
+     {
+      "ticker": "T01",
+      "value": 1.0
+     },
+     {
+      "ticker": "T02",
+      "value": 1.0
+     },
+     {
+      "ticker": "T03",
+      "value": 1.0
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 4.0,
+    "effective_sectors": null,
+    "position_quality_micro": 462756,
+    "sector_quality_micro": null,
+    "position_points": 46,
+    "position_max": 100,
+    "sector_points": null,
+    "sector_max": null,
+    "score": 46,
+    "message": "Somewhat concentrated",
+    "zone": "yellow",
+    "position_zone": "yellow",
+    "sector_zone": null,
+    "sector_count": 0,
+    "position_detail": "Largest: T00 25% · weighted like 4 equal-size holdings",
+    "sector_detail": null
+   }
+  },
+  {
+   "name": "fold: 2 unknown unequal",
+   "input": {
+    "rows": [
+     {
+      "ticker": "X",
+      "value": 3.0
+     },
+     {
+      "ticker": "Y",
+      "value": 1.0
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 1.6,
+    "effective_sectors": null,
+    "position_quality_micro": 156891,
+    "sector_quality_micro": null,
+    "position_points": 16,
+    "position_max": 100,
+    "sector_points": null,
+    "sector_max": null,
+    "score": 16,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": null,
+    "sector_count": 0,
+    "position_detail": "Largest: X 75% · weighted like 1.6 equal-size holdings",
+    "sector_detail": null
+   }
+  },
+  {
+   "name": "fold: 1 known + 3 unknown",
+   "input": {
+    "rows": [
+     {
+      "ticker": "T00",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T01",
+      "value": 1.0
+     },
+     {
+      "ticker": "T02",
+      "value": 1.0
+     },
+     {
+      "ticker": "T03",
+      "value": 1.0
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 4.0,
+    "effective_sectors": 1.0,
+    "position_quality_micro": 462756,
+    "sector_quality_micro": 0,
+    "position_points": 28,
+    "position_max": 60,
+    "sector_points": 0,
+    "sector_max": 40,
+    "score": 28,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "yellow",
+    "sector_zone": "red",
+    "sector_count": 1,
+    "position_detail": "Largest: T00 25% · weighted like 4 equal-size holdings",
+    "sector_detail": "Technology holds 25% of value · sector unknown for 75%"
+   }
+  },
+  {
+   "name": "excluded: AAPL + JPM + bond fund 30%",
+   "input": {
+    "rows": [
+     {
+      "ticker": "AAPL",
+      "value": 35.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "JPM",
+      "value": 35.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "BND",
+      "value": 30.0,
+      "excluded": "Bonds"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 2.985074626865671,
+    "effective_sectors": 2.0,
+    "position_quality_micro": 365061,
+    "sector_quality_micro": 386853,
+    "position_points": 22,
+    "position_max": 60,
+    "sector_points": 15,
+    "sector_max": 40,
+    "score": 37,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "red",
+    "sector_count": 2,
+    "position_detail": "Largest: AAPL 35% · weighted like 3 equal-size holdings",
+    "sector_detail": "Financial Services holds 35% of value · 2 sectors · Bonds 30% not counted"
+   }
+  },
+  {
+   "name": "excluded: all bonds",
+   "input": {
+    "rows": [
+     {
+      "ticker": "BND",
+      "value": 50.0,
+      "excluded": "Bonds"
+     },
+     {
+      "ticker": "AGG",
+      "value": 50.0,
+      "excluded": "Bonds"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 2.0,
+    "effective_sectors": null,
+    "position_quality_micro": 231378,
+    "sector_quality_micro": null,
+    "position_points": 23,
+    "position_max": 100,
+    "sector_points": null,
+    "sector_max": null,
+    "score": 23,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": null,
+    "sector_count": 0,
+    "position_detail": "Largest: AGG 50% · weighted like 2 equal-size holdings",
+    "sector_detail": null
+   }
+  },
+  {
+   "name": "excluded: bonds + commodities + 1 sector",
+   "input": {
+    "rows": [
+     {
+      "ticker": "AAPL",
+      "value": 60.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "GLD",
+      "value": 10.0,
+      "excluded": "Commodities"
+     },
+     {
+      "ticker": "BND",
+      "value": 30.0,
+      "excluded": "Bonds"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 2.173913043478261,
+    "effective_sectors": 1.0,
+    "position_quality_micro": 259212,
+    "sector_quality_micro": 0,
+    "position_points": 16,
+    "position_max": 60,
+    "sector_points": 0,
+    "sector_max": 40,
+    "score": 16,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "red",
+    "sector_count": 1,
+    "position_detail": "Largest: AAPL 60% · weighted like 2.2 equal-size holdings",
+    "sector_detail": "Technology holds 60% of value · Bonds and Commodities 40% not counted"
+   }
+  },
+  {
+   "name": "excluded: currencies + unknown + 2 sectors",
+   "input": {
+    "rows": [
+     {
+      "ticker": "AAPL",
+      "value": 40.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "JPM",
+      "value": 30.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "UUP",
+      "value": 10.0,
+      "excluded": "Currencies"
+     },
+     {
+      "ticker": "X",
+      "value": 20.0
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 3.333333333333333,
+    "effective_sectors": 1.8000000000000003,
+    "position_quality_micro": 401896,
+    "sector_quality_micro": 328050,
+    "position_points": 24,
+    "position_max": 60,
+    "sector_points": 13,
+    "sector_max": 40,
+    "score": 37,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "yellow",
+    "sector_zone": "red",
+    "sector_count": 2,
+    "position_detail": "Largest: AAPL 40% · weighted like 3.3 equal-size holdings",
+    "sector_detail": "Technology holds 40% of value · 2 sectors · sector unknown for 20% · Currencies 10% not counted"
+   }
+  },
+  {
+   "name": "crypto: 2 coins + 2 stocks",
+   "input": {
+    "rows": [
+     {
+      "ticker": "BTCUSD",
+      "value": 30.0,
+      "group": "Crypto"
+     },
+     {
+      "ticker": "ETHUSD",
+      "value": 20.0,
+      "group": "Crypto"
+     },
+     {
+      "ticker": "AAPL",
+      "value": 25.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "JPM",
+      "value": 25.0,
+      "group": "Financial Services"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 3.9215686274509802,
+    "effective_sectors": 2.6666666666666665,
+    "position_quality_micro": 456146,
+    "sector_quality_micro": 547411,
+    "position_points": 27,
+    "position_max": 60,
+    "sector_points": 22,
+    "sector_max": 40,
+    "score": 49,
+    "message": "Somewhat concentrated",
+    "zone": "yellow",
+    "position_zone": "yellow",
+    "sector_zone": "yellow",
+    "sector_count": 3,
+    "position_detail": "Largest: BTCUSD 30% · weighted like 3.9 equal-size holdings",
+    "sector_detail": "Crypto holds 50% of value · 3 groups"
+   }
+  },
+  {
+   "name": "near whole: 999 Tech + 1 Fin",
+   "input": {
+    "rows": [
+     {
+      "ticker": "AAPL",
+      "value": 999.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "JPM",
+      "value": 1.0,
+      "group": "Financial Services"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 1.002001999995992,
+    "effective_sectors": 1.002001999995992,
+    "position_quality_micro": 668,
+    "sector_quality_micro": 1116,
+    "position_points": 0,
+    "position_max": 60,
+    "sector_points": 0,
+    "sector_max": 40,
+    "score": 0,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "red",
+    "sector_count": 2,
+    "position_detail": "Largest: AAPL >99% · weighted like 1 equal-size holding",
+    "sector_detail": "Technology holds >99% of value · 2 sectors"
+   }
+  },
+  {
+   "name": "near whole: 999 Tech + 1 unknown",
+   "input": {
+    "rows": [
+     {
+      "ticker": "AAPL",
+      "value": 999.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "X",
+      "value": 1.0
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 1.002001999995992,
+    "effective_sectors": 1.0,
+    "position_quality_micro": 668,
+    "sector_quality_micro": 0,
+    "position_points": 0,
+    "position_max": 60,
+    "sector_points": 0,
+    "sector_max": 40,
+    "score": 0,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "red",
+    "sector_count": 1,
+    "position_detail": "Largest: AAPL >99% · weighted like 1 equal-size holding",
+    "sector_detail": "Technology holds >99% of value · sector unknown for <1%"
+   }
+  },
+  {
+   "name": "one holding",
+   "input": {
+    "rows": [
+     {
+      "ticker": "AAPL",
+      "value": 100.0,
+      "group": "Technology"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 1.0,
+    "effective_sectors": 1.0,
+    "position_quality_micro": 0,
+    "sector_quality_micro": 0,
+    "position_points": 0,
+    "position_max": 60,
+    "sector_points": 0,
+    "sector_max": 40,
+    "score": 0,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "red",
+    "sector_count": 1,
+    "position_detail": "Largest: AAPL 100% · weighted like 1 equal-size holding",
+    "sector_detail": "All of the value is in Technology"
+   }
+  },
+  {
+   "name": "class shares merge: BRK.B + BRK-B + AAPL",
+   "input": {
+    "rows": [
+     {
+      "ticker": "BRK.B",
+      "value": 50.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "BRK-B",
+      "value": 50.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "AAPL",
+      "value": 100.0,
+      "group": "Technology"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 2.0,
+    "effective_sectors": 2.0,
+    "position_quality_micro": 231378,
+    "sector_quality_micro": 386853,
+    "position_points": 14,
+    "position_max": 60,
+    "sector_points": 15,
+    "sector_max": 40,
+    "score": 29,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "red",
+    "sector_count": 2,
+    "position_detail": "Largest: AAPL 50% · weighted like 2 equal-size holdings",
+    "sector_detail": "Financial Services holds 50% of value · 2 sectors"
+   }
+  },
+  {
+   "name": "duplicates: same ticker twice",
+   "input": {
+    "rows": [
+     {
+      "ticker": "AAPL",
+      "value": 50.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "aapl",
+      "value": 50.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "JPM",
+      "value": 100.0,
+      "group": "Financial Services"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 2.0,
+    "effective_sectors": 2.0,
+    "position_quality_micro": 231378,
+    "sector_quality_micro": 386853,
+    "position_points": 14,
+    "position_max": 60,
+    "sector_points": 15,
+    "sector_max": 40,
+    "score": 29,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "red",
+    "sector_count": 2,
+    "position_detail": "Largest: AAPL 50% · weighted like 2 equal-size holdings",
+    "sector_detail": "Financial Services holds 50% of value · 2 sectors"
+   }
+  },
+  {
+   "name": "30 equal / 11 sectors",
+   "input": {
+    "rows": [
+     {
+      "ticker": "S00",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "S01",
+      "value": 1.0,
+      "group": "Healthcare"
+     },
+     {
+      "ticker": "S02",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "S03",
+      "value": 1.0,
+      "group": "Consumer Cyclical"
+     },
+     {
+      "ticker": "S04",
+      "value": 1.0,
+      "group": "Communication Services"
+     },
+     {
+      "ticker": "S05",
+      "value": 1.0,
+      "group": "Industrials"
+     },
+     {
+      "ticker": "S06",
+      "value": 1.0,
+      "group": "Consumer Defensive"
+     },
+     {
+      "ticker": "S07",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "S08",
+      "value": 1.0,
+      "group": "Real Estate"
+     },
+     {
+      "ticker": "S09",
+      "value": 1.0,
+      "group": "Utilities"
+     },
+     {
+      "ticker": "S10",
+      "value": 1.0,
+      "group": "Basic Materials"
+     },
+     {
+      "ticker": "S11",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "S12",
+      "value": 1.0,
+      "group": "Healthcare"
+     },
+     {
+      "ticker": "S13",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "S14",
+      "value": 1.0,
+      "group": "Consumer Cyclical"
+     },
+     {
+      "ticker": "S15",
+      "value": 1.0,
+      "group": "Communication Services"
+     },
+     {
+      "ticker": "S16",
+      "value": 1.0,
+      "group": "Industrials"
+     },
+     {
+      "ticker": "S17",
+      "value": 1.0,
+      "group": "Consumer Defensive"
+     },
+     {
+      "ticker": "S18",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "S19",
+      "value": 1.0,
+      "group": "Real Estate"
+     },
+     {
+      "ticker": "S20",
+      "value": 1.0,
+      "group": "Utilities"
+     },
+     {
+      "ticker": "S21",
+      "value": 1.0,
+      "group": "Basic Materials"
+     },
+     {
+      "ticker": "S22",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "S23",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "S24",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "S25",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "S26",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "S27",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "S28",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "S29",
+      "value": 1.0,
+      "group": "Technology"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 29.99999999999999,
+    "effective_sectors": 6.428571428571429,
+    "position_quality_micro": 1000000,
+    "sector_quality_micro": 1000000,
+    "position_points": 60,
+    "position_max": 60,
+    "sector_points": 40,
+    "sector_max": 40,
+    "score": 100,
+    "message": "Excellent diversification",
+    "zone": "green",
+    "position_zone": "green",
+    "sector_zone": "green",
+    "sector_count": 11,
+    "position_detail": "Largest: S00 3% · weighted like 30 equal-size holdings",
+    "sector_detail": "Technology holds 33% of value · 11 sectors"
+   }
+  },
+  {
+   "name": "tiny and huge magnitudes",
+   "input": {
+    "rows": [
+     {
+      "ticker": "A",
+      "value": 1e-06,
+      "group": "Technology"
+     },
+     {
+      "ticker": "B",
+      "value": 1000000000.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "C",
+      "value": 300000000.0,
+      "group": "Energy"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 1.5504587155963323,
+    "effective_sectors": 1.5504587155963323,
+    "position_quality_micro": 146392,
+    "sector_quality_micro": 244760,
+    "position_points": 9,
+    "position_max": 60,
+    "sector_points": 10,
+    "sector_max": 40,
+    "score": 19,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "red",
+    "sector_count": 3,
+    "position_detail": "Largest: B 77% · weighted like 1.6 equal-size holdings",
+    "sector_detail": "Financial Services holds 77% of value · 3 sectors"
+   }
+  },
+  {
+   "name": "long tail: 1 big + 40 tiny",
+   "input": {
+    "rows": [
+     {
+      "ticker": "BIG",
+      "value": 1000.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "Z00",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "Z01",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "Z02",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "Z03",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "Z04",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "Z05",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "Z06",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "Z07",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "Z08",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "Z09",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "Z10",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "Z11",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "Z12",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "Z13",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "Z14",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "Z15",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "Z16",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "Z17",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "Z18",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "Z19",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "Z20",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "Z21",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "Z22",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "Z23",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "Z24",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "Z25",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "Z26",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "Z27",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "Z28",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "Z29",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "Z30",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "Z31",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "Z32",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "Z33",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "Z34",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "Z35",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "Z36",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "Z37",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "Z38",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "Z39",
+      "value": 1.0,
+      "group": "Financial Services"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 1.0815567377304909,
+    "effective_sectors": 1.0807354116706633,
+    "position_quality_micro": 26171,
+    "sector_quality_micro": 43333,
+    "position_points": 2,
+    "position_max": 60,
+    "sector_points": 2,
+    "sector_max": 40,
+    "score": 4,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "red",
+    "sector_count": 3,
+    "position_detail": "Largest: BIG 96% · weighted like 1.1 equal-size holdings",
+    "sector_detail": "Technology holds 96% of value · 3 sectors"
+   }
+  },
+  {
+   "name": "8 equal / 4 sectors",
+   "input": {
+    "rows": [
+     {
+      "ticker": "T00",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T01",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "T02",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "T03",
+      "value": 1.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "T04",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "T05",
+      "value": 1.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "T06",
+      "value": 1.0,
+      "group": "Healthcare"
+     },
+     {
+      "ticker": "T07",
+      "value": 1.0,
+      "group": "Healthcare"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 8.0,
+    "effective_sectors": 4.0,
+    "position_quality_micro": 694135,
+    "sector_quality_micro": 773706,
+    "position_points": 42,
+    "position_max": 60,
+    "sector_points": 31,
+    "sector_max": 40,
+    "score": 73,
+    "message": "Well diversified",
+    "zone": "green",
+    "position_zone": "green",
+    "sector_zone": "green",
+    "sector_count": 4,
+    "position_detail": "Largest: T00 13% · weighted like 8 equal-size holdings",
+    "sector_detail": "Energy holds 25% of value · 4 sectors"
+   }
+  },
+  {
+   "name": "12 unequal / 6 sectors",
+   "input": {
+    "rows": [
+     {
+      "ticker": "U00",
+      "value": 30.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "U01",
+      "value": 20.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "U02",
+      "value": 12.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "U03",
+      "value": 10.0,
+      "group": "Financial Services"
+     },
+     {
+      "ticker": "U04",
+      "value": 8.0,
+      "group": "Energy"
+     },
+     {
+      "ticker": "U05",
+      "value": 6.0,
+      "group": "Healthcare"
+     },
+     {
+      "ticker": "U06",
+      "value": 4.0,
+      "group": "Healthcare"
+     },
+     {
+      "ticker": "U07",
+      "value": 3.0,
+      "group": "Industrials"
+     },
+     {
+      "ticker": "U08",
+      "value": 3.0,
+      "group": "Utilities"
+     },
+     {
+      "ticker": "U09",
+      "value": 2.0,
+      "group": "Utilities"
+     },
+     {
+      "ticker": "U10",
+      "value": 1.0,
+      "group": "Technology"
+     },
+     {
+      "ticker": "U11",
+      "value": 1.0,
+      "group": "Financial Services"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 5.938242280285036,
+    "effective_sectors": 3.0048076923076925,
+    "position_quality_micro": 594650,
+    "sector_quality_micro": 614041,
+    "position_points": 36,
+    "position_max": 60,
+    "sector_points": 25,
+    "sector_max": 40,
+    "score": 61,
+    "message": "Moderately diversified",
+    "zone": "yellow",
+    "position_zone": "yellow",
+    "sector_zone": "yellow",
+    "sector_count": 6,
+    "position_detail": "Largest: U00 30% · weighted like 5.9 equal-size holdings",
+    "sector_detail": "Technology holds 51% of value · 6 sectors"
+   }
+  },
+  {
+   "name": "reserved-free odd label",
+   "input": {
+    "rows": [
+     {
+      "ticker": "A",
+      "value": 1.0,
+      "group": "Conglomerates"
+     },
+     {
+      "ticker": "B",
+      "value": 1.0,
+      "group": "Technology"
+     }
+    ]
+   },
+   "expected": {
+    "effective_holdings": 2.0,
+    "effective_sectors": 2.0,
+    "position_quality_micro": 231378,
+    "sector_quality_micro": 386853,
+    "position_points": 14,
+    "position_max": 60,
+    "sector_points": 15,
+    "sector_max": 40,
+    "score": 29,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "red",
+    "sector_count": 2,
+    "position_detail": "Largest: A 50% · weighted like 2 equal-size holdings",
+    "sector_detail": "Conglomerates holds 50% of value · 2 sectors"
+   }
+  },
+  {
+   "name": "look-through: VOO alone",
+   "input": {
+    "exposures": {
+     "positions": {
+      "AAPL": 0.07,
+      "MSFT": 0.065,
+      "NVDA": 0.06,
+      "AMZN": 0.038,
+      "META": 0.025,
+      "GOOGL": 0.02,
+      "BRK-B": 0.017,
+      "GOOG": 0.017,
+      "AVGO": 0.016,
+      "TSLA": 0.015,
+      "JPM": 0.012,
+      "LLY": 0.012,
+      "UNH": 0.011,
+      "XOM": 0.011,
+      "V": 0.01,
+      "MA": 0.009,
+      "PG": 0.009,
+      "COST": 0.009,
+      "JNJ": 0.008,
+      "HD": 0.008,
+      "VOO": 0.5579999999999999
+     },
+     "known_groups": {
+      "Technology": 0.31,
+      "Financial Services": 0.13,
+      "Healthcare": 0.11,
+      "Consumer Cyclical": 0.105,
+      "Communication Services": 0.09,
+      "Industrials": 0.085,
+      "Consumer Defensive": 0.06,
+      "Energy": 0.035,
+      "Real Estate": 0.023,
+      "Utilities": 0.024,
+      "Basic Materials": 0.02
+     },
+     "unknown": 0.007,
+     "excluded": {}
+    },
+    "largest": {
+     "ticker": "VOO",
+     "weight": 1.0,
+     "entered_positions": 1,
+     "counting_fund_holdings": true
+    }
+   },
+   "expected": {
+    "effective_holdings": 3.0430469420421287,
+    "effective_sectors": 6.154080002959873,
+    "position_quality_micro": 371482,
+    "sector_quality_micro": 1000000,
+    "position_points": 22,
+    "position_max": 60,
+    "sector_points": 40,
+    "sector_max": 40,
+    "score": 62,
+    "message": "Moderately diversified",
+    "zone": "yellow",
+    "position_zone": "red",
+    "sector_zone": "green",
+    "sector_count": 11,
+    "position_detail": "Largest: VOO 100% · weighted like 3 equal-size holdings, counting fund holdings",
+    "sector_detail": "Technology holds 31% of value · 11 sectors · sector unknown for 1%"
+   }
+  },
+  {
+   "name": "look-through: VOO 60 + AAPL 40 overlap",
+   "input": {
+    "exposures": {
+     "positions": {
+      "AAPL": 0.442,
+      "MSFT": 0.039,
+      "NVDA": 0.036,
+      "AMZN": 0.022799999999999997,
+      "META": 0.015,
+      "GOOGL": 0.012,
+      "BRK-B": 0.0102,
+      "GOOG": 0.0102,
+      "AVGO": 0.0096,
+      "TSLA": 0.009,
+      "JPM": 0.0072,
+      "LLY": 0.0072,
+      "UNH": 0.006599999999999999,
+      "XOM": 0.006599999999999999,
+      "V": 0.006,
+      "MA": 0.005399999999999999,
+      "PG": 0.005399999999999999,
+      "COST": 0.005399999999999999,
+      "JNJ": 0.0048,
+      "HD": 0.0048,
+      "VOO": 0.33479999999999993
+     },
+     "known_groups": {
+      "Technology": 0.5860000000000001,
+      "Financial Services": 0.078,
+      "Healthcare": 0.066,
+      "Consumer Cyclical": 0.063,
+      "Communication Services": 0.054,
+      "Industrials": 0.051000000000000004,
+      "Consumer Defensive": 0.036,
+      "Energy": 0.021,
+      "Real Estate": 0.0138,
+      "Utilities": 0.0144,
+      "Basic Materials": 0.012
+     },
+     "unknown": 0.0042,
+     "excluded": {}
+    },
+    "largest": {
+     "ticker": "VOO",
+     "weight": 0.6,
+     "entered_positions": 2,
+     "counting_fund_holdings": true
+    }
+   },
+   "expected": {
+    "effective_holdings": 3.2061303263763725,
+    "effective_sectors": 2.6955203102578373,
+    "position_quality_micro": 388908,
+    "sector_quality_micro": 553418,
+    "position_points": 23,
+    "position_max": 60,
+    "sector_points": 22,
+    "sector_max": 40,
+    "score": 45,
+    "message": "Somewhat concentrated",
+    "zone": "yellow",
+    "position_zone": "red",
+    "sector_zone": "yellow",
+    "sector_count": 11,
+    "position_detail": "Largest: VOO 60% · weighted like 3.2 equal-size holdings, counting fund holdings",
+    "sector_detail": "Technology holds 59% of value · 11 sectors · sector unknown for <1%"
+   }
+  },
+  {
+   "name": "look-through: VOO + BND, bond excluded",
+   "input": {
+    "exposures": {
+     "positions": {
+      "AAPL": 0.049,
+      "MSFT": 0.0455,
+      "NVDA": 0.041999999999999996,
+      "AMZN": 0.0266,
+      "META": 0.017499999999999998,
+      "GOOGL": 0.013999999999999999,
+      "BRK-B": 0.0119,
+      "GOOG": 0.0119,
+      "AVGO": 0.0112,
+      "TSLA": 0.010499999999999999,
+      "JPM": 0.0084,
+      "LLY": 0.0084,
+      "UNH": 0.007699999999999999,
+      "XOM": 0.007699999999999999,
+      "V": 0.006999999999999999,
+      "MA": 0.006299999999999999,
+      "PG": 0.006299999999999999,
+      "COST": 0.006299999999999999,
+      "JNJ": 0.0056,
+      "HD": 0.0056,
+      "VOO": 0.39059999999999995,
+      "BND": 0.3
+     },
+     "known_groups": {
+      "Technology": 0.217,
+      "Financial Services": 0.091,
+      "Healthcare": 0.077,
+      "Consumer Cyclical": 0.0735,
+      "Communication Services": 0.063,
+      "Industrials": 0.0595,
+      "Consumer Defensive": 0.041999999999999996,
+      "Energy": 0.0245,
+      "Real Estate": 0.0161,
+      "Utilities": 0.0168,
+      "Basic Materials": 0.013999999999999999
+     },
+     "unknown": 0.0049,
+     "excluded": {
+      "Bonds": 0.3
+     }
+    },
+    "largest": {
+     "ticker": "VOO",
+     "weight": 0.7,
+     "entered_positions": 2,
+     "counting_fund_holdings": true
+    }
+   },
+   "expected": {
+    "effective_holdings": 3.9837015614755655,
+    "effective_sectors": 6.154080002959877,
+    "position_quality_micro": 461394,
+    "sector_quality_micro": 1000000,
+    "position_points": 28,
+    "position_max": 60,
+    "sector_points": 40,
+    "sector_max": 40,
+    "score": 68,
+    "message": "Moderately diversified",
+    "zone": "yellow",
+    "position_zone": "yellow",
+    "sector_zone": "green",
+    "sector_count": 11,
+    "position_detail": "Largest: VOO 70% · weighted like 4 equal-size holdings, counting fund holdings",
+    "sector_detail": "Technology holds 22% of value · 11 sectors · sector unknown for 1% · Bonds 30% not counted"
+   }
+  },
+  {
+   "name": "look-through: QQQ pending kept whole + AAPL",
+   "input": {
+    "exposures": {
+     "positions": {
+      "QQQ": 0.8,
+      "AAPL": 0.2
+     },
+     "known_groups": {
+      "Technology": 0.2
+     },
+     "unknown": 0.8,
+     "excluded": {}
+    },
+    "largest": {
+     "ticker": "QQQ",
+     "weight": 0.8,
+     "entered_positions": 2,
+     "counting_fund_holdings": false
+    }
+   },
+   "expected": {
+    "effective_holdings": 1.4705882352941173,
+    "effective_sectors": 1.0,
+    "position_quality_micro": 128737,
+    "sector_quality_micro": 0,
+    "position_points": 8,
+    "position_max": 60,
+    "sector_points": 0,
+    "sector_max": 40,
+    "score": 8,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "red",
+    "sector_count": 1,
+    "position_detail": "Largest: QQQ 80% · weighted like 1.5 equal-size holdings",
+    "sector_detail": "Technology holds 20% of value · sector unknown for 80%"
+   }
+  },
+  {
+   "name": "look-through: two unread funds only",
+   "input": {
+    "exposures": {
+     "positions": {
+      "VTI": 0.5,
+      "VXUS": 0.5
+     },
+     "known_groups": {},
+     "unknown": 1.0,
+     "excluded": {}
+    },
+    "largest": {
+     "ticker": "VTI",
+     "weight": 0.5,
+     "entered_positions": 2,
+     "counting_fund_holdings": false
+    }
+   },
+   "expected": {
+    "effective_holdings": 2.0,
+    "effective_sectors": null,
+    "position_quality_micro": 231378,
+    "sector_quality_micro": null,
+    "position_points": 23,
+    "position_max": 100,
+    "sector_points": null,
+    "sector_max": null,
+    "score": 23,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": null,
+    "sector_count": 0,
+    "position_detail": "Largest: VTI 50% · weighted like 2 equal-size holdings",
+    "sector_detail": null
+   }
+  },
+  {
+   "name": "look-through: crypto fund + stock",
+   "input": {
+    "exposures": {
+     "positions": {
+      "IBIT": 0.5,
+      "AAPL": 0.5
+     },
+     "known_groups": {
+      "Crypto": 0.5,
+      "Technology": 0.5
+     },
+     "unknown": 0.0,
+     "excluded": {}
+    },
+    "largest": {
+     "ticker": "AAPL",
+     "weight": 0.5,
+     "entered_positions": 2,
+     "counting_fund_holdings": false
+    }
+   },
+   "expected": {
+    "effective_holdings": 2.0,
+    "effective_sectors": 2.0,
+    "position_quality_micro": 231378,
+    "sector_quality_micro": 386853,
+    "position_points": 14,
+    "position_max": 60,
+    "sector_points": 15,
+    "sector_max": 40,
+    "score": 29,
+    "message": "Highly concentrated",
+    "zone": "red",
+    "position_zone": "red",
+    "sector_zone": "red",
+    "sector_count": 2,
+    "position_detail": "Largest: AAPL 50% · weighted like 2 equal-size holdings",
+    "sector_detail": "Crypto holds 50% of value · 2 groups"
+   }
+  },
+  {
+   "name": "look-through: sector residual to Other",
+   "input": {
+    "exposures": {
+     "positions": {
+      "A": 0.25,
+      "B": 0.25,
+      "C": 0.25,
+      "D": 0.25
+     },
+     "known_groups": {
+      "Technology": 0.4,
+      "Financial Services": 0.3
+     },
+     "unknown": 0.3,
+     "excluded": {}
+    },
+    "largest": {
+     "ticker": "A",
+     "weight": 0.25,
+     "entered_positions": 4,
+     "counting_fund_holdings": true
+    }
+   },
+   "expected": {
+    "effective_holdings": 4.0,
+    "effective_sectors": 1.7241379310344829,
+    "position_quality_micro": 462756,
+    "sector_quality_micro": 304018,
+    "position_points": 28,
+    "position_max": 60,
+    "sector_points": 12,
+    "sector_max": 40,
+    "score": 40,
+    "message": "Somewhat concentrated",
+    "zone": "yellow",
+    "position_zone": "yellow",
+    "sector_zone": "red",
+    "sector_count": 2,
+    "position_detail": "Largest: A 25% · weighted like 4 equal-size holdings, counting fund holdings",
+    "sector_detail": "Technology holds 40% of value · 2 sectors · sector unknown for 30%"
+   }
+  }
+ ]
+}

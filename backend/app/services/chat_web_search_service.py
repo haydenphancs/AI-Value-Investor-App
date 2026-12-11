@@ -1009,8 +1009,15 @@ def client_ai_consent_version() -> Optional[int]:
 async def capture_client_ai_consent_version(
     x_ai_consent_version: Optional[str] = Header(None, alias="X-AI-Consent-Version"),
 ) -> None:
-    """Router-level dependency (the chat router): records the caller's `X-AI-Consent-Version`."""
+    """Router-level dependency (the chat router): records the caller's `X-AI-Consent-Version` —
+    here AND in the app-wide reader `app.core.ai_consent`, which the PORTFOLIO chat's consent
+    gate reads (`portfolio_chat_context.authorize_portfolio_turn`, before the charge). One
+    capture on the router, two readers: without the mirror that gate reads "absent" and
+    refuses every portfolio turn (fail closed)."""
     set_client_ai_consent_version(x_ai_consent_version)
+    from app.core import ai_consent as _core_ai_consent
+
+    _core_ai_consent.set_client_ai_consent_version(x_ai_consent_version)
 
 
 def _min_consent_version() -> int:
@@ -1108,7 +1115,7 @@ _LEARN_SESSIONS = frozenset({"BOOK", "CONCEPT", "JOURNEY"})
 # The closed vocabulary a log line may name (a client-supplied context never reaches a log raw).
 _LOG_CONTEXTS = frozenset({
     "NORMAL", "STOCK", "ETF", "CRYPTO", "INDEX", "COMMODITY", "TICKER_REPORT", "UPDATES_SCOPE",
-    "BOOK", "MONEY_MOVES_ARTICLE", "JOURNEY_LESSON",
+    "BOOK", "MONEY_MOVES_ARTICLE", "JOURNEY_LESSON", "PORTFOLIO",
 })
 
 
@@ -1219,6 +1226,11 @@ def decide_web_search(
     try:
         ask = web_ask_kind(user_message)
         ctx = _context_label(session_type, context_type)
+        if ctx == "PORTFOLIO":
+            # A portfolio chat (v1, `portfolio_chat_context.PortfolioTurnPolicy`): no web search
+            # at all, asked or not — the answer reads only the holdings block Caydex built.
+            return WebSearchDecision(ask_kind=ask, reason="portfolio", none_line=True,
+                                     context=ctx)
         uid = _signed_in(user_id)
         report = _report_chat(session_type, context_type)
         report_avail = report and report_web_search_available()

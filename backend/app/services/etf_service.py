@@ -11,7 +11,7 @@ import logging
 import math
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from app.integrations.fmp import get_fmp_client, FMPClient, FMPUnavailableException
 from app.utils.inflight import fail_shared_future
@@ -270,6 +270,27 @@ _INTRADAY_CHART_TTL = 60    # 1D/1W bars; the only genuinely per-range fetch
 _HISTORY_TTL = 43_200       # 12h — daily EOD bars, close-cycle aligned
 _DERIVED_TTL = 43_200       # 12h — performance periods + benchmark + sma_50, same
 _FUNDAMENTALS_TTL = 43_200  # 12h — profile, etf-info, holdings, sectors, dividends
+# A fundamentals bundle whose holdings AND sector-weightings legs both came back empty:
+# both FMP reads swallow every error into [] (fmp.py), so this is as likely a transient
+# failure as a fund FMP cannot break down. Kept in memory this long and NEVER persisted,
+# so one bad moment cannot blank the ETF screen's Holdings tab (and Portfolio Insights'
+# look-through) for 12 h in both tiers.
+_FUNDAMENTALS_THIN_TTL = 1_800
+# A fundamentals bundle with a leg that RAISED (etf/info re-raises a 429 / timeout / 5xx;
+# a profile read can too): a known failure, so it is kept in memory this long and NEVER
+# persisted. Persisted, one transient etf/info error pinned the fund as "no info" — the ETF
+# screen's blank facts and look-through's "unavailable" — for 12 h in both tiers, on every
+# process. Short: the failure is transient, and this is also the retry interval.
+_FUNDAMENTALS_FAILED_LEG_TTL = 300
+# Look-through only: "no usable composition for this fund right now" (every leg failed, or
+# no etf/info and no older row that has it). A process-local backoff, never data: without
+# it such a fund re-issued its four FMP calls (or a Supabase read) on every insights load.
+_FUND_UNAVAILABLE_MEMO_TTL = 300
+# Portfolio Insights look-through: cold fund builds it may start at once, process-wide.
+# Each build is 4 FMP calls; an insights load reads up to PORTFOLIO_LOOKTHROUGH_MAX_FUNDS.
+_FUND_COMPOSITION_COLD_BUILDS = 2
+# Rows `_get_fundamentals` keeps from etf/holdings (a list this long may have been cut).
+_FUND_HOLDERS_LIMIT = 20
 
 # Hard cap on live entries — see stock_overview_service for rationale. Eviction
 # is least-recently-written; a miss just re-fetches (no correctness impact).
@@ -413,6 +434,199 @@ def _spawn_background(coro, *, name: str) -> None:
 # range-specific. This service had none: N concurrent viewers of a cold SPY each ran the
 # entire fan-out. The per-section fetchers dedup through their own keys within one build.
 _inflight: Dict[str, asyncio.Future] = {}
+
+# One cold `fundamentals` build per symbol, shared by every reader of that section (the
+# ETF screen, chat fund facts, Portfolio Insights look-through). The build runs as its own
+# task — never in a caller's frame, so a reader that goes away never fails the others.
+_fundamentals_inflight: Dict[str, "asyncio.Task[Dict[str, Any]]"] = {}
+
+# (loop, semaphore) bounding the look-through's cold fund builds, process-wide (see
+# `_FUND_COMPOSITION_COLD_BUILDS`). Rebuilt for a new event loop (tests run one per test).
+_cold_fund_gate: Optional[Tuple[Any, asyncio.Semaphore]] = None
+
+
+def _cold_fund_build_gate() -> asyncio.Semaphore:
+    global _cold_fund_gate
+    loop = asyncio.get_running_loop()
+    if _cold_fund_gate is None or _cold_fund_gate[0] is not loop:
+        _cold_fund_gate = (loop, asyncio.Semaphore(_FUND_COMPOSITION_COLD_BUILDS))
+    return _cold_fund_gate[1]
+
+
+def _dict_rows(rows: Any) -> List[Dict[str, Any]]:
+    return [dict(r) for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def _composition_from_bundle(
+    symbol: str, bundle: Dict[str, Any], *, fetched_at: Optional[datetime]
+) -> Dict[str, Any]:
+    """The look-through projection of a `fundamentals` bundle (fresh copies of every row,
+    so a reader can never mutate the shared cache entry)."""
+    etf_info = bundle.get("etf_info") if isinstance(bundle.get("etf_info"), dict) else {}
+    profile = bundle.get("profile") if isinstance(bundle.get("profile"), dict) else {}
+    holders = _dict_rows(bundle.get("holders"))
+    sectors_list = _dict_rows(etf_info.get("sectorsList"))
+    sector_weights = _dict_rows(bundle.get("sector_weights"))
+    as_of: Optional[str] = None
+    updated = etf_info.get("updatedAt")
+    if isinstance(updated, str) and len(updated.strip()) >= 10:
+        try:
+            as_of = datetime.strptime(updated.strip()[:10], "%Y-%m-%d").strftime("%Y-%m-%d")
+        except ValueError:
+            as_of = None
+    if as_of is None and fetched_at is not None:
+        as_of = fetched_at.astimezone(timezone.utc).strftime("%Y-%m-%d")
+    name = etf_info.get("name") or profile.get("companyName")
+    failed_legs = bundle.get("failed_legs")
+    return {
+        "symbol": symbol,
+        "available": bool(etf_info or holders or sectors_list or sector_weights),
+        "name": name if isinstance(name, str) else None,
+        "asset_class": etf_info.get("assetClass") if isinstance(etf_info.get("assetClass"), str) else None,
+        "sectors_list": sectors_list,
+        "sector_weights": sector_weights,
+        "holders": holders,
+        "holders_complete": 0 < len(holders) < _FUND_HOLDERS_LIMIT,
+        "etf_info_present": bool(etf_info),
+        # True when the etf/info leg RAISED (a memory-only bundle, `_get_fundamentals`):
+        # a missing info is then a passing failure, not "FMP has no info for this fund".
+        "etf_info_failed": isinstance(failed_legs, list) and "etf_info" in failed_legs,
+        "as_of": as_of,
+    }
+
+
+def _bundle_names_a_fund(bundle: Any) -> bool:
+    """A `fundamentals` bundle whose etf/info leg answered with DATA: FMP's ETF package
+    knows the symbol as a fund (etf/info answers empty for an operating company)."""
+    if not isinstance(bundle, dict):
+        return False
+    info = bundle.get("etf_info")
+    return isinstance(info, dict) and bool(info)
+
+
+def fund_symbols_in_memory(symbols: Iterable[str]) -> Set[str]:
+    """The ``symbols`` this process already holds an ETF `fundamentals` bundle WITH fund
+    info for (the shared `etf:fund:{sym}` entry the ETF screen fills, or look-through's own
+    `etf:fund_lt:{sym}`). Memory only: no I/O, no FMP call. Never raises (a bad entry is
+    skipped). Zero-FMP evidence that a holding stored as "Stock" is a fund."""
+    out: Set[str] = set()
+    for raw in symbols:
+        sym = raw.strip().upper() if isinstance(raw, str) else ""
+        if not sym:
+            continue
+        try:
+            if _bundle_names_a_fund(_cache_get(f"etf:fund:{sym}")):
+                out.add(sym)
+                continue
+            mine = _cache_get(f"etf:fund_lt:{sym}")
+            if isinstance(mine, dict) and mine.get("etf_info_present") is True:
+                out.add(sym)
+        except Exception as e:  # noqa: BLE001 — evidence is optional; the caller logs nothing else
+            logger.warning("ETF fund evidence (memory) failed for %s: %s: %s",
+                           sym, type(e).__name__, e)
+    return out
+
+
+def fund_symbols_from_snapshot_rows(rows: Any) -> Set[str]:
+    """The symbols among `etf_snapshot_cache` rows (``symbol, response_json``, category
+    ``fundamentals``) whose bundle has fund info. Pure; skips anything malformed. Any age
+    counts: a symbol FMP once described as a fund does not stop being one."""
+    out: Set[str] = set()
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        sym = row.get("symbol")
+        if (isinstance(sym, str) and sym.strip()
+                and _bundle_names_a_fund(row.get("response_json"))):
+            out.add(sym.strip().upper())
+    return out
+
+
+def _copy_composition(comp: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(comp)
+    for k in ("sectors_list", "sector_weights", "holders"):
+        out[k] = _dict_rows(comp.get(k))
+    return out
+
+
+def _composition_memory(
+    sym: str,
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """``(answer, fallback)`` for look-through from process memory alone (no I/O).
+
+    ``answer`` is final: the shared bundle when it has etf/info, look-through's own entry
+    (`etf:fund_lt:`), or — while the unavailable memo holds — what is known (the shared
+    bundle's composition, else the clean no-info read the memo kept, else
+    ``available: False``). Otherwise ``answer`` is None and
+    ``fallback`` is the shared bundle's composition when that bundle LACKS etf/info: a
+    failed etf/info leg (kept briefly) or a fund FMP has no info for — an older Tier-2 row
+    may still have it, so the caller looks there before settling for the fallback."""
+    fallback: Optional[Dict[str, Any]] = None
+    shared = _cache_get(f"etf:fund:{sym}")
+    if isinstance(shared, dict) and shared:
+        comp = _composition_from_bundle(sym, shared, fetched_at=None)
+        if comp["etf_info_present"]:
+            return comp, None
+        fallback = comp
+    mine = _cache_get(f"etf:fund_lt:{sym}")
+    if isinstance(mine, dict) and mine:
+        return _copy_composition(mine), None
+    memo = _cache_get(f"etf:fund_na:{sym}")
+    if memo is not None:
+        if fallback is not None:
+            return fallback, None
+        if isinstance(memo, dict) and memo:
+            # A CLEAN read that had no fund info (`_remember_unavailable`): keep its verdict
+            # — "FMP has nothing for it", lasting — for the whole memo window.
+            return _copy_composition(memo), None
+        return {"symbol": sym, "available": False}, None
+    return None, fallback
+
+
+def _is_clean_no_info_read(comp: Any) -> bool:
+    """A composition whose etf/info leg ANSWERED (``etf_info_failed`` exactly False) with
+    no fund info: FMP has nothing for the fund — lasting, unlike a leg that raised."""
+    return (isinstance(comp, dict) and not comp.get("etf_info_present")
+            and comp.get("etf_info_failed") is False)
+
+
+def _remember_unavailable(sym: str, why: str, comp: Any = None) -> None:
+    """Back off for `_FUND_UNAVAILABLE_MEMO_TTL` (look-through only; a memo, never data).
+
+    A clean no-info read (``comp``, `_is_clean_no_info_read`) is kept AS the memo, so the
+    window answers that same lasting verdict even when no bundle is cached (every leg
+    answered empty and the profile too: the degradation gate keeps nothing). Anything
+    else — a failed read, a non-dict bundle — stays the bare marker, which answers the
+    passing ``{symbol, available: False}``."""
+    value: Any = _copy_composition(comp) if _is_clean_no_info_read(comp) else True
+    _cache_set(f"etf:fund_na:{sym}", value, _FUND_UNAVAILABLE_MEMO_TTL)
+    logger.info(
+        "ETF fund composition for %s unavailable (%s) — not asked again for %ds",
+        sym, why, _FUND_UNAVAILABLE_MEMO_TTL,
+    )
+
+
+async def shutdown_fundamentals_builds(timeout: float = 2.0) -> None:
+    """Cancel every `fundamentals` build still running and wait (bounded) for it to unwind.
+
+    For the lifespan teardown, BEFORE `close_fmp_client()`: a build runs as its own task
+    (`_fundamentals_inflight`), not in a request's frame, so nothing else cancels it, and a
+    build still running when the client closes fails its joiners with closed-client errors.
+    (Such a build no longer persists anything: a leg that raised is never written to Tier 2.)
+    """
+    loop = asyncio.get_running_loop()
+    tasks = [t for t in list(_fundamentals_inflight.values())
+             if not t.done() and t.get_loop() is loop]
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        _done, pending = await asyncio.wait(tasks, timeout=timeout)
+        if pending:
+            logger.warning(
+                "ETF fundamentals: %d build(s) still unwinding after %.1fs at shutdown",
+                len(pending), timeout,
+            )
+    logger.info("ETF fundamentals shutdown: cancelled %d build(s)", len(tasks))
 
 
 # ── Related ETF mappings ─────────────────────────────────────────
@@ -745,6 +959,45 @@ class ETFService:
             return None
 
     @staticmethod
+    def _tier2_get_aged(
+        symbol: str, category: str, max_age_hours: float
+    ) -> Optional[Tuple[Any, datetime]]:
+        """``(payload, cached_at)`` for a row at most ``max_age_hours`` old, else None.
+
+        For Portfolio Insights look-through only, which accepts an older `fundamentals`
+        row than the ETF screen does. Never raises (a failed read is a miss, logged)."""
+        try:
+            from app.database import get_supabase
+
+            row = (
+                get_supabase()
+                .table("etf_snapshot_cache")
+                .select("response_json, cached_at")
+                .eq("symbol", symbol)
+                .eq("category", category)
+                .limit(1)
+                .execute()
+            )
+            if not row.data:
+                return None
+            entry = row.data[0]
+            cached_at = datetime.fromisoformat(
+                (entry.get("cached_at") or "").replace("Z", "+00:00")
+            )
+            if cached_at.tzinfo is None:
+                cached_at = cached_at.replace(tzinfo=timezone.utc)
+            age = datetime.now(timezone.utc) - cached_at
+            if age > timedelta(hours=max_age_hours) or age < -timedelta(minutes=5):
+                return None
+            return entry.get("response_json"), cached_at
+        except Exception as e:
+            logger.warning(
+                "ETF tier-2 aged read failed for %s/%s: %s: %s",
+                symbol, category, type(e).__name__, e,
+            )
+            return None
+
+    @staticmethod
     def _tier2_is_fresh(
         category: str, cached_at: datetime, now: Optional[datetime] = None
     ) -> bool:
@@ -827,72 +1080,142 @@ class ETFService:
         if cached is not None:
             return cached
 
-        db = await asyncio.to_thread(self._tier2_get, symbol, "fundamentals")
-        if isinstance(db, dict) and db:
-            logger.info("ETF fundamentals tier-2 HIT for %s", symbol)
-            _cache_set(key, db, _FUNDAMENTALS_TTL)
-            return db
+        # One cold build per symbol: a concurrent reader (the ETF screen, chat fund facts,
+        # look-through) joins it instead of issuing the same four FMP calls again. The
+        # build runs as its own task, so a reader that goes away never fails the others.
+        loop = asyncio.get_running_loop()
+        running = _fundamentals_inflight.get(symbol)
+        if running is not None and not running.done() and running.get_loop() is loop:
+            return await asyncio.shield(running)
 
-        results = await asyncio.gather(
-            self.fmp.get_company_profile(symbol),
-            self.fmp.get_etf_info(symbol),
-            self.fmp.get_etf_holders(symbol, limit=20),
-            self.fmp.get_etf_sector_weightings(symbol),
-            _no_dividend_feed(),
-            return_exceptions=True,
-        )
-        names = ("profile", "etf_info", "holders", "sector_weights", "dividends")
-        for name, r in zip(names, results):
-            if isinstance(r, Exception):
-                logger.error(
-                    "ETF %s fetch failed for %s: %s: %s",
-                    name, symbol, type(r).__name__, r,
-                )
+        async def _build() -> Dict[str, Any]:
+            db = await asyncio.to_thread(self._tier2_get, symbol, "fundamentals")
+            if isinstance(db, dict) and db:
+                logger.info("ETF fundamentals tier-2 HIT for %s", symbol)
+                _cache_set(key, db, _FUNDAMENTALS_TTL)
+                return db
 
-        def _ok(i, default):
-            r = results[i]
-            return default if isinstance(r, Exception) or r is None else r
-
-        profile = _ok(0, {})
-        bundle = {
-            # A PROJECTION, not the raw profile: `get_company_profile` returns `price` and
-            # `changes`, and persisting those for 12h is exactly the stale-price bug this
-            # design refuses to have. Only the price-free fields this service reads.
-            "profile": {
-                k: profile.get(k)
-                for k in (
-                    "companyName", "beta", "averageVolume", "lastDividend", "lastDiv",
-                    "website", "description", "ipoDate", "marketCap",
-                )
-            } if isinstance(profile, dict) else {},
-            "etf_info": _ok(1, {}),
-            "holders": _ok(2, []),
-            "sector_weights": _ok(3, []),
-            "dividends": _ok(4, []),
-        }
-
-        # Degradation gate: a bundle where every call failed would pin an empty Holdings
-        # tab, a blank expense ratio and a dashed dividend row for 12 hours.
-        #
-        # ⚠️ Test the VALUES, not the container. `bundle["profile"]` is a projection over
-        # nine FIXED keys, so an empty upstream profile still yields
-        # `{"companyName": None, "beta": None, ...}` — a nine-key dict, which is TRUTHY.
-        # That made this gate dead code: `any([...])` was always True, so an
-        # every-call-failed bundle was cached for 12h in memory AND upserted to Supabase,
-        # exactly the outcome the gate exists to prevent.
-        _profile_has_data = any(
-            v is not None for v in (bundle["profile"] or {}).values()
-        )
-        if not any([bundle["etf_info"], bundle["holders"], _profile_has_data]):
-            logger.warning(
-                "ETF fundamentals NOT cached for %s — every upstream call failed; "
-                "will rebuild on the next request", symbol,
+            results = await asyncio.gather(
+                self.fmp.get_company_profile(symbol),
+                self.fmp.get_etf_info(symbol),
+                self.fmp.get_etf_holders(symbol, limit=_FUND_HOLDERS_LIMIT),
+                self.fmp.get_etf_sector_weightings(symbol),
+                _no_dividend_feed(),
+                return_exceptions=True,
             )
+            names = ("profile", "etf_info", "holders", "sector_weights", "dividends")
+            # BaseException, not Exception: a leg CANCELLED under us (e.g. the FMP client
+            # closing its in-flight leaders) comes back from gather as a CancelledError
+            # instance, which is not an Exception — and was stored as the leg's VALUE.
+            for name, r in zip(names, results):
+                if isinstance(r, BaseException):
+                    logger.error(
+                        "ETF %s fetch failed for %s: %s: %s",
+                        name, symbol, type(r).__name__, r,
+                    )
+            # The legs that RAISED. Not the dividend slot: a no-op (see the docstring).
+            failed_legs = [
+                name for name, r in zip(names[:4], results[:4])
+                if isinstance(r, BaseException)
+            ]
+
+            def _ok(i, default):
+                r = results[i]
+                return default if isinstance(r, BaseException) or r is None else r
+
+            profile = _ok(0, {})
+            bundle: Dict[str, Any] = {
+                # A PROJECTION, not the raw profile: `get_company_profile` returns `price` and
+                # `changes`, and persisting those for 12h is exactly the stale-price bug this
+                # design refuses to have. Only the price-free fields this service reads.
+                "profile": {
+                    k: profile.get(k)
+                    for k in (
+                        "companyName", "beta", "averageVolume", "lastDividend", "lastDiv",
+                        "website", "description", "ipoDate", "marketCap",
+                    )
+                } if isinstance(profile, dict) else {},
+                "etf_info": _ok(1, {}),
+                "holders": _ok(2, []),
+                "sector_weights": _ok(3, []),
+                "dividends": _ok(4, []),
+            }
+            # Which legs RAISED, on the bundle itself, so a reader can tell "etf/info failed"
+            # (passing) from "etf/info answered empty" (a fund FMP has no info for: lasting)
+            # — both leave `etf_info` = {}. Set BEFORE the gate below, and only when a leg
+            # failed: such a bundle is never persisted (the gate and the failed-leg branch
+            # both return before `_tier2_put`), so no Tier-2 row ever carries the key.
+            if failed_legs:
+                bundle["failed_legs"] = list(failed_legs)
+
+            # Degradation gate: a bundle where every call failed would pin an empty Holdings
+            # tab, a blank expense ratio and a dashed dividend row for 12 hours.
+            #
+            # ⚠️ Test the VALUES, not the container. `bundle["profile"]` is a projection over
+            # nine FIXED keys, so an empty upstream profile still yields
+            # `{"companyName": None, "beta": None, ...}` — a nine-key dict, which is TRUTHY.
+            # That made this gate dead code: `any([...])` was always True, so an
+            # every-call-failed bundle was cached for 12h in memory AND upserted to Supabase,
+            # exactly the outcome the gate exists to prevent.
+            _profile_has_data = any(
+                v is not None for v in (bundle["profile"] or {}).values()
+            )
+            if not any([bundle["etf_info"], bundle["holders"], _profile_has_data]):
+                logger.warning(
+                    "ETF fundamentals NOT cached for %s — every upstream call failed; "
+                    "will rebuild on the next request", symbol,
+                )
+                return bundle
+
+            # A leg RAISED (a 429, timeout or 5xx on etf/info — the holdings and sector
+            # reads fold theirs into [] — or on the profile): the bundle is part-failure.
+            # Memory only, for `_FUNDAMENTALS_FAILED_LEG_TTL`, never persisted — so the last
+            # good Tier-2 row survives (look-through may still read it) and the next build,
+            # minutes later, can succeed.
+            if failed_legs:
+                logger.warning(
+                    "ETF fundamentals for %s: the %s leg(s) FAILED — kept %ds in memory "
+                    "only, not persisted", symbol, ", ".join(failed_legs),
+                    _FUNDAMENTALS_FAILED_LEG_TTL,
+                )
+                _cache_set(key, bundle, _FUNDAMENTALS_FAILED_LEG_TTL)
+                return bundle
+
+            # Holdings AND sector weightings both empty: either leg may have failed silently
+            # (both FMP reads fold every error into []). Memory only, for
+            # `_FUNDAMENTALS_THIN_TTL`, never persisted — and loud, so it is diagnosable.
+            if not bundle["holders"] and not bundle["sector_weights"]:
+                logger.warning(
+                    "ETF fundamentals for %s came back with NO holdings and NO sector "
+                    "weightings — kept %ds in memory only, not persisted", symbol,
+                    _FUNDAMENTALS_THIN_TTL,
+                )
+                _cache_set(key, bundle, _FUNDAMENTALS_THIN_TTL)
+                return bundle
+
+            _cache_set(key, bundle, _FUNDAMENTALS_TTL)
+            await asyncio.to_thread(self._tier2_put, symbol, "fundamentals", bundle)
             return bundle
 
-        _cache_set(key, bundle, _FUNDAMENTALS_TTL)
-        await asyncio.to_thread(self._tier2_put, symbol, "fundamentals", bundle)
-        return bundle
+        task = loop.create_task(_build(), name=f"etf-fundamentals:{symbol}")
+        _fundamentals_inflight[symbol] = task
+
+        def _settled(t: "asyncio.Task[Dict[str, Any]]") -> None:
+            if _fundamentals_inflight.get(symbol) is t:
+                _fundamentals_inflight.pop(symbol, None)
+            if t.cancelled():
+                return
+            err = t.exception()
+            if err is not None:
+                # `_build`'s legs never raise (gather + return_exceptions; the Tier-2
+                # helpers catch), so this is a bug: keep its stack.
+                logger.warning(
+                    "ETF fundamentals build failed for %s: %s: %s",
+                    symbol, type(err).__name__, err, exc_info=err,
+                )
+
+        task.add_done_callback(_settled)
+        return await asyncio.shield(task)
 
     async def _get_history(self, symbol: str) -> List[Dict]:
         """FULL daily history, oldest-first. Range-independent and 12h-cached.
@@ -2157,6 +2480,119 @@ class ETFService:
             logger.warning(f"HoldingsRisk snapshot cache failed for {symbol}: {e}")
 
         return response
+
+    # ── Fund composition (Portfolio Insights look-through) ───────
+
+    async def get_fund_composition(self, symbol: str) -> Dict[str, Any]:
+        """A fund's composition for Portfolio Insights' look-through. NEVER raises.
+
+        ``{symbol, available, name, asset_class, sectors_list, sector_weights, holders,
+        holders_complete, etf_info_present, etf_info_failed, as_of}`` — raw FMP rows
+        (copies), parsed by `portfolio_lookthrough.parse_fund`. ``etf_info_failed`` tells a
+        RAISED etf/info leg (passing) from one that answered empty (FMP has no fund info:
+        lasting) when ``etf_info_present`` is False. ``{symbol, available: False}`` on any
+        failure (logged). Reads only the shared `fundamentals` section, in this order:
+
+        1. the shared 12 h memory entry (`etf:fund:{sym}`) the ETF screen fills — 0 calls —
+           when it has etf/info (one without it, e.g. a failed etf/info leg kept briefly, is
+           only the FALLBACK of step 5);
+        2. this reader's own memory entry (`etf:fund_lt:{sym}`);
+        3. the unavailable memo (`etf:fund_na:{sym}`, `_FUND_UNAVAILABLE_MEMO_TTL`): answer
+           what is known at once, no I/O (a clean no-info read is kept as the memo itself,
+           so its lasting verdict holds for the window even with no bundle cached);
+        4. when `PORTFOLIO_LOOKTHROUGH_MAX_AGE_DAYS` > 0, a Tier-2 row up to that old that
+           has etf/info (and some breakdown) — kept ONLY under (2), never promoted into the
+           shared entry, so the ETF screen never serves a week-old bundle; ``as_of`` says
+           how old it is;
+        5. the fallback from (1), if any (the memo is set);
+        6. a cold `_get_fundamentals` build (4 FMP calls; writes both tiers unless a leg
+           failed), at most `_FUND_COMPOSITION_COLD_BUILDS` at once process-wide. A build
+           already running for the symbol is joined without taking a slot. An answer with
+           no etf/info sets the memo.
+        """
+        sym = symbol.strip().upper() if isinstance(symbol, str) else ""
+        if not sym:
+            return {"symbol": "", "available": False}
+        try:
+            return await self._fund_composition(sym)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning(
+                "ETF fund composition failed for %s: %s: %s",
+                sym, type(e).__name__, e, exc_info=True,
+            )
+            return {"symbol": sym, "available": False}
+
+    def peek_fund_composition(self, symbol: str) -> Optional[Dict[str, Any]]:
+        """`get_fund_composition`'s answer when process memory alone has it (steps 1-3:
+        no I/O, no FMP call), else None. Never raises. Look-through reads a warm fund
+        through this, so a slow upstream never holds back a fund already in memory."""
+        sym = symbol.strip().upper() if isinstance(symbol, str) else ""
+        if not sym:
+            return None
+        try:
+            answer, _fallback = _composition_memory(sym)
+        except Exception as e:  # noqa: BLE001 — a peek is optional; the read still runs
+            logger.warning("ETF fund composition peek failed for %s: %s: %s",
+                           sym, type(e).__name__, e, exc_info=True)
+            return None
+        return answer
+
+    async def _fund_composition(self, sym: str) -> Dict[str, Any]:
+        answer, fallback = _composition_memory(sym)
+        if answer is not None:
+            return answer
+
+        lt_key = f"etf:fund_lt:{sym}"
+        max_days = settings.PORTFOLIO_LOOKTHROUGH_MAX_AGE_DAYS
+        if max_days > 0:
+            got = await asyncio.to_thread(
+                self._tier2_get_aged, sym, "fundamentals", float(max_days) * 24.0
+            )
+            if got is not None:
+                payload, cached_at = got
+                info = payload.get("etf_info") if isinstance(payload, dict) else None
+                # Only a row that has etf/info AND some breakdown: a thin or malformed old
+                # row falls through to a fresh build instead of answering "no breakdown".
+                if (isinstance(info, dict) and info
+                        and (payload.get("holders") or payload.get("sector_weights")
+                             or info.get("sectorsList"))):
+                    comp = _composition_from_bundle(sym, payload, fetched_at=cached_at)
+                    age = (datetime.now(timezone.utc) - cached_at).total_seconds()
+                    left = float(max_days) * 86_400.0 - age
+                    _cache_set(lt_key, comp, max(60.0, min(float(_FUNDAMENTALS_TTL), left)))
+                    logger.info(
+                        "ETF fund composition for %s from a Tier-2 row %.1f h old "
+                        "(look-through only)", sym, age / 3600.0,
+                    )
+                    return _copy_composition(comp)
+
+        if fallback is not None:
+            # The shared bundle lacks etf/info and no older row has it: a build now would
+            # only return that same cached bundle.
+            _remember_unavailable(sym, "no etf/info in the cached bundle or any row "
+                                       "young enough", fallback)
+            return fallback
+
+        running = _fundamentals_inflight.get(sym)
+        if (running is not None and not running.done()
+                and running.get_loop() is asyncio.get_running_loop()):
+            bundle = await self._get_fundamentals(sym)      # joins: takes no build slot
+        else:
+            async with _cold_fund_build_gate():
+                bundle = await self._get_fundamentals(sym)
+        if not isinstance(bundle, dict):
+            logger.warning("ETF fund composition for %s: the bundle is %s, not a dict",
+                           sym, type(bundle).__name__)
+            _remember_unavailable(sym, f"the bundle is {type(bundle).__name__}")
+            return {"symbol": sym, "available": False}
+        comp = _composition_from_bundle(sym, bundle, fetched_at=datetime.now(timezone.utc))
+        if not comp["available"]:
+            _remember_unavailable(sym, "every fundamentals leg failed or was empty", comp)
+        elif not comp["etf_info_present"]:
+            _remember_unavailable(sym, "the fresh build has no etf/info", comp)
+        return comp
 
     # ── Fund facts (Ask Cay AI's asset-profile tool) ─────────────
 

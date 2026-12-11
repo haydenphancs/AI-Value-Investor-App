@@ -2,25 +2,24 @@
 Portfolio Insights Service — server-side diversification scoring.
 
 Single source of truth for the Portfolio Insights / Diversification Health
-score (iOS consumes ``GET /tracking/portfolio-insights``; the Swift
-``DiversificationCalculator`` is only an offline fallback).
+score (iOS consumes ``GET /portfolios/{id}/insights``; the legacy watchlist route is
+``GET /tracking/portfolio-insights``; the Swift ``DiversificationCalculator`` is only an
+offline fallback).
 
-The score is a 0..100 composite of **normalized-HHI** sub-scores. HHI = Σ wᵢ²;
-normalized so an equal-weighted split scores 100 and full concentration scores
-0 — which is what makes the score respond to weight changes (the old additive
-"penalty" rubric saturated to ~0 for any small, single-sector book and never
-moved). The dimensions each earn additive points whose budgets sum to 100, so
-the bars add up to the overall score:
+Two scorers, one switch (``settings.PORTFOLIO_SCORING_V2_ENABLED``, read per call):
 
-  position   — per-ticker weight balance (normalized HHI; this already captures
-               single-name concentration, so there is no separate one)
-  sector     — spread across the GICS sectors held (coins form one "Crypto" bucket;
-               a placeholder sector such as "N/A" folds into "Other", never its own)
-  marketcap  — mega / large / mid / small mix (its budget folds into the other
-               two when no market-cap data is available)
-
-``effective_holdings`` (1 / HHI) is still computed (intuitive "behaves like ~K
-holdings") even though the card no longer surfaces it.
+* **v2 — fixed-scale breadth** (``scoring_version`` 2, default since 2026-12-10, owner
+  "Fixed-scale breadth (Recommended)" / "20 holdings / 6 sectors, 60/40"). The math lives
+  in `portfolio_breadth` (pure, constants in one place): Holdings Spread (60) =
+  ln(N)/ln(20) over the effective number of positions, Sector Spread (40) = ln(S)/ln(6)
+  over the effective number of known sector groups, unknown value folded pessimistically
+  into the largest known group. Market cap is display-only. On the per-portfolio route a
+  held ETF is LOOKED THROUGH (`portfolio_lookthrough`): its weight is split over its
+  sector weightings and its listed top holdings count as positions; a fund that could not
+  be read stays whole and the answer says ``partial``.
+* **v1 — evenness** (``_score_holdings_v1``, kept verbatim): a 0..100 composite of
+  normalized-HHI sub-scores (position / sector / market-cap, 40/40/20). With the switch
+  off the answer is byte-for-byte the v1 answer and no fund is read.
 
 The scoring itself is a pure function (``score_holdings``) so it's unit-tested
 without Supabase / FMP. The service wraps it with data fetching: for holdings
@@ -33,17 +32,28 @@ rows never had a sector before).
 import asyncio
 import logging
 import math
-from typing import Dict, List, Optional, Tuple
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Set, Tuple
 
+from app.config import settings
 from app.database import get_supabase
+from app.services import portfolio_breadth as breadth
+from app.services import portfolio_lookthrough as lookthrough
 from app.services._classification_common import is_placeholder_text
-from app.services.asset_class import resolve_asset_class
+from app.services.asset_class import profile_is_fund, resolve_asset_class
 from app.integrations.fmp import get_fmp_client
 from app.schemas.tracking import (
     AllocationResponse,
+    ConcentrationResponse,
     DiversificationSubScoreResponse,
     PortfolioHoldingResponse,
+    PortfolioHoldingStatusResponse,
     PortfolioInsightsResponse,
+    PortfolioQualityResponse,
+    QualityBucketResponse,
+    QualityDimensionResponse,
 )
 from app.services.sector_benchmark_service import _normalize_sector
 from app.services.price_service import price_source
@@ -86,6 +96,37 @@ CAP_MID = 2_000_000_000.0
 
 def _clamp(x: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, x))
+
+
+def _round_half_up(x: float) -> int:
+    """Schoolbook rounding (.5 goes UP) for a non-negative number.
+
+    Python's ``round`` rounds .5 to EVEN, while the iOS offline mirror
+    (`DiversificationCalculator`) uses Swift's ``.rounded()`` (.5 away from zero), so the
+    same holdings could read one point apart online and offline ($1k / $3k / $6k: 40 vs 41).
+    Both sides use this rule now."""
+    return int(math.floor(x + 0.5))
+
+
+def _pct_text(weight: float, *, is_whole: bool) -> str:
+    """A 0..1 weight as a whole-number percent that never overstates: a slice that is not
+    the whole book never reads "100%", and a non-zero slice never reads "0%".
+
+    ``is_whole`` = the slice is the ONLY one in its group — decided by structure, the way
+    the app decides it (`DiversificationCard.shareText(_:isWhole:)`: the slice count), never
+    by how close the weight is to 1. An epsilon swallowed a sliver of 1e-10 of the book
+    that the app still listed, so the reason line read "100%" under a legend reading ">99%".
+
+    Rounded from the SAME 1-decimal percent the response carries (``round(w * 100, 1)``),
+    because the app rounds that number, not the raw weight: 40.46 % is sent as 40.5 and the
+    legend reads "41%", so the reason line above it must read "41%" too, never "40%".
+    `DiversificationCard.shareText` is the app's half of this rule."""
+    p = round(weight * 100.0, 1)
+    if p >= 99.5 and not is_whole:
+        return ">99%"
+    if weight > 0 and p < 0.5:
+        return "<1%"
+    return f"{_round_half_up(p)}%"
 
 
 def hhi(weights: List[float]) -> float:
@@ -215,6 +256,22 @@ def _message(score: int) -> str:
 
 def score_holdings(
     holdings: List[PortfolioHoldingResponse],
+    *,
+    funds: Optional[Mapping[str, "lookthrough.FundView"]] = None,
+) -> Optional[PortfolioInsightsResponse]:
+    """Pure diversification scoring: v2 (fixed-scale breadth) unless
+    ``settings.PORTFOLIO_SCORING_V2_ENABLED`` is off, then exactly v1.
+
+    ``funds`` = the look-through views of the held funds (per-portfolio route, v2 only).
+    None = no look-through on this path: every fund is one opaque position and the answer
+    carries no ``look_through`` block. v1 never reads it."""
+    if not settings.PORTFOLIO_SCORING_V2_ENABLED:
+        return _score_holdings_v1(holdings)
+    return _score_holdings_v2(holdings, funds=funds)
+
+
+def _score_holdings_v1(
+    holdings: List[PortfolioHoldingResponse],
 ) -> Optional[PortfolioInsightsResponse]:
     """Pure diversification scoring. Returns ``None`` when there are fewer than
     ``MIN_HOLDINGS`` positions or the total value is non-positive. No I/O — the
@@ -286,35 +343,42 @@ def score_holdings(
         "marketcap": marketcap_q,
     }
 
+    eff = effective_holdings(weights)
+    size_group = _weighted_group(
+        [(_size_bucket(h), w) for h, w in zip(holdings, weights)]
+    )
+    details = {
+        "position": _position_detail(holdings, weights, eff),
+        "sector": _sector_detail(sector_group),
+        "marketcap": _size_detail(size_group),
+    }
+
     # ── Additive points (max_points sum to 100; bars add up to the score) ──
     budgets = _BUDGETS if marketcap_available else _BUDGETS_NO_CAP
     sub_scores: List[DiversificationSubScoreResponse] = []
     total = 0
     for key, label, max_points in budgets:
         quality = qualities[key]
-        points = int(max(0, min(max_points, round(quality / 100.0 * max_points))))
+        points = int(max(0, min(max_points, _round_half_up(quality / 100.0 * max_points))))
         total += points
-        ratio = int(round(points / max_points * 100)) if max_points else 0
+        ratio = _round_half_up(points / max_points * 100) if max_points else 0
         sub_scores.append(
             DiversificationSubScoreResponse(
                 key=key, label=label, points=points,
                 max_points=max_points, zone=_zone(ratio),
+                detail=details.get(key),
             )
         )
     total = int(max(0, min(100, total)))
 
     # ── Allocations (donuts: sector + size) ─────────────────────────────
     sector_allocations = _allocations(sector_group)
-    marketcap_allocations = _allocations(
-        _weighted_group(
-            [(_size_bucket(h), w) for h, w in zip(holdings, weights)]
-        )
-    )
+    marketcap_allocations = _allocations(size_group)
 
     return PortfolioInsightsResponse(
         score=total,
         zone=_zone(total),
-        effective_holdings=round(effective_holdings(weights), 1),
+        effective_holdings=round(eff, 1),
         message=_message(total),
         sector_count=len(sector_group),
         sub_scores=sub_scores,
@@ -322,10 +386,680 @@ def score_holdings(
         marketcap_allocations=marketcap_allocations,
         holdings_count=n,
         total_value=total_value,
+        concentration=_concentration(holdings, weights, sector_group),
+    )
+
+
+# ── Descriptive detail lines + concentration (pure) ─────────────────
+#
+# Every string here is a FACT about the entered holdings — where the value sits. Never
+# "should", "consider", "add", "reduce" or any other suggestion: the card's disclaimer says
+# it is not personalised advice, and `test_portfolio_insights_scoring.py` pins the
+# vocabulary.
+
+
+def _ranked(holdings: List[PortfolioHoldingResponse], weights: List[float]) -> List[Tuple[str, float]]:
+    """(ticker, weight) largest first; ties broken by ticker so the order is stable."""
+    return sorted(
+        ((str(h.ticker).upper(), w) for h, w in zip(holdings, weights)),
+        key=lambda tw: (-tw[1], tw[0]),
+    )
+
+
+def _position_detail(
+    holdings: List[PortfolioHoldingResponse], weights: List[float], eff: float,
+) -> Optional[str]:
+    ranked = _ranked(holdings, weights)
+    if not ranked:
+        return None
+    ticker, weight = ranked[0]
+    # "~4.2" reads as precision we do not have for a small book; one decimal only past 10.
+    eff_text = f"{eff:.0f}" if eff >= 10 else f"{eff:.1f}"
+    if eff_text.endswith(".0"):
+        eff_text = eff_text[:-2]
+    noun = "holding" if eff_text == "1" else "holdings"
+    share = _pct_text(weight, is_whole=len(ranked) <= 1)
+    return f"Largest: {ticker} {share} · weighted like {eff_text} equal-size {noun}"
+
+
+def _sector_detail(sector_group: Dict[str, float]) -> Optional[str]:
+    if not sector_group:
+        return None
+    ranked = sorted(sector_group.items(), key=lambda kv: (-kv[1], kv[0]))
+    top, weight = ranked[0]
+    if len(ranked) == 1:
+        if top == OTHER_SECTOR:
+            return "No sector is known for these holdings"
+        return f"All of the value is in {top}"
+    if top == OTHER_SECTOR:
+        return (f"Sector unknown for {_pct_text(weight, is_whole=False)} of value · "
+                f"{len(ranked)} groups")
+    # "Crypto" and "Other" are buckets, not GICS sectors — count them as "groups".
+    noun = "groups" if any(name in (CRYPTO_BUCKET, OTHER_SECTOR) for name, _ in ranked) else "sectors"
+    return f"{top} holds {_pct_text(weight, is_whole=False)} of value · {len(ranked)} {noun}"
+
+
+def _size_detail(size_group: Dict[str, float]) -> Optional[str]:
+    ranked = sorted(size_group.items(), key=lambda kv: (-kv[1], kv[0]))
+    if not ranked:
+        return None
+    whole = len(ranked) <= 1
+    parts = [f"{name} {_pct_text(w, is_whole=whole)}" for name, w in ranked[:3]]
+    return " · ".join(parts)
+
+
+def _concentration(
+    holdings: List[PortfolioHoldingResponse],
+    weights: List[float],
+    sector_group: Dict[str, float],
+) -> Optional[ConcentrationResponse]:
+    ranked = _ranked(holdings, weights)
+    if not ranked or not sector_group:
+        return None
+    sectors = sorted(sector_group.items(), key=lambda kv: (-kv[1], kv[0]))
+    top_sector, top_sector_weight = sectors[0]
+
+    industries: List[AllocationResponse] = []
+    if top_sector not in (CRYPTO_BUCKET, OTHER_SECTOR):
+        by_industry: Dict[str, float] = {}
+        for h, w in zip(holdings, weights):
+            if _sector_bucket(h) != top_sector:
+                continue
+            name = OTHER_SECTOR if is_placeholder_text(h.industry) else str(h.industry).strip()
+            by_industry[name] = by_industry.get(name, 0.0) + w
+        # Only worth a row when at least one industry is actually known.
+        if any(name != OTHER_SECTOR for name in by_industry):
+            industries = [
+                AllocationResponse(name=name, percentage=round(w * 100.0, 1))
+                for name, w in sorted(by_industry.items(), key=lambda kv: (-kv[1], kv[0]))
+            ]
+
+    def _top(k: int) -> float:
+        return round(min(100.0, sum(w for _, w in ranked[:k]) * 100.0), 1)
+
+    return ConcentrationResponse(
+        largest_ticker=ranked[0][0],
+        largest_pct=_top(1),
+        top3_pct=_top(3),
+        top5_pct=_top(5),
+        top_sector=top_sector,
+        top_sector_pct=round(top_sector_weight * 100.0, 1),
+        top_sector_industries=industries,
+    )
+
+
+# ── v2: fixed-scale breadth + ETF look-through (pure) ──────────────
+#
+# The math is `portfolio_breadth`'s; the fund split is `portfolio_lookthrough`'s. This
+# block only classifies the service's rows and assembles the response. Every sector-side
+# field (donut, `sector_count`, the sector detail, `concentration.top_sector`) reads the
+# SAME look-through exposures the score reads.
+
+
+def _is_fund(h: PortfolioHoldingResponse) -> bool:
+    """An exchange-traded fund held as one row (stored class ``etf`` / ``fund``; legacy
+    rows stored as "Stock" are healed by `_enrich_missing` from the FMP profile). A coin
+    is never a fund here, whatever its row says."""
+    if _is_crypto(h):
+        return False
+    return resolve_asset_class(str(h.ticker or "").strip().upper(), h.asset_type) == "etf"
+
+
+def _v2_kind(h: PortfolioHoldingResponse) -> str:
+    if _is_crypto(h):
+        return "crypto"
+    if _is_fund(h):
+        return "fund"
+    return "stock"
+
+
+def _v2_group(h: PortfolioHoldingResponse) -> Optional[str]:
+    """A stock's KNOWN sector group, else None (unknown): a missing or placeholder
+    sector, an index or commodity symbol (no sector by nature), or a stated label that
+    names one of our own slices ("Other", "Funds", "Bonds" …)."""
+    cls = resolve_asset_class(str(h.ticker or "").strip().upper(), h.asset_type)
+    if cls in ("index", "commodity") or is_placeholder_text(h.sector):
+        return None
+    name = _normalize_sector(str(h.sector).strip())
+    if not name or name.lower() in lookthrough.RESERVED_LABELS:
+        return None
+    return name
+
+
+def _v2_sector_bucket(
+    h: PortfolioHoldingResponse, funds: Mapping[str, "lookthrough.FundView"],
+) -> str:
+    """The row's own sector label in `holdings[]` (it describes the HOLDING; the donut
+    describes the exposure): a fund's slice name ("Funds" when split or unread)."""
+    kind = _v2_kind(h)
+    if kind == "crypto":
+        return CRYPTO_BUCKET
+    if kind == "fund":
+        fv = funds.get(str(h.ticker or "").strip().upper())
+        return (fv.bucket if fv is not None and fv.bucket else lookthrough.FUND_BUCKET)
+    return _v2_group(h) or OTHER_SECTOR
+
+
+def _v2_size_bucket(h: PortfolioHoldingResponse) -> str:
+    """Size donut (display only in v2): a fund is one "Funds" slice — its own AUM-like
+    profile cap is not an equity size — and a coin is "Crypto"."""
+    kind = _v2_kind(h)
+    if kind == "crypto":
+        return CRYPTO_BUCKET
+    if kind == "fund":
+        return lookthrough.FUND_BUCKET
+    mc = h.market_cap
+    if not isinstance(mc, (int, float)) or isinstance(mc, bool) or not math.isfinite(mc):
+        return UNKNOWN_CAP
+    return _cap_bucket(mc) or UNKNOWN_CAP
+
+
+def _sorted_allocations(group: Mapping[str, float]) -> List[AllocationResponse]:
+    return [
+        AllocationResponse(name=name, percentage=round(weight * 100.0, 1))
+        for name, weight in sorted(group.items(), key=lambda kv: (-kv[1], kv[0]))
+        if weight > 0
+    ]
+
+
+@dataclass(frozen=True)
+class _V2Book:
+    rows: List[PortfolioHoldingResponse]
+    total_value: float
+    weighted: List[Tuple[PortfolioHoldingResponse, float]]
+    direct: List["lookthrough.DirectHolding"]
+    book: "lookthrough.LookThroughBook"
+
+
+def _v2_book(
+    holdings: List[PortfolioHoldingResponse],
+    views: Mapping[str, "lookthrough.FundView"],
+) -> Optional[_V2Book]:
+    """The valued rows, their weights, the merged direct holdings and the look-through
+    book; None when nothing has a positive, finite value."""
+    rows = [
+        h for h in holdings
+        if isinstance(h.market_value, (int, float)) and not isinstance(h.market_value, bool)
+        and math.isfinite(h.market_value) and h.market_value > 0
+    ]
+    if not rows:
+        return None
+    total_value = breadth.sorted_sum(h.market_value for h in rows)
+    if not (math.isfinite(total_value) and total_value > 0):
+        return None
+    weighted = [(h, h.market_value / total_value) for h in rows]
+    direct = lookthrough.merge_direct(
+        lookthrough.DirectHolding(
+            ticker=str(h.ticker), weight=w, kind=_v2_kind(h), group=_v2_group(h),
+        )
+        for h, w in weighted
+    )
+    return _V2Book(rows=rows, total_value=total_value, weighted=weighted, direct=direct,
+                   book=lookthrough.build_book(direct, views))
+
+
+def _unread_funds_short_of_minimum(
+    holdings: List[PortfolioHoldingResponse],
+    funds: Optional[Mapping[str, "lookthrough.FundView"]],
+) -> Dict[str, str]:
+    """``{fund symbol: reason}`` when the v2 book is below ``MIN_HOLDINGS`` positions AND a
+    fund in it was not read for a passing reason (`lookthrough.TRANSIENT_REASONS`: still
+    loading, or the read failed) — read, it might have counted as several positions, so
+    ``None`` ("add another ticker") would be a guess. Empty otherwise: the book reaches the
+    minimum, nothing is valued, or it is short for a LASTING reason (one stock, one fund FMP
+    has no breakdown for, a bond fund, a fund past the per-answer cap). Pure."""
+    if not funds:
+        return {}
+    built = _v2_book(holdings, funds)
+    if built is None or len(built.book.exposures.positions) >= MIN_HOLDINGS:
+        return {}
+    out: Dict[str, str] = {}
+    for d in built.direct:
+        if d.kind != "fund":
+            continue
+        fv = funds.get(str(d.ticker or "").strip().upper())
+        if fv is not None and lookthrough.is_transient_reason(fv.reason):
+            out[fv.symbol] = str(fv.reason)
+    return out
+
+
+def _score_holdings_v2(
+    holdings: List[PortfolioHoldingResponse],
+    *,
+    funds: Optional[Mapping[str, "lookthrough.FundView"]],
+) -> Optional[PortfolioInsightsResponse]:
+    """Fixed-scale breadth (see `portfolio_breadth`). ``None`` when fewer than
+    ``MIN_HOLDINGS`` position exposures remain (a single fund whose holdings were looked
+    through IS scored; a single fund that was not read is not — the per-portfolio route
+    then raises `PortfolioLookThroughUnavailableError` when that read is pending or failed,
+    see `_unread_funds_short_of_minimum`)."""
+    views: Mapping[str, lookthrough.FundView] = funds or {}
+    built = _v2_book(holdings, views)
+    if built is None:
+        return None
+    rows, total_value, weighted, direct = (built.rows, built.total_value, built.weighted,
+                                           built.direct)
+    book = built.book
+    exp = book.exposures
+    if len(exp.positions) < MIN_HOLDINGS:
+        return None
+    result = breadth.score_breadth(exp)
+
+    largest = min(direct, key=lambda d: (-d.weight, d.ticker))
+    sub_scores = [DiversificationSubScoreResponse(
+        key=breadth.POSITION_KEY, label=breadth.POSITION_LABEL,
+        points=result.position_points, max_points=result.position_max,
+        zone=result.position_zone,
+        detail=breadth.position_detail(
+            largest.ticker, largest.weight,
+            entered_positions=len(direct),
+            effective_holdings=result.effective_holdings,
+            counting_fund_holdings=book.holdings_looked_through,
+        ),
+    )]
+    if result.has_sector_bar:
+        sub_scores.append(DiversificationSubScoreResponse(
+            key=breadth.SECTOR_KEY, label=breadth.SECTOR_LABEL,
+            points=int(result.sector_points or 0), max_points=int(result.sector_max or 0),
+            zone=result.sector_zone or breadth.ZONE_FLOOR,
+            detail=breadth.sector_detail(exp.known_groups, exp.unknown, exp.excluded),
+        ))
+
+    sector_allocations, rolled = lookthrough.rollup(book.display)
+    size_acc: Dict[str, List[float]] = {}
+    for h, w in weighted:
+        size_acc.setdefault(_v2_size_bucket(h), []).append(w)
+    size_group = {k: breadth.sorted_sum(v) for k, v in size_acc.items()}
+
+    return PortfolioInsightsResponse(
+        score=result.score,
+        zone=result.zone,
+        effective_holdings=round(result.effective_holdings, 1),
+        message=result.message,
+        sector_count=sum(1 for v in exp.known_groups.values() if v > 0),
+        sub_scores=sub_scores,
+        sector_allocations=sector_allocations,
+        marketcap_allocations=_sorted_allocations(size_group),
+        holdings_count=len(rows),
+        total_value=total_value,
+        concentration=_concentration_v2(direct, weighted, book.display),
+        scoring_version=breadth.SCORING_VERSION,
+        look_through=(lookthrough.look_through_response(direct, views, book)
+                      if funds is not None else None),
+        sector_rollup=rolled,
+    )
+
+
+def _concentration_v2(
+    direct: List["lookthrough.DirectHolding"],
+    weighted: List[Tuple[PortfolioHoldingResponse, float]],
+    display: Mapping[str, float],
+) -> Optional[ConcentrationResponse]:
+    """Largest / top-3 / top-5 over the ENTERED (merged) holdings; the top sector is the
+    largest slice of the look-through Sector map; its industries come from DIRECT stocks
+    only (a fund's constituents carry no industry here)."""
+    ranked = sorted(((d.ticker, d.weight) for d in direct), key=lambda tw: (-tw[1], tw[0]))
+    slices = [(k, v) for k, v in display.items() if v > 0]
+    if not ranked or not slices:
+        return None
+    top_sector, top_weight = min(slices, key=lambda kv: (-kv[1], kv[0]))
+    not_sectors = (CRYPTO_BUCKET, OTHER_SECTOR, lookthrough.FUND_BUCKET,
+                   *lookthrough.EXCLUDED_BUCKETS)
+    industries: List[AllocationResponse] = []
+    if top_sector not in not_sectors:
+        by_industry: Dict[str, List[float]] = {}
+        for h, w in weighted:
+            if _v2_kind(h) != "stock" or _v2_group(h) != top_sector:
+                continue
+            name = OTHER_SECTOR if is_placeholder_text(h.industry) else str(h.industry).strip()
+            by_industry.setdefault(name, []).append(w)
+        if any(name != OTHER_SECTOR for name in by_industry):
+            industries = _sorted_allocations(
+                {k: breadth.sorted_sum(v) for k, v in by_industry.items()})
+
+    def _top(k: int) -> float:
+        return round(min(100.0, breadth.sorted_sum(w for _, w in ranked[:k]) * 100.0), 1)
+
+    return ConcentrationResponse(
+        largest_ticker=ranked[0][0],
+        largest_pct=_top(1),
+        top3_pct=_top(3),
+        top5_pct=_top(5),
+        top_sector=top_sector,
+        top_sector_pct=round(top_weight * 100.0, 1),
+        top_sector_industries=industries,
     )
 
 
 # ── Service ─────────────────────────────────────────────────────────
+
+
+class PortfolioPricingUnavailableError(Exception):
+    """The quote feed failed for a portfolio that has holdings entered as SHARES.
+
+    Before this existed the failure became ``{}`` prices → those rows fell back to a stored
+    value of 0 → dropped → ``200 null`` → iOS showed the first-run "Enter shares or
+    amounts" card (and could auto-open the setup sheet) to a user who HAD entered
+    everything. Scoring only the dollar-amount rows instead would describe a different
+    portfolio. So it is a typed failure: `classify_exception` maps it to FMP_UNAVAILABLE
+    (502, "try again"), which every shipped build already shows as "Couldn't load your
+    diversification score · Retry". Carries identifiers for the log line, never prices.
+    """
+
+    def __init__(self, portfolio_id: str, unpriced: List[str]):
+        self.portfolio_id = portfolio_id
+        self.unpriced = list(unpriced)
+        super().__init__(
+            f"quotes unavailable for portfolio={portfolio_id}: "
+            f"{len(self.unpriced)} share-based holding(s) could not be priced"
+        )
+
+
+class PortfolioLookThroughUnavailableError(PortfolioPricingUnavailableError):
+    """v2: a held fund's composition read is still running or FAILED
+    (`portfolio_lookthrough.TRANSIENT_REASONS`), and without it the book holds fewer than
+    ``MIN_HOLDINGS`` positions — e.g. a portfolio of only VOO on a cold or failing read.
+
+    ``200 null`` would make the app say "add another ticker" to a user who needs nothing of
+    the kind (and the next warm load scores the same book). Same failure class as the quote
+    outage above — market data that did not arrive — so it SUBCLASSES it: the insights
+    route, the portfolio chat and the digest already catch that one and answer "try again"
+    (`classify_exception` → FMP_UNAVAILABLE, the app's "Couldn't load · Retry"). A fund FMP
+    has no breakdown for (lasting) never raises this: that book keeps today's ``null``.
+    Carries identifiers for the log line, never values."""
+
+    def __init__(self, portfolio_id: str, funds: Mapping[str, str]):
+        # `unpriced` stays empty: no quote is missing (the parent's catch sites read it).
+        Exception.__init__(
+            self,
+            f"fund details unavailable for portfolio={portfolio_id}: "
+            f"{len(funds)} held fund(s) not read yet ({_fund_reasons_text(funds)})",
+        )
+        self.portfolio_id = portfolio_id
+        self.unpriced = []
+        self.funds = dict(funds)
+
+
+def _fund_reasons_text(funds: Mapping[str, str]) -> str:
+    """"VOO: pending, QQQ: unavailable" (at most five, sorted) for the error's message."""
+    items = sorted(funds.items())
+    text = ", ".join(f"{s}: {r}" for s, r in items[:5])
+    return text + (f", +{len(items) - 5} more" if len(items) > 5 else "")
+
+
+# Holding statuses (`PortfolioHoldingStatusResponse.status`).
+STATUS_SCORED = "scored"
+STATUS_UNPRICED = "unpriced"
+STATUS_ZERO = "zero"
+STATUS_NOT_ENTERED = "not_entered"
+
+
+# Quality mix bounds (see `compute_quality_for_portfolio`).
+QUALITY_MAX_HOLDINGS = 10
+# At most this many rating BUILDS run for one request at a time. A build holds its slot
+# until it ENDS (or the budget does), never freed while the build still runs — when the
+# slot was freed at a per-job timeout, one tap on a slow FMP could start 12 builds at once
+# (review round 3).
+QUALITY_CONCURRENCY = 3
+# Cache reads (phase 1, no build, no FMP call) run this many at a time.
+QUALITY_PEEK_CONCURRENCY = 6
+# How long ONE cache read may take. Kept well under the total budget (a quarter of it,
+# pinned by a test). Every rating is first looked up in the caches, ALL of them before any
+# build starts, so a warm rating is never queued behind a cold build: when one shared
+# queue held both, three slow cold builds at its head held every slot to the deadline and
+# the warm ratings behind them — which cost nothing — all read "Not rated" (round 2).
+QUALITY_TICKER_TIMEOUT_SECONDS = 5.0
+# Builds still running after the request that started them stopped waiting (process-wide:
+# the budget ran out, or the request went away). Past this many, a new build is not
+# started at all — the rating reads "still loading" at once: the upstream is slow, and
+# every such build keeps calling FMP, so starting more would multiply the load. Two
+# stalled taps' worth. Cache reads are never held back by it.
+QUALITY_MAX_ORPHAN_BUILDS = 6
+# The WHOLE rating fan-out's budget, from its first job. Up to 30 jobs (3 dimensions x 10
+# holdings) behind `QUALITY_CONCURRENCY` slots would otherwise queue for ~10 x 20 s on a
+# slow FMP, far past the app's request timeout — and the user would get "Couldn't load"
+# instead of the promised "Not rated" rows. A job that has not finished (or not started)
+# by the deadline is "Not rated". Kept well under the app's `.getPortfolioQuality`
+# timeout (45 s in APIEndpoint.swift), which also covers the portfolio read and the
+# price read before the fan-out; `test_portfolio_insights_scoring` pins the two together.
+QUALITY_TOTAL_BUDGET_SECONDS = 20.0
+QUALITY_DIMENSIONS: List[Tuple[str, str]] = [
+    ("health", "Financial Health"),
+    ("growth", "Growth"),
+    ("profitability", "Profitability"),
+]
+# The stock detail screen's 1-5 names: 5 High, 4 Solid, 3 Moderate, 2 Soft, 1 Low.
+QUALITY_BUCKETS: List[Tuple[str, str]] = [
+    ("strong", "Solid or High"),
+    ("moderate", "Moderate"),
+    ("soft", "Soft or Low"),
+    ("not_rated", "Not rated"),
+]
+
+
+# A rating not read in time (the budget ran out, the build is still running, or too many
+# builds already run): it reads "Not rated" AND is counted in the dimension's `pending`,
+# so the app can say "still loading" and offer Refresh — the next tap reads the cache that
+# build fills. Distinct from 0 ("no rating": an ETF, a coin, a failed build).
+_QUALITY_PENDING = -1
+
+
+def _quality_bucket(rating: int) -> str:
+    if rating >= 4:
+        return "strong"
+    if rating == 3:
+        return "moderate"
+    if rating in (1, 2):
+        return "soft"
+    return "not_rated"
+
+
+# `growth_snapshot_service`'s degraded mark for a build with no metric value.
+_GROWTH_NO_VALUES = "no_values"
+
+# Strong references to every running rating build (the event loop keeps only weak ones, so
+# an unreferenced task can vanish mid-build) ...
+_QUALITY_BUILDS: Set["asyncio.Task[Any]"] = set()
+# ... and the subset nobody waits on any more (the wait timed out or was cancelled). Only
+# these log their own ending: a build with a waiter is reported by that waiter.
+_QUALITY_ORPHANS: Set["asyncio.Task[Any]"] = set()
+
+
+def _spawn_quality_build(coro: Any, key: str, ticker: str) -> "asyncio.Task[Any]":
+    """Run one rating build as its own task, kept alive until it ends, its ending logged."""
+    task = asyncio.ensure_future(coro)
+    _QUALITY_BUILDS.add(task)
+
+    def _done(t: "asyncio.Task[Any]") -> None:
+        _QUALITY_BUILDS.discard(t)
+        orphaned = t in _QUALITY_ORPHANS
+        _QUALITY_ORPHANS.discard(t)
+        if t.cancelled():
+            logger.info(
+                "[portfolio_insights] quality build cancelled — dimension=%s ticker=%s",
+                key, ticker,
+            )
+            return
+        err = t.exception()   # also marks it retrieved: never "exception never retrieved"
+        if err is not None and orphaned:
+            logger.warning(
+                "[portfolio_insights] quality build failed after its wait gave up — "
+                "dimension=%s ticker=%s: %s: %s", key, ticker, type(err).__name__, err,
+                exc_info=err,
+            )
+
+    task.add_done_callback(_done)
+    return task
+
+
+def _rating_of(snap: Any) -> int:
+    """A snapshot's 1-5 rating, or 0 ("no rating") for anything else."""
+    rating = getattr(snap, "rating", 0)
+    try:
+        rating = int(rating)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return rating if 1 <= rating <= 5 else 0
+
+
+def _growth_rated(snap: Any, degraded: Optional[List[str]]) -> Any:
+    """Growth answers a build with NO metric value (a statements outage, a recent listing
+    with no prior year) with the neutral sentinel 3 and the degraded mark "no_values" —
+    health and profitability answer 0 there. Read the mark, or every such company lands in
+    "Moderate": a missing number is not a rating."""
+    if _GROWTH_NO_VALUES in (degraded or []):
+        return snap.model_copy(update={"rating": 0})
+    return snap
+
+
+def _orphan_quality_build(task: "asyncio.Task[Any]") -> None:
+    """Mark a build nobody waits on any more (it keeps running; see `_spawn_quality_build`)."""
+    if not task.done():
+        _QUALITY_ORPHANS.add(task)
+
+
+@dataclass
+class _PortfolioRead:
+    """One read of a portfolio: the valued holdings plus every ticker's status."""
+
+    holdings: List[PortfolioHoldingResponse] = field(default_factory=list)
+    # ticker → status for EVERY portfolio_items row, in the stored order.
+    statuses: Dict[str, str] = field(default_factory=dict)
+    # UPPERCASE tickers whose quote is missing because the feed itself failed (not "a
+    # symbol had no quote"). Only those make an unpriced share row an outage.
+    pricing_failed: FrozenSet[str] = field(default_factory=frozenset)
+
+    def outage_unpriced(self) -> List[str]:
+        """Share rows left without a value BY AN OUTAGE (in stored order)."""
+        return [
+            t for t, s in self.statuses.items()
+            if s == STATUS_UNPRICED and t.strip().upper() in self.pricing_failed
+        ]
+
+
+# (ticker, field) pairs whose FMP profile was fetched and had NO usable value for that
+# field (an ETF has no sector; a thin listing has no cap). Without this every insights load
+# re-asked FMP for the same rows forever. Keyed PER FIELD, and only on what the PROFILE
+# lacked — never on what a row lacks: the memo is process-wide, and a row that is missing a
+# value FMP does have (its write-back failed, or another user's add-time fetch failed) must
+# still be filled. Process-local and bounded; a FAILED fetch is never recorded (that is
+# transient and must be retried).
+_PROFILE_CHECKED_TTL_SECONDS = 24 * 3600
+_PROFILE_CHECKED_MAX = 5000
+_profile_checked: Dict[str, float] = {}
+_MEMO_FIELDS = ("sector", "market_cap")
+
+
+def _memo_key(ticker: str, column: str) -> str:
+    return f"{ticker.strip().upper()}|{column}"
+
+
+def _recently_checked(ticker: str, column: str, now: Optional[float] = None,
+                      ttl: Optional[float] = None) -> bool:
+    """Checked within ``ttl`` seconds (default `_PROFILE_CHECKED_TTL_SECONDS`)."""
+    key = _memo_key(ticker, column)
+    stamp = _profile_checked.get(key)
+    if stamp is None:
+        return False
+    now = time.time() if now is None else now
+    if now - stamp > (_PROFILE_CHECKED_TTL_SECONDS if ttl is None else ttl):
+        _profile_checked.pop(key, None)
+        return False
+    return True
+
+
+def _row_needs(row: dict) -> List[str]:
+    """The memoised fields this row is missing."""
+    out = []
+    if not row.get("sector"):
+        out.append("sector")
+    if row.get("market_cap") is None:
+        out.append("market_cap")
+    return out
+
+
+# Memo field for "this sectorless row's FMP profile is not a fund" (v2 heal, see
+# `_enrich_missing`).
+_FUND_MEMO_FIELD = "fund"
+
+
+# Memo field for "the shared `company_profile_cache` HAS this SECTORED "Stock"-default
+# row's profile and it is not an ETF, and no ETF data names it a fund" (v2 heal, see
+# `_heal_funds_from_profile_cache`): not asked again for a day.
+_FUND_CACHE_MEMO_FIELD = "fund_cache"
+# Memo field for "no zero-FMP source knows this row yet" (no cached profile, no ETF data):
+# NOT "not an ETF" — a later overview / ETF-screen / chat read may fill a source — only a
+# short backoff, so a held stock nobody has opened is not re-read on every load.
+_FUND_CACHE_MISS_MEMO_FIELD = "fund_cache_miss"
+_FUND_CACHE_MISS_TTL_SECONDS = 3600
+
+
+@dataclass(frozen=True)
+class _FundEvidence:
+    """What the zero-FMP sources say about sectored "Stock"-default rows."""
+
+    etfs: FrozenSet[str]            # a source says fund: heal to "etf"
+    not_etfs: FrozenSet[str]        # a cached profile exists, not an ETF, no source says fund
+    complete: bool = True           # every source answered (False → memoise nothing)
+
+
+def _stored_as_default_stock(row: dict) -> bool:
+    """Stored with the capitalised "Stock" column default (or nothing): an ETF added before
+    the add-time writers stored "etf" (2026-09-11 / 2026-12) still looks like this. A
+    lower-case "stock" was WRITTEN — declared by the app, or derived by `POST /watchlist`
+    when its profile read did not say "fund" — and a declared class is never overridden
+    (the add-time writers' rule), so it is never healed (the design's rule: None, "" or
+    "Stock")."""
+    raw = row.get("asset_type")
+    return raw is None or (isinstance(raw, str) and raw.strip() in ("", "Stock"))
+
+
+def _needs_fund_check(row: dict) -> bool:
+    """A "Stock"-default row with no sector: asked of its FMP profile (`isEtf` / `isFund`)
+    in the same fetch that fills the sector."""
+    return _stored_as_default_stock(row) and not row.get("sector")
+
+
+def _needs_cached_fund_check(row: dict) -> bool:
+    """A "Stock"-default row that HAS a sector — an ETF's FMP profile often carries one
+    (its issuer's "Financial Services"), written here or by the tracking backfill before
+    the heal existed. Never asked of FMP (that would be a profile call per held stock a
+    day); checked against the shared `company_profile_cache` and the ETF screen's cached
+    data instead (0 FMP calls, `_cached_etf_tickers`)."""
+    return (_stored_as_default_stock(row) and bool(row.get("sector"))
+            and resolve_asset_class(str(row.get("ticker") or ""), row.get("asset_type"))
+            .lower() == "stock")
+
+
+def _profile_lacks(profile: dict) -> List[str]:
+    """The memoised fields this FMP profile has no usable value for (the same tests the
+    write path applies: a placeholder sector, a missing / zero / unparsable cap)."""
+    out = []
+    if is_placeholder_text(profile.get("sector")):
+        out.append("sector")
+    mc = profile.get("marketCap") or profile.get("mktCap")
+    try:
+        if not mc or float(mc) <= 0:
+            out.append("market_cap")
+    except (TypeError, ValueError):
+        out.append("market_cap")
+    return out
+
+
+def _mark_checked(keys: List[str], now: Optional[float] = None) -> None:
+    """Record `_memo_key` keys as checked now (bounded: expired first, then the oldest)."""
+    now = time.time() if now is None else now
+    if len(_profile_checked) + len(keys) > _PROFILE_CHECKED_MAX:
+        for key, stamp in list(_profile_checked.items()):
+            if now - stamp > _PROFILE_CHECKED_TTL_SECONDS:
+                _profile_checked.pop(key, None)
+        # Still full: drop the oldest so the map stays bounded.
+        overflow = len(_profile_checked) + len(keys) - _PROFILE_CHECKED_MAX
+        if overflow > 0:
+            for key, _ in sorted(_profile_checked.items(), key=lambda kv: kv[1])[:overflow]:
+                _profile_checked.pop(key, None)
+    for key in keys:
+        _profile_checked[key] = now
 
 
 class PortfolioInsightsService:
@@ -413,6 +1147,18 @@ class PortfolioInsightsService:
         from ``portfolio_items`` joined with the metadata (sector / market_cap /
         country / beta) on the user's ``watchlist_items`` rows, which are
         lazy-enriched from the FMP profile when missing."""
+        return (await self._read_portfolio(user_id, portfolio_id)).holdings
+
+    async def _read_portfolio(
+        self, user_id: str, portfolio_id: str, *, enrich: bool = True,
+    ) -> _PortfolioRead:
+        """`get_portfolio_holdings` plus every ticker's status and whether the quote
+        feed failed. Reads ONLY this portfolio's ``portfolio_items`` (the metadata join on
+        ``watchlist_items`` labels a ticker; it never adds or removes one).
+
+        ``enrich=False`` skips the FMP profile backfill: the quality mix reads none of the
+        fields it fills (sector, industry, market cap, beta, country), and that backfill
+        runs before the quality budget starts, with no time limit of its own."""
         sb = get_supabase()
         item_rows = (
             (await sb_exec(
@@ -423,13 +1169,21 @@ class PortfolioInsightsService:
             .data
             or []
         )
+        read = _PortfolioRead()
+        for r in item_rows:
+            ticker = str(r.get("ticker") or "").strip()
+            if not ticker or ticker in read.statuses:
+                continue
+            read.statuses[ticker] = STATUS_NOT_ENTERED
+
         # Only rows the user actually entered a holding value for.
         holdings_rows = [
             r for r in item_rows
-            if r.get("shares") is not None or float(r.get("market_value") or 0) > 0
+            if r.get("ticker")
+            and (r.get("shares") is not None or float(r.get("market_value") or 0) > 0)
         ]
         if not holdings_rows:
-            return []
+            return read
 
         tickers = [r["ticker"].upper() for r in holdings_rows]
         meta_rows = (
@@ -443,11 +1197,13 @@ class PortfolioInsightsService:
             or []
         )
         # Enrich missing sector / market_cap / etc. (mutates rows + writes back).
-        await self._enrich_missing(user_id, meta_rows)
+        if enrich:
+            await self._enrich_missing(user_id, meta_rows)
         meta_by_ticker = {m["ticker"].upper(): m for m in meta_rows}
 
         share_tickers = [r["ticker"] for r in holdings_rows if r.get("shares")]
-        price_map = await self._fetch_prices(share_tickers)
+        price_map, failed = await self._fetch_prices_checked(share_tickers)
+        read.pricing_failed = failed
 
         out: List[PortfolioHoldingResponse] = []
         for r in holdings_rows:
@@ -459,6 +1215,13 @@ class PortfolioInsightsService:
                 market_value = float(shares) * price_map[ticker]
             else:
                 market_value = stored_value
+
+            if market_value > 0 and math.isfinite(market_value):
+                read.statuses[ticker] = STATUS_SCORED
+            elif shares and float(shares) > 0 and ticker not in price_map:
+                read.statuses[ticker] = STATUS_UNPRICED
+            else:
+                read.statuses[ticker] = STATUS_ZERO
 
             mc = meta.get("market_cap")
             beta = meta.get("beta")
@@ -478,16 +1241,425 @@ class PortfolioInsightsService:
                 )
             )
         out.sort(key=lambda h: h.market_value, reverse=True)
-        return out
+        read.holdings = out
+        return read
 
     async def compute_insights_for_portfolio(
         self, user_id: str, portfolio_id: str
     ) -> Optional[PortfolioInsightsResponse]:
         """Score one named portfolio's holdings. ``None`` when it has fewer than
         ``MIN_HOLDINGS`` priced positions. This is the path the iOS app uses —
-        it matches exactly what the user enters in the config sheet."""
-        holdings = await self.get_portfolio_holdings(user_id, portfolio_id)
-        return score_holdings(holdings)
+        it matches exactly what the user enters in the config sheet.
+
+        Raises `PortfolioPricingUnavailableError` when the quote feed failed and a
+        share-based holding therefore has no value: a score over the remaining rows would
+        describe a different portfolio, and ``null`` would read as "nothing entered". v2
+        raises its subclass `PortfolioLookThroughUnavailableError` when the book is short of
+        the minimum only because a held fund's read is pending or failed: ``null`` would
+        read as "add another ticker"."""
+        read = await self._read_portfolio(user_id, portfolio_id)
+        outage = read.outage_unpriced()
+        if outage:
+            logger.warning(
+                "[portfolio_insights] quote feed down — refusing to score portfolio=%s "
+                "user=%s with %d share-based holding(s) unpriced by the outage: %s",
+                portfolio_id, user_id, len(outage), outage[:10],
+            )
+            raise PortfolioPricingUnavailableError(portfolio_id, outage)
+        unpriced = [t for t, s in read.statuses.items() if s == STATUS_UNPRICED]
+        if unpriced:
+            # Not an outage: these symbols simply have no quote (an index or commodity
+            # entered as shares). They are named on the card; logged for support.
+            logger.info(
+                "[portfolio_insights] portfolio=%s: %d holding(s) entered as shares have "
+                "no quote and are left out: %s", portfolio_id, len(unpriced), unpriced[:10],
+            )
+
+        if not settings.PORTFOLIO_SCORING_V2_ENABLED:
+            # v1, byte for byte: no fund is read.
+            result = score_holdings(read.holdings)
+            if result is None:
+                return None
+            return self._with_statuses(result, read)
+
+        funds = await self._look_through_funds(
+            read, user_id=user_id, portfolio_id=portfolio_id)
+        result = score_holdings(read.holdings, funds=funds)
+        if result is None:
+            waiting = _unread_funds_short_of_minimum(read.holdings, funds)
+            if waiting:
+                logger.warning(
+                    "[portfolio_insights] portfolio=%s user=%s is below %d positions only "
+                    "because %d fund(s) were not read (pending or failed) — answering "
+                    "'try again', never null: %s", portfolio_id, user_id, MIN_HOLDINGS,
+                    len(waiting), dict(sorted(waiting.items())[:10]),
+                )
+                raise PortfolioLookThroughUnavailableError(portfolio_id, waiting)
+            return None
+        return self._with_statuses(result, read, funds=funds)
+
+    @staticmethod
+    def _fund_composition_source() -> "lookthrough.CompositionSource":
+        """The fund reader (a seam for tests): `ETFService.get_fund_composition`, which
+        never raises and reads only the ETF screen's shared `fundamentals` section."""
+        from app.services.etf_service import get_etf_service
+
+        return get_etf_service().get_fund_composition
+
+    @staticmethod
+    def _fund_composition_peek(
+        source: Any,
+    ) -> Optional["lookthrough.CompositionPeek"]:
+        """The memory-only peek of the SAME reader ``source`` is bound to
+        (`ETFService.peek_fund_composition`), or None. Derived from the source rather than
+        a second seam, so a test that stubs the source never reads the real ETF cache."""
+        owner = getattr(source, "__self__", None)
+        peek = getattr(owner, "peek_fund_composition", None) if owner is not None else None
+        return peek if callable(peek) else None
+
+    async def _look_through_funds(
+        self, read: _PortfolioRead, *, user_id: str, portfolio_id: str,
+    ) -> Dict[str, "lookthrough.FundView"]:
+        """Read the held funds' compositions (largest first, at most
+        ``PORTFOLIO_LOOKTHROUGH_MAX_FUNDS``; the rest stay whole as ``not_checked``), all
+        under one budget. Never raises (except the caller's cancellation)."""
+        values: Dict[str, List[float]] = {}
+        for h in read.holdings:
+            mv = h.market_value
+            if (isinstance(mv, bool) or not isinstance(mv, (int, float))
+                    or not math.isfinite(mv) or mv <= 0 or not _is_fund(h)):
+                continue
+            values.setdefault(str(h.ticker or "").strip().upper(), []).append(mv)
+        if not values:
+            return {}
+        ranked = sorted(values, key=lambda s: (-breadth.sorted_sum(values[s]), s))
+        cap = max(0, int(settings.PORTFOLIO_LOOKTHROUGH_MAX_FUNDS))
+        chosen, skipped = ranked[:cap], ranked[cap:]
+        started = time.monotonic()
+        views: Dict[str, lookthrough.FundView] = {}
+        if chosen:
+            try:
+                source = self._fund_composition_source()
+                views = await lookthrough.read_funds(
+                    chosen, source,
+                    budget_seconds=lookthrough.LOOKTHROUGH_BUDGET_SECONDS,
+                    peek=self._fund_composition_peek(source),
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # read_funds never raises; a bug must not cost the score
+                logger.exception(
+                    "[portfolio_insights] look-through failed — portfolio=%s user=%s "
+                    "funds=%s: %s: %s", portfolio_id, user_id, chosen, type(e).__name__, e,
+                )
+                views = {s: lookthrough.not_read(s, lookthrough.REASON_UNAVAILABLE)
+                         for s in chosen}
+        for s in skipped:
+            views[s] = lookthrough.not_read(s, lookthrough.REASON_NOT_CHECKED)
+        counts = lookthrough.summarize(views)
+        logger.info(
+            "[portfolio_insights] look-through portfolio=%s user=%s funds=%d %s in %.2fs",
+            portfolio_id, user_id, len(views), counts, time.monotonic() - started,
+        )
+        if skipped:
+            logger.info(
+                "[portfolio_insights] portfolio=%s: %d fund(s) past the look-through cap "
+                "of %d kept whole: %s", portfolio_id, len(skipped), cap, skipped[:10],
+            )
+        not_read = [s for s, fv in views.items() if lookthrough.is_transient_reason(fv.reason)]
+        if not_read:
+            logger.warning(
+                "[portfolio_insights] portfolio=%s user=%s: %d fund(s) not read for this "
+                "answer (kept whole, status partial): %s", portfolio_id, user_id,
+                len(not_read), {s: views[s].reason for s in not_read[:10]},
+            )
+        return views
+
+    @staticmethod
+    def _with_statuses(
+        result: PortfolioInsightsResponse, read: _PortfolioRead,
+        funds: Optional[Mapping[str, "lookthrough.FundView"]] = None,
+    ) -> PortfolioInsightsResponse:
+        """Attach `computed_at` and the per-ticker status list to a scored answer.
+        ``funds`` given = a v2 answer: each row's sector / size use the v2 buckets."""
+        scored = [h for h in read.holdings if h.market_value and h.market_value > 0]
+        total = sum(h.market_value for h in scored)
+        weight_by_ticker: Dict[str, float] = {}
+        bucket_by_ticker: Dict[str, Tuple[str, str]] = {}
+        for h in scored:
+            weight_by_ticker[h.ticker] = (h.market_value / total) if total > 0 else 0.0
+            if funds is None:
+                bucket_by_ticker[h.ticker] = (_sector_bucket(h), _size_bucket(h))
+            else:
+                bucket_by_ticker[h.ticker] = (_v2_sector_bucket(h, funds), _v2_size_bucket(h))
+
+        rows: List[PortfolioHoldingStatusResponse] = []
+        for ticker, status in read.statuses.items():
+            if status == STATUS_SCORED and ticker in weight_by_ticker:
+                sector, size = bucket_by_ticker[ticker]
+                rows.append(PortfolioHoldingStatusResponse(
+                    ticker=ticker, status=status,
+                    weight=round(weight_by_ticker[ticker] * 100.0, 1),
+                    sector=sector, size=size,
+                ))
+            else:
+                rows.append(PortfolioHoldingStatusResponse(
+                    ticker=ticker,
+                    status=STATUS_ZERO if status == STATUS_SCORED else status,
+                ))
+        # Scored rows largest first, then the rest by ticker: the card lists them in this order.
+        rows.sort(key=lambda r: (r.status != STATUS_SCORED, -(r.weight or 0.0), r.ticker))
+        return result.model_copy(update={
+            "computed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "holdings": rows,
+        })
+
+    # ── Quality mix (on demand: GET /portfolios/{id}/insights/quality) ──
+
+    async def compute_quality_for_portfolio(
+        self, user_id: str, portfolio_id: str
+    ) -> Optional[PortfolioQualityResponse]:
+        """The portfolio's value-weighted mix of the per-company snapshot ratings
+        (Financial Health / Growth / Profitability — the same 1-5 ratings the stock detail
+        screen shows). ``None`` when fewer than ``MIN_HOLDINGS`` holdings are scored.
+
+        Bounded on purpose (the owner weighs FMP volume as a cost): only the
+        ``QUALITY_MAX_HOLDINGS`` largest scored holdings are rated, only companies (an
+        ETF, coin, index or commodity has no such rating → "Not rated"), the whole
+        fan-out under ``QUALITY_TOTAL_BUDGET_SECONDS``. Two phases:
+
+        1. Every rating is looked up in the snapshot services' caches (memory, then
+           Supabase — `peek_*_snapshot_with_status`): no build, no FMP call, never held
+           back by the bounds below, so a warm rating is never queued behind a cold build.
+        2. Only the misses are BUILT, largest holding first, at most
+           ``QUALITY_CONCURRENCY`` at once for this request — each holds its slot until
+           it ends — and none at all while ``QUALITY_MAX_ORPHAN_BUILDS`` earlier builds
+           still run with nobody waiting. A build goes through the service's own
+           in-flight dedup (it may join the stock overview's build).
+
+        A rating that fails is "Not rated" — never "Soft": a missing number is not a weak
+        company. One not read in time is "Not rated" too, and counted in its dimension's
+        ``pending`` (the app offers Refresh; its build keeps running and fills the cache).
+        """
+        read = await self._read_portfolio(user_id, portfolio_id, enrich=False)
+        outage = read.outage_unpriced()
+        if outage:
+            logger.warning(
+                "[portfolio_insights] quote feed down — refusing the quality mix for "
+                "portfolio=%s user=%s: %s", portfolio_id, user_id, outage[:10],
+            )
+            raise PortfolioPricingUnavailableError(portfolio_id, outage)
+
+        scored = [h for h in read.holdings if h.market_value and h.market_value > 0
+                  and math.isfinite(h.market_value)]
+        if len(scored) < MIN_HOLDINGS:
+            return None
+        total = sum(h.market_value for h in scored)
+        if total <= 0:
+            return None
+        scored.sort(key=lambda h: (-h.market_value, str(h.ticker).upper()))
+        considered = scored[:QUALITY_MAX_HOLDINGS]
+        considered_total = sum(h.market_value for h in considered)
+
+        raters = self._quality_raters()
+        peekers = self._quality_peekers()
+        peek_sem = asyncio.Semaphore(QUALITY_PEEK_CONCURRENCY)
+        sem = asyncio.Semaphore(QUALITY_CONCURRENCY)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + QUALITY_TOTAL_BUDGET_SECONDS
+
+        async def _peek(key: str, ticker: str) -> Optional[int]:
+            """Phase 1: the rating a cache already holds, else ``None`` (a miss)."""
+            async with peek_sem:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    return None
+                try:
+                    snap = await asyncio.wait_for(
+                        peekers[key](ticker),
+                        timeout=min(QUALITY_TICKER_TIMEOUT_SECONDS, remaining),
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001 — a miss: phase 2 builds it, logged
+                    timed_out = isinstance(e, asyncio.TimeoutError)
+                    logger.warning(
+                        "[portfolio_insights] quality cache read failed — building instead "
+                        "— dimension=%s ticker=%s portfolio=%s: %s: %s",
+                        key, ticker, portfolio_id, type(e).__name__, e,
+                        exc_info=None if timed_out else e,
+                    )
+                    return None
+            return None if snap is None else _rating_of(snap)
+
+        async def _build(key: str, ticker: str) -> int:
+            """Phase 2: build one missing rating, within the bounds."""
+            async with sem:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    logger.warning(
+                        "[portfolio_insights] quality rating not built — budget of %.0fs "
+                        "spent — dimension=%s ticker=%s portfolio=%s",
+                        QUALITY_TOTAL_BUDGET_SECONDS, key, ticker, portfolio_id,
+                    )
+                    return _QUALITY_PENDING
+                if len(_QUALITY_ORPHANS) >= QUALITY_MAX_ORPHAN_BUILDS:
+                    logger.warning(
+                        "[portfolio_insights] quality rating not built — %d earlier builds "
+                        "still running with nobody waiting (slow upstream) — dimension=%s "
+                        "ticker=%s portfolio=%s",
+                        len(_QUALITY_ORPHANS), key, ticker, portfolio_id,
+                    )
+                    return _QUALITY_PENDING
+                # The build runs as its OWN task and only the wait is bounded: the snapshot
+                # getters build in the caller's frame and share that build with every
+                # joiner (the stock overview, a report, a chat tool), so cancelling it here
+                # would fail all of them and throw away the FMP calls already made. Left
+                # running past the budget, it fills the caches the next tap reads.
+                build = _spawn_quality_build(raters[key](ticker), key, ticker)
+                try:
+                    # The slot is held until the build ENDS (or the budget does): this
+                    # request never has more than `QUALITY_CONCURRENCY` builds running.
+                    snap = await asyncio.wait_for(asyncio.shield(build), timeout=remaining)
+                except asyncio.CancelledError:
+                    # The request went away; the build carries on (and logs its own end) —
+                    # unless it ended in this same loop pass, before the shield's outer
+                    # future did: it is never orphaned then, so log a failure it raised here.
+                    if build.done() and not build.cancelled() and build.exception() is not None:
+                        err = build.exception()
+                        logger.warning(
+                            "[portfolio_insights] quality build failed as its request went "
+                            "away — dimension=%s ticker=%s portfolio=%s: %s: %s",
+                            key, ticker, portfolio_id, type(err).__name__, err, exc_info=err,
+                        )
+                    _orphan_quality_build(build)
+                    raise
+                except Exception as e:  # noqa: BLE001 — every failure is "not rated", logged
+                    if isinstance(e, asyncio.TimeoutError) and not build.done():
+                        _orphan_quality_build(build)
+                        logger.warning(
+                            "[portfolio_insights] quality rating still building at the "
+                            "budget — reads as pending — dimension=%s ticker=%s "
+                            "portfolio=%s", key, ticker, portfolio_id,
+                        )
+                        return _QUALITY_PENDING
+                    if (isinstance(e, asyncio.TimeoutError) and build.done()
+                            and not build.cancelled()):
+                        # The build ended in the SAME loop pass as the deadline: the
+                        # shield's outer future resolves one pass later, so `wait_for`
+                        # timed out on a finished build. Its own outcome is the answer —
+                        # a rating it read is never "Not rated", and a failure it raised is
+                        # the one logged (not the TimeoutError).
+                        own = build.exception()
+                        if own is None:
+                            return _rating_of(build.result())
+                        e = own
+                    logger.warning(
+                        "[portfolio_insights] quality rating unavailable — dimension=%s "
+                        "ticker=%s portfolio=%s: %s: %s",
+                        key, ticker, portfolio_id, type(e).__name__, e, exc_info=e,
+                    )
+                    return 0
+            return _rating_of(snap)
+
+        rateable = [
+            h for h in considered
+            if resolve_asset_class(str(h.ticker), h.asset_type).lower() == "stock"
+            and not _is_crypto(h)
+        ]
+        # Largest holding first, all of its dimensions together: when the budget ends
+        # part-way, what was rated is the value that matters most.
+        jobs = [(key, str(h.ticker).upper()) for h in rateable for key, _ in QUALITY_DIMENSIONS]
+        peeked = await asyncio.gather(*[_peek(k, t) for k, t in jobs])
+        ratings: Dict[Tuple[str, str], int] = {
+            job: r for job, r in zip(jobs, peeked) if r is not None
+        }
+        misses = [job for job, r in zip(jobs, peeked) if r is None]
+        built = await asyncio.gather(*[_build(k, t) for k, t in misses])
+        ratings.update(zip(misses, built))
+
+        dimensions: List[QualityDimensionResponse] = []
+        for key, label in QUALITY_DIMENSIONS:
+            grouped: Dict[str, List[Tuple[str, float]]] = {b: [] for b, _ in QUALITY_BUCKETS}
+            for h in considered:
+                ticker = str(h.ticker).upper()
+                bucket = _quality_bucket(ratings.get((key, ticker), 0))
+                grouped[bucket].append((ticker, h.market_value / considered_total))
+            buckets = [
+                QualityBucketResponse(
+                    key=b, label=b_label, count=len(grouped[b]),
+                    weight_pct=round(sum(w for _, w in grouped[b]) * 100.0, 1),
+                    tickers=[t for t, _ in grouped[b]],
+                )
+                for b, b_label in QUALITY_BUCKETS
+            ]
+            pending = sum(
+                1 for h in considered
+                if ratings.get((key, str(h.ticker).upper())) == _QUALITY_PENDING
+            )
+            dimensions.append(QualityDimensionResponse(
+                key=key, label=label, buckets=buckets, pending=pending,
+            ))
+
+        return PortfolioQualityResponse(
+            computed_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            considered=len(considered),
+            scored=len(scored),
+            considered_value_pct=round(considered_total / total * 100.0, 1),
+            dimensions=dimensions,
+        )
+
+    @staticmethod
+    def _quality_raters():
+        """dimension key → ``async (ticker) -> SnapshotItemResponse``. Imported lazily (the
+        snapshot services build FMP + Supabase clients on first use); one seam for tests."""
+        from app.services.growth_snapshot_service import get_growth_snapshot_service
+        from app.services.health_snapshot_service import get_health_snapshot_service
+        from app.services.profitability_snapshot_service import (
+            get_profitability_snapshot_service,
+        )
+
+        async def growth(ticker: str):
+            snap, degraded = await (
+                get_growth_snapshot_service().get_growth_snapshot_with_status(ticker)
+            )
+            return _growth_rated(snap, degraded)
+
+        return {
+            "health": lambda t: get_health_snapshot_service().get_health_snapshot(t),
+            "growth": growth,
+            "profitability": lambda t: (
+                get_profitability_snapshot_service().get_profitability_snapshot(t)
+            ),
+        }
+
+    @staticmethod
+    def _quality_peekers():
+        """dimension key → ``async (ticker) -> SnapshotItemResponse | None``: the CACHE-ONLY
+        reads behind `_quality_raters` (never a build, never an FMP call); ``None`` = miss.
+        One seam for tests, like `_quality_raters`."""
+        from app.services.growth_snapshot_service import get_growth_snapshot_service
+        from app.services.health_snapshot_service import get_health_snapshot_service
+        from app.services.profitability_snapshot_service import (
+            get_profitability_snapshot_service,
+        )
+
+        async def health(ticker: str):
+            got = await get_health_snapshot_service().peek_health_snapshot_with_status(ticker)
+            return None if got is None else got[0]
+
+        async def growth(ticker: str):
+            got = await get_growth_snapshot_service().peek_growth_snapshot_with_status(ticker)
+            return None if got is None else _growth_rated(*got)
+
+        async def profitability(ticker: str):
+            got = await (
+                get_profitability_snapshot_service()
+                .peek_profitability_snapshot_with_status(ticker)
+            )
+            return None if got is None else got[0]
+
+        return {"health": health, "growth": growth, "profitability": profitability}
 
     # ── Internals ──────────────────────────────────────────────────
 
@@ -503,10 +1675,20 @@ class PortfolioInsightsService:
         # licence (and it never carries a sector, so the row stayed "missing" and the call
         # repeated on EVERY insights load). Same predicate as
         # `tracking_service._backfill_classification`.
+        # A row is skipped only when EVERY field it is missing is one FMP was seen to lack.
+        # v2 also asks for a sectorless "Stock" row whose fund-ness was not checked: an ETF
+        # added before the add-time writers stored "etf" still holds the column default and
+        # would be scored as a sectorless stock instead of being looked through.
+        heal_funds = bool(settings.PORTFOLIO_SCORING_V2_ENABLED)
+        if heal_funds:
+            # Sectored "Stock" rows first (no FMP call): a healed row leaves both checks.
+            await self._heal_funds_from_profile_cache(user_id, rows)
         missing = [
             r["ticker"] for r in rows
-            if (not r.get("sector") or r.get("market_cap") is None)
-            and resolve_asset_class(r["ticker"], r.get("asset_type")).lower() in {"stock", "etf"}
+            if resolve_asset_class(r["ticker"], r.get("asset_type")).lower() in {"stock", "etf"}
+            and (any(not _recently_checked(r["ticker"], f) for f in _row_needs(r))
+                 or (heal_funds and _needs_fund_check(r)
+                     and not _recently_checked(r["ticker"], _FUND_MEMO_FIELD)))
         ]
         if not missing:
             return
@@ -535,6 +1717,12 @@ class PortfolioInsightsService:
                 continue
 
             update: dict = {}
+            # Decided BEFORE the column fill below, which may write the profile's sector
+            # into the row: an ETF's profile often carries one (its issuer's "Financial
+            # Services"), and testing after the fill skipped exactly those funds — scored
+            # as a Financial Services stock, never looked through, never asked again.
+            heal_to_fund = (heal_funds and _needs_fund_check(row)
+                            and profile_is_fund(profile))
             # Placeholder-aware on WRITE, like `classification_from_profile`: FMP has served
             # the string "N/A" for these, and persisting it here made a bucket named "N/A"
             # that neither healer would ever revisit (both test falsiness).
@@ -560,6 +1748,18 @@ class PortfolioInsightsService:
                     update["beta"] = float(profile["beta"])
                 except (TypeError, ValueError):
                     pass
+            # The fund's sector, if its profile has one, is still written above: v2 never
+            # reads a fund's own sector (it is looked through, or one unknown position), the
+            # tracking backfill writes the same value, and a row left sectorless would only
+            # be re-fetched on the next load to fill it.
+            if heal_to_fund:
+                logger.info(
+                    "[portfolio_insights] healing asset_type of %s to 'etf' (stored %r; the "
+                    "FMP profile says fund) — user=%s",
+                    row["ticker"], row.get("asset_type"), user_id,
+                )
+                row["asset_type"] = "etf"
+                update["asset_type"] = "etf"
 
             if not update:
                 continue
@@ -575,14 +1775,175 @@ class PortfolioInsightsService:
                     row["ticker"], type(e).__name__, e,
                 )
 
+        # A profile came back with no usable value for a field (an ETF has no sector): FMP
+        # has nothing more to give for THAT field, so do not ask again for it for a day. A
+        # ticker with NO profile in the answer is not recorded — the batch swallows
+        # per-symbol failures, so its absence may be transient. Recorded from the PROFILE,
+        # not the row, so a failed write-back above never stops the next load re-filling it.
+        lacked = sorted({
+            _memo_key(t, column)
+            for t, profile in by_ticker.items()
+            for column in _profile_lacks(profile)
+        } | ({
+            # Not a fund: do not ask again for a day whether this sectorless row is one.
+            _memo_key(t, _FUND_MEMO_FIELD)
+            for t, profile in by_ticker.items() if not profile_is_fund(profile)
+        } if heal_funds else set()))
+        if lacked:
+            _mark_checked(lacked)
+
+    @staticmethod
+    async def _cached_etf_tickers(tickers: List[str]) -> _FundEvidence:
+        """What the zero-FMP sources say about ``tickers`` (a seam for tests). 0 FMP calls.
+
+        * the shared `company_profile_cache`: ``isEtf`` exactly True → fund (`isFund` also
+          covers mutual and closed-end funds, which the ETF data package may not break
+          down); a usable cached profile without it → not an ETF;
+        * the ETF screen's `fundamentals` data — this process's memory
+          (`etf_service.fund_symbols_in_memory`, no I/O) and its `etf_snapshot_cache`
+          rows (one batched read, any age): fund info there → fund (FMP's ETF package knows
+          the symbol; it answers empty for an operating company), whatever the profile says.
+
+        Both reads run at once. RAISES when the profile-cache read fails, so the caller
+        never memoises an outage as "not a fund"; a failed snapshot read is logged and
+        makes the answer incomplete (the caller then memoises nothing)."""
+        from app.services.etf_service import (
+            fund_symbols_from_snapshot_rows,
+            fund_symbols_in_memory,
+        )
+
+        wanted = sorted({str(t).strip().upper() for t in tickers if str(t or "").strip()})
+        if not wanted:
+            return _FundEvidence(etfs=frozenset(), not_etfs=frozenset())
+        in_memory = fund_symbols_in_memory(wanted)
+        sb = get_supabase()
+        to_ask = [t for t in wanted if t not in in_memory]
+        # Both queries are BUILT before either coroutine exists, so a builder that raises
+        # leaves no un-awaited read behind.
+        queries = [sb.table("company_profile_cache")
+                   .select("ticker, profile_json")
+                   .in_("ticker", wanted)]
+        if to_ask:
+            queries.append(sb.table("etf_snapshot_cache")
+                           .select("symbol, response_json")
+                           .eq("category", "fundamentals")
+                           .in_("symbol", to_ask))
+        got = await asyncio.gather(*(sb_exec(q) for q in queries), return_exceptions=True)
+        res = got[0]
+        snap = got[1] if len(got) > 1 else None
+        if isinstance(res, BaseException):
+            raise res
+        if isinstance(snap, asyncio.CancelledError):
+            raise snap
+        etfs: Set[str] = set(in_memory)
+        profiled: Set[str] = set()
+        for row in (getattr(res, "data", None) or []):
+            if not isinstance(row, dict):
+                continue
+            profile = row.get("profile_json")
+            raw = row.get("ticker")
+            if not (isinstance(profile, dict) and isinstance(raw, str) and raw.strip()):
+                continue
+            sym = raw.strip().upper()
+            profiled.add(sym)
+            if profile.get("isEtf") is True:
+                etfs.add(sym)
+        complete = True
+        if isinstance(snap, BaseException):
+            complete = False
+            logger.warning(
+                "[portfolio_insights] fund check against the ETF snapshot cache failed — "
+                "tickers=%d (%s): %s: %s — nothing memoised, asked again next load",
+                len(to_ask), to_ask[:10], type(snap).__name__, snap,
+            )
+        elif snap is not None:
+            etfs |= fund_symbols_from_snapshot_rows(getattr(snap, "data", None))
+        wanted_set = set(wanted)
+        etfs &= wanted_set
+        return _FundEvidence(
+            etfs=frozenset(etfs),
+            not_etfs=frozenset((profiled & wanted_set) - etfs),
+            complete=complete,
+        )
+
+    async def _heal_funds_from_profile_cache(self, user_id: str, rows: List[dict]) -> None:
+        """v2: heal a SECTORED "Stock"-default row to ``etf`` when a zero-FMP source says it
+        is a fund (`_cached_etf_tickers`: the shared profile cache, or the ETF screen's
+        data) — else it is scored as a stock in its issuer's sector and never looked
+        through (a sectorless row is asked of FMP instead, in `_enrich_missing`). Memo: a
+        row whose cached profile says "not an ETF" is not asked again for a day; a row no
+        source knows yet only for `_FUND_CACHE_MISS_TTL_SECONDS` (its profile or ETF data
+        may be cached later — never recorded as "not an ETF"). A failed or incomplete read
+        is logged and memoises nothing. 0 FMP calls. Never raises."""
+        candidates = sorted({
+            str(r["ticker"]).strip().upper() for r in rows
+            if r.get("ticker") and _needs_cached_fund_check(r)
+            and not _recently_checked(r["ticker"], _FUND_MEMO_FIELD)
+            and not _recently_checked(r["ticker"], _FUND_CACHE_MEMO_FIELD)
+            and not _recently_checked(r["ticker"], _FUND_CACHE_MISS_MEMO_FIELD,
+                                      ttl=_FUND_CACHE_MISS_TTL_SECONDS)
+        })
+        if not candidates:
+            return
+        try:
+            evidence = await self._cached_etf_tickers(candidates)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning(
+                "[portfolio_insights] fund check against the profile cache failed — "
+                "user=%s tickers=%d (%s): %s: %s — asked again next load",
+                user_id, len(candidates), candidates[:10], type(e).__name__, e,
+            )
+            return
+        etfs = set(evidence.etfs) & set(candidates)
+        if evidence.complete:
+            # A cached profile that is not an ETF, and no ETF data naming a fund: not asked
+            # again for a day.
+            _mark_checked([_memo_key(t, _FUND_CACHE_MEMO_FIELD)
+                           for t in candidates if t in evidence.not_etfs and t not in etfs])
+            # No source knows it yet: a short backoff only, never "not an ETF".
+            unknown = [t for t in candidates
+                       if t not in etfs and t not in evidence.not_etfs]
+            if unknown:
+                _mark_checked([_memo_key(t, _FUND_CACHE_MISS_MEMO_FIELD) for t in unknown])
+                logger.info(
+                    "[portfolio_insights] no cached profile or ETF data yet for %d sectored "
+                    "'Stock' row(s) — user=%s: %s — checked again in %ds",
+                    len(unknown), user_id, unknown[:10], _FUND_CACHE_MISS_TTL_SECONDS,
+                )
+        if not etfs:
+            return
+        sb = get_supabase()
+        for row in rows:
+            ticker = str(row.get("ticker") or "").strip().upper()
+            if ticker not in etfs or not _needs_cached_fund_check(row):
+                continue
+            logger.info(
+                "[portfolio_insights] healing asset_type of %s to 'etf' (stored %r with "
+                "sector %r; the cached FMP profile or the ETF screen's data says fund) — "
+                "user=%s", row["ticker"], row.get("asset_type"), row.get("sector"), user_id,
+            )
+            row["asset_type"] = "etf"
+            try:
+                await sb_exec(
+                    sb.table("watchlist_items").update({"asset_type": "etf"})
+                    .eq("user_id", user_id).eq("ticker", row["ticker"])
+                )
+            except Exception as e:
+                logger.warning(
+                    "[portfolio_insights] fund heal write-back failed for %s — user=%s: "
+                    "%s: %s (healed for this answer; retried next load)",
+                    row["ticker"], user_id, type(e).__name__, e,
+                )
+
     async def _fetch_prices(self, tickers: List[str]) -> Dict[str, float]:
         """Fetch current FMP prices for the given tickers in parallel. Returns
         a ticker→price map; tickers whose quote fails are omitted — the caller
-        falls back to the stored ``market_value`` for those rows."""
+        falls back to the stored ``market_value`` for those rows. (Legacy
+        watchlist path; the per-portfolio path uses `_fetch_prices_checked`.)"""
         if not tickers:
             return {}
-
-        fmp = get_fmp_client()
 
         # ONE `batch-quote` request instead of one `/quote` per holding. The previous
         # fan-out was an UNBOUNDED `asyncio.gather` — no semaphore, unlike
@@ -601,7 +1962,41 @@ class PortfolioInsightsService:
                 len(tickers), type(e).__name__, e,
             )
             return {}
+        return self._prices_from_rows(rows)
 
+    async def _fetch_prices_checked(
+        self, tickers: List[str]
+    ) -> Tuple[Dict[str, float], FrozenSet[str]]:
+        """Prices for the per-portfolio path, plus the UPPERCASE tickers that are missing
+        BECAUSE the quote feed failed (the screener universe or CoinGecko was down) — as
+        opposed to a ticker that simply has no quote (absent, not in the set).
+
+        The price service never raises for an upstream failure (it folds every failed leg
+        into "absent"), so the outage has to come from what it saw: `get_quotes_checked`.
+        A raise here is unexpected (a bug, not an outage the service already absorbs) and
+        is read as "every ticker's feed failed", so it refuses rather than scoring a
+        different portfolio."""
+        if not tickers:
+            return {}, frozenset()
+        try:
+            quotes, failed = await price_source(self).get_quotes_checked(list(tickers))
+        except Exception as e:
+            logger.warning(
+                "[portfolio_insights] quote read raised for %d tickers: %s: %s",
+                len(tickers), type(e).__name__, e, exc_info=True,
+            )
+            return {}, frozenset(str(t).strip().upper() for t in tickers if t)
+        if failed:
+            logger.warning(
+                "[portfolio_insights] quote feed failed for %d of %d tickers: %s",
+                len(failed), len(tickers), sorted(failed)[:10],
+            )
+        rows = [q for q in (quotes or {}).values()]
+        return self._prices_from_rows(rows), frozenset(failed or ())
+
+    @staticmethod
+    def _prices_from_rows(rows: Any) -> Dict[str, float]:
+        """symbol → price for every row with a finite positive price."""
         prices: Dict[str, float] = {}
         for row in rows or []:
             if not isinstance(row, dict):

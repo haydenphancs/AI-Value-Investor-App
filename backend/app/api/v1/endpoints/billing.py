@@ -7,7 +7,7 @@ This router only exposes the public, guest-safe tier catalog so the paywall
 renders for signed-out users too.
 """
 
-from typing import Dict
+from typing import Dict, FrozenSet, List
 import time
 import asyncio
 import logging
@@ -40,19 +40,52 @@ from app.services.iap_service import (
 )
 from app.services.subscription_service import SubscriptionService
 from app.core.security import trusted_client_ip
-from app.core.client_app_version import capture_client_app_version, client_is_older_than
-from app.services.entitlements import THEME_LOCK_MIN_APP_VERSION
-from app.services.plan_features import KEY_THEME_COMPANIES
+from app.core.client_app_version import (
+    capture_client_app_version,
+    client_is_at_least,
+    client_is_older_than,
+)
+from app.services.entitlements import PORTFOLIO_DIGEST_MIN_APP_VERSION, THEME_LOCK_MIN_APP_VERSION
+from app.services.plan_features import KEY_PORTFOLIO_DIGEST, KEY_THEME_COMPANIES
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
 
+def _withhold_features(plans: List[dict], keys: FrozenSet[str]) -> List[dict]:
+    """A per-request COPY of `plans` without the feature rows named in `keys`.
+
+    `plans` is the service's memoised catalogue, shared by every caller, so neither it nor
+    any dict inside it may be edited here: one old app's request would otherwise strip a
+    row from every later caller's paywall for the memo's lifetime."""
+    return [
+        {**p, "features": [f for f in (p.get("features") or []) if f.get("key") not in keys]}
+        for p in plans
+    ]
+
+
+def _withheld_feature_keys() -> FrozenSet[str]:
+    """The paywall rows this request's app version must not be shown (read from the
+    `X-App-Version` that `capture_client_app_version` recorded)."""
+    withheld = set()
+    if client_is_older_than(THEME_LOCK_MIN_APP_VERSION):
+        # Build 1.0 still gets the FULL theme list (`home.get_theme_detail`), so its paywall
+        # must not advertise the 5-company limit or sell "every company" as a paid benefit.
+        withheld.add(KEY_THEME_COMPANIES)
+    if not client_is_at_least(PORTFOLIO_DIGEST_MIN_APP_VERSION):
+        # The weekly digest's row (emitted only while PORTFOLIO_DIGEST_ENABLED is on) goes
+        # only to an app that can draw the digest card: 1.05 and later. FAIL CLOSED — no
+        # header, an unparseable or an over-long one gets no row, unlike the theme gate.
+        withheld.add(KEY_PORTFOLIO_DIGEST)
+    return frozenset(withheld)
+
+
 @router.get("/plans", response_model=PlanCatalogResponse)
 async def get_plans(
-    # Records X-App-Version: build 1.0 is not sent the theme-company row (below). Not an auth
-    # dependency — this route stays one of the ten `.public` ones.
+    # Records X-App-Version: an app too old for a feature is not sent its paywall row
+    # (`_withheld_feature_keys`). Not an auth dependency — this route stays one of the ten
+    # `.public` ones.
     _app_version: None = Depends(capture_client_app_version),
 ):
     """Public tier catalog (Free / Pro / Max) with live pricing + per-action
@@ -63,15 +96,9 @@ async def get_plans(
     # anonymous GETs were an event-loop denial primitive. The service memoises a
     # SUCCESSFUL read for two minutes, so the thread hop is also rare.
     plans = await asyncio.to_thread(SubscriptionService().get_plan_catalog)
-    if client_is_older_than(THEME_LOCK_MIN_APP_VERSION):
-        # Build 1.0 still gets the FULL theme list (`home.get_theme_detail`), so its paywall must
-        # not advertise the 5-company limit or sell "every company" as a paid benefit. A
-        # per-request COPY: `plans` is the service's memoised catalogue, shared by every caller.
-        plans = [
-            {**p, "features": [f for f in (p.get("features") or [])
-                               if f.get("key") != KEY_THEME_COMPANIES]}
-            for p in plans
-        ]
+    withheld = _withheld_feature_keys()
+    if withheld:
+        plans = _withhold_features(plans, withheld)
     return PlanCatalogResponse(
         plans=[PlanResponse(**p) for p in plans],
         report_cost=settings.REPORT_CREDIT_COST,

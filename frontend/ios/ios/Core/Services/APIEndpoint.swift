@@ -379,6 +379,15 @@ enum APIEndpoint: Sendable {
     case activatePortfolio(id: String)
     /// Server-computed diversification health score for one portfolio.
     case getPortfolioInsightsForPortfolio(id: String)
+    /// The holdings' quality mix (balance sheet / growth / profitability ratings by value),
+    /// asked for only when the user opens it.
+    case getPortfolioQuality(id: String)
+    /// The weekly Cay AI summary of one portfolio (`PortfolioDigestResponseDTO`). READS the
+    /// cache only — the server never generates on this route, so a screen open may send it.
+    case getPortfolioDigest(id: String)
+    /// Writes this week's summary of one portfolio. Sent ONLY on the user's explicit tap
+    /// (`PortfolioDigestViewModel.generate`), never from a load, pre-warm or widget path.
+    case generatePortfolioDigest(id: String)
 
     // MARK: - Research
     case generateResearch(stockId: String, persona: String)
@@ -741,6 +750,10 @@ enum APIEndpoint: Sendable {
             return "/api/v1/portfolios/\(id)/activate"
         case .getPortfolioInsightsForPortfolio(let id):
             return "/api/v1/portfolios/\(id)/insights"
+        case .getPortfolioQuality(let id):
+            return "/api/v1/portfolios/\(id)/insights/quality"
+        case .getPortfolioDigest(let id), .generatePortfolioDigest(let id):
+            return "/api/v1/portfolios/\(id)/digest"
 
         // Research
         case .generateResearch:
@@ -897,7 +910,10 @@ enum APIEndpoint: Sendable {
              .createPortfolio, .regenerateResearchReportPDF,
              .prewarmReportCollection,
              .claimGuestData,
-             .recordSearchPick:
+             .recordSearchPick,
+             // POST, so `APIClient` never re-sends it after a 5xx or a dropped connection: each
+             // send may claim one of the week's capped attempts. Its GET twin falls to `.GET`.
+             .generatePortfolioDigest:
             return .POST
 
         case .updateProfile, .updateChatSession:
@@ -1467,7 +1483,11 @@ enum APIEndpoint: Sendable {
              .getEarningsLive,
              .getPortfolios, .createPortfolio, .renamePortfolio, .deletePortfolio,
              .setPortfolioTickers, .setPortfolioHoldings, .reorderPortfolios,
-             .activatePortfolio, .getPortfolioInsightsForPortfolio:
+             .activatePortfolio, .getPortfolioInsightsForPortfolio, .getPortfolioQuality,
+             // The weekly AI summary (2026-12-10): FMP-derived weekly moves of the caller's own
+             // holdings, written by Cay AI. Both routes are strict on the backend
+             // (`get_watchlist_identity`, which requires an account), and Pro/Max-gated there.
+             .getPortfolioDigest, .generatePortfolioDigest:
             return .signInRequired
 
         // Chat. The transcript is the caller's own, but the answers are built from FMP data
@@ -1634,6 +1654,20 @@ enum APIEndpoint: Sendable {
             // first-load retry (+2 s, +5 s) or the 60 s tick re-send, rather than wait out 30 s.
             // A backend↔iOS test keeps this above the slowest server guard.
             return 15
+        case .getPortfolioQuality:
+            // The quality mix rates up to 10 holdings on demand; the server caps the whole
+            // fan-out at QUALITY_TOTAL_BUDGET_SECONDS (20 s) and answers the rest "Not
+            // rated", plus the portfolio and price reads before it. The default 30 s would
+            // cut a slow-but-bounded answer into "Couldn't load". Pinned with the server
+            // budget by test_portfolio_insights_scoring.py.
+            return 45
+        case .generatePortfolioDigest:
+            // The server writes the summary under ONE overall deadline,
+            // PORTFOLIO_DIGEST_DEADLINE_SECONDS (50 s, capped at 55 by its Field), then answers
+            // `generating` if its caller's wait ran out. 75 s covers the cap plus the join grace
+            // and network margin, so the app never gives up before the server answers. Pinned
+            // to the backend's IOS_GENERATE_TIMEOUT_SECONDS by test_portfolio_digest_service.py.
+            return 75
         default:
             return 30 // 30 seconds default
         }

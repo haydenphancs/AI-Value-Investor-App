@@ -28,6 +28,9 @@ struct DonutChartView: View {
     let segments: [DonutChartSegment]
     let lineWidth: CGFloat
     let showLabels: Bool
+    /// The legend's value text per segment, when the caller rounds the set as a whole (so the
+    /// legend never reads "100%" beside "<1%"). Ignored unless it has one entry per segment.
+    let valueTexts: [String]?
 
     private var total: Double {
         segments.reduce(0) { $0 + $1.value }
@@ -36,11 +39,13 @@ struct DonutChartView: View {
     init(
         segments: [DonutChartSegment],
         lineWidth: CGFloat = 24,
-        showLabels: Bool = true
+        showLabels: Bool = true,
+        valueTexts: [String]? = nil
     ) {
         self.segments = segments
         self.lineWidth = lineWidth
         self.showLabels = showLabels
+        self.valueTexts = valueTexts
     }
 
     var body: some View {
@@ -72,15 +77,20 @@ struct DonutChartView: View {
             .rotationEffect(.degrees(-90))
             .frame(width: 100, height: 100)
             .padding(lineWidth / 2)
+            // The ring repeats the legend beside it: VoiceOver reads the legend rows instead
+            // (only while a legend is drawn; without one the ring stays reachable).
+            .accessibilityHidden(showLabels)
 
             // Legend
             if showLabels {
+                let texts = valueTexts?.count == segments.count ? valueTexts : nil
                 VStack(alignment: .leading, spacing: AppSpacing.sm) {
-                    ForEach(segments) { segment in
+                    ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
                         DonutChartLegendItem(
                             color: segment.color,
                             label: segment.label,
-                            value: segment.value / total * 100
+                            value: segment.value / total * 100,
+                            valueText: texts?[index]
                         )
                     }
                 }
@@ -128,6 +138,8 @@ struct DonutChartLegendItem: View {
     let color: Color
     let label: String
     let value: Double
+    /// The caller's own text for the value (see `DonutChartView.valueTexts`).
+    var valueText: String? = nil
 
     var body: some View {
         HStack(spacing: AppSpacing.sm) {
@@ -146,6 +158,8 @@ struct DonutChartLegendItem: View {
                 .font(AppTypography.bodySmallEmphasis)
                 .foregroundColor(AppColors.textPrimary)
         }
+        // One VoiceOver stop per slice ("Technology, 44%"), not a label and a number apart.
+        .accessibilityElement(children: .combine)
     }
 
     /// A listed segment always has positive weight (the server drops zero-value
@@ -153,7 +167,8 @@ struct DonutChartLegendItem: View {
     /// nothing — "0%" beside a coin the user knows they hold read as "not counted"
     /// (TestFlight 1.0 (8)). Sub-half-percent slices say so instead.
     private var formattedValue: String {
-        value < 0.5 ? "<1%" : String(format: "%.0f%%", value)
+        if let valueText { return valueText }
+        return value < 0.5 ? "<1%" : String(format: "%.0f%%", value)
     }
 }
 

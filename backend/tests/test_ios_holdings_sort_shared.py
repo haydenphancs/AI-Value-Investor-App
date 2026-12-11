@@ -418,7 +418,11 @@ def test_a_load_that_raced_a_write_keeps_the_local_membership(src):
     reported "my reorder did nothing" — and the next whole-list write sent it to the server."""
     load = _flat(_block(src["pstore"], "private func performLoad() async -> Bool"))
     assert load.index("let revisionsAtRequest = writeSequencer.revisionSnapshot()") < load.index("requestReturningBody(")
-    assert "let loaded = keepingLocalMembership(over: fetched, revisionsAtRequest: revisionsAtRequest)" in load
+    assert load.index("let creationsAtRequest = creationSequence") < load.index("requestReturningBody(")
+    assert (
+        "let loaded = keepingLocalMembership(over: fetched, revisionsAtRequest: revisionsAtRequest,"
+        " creationsAtRequest: creationsAtRequest)"
+    ) in load
     assert load.index("keepingLocalMembership(") < load.index("self.portfolios = loaded")
 
 

@@ -240,6 +240,10 @@ def _check_confirmed_writes_bump(s):
         )
     switch = _block(src, "func setActivePortfolio(_ id: String) async")
     do_part = switch[_idx(switch, "do {"): _idx(switch, "} catch {")]
+    # The success branch itself (the failure branch also bumps, for a landed earlier switch).
+    assert "confirmedMutationCount &+= 1" in do_part, (
+        "`setActivePortfolio` confirms the switch without bumping confirmedMutationCount"
+    )
     _in_order(do_part, "guard epoch == identityEpoch else { return }", "confirmedMutationCount &+= 1")
 
 
@@ -521,6 +525,22 @@ def _check_insights_tristate(s):
     assert "if portfolioInsightsPhase == .known, sameGroup {" in answer, (
         "a live score is shown over a snapshot of another group"
     )
+    # The LIVE branches (no snapshot): a known score and the offline estimate both count only
+    # for the group active now — a switch must never show the previous group's answer. Both
+    # compare against `liveGroup`, so pin what it IS (rebound to the answer's own id, both
+    # checks would hold for every group).
+    assert re.findall(r"let liveGroup = ([^\n]+)", answer) == ["portfolioStore.activePortfolioId"], (
+        "liveGroup is no longer the ACTIVE group — the live branches compare the answer with itself"
+    )
+    assert "if portfolioInsightsPhase == .known, portfolioInsightsPortfolioId == liveGroup {" in answer, (
+        "a live score is shown for a group other than the active one"
+    )
+    _in_order(answer, "let liveGroup = portfolioStore.activePortfolioId",
+              "if portfolioInsightsPhase == .known, portfolioInsightsPortfolioId == liveGroup {")
+    assert re.search(r"if portfolioInsightsPhase == \.failed, portfolioInsightsLoadFailed,\s*"
+                     r"portfolioInsightsPortfolioId == liveGroup,", answer), (
+        "the offline estimate is shown after another group's failure"
+    )
     content = _block(s["section"], "private var content: some View")
     _in_order(content, "if !isEnabled", "} else if isGated {", "} else if let score = score {",
               "} else if isResolving {", "} else if didFail {", "needsMoreHoldingsState", "emptyState")
@@ -533,6 +553,259 @@ def _check_insights_tristate(s):
                   "didFail: viewModel.portfolioInsightsDidFail", "isGated: viewModel.portfolioInsightsIsGated",
                   "onRetry: { viewModel.retryPortfolioInsights() }"):
         assert token in screen, f"the screen no longer passes `{token.split(':')[0]}`"
+
+
+_SHEET = "struct PortfolioConfigSheet: View"
+_SAVE_HOLDINGS = "func savePortfolioHoldings(_ items: [HoldingUpdateItem], in portfolioId: String) async throws"
+_SWITCH = "func setActivePortfolio(_ id: String) async"
+_QUALITY_FOR_ACTIVE = "private var qualityIsForActiveGroup: Bool"
+_QUALITY_LOAD = "func loadPortfolioQuality() async"
+_STATUSES = "private var statusesForPresentedGroup: [PortfolioHoldingStatus]?"
+_UNPRICED = "func unpricedTickers(forPortfolio portfolioId: String?) -> Set<String>"
+
+
+def _check_sheet_locked_to_its_group(s):
+    """The Edit holdings sheet edits the portfolio it was OPENED for (2026-12, I-1): it kept
+    rows by ticker across an active-portfolio change and saved to whatever was active at Save
+    time, so one portfolio's share counts could be written into another."""
+    sheet = _block(s["view"], _SHEET)
+    assert "@State private var lockedPortfolioId: String?" in sheet, "the sheet no longer locks a portfolio id"
+    appear = sheet[_idx(sheet, ".onAppear {"):]
+    _in_order(appear, "if lockedPortfolioId == nil {", "lockedPortfolioId = viewModel.portfolioStore.activePortfolioId")
+    # Everything else in the sheet resolves the portfolio through this one property.
+    locked = _block(sheet, "private var lockedPortfolio: Portfolio?")
+    assert "$0.id == lockedPortfolioId" in locked and "activePortfolio" not in locked, (
+        "lockedPortfolio resolves to the ACTIVE portfolio, not the locked one"
+    )
+    assert ".onChange(of: viewModel.portfolioStore.activePortfolioId" not in sheet, (
+        "the sheet re-targets on an active-portfolio change"
+    )
+    sync = _block(sheet, "private func syncRows()")
+    assert "guard let locked = lockedPortfolio else" in sync and "activePortfolio" not in sync, (
+        "syncRows reads the ACTIVE portfolio, not the locked one"
+    )
+    save = _block(sheet, "private func save()")
+    assert "activePortfolio" not in save, "the sheet saves to the ACTIVE portfolio, not the locked one"
+    _in_order(save, "guard let portfolioId = lockedPortfolioId", "viewModel.savePortfolioHoldings(items, in: portfolioId)")
+    assert sheet.count("unpricedTickers(forPortfolio:") == 2 and (
+        sheet.count("viewModel.unpricedTickers(forPortfolio: lockedPortfolioId)") == 2
+    ), "the sheet badges another group's tickers (the 'Not counted' badges must read the locked id)"
+    vm_save = _vm(s, _SAVE_HOLDINGS)
+    assert "portfolioStore.setHoldings(items, in: portfolioId)" in vm_save and "activePortfolioId" not in vm_save, (
+        "savePortfolioHoldings writes to the ACTIVE portfolio, not the one it was given"
+    )
+    # LAST, so a specific check above names a specific bug first: the onAppear lock line is
+    # the sheet's ONE read of the active portfolio (any spelling — `$activePortfolioId`, an
+    # `.onReceive`, `activePortfolio?.id` — is a way back to I-1).
+    reads = re.findall(r"activePortfolio", sheet)
+    assert len(reads) == 1, (
+        f"the sheet reads the ACTIVE portfolio outside its one lock line ({len(reads)} reads)"
+    )
+
+
+def _check_switch_newest_wins(s):
+    """Rapid portfolio switches (2026-12, I-2): the NEWEST tap wins. An older switch's failure
+    must not revert a newer pick, its success must not write the hint, the activate requests
+    go out one at a time in tap order, and a load issued before a tap — or while an activate
+    is on the wire — keeps the tap. A superseded switch that LANDED is announced if the newer
+    tap fails back to it."""
+    body = _block(s["pstore"], _SWITCH)
+    _in_order(body, "switchGeneration &+= 1", "let generation = switchGeneration", "await acquireSwitchTurn()",
+              "defer { releaseSwitchTurn() }", "guard generation == switchGeneration, epoch == identityEpoch else { return }",
+              "activatePortfolio(id: id)")
+    assert "await acquireSwitchTurn()" in body, "activate requests are no longer serialized"
+    do_part = body[_idx(body, "do {"):_idx(body, "} catch {")]
+    superseded = re.search(
+        r"guard generation == switchGeneration else \{\s*unannouncedConfirmedId = id\s*return\s*\}", do_part,
+    )
+    assert superseded, "an older switch's success writes the hint and announces over a newer tap"
+    before = do_part[:superseded.start()]
+    assert "announceActiveGroupChange()" not in before and "storeActiveIdHint" not in before, (
+        "an older switch announces before the newest-tap check"
+    )
+    _in_order(do_part[superseded.end():], "unannouncedConfirmedId = nil", "Self.storeActiveIdHint(id)",
+              "confirmedMutationCount &+= 1", "announceActiveGroupChange()")
+    catch_part = body[_idx(body, "} catch {"):]
+    superseded_at = catch_part.find("guard generation == switchGeneration else {")
+    assert superseded_at != -1, "an older switch's failure reverts a newer tap"
+    superseded_fail = _block_at(catch_part, superseded_at + len("guard generation == switchGeneration else {") - 1)
+    assert "return" in superseded_fail and "activePortfolioId =" not in superseded_fail, (
+        "an older switch's failure reverts a newer tap"
+    )
+    # Review round 3: never swallowed silently — the newer tap owns the screen, not the log.
+    assert "portfolioStoreLog.warning(" in superseded_fail and "\\(detail, privacy: .public)" in superseded_fail, (
+        "a superseded switch's failure is swallowed with no log"
+    )
+    assert "reportMutationFailure" not in superseded_fail, "a superseded switch's failure shows an alert"
+    _in_order(catch_part, "guard generation == switchGeneration else {", "activePortfolioId = fallback")
+    landed_at = catch_part.find("if let landed = unannouncedConfirmedId, landed == fallback {")
+    assert landed_at != -1 and landed_at > _idx(catch_part, "activePortfolioId = fallback"), (
+        "a superseded switch that landed is never announced when the newer tap fails back to it"
+    )
+    landed = _block_at(catch_part, landed_at)
+    for token in ("Self.storeActiveIdHint(landed)", "announceActiveGroupChange()"):
+        assert token in landed, (
+            "a superseded switch that landed is never announced when the newer tap fails back to it"
+        )
+    landed_end = catch_part.find("{", landed_at) + len(landed)
+    assert "unannouncedConfirmedId = nil" in catch_part[landed_end:], (
+        "the landed-switch mark outlives the burst"
+    )
+    assert "unannouncedConfirmedId =" not in catch_part[:landed_at], (
+        "the landed-switch mark is cleared before the check: never announced when the newer tap fails back"
+    )
+    assert "unannouncedConfirmedId = nil" in _block(s["pstore"], "func reset()"), (
+        "the landed-switch mark survives a sign-out"
+    )
+    # The two helpers the call sites rely on, by body (a call site cannot prove them).
+    acquire = _block(s["pstore"], "private func acquireSwitchTurn() async")
+    assert "await withCheckedContinuation { switchTurnWaiters.append($0) }" in acquire, (
+        "acquireSwitchTurn no longer waits its turn: two activates can be on the wire at once"
+    )
+    _in_order(acquire, "guard switchTurnTaken else {", "switchTurnTaken = true", "return",
+              "await withCheckedContinuation { switchTurnWaiters.append($0) }")
+    moved = _block(s["pstore"], "private func switchMovedSince(_ generation: Int) -> Bool")
+    assert "generation != switchGeneration || switchTurnTaken" in moved, (
+        "switchMovedSince no longer reports a newer tap or an activate on the wire"
+    )
+    release = _block(s["pstore"], "private func releaseSwitchTurn()")
+    _in_order(release, "if switchTurnWaiters.isEmpty {", "switchTurnTaken = false", "switchTurnWaiters.removeFirst().resume()")
+    load = _block(s["pstore"], _STORE_LOAD)
+    _in_order(load, "let switchAtRequest = switchGeneration", "requestReturningBody(")
+    assert "let switchBusyAtRequest = switchTurnTaken" in load and (
+        _idx(load, "let switchBusyAtRequest = switchTurnTaken") < _idx(load, "requestReturningBody(")
+    ), "a load read while an activate was on the wire undoes the switch"
+    assert "if switchBusyAtRequest || switchMovedSince(switchAtRequest)," in load, (
+        "a load issued before a tap overrides the tap"
+    )
+    _in_order(load, "if switchBusyAtRequest || switchMovedSince(switchAtRequest),",
+              "} else if let serverActive = loaded.first(where: \\.isActive) {")
+    # What the catch falls back to (review round 2): the id the SERVER last confirmed. It is
+    # recorded by every confirmed activate — BEFORE the newest-tap check, because a superseded
+    # activate landed too — and by every load that takes the server's word, never by a load
+    # that keeps an unconfirmed tap.
+    confirmed_at = do_part.find("confirmedActiveId = id")
+    assert confirmed_at != -1 and (
+        _idx(do_part, "guard epoch == identityEpoch else { return }") < confirmed_at < superseded.start()
+    ), "a confirmed activate is not recorded: a failed newer tap falls back past a switch that landed"
+    fallback_at = _idx(catch_part, "let fallback = confirmedActiveId.flatMap { confirmed in")
+    fallback_decl = catch_part[fallback_at:_idx(catch_part, "activePortfolioId = fallback")]
+    assert "portfolios.contains(where: { $0.id == confirmed }) ? confirmed : nil" in fallback_decl, (
+        "the fallback can land on a group that was deleted"
+    )
+    # Review round 4: never the selection before the tap — it can be a queued tap the server
+    # never received, or a cold-start hint.
+    assert "previous" not in fallback_decl, (
+        "a failed switch falls back to a group the server never confirmed"
+    )
+    none_at = _idx(catch_part, "if fallback == nil {")
+    none_left = _block_at(catch_part, none_at + len("if fallback == nil {") - 1)
+    assert "let reloaded = await loadPortfolios()" in none_left, (
+        "a failed switch with no group left guesses the promoted group locally"
+    )
+    assert "ensureActiveSelection" not in none_left, (
+        "a failed switch with no group left guesses the promoted group locally"
+    )
+    # Review round 4: AWAITED inside the switch, so the caller's score read sees the promoted
+    # group — a detached Task landed after it and left the card on a nil group's answer.
+    assert not re.search(r"\bTask\s*(\(|\{|<|\.detached)", none_left), (
+        "the no-group-left reload is detached: the caller reads the score before it lands"
+    )
+    assert none_at > _idx(catch_part, "reportMutationFailure("), (
+        "the no-group-left reload runs before the failure is reported"
+    )
+    _in_order(none_left, "let reloaded = await loadPortfolios()",
+              "guard epoch == identityEpoch, generation == switchGeneration else { return }",
+              "if reloaded {", "confirmedMutationCount &+= 1", "announceActiveGroupChange()",
+              "} else if activePortfolioId == nil {",
+              "portfolios.contains(where: { $0.id == earlier }) ? earlier : nil",
+              "activePortfolioId = shown", "applyActiveFlag(shown)")
+    # Offline (the reload failed too): the selection before the tap, on screen ONLY.
+    offline = none_left[_idx(none_left, "} else if activePortfolioId == nil {"):]
+    for token in ("storeActiveIdHint", "announceActiveGroupChange", "confirmedActiveId =",
+                  "confirmedMutationCount"):
+        assert token not in offline, f"an offline fallback is treated as confirmed (`{token}`)"
+    caller = _vm(s, "func setActivePortfolio(_ id: String) {")
+    _in_order(caller, "await portfolioStore.setActivePortfolio(id)", "await loadPortfolioInsights()")
+    delete = _block(s["pstore"], "func deletePortfolio(id: String) async throws")
+    assert "if confirmedActiveId == id { confirmedActiveId = nil }" in delete, (
+        "the fallback can land on a group that was deleted (still the confirmed one)"
+    )
+    server = _block_at(load, _idx(load, "} else if let serverActive = loaded.first(where: \\.isActive) {") + 1)
+    for token in ("activePortfolioId = serverActive.id", "confirmedActiveId = serverActive.id",
+                  "Self.storeActiveIdHint(serverActive.id)"):
+        assert token in server, f"a load that takes the server's word does not record it (`{token}` missing)"
+    keep_head = "let tapped = activePortfolioId, loaded.contains(where: { $0.id == tapped }) {"
+    keep = _block_at(load, _idx(load, keep_head) + len(keep_head) - 1)
+    assert "applyActiveFlag(tapped)" in keep, "a load that keeps the tap no longer marks the tapped row"
+    for token in ("activePortfolioId =", "confirmedActiveId =", "storeActiveIdHint", "announceActiveGroupChange"):
+        assert token not in keep, (
+            f"a load that keeps an unconfirmed tap treats it as confirmed (`{token}`)"
+        )
+    # Review round 3: a group CREATED after a load went out is kept by that load, so the
+    # keep-tap branch above holds the new group's switch instead of dropping the group.
+    _in_order(load, "let creationsAtRequest = creationSequence", "requestReturningBody(",
+              "creationsAtRequest: creationsAtRequest)")
+    keep_local = _block(s["pstore"], "private func keepingLocalMembership(")
+    for token in ("!fetchedIds.contains(group.id) && (createdAtSequence[group.id] ?? 0) > creationsAtRequest",
+                  "seeded[group.id] = confirmedItems[group.id] ?? group.items",
+                  "let all: [Portfolio] = merged + createdSince",
+                  "return all.sorted { $0.sortOrder < $1.sortOrder }"):
+        assert token in keep_local, f"a load issued before a create drops the new group (`{token}` missing)"
+    _in_order(keep_local, "seeded[group.id] = confirmedItems[group.id] ?? group.items", "confirmedItems = seeded")
+    create = _block(s["pstore"], "func createPortfolio(named name: String) async throws -> Portfolio")
+    _in_order(create, "portfolios.append(new)", "creationSequence &+= 1",
+              "createdAtSequence[new.id] = creationSequence", "await setActivePortfolio(new.id)")
+    assert "createdAtSequence.removeValue(forKey: id)" in delete, "a deleted group is resurrected by a load"
+    assert "createdAtSequence = [:]" in _block(s["pstore"], "func reset()"), (
+        "the previous session's new groups survive a sign-out"
+    )
+
+
+def _check_quality_group_scoped(s):
+    """The on-demand quality mix is about ONE group's holdings: never shown for another group,
+    after a holdings edit, under the snapshot, or for the previous identity."""
+    scope = _vm(s, _QUALITY_FOR_ACTIVE)
+    for token in ("id == portfolioStore.activePortfolioId", "presentedSnapshot == nil",
+                  "return portfolioQualitySignature == qualitySignature(for: id)"):
+        assert token in scope, f"the quality mix is shown for another group or stale holdings (`{token}` missing)"
+    shown = _vm(s, "var displayedPortfolioQuality: PortfolioQualityDTO?")
+    assert "qualityIsForActiveGroup" in shown, "the quality mix is shown for another group or stale holdings"
+    load = _vm(s, _QUALITY_LOAD)
+    assert load.count("guard token == qualityRequestToken else { return }") >= 2, "a superseded quality answer lands"
+    _in_order(load, "guard portfolioId == portfolioStore.activePortfolioId else {", "portfolioQuality = answer")
+    assert "invalidatePortfolioQuality()" in _vm(s, _IDENTITY), "the quality mix survives an identity change"
+    # What the scope check compares: the signature must move with every holdings edit.
+    signature = _vm(s, "private func qualitySignature(for portfolioId: String?) -> String?")
+    for token in ("$0.id == portfolioId", "group.items.filter(\\.isHolding)", "$0.ticker.uppercased()",
+                  "$0.shares", "$0.marketValue"):
+        assert token in signature, (
+            f"qualitySignature no longer follows the group's holdings (`{token}` missing) — a stale mix stays up"
+        )
+    # And what invalidating does: supersede the request in flight and forget whose mix it was.
+    invalidate = _vm(s, "func invalidatePortfolioQuality(for portfolioId: String? = nil)")
+    for token in ("qualityRequestToken &+= 1", "portfolioQuality = nil", "portfolioQualityPortfolioId = nil",
+                  "portfolioQualitySignature = nil", "portfolioQualityPhase = .idle"):
+        assert token in invalidate, (
+            f"invalidatePortfolioQuality no longer clears the mix (`{token}` missing)"
+        )
+    assert "invalidatePortfolioQuality(for: portfolioId)" in _vm(s, _SAVE_HOLDINGS), (
+        "a holdings save leaves the old quality mix up"
+    )
+
+
+def _check_statuses_match_shown_group(s):
+    """Per-ticker statuses drive the caption, the hint, "Not counted" and the sheet badges:
+    only for the group they were computed for, never from the offline estimate."""
+    statuses = _vm(s, _STATUSES)
+    assert "!score.isOfflineEstimate" in statuses, "statuses are read from the offline estimate"
+    assert "return shown == answered ? score.holdingStatuses : nil" in statuses, (
+        "statuses are used for a group whose tickers differ from the answer's"
+    )
+    unpriced = _vm(s, _UNPRICED)
+    assert "portfolioInsightsPortfolioId == portfolioId" in unpriced, (
+        "the sheet badges tickers from another group's answer"
+    )
 
 
 _PHASE_DECL = "@Published private(set) var portfolioInsightsPhase: PortfolioInsightsPhase = .idle {"
@@ -610,7 +883,7 @@ def _check_edit_entry_points_gated(s):
         assert re.match(r"\{\s*" + re.escape(gate), body), f"`{header}` no longer OPENS with `{gate}`"
         refusal = _block_at(body, _idx(body, gate))
         assert "reportPortfolioStillLoading(" in refusal, f"`{header}` refuses silently (auth.md §6)"
-    save = _vm(s, "func savePortfolioHoldings(_ items: [HoldingUpdateItem]) async throws")
+    save = _vm(s, _SAVE_HOLDINGS)
     assert re.match(r"\{\s*guard canEditPortfolio else \{\s*throw APIError\.unknown", save), (
         "saving holdings no longer requires a live portfolio list"
     )
@@ -872,6 +1145,10 @@ GUARDS: dict[str, Callable[[dict[str, str]], None]] = {
     "add_recovery_needs_live_load": _check_add_recovery_needs_live_load,
     "watchlist_change_patches_seed": _check_watchlist_change_patches_seed,
     "stale_seed_dropped": _check_stale_seed_dropped,
+    "sheet_locked_to_its_group": _check_sheet_locked_to_its_group,
+    "switch_newest_wins": _check_switch_newest_wins,
+    "quality_group_scoped": _check_quality_group_scoped,
+    "statuses_match_shown_group": _check_statuses_match_shown_group,
 }
 
 
@@ -1213,6 +1490,210 @@ MUTATIONS: list[tuple] = [
     ("auto-open-unknown", "auto_open_needs_known_state", "vm",
      _rep("presentedInsightsAnswer.known && displayedDiversificationScore == nil", "displayedDiversificationScore == nil"),
      "presentedInsightsAnswer.known"),
+    ("live-group-rebound", "insights_tristate", "vm",
+     _rep("let liveGroup = portfolioStore.activePortfolioId", "let liveGroup = portfolioInsightsPortfolioId"),
+     "liveGroup is no longer the ACTIVE group"),
+    ("live-shows-other-group-score", "insights_tristate", "vm",
+     _rep("if portfolioInsightsPhase == .known, portfolioInsightsPortfolioId == liveGroup {",
+          "if portfolioInsightsPhase == .known {"), "other than the active one"),
+    ("estimate-after-other-group-failure", "insights_tristate", "vm",
+     _sub(r"portfolioInsightsLoadFailed,\s*portfolioInsightsPortfolioId == liveGroup,", "portfolioInsightsLoadFailed,"),
+     "another group's failure"),
+    # ── The holdings sheet, switches, quality mix, statuses (2026-12) ──
+    ("sheet-saves-active", "sheet_locked_to_its_group", "view",
+     _rep("viewModel.savePortfolioHoldings(items, in: portfolioId)",
+          "viewModel.savePortfolioHoldings(items, in: viewModel.portfolioStore.activePortfolioId ?? portfolioId)"),
+     "saves to the ACTIVE portfolio"),
+    ("sheet-syncs-active", "sheet_locked_to_its_group", "view",
+     _W("private func syncRows()", _rep("guard let locked = lockedPortfolio else",
+                                         "guard let locked = viewModel.portfolioStore.activePortfolio else")),
+     "reads the ACTIVE portfolio"),
+    ("sheet-retargets", "sheet_locked_to_its_group", "view",
+     _rep(".onChange(of: lockedPortfolio?.items.map(\\.ticker) ?? []) {",
+          ".onChange(of: viewModel.portfolioStore.activePortfolioId) { _, _ in lockedPortfolioId = nil }\n"
+          "        .onChange(of: lockedPortfolio?.items.map(\\.ticker) ?? []) {"),
+     "re-targets"),
+    ("sheet-locked-resolves-active", "sheet_locked_to_its_group", "view",
+     _W("private var lockedPortfolio: Portfolio?",
+        _rep("return viewModel.portfolioStore.portfolios.first { $0.id == lockedPortfolioId }",
+             "return viewModel.portfolioStore.activePortfolio")),
+     "lockedPortfolio resolves to the ACTIVE portfolio"),
+    ("sheet-onreceive-retarget", "sheet_locked_to_its_group", "view",
+     _rep(".onChange(of: lockedPortfolio?.items.map(\\.ticker) ?? []) {",
+          ".onReceive(viewModel.portfolioStore.$activePortfolioId) { lockedPortfolioId = $0 }\n"
+          "        .onChange(of: lockedPortfolio?.items.map(\\.ticker) ?? []) {"),
+     "outside its one lock line"),
+    ("sheet-badges-active", "sheet_locked_to_its_group", "view",
+     _rep("viewModel.unpricedTickers(forPortfolio: lockedPortfolioId)",
+          "viewModel.unpricedTickers(forPortfolio: viewModel.portfolioStore.activePortfolioId)"),
+     "badges another group's tickers"),
+    ("vm-saves-active", "sheet_locked_to_its_group", "vm",
+     _W(_SAVE_HOLDINGS, _rep("portfolioStore.setHoldings(items, in: portfolioId)",
+                             "portfolioStore.setHoldings(items, in: portfolioStore.activePortfolioId ?? portfolioId)")),
+     "writes to the ACTIVE portfolio"),
+    ("switch-old-success-writes-hint", "switch_newest_wins", "pstore",
+     _W(_SWITCH, _sub(r"guard generation == switchGeneration else \{\s*unannouncedConfirmedId = id\s*return\s*\}", "")),
+     "success writes the hint"),
+    ("switch-announce-before-guard", "switch_newest_wins", "pstore",
+     _W(_SWITCH, _move_line_before("announceActiveGroupChange()", "guard generation == switchGeneration else {")),
+     "announces before the newest-tap check"),
+    ("switch-landed-never-announced", "switch_newest_wins", "pstore",
+     _W(_SWITCH, _sub(r"if let landed = unannouncedConfirmedId, landed == fallback \{.*?\n\s*\}\n", "\n")),
+     "never announced when the newer tap fails back"),
+    ("switch-landed-mark-survives-reset", "switch_newest_wins", "pstore",
+     _W("func reset()", _rm("unannouncedConfirmedId = nil")), "survives a sign-out"),
+    ("acquire-never-waits", "switch_newest_wins", "pstore",
+     _W("private func acquireSwitchTurn() async",
+        _rep("await withCheckedContinuation { switchTurnWaiters.append($0) }", "switchTurnTaken = true")),
+     "no longer waits its turn"),
+    ("moved-since-false", "switch_newest_wins", "pstore",
+     _W("private func switchMovedSince(_ generation: Int) -> Bool",
+        _rep("generation != switchGeneration || switchTurnTaken", "false")),
+     "newer tap or an activate on the wire"),
+    ("moved-since-drops-inflight", "switch_newest_wins", "pstore",
+     _W("private func switchMovedSince(_ generation: Int) -> Bool",
+        _rep("generation != switchGeneration || switchTurnTaken", "generation != switchGeneration")),
+     "newer tap or an activate on the wire"),
+    ("load-forgets-busy-switch", "switch_newest_wins", "pstore",
+     _W(_STORE_LOAD, _rep("if switchBusyAtRequest || switchMovedSince(switchAtRequest),",
+                          "if switchMovedSince(switchAtRequest),")),
+     "overrides the tap"),
+    ("load-busy-read-late", "switch_newest_wins", "pstore",
+     _W(_STORE_LOAD, _rep("let switchBusyAtRequest = switchTurnTaken", "var switchBusyAtRequest: Bool { switchTurnTaken }")),
+     "undoes the switch"),
+    ("switch-old-failure-reverts", "switch_newest_wins", "pstore",
+     _W(_SWITCH, _sub(r"(\} catch \{\s*guard epoch == identityEpoch else \{ return \}\n)(.*?)"
+                      r"guard generation == switchGeneration else \{\n.*?\n\s*return\n\s*\}\n", r"\1\2")),
+     "failure reverts a newer tap"),
+    ("switch-unserialized", "switch_newest_wins", "pstore",
+     _W(_SWITCH, _rm("await acquireSwitchTurn()")), "await acquireSwitchTurn()"),
+    ("switch-superseded-still-sent", "switch_newest_wins", "pstore",
+     _W(_SWITCH, _rep("guard generation == switchGeneration, epoch == identityEpoch else { return }",
+                      "guard epoch == identityEpoch else { return }")),
+     "guard generation == switchGeneration, epoch == identityEpoch"),
+    ("switch-turn-never-handed-on", "switch_newest_wins", "pstore",
+     _W("private func releaseSwitchTurn()", _rep("switchTurnWaiters.removeFirst().resume()", "switchTurnTaken = false")),
+     "removeFirst().resume()"),
+    ("switch-confirmed-never-recorded", "switch_newest_wins", "pstore",
+     _W(_SWITCH, _rm("confirmedActiveId = id")), "a confirmed activate is not recorded"),
+    ("switch-confirmed-recorded-only-if-newest", "switch_newest_wins", "pstore",
+     _W(_SWITCH, _move_line("confirmedActiveId = id", "unannouncedConfirmedId = nil")),
+     "a confirmed activate is not recorded"),
+    ("switch-falls-back-to-previous", "switch_newest_wins", "pstore",
+     _W(_SWITCH, _rep("            }\n            activePortfolioId = fallback",
+                      "            } ?? previous\n            activePortfolioId = fallback")),
+     "a group the server never confirmed"),
+    ("switch-no-group-left-guesses", "switch_newest_wins", "pstore",
+     _W(_SWITCH, _rep("let reloaded = await loadPortfolios()", "ensureActiveSelection(); let reloaded = true")),
+     "guesses the promoted group locally"),
+    ("switch-no-group-left-detached", "switch_newest_wins", "pstore",
+     _W(_SWITCH, lambda src: _rep("                    applyActiveFlag(shown)\n                }\n            }",
+                                  "                    applyActiveFlag(shown)\n                }\n                }\n            }")(
+         _rep("                let reloaded = await loadPortfolios()",
+              "                Task {\n                let reloaded = await loadPortfolios()")(src))),
+     "is detached"),
+    ("switch-no-group-left-detached-priority", "switch_newest_wins", "pstore",
+     _W(_SWITCH, lambda src: _rep("                    applyActiveFlag(shown)\n                }\n            }",
+                                  "                    applyActiveFlag(shown)\n                }\n                }\n            }")(
+         _rep("                let reloaded = await loadPortfolios()",
+              "                Task(priority: .userInitiated) {\n                let reloaded = await loadPortfolios()")(src))),
+     "is detached"),
+    ("switch-reload-failure-announces", "switch_newest_wins", "pstore",
+     _W(_SWITCH, _rep("                if reloaded {\n", "                if true {\n")), "if reloaded {"),
+    ("switch-offline-fallback-missing", "switch_newest_wins", "pstore",
+     _W(_SWITCH, _rep("} else if activePortfolioId == nil {", "} else if false {")),
+     "} else if activePortfolioId == nil {"),
+    ("switch-offline-fallback-writes-hint", "switch_newest_wins", "pstore",
+     _W(_SWITCH, _rep("                    applyActiveFlag(shown)\n",
+                      "                    applyActiveFlag(shown)\n                    Self.storeActiveIdHint(shown)\n")),
+     "an offline fallback is treated as confirmed"),
+    ("switch-no-group-left-before-report", "switch_newest_wins", "pstore",
+     _W(_SWITCH, _sub(r"(\n\s*AppActions\.shared\.reportMutationFailure\(\n\s*error, action: \"switch to that list\"\n\s*\)\n)"
+                      r"(\s*if fallback == nil \{.*?\n            \}\n)",
+                      r"\n\2\1")),
+     "runs before the failure is reported"),
+    ("switch-no-group-left-no-epoch", "switch_newest_wins", "pstore",
+     _W(_SWITCH, _rep("guard epoch == identityEpoch, generation == switchGeneration else { return }",
+                      "guard generation == switchGeneration else { return }")),
+     "guard epoch == identityEpoch, generation == switchGeneration"),
+    ("vm-score-read-before-switch", "switch_newest_wins", "vm",
+     _W("func setActivePortfolio(_ id: String) {",
+        _sub(r"(\s*)await portfolioStore\.setActivePortfolio\(id\)(.*?)await loadPortfolioInsights\(\)",
+             r"\1await loadPortfolioInsights()\2await portfolioStore.setActivePortfolio(id)")),
+     "await portfolioStore.setActivePortfolio(id)"),
+    ("delete-keeps-confirmed", "switch_newest_wins", "pstore",
+     _rm("if confirmedActiveId == id { confirmedActiveId = nil }"), "still the confirmed one"),
+    ("switch-superseded-failure-silent", "switch_newest_wins", "pstore",
+     _W(_SWITCH, _sub(r"(guard generation == switchGeneration else \{\s*)let detail = .*?\n\s*portfolioStoreLog\.warning\(.*?\n(\s*return)",
+                      r"\1\2")),
+     "swallowed with no log"),
+    ("switch-landed-clear-inside-block", "switch_newest_wins", "pstore",
+     _W(_SWITCH, _rep("                announceActiveGroupChange()\n            }\n            unannouncedConfirmedId = nil",
+                      "                announceActiveGroupChange()\n                unannouncedConfirmedId = nil\n            }")),
+     "outlives the burst"),
+    ("switch-landed-cleared-before-check", "switch_newest_wins", "pstore",
+     _W(_SWITCH, _rep("            if let landed = unannouncedConfirmedId, landed == fallback {",
+                      "            unannouncedConfirmedId = nil\n            if let landed = unannouncedConfirmedId, landed == fallback {")),
+     "cleared before the check"),
+    ("load-drops-new-group", "switch_newest_wins", "pstore",
+     _W("private func keepingLocalMembership(", _rep("let all: [Portfolio] = merged + createdSince",
+                                                  "let all: [Portfolio] = merged")),
+     "drops the new group"),
+    ("load-keeps-every-local-group", "switch_newest_wins", "pstore",
+     _W("private func keepingLocalMembership(", _rep("(createdAtSequence[group.id] ?? 0) > creationsAtRequest", "true")),
+     "drops the new group"),
+    ("create-never-stamped", "switch_newest_wins", "pstore",
+     _rm("        createdAtSequence[new.id] = creationSequence\n"), "createdAtSequence[new.id] = creationSequence"),
+    ("load-creations-read-late", "switch_newest_wins", "pstore",
+     _W(_STORE_LOAD, _move_line("let creationsAtRequest = creationSequence", "requestReturningBody(")),
+     "let creationsAtRequest = creationSequence"),
+    ("switch-fallback-ignores-deleted", "switch_newest_wins", "pstore",
+     _W(_SWITCH, _rep("portfolios.contains(where: { $0.id == confirmed }) ? confirmed : nil", "confirmed")),
+     "a group that was deleted"),
+    ("load-server-word-not-recorded", "switch_newest_wins", "pstore",
+     _W(_STORE_LOAD, _rm("confirmedActiveId = serverActive.id")), "does not record it"),
+    ("load-keep-tap-confirms", "switch_newest_wins", "pstore",
+     _W(_STORE_LOAD, _rep("applyActiveFlag(tapped)", "applyActiveFlag(tapped)\n                confirmedActiveId = tapped")),
+     "treats it as confirmed"),
+    ("load-keep-tap-writes-hint", "switch_newest_wins", "pstore",
+     _W(_STORE_LOAD, _rep("applyActiveFlag(tapped)", "applyActiveFlag(tapped)\n                Self.storeActiveIdHint(tapped)")),
+     "treats it as confirmed"),
+    ("load-keep-tap-unmarked", "switch_newest_wins", "pstore",
+     _W(_STORE_LOAD, _rep("applyActiveFlag(tapped)", "_ = tapped")), "no longer marks the tapped row"),
+    ("load-overrides-tap", "switch_newest_wins", "pstore",
+     _rep("if switchBusyAtRequest || switchMovedSince(switchAtRequest),", "if false,"), "overrides the tap"),
+    ("quality-signature-constant", "quality_group_scoped", "vm",
+     _W("private func qualitySignature(for portfolioId: String?) -> String?",
+        _sub(r"return group\.items\.filter.*?\.joined\(separator: \"\|\"\)", 'return "same"')),
+     "no longer follows the group's holdings"),
+    ("quality-signature-ignores-shares", "quality_group_scoped", "vm",
+     _W("private func qualitySignature(for portfolioId: String?) -> String?",
+        _rep(":\\($0.shares ?? -1)", "")),
+     "no longer follows the group's holdings"),
+    ("quality-invalidate-keeps-token", "quality_group_scoped", "vm",
+     _W("func invalidatePortfolioQuality(for portfolioId: String? = nil)", _rm("qualityRequestToken &+= 1")),
+     "no longer clears the mix"),
+    ("quality-invalidate-keeps-owner", "quality_group_scoped", "vm",
+     _W("func invalidatePortfolioQuality(for portfolioId: String? = nil)", _rm("portfolioQualityPortfolioId = nil")),
+     "no longer clears the mix"),
+    ("quality-any-group", "quality_group_scoped", "vm",
+     _W(_QUALITY_FOR_ACTIVE, _rep("id == portfolioStore.activePortfolioId", "true")), "another group"),
+    ("quality-stale-holdings", "quality_group_scoped", "vm",
+     _W(_QUALITY_FOR_ACTIVE, _rep("return portfolioQualitySignature == qualitySignature(for: id)", "return true")),
+     "stale holdings"),
+    ("quality-late-answer", "quality_group_scoped", "vm",
+     _W(_QUALITY_LOAD, _sub(r"guard portfolioId == portfolioStore\.activePortfolioId else \{.*?return\s*\}\s*", "")),
+     "not found"),
+    ("quality-survives-identity", "quality_group_scoped", "vm",
+     _W(_IDENTITY, _rm("invalidatePortfolioQuality()")), "identity change"),
+    ("quality-survives-save", "quality_group_scoped", "vm",
+     _W(_SAVE_HOLDINGS, _rm("invalidatePortfolioQuality(for: portfolioId)")), "old quality mix"),
+    ("statuses-from-estimate", "statuses_match_shown_group", "vm",
+     _W(_STATUSES, _rm("!score.isOfflineEstimate,")), "offline estimate"),
+    ("statuses-any-group", "statuses_match_shown_group", "vm",
+     _rep("return shown == answered ? score.holdingStatuses : nil", "return score.holdingStatuses"), "tickers differ"),
+    ("unpriced-any-group", "statuses_match_shown_group", "vm",
+     _W(_UNPRICED, _rep("portfolioInsightsPortfolioId == portfolioId", "true")), "another group's answer"),
     ("config-ungated", "edit_entry_points_gated", "vm",
      _W("func openPortfolioConfigSheet()", _sub(r"guard canEditPortfolio else \{.*?return\s*\}\s*", "")), "OPENS with"),
     ("new-portfolio-ungated", "edit_entry_points_gated", "vm",
@@ -1226,7 +1707,7 @@ MUTATIONS: list[tuple] = [
      _W("func openManageTickersSheet()", _rep("reportPortfolioStillLoading(action: \"manage this portfolio's tickers\")",
                                               "_ = 0")), "refuses silently"),
     ("save-holdings-ungated", "edit_entry_points_gated", "vm",
-     _W("func savePortfolioHoldings(_ items: [HoldingUpdateItem]) async throws",
+     _W(_SAVE_HOLDINGS,
         _sub(r"guard canEditPortfolio else \{\s*throw[^\n]*\n\s*\}\s*", "")), "requires a live portfolio list"),
     ("edit-on-attempted", "edit_entry_points_gated", "vm",
      _rep("var canEditPortfolio: Bool { portfolioStore.hasLiveData }", "var canEditPortfolio: Bool { portfolioStore.hasLoadedOnce }"),

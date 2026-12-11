@@ -370,6 +370,11 @@ def test_strict_endpoints_are_signInRequired(case_name):
         "getPortfolios", "createPortfolio", "renamePortfolio", "deletePortfolio",
         "setPortfolioTickers", "setPortfolioHoldings", "reorderPortfolios",
         "getPortfolioInsightsForPortfolio", "activatePortfolio",
+        # The holdings' quality mix (2026-12): FMP-derived ratings of the user's own book.
+        "getPortfolioQuality",
+        # The weekly AI portfolio summary (2026-12-10): FMP-derived weekly moves of the user's
+        # own holdings, written by the model — both the read and the explicit-tap generate.
+        "getPortfolioDigest", "generatePortfolioDigest",
         "getUserCredits",
         # Whales / 13F — FMP's Institutional Ownership package plus congress disclosures.
         "getWhaleList", "getWhaleProfile",

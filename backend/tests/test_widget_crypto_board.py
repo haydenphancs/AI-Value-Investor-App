@@ -117,12 +117,14 @@ class _CG:
             return f"id-{base.lower()}"
         return None
 
-    async def resolve_coin_id(self, symbol: str) -> Optional[str]:
+    async def resolve_coin_id(self, symbol: str, *, strict: bool = False) -> Optional[str]:
+        # `strict` mirrors the real client's signature (`_crypto_quotes` passes it); this
+        # fake's lookups never fail, so it changes nothing here.
         base = (symbol or "").strip().upper()
         self.resolve_calls.append(base)
         return self._id(base)
 
-    async def get_markets(self, symbols, *, sparkline: bool = False, per_page=None):
+    async def get_markets(self, symbols, *, sparkline: bool = False, per_page=None, strict: bool = False):
         self.markets_calls.append({"symbols": list(symbols), "per_page": per_page})
         if self.delay:
             await asyncio.sleep(self.delay)

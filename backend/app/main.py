@@ -721,6 +721,35 @@ async def lifespan(app: FastAPI):
             "SWR rebuild shutdown failed: %s: %s", type(e).__name__, e, exc_info=True,
         )
 
+    # Portfolio Insights look-through reads (`portfolio_lookthrough`) and the ETF
+    # `fundamentals` builds they share with the ETF screen (`etf_service`) are loose tasks,
+    # not in `background_tasks`: cancel them here, BEFORE `close_fmp_client()` below, or one
+    # still running fails its joiners with closed-client errors. Reads first (they wait on
+    # the builds). Bounded.
+    try:
+        from app.services.etf_service import shutdown_fundamentals_builds
+        from app.services.portfolio_lookthrough import shutdown_fund_reads
+
+        await shutdown_fund_reads(timeout=2.0)
+        await shutdown_fundamentals_builds(timeout=2.0)
+    except Exception as e:  # best effort: a stray read dies with the process anyway
+        logger.warning(
+            "Look-through / ETF fundamentals shutdown failed: %s: %s",
+            type(e).__name__, e, exc_info=True,
+        )
+
+    # Weekly AI portfolio digest generations (`portfolio_digest_service`) run as one loose
+    # Task per (user, portfolio, week, holdings hash), not in `background_tasks`: cancel them
+    # here, before the FMP and Gemini clients close below. Bounded.
+    try:
+        from app.services.portfolio_digest_service import shutdown_digest_generations
+
+        await shutdown_digest_generations(5.0)
+    except Exception as e:  # best effort: an unfinished digest is never cached or counted
+        logger.warning(
+            "Portfolio digest shutdown failed: %s: %s", type(e).__name__, e, exc_info=True,
+        )
+
     # Marketing script generations are spawned per request (kick-and-poll), not by `_spawn`,
     # so they are not in `background_tasks`. Cancel them here: each hands its run back
     # (`status=selected`) so the next container takes it at once instead of waiting out the

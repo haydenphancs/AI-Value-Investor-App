@@ -629,3 +629,237 @@ def test_the_notes_never_claim_an_attachment_asc_cannot_hold():
     false the moment it was written."""
     assert "attached to App Review Information" not in mod.NEW_PARAGRAPH
     assert "Resolution Center" in mod.NEW_PARAGRAPH
+
+
+# ── Portfolio AI (2026-12-10): the intro's portfolio sentence ─────────────────────────────
+#
+# A Cay AI chat about a portfolio and its weekly summary ship switched OFF until counsel approves
+# (PORTFOLIO_CHAT_ENABLED / PORTFOLIO_DIGEST_ENABLED). The notes may say Cay AI describes a
+# portfolio only behind `--portfolio-ai-is-on`, and every flag combination must fit ASC's cap.
+
+_PORTFOLIO_SWITCH_NAMES = ("PORTFOLIO_CHAT_ENABLED", "PORTFOLIO_DIGEST_ENABLED")
+_PORTFOLIO_GATE = "PORTFOLIO_AI_MIN_CONSENT_VERSION"
+_INTRO_LINE = _LIVE_NOTES.split("\n")[0]
+_FLAG_COMBOS = [(a, p) for a in (False, True) for p in (False, True)]
+
+
+def test_the_approved_portfolio_sentence_is_the_live_intro_verbatim():
+    assert _INTRO_LINE.endswith(mod.PORTFOLIO_SENTENCE_APPROVED)
+    assert _LIVE_NOTES.count(mod.PORTFOLIO_SENTENCE_APPROVED) == 1
+    assert mod.PORTFOLIO_SENTENCE_AI not in _LIVE_NOTES
+
+
+@pytest.mark.parametrize("all_chats, portfolio_ai", _FLAG_COMBOS)
+def test_every_flag_combination_fits_and_changes_only_its_own_lines(all_chats, portfolio_ai):
+    """THE length guard: ASC refuses a save past 4,000 chars, and the test keeps a 50-char margin
+    for a later one-line fix — for EVERY combination of the two opt-in flags."""
+    out = mod.apply_replacements(_LIVE_NOTES, mod.replacements(all_chats), portfolio_ai_on=portfolio_ai)
+    assert len(out) <= mod.NOTES_LIMIT, f"{len(out)} chars"
+    assert len(out) <= mod.NOTES_LIMIT - 50, f"{len(out)} chars"
+    before, after = _LIVE_NOTES.split("\n"), out.split("\n")
+    assert len(before) == len(after)
+    changed = [(b, a) for b, a in zip(before, after) if b != a]
+    ai = (mod.AI_PARAGRAPH_APPROVED, mod.AI_PARAGRAPH_ALL_CHATS if all_chats else mod.AI_PARAGRAPH)
+    intro = (_INTRO_LINE, _INTRO_LINE.replace(mod.PORTFOLIO_SENTENCE_APPROVED, mod.PORTFOLIO_SENTENCE_AI))
+    assert changed == ([intro, ai] if portfolio_ai else [ai])
+    # The approved part of the intro stays byte-identical: only its last sentence moves.
+    assert after[0].startswith(_INTRO_LINE[: -len(mod.PORTFOLIO_SENTENCE_APPROVED)])
+    again = mod.apply_replacements(out, mod.replacements(all_chats), portfolio_ai_on=portfolio_ai)
+    assert again == out  # idempotent
+    # Re-running with both flags off (the switches went off) restores today's default rewrite.
+    assert (mod.apply_replacements(out, mod.REPLACEMENTS)
+            == mod.apply_replacements(_LIVE_NOTES, mod.REPLACEMENTS))
+
+
+def test_the_portfolio_sentence_stays_inside_the_budget_the_comment_names():
+    """The any-chat rewrite is the longest without the portfolio flag; the portfolio sentence may
+    grow the intro only by what is left of the 50-char margin above it."""
+    lengths = {
+        combo: len(mod.apply_replacements(_LIVE_NOTES, mod.replacements(combo[0]), portfolio_ai_on=combo[1]))
+        for combo in _FLAG_COMBOS
+    }
+    assert max(lengths.values()) <= mod.NOTES_LIMIT - 50, lengths
+    growth = len(mod.PORTFOLIO_SENTENCE_AI) - len(mod.PORTFOLIO_SENTENCE_APPROVED)
+    assert growth <= (mod.NOTES_LIMIT - 50) - lengths[(True, False)], (growth, lengths)
+    assert lengths[(True, True)] - lengths[(True, False)] == growth
+
+
+def test_the_default_path_never_touches_an_intro_it_did_not_write():
+    """With the flag off, an intro without the portfolio-AI sentence is left alone however it is
+    worded — today's default rewrite must not start refusing over the intro."""
+    edited = _LIVE_NOTES.replace(mod.PORTFOLIO_SENTENCE_APPROVED, "Portfolios are typed in by hand.")
+    out = mod.apply_replacements(edited, mod.REPLACEMENTS)
+    assert out.split("\n")[0] == edited.split("\n")[0]
+
+
+def test_the_flag_refuses_an_intro_without_the_approved_sentence():
+    edited = _LIVE_NOTES.replace(mod.PORTFOLIO_SENTENCE_APPROVED, "Portfolios are typed in by hand.")
+    with pytest.raises(mod.NotesError, match="expected exactly one"):
+        mod.apply_replacements(edited, mod.REPLACEMENTS, portfolio_ai_on=True)
+
+
+@pytest.mark.parametrize("portfolio_ai", [False, True])
+def test_both_portfolio_sentences_at_once_is_refused(portfolio_ai):
+    both = _LIVE_NOTES.replace(
+        mod.PORTFOLIO_SENTENCE_APPROVED,
+        mod.PORTFOLIO_SENTENCE_APPROVED + " " + mod.PORTFOLIO_SENTENCE_AI,
+    )
+    with pytest.raises(mod.NotesError, match="both portfolio sentences"):
+        mod.apply_portfolio_sentence(both, portfolio_ai)
+
+
+def test_the_portfolio_sentence_claims_nothing_the_features_do_not_do():
+    """No web search (a portfolio chat never runs one), no price claim, no dollar or share-count
+    claim, no advice word, and no path the build might not have."""
+    low = mod.PORTFOLIO_SENTENCE_AI.lower()
+    for word in ("web", "search", "price", "dollar", "share", "advice", "recommendation", ">", "tab"):
+        assert word not in low, word
+    assert "when asked" in low
+    assert "self-entered" in low, "the brokerage-free framing of the approved sentence is gone"
+    # The advice check on a portfolio chat answer only logs, so the notes say what the model is
+    # told, never that a recommendation cannot happen (2026-12-10 review).
+    assert "told not to recommend trades" in low
+    for flat in ("never", "does not recommend", "doesn't recommend", "won't", "cannot", "only describes"):
+        assert flat not in low, flat
+
+
+_PORTFOLIO_CONFIG_OK = (
+    f"class Settings:\n    {_PORTFOLIO_SWITCH_NAMES[0]}: bool = False\n"
+    f"    {_PORTFOLIO_SWITCH_NAMES[1]}: bool = False\n"
+    f"    {_PORTFOLIO_GATE}: int = Field(4, ge=4, le=999)\n"
+)
+
+
+def _consent_store(tmp_path, text):
+    path = tmp_path / "AIConsentStore.swift"
+    if text is not None:
+        path.write_text(text, encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    "config_text, refused",
+    [
+        (None, True),                                                                      # no file
+        ("class Settings:\n    OTHER: bool = False\n", True),                               # absent
+        (f"class Settings:\n    # {_PORTFOLIO_SWITCH_NAMES[0]}: bool = False\n"
+         f"    {_PORTFOLIO_GATE}: int = 4\n", True),                                         # commented out
+        (f"class Other:\n    {_PORTFOLIO_SWITCH_NAMES[0]}: bool = False\n"
+         f"    {_PORTFOLIO_GATE}: int = 4\n", True),                                         # another class
+        (f"class Settings:\n    {_PORTFOLIO_SWITCH_NAMES[0]}: bool = (\n", True),            # not Python
+        (f"class Settings:\n    {_PORTFOLIO_SWITCH_NAMES[0]}: bool = False\n", True),         # no gate
+        (f"class Settings:\n    {_PORTFOLIO_SWITCH_NAMES[0]}: bool = False\n"
+         f"    {_PORTFOLIO_GATE}: int = 3\n", True),                                         # gate below 4
+        (f"class Settings:\n    {_PORTFOLIO_SWITCH_NAMES[0]}: bool = False\n"
+         f"    {_PORTFOLIO_GATE}: int = True\n", True),                                      # a bool
+        (f"class Settings:\n    {_PORTFOLIO_SWITCH_NAMES[0]}: bool = False\n"
+         f"    {_PORTFOLIO_GATE}: int = 4\n", False),                                        # chat only
+        (f"class Settings:\n    {_PORTFOLIO_SWITCH_NAMES[1]}: bool = False\n"
+         f"    {_PORTFOLIO_GATE}: int = Field(default=4)\n", False),                         # digest only
+        (_PORTFOLIO_CONFIG_OK, False),
+    ],
+)
+def test_the_portfolio_sentence_is_refused_until_the_backend_declares_it(tmp_path, config_text, refused):
+    config = tmp_path / "config.py"
+    if config_text is not None:
+        config.write_text(config_text, encoding="utf-8")
+    store = _consent_store(tmp_path, "enum AIConsentStore {\n    static let currentVersion = 4\n}\n")
+    problem = mod.portfolio_ai_problem(config, store)
+    assert (problem is not None) is refused, problem
+
+
+@pytest.mark.parametrize(
+    "store_text, refused",
+    [
+        (None, True),                                                                  # no file
+        ("enum AIConsentStore {\n    static let currentVersion = 3\n}\n", True),        # today's v3
+        ("enum AIConsentStore {\n    // static let currentVersion = 4\n"
+         "    static let currentVersion = 3\n}\n", True),                                # v4 only in a comment
+        ("enum AIConsentStore {\n    /* static let currentVersion = 4 */\n"
+         "    static let currentVersion = 3\n}\n", True),                                # v4 in a block comment
+        ("enum AIConsentStore {\n    static let currentVersion = 3 // bump to 4\n}\n", True),
+        ("enum AIConsentStore {\n    static let currentVersion = 4\n"
+         "    static let currentVersion = 4\n}\n", True),                                # ambiguous
+        ("enum AIConsentStore {\n    static let currentVersion = 4\n}\n", False),
+        ("enum AIConsentStore {\n    static let currentVersion: Int = 5\n}\n", False),
+    ],
+)
+def test_the_portfolio_sentence_is_refused_until_the_app_ships_the_consent_that_opens_it(
+    tmp_path, store_text, refused,
+):
+    config = tmp_path / "config.py"
+    config.write_text(_PORTFOLIO_CONFIG_OK, encoding="utf-8")
+    problem = mod.portfolio_ai_problem(config, _consent_store(tmp_path, store_text))
+    assert (problem is not None) is refused, problem
+    if refused:
+        assert "consent" in problem
+
+
+def test_an_app_consent_below_a_raised_gate_is_refused(tmp_path):
+    config = tmp_path / "config.py"
+    config.write_text(_PORTFOLIO_CONFIG_OK.replace("Field(4, ge=4, le=999)", "5"), encoding="utf-8")
+    store = _consent_store(tmp_path, "enum AIConsentStore {\n    static let currentVersion = 4\n}\n")
+    assert mod.portfolio_ai_problem(config, store) is not None
+
+
+def test_the_portfolio_refusal_agrees_with_this_checkout():
+    """Not vacuous in either state: computed independently from the real config.py and the real
+    AIConsentStore.swift. Today (consent v3 in the app) the flag is refused; once the app ships
+    consent v4, it is allowed."""
+    import ast as _ast
+    import re as _re
+    tree = _ast.parse((_BACKEND_APP / "config.py").read_text(encoding="utf-8"))
+    settings = next(n for n in _ast.walk(tree) if isinstance(n, _ast.ClassDef) and n.name == "Settings")
+    names = {s.target.id: s.value for s in settings.body
+             if isinstance(s, _ast.AnnAssign) and isinstance(s.target, _ast.Name)}
+    switch = any(n in names for n in _PORTFOLIO_SWITCH_NAMES)
+    gate = mod._declared_int_default(names.get(_PORTFOLIO_GATE))
+    store = _swift_code(_SWIFT / "Core" / "Services" / "AIConsentStore.swift")
+    app = [int(v) for v in _re.findall(r"static let currentVersion\s*=\s*(\d+)", store)]
+    expected_ok = switch and gate is not None and gate >= 4 and len(app) == 1 and app[0] >= gate
+    assert (mod.portfolio_ai_problem() is None) is expected_ok
+
+
+def test_the_script_and_the_backend_agree_on_the_portfolio_names_and_the_consent_floor():
+    from app.config import Settings
+    assert mod.PORTFOLIO_SWITCHES == _PORTFOLIO_SWITCH_NAMES
+    assert mod.PORTFOLIO_CONSENT_GATE_SETTING == _PORTFOLIO_GATE
+    for name in _PORTFOLIO_SWITCH_NAMES:
+        assert name in Settings.model_fields, name
+        # Ship OFF until counsel approves (owner 2026-12-10): the notes stay on the approved
+        # sentence by default, which is only true while both switches default off.
+        assert Settings.model_fields[name].default is False, name
+    field = Settings.model_fields[_PORTFOLIO_GATE]
+    assert field.default >= mod.MIN_CONSENT_FOR_PORTFOLIO_AI == 4
+    ge = [m.ge for m in field.metadata if getattr(m, "ge", None) is not None]
+    assert ge and ge[0] >= 4, "a portfolio consent gate below 4 must fail the deploy"
+    assert mod._CONSENT_STORE_SWIFT == _SWIFT / "Core" / "Services" / "AIConsentStore.swift"
+    assert mod._CONSENT_STORE_SWIFT.is_file()
+
+
+def test_choose_replacements_without_the_portfolio_flag_never_consults_it(monkeypatch):
+    def _boom(*a, **k):
+        raise AssertionError("the default path must not depend on the portfolio switches")
+    monkeypatch.setattr(mod, "portfolio_ai_problem", _boom)
+    assert mod.choose_replacements(False) == (mod.REPLACEMENTS, None)
+    assert mod.choose_replacements(False, False) == (mod.REPLACEMENTS, None)
+
+
+def test_choose_replacements_refuses_the_portfolio_flag_when_it_cannot_be_on(monkeypatch):
+    monkeypatch.setattr(mod, "portfolio_ai_problem", lambda *a, **k: "no portfolio switch")
+    assert mod.choose_replacements(False, True) == ([], "no portfolio switch")
+    monkeypatch.setattr(mod, "all_chats_web_search_problem", lambda *a, **k: None)
+    assert mod.choose_replacements(True, True) == ([], "no portfolio switch")
+    monkeypatch.setattr(mod, "portfolio_ai_problem", lambda *a, **k: None)
+    assert mod.choose_replacements(True, True) == (mod.replacements(True), None)
+
+
+def test_main_refuses_the_portfolio_flag_before_any_credential_or_network_work(monkeypatch, capsys):
+    def _never(*a, **k):
+        raise AssertionError("main reached credentials / ASC despite the refusal")
+    monkeypatch.setattr(mod, "portfolio_ai_problem", lambda *a, **k: "app consent is v3")
+    monkeypatch.setattr(mod, "_fill_credentials_from_dotenv", _never)
+    monkeypatch.setattr(mod, "_load_asc", _never)
+    monkeypatch.setattr(mod.sys, "argv", ["asc_review_resubmit.py", "--apply", "--portfolio-ai-is-on"])
+    assert mod.main() == 1
+    assert "app consent is v3" in capsys.readouterr().out

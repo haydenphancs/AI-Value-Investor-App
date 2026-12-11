@@ -346,11 +346,16 @@ def test_every_paywall_context_is_reachable_and_names_a_real_feature():
     for swift_case, _ in cases:
         assert f".{swift_case}" in used, f"PaywallContext.{swift_case} is never used"
 
+    # Every row the backend CAN emit: a switch-gated row (the portfolio digest, emitted only
+    # while PORTFOLIO_DIGEST_ENABLED is on) counts, because its paywall context is reachable
+    # only from a card the same switch shows.
     served = {
         r["key"]
         for tier in entitlements.TIER_ORDER
+        for digest_on in (False, True)
         for r in pf.features_for_tier(
-            tier, monthly_credits=1200, report_cost=20, chat_cost=1
+            tier, monthly_credits=1200, report_cost=20, chat_cost=1,
+            portfolio_digest_enabled=digest_on,
         )
     }
     m = re.search(r"var featureKey: String \{", code)
@@ -457,3 +462,60 @@ def test_theme_company_copy_matches_between_backend_and_swift_fallback():
     # A quantity row: never `included: paid` (Free really gets the first companies).
     assert "included:" not in row and "isAlwaysIncluded" not in row
     assert 'accentKey: "updates"' in row and paid["accent"] == pf.ACCENT_UPDATES
+
+
+# ── 7. The portfolio digest paywall header (2026-12-10 review) ────────────────────────
+#
+# The summary is written only on a tap and an account gets at most
+# `PORTFOLIO_DIGEST_MAX_PER_USER_WEEK` a week, so the bundled header must not sell "each
+# portfolio every week". It states NO number: the cap is a server setting, and a figure baked
+# into the app would drift from it with no failing test — the served plan row states it.
+
+_DIGEST_ARM = re.compile(r'case \.portfolioDigest:\s*return "((?:[^"\\\n]|\\.)*)"')
+
+
+def _paywall_context_copy(var: str, code: str | None = None) -> str:
+    code = _read(_MODELS) if code is None else code
+    m = re.search(r"enum PaywallContext[^{]*\{", code)
+    assert m, "PaywallContext not found"
+    enum_body = _balanced_window(code, m.end() - 1)
+    v = re.search(rf"var {var}: String \{{", enum_body)
+    assert v, f"PaywallContext.{var} not found"
+    arms = _DIGEST_ARM.findall(_balanced_window(enum_body, v.end() - 1))
+    assert len(arms) == 1, f"PaywallContext.{var} has {len(arms)} .portfolioDigest arms"
+    return arms[0]
+
+
+def _digest_header_problems(code: str | None = None) -> list[str]:
+    problems = []
+    copy = {v: _paywall_context_copy(v, code) for v in ("headline", "subheadline")}
+    blob = " ".join(copy.values()).lower()
+    if "on request" not in blob:
+        problems.append("does not say the summary is written on request")
+    for stale in ("each portfolio", "every week", "each one", "every portfolio every"):
+        if stale in blob:
+            problems.append(f"promises {stale!r}")
+    if re.search(r"\d", blob):
+        problems.append("states a number the server setting could contradict")
+    if "weekly limit" not in copy["subheadline"].lower():
+        problems.append("does not say a weekly limit applies")
+    return problems
+
+
+def test_the_digest_paywall_header_says_on_request_and_names_no_cap():
+    assert _digest_header_problems() == []
+
+
+@pytest.mark.parametrize("old, new", [
+    # The first shipped header and subheadline: each caught.
+    ("A portfolio's week, summed up on request", "A weekly summary of each portfolio"),
+    ("a short AI write-up of a portfolio's week on request, up to a weekly limit per account.",
+     "a short weekly AI write-up of each one."),
+    # A baked-in number, and a dropped limit.
+    ("up to a weekly limit per account.", "up to 10 a week per account."),
+    ("on request, up to a weekly limit per account.", "on request."),
+])
+def test_the_digest_header_guard_is_not_vacuous(old, new):
+    code = _read(_MODELS)
+    assert old in code, f"the guard's anchor {old!r} moved — update the mutation"
+    assert _digest_header_problems(code.replace(old, new, 1)) != []

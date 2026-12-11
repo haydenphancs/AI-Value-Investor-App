@@ -9,8 +9,8 @@ Endpoints:
   DELETE /api/v1/tracking/holdings/{t} → message
 """
 
-from pydantic import BaseModel, Field
-from typing import List, Literal, Optional
+from pydantic import BaseModel, Field, model_serializer
+from typing import Any, List, Literal, Optional
 
 
 # ── Tracked Assets Feed ─────────────────────────────────────────────
@@ -402,20 +402,146 @@ class DiversificationSubScoreResponse(BaseModel):
     drives the bar color on iOS.
     """
 
-    key: str         # "position" | "sector" | "marketcap"
-    label: str       # human-readable, e.g. "Position Balance"
+    # v2: "position" | "sector" (market cap is display-only). v1 also sent "marketcap".
+    key: str
+    label: str       # human-readable: v2 "Holdings Spread" / "Sector Spread"
     points: int      # earned, 0..max_points
     max_points: int  # budget for this dimension
     zone: str        # "green" | "yellow" | "red"
+    # One factual line saying WHY the bar sits where it does ("Technology holds 99.7% of
+    # value"). Descriptive only — never "should", never a suggestion. Optional end to end:
+    # builds before 2026-12 ignore the key.
+    detail: Optional[str] = None
+
+
+class PortfolioHoldingStatusResponse(BaseModel):
+    """One ticker of the scored portfolio and whether it counted.
+
+    ``status``:
+      * ``scored``      — it has a value and is part of the score
+      * ``unpriced``    — shares were entered but no price could be had (an index or a
+                          commodity entered as shares, a symbol the quote feed does not
+                          carry), so it is left out
+      * ``zero``        — the entered shares / amount is zero
+      * ``not_entered`` — no shares and no amount: it is in the portfolio but not counted
+
+    iOS treats any status it does not know as "not counted". ``weight`` is the 0..100 share
+    of the scored value (scored rows only).
+    """
+
+    ticker: str
+    status: str
+    weight: Optional[float] = None
+    sector: Optional[str] = None
+    size: Optional[str] = None
+
+
+class ConcentrationResponse(BaseModel):
+    """Where the scored value sits. Every percentage is 0..100 of the scored value."""
+
+    largest_ticker: str
+    largest_pct: float
+    top3_pct: float
+    top5_pct: float
+    top_sector: str
+    top_sector_pct: float
+    # The industries inside ``top_sector`` (each as a share of the WHOLE scored value),
+    # largest first. Empty when the top sector is Crypto / Other or no industry is known.
+    top_sector_industries: List[AllocationResponse] = []
+
+
+class LookThroughFundResponse(BaseModel):
+    """One fund of the portfolio and what look-through could do with it.
+
+    ``sectors_status``  ``split`` (its weight is spread over its sector weightings) |
+                        ``whole`` (shown as one slice: ``bucket``) | ``unavailable`` (its
+                        composition could not be read for this answer)
+    ``holdings_status`` ``looked_through`` (its listed top holdings count as positions) |
+                        ``whole`` (the fund counts as one position) | ``unavailable``
+    ``bucket``          the donut slice a fund not split by sector lands in: "Funds" |
+                        "Bonds" | "Commodities" | "Currencies" | "Crypto"; None when split
+    ``reason``          why it was not looked into, when the whole fund was not:
+                        ``non_equity`` | ``shown_whole`` (its structure is not split; never
+                        a claim about the fund) | ``unavailable`` | ``pending`` (still
+                        loading) | ``not_checked`` (past the per-answer fund cap) |
+                        ``no_breakdown`` (read, but no usable sector or holdings data —
+                        including no fund info at all; lasting, unlike ``unavailable``
+                        and ``pending``)
+    ``as_of``           the day its composition describes (YYYY-MM-DD), when known
+
+    iOS treats any status or reason it does not know as "not split".
+    """
+
+    symbol: str
+    weight: float                      # 0..100 of the scored value
+    sectors_status: str
+    holdings_status: str
+    bucket: Optional[str] = None
+    reason: Optional[str] = None
+    sector_coverage: Optional[float] = None       # 0..100 of the fund its sector rows cover
+    holdings_listed: Optional[int] = None         # listed holdings read
+    holdings_listed_pct: Optional[float] = None   # 0..100 of the fund they make up
+    as_of: Optional[str] = None
+
+
+class LookThroughOverlapResponse(BaseModel):
+    """A directly held ticker that is also inside a looked-through fund. Percentages are
+    0..100 of the scored value; ``total_pct`` comes from the unrounded sum. ``lower_bound``
+    = some fund was not looked through, or its list was cut before it could name this
+    ticker, so the true total may be higher ("at least")."""
+
+    ticker: str
+    direct_pct: float
+    via_funds_pct: float
+    total_pct: float
+    lower_bound: bool = False
+    funds: List[AllocationResponse] = []   # name = fund symbol, percentage = via that fund
+
+
+class LookThroughResponse(BaseModel):
+    """ETF look-through for the answer (None when the portfolio holds no fund).
+
+    ``status``  ``complete`` = every fund's composition was read (each then split or shown
+                whole by rule); ``partial`` = at least one was not (unavailable, still
+                loading, or past the per-answer fund cap) — that fund stays whole, never
+                a guessed split.
+    ``sectors_split`` / ``holdings_looked_through`` say what actually happened, so the app
+    words "includes the holdings inside …" only when it is true.
+    ``direct_effective_holdings`` = 1 / HHI over the entered rows, each fund one position.
+    """
+
+    status: str
+    basis: str = "top_holdings"
+    sectors_split: bool = False
+    holdings_looked_through: bool = False
+    funds: List[LookThroughFundResponse] = []
+    sector_via_funds: List[AllocationResponse] = []   # 0..100 of the scored value
+    overlap: List[LookThroughOverlapResponse] = []
+    direct_effective_holdings: Optional[float] = None
+
+
+# The v2 fields. Omitted from the JSON when None, so with `PORTFOLIO_SCORING_V2_ENABLED`
+# off the SCORE fields are byte-for-byte the v1 answer (no new null keys). `ask_cay_ai` is
+# the one exception: the per-portfolio route always stamps it (False while portfolio chat is
+# off); the legacy GET /tracking/portfolio-insights leaves it None, so it is omitted there.
+_V2_OMIT_WHEN_NONE = ("scoring_version", "look_through", "sector_rollup", "ask_cay_ai")
 
 
 class PortfolioInsightsResponse(BaseModel):
     """Server-computed Portfolio Insights payload.
 
     Null when the user has fewer than the minimum holdings for a meaningful
-    score. ``score`` (0..100) is the SUM of the sub-score points; the three
-    dimensions (position / sector / market-cap) each contribute
-    additive points. ``effective_holdings`` (1 / HHI) is an intuitive caption.
+    score. ``score`` (0..100) is the SUM of the sub-score points.
+
+    v2 (``scoring_version`` 2, 2026-12-10): two bars, Holdings Spread (key
+    ``position``, 60) and Sector Spread (key ``sector``, 40; omitted — position takes
+    100 — when no sector group is known); market cap is display-only. Every sector-side
+    field (``sector_allocations``, ``sector_count``, ``concentration.top_sector``, the
+    sector detail) reads the SAME look-through exposures as the score.
+    ``sector_count`` (v2) = the number of KNOWN groups (sectors + "Crypto") in the full
+    map — "Other", "Funds" and the non-equity slices are not counted.
+    ``effective_holdings`` (1 / HHI over positions, fund holdings included when looked
+    through) is an intuitive caption.
     """
 
     score: int   # 0..100 = sum of sub-score points
@@ -428,3 +554,81 @@ class PortfolioInsightsResponse(BaseModel):
     marketcap_allocations: List[AllocationResponse]
     holdings_count: int
     total_value: float
+    # ── Added 2026-12 (all Optional: shipped builds ignore them) ──────────
+    # When this answer was computed (ISO-8601 UTC), so a kept or offline copy can say "as of".
+    computed_at: Optional[str] = None
+    # Every ticker of the portfolio with whether it counted (per-portfolio route only; the
+    # legacy watchlist route leaves it None).
+    holdings: Optional[List[PortfolioHoldingStatusResponse]] = None
+    concentration: Optional[ConcentrationResponse] = None
+    # ── Added 2026-12-10 (batch 2; Optional, and OMITTED from the JSON when None) ──
+    # 2 = the fixed-scale breadth score. Absent = the v1 evenness score.
+    scoring_version: Optional[int] = None
+    # ETF look-through (per-portfolio route, v2 only; absent when no fund is held).
+    look_through: Optional[LookThroughResponse] = None
+    # The sector slices folded into the one "Smaller sectors" slice of
+    # `sector_allocations` (display only — the score reads the full map). Absent when
+    # nothing was folded.
+    sector_rollup: Optional[List[AllocationResponse]] = None
+    # Whether the app may offer "Ask Cay AI about this portfolio" (2026-12-10):
+    # `portfolio_chat_context.portfolio_chat_available()` = PORTFOLIO_CHAT_ENABLED AND the
+    # chat hooks installed. Set by the per-portfolio route on EVERY response, after any
+    # cache read; never stored in a cache or snapshot. Absent (old server / legacy route)
+    # = do not offer the chat.
+    ask_cay_ai: Optional[bool] = None
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_v2_fields(self, handler: Any) -> Any:
+        data = handler(self)
+        if isinstance(data, dict):
+            for key in _V2_OMIT_WHEN_NONE:
+                if key in data and data[key] is None:
+                    del data[key]
+        return data
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls, core_schema: Any, handler: Any) -> Any:
+        # A wrap serializer makes the SERIALIZATION schema `{}` (its return type is Any),
+        # which would blank this response in the OpenAPI document. The serializer only
+        # omits absent Optional keys, so the field schema still describes the output.
+        if getattr(handler, "mode", None) == "serialization" and "serialization" in core_schema:
+            core_schema = {k: v for k, v in core_schema.items() if k != "serialization"}
+        return super().__get_pydantic_json_schema__(core_schema, handler)
+
+
+class QualityBucketResponse(BaseModel):
+    """One rating band of a quality dimension across the portfolio."""
+
+    key: str          # "strong" | "moderate" | "soft" | "not_rated"
+    label: str        # "Solid or higher" / "Moderate" / "Soft or lower" / "Not rated"
+    count: int
+    weight_pct: float  # 0..100 of the considered value
+    tickers: List[str] = []
+
+
+class QualityDimensionResponse(BaseModel):
+    key: str     # "health" | "growth" | "profitability"
+    label: str   # "Financial Health" / "Growth" / "Profitability"
+    buckets: List[QualityBucketResponse]
+    # How many of the "Not rated" holdings were not READ in time (the budget ran out or the
+    # build is still running) — not "no rating". The app says "still loading" and offers
+    # Refresh; the next request reads the cache that build fills. Optional on iOS: an older
+    # app ignores it and shows them as "Not rated", as before.
+    pending: int = 0
+
+
+class PortfolioQualityResponse(BaseModel):
+    """The portfolio's mix of the per-company snapshot ratings (the same 1-5 ratings the
+    stock detail screen shows), weighted by value. Descriptive only — no verdict on the
+    portfolio. A company whose rating could not be had is "Not rated", never "Soft".
+
+    ``considered`` = the largest scored holdings rated (capped to bound upstream calls);
+    ``scored`` = all scored holdings. Their difference is said on the card.
+    """
+
+    computed_at: str
+    considered: int
+    scored: int
+    # 0..100: the share of the scored value the considered holdings make up.
+    considered_value_pct: float
+    dimensions: List[QualityDimensionResponse]

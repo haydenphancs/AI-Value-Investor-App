@@ -173,6 +173,23 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
     /// open. Not an auth error, and never a reason to refresh a token.
     case tickerDelisted(message: String)
 
+    /// The chat turn needs a NEWER AI data permission than this device sent in
+    /// `X-AI-Consent-Version` (`AI_CONSENT_REQUIRED`, HTTP 403): a chat about a portfolio needs
+    /// consent text 4. Refused BEFORE any charge.
+    ///
+    /// NOT an auth error — the credential is fine, so `isAuthError` stays false and nothing
+    /// touches the session. The cure is on this device: `ChatViewModel` brings the consent sheet
+    /// back when this build's consent is not held, and the user sends again once it is allowed.
+    /// Carries the backend's `user_message` (it also tells a build too old to show the newer
+    /// sheet to update). Never `.retry`: an identical request is refused identically.
+    case aiConsentRequired(message: String)
+
+    /// Chatting with Cay AI about a portfolio is switched off on the server
+    /// (`PORTFOLIO_CHAT_UNAVAILABLE`, HTTP 403; owner 2026-12-10: off until counsel approves).
+    /// Refused BEFORE any charge. Carries the backend's `user_message`; PERMANENT for this
+    /// request, so `.goBack`, never `.retry`. Not an auth error.
+    case portfolioChatUnavailable(message: String)
+
     // API errors (from backend)
     case apiError(code: String, message: String)
 
@@ -205,6 +222,8 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
         case .noAppToOpenURL: return "no_app_to_open_url"
         case .featureUnavailable: return "feature_unavailable"
         case .tickerDelisted: return "ticker_delisted"
+        case .aiConsentRequired: return "ai_consent_required"
+        case .portfolioChatUnavailable: return "portfolio_chat_unavailable"
         case .apiError(let code, _): return "api_\(code)"
         case .unknown: return "unknown"
         }
@@ -258,6 +277,10 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
             return "Not Available"
         case .tickerDelisted:
             return "No Longer Listed"
+        case .aiConsentRequired:
+            return "Permission Needed"
+        case .portfolioChatUnavailable:
+            return "Not Available"
         case .apiError:
             return "Error"
         case .unknown:
@@ -337,6 +360,16 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
         // no "you haven't been charged").
         case .tickerDelisted(let message):
             return message.isEmpty ? "This stock is no longer listed." : message
+        // The backend's sentence for both. The fallbacks are reached only by a body with an
+        // empty `user_message`, and say nothing the server did not.
+        case .aiConsentRequired(let message):
+            return message.isEmpty
+                ? "Cay AI needs your updated AI data permission before it can answer this. If you don't see it, update the app first."
+                : message
+        case .portfolioChatUnavailable(let message):
+            return message.isEmpty
+                ? "Chatting with Cay AI about a portfolio isn't available right now. You can still ask Cay AI general questions in a new chat."
+                : message
         case .rateLimited(let seconds):
             // Human units (IOS-AUTH-04): the credential routes refuse for 15 minutes to an
             // hour, and "Please wait 3600 seconds" is not something a person can act on.
@@ -424,6 +457,14 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
         // NOT .retry: a delisting does not clear on a second tap, and the refusal came before
         // any charge, so there is nothing to retry. Back to the screen the user came from.
         case .tickerDelisted:
+            return .goBack
+        // NOT .retry: the server refuses an identical request identically. The cure is the
+        // consent sheet, which the chat presents itself (`.fixInput` offers no button that
+        // could resend; the toast keeps only its ✕).
+        case .aiConsentRequired:
+            return .fixInput
+        // NOT .retry: the feature is switched off, so a second tap meets the same refusal.
+        case .portfolioChatUnavailable:
             return .goBack
         case .apiError, .unknown:
             return .retry
@@ -961,6 +1002,19 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
             if code == "TICKER_DELISTED" {
                 return .tickerDelisted(message: message)
             }
+            // 403 AI_CONSENT_REQUIRED (portfolio chat, batch 2): this device's
+            // `X-AI-Consent-Version` is older than the turn needs. Its own case so the chat can
+            // bring the consent sheet back; NOT `.forbidden` (whose "Access Denied" says the user
+            // may not do this at all) and never an auth error — the session stays.
+            if code == "AI_CONSENT_REQUIRED" {
+                return .aiConsentRequired(message: message)
+            }
+            // 403 PORTFOLIO_CHAT_UNAVAILABLE: a portfolio chat while the server switch is off.
+            // The backend's sentence, `.goBack`; never `.apiError`, whose `.retry` meets the
+            // same refusal.
+            if code == "PORTFOLIO_CHAT_UNAVAILABLE" {
+                return .portfolioChatUnavailable(message: message)
+            }
             // 422s. The caller sent something the backend won't accept — `.fixInput`, not a
             // retry of the identical request.
             if code == "INVALID_INPUT" || code == "INVALID_PERSONA" {
@@ -1156,6 +1210,8 @@ extension AppError {
         case .noAppToOpenURL:      return "no_app_to_open_url"
         case .featureUnavailable:  return "feature_unavailable"
         case .tickerDelisted:      return "ticker_delisted"
+        case .aiConsentRequired:   return "ai_consent_required"
+        case .portfolioChatUnavailable: return "portfolio_chat_unavailable"
         // The backend's ErrorCode enum is already a stable machine-readable
         // vocabulary, so it is safe as a dimension. The message is not.
         case .apiError(let code, _): return code

@@ -86,7 +86,7 @@ struct DisclaimersView: View {
                             "Past performance does not guarantee future results. All investments carry risk, including the potential loss of principal.",
                             "You should consult a qualified financial advisor before making any investment decisions.",
                             "Caydex and its operators are not registered investment advisors, broker-dealers, or financial planners.",
-                            "Everything here is general and impersonal. Ratings, scores and fair-value estimates are the same for every user and are not tailored to your portfolio, holdings, or circumstances.",
+                            "Everything here is general and impersonal. Ratings, scores and fair-value estimates are the same for every user and are not tailored to your portfolio, holdings, or circumstances. If you ask Cay AI about a portfolio you entered, it is instructed to describe only those figures, not to recommend trades or judge whether anything suits you; AI output can still be wrong. A portfolio's weekly summary only describes the figures you entered and never recommends trades or judges whether anything suits you.",
                             "Caydex is independent. We hold no positions in the securities we cover, receive no compensation from any issuer, and no company can pay to be featured, rated, or scored.",
                             "We hold no money or securities and cannot place trades. Using the app creates no fiduciary or advisory relationship."
                         ]

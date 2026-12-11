@@ -152,12 +152,94 @@ struct TrackingSnapshot: AccountSnapshotPayload {
         guard let body else { return .unknown }
         do {
             let dto = try await apiClient.decodeBody(PortfolioInsightsDTO?.self, from: body)
-            return .known(dto?.toDiversificationScore())
+            // The scale this device last saw LIVE (nil before any): a kept answer on another
+            // scale is not painted at launch (review b2 #11).
+            let liveVersion: Int? = TrackingScoringScale.storedLiveVersion()
+            return keptInsights(dto?.toDiversificationScore(), liveVersion: liveVersion)
         } catch {
             // The rows are still good; only the score is dropped.
             let detail = "\(type(of: error)): \(error)"
             trackingSnapshotLog.warning("tracking-snapshot: the kept insights no longer decode, shown as unknown — \(detail, privacy: .public)")
             return .unknown
+        }
+    }
+
+    /// Keys of the insights answer that hold for ONE live response only, so they are never
+    /// kept: `ask_cay_ai` (the Ask Cay AI cue follows the server's switch and the account).
+    nonisolated static let liveOnlyInsightsKeys: [String] = ["ask_cay_ai"]
+
+    /// The keep rule for a decoded insights answer — on a load from disk AND on a save:
+    ///   • a score on an OLDER scale than this build's (`scoringVersion` nil = the v1 server)
+    ///     is never painted: v1 read two equal holdings as 100, v2 as 29, so the kept number
+    ///     would jump on the live answer. Against the BUILD's scale it is `<`, never `!=`: a
+    ///     NEWER server's answer is what the server returns live, and dropping it would end
+    ///     instant paint until an app update.
+    ///   • once a LIVE scale is known (`liveVersion`: the last live answer's, stored on this
+    ///     device by `TrackingScoringScale`), a score on any OTHER scale is not painted either
+    ///     (review b2 #11). Nil (no live scale seen yet) keeps the rule above alone.
+    ///     Partial on purpose: the stored scale is the last one the device SAW, so the FIRST
+    ///     cold launch after a server rollback (PORTFOLIO_SCORING_V2_ENABLED off) still holds
+    ///     v2 and paints the kept v2 number once, then jumps to the live v1 answer — one jump
+    ///     per device, as before; no app-side signal exists before that first paint. What the
+    ///     stored scale adds: later launches start the offline estimate on v1, and a kept v2
+    ///     file is never painted once a live v1 answer was seen (even one that saved nothing).
+    ///   • the Ask Cay AI cue is never kept (`askCayAI` = nil).
+    /// A kept null (too few holdings) stays `.known(nil)`.
+    static func keptInsights(_ score: DiversificationScore?, liveVersion: Int?) -> Insights {
+        guard var kept = score else { return .known(nil) }
+        let version: Int = kept.scoringVersion ?? 1
+        if version < DiversificationBreadth.scoringVersion {
+            trackingSnapshotLog.warning("tracking-snapshot: the kept insights are on score scale v\(version, privacy: .public), older than v\(DiversificationBreadth.scoringVersion, privacy: .public), shown as unknown")
+            return .unknown
+        }
+        if let liveVersion, version != liveVersion {
+            trackingSnapshotLog.warning("tracking-snapshot: the kept insights are on score scale v\(version, privacy: .public), the live scale is v\(liveVersion, privacy: .public), shown as unknown")
+            return .unknown
+        }
+        kept.askCayAI = nil
+        return .known(kept)
+    }
+
+    /// The insights part a live save may keep, and the payload to hold beside it — or nil to
+    /// keep none (the next launch then reads the score as unknown). The bytes lose the live-only
+    /// keys; the payload goes through `keptInsights`, the same rule as a load, with the live
+    /// scale the caller just published.
+    static func keptInsightsPart(body: Data, score: DiversificationScore?,
+                                 liveVersion: Int?) -> (body: Data, insights: Insights)? {
+        let insights = keptInsights(score, liveVersion: liveVersion)
+        guard case .known = insights else { return nil }
+        guard let stripped = bodyWithoutLiveOnlyKeys(body) else { return nil }
+        return (body: stripped, insights: insights)
+    }
+
+    /// `body` without `liveOnlyInsightsKeys`: unchanged when it holds none of them (and for the
+    /// JSON `null` answer), re-serialised when it does, nil when it is not a JSON object.
+    static func bodyWithoutLiveOnlyKeys(_ body: Data) -> Data? {
+        let object: Any
+        do {
+            object = try JSONSerialization.jsonObject(with: body, options: [.fragmentsAllowed])
+        } catch {
+            let detail = "\(type(of: error)): \(error)"
+            trackingSnapshotLog.warning("tracking-snapshot: the insights body is not JSON, not kept — \(detail, privacy: .public)")
+            return nil
+        }
+        if object is NSNull { return body }
+        guard var fields = object as? [String: Any] else {
+            trackingSnapshotLog.warning("tracking-snapshot: the insights body is not a JSON object, not kept")
+            return nil
+        }
+        var removed = false
+        for key in liveOnlyInsightsKeys where fields[key] != nil {
+            fields.removeValue(forKey: key)
+            removed = true
+        }
+        guard removed else { return body }
+        do {
+            return try JSONSerialization.data(withJSONObject: fields, options: [])
+        } catch {
+            let detail = "\(type(of: error)): \(error)"
+            trackingSnapshotLog.warning("tracking-snapshot: the insights body could not be re-serialised, not kept — \(detail, privacy: .public)")
+            return nil
         }
     }
 
@@ -173,5 +255,49 @@ struct TrackingSnapshot: AccountSnapshotPayload {
             return .keepPrevious("no holding has a known price")
         }
         return .save
+    }
+}
+
+// MARK: - The last LIVE score scale (review b2 #11)
+
+/// The `scoring_version` of the last LIVE Portfolio Insights score this device saw (a v1 server
+/// sends none → 1), kept across launches so the snapshot keep rule and the offline estimate
+/// follow the last scale the server was SEEN on. Nil until a live score was seen — then the
+/// older rules apply alone. It cannot foresee a change: the first cold launch after a server
+/// rollback of the score (PORTFOLIO_SCORING_V2_ENABLED off) still reads v2 here, so a kept v2
+/// answer is painted once and jumps to the live v1 one (one jump per device). From the first
+/// live v1 answer on, a kept v2 answer is not painted and the estimate starts on v1.
+///
+/// Server-wide, about no account or group — but device-global state all the same, so it is
+/// cleared when a session ends (`AppState.discardDataForEndedSession`, auth.md §7).
+nonisolated enum TrackingScoringScale {
+    static let defaultsKey = "TrackingView.lastLiveScoringVersion"
+    /// A stored value outside 1…this is no scale a server sent (a corrupted or foreign value).
+    static let maxPlausibleVersion: Int = 99
+
+    /// The stored live scale, or nil: none stored, or an implausible value (removed, logged).
+    static func storedLiveVersion(defaults: UserDefaults = .standard) -> Int? {
+        guard let raw = defaults.object(forKey: defaultsKey) else { return nil }
+        guard let version = raw as? Int, version >= 1, version <= maxPlausibleVersion else {
+            let detail = String(describing: raw)
+            trackingSnapshotLog.warning("tracking-snapshot: the stored live score scale is not a plausible version (\(detail, privacy: .public)); removed, read as unknown")
+            defaults.removeObject(forKey: defaultsKey)
+            return nil
+        }
+        return version
+    }
+
+    /// Stores the scale of a live score just published. An implausible value is not stored.
+    static func recordLiveVersion(_ version: Int, defaults: UserDefaults = .standard) {
+        guard version >= 1, version <= maxPlausibleVersion else {
+            trackingSnapshotLog.warning("tracking-snapshot: live score scale v\(version, privacy: .public) is not plausible; not stored")
+            return
+        }
+        defaults.set(version, forKey: defaultsKey)
+    }
+
+    /// The session ended. Synchronous, like the snapshot clear beside it.
+    static func clearForEndedSession(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: defaultsKey)
     }
 }

@@ -9,6 +9,11 @@
 //  some of their watchlist tickers — first-run users see the toggle and an
 //  inviting blurb instead of a misleading "0" score.
 //
+//  Under a server answer (never the offline estimate, never the account gate) it also mounts
+//  the active portfolio's two Cay AI surfaces (batch 2, 2026-12-10): the weekly summary card
+//  (`PortfolioDigestSection`) and "Ask Cay AI about this portfolio" (`PortfolioAskCayAIEntry`,
+//  only while the LIVE answer says `ask_cay_ai: true`), each keyed by the portfolio id.
+//
 
 import SwiftUI
 
@@ -39,6 +44,34 @@ struct PortfolioInsightsSection: View {
     @Binding var isEnabled: Bool
     var onConfigureTapped: (() -> Void)?
     var onRetry: (() -> Void)? = nil
+    /// "Not counted: AMD, SMCI +4" (see `DiversificationCard.uncountedLine`).
+    var uncountedLine: String? = nil
+    /// The group's earnings reports due in the next 7 days (`.earnings` alerts).
+    var upcomingEarnings: [AppAlert] = []
+    var onEarningsTapped: ((AppAlert) -> Void)? = nil
+    /// The on-demand quality mix. `onLoadQuality` nil hides the quality card.
+    var quality: PortfolioQualityDTO? = nil
+    var qualityPhase: PortfolioQualityPhase = .idle
+    var onLoadQuality: (() -> Void)? = nil
+    /// The ACTIVE portfolio's server id while the screen shows its LIVE rows (nil over a
+    /// snapshot or with no live list): mounts the weekly Cay AI summary card for it
+    /// (`PortfolioDigestSection`, Pro / Max; it draws nothing while the feature is off).
+    var digestPortfolioId: String? = nil
+    /// `TrackingViewModel.refreshGeneration`: the summary card re-reads on every pull-to-refresh.
+    var digestRefreshToken: Int = 0
+    /// `TrackingViewModel.portfolioInsightsAskCayAIPortfolioId`: the portfolio a LIVE insights
+    /// answer said `ask_cay_ai: true` about, while it is still the active one — never from a
+    /// snapshot, a carried answer or the offline estimate. Nil hides the Ask Cay AI entry.
+    var askCayAIPortfolioId: String? = nil
+
+    /// The id the Ask Cay AI entry is mounted for, or nil. Both halves must agree: the
+    /// ViewModel's live-answer id AND the score on screen saying `askCayAI == true` (a kept
+    /// snapshot never carries the cue — `TrackingSnapshot` strips it — and the offline
+    /// estimate never has it), so the entry can never appear from a stored or guessed answer.
+    static func askCayAIEntryId(_ liveAnswerId: String?, score: DiversificationScore) -> String? {
+        guard let liveAnswerId, !score.isOfflineEstimate, score.askCayAI == true else { return nil }
+        return liveAnswerId
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppSpacing.lg) {
@@ -50,7 +83,9 @@ struct PortfolioInsightsSection: View {
 
                 Spacer()
 
-                Toggle("", isOn: $isEnabled)
+                // Labelled for VoiceOver (it announced a bare "switch"), visually hidden: the
+                // heading beside it already says what it turns on.
+                Toggle("Show Portfolio Insights", isOn: $isEnabled)
                     .labelsHidden()
                     .tint(AppColors.primaryBlue)
             }
@@ -70,7 +105,21 @@ struct PortfolioInsightsSection: View {
             gatedHint
         } else if let score = score {
             VStack(alignment: .trailing, spacing: AppSpacing.xs) {
-                DiversificationCard(score: score, coverageNote: coverageNote, hint: hint)
+                DiversificationCard(score: score, coverageNote: coverageNote, hint: hint,
+                                    uncountedLine: uncountedLine)
+
+                if !upcomingEarnings.isEmpty {
+                    HoldingsUpcomingEarningsCard(alerts: upcomingEarnings, onTap: onEarningsTapped)
+                        .padding(.top, AppSpacing.xs)
+                }
+
+                // Never over the offline estimate: the mix is a server read.
+                if let onLoadQuality, !score.isOfflineEstimate {
+                    PortfolioQualityMixCard(quality: quality, phase: qualityPhase, onLoad: onLoadQuality)
+                        .padding(.top, AppSpacing.xs)
+                }
+
+                cayAIEntries(for: score)
 
                 if onConfigureTapped != nil {
                     Button {
@@ -109,6 +158,26 @@ struct PortfolioInsightsSection: View {
             needsMoreHoldingsState
         } else {
             emptyState
+        }
+    }
+
+    /// The two Cay AI surfaces for the ACTIVE portfolio, both server reads, so never over the
+    /// offline estimate. Each is keyed `.id(portfolioId)`: a portfolio switch tears the old one
+    /// down (its ViewModel, its chat, any sheet it holds) and mounts a fresh one, so nothing of
+    /// one portfolio is ever shown under another. Neither gets padding of its own: the summary
+    /// card spaces itself like its siblings, and the entry collapses to zero size when it steps
+    /// aside, leaving no padded gap behind.
+    @ViewBuilder
+    private func cayAIEntries(for score: DiversificationScore) -> some View {
+        if let digestId = digestPortfolioId, !score.isOfflineEstimate {
+            PortfolioDigestSection(portfolioId: digestId, refreshToken: digestRefreshToken)
+                .id(digestId)
+        }
+
+        if let askId = Self.askCayAIEntryId(askCayAIPortfolioId, score: score) {
+            PortfolioAskCayAIEntry(portfolioId: askId)
+                .id(askId)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -304,6 +373,47 @@ struct PortfolioInsightsSection: View {
     }
     .padding(.vertical)
     .background(AppColors.background)
+}
+
+#Preview("Server answer with analytics") {
+    ScrollView {
+        PortfolioInsightsSection(
+            score: DiversificationScore.sampleServerAnswer,
+            coverageNote: "Based on 7 of 9 tickers",
+            hint: DiversificationHint.make(scoredHoldings: 7, enteredTickers: 8, totalTickers: 9),
+            isEnabled: .constant(true),
+            onConfigureTapped: {},
+            uncountedLine: "Not counted: SMCI, AMD",
+            upcomingEarnings: [
+                .earnings(AppAlert.EarningsData(
+                    ticker: "NVDA", companyName: "NVIDIA Corporation", reportTime: .afterClose,
+                    consensus: "", day: 11, month: "DEC", reportDate: "2026-12-11"
+                )),
+            ],
+            onEarningsTapped: { _ in },
+            onLoadQuality: {},
+            askCayAIPortfolioId: "sample-portfolio"
+        )
+    }
+    .background(AppColors.background)
+    // The Ask Cay AI entry reads the app state (identity changes, the chat cover).
+    .environment(AppState())
+    .environment(\.appState, AppState())
+}
+
+#Preview("Score v2 with ETF look-through") {
+    ScrollView {
+        PortfolioInsightsSection(
+            score: DiversificationScore.sampleLookThrough,
+            coverageNote: "Based on 3 of 3 tickers",
+            isEnabled: .constant(true),
+            onConfigureTapped: {},
+            askCayAIPortfolioId: "sample-portfolio"
+        )
+    }
+    .background(AppColors.background)
+    .environment(AppState())
+    .environment(\.appState, AppState())
 }
 
 #Preview("Unknown, failed, gated") {

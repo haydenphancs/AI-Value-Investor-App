@@ -471,7 +471,7 @@ class CoinGeckoClient:
 
     # ── Symbol resolution ────────────────────────────────────────
 
-    async def resolve_coin_id(self, symbol: str) -> Optional[str]:
+    async def resolve_coin_id(self, symbol: str, *, strict: bool = False) -> Optional[str]:
         """
         Resolve a crypto symbol to a CoinGecko coin ID.
 
@@ -481,6 +481,11 @@ class CoinGeckoClient:
              only when stamped after the exact-symbol rule and inside a 30 d TTL —
              see `_coin_id_row_is_trusted`)
           3. CoinGecko /search API (1 call, exact symbol match only, then cached)
+
+        ``None`` means "no such coin". ``strict=True`` re-raises a FAILED ``/search``
+        (429 / 5xx / transport) as its `CoinGeckoException` instead of folding it into
+        ``None``, for a caller that must tell an outage from an unknown symbol
+        (`PriceService._crypto_quotes` → `get_quotes_checked`). Default: unchanged.
         """
         symbol = symbol.upper()
 
@@ -526,8 +531,21 @@ class CoinGeckoClient:
             search_result = await self._make_request("search", params={"query": symbol})
         except CoinGeckoException as e:
             logger.warning("CoinGecko /search failed for %s: %s", symbol, e)
+            if strict:
+                raise
             return None
-        if not search_result:
+        if not (isinstance(search_result, dict) and isinstance(search_result.get("coins"), list)):
+            # A 200 with no `coins` list (empty, null, an error object) is no answer — never
+            # memoised below as "no such coin" for an hour. Under `strict` an outage; else
+            # None, as for a failed search. A real "no results" is `{"coins": []}`.
+            if strict:
+                raise CoinGeckoUnavailableException(
+                    f"search: a 200 with no coins list ({type(search_result).__name__})"
+                )
+            logger.warning(
+                "CoinGecko /search for %s answered with no coins list (%s) — not memoised",
+                symbol, type(search_result).__name__,
+            )
             return None
 
         coins = search_result.get("coins", [])
@@ -766,6 +784,7 @@ class CoinGeckoClient:
         *,
         sparkline: bool = False,
         per_page: Optional[int] = None,
+        strict: bool = False,
     ) -> List[Dict[str, Any]]:
         """One call for many coins: price, 24h change, volume, 24h high/low, market cap —
         and, with `sparkline=True`, a 7-day hourly series (168 points) in the SAME call.
@@ -780,6 +799,12 @@ class CoinGeckoClient:
         (`price_service`, up to 250 ids a call) passes 250; every other caller asks for a
         handful and keeps today's exact request. A value outside the range is a caller bug
         and raises `ValueError` before any I/O (nothing sent, nothing billed).
+
+        `strict=True` raises `CoinGeckoUnavailableException` for a 200 whose body is not a
+        list (a malformed or refused answer) instead of folding it into `[]` — for a caller
+        that must tell "CoinGecko did not answer" from "these coins have no price"
+        (`price_service.get_quotes_checked`). An empty LIST is CoinGecko's real answer for
+        ids it does not know, and stays `[]` either way.
         """
         if per_page is not None:
             if (
@@ -807,7 +832,13 @@ class CoinGeckoClient:
         if per_page is not None:
             params["per_page"] = per_page
         rows = await self._make_request("coins/markets", params=params)
-        return rows if isinstance(rows, list) else []
+        if isinstance(rows, list):
+            return rows
+        if strict:
+            raise CoinGeckoUnavailableException(
+                f"coins/markets: a 200 whose body is not a list ({type(rows).__name__})"
+            )
+        return []
 
     async def get_simple_prices(self, symbols: List[str]) -> Dict[str, Dict[str, Any]]:
         """`{coingecko_id: {usd, usd_24h_change, usd_24h_vol}}` — the cheapest batch read.

@@ -245,6 +245,16 @@ _INFLIGHT_MODULES = [
     # symbol in pre/after-hours shares ONE extended-bars read; joiners attach through
     # `asyncio.shield`, and a cancelled leader fails the future with a RuntimeError.
     "extended_hours_service.py",
+    # Added 2026-12-10 with the weekly AI portfolio digest: one Task per (user, portfolio,
+    # week, holdings hash), joined via asyncio.shield inside wait_for; the entry is cleared by
+    # the task's own done callback and the lifespan cancels leaders at shutdown. The real join
+    # guard is test_portfolio_digest_service.py::
+    # test_a_caller_out_of_time_answers_generating_and_leaves_the_task_running.
+    "portfolio_digest_service.py",
+    # Added 2026-12-10 with the PORTFOLIO chat context: the grounding block is memoised 60 s
+    # per (user, portfolio, fingerprint of entered rows) behind an _inflight dedup; outage
+    # builds are never memoised.
+    "portfolio_chat_context.py",
 ]
 
 

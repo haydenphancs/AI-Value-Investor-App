@@ -1,0 +1,265 @@
+"""The iOS weekly-digest decoder replays 13 server answers, EXECUTED (2026-12-10).
+
+The digest card (`frontend/ios/ios/Models/PortfolioDigestModels.swift`) must never fail a decode
+on a malformed or newer answer: a failed decode is a blank card with no log. This file pipes the
+WHOLE models file, plus the ViewModel's pure `static func display(for:appConsentVersion:)` cut
+out of `PortfolioDigestViewModel.swift`, into `xcrun swift -` with a harness that decodes every
+vector in `tests/data/portfolio_digest_decode_vectors_v1.json` and prints one JSON line per case:
+the decoded status, the card state, the visible sections, every mover row's `changePct` and
+`renderedSign`, and the lenient fields. Python compares each line with the structured `_WANT`
+table below.
+
+Pinned decisions:
+  * a NON-EMPTY status this build does not know HIDES the card (backend contract
+    `schemas/portfolio_digest.py`; a Retry would fetch the same value again) — main-session
+    decision 2026-12-10; a missing status reads `.unavailable` (Retry);
+  * a mover's colour is `rendered_sign(change_pct)`: +6.3 → +1, 0.04 ("0.0%") → 0, −0.05 → −1;
+  * a bad row is dropped, never the section; a wrong-typed field is nil, never the response.
+
+⚠️ The EXECUTED tests compile Swift: on the owner's Mac they need a build slot (CLAUDE.md
+"Machine safety"). Each has "executed" in its name, so a subagent runs `-k "not executed"`,
+which still runs the Swift-free self-tests. Skips when xcrun is missing.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[2]
+_IOS = _ROOT / "frontend/ios/ios"
+_MODELS = _IOS / "Models/PortfolioDigestModels.swift"
+_VM = _IOS / "ViewModels/PortfolioDigestViewModel.swift"
+_VECTORS = Path(__file__).resolve().parent / "data/portfolio_digest_decode_vectors_v1.json"
+
+_DISPLAY_OPENER = "static func display(for response: PortfolioDigestResponseDTO,"
+
+# name → what the decoded answer must say. `rows` = (ticker, changePct, renderedSign) of the
+# FIRST visible section's drawn rows; `display` uses appConsentVersion 4 unless noted.
+_WANT: Dict[str, Dict[str, Any]] = {
+    "ready_full": {
+        "status": "ready", "display": "ready", "visible": ["movers", "events"],
+        "rows": [["NVDA", 6.3, 1], ["MSFT", 0.04, 0], ["AAPL", -0.05, -1]],
+        "holdings_count": 6, "has_instant": True, "digest": True,
+    },
+    "unknown_status": {
+        "status": "unavailable", "raw_status": "brand_new_status", "display": "hidden",
+        "digest": True,
+    },
+    "missing_status": {
+        "status": "unavailable", "raw_status": None, "display": "unavailable", "digest": True,
+    },
+    "unknown_section_key": {"status": "ready", "display": "ready", "visible": ["movers", "events"]},
+    "row_missing_value": {
+        "status": "ready", "display": "ready",
+        "rows": [["NVDA", 6.3, 1], ["MSFT", 0.04, 0], ["AAPL", -0.05, -1]],
+    },
+    "null_change_pct": {"status": "ready", "first_row": ["NVDA", None, 0]},
+    "string_change_pct": {"status": "ready", "first_row": ["NVDA", None, 0]},
+    "fractional_generated_at": {"status": "ready", "has_instant": True},
+    "bad_holdings_count": {"status": "ready", "display": "ready", "holdings_count": None},
+    "digest_wrong_type": {"status": "ready", "digest": False, "display": "unavailable"},
+    "disabled": {"status": "disabled", "display": "hidden"},
+    "consent_required": {
+        "status": "consent_required", "display": "consentRequired(canGrantHere: true)",
+        "display_v3": "consentRequired(canGrantHere: false)", "min_consent_version": 4,
+    },
+    "outdated_unknown_reason": {"status": "outdated", "display": "outdated", "stale_reason": None},
+}
+
+
+def _vectors() -> List[Dict[str, Any]]:
+    return json.loads(_VECTORS.read_text(encoding="utf-8"))
+
+
+def _cut_display(vm_source: str) -> str:
+    """The brace-bounded `static func display(for response:…)` of the ViewModel."""
+    at = vm_source.index(_DISPLAY_OPENER)
+    brace = vm_source.index("{", at)
+    depth = 0
+    for i in range(brace, len(vm_source)):
+        if vm_source[i] == "{":
+            depth += 1
+        elif vm_source[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return vm_source[at:i + 1]
+    raise AssertionError("unbalanced braces after the display opener")
+
+
+_HARNESS = r'''
+enum PortfolioDigestViewModel {
+    __DISPLAY__
+}
+
+func caseName(_ d: PortfolioDigestDisplay) -> String {
+    switch d {
+    case .hidden: return "hidden"
+    case .loading(let s): return "loading(showsCard: \(s))"
+    case .working: return "working"
+    case .stillWorking: return "stillWorking"
+    case .locked: return "locked"
+    case .consentRequired(let g): return "consentRequired(canGrantHere: \(g))"
+    case .notGenerated: return "notGenerated"
+    case .ready: return "ready"
+    case .outdated: return "outdated"
+    case .degraded: return "degraded"
+    case .capped: return "capped"
+    case .notEnoughData: return "notEnoughData"
+    case .unavailable: return "unavailable"
+    }
+}
+
+func opt(_ x: Any?) -> Any { x ?? NSNull() }
+
+let raw = #"""
+__VECTORS__
+"""#
+let cases = try! JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [[String: Any]]
+for c in cases {
+    let name = c["name"] as! String
+    let body = try! JSONSerialization.data(withJSONObject: c["json"]!, options: [.fragmentsAllowed])
+    var out: [String: Any] = ["name": name]
+    do {
+        let r = try JSONDecoder().decode(PortfolioDigestResponseDTO.self, from: body)
+        out["decoded"] = true
+        out["status"] = r.status.rawValue
+        out["raw_status"] = opt(r.rawStatus)
+        out["display"] = caseName(PortfolioDigestViewModel.display(for: r, appConsentVersion: 4))
+        out["display_v3"] = caseName(PortfolioDigestViewModel.display(for: r, appConsentVersion: 3))
+        out["digest"] = r.digest != nil
+        out["stale_reason"] = opt(r.staleReason?.rawValue)
+        out["min_consent_version"] = opt(r.minConsentVersion)
+        if let d = r.digest {
+            out["visible"] = d.visibleSections.map { $0.key }
+            out["holdings_count"] = opt(d.holdingsCount)
+            out["has_instant"] = PortfolioDigestDates.instant(d.generatedAt) != nil
+            let rows = d.visibleSections.first?.shownRows ?? []
+            out["rows"] = rows.map { [$0.ticker ?? "", opt($0.changePct), $0.renderedSign] as [Any] }
+        }
+    } catch {
+        out["decoded"] = false
+        out["error"] = "\(type(of: error)): \(error)"
+    }
+    let line = try! JSONSerialization.data(withJSONObject: out, options: [.sortedKeys])
+    print("VEC|" + String(data: line, encoding: .utf8)!)
+}
+print("DONE|\(cases.count)")
+'''
+
+
+def _harness_source() -> str:
+    models = _MODELS.read_text(encoding="utf-8")
+    display = _cut_display(_VM.read_text(encoding="utf-8"))
+    vectors = json.dumps(_vectors(), ensure_ascii=False)
+    assert '"""#' not in vectors
+    return models + "\n" + _HARNESS.replace("__DISPLAY__", display).replace("__VECTORS__", vectors)
+
+
+def _parse(stdout: str) -> Dict[str, Dict[str, Any]]:
+    got: Dict[str, Dict[str, Any]] = {}
+    done = None
+    for line in stdout.splitlines():
+        if line.startswith("VEC|"):
+            row = json.loads(line[4:])
+            got[row["name"]] = row
+        elif line.startswith("DONE|"):
+            done = int(line[5:])
+    assert done == len(_vectors()), f"harness did not finish every case (DONE={done})"
+    return got
+
+
+def _problems(got: Dict[str, Dict[str, Any]]) -> List[str]:
+    problems: List[str] = []
+    for name, want in _WANT.items():
+        row = got.get(name)
+        if row is None:
+            problems.append(f"{name}: no output line")
+            continue
+        if row.get("decoded") is not True:
+            problems.append(f"{name}: the decode THREW ({row.get('error')}) — a blank card")
+            continue
+        for key, value in want.items():
+            if key == "first_row":
+                actual = (row.get("rows") or [None])[0]
+            else:
+                actual = row.get(key, "<absent>")
+            if isinstance(value, list) and isinstance(actual, list):
+                if json.dumps(actual) != json.dumps(value):
+                    problems.append(f"{name}.{key}: {actual!r} != {value!r}")
+            elif actual != value:
+                problems.append(f"{name}.{key}: {actual!r} != {value!r}")
+    return problems
+
+
+# ── Swift-free self-tests (any agent may run these) ──────────────────────────────────────
+
+
+def test_every_vector_has_a_structured_expectation():
+    names = [v["name"] for v in _vectors()]
+    assert len(names) == len(set(names)) == 13
+    assert set(names) == set(_WANT), sorted(set(names) ^ set(_WANT))
+
+
+def test_the_display_mapping_is_cut_whole_and_self_contained():
+    display = _cut_display(_VM.read_text(encoding="utf-8"))
+    assert display.rstrip().endswith("}") and "switch response.status" in display
+    for banned in ("self.", "phase", "portfolioStore", "apiClient", "AIConsentStore"):
+        assert banned not in display, f"the pure mapping now reads {banned!r}: the harness cannot cut it"
+
+
+def test_the_models_file_is_foundation_only():
+    imports = [ln.strip() for ln in _MODELS.read_text(encoding="utf-8").splitlines()
+               if ln.startswith("import ")]
+    assert imports == ["import Foundation", "import OSLog"], imports
+
+
+def test_the_comparator_flags_a_wrong_card_state_and_a_wrong_sign():
+    good = {n: {"decoded": True, **w} for n, w in _WANT.items()}
+    good["consent_required"]["display_v3"] = _WANT["consent_required"]["display_v3"]
+    for name in ("null_change_pct", "string_change_pct"):
+        good[name]["rows"] = [_WANT[name]["first_row"]]
+    assert _problems(good) == []
+    bad = json.loads(json.dumps(good))
+    bad["unknown_status"]["display"] = "unavailable"
+    bad["ready_full"]["rows"][1][2] = 1
+    bad["missing_status"]["decoded"] = False
+    found = _problems(bad)
+    assert any(p.startswith("unknown_status.display") for p in found)
+    assert any(p.startswith("ready_full.rows") for p in found)
+    assert any(p.startswith("missing_status: the decode THREW") for p in found)
+
+
+# ── executed (needs a build slot) ─────────────────────────────────────────────────────────
+
+
+@pytest.fixture(scope="module")
+def swift_output() -> str:
+    if not shutil.which("xcrun"):
+        pytest.skip("xcrun unavailable — Swift cannot be executed on this host")
+    try:
+        proc = subprocess.run(
+            ["xcrun", "swift", "-"], input=_harness_source(), text=True, encoding="utf-8",
+            capture_output=True, timeout=300, env={**os.environ},
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+        pytest.skip(f"could not run swift: {type(exc).__name__}: {exc}")
+    assert proc.returncode == 0, f"swift failed:\nSTDOUT:\n{proc.stdout[-4000:]}\nSTDERR:\n{proc.stderr[-6000:]}"
+    return proc.stdout
+
+
+def test_digest_decode_executed_every_vector_matches(swift_output: str):
+    assert _problems(_parse(swift_output)) == []
+
+
+def test_digest_decode_executed_no_case_throws(swift_output: str):
+    got = _parse(swift_output)
+    assert all(row.get("decoded") is True for row in got.values()), [
+        (n, r.get("error")) for n, r in got.items() if r.get("decoded") is not True
+    ]

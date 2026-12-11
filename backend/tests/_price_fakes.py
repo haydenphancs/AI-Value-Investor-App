@@ -22,7 +22,7 @@ Usage — alongside the existing `svc.fmp = fake`:
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, FrozenSet, List, Sequence, Tuple
 
 
 class PriceFromFMPFake:
@@ -84,6 +84,23 @@ class PriceFromFMPFake:
             if isinstance(r, dict) and r.get("symbol")
         }
 
+    async def get_quotes_checked(
+        self, symbols: Sequence[str],
+    ) -> Tuple[Dict[str, Dict[str, Any]], FrozenSet[str]]:
+        """Mirrors `PriceService.get_quotes_checked`: `(quotes, symbols whose feed failed)`.
+
+        A fake that RAISES stands for "the feed failed for every symbol asked" — the real
+        service never raises here (it folds a failed leg into "absent" and reports it in
+        the second element), so a raising legacy fake is the only way such a test can say
+        "outage". Tests that need the real folding drive `PriceService` itself with a
+        failing `_get_universe` / CoinGecko (see `test_portfolio_insights_scoring.py`).
+        """
+        try:
+            quotes = await self.get_quotes(symbols)
+        except Exception:
+            return {}, frozenset((s or "").strip().upper() for s in symbols if s)
+        return quotes, frozenset()
+
 
 class FakeCoinGecko:
     """A CoinGecko stand-in for `price_service`'s crypto quote path.
@@ -116,10 +133,24 @@ class FakeCoinGecko:
         fail: bool = False,
         omit_change: bool = False,
         null_price: bool = False,
+        lookup_fail: Sequence[str] = (),
+        markets_body: Any = None,
+        page_cut: int | None = None,
+        fail_pages_with: Sequence[str] = (),
     ):
         # Keyed by BARE base symbol ("BTC"), which is what `resolve_coin_id` takes.
         self.prices = dict(prices or {})
         self.fail = fail
+        # Bare symbols whose id LOOKUP (`/search`) fails — an outage, not "no such coin".
+        self.lookup_fail = {str(x).upper() for x in lookup_fail}
+        # The raw `/coins/markets` body to answer with instead of the priced rows (None =
+        # the normal rows). Folded exactly like the real client: a list is returned as
+        # is; anything else raises under `strict`, else becomes `[]`.
+        self.markets_body = markets_body
+        # `page_cut`: answer at most this many rows a call, like CoinGecko's default page.
+        # `fail_pages_with`: a call naming any of these bare symbols raises (one page down).
+        self.page_cut = page_cut
+        self.fail_pages_with = {str(x).upper() for x in fail_pages_with}
         # `omit_change` drops `price_change_24h`, so previousClose has no reference.
         # `null_price` returns a row whose `current_price` is None — CoinGecko does
         # this for a coin it lists but cannot currently price. Both exist so the
@@ -130,17 +161,33 @@ class FakeCoinGecko:
         self.markets_calls: List[List[str]] = []
         self.resolve_calls: List[str] = []
 
-    async def resolve_coin_id(self, symbol: str) -> Any:
+    async def resolve_coin_id(self, symbol: str, *, strict: bool = False) -> Any:
         self.resolve_calls.append(symbol)
         base = (symbol or "").strip().upper()
+        if base in self.lookup_fail:
+            # The real client folds a failed `/search` into None unless `strict`.
+            if strict:
+                raise RuntimeError(f"coingecko /search failed for {base} (simulated)")
+            return None
         # Mirror the real map's shape: an id per known coin, None for the rest.
         return f"fake-{base.lower()}" if base in self.prices else None
 
-    async def get_markets(self, symbols: Sequence[str], *, sparkline: bool = False):
+    async def get_markets(
+        self, symbols: Sequence[str], *, sparkline: bool = False, strict: bool = False,
+        per_page: int | None = None,
+    ):
         """ONE call for the batch, exactly like the real client."""
         if self.fail:
             raise RuntimeError("coingecko down")
         self.markets_calls.append(list(symbols))
+        if self.fail_pages_with & {(x or "").strip().upper() for x in symbols}:
+            raise RuntimeError("coingecko page down (simulated)")
+        if self.markets_body is not None:
+            if isinstance(self.markets_body, list):
+                return list(self.markets_body)
+            if strict:
+                raise RuntimeError("coins/markets: a 200 whose body is not a list (simulated)")
+            return []
         rows = []
         for sym in symbols:
             base = (sym or "").strip().upper()
@@ -163,6 +210,8 @@ class FakeCoinGecko:
             if self.omit_change:
                 row.pop("price_change_24h")
             rows.append(row)
+        if self.page_cut is not None:
+            rows = rows[: per_page if per_page is not None else self.page_cut]
         return list(reversed(rows))
 
 

@@ -178,6 +178,11 @@ _SERVICE_ROLE_ONLY: dict[str, tuple[str, ...]] = {
     # grant would let any holder of a user JWT plus the shipped anon key read, mint or revoke
     # holdings credentials. Only the backend's RPCs (service_role) touch it.
     "216": ("widget_holdings_grants",),
+    # 219: the weekly AI portfolio digest — generated digests (with the facts sent to the model:
+    # tickers and % weights of a user's portfolio) and the weekly cap ledger. A client grant
+    # would let a user read another account's holdings summary, or reset their own cap by
+    # deleting ledger rows. Only the backend (service_role) and its claim RPC touch them.
+    "219": ("portfolio_digest_cache", "portfolio_digest_attempts"),
 }
 
 # Tables that DO grant anon or authenticated on purpose. Each needs the reason; an entry

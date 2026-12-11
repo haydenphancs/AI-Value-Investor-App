@@ -484,6 +484,36 @@ class Settings(BaseSettings):
     # (each insert already costs one FMP profile call). <= 0 disables.
     WATCHLIST_MAX_ITEMS: int = 500
 
+    # ── Portfolio Insights batch 2 (2026-12-10) ─────────────────────────────────────────────
+    #
+    # Fixed-scale breadth score (v2) + ETF look-through. Owner 2026-12-10: "Fixed-scale breadth
+    # (Recommended)", "20 holdings / 6 sectors, 60/40 (Recommended)", ETF "Yes, look through
+    # (Recommended)". True = live at deploy for every app version (the server sends the score
+    # and its labels); False restores the v1 evenness score byte for byte and reads no fund.
+    PORTFOLIO_SCORING_V2_ENABLED: bool = True
+    # The oldest fund composition (FMP etf/info + sector weightings + top holdings) look-through
+    # accepts, in days. Sector weights move with quarterly rebalances; 0 = only the shared 12 h
+    # bundle.
+    PORTFOLIO_LOOKTHROUGH_MAX_AGE_DAYS: int = Field(7, ge=0, le=30)
+    # Funds looked through per insights request (the largest by value first); the rest stay whole.
+    PORTFOLIO_LOOKTHROUGH_MAX_FUNDS: int = Field(8, ge=0, le=25)
+    #
+    # Cay AI about a portfolio: the PORTFOLIO chat context and the weekly digest. Owner
+    # 2026-12-10: "Build it, switched off until a lawyer OKs (Recommended)" — both stay False
+    # until counsel has approved the feature and the new Privacy / Terms / consent text.
+    PORTFOLIO_CHAT_ENABLED: bool = False
+    PORTFOLIO_DIGEST_ENABLED: bool = False
+    # The AI consent version whose screen discloses that a portfolio's holdings (tickers, %
+    # weights, sectors — never dollar amounts, share counts or its name) are sent to the AI.
+    # Owner 2026-12-10: "Re-ask the AI consent once, v4 (Recommended)". Never below 4.
+    PORTFOLIO_AI_MIN_CONSENT_VERSION: int = Field(4, ge=4, le=999)
+    # Weekly digest (owner 2026-12-10: "Pro/Max only"): the model, one overall deadline (kept
+    # below the iOS request timeout, pinned by a test) and the weekly generation caps.
+    PORTFOLIO_DIGEST_MODEL: str = "gemini-3.5-flash-lite"
+    PORTFOLIO_DIGEST_DEADLINE_SECONDS: float = Field(50.0, gt=0, le=55)
+    PORTFOLIO_DIGEST_MAX_PER_PORTFOLIO_WEEK: int = Field(3, ge=1, le=50)
+    PORTFOLIO_DIGEST_MAX_PER_USER_WEEK: int = Field(10, ge=1, le=200)
+
     # Free AI reports per INSTALL per month for signed-out users (migration 106).
     # Guests can't be metered by user_credits — that table is FK-bound to
     # public.users and a per-install id has no users row — so they get their own

@@ -54,12 +54,16 @@ import time
 from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, Optional, Sequence, Tuple
+
+import httpx
 
 from app.database import get_supabase
 from app.utils.inflight import fail_shared_future
 from app.utils.supabase_errors import is_transient_supabase_error, retry_idempotent_sync
-from app.integrations.fmp import FMPRateLimitException, FMPUnavailableException, get_fmp_client
+from app.integrations.fmp import (
+    FMPNotEntitledException, FMPRateLimitException, FMPUnavailableException, get_fmp_client,
+)
 from app.config import settings
 from app.integrations.fmp_entitlements import is_blocked_symbol
 from app.services.asset_class import detect_asset_class, uses_coingecko_price
@@ -124,10 +128,33 @@ _CLOSED_WINDOW_QUOTE_EXCHANGES = frozenset({
 
 # Crypto quotes come from CoinGecko, whose Basic plan is 100,000 calls/MONTH — a
 # sustained 2.3/minute, not the 300/minute burst ceiling. That budget, not latency, is
-# what sets this TTL: one `/coins/markets` call serves a whole batch, so 60s costs at
-# most ~43k/month if something rebuilds every minute forever. In-process only, per
+# what sets this TTL: one `/coins/markets` call serves a batch of up to 250 coins (one more
+# call per 250 past that), so 60s costs at most ~43k/month per call if something rebuilds
+# every minute forever. In-process only, per
 # invariant #2 — a live price is never written to Supabase.
 _CRYPTO_QUOTE_TTL = 60.0
+# `/coins/markets`' DEFAULT page (no `per_page` sent): it answers at most this many rows even
+# when `ids` names more. A set within it keeps today's single request; a larger one is asked
+# in pages of the largest page (`per_page` = `coingecko.MARKETS_MAX_PER_PAGE`), as the board
+# does — 100-coin pages would cost up to 2.5x the calls of a 60 s loop's quota.
+_CRYPTO_QUOTE_DEFAULT_PAGE = 100
+_CRYPTO_QUOTE_PAGE = 250          # == coingecko.MARKETS_MAX_PER_PAGE (pinned by a test)
+# A per-set crypto fetch that FAILED is marked this long (`_crypto_failed_key`), so
+# `get_quotes_checked` can tell "CoinGecko was down" from "this coin has no price" — for
+# the leader and for every joiner of that fetch. Cleared by the next success. A marker,
+# never a cached answer: the failed set is still re-fetched on the next call.
+_CRYPTO_FAILED_TTL = 60.0
+
+
+def _crypto_batch_key(symbols: Iterable[str]) -> str:
+    """`_crypto_quotes`' cache / in-flight key for a set of crypto symbols."""
+    wanted = {(s or "").strip().upper() for s in symbols if s and str(s).strip()}
+    return "price:crypto:" + ",".join(sorted(wanted))
+
+
+def _crypto_failed_key(symbols: Iterable[str]) -> str:
+    """The failure marker for the same set (a different prefix, never a quote key)."""
+    return "price:crypto-failed:" + _crypto_batch_key(symbols)[len("price:crypto:"):]
 
 # Previous closes move once per session. Held for an hour so a restart re-reads Supabase
 # rather than the 11.7 MB bulk endpoint.
@@ -385,6 +412,20 @@ def counting_upstream_calls() -> Iterator[Dict[str, int]]:
         yield counters
     finally:
         _UPSTREAM_COUNTERS.reset(token)
+
+
+def _profile_refusal_is_permanent(err: BaseException) -> bool:
+    """True when a profile read's exception is FMP's definite "no" for this symbol: a
+    licence refusal (`FMPNotEntitledException`, a live 402) or another 4xx answer other
+    than 408 / 429. Asking again gives the same answer, so it is "no quote", not an
+    outage. A rate limit, a 5xx, a timeout, a dropped connection, a bad key
+    (`FMPAuthException`) or anything unexpected is NOT permanent."""
+    if isinstance(err, FMPNotEntitledException):
+        return True
+    if isinstance(err, httpx.HTTPStatusError):
+        status = getattr(getattr(err, "response", None), "status_code", None)
+        return isinstance(status, int) and 400 <= status < 500 and status not in (408, 429)
+    return False
 
 
 async def _empty_quote_map() -> Dict[str, Dict[str, Any]]:
@@ -954,11 +995,23 @@ class PriceService:
             logger.debug("price_service: %s is outside the FMP licence", sym)
             return {}
 
+        quote, _read_failed = await self._profile_quote(sym)
+        return quote
+
+    async def _profile_quote(self, sym: str) -> Tuple[Dict[str, Any], bool]:
+        """`get_quote`'s equity path for an already-normalised, licensed, non-crypto
+        symbol: ``(quote or {}, read_failed)``. ``read_failed`` is True only when the
+        profile READ raised for a reason that can pass (a 429 / 5xx / timeout / anything
+        unexpected) — never for a symbol FMP simply has no price for, and never for a
+        PERMANENT refusal (`_profile_refusal_is_permanent`: a 402 or another definite 4xx),
+        which would otherwise read "try again" on every load though Retry can never
+        succeed — so `get_quotes_checked` can tell an outage from a missing quote.
+        Same cache key, TTLs, upstream counter and log line as before."""
         key = f"price:quote:{sym}"
         # The 30 s rule, or 15 min inside the US closed window (`_QUOTE_CLOSED_TTL`).
         hit = _single_quote_hit(key)
         if hit is not None:
-            return hit
+            return hit, False
 
         count_upstream("fmp_profile")
         try:
@@ -966,17 +1019,17 @@ class PriceService:
         except Exception as e:
             logger.warning("price_service: profile failed for %s: %s: %s",
                            sym, type(e).__name__, e)
-            return {}
+            return {}, not _profile_refusal_is_permanent(e)
 
         if isinstance(rows, dict):
             rows = [rows]
         if not isinstance(rows, list) or not rows:
-            return {}
+            return {}, False
         quote = self._from_profile(rows[0])
         if quote is None:
-            return {}
+            return {}, False
         _cache_set(key, quote)
-        return quote
+        return quote, False
 
     async def get_quote_strict(self, symbol: str) -> Dict[str, Any]:
         """`get_quote`, but an UPSTREAM failure raises instead of reading as "no quote".
@@ -1025,6 +1078,48 @@ class PriceService:
         is simply absent. Only the closed-app Holdings tile build passes it (owner
         2026-11-27, "Every 10 minutes"); every other caller omits it and is unchanged.
         """
+        return await self._get_quotes(
+            symbols, crypto_max_age=crypto_max_age, crypto_board_user=crypto_board_user,
+            failed=None,
+        )
+
+    async def get_quotes_checked(
+        self, symbols: Sequence[str],
+    ) -> Tuple[Dict[str, Dict[str, Any]], FrozenSet[str]]:
+        """`get_quotes`, plus the requested symbols that are absent BECAUSE their feed failed.
+
+        `get_quotes` never raises for an upstream failure: a symbol it cannot price is
+        absent whether the symbol simply has no quote (an index entered as a holding, a
+        delisted ticker) or the read behind it failed (the screener universe, CoinGecko).
+        Most callers want exactly that. A caller that must tell the two apart reads the
+        second element: the UPPERCASE symbols missing from the map because their source
+        failed on this call — the portfolio score refuses to describe a book whose holdings
+        are missing to an outage (`portfolio_insights_service`).
+
+        Same reads, caches and cost as `get_quotes` (the per-set crypto path; never the
+        widget board). Counted as failed: every equity symbol while the screener universe
+        is down; every coin of a batch whose CoinGecko read failed (this call's or the
+        shared one it joined); and an off-universe symbol (a mutual fund, an OTC ADR, a
+        foreign listing) whose profile READ raised — the universe can be cached and up
+        while the profile endpoint answers 429 / 5xx. Never counted: a symbol whose
+        profile answered with no price.
+        """
+        failed: set = set()
+        quotes = await self._get_quotes(
+            symbols, crypto_max_age=None, crypto_board_user=None, failed=failed,
+        )
+        return quotes, frozenset(s for s in failed if s not in quotes)
+
+    async def _get_quotes(
+        self,
+        symbols: Sequence[str],
+        *,
+        crypto_max_age: Optional[float],
+        crypto_board_user: Optional[str],
+        failed: Optional[set],
+    ) -> Dict[str, Dict[str, Any]]:
+        """`get_quotes`' body. `failed`, when given, collects the symbols whose feed
+        failed on this call (`get_quotes_checked`); ``None`` changes nothing."""
         wanted = {(s or "").strip().upper() for s in symbols if s and s.strip()}
         # SPLIT, don't just drop. `is_blocked_symbol` is about the FMP LICENCE, and it
         # is true for indices, commodities, FX *and* crypto alike — but crypto is the
@@ -1045,6 +1140,8 @@ class PriceService:
 
         if not crypto:
             crypto_leg = _empty_quote_map()
+        elif crypto_max_age is None and failed is not None:
+            crypto_leg = self._crypto_quotes_noting_failure(crypto, failed)
         elif crypto_max_age is None:
             crypto_leg = self._crypto_quotes(crypto)
         else:
@@ -1076,6 +1173,12 @@ class PriceService:
             logger.warning("price_service: crypto quotes unavailable: %s: %s",
                            type(crypto_rows).__name__, crypto_rows)
             crypto_rows = {}
+            if failed is not None:
+                failed.update(crypto)
+        if failed is not None and wanted and not universe:
+            # The screener universe failed (or the degraded memo held it off): every
+            # equity symbol is missing to an outage, and the profile fallback is skipped.
+            failed.update(wanted)
 
         out: Dict[str, Dict[str, Any]] = dict(crypto_rows or {})
         stale: Dict[str, str] = {}
@@ -1115,10 +1218,30 @@ class PriceService:
             # The screener covers actively-traded US listings above the cap. Anything else
             # — a foreign listing, a sub-$50M microcap, a brand-new ticker — falls through
             # to the single-symbol path rather than being silently absent.
-            resolved = await asyncio.gather(
-                *(self.get_quote(s) for s in sorted(missing)),
-                return_exceptions=True,
-            )
+            ordered = sorted(missing)
+            if failed is None:
+                resolved = await asyncio.gather(
+                    *(self.get_quote(s) for s in ordered),
+                    return_exceptions=True,
+                )
+            else:
+                # `get_quotes_checked`: the same profile read, but one that RAISED is an
+                # outage for that symbol, not "no quote" (`_profile_quote`).
+                outcomes = await asyncio.gather(
+                    *(self._profile_quote(s) for s in ordered),
+                    return_exceptions=True,
+                )
+                resolved = []
+                for sym, outcome in zip(ordered, outcomes):
+                    if isinstance(outcome, Exception):
+                        logger.warning("price_service: profile fallback failed for %s: %s: %s",
+                                       sym, type(outcome).__name__, outcome)
+                        failed.add(sym)
+                        continue
+                    quote, read_failed = outcome
+                    if read_failed:
+                        failed.add(sym)
+                    resolved.append(quote)
             for quote in resolved:
                 if isinstance(quote, dict) and quote.get("symbol"):
                     out[quote["symbol"]] = quote
@@ -1199,6 +1322,22 @@ class PriceService:
         """
         return await _crypto_board_quotes(symbols, max_age, user_id)
 
+    async def _crypto_quotes_noting_failure(
+        self, symbols: Sequence[str], failed: set,
+    ) -> Dict[str, Dict[str, Any]]:
+        """`_crypto_quotes`, adding the batch to `failed` when its CoinGecko read failed.
+
+        The failure mark is read the moment THIS call's fetch (or the shared one it
+        joined) ends — not after the rest of the batch: by then another caller of the same
+        coin set may have re-fetched successfully and cleared it. `_crypto_quotes` sets the
+        mark before resolving its shared future, and a new fetch cannot finish without a
+        network round trip, so the leader and every joiner read it before it can change."""
+        wanted = [(s or "").strip().upper() for s in symbols if s and str(s).strip()]
+        rows = await self._crypto_quotes(wanted)
+        if wanted and _cache_get(_crypto_failed_key(wanted), _CRYPTO_FAILED_TTL) is not None:
+            failed.update(wanted)
+        return rows
+
     async def _crypto_quotes(self, symbols: Sequence[str]) -> Dict[str, Dict[str, Any]]:
         """Quote-shaped rows for crypto pairs, keyed by the symbol the caller asked for.
 
@@ -1223,7 +1362,8 @@ class PriceService:
         if not wanted:
             return {}
 
-        key = "price:crypto:" + ",".join(sorted(set(wanted)))
+        key = _crypto_batch_key(wanted)
+        failed_key = _crypto_failed_key(wanted)
         hit = _cache_get(key, _CRYPTO_QUOTE_TTL)
         if hit is not None:
             return hit
@@ -1246,21 +1386,89 @@ class PriceService:
             # Resolve first so we can map the response back by id. Tier 1 is a free
             # dict lookup for the ~110 symbols we ship, so this is normally free.
             id_by_symbol: Dict[str, str] = {}
+            # A coin whose id LOOKUP failed (a `/search` 429 / 5xx for a coin outside the
+            # shipped map) is missing to an outage, not "no such coin" — the batch is
+            # marked failed for `get_quotes_checked`, and the other coins still priced.
+            lookup_failed: List[str] = []
             for sym in dict.fromkeys(wanted):
-                coin_id = await client.resolve_coin_id(crypto_base_symbol(sym))
+                try:
+                    coin_id = await client.resolve_coin_id(crypto_base_symbol(sym), strict=True)
+                except Exception as e:  # noqa: BLE001 — recorded as an outage, logged
+                    logger.warning(
+                        "price_service: crypto id lookup failed for %s (%s: %s) — "
+                        "unpriced as an outage, not as an unknown coin",
+                        sym, type(e).__name__, e,
+                    )
+                    lookup_failed.append(sym)
+                    continue
                 if coin_id:
                     id_by_symbol[sym] = coin_id
             if not id_by_symbol:
-                _cache_set(key, {})
+                if lookup_failed:
+                    # An outage answers nothing: never cached as "these coins have no
+                    # price", marked before the joiners wake (as the `except` arm below).
+                    _cache_set(failed_key, True)
+                else:
+                    _cache_set(key, {})
+                    _cache.pop(failed_key, None)
                 if not future.done():
                     future.set_result({})
                 return {}
 
             fetched_at = _board_clock()
-            rows = await client.get_markets(
-                [crypto_base_symbol(s) for s in id_by_symbol]
+            # A set within CoinGecko's default page keeps today's exact single request; a
+            # larger one is asked in full pages instead of being cut at row 100 (the rest read
+            # as "no price"). A page that fails — or answers rows naming no coin — leaves ITS
+            # coins unpriced as an outage (marked below); every page failing is the outage arm.
+            bases = [crypto_base_symbol(s) for s in id_by_symbol]
+            if len(bases) <= _CRYPTO_QUOTE_DEFAULT_PAGE:
+                pages, per_page = [bases], None
+            else:
+                pages = [
+                    bases[i:i + _CRYPTO_QUOTE_PAGE]
+                    for i in range(0, len(bases), _CRYPTO_QUOTE_PAGE)
+                ]
+                per_page = _CRYPTO_QUOTE_PAGE
+            answers = await asyncio.gather(
+                *(
+                    client.get_markets(page, strict=True)
+                    if per_page is None
+                    else client.get_markets(page, strict=True, per_page=per_page)
+                    for page in pages
+                ),
+                return_exceptions=True,
             )
+            rows: List[Any] = []
+            page_failed = False
+            for page, answer in zip(pages, answers):
+                if isinstance(answer, BaseException):
+                    if not isinstance(answer, Exception) or len(pages) == 1:
+                        raise answer
+                    page_failed = True
+                    logger.warning(
+                        "price_service: a crypto quotes page of %d coin(s) failed (%s: %s) — "
+                        "those coins unpriced as an outage",
+                        len(page), type(answer).__name__, answer,
+                    )
+                    continue
+                if len(pages) > 1 and answer and not markets_rows_by_id(answer):
+                    page_failed = True
+                    logger.warning(
+                        "price_service: a crypto quotes page of %d coin(s) answered %d row(s), "
+                        "none with a coin id — those coins unpriced as an outage",
+                        len(page), len(answer),
+                    )
+                    continue
+                rows.extend(answer)
+            if page_failed and not rows:
+                raise RuntimeError(f"every crypto quotes page failed ({len(pages)} pages)")
             by_id = markets_rows_by_id(rows)
+            if rows and not by_id:
+                # Rows came back but not one names a coin: a malformed answer, not "these
+                # coins have no price" (the board's rule). Raised into the outage arm below:
+                # marked failed, nothing cached. An EMPTY list stays "no price" — it is
+                # CoinGecko's real answer for an id it no longer knows.
+                raise ValueError(f"coins/markets: {len(rows)} row(s), none with a coin id")
 
             out: Dict[str, Dict[str, Any]] = {}
             for sym, coin_id in id_by_symbol.items():
@@ -1269,6 +1477,12 @@ class PriceService:
                     out[sym] = quote
 
             _cache_set(key, out)
+            if lookup_failed or page_failed:
+                # Set AFTER the quote cache entry (same 60 s TTL), so a cache hit on this
+                # partial answer still reads the mark for as long as it is served.
+                _cache_set(failed_key, True)
+            else:
+                _cache.pop(failed_key, None)
             # Write-through to the widget crypto board: a priced row this call just fetched
             # is as good as one the board would fetch, so a coin the app priced is already
             # there when a closed-app tile asks (never a no-price marker: a row missing
@@ -1295,6 +1509,9 @@ class PriceService:
                 "price_service: crypto quotes unavailable for %d symbol(s) (%s: %s)",
                 len(wanted), type(e).__name__, e,
             )
+            # Marked BEFORE the joiners wake, so each of them can tell this `{}` is an
+            # outage (`get_quotes_checked`), not "these coins have no price".
+            _cache_set(failed_key, True)
             if not future.done():
                 future.set_result({})
             return {}

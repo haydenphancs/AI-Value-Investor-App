@@ -1595,6 +1595,89 @@ Holdings "Sort By" Custom option is the group's stored order; "Date Added" reads
 `watchlist_items.added_at`, which no write rewrites (`portfolio_items.added_at` is reset by every
 `PUT /tickers`).
 
+**Portfolio Insights: the fixed-scale score and ETF look-through (2026-12-10).**
+`GET /portfolios/{id}/insights` measures BREADTH on a fixed scale (`scoring_version` 2), in
+`services/portfolio_breadth.py` (pure; its constants live there once):
+
+- **Holdings Spread** (60 points) = ln(N)/ln(20) over the effective number of positions
+  (N = 1/HHI). **Sector Spread** (40) = ln(S)/ln(6) over the effective number of KNOWN sector
+  groups (the equity sectors plus "Crypto"). Each is clamped to [0, 1] and snapped to integer
+  micro-units, and the points are rounded half-up in integers, so an offline mirror can reproduce
+  every point (`tests/data/portfolio_breadth_vectors_v2.json` is the contract it replays). The
+  five verdict strings, their bands (85/70/55/40) and the zones (70/40) are v1's.
+- Value with an unknown sector (a placeholder, a fund not split, an index, a commodity) is folded
+  into the LARGEST known group, so the sector figure is a lower bound that never overstates.
+  Named non-equity fund slices ("Bonds", "Commodities", "Currencies") leave sector breadth and the
+  rest is renormalised. With no known group left, the Sector Spread bar is omitted and Holdings
+  Spread takes all 100 points.
+- Market cap is display-only: the Size donut stays (every fund is one "Funds" slice) and earns no
+  points.
+- Not strictly monotone, on purpose and pinned by tests: adding a small holding in a sector already
+  held, or one whose sector is unknown, can cost a point, and a band edge can move 70 → 69.
+- `sector_count` counts KNOWN groups only. The Sector donut rolls every sector slice after the
+  sixth, and any under 3%, into one "Smaller sectors" slice when at least two would go
+  (`sector_rollup` lists what it holds; "Other", "Funds", "Crypto" and the non-equity slices are
+  never rolled, and "Other" still means unknown). The score always reads the full map, and every sector-side field
+  reads the same look-through exposures as the score; the industries inside the top sector come
+  from directly held stocks only.
+
+A held ETF is looked through on the per-portfolio route (`services/portfolio_lookthrough.py`;
+the legacy `GET /tracking/portfolio-insights` scores v2 with every fund whole). Its weight is
+split over FMP's sector weightings, and its listed top holdings (at most 20) count as positions,
+with the unseen rest of the fund as ONE independent position under the fund's own key, so N never
+falls below the fund-as-one-position value when nothing overlaps. A direct holding that is also
+inside a fund is listed as overlap ("at least" when a list was cut). A book of one broad fund is
+now scored (VOO alone reads about 60: a full Sector Spread, a low Holdings Spread, because the
+unseen rest is one position). A fund that cannot be read stays whole and the answer says
+`look_through.status` "partial"; a split is never invented. Per fund, `look_through` says what
+actually happened (sectors split / whole / unavailable, holdings looked through / whole /
+unavailable, a reason, `as_of`). The reasons split in two, once, in
+`portfolio_lookthrough.TRANSIENT_REASONS` (`is_transient_reason`): `pending` and `unavailable`
+(a read still running, or one whose leg raised) may read on a retry; `no_breakdown` (FMP read the
+fund and has no fund info or split for it), `non_equity`, `shown_whole` and `not_checked` (the
+fund cap) are lasting. A book that falls below the two-position minimum ONLY because a fund read
+is transient answers 502 `FMP_UNAVAILABLE` (`PortfolioLookThroughUnavailableError`, a subclass of
+the quote outage's error, so every catch site says "try again"), never `null`, which the app
+reads as "add another ticker"; a book of one fund FMP has no breakdown for keeps `null`.
+
+- **Data and cost.** Look-through reads only the ETF screen's shared `fundamentals` section,
+  through `ETFService.get_fund_composition()` (never raises) and `ETFService.peek_fund_composition()`
+  (process memory only). A warm fund costs 0 FMP calls, a cold one 4. A Tier-2 row
+  (`etf_snapshot_cache`) up to `PORTFOLIO_LOOKTHROUGH_MAX_AGE_DAYS` (7) old is used under the
+  look-through's own memory key `etf:fund_lt:{sym}` and never promoted into the shared
+  `etf:fund:{sym}`, so the ETF screen never serves a week-old bundle.
+- **Bounds.** One cold build per fund, shared by every reader (`_fundamentals_inflight`, the ETF
+  screen's too); look-through's cold builds pass a process-wide semaphore of 2. Per answer at most
+  `PORTFOLIO_LOOKTHROUGH_MAX_FUNDS` (8) funds are read, largest first, inside a 6 s budget; the
+  rest stay whole (`not_checked`, or `pending` for a read still running, which keeps going and
+  fills the cache). At most 8 such unwaited reads run per process; past that no new one starts,
+  while warm funds and joins are unaffected.
+- **Failures.** A bundle with a leg that raised is kept 5 min in memory and never persisted, so the
+  last good Tier-2 row survives; a bundle with no holdings AND no sector weightings is kept 30 min,
+  never persisted; a fund with no usable composition is backed off for 5 min per process
+  (`etf:fund_na:{sym}`, a memo, never data). A clean read whose every leg answered empty (no
+  leg raised) keeps its `no_breakdown` verdict in that memo, so the 5 min backoff never turns a
+  lasting answer into a transient one.
+- **Legacy rows.** A fund still stored with the "Stock" column default is healed to `etf` in
+  `watchlist_items`: a sectorless row from the FMP profile the sector fill already fetches, a
+  sectored row from zero-FMP fund evidence — the shared company profile cache (`isEtf`), the ETF
+  screen's process memory, or an `etf_snapshot_cache` fundamentals row with fund info (any age).
+  A ticker a cached profile calls not-a-fund is re-checked once a day; one no source knows, once
+  an hour; nothing is memoised when the snapshot read failed. A written lower-case "stock" is
+  never overridden.
+
+`PORTFOLIO_SCORING_V2_ENABLED=false` restores the v1 evenness score, with no fund read and no
+heal: `scoring_version`, `look_through` and `sector_rollup` are omitted, never null. The legacy
+`GET /tracking/portfolio-insights` is then the v1 body byte for byte; the per-portfolio route still
+sends `ask_cay_ai` (§9c.1b; `false` while the chat switch is off), which it sets on every response
+after any cache read and never caches. Every installed build switches at deploy: the bar labels and
+verdicts are server-sent, and all four keys are optional (`ask_cay_ai` absent = do not offer the
+chat). One visible residual, per device: at the first cold launch after v2 is switched off, the
+kept v2 snapshot and the stored live scale (`TrackingScoringScale`, UserDefaults, cleared at
+session end) still say v2, so the kept number paints and then jumps to the live v1 answer; from
+that live answer on, no kept v2 number paints and the offline estimate starts on v1. No new table,
+migration or error code.
+
 **iOS: the on-disk account snapshots. Home's came first (2026-10-01).**
 `Core/Repositories/HomeDashboardSnapshotStore.swift` keeps the last good `GET /home/dashboard`
 response of the signed-in account, so a cold launch paints it at once. (TestFlight 1.0 (9),
@@ -6156,7 +6239,184 @@ exclusion (§9.3, Advisers Act §202(a)(11)(D)) available.
 suitability inputs: finances, risk tolerance, time horizon, tax situation, objectives.
 `tests/test_investor_profile_validation.py::test_no_suitability_field_ever_creeps_in` fails the
 build if one is added, checking both the Python field tables and migration 131's SQL. Adding a
-risk-tolerance column is the single change that flips the legal analysis.
+risk-tolerance column is one of the two changes that flip the legal analysis; the other is
+letting a portfolio answer (below) assess instead of describe.
+
+**Portfolio AI: describe, never assess (2026-12-10, built and switched off).** Two features send
+a user's own self-entered portfolio to the model: a Cay AI chat about one portfolio, and that
+portfolio's weekly summary (Pro and Max). Neither is "of general and regular circulation" (each
+answer is about one person's holdings), so neither can lean on the publisher's exclusion. Both
+rest instead on not being advice at all. The model may **describe** what the user entered, in the
+third person ("this portfolio"): how it is spread across sectors and industries, how concentrated
+it is, its diversification score, the published Caydex ratings of its holdings, dated events, and
+how each holding moved. It may never **assess** it: no buy, sell, hold, trim, add or rebalance; no
+position size or "keep it under X%"; no fair value, target or over/undervalued call applied to the
+user's holdings; no suitability, goals or risk tolerance; no "missing" or "lacks exposure to"
+framing; no benchmark comparison; no forecast. What reaches the provider is tickers, percentage
+weights, sectors, industries, sizes, concentration, the score, Caydex ratings, dated events and,
+for the weekly summary, each holding's weekly move. Dollar amounts, share counts, the portfolio's
+name and any other text from the phone never do, and a portfolio chat runs no tools and no web
+search. `ADVICE_BOUNDARY` stays byte-identical: the portfolio prompts add
+`PORTFOLIO_DESCRIPTIVE_BOUNDARY`; a deterministic validator (`portfolio_ai_compliance`, with a
+must-reject and must-pass corpus) gates every weekly summary (one re-ask, then no summary), which
+also carries a code-owned "not a recommendation" line; and, because a streamed chat answer cannot
+be rewritten, a portfolio chat relies on that boundary, the standard legal disclaimer on every
+answer and a log-only scan. The mechanics are §9c.1a (the compliance core), §9c.1b (the chat) and
+§9c.1c (the weekly summary). Both features run only for an accepted AI consent of
+at least `PORTFOLIO_AI_MIN_CONSENT_VERSION` (4, `ge=4`), the consent text that discloses them. Both
+switches, `PORTFOLIO_CHAT_ENABLED` and `PORTFOLIO_DIGEST_ENABLED`, ship False until counsel has
+reviewed the features and the Terms §2/§3, Privacy §3 and Support wording; that copy is
+conditional ("if you ask Cay AI about one of your portfolios"), so it is true with the switches off
+or on, and `tests/test_legal_pages.py` pins it, the switches' defaults, and the in-app mirrors.
+Terms §2's "general and impersonal" paragraph names the carve-out itself, so it stays true with the
+features on.
+
+### 9c.1a The portfolio compliance core (2026-12-10)
+
+Three pieces hold §9c.1's line for both portfolio surfaces, and none of them edits
+`ADVICE_BOUNDARY`: its sha256 is pinned in `tests/test_portfolio_boundary.py`, because it is
+hashed into the 400-shape chat golden and the news-enrichment golden and ends every persona prompt.
+
+- **The prompt half**, `agents/portfolio_boundary.py::PORTFOLIO_DESCRIPTIVE_BOUNDARY`. It narrows
+  `ADVICE_BOUNDARY` and never relaxes it, and it reconciles that boundary's "You do not know this
+  user's finances" with holdings the server supplies: typed-in holdings are not the user's
+  finances. It forbids directives, sizing, what-ifs, verdicts, benchmarks, valuation, forecasts,
+  suitability and gap language, and gives the model one refusal clause ("Caydex describes
+  portfolios and does not make personal recommendations"). A PORTFOLIO chat appends it after
+  `ADVICE_BOUNDARY` and before the client-context fence (§9c.2's layer order); the digest's
+  instruction is `portfolio_digest_system_instruction(body)`: the identity rule first, then the
+  task, a digest voice and the boundary, with `ADVICE_BOUNDARY` last.
+- **The code half**, `services/portfolio_ai_compliance.py`: a pure, linear-time validator with
+  its own pattern tables (not `chat_guardrails`' or the marketing lexicons, so either owner can
+  retune theirs without re-reading the digest's reject rate), pinned only by
+  `tests/data/portfolio_advice_corpus_v1.json` (187 must-reject / 108 must-pass lines,
+  `RULES_VERSION` 2). Every rule fires on a reject line, and every positional exemption (a span
+  the server's facts supplied, such as a ticker, a company name or a label like "Well
+  diversified"; the boundary's own refusal; "hedge fund", "buyback" and the like) has a pass line
+  and a reject twin and is proven load-bearing. In **digest** mode it is ENFORCED: no digits or
+  number words, third person only, held or facts-named tickers only, no cause for a move, no bare
+  buy / sell / hold / should; one re-ask carries the repair hints, then there is no digest. The
+  no-cause rule reads a reason after a move ("rose on / as / after …", "helped by"), a causative
+  verb on a price-bearer ("guidance lifted NVDA") and a passive one ("was hurt by"); a time, a
+  tally, the holding's own weight, or another holding moving the other way ("rose as AMD fell")
+  is not a cause. In **chat** mode it is MONITOR-only, because a streamed answer cannot be
+  rewritten: the answer's violation codes are logged (`CHAT_PORTFOLIO_ADVICE_SCAN`), never its
+  text.
+- **The consent**, `app/core/ai_consent.py`: a neutral copy of chat's `X-AI-Consent-Version`
+  parser (the web-search module may not be imported outside chat, `tests/test_brave_search_boundary.py`;
+  a test pins the two parsers equal over many header values). It fails closed: a missing,
+  unreadable or older header is not consent, and the minimum, `PORTFOLIO_AI_MIN_CONSENT_VERSION`,
+  never reads below 4. General chat keeps its own minimum.
+
+The disclaimers are code-owned: the digest's "Educational only, not a recommendation; may contain
+errors." (`PORTFOLIO_DIGEST_DISCLAIMER`) and chat's `LEGAL_DISCLAIMER` on every portfolio answer
+(`forces_portfolio_disclaimer`). Counsel reviews `PORTFOLIO_DESCRIPTIVE_BOUNDARY` and the corpus
+before either switch goes on.
+
+### 9c.1b Ask Cay AI about one portfolio (2026-12-10, switched off)
+
+- **One portfolio per session.** A chat may be grounded on ONE portfolio the caller owns:
+  context type `PORTFOLIO`, `reference_id` the portfolio's uuid, session type `PORTFOLIO`. The
+  session is pinned to it for its life; a per-message override into, out of or between
+  portfolios is a 422 `INVALID_INPUT`.
+- **Switched off means off.** While `PORTFOLIO_CHAT_ENABLED` is off, every portfolio turn and
+  every new portfolio session is refused BEFORE the charge with 403 `PORTFOLIO_CHAT_UNAVAILABLE`,
+  rather than answered without the holdings: such an answer is not worth a credit, and a portfolio
+  chat's history may quote holdings, so no turn of it may reach the model. A consent below the
+  minimum is refused the same way, before the charge, with 403 `AI_CONSENT_REQUIRED` (never a
+  401: the session stays). The insights answer's `ask_cay_ai` (`portfolio_chat_available()`: the
+  switch on AND the chat hooks installed, read per response, never cached or snapshotted) is the
+  app's only cue to offer the chat.
+- **Server-built or nothing.** `PORTFOLIO` is a control context in `chat_context_resolver`: the
+  resolver builds the block from the owner's own rows, re-checking ownership on every turn, or the
+  turn is ungrounded. The phone's `context` text never reaches it, and no context snapshot is
+  stored for the session.
+- **The block** (at most 4,000 characters) carries tickers; each holding's share of the entered
+  value (the holdings past the rows shown as a certain range, never a sum of rounded weights);
+  sectors; the directly held industries of the top sector; sizes; concentration; the
+  diversification score; Caydex quality ratings; and the earnings days of the next 7 days ("Not
+  known" when a day is unread or was read more than twice its memo TTL ago, never "none listed").
+  Never dollar amounts, share counts or the portfolio's name. It is reused for 60 s per (user,
+  portfolio, fingerprint of the entered rows), with in-flight dedup; a block built during a price
+  outage is never reused.
+- **Fail-closed hooks.** The block renders only when the switch is on AND the endpoint authorised
+  the turn (session pinning, then the consent, both before the charge) AND `chat_service`
+  acknowledged that grant on the same request, so turning the switch on without those hooks
+  grounds nothing.
+- **The turn.** v1 runs with no tools, no web search, no specialist lens and ANSWER FIRST off
+  (§9b.11a), under `PORTFOLIO_DESCRIPTIVE_BOUNDARY` (§9c.1a). Every answer carries
+  `LEGAL_DISCLAIMER`, and history replay keeps it. Follow-up chips come from a closed server list
+  (`PORTFOLIO_STARTER_QUESTIONS` and two more), never the model. The source pill reads "Your
+  portfolio" and the grounding chip "Grounded on Portfolio": never the portfolio's name. Credits as any
+  chat (§9b.8). Logs carry counts and identifiers only (`CHAT_PORTFOLIO_GROUNDING`,
+  `CHAT_PORTFOLIO_TURN_REFUSED`, `CHAT_PORTFOLIO_ADVICE_SCAN`, `CHAT_PORTFOLIO_GROUNDING_FAILED`),
+  and a failure is logged without its stack: those frames hold the holdings.
+- **What the copy may promise.** The advice scan on a chat answer only LOGS
+  (`CHAT_PORTFOLIO_ADVICE_SCAN`: a streamed answer cannot be rewritten), so the legal pages,
+  Support, Disclaimers and the consent sheet say a portfolio chat is INSTRUCTED to describe and not
+  to recommend, and that AI output can be wrong; the flat "never recommends" stays only on the
+  weekly digest, whose text is checked before it is shown (§9c.1c). Pinned by
+  `tests/test_legal_pages.py`.
+
+### 9c.1c The weekly portfolio digest (2026-12-10, migration 219, switched off)
+
+`GET /portfolios/{id}/digest` only reads. `POST` generates, on an explicit tap only: never from a
+pre-warm, a snapshot, a widget or a boot warm. `POST` is limited to 6 taps per 10 minutes per
+account (`PortfolioDigestRateLimit`, a route dependency, so it is counted FIRST, before the
+switch: a 7th tap inside the window answers 429 even while the switch is off). Both routes then
+check, in order: the switch (`PORTFOLIO_DIGEST_ENABLED`; off → `disabled`), ownership (404), and
+the plan, Pro or Max only (`entitlements.portfolio_digest_unlocked`; any other plan gets `locked`,
+naming "pro"; no credits on any tier). `POST` then needs `X-AI-Consent-Version` ≥
+`PORTFOLIO_AI_MIN_CONSENT_VERSION` (`consent_required`; a `GET` sends holdings nowhere). Every
+content outcome is a 200 whose `status` string says what happened: `ready`,
+`outdated` (with a `stale_reason`), `none`, `generating`, `degraded`, `capped`, `not_enough_data`,
+`locked`, `consent_required`, `disabled` or `unavailable` (a failed read is never `none`).
+
+- **The week** is the last completed Mon–Fri week in ET, flipping Saturday 00:00 ET, with
+  session anchors from `app/utils/market_hours.py` (a holiday Friday ends on Thursday).
+- **The facts** are deterministic (`services/portfolio_digest_facts.py`): the insights answer;
+  each holding's weekly move from FMP end-of-day bars that sit EXACTLY on both anchor sessions
+  (else "No weekly figure"), or CoinGecko daily closes for crypto, labelled so; the earnings days
+  of the next 7 days from the shared per-day calendar; and the Caydex quality ratings already
+  computed, by cache peek only (never computed → "Not rated"). A read that FAILED is "Not known",
+  never "No weekly figure", "none listed" or "Not rated", and a digest built on one is cached
+  briefly. No cause lines in v1 (no move cards, no "No news yet"), no whole-portfolio % change, no
+  push. Dollar amounts, share counts, the portfolio's name and text from the phone are never sent.
+- **The model** (`PORTFOLIO_DIGEST_MODEL`, `cache=False`, usage tag `portfolio_digest`, thinking
+  off) writes only a headline and number-free text for four sections (concentration, movers,
+  events, quality). Code renders every figure into rows and adds the code-owned disclaimer. The
+  text must pass `portfolio_ai_compliance.scan_digest_fields` (the advice rules, §9c.1a),
+  `portfolio_digest_claims.check_claims` (every direction, rank word, rating band, weekday and
+  timing must agree with the rows; quantifier, comparison and size words are refused; so are a
+  movement word other than rose / fell / unchanged, a ticker in the movers text with no direction
+  of its own (including one tacked on after an earlier direction with no link: "BTCUSD rose, and
+  AAPL struggled"), a rank word bound to nothing, and "concentrated in / leans toward X" when X is
+  not listed first) and word caps. One re-ask carries the repair hints; then `degraded`: not cached, but counted. At most two
+  model calls per counted attempt.
+- **The cache** has two tiers: memory 5 min, then the portfolio_digest_cache table, keyed by
+  (portfolio, ISO week, sha256 of the ENTERED rows: ticker, shares and amount to the cent, plus
+  their count; never price-derived), with the digest version (another version reads `outdated`).
+  A row outlives its week (about 35 days) so `GET` can show the last digest as outdated; a digest
+  built while any read failed, or while a looked-through fund's read was pending or failed
+  (`portfolio_lookthrough.is_transient_reason`), is kept 1 h only. Every cached body is served
+  with the CURRENT code-owned disclaimer, never the one stored with it. One generation per key: a detached task held by a
+  strong reference that later callers join; a caller out of time answers `generating` while the
+  task fills the cache, and shutdown cancels the leaders (`shutdown_digest_generations`).
+- **The caps.** `claim_portfolio_digest_attempt` counts the week's attempts under a per-account
+  advisory lock: `PORTFOLIO_DIGEST_MAX_PER_PORTFOLIO_WEEK` (3) and
+  `PORTFOLIO_DIGEST_MAX_PER_USER_WEEK` (10). Its ledger keeps no foreign key on the portfolio, so
+  deleting a portfolio does not give the account its attempts back; both new tables cascade with
+  the account. A ledger error fails CLOSED (`unavailable`); a degraded attempt counts; an attempt
+  stopped before any model call is void and does not.
+- **The deadline** is one overall `PORTFOLIO_DIGEST_DEADLINE_SECONDS` (50 s): the facts get at
+  most 20 s, and each model call only the time left.
+- **The Plans row** (`plan_features.KEY_PORTFOLIO_DIGEST`, Pro and Max) says the digest is made
+  on request, up to `PORTFOLIO_DIGEST_MAX_PER_USER_WEEK` a week per account (the number passed in
+  by `get_plan_catalog`; the app's bundled copy states no number), and is emitted only while
+  `PORTFOLIO_DIGEST_ENABLED` is on (`subscription_service.normalize_catalog` reads the switch once,
+  and the catalogue memo is keyed by it), and `GET /billing/plans` withholds it from an app older
+  than `PORTFOLIO_DIGEST_MIN_APP_VERSION` (1.05), failing closed on a missing or unreadable
+  `X-App-Version`: an older build has no digest card to sell.
 
 ### 9c.2 Data flow
 
@@ -10361,6 +10621,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-07 | Live earnings CATCH-UP READS (§11.8; owner, that day: "Next morning (Recommended)", "A short note (Recommended)"): a previous live day's report FMP completed with no release read on its day is read once the next weekday from 06:00 ET (Friday's on Monday), one a calm round as the round's last step, for its outlook and link alone, no landing and no push, only filings accepted on its own ET day, 3 reads at most (an SEC outage or a found release whose read failed spends none), `EARNINGS_LIVE_CATCH_UP_READS_ENABLED` (on); the iOS sheet says "No revenue or EPS outlook we could confirm in the release." above "View the filing" when the server says a read release has no outlook the sheet can show (`no_outlook`), preliminary or not | TOL (12-07): 8-K accepted 16:39:50 ET, added to a watchlist 22:29:50 ET; its late read was logged at 22:35 ET but the watch keeps 06:00–22:00 ET and from the next morning asks about today alone, so the sheet never showed an outlook or a link. Its release guides deliveries, prices, margins and tax in a table, with no revenue or EPS figure, so even a read gives no Outlook: the sheet then drew nothing, which read as a bug | Reading the same night after 22:00 ET (EDGAR accepts nothing then, and the owner chose the next morning); folding earlier days' keys into the same-day loop (about a dozen places there assume one report day); reading a catch-up's figures onto the record (a landing, and so a push, a day late); hiding the Outlook block when empty (what TOL's sheet did); excluding a stale earlier row from the catch-up (the review of 12-07: the exclusion also dropped real reports, and the accepted-on-day filter already stops a misread); deciding the note on iOS from what the sheet draws (a held row still waiting for FMP's actual would read as "no outlook"); counting any held row as an outlook (the fix-pass review: a row that can never be drawn kept the note off for good); hiding the note while preliminary (nothing about the outlook changes on FMP's confirmation); reading again a release out of attempts on its day (three skipped reads logged as "no release found") |
 | 2026-12-08 | The detail screens' after-hours line and 1D gray tail (§7.1, the Tier 1 paragraph after the Assets tab's print): stocks, ETFs, the index screens (their proxy fund) and the ETF-backed commodity screens show the pre-market / after-hours move on a second line under the day change, and on 1D after the bell the after-hours bars in gray after the session, the axis to 8:00 PM ET; one route per router, one in-memory cache per symbol shared by every interval, no Supabase tier | The owner, 2026-12-08: "we need after-hour for the main card too"; "Second line (Recommended)", "Gray after-hours tail (Recommended)", and the screens "Stocks", "ETFs", "check index and the other too (but not crypto)" | FMP's `aftermarket-quote` (unlicensed); replacing the big price with the print (the close keeps its meaning); a move computed on the server (each header's price comes from a different service); merging the tail into the screen's bars (the toggle test, the half-day check and the pane guards would read it); drawing pre-market on the chart; a 1-minute tail (the licensed read is 5-minute bars); FRED and crypto screens (no after-hours session) |
 | 2026-12-10 | Ask Cay AI answers first (§9b.11a): the ANSWER FIRST rule + recap (labelled estimates from Caydex data and a named method or study; the missing input after the answer; no remembered company figures; never on a deep dive), every changed prompt text twinned behind `CHAT_ANSWER_FIRST_ENABLED` (byte-identical rollback, golden-pinned) and the issuer % behind `CHAT_ISSUER_ESTIMATES_ENABLED`; the automatic web search on any gap (caps unchanged; bond yields, credit spreads and CDS refused as market data); a synthesis keeps its one search on the lead lens; a cash runway and an Altman Z reading in the financials tool from the cached bundle; `status` live-step frames; counts-only `CHAT_ANSWER_SHAPE` / `AUTO_WEB_GATE` / `AUTO_WEB_UNUSED` lines | JOBY report chat, "What is the % chance it will go bankrupt?" → "Caydex's data does not provide…". The owner, 2026-12-10: "i lean to the option 1 … it's up to you to decide how to improve Cay Ai", "No memory figures (Recommended)", "Any gap, keep caps (Recommended)", "Live steps in thinking card (Recommended)" | Per-question rules (thousands of questions); remembered company figures with a hedge; lifting the web caps; a bare "forecast" ban on chips (blocked every "how likely" chip); dropping the search on a synthesis (the lens that needs it loses it); a quarterly balance sheet for a current runway (+1 FMP call per bundle miss — left to the owner); changing the deep dive (cached and shared) |
+| 2026-12-10 | Portfolio batch 2. The diversification score measures BREADTH on a fixed scale (§7.1 "Portfolio Insights: the fixed-scale score and ETF look-through"): Holdings Spread 60 = ln N / ln 20, Sector Spread 40 = ln S / ln 6, unknown sectors folded into the largest known group, size display-only, `scoring_version` 2; `PORTFOLIO_SCORING_V2_ENABLED=false` restores the v1 score (the legacy route byte for byte; the per-portfolio route still sends `ask_cay_ai`). Held ETFs are looked through (sector weightings + the top-20 holdings, the unseen rest one position; a fund not read stays whole and the answer says `partial`). Ask Cay AI about one portfolio (§9c.1b) and a weekly AI digest for Pro/Max (§9c.1c, migration 219) are BUILT and switched OFF (`PORTFOLIO_CHAT_ENABLED`, `PORTFOLIO_DIGEST_ENABLED`): describe, never assess (§9c.1, §9c.1a), `ADVICE_BOUNDARY` byte-identical, AI consent v4 required (`PORTFOLIO_AI_MIN_CONSENT_VERSION`), no dollar amounts, share counts or portfolio name sent. Known limits, pinned by tests: the score is not strictly monotone (a small holding in a sector already held, or one with an unknown sector, can cost a point; 70 → 69 at a band edge) | The owner, 2026-12-10: "Fixed-scale breadth (Recommended)", "20 holdings / 6 sectors, 60/40 (Recommended)", "Yes, look through (Recommended)", "Chat + weekly AI digest", "Build it, switched off until a lawyer OKs (Recommended)", "Re-ask the AI consent once, v4 (Recommended)", "Pro/Max only". The v1 evenness score read two equal holdings (AAPL + JPM) as 100 "Excellent", and a held fund counted as one position sized "Mega Cap" by its own market cap. The shipped Privacy Policy and AI consent sheet promised holdings never reach the AI, so the portfolio AI needed consent v4 and new legal text before it may run | 20 / 8 sectors or 20 / 6 with 50/50 points; linear or 1 − 1/N curves (5 equal holdings "Poor"; 3 stocks "Well diversified"); scoring size (adding a small cap could drop 84 to 75); serving v1 to older builds by app version; look-through for the donut only, full holdings lists (+1 FMP call per fund) or 12 h freshness only; editing `ADVICE_BOUNDARY` itself (400 hashed chat prompts, the news-enrichment golden, every persona); a separate just-in-time portfolio consent; sending dollar amounts or share counts; tools or web search in a portfolio chat; a digest free on every plan or 1 credit each; automatic or Saturday pre-warm generation; cause lines, a whole-portfolio % change or a push in the digest; either AI switch on before counsel approves |
 
 ---
 

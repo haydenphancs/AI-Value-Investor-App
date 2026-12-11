@@ -557,6 +557,19 @@ CURATION: dict[str, TableDoc] = {
     "public.watchlist_items": T("portfolio",
         key=("user_id", "ticker", "shares", "market_value", "sector", "asset_type", "market_cap"),
         note="Guest-writable — user_id FK dropped in migration 108. UNIQUE(user_id, ticker)."),
+    "public.portfolio_digest_cache": T("portfolio",
+        purpose="Generated weekly AI portfolio digests (Tier 2 cache), one per portfolio, covered "
+                "ISO week and entered-holdings hash.",
+        key=("portfolio_id", "week_label", "holdings_hash", "digest_version", "expires_at"),
+        note="Migration 219. Written by POST /portfolios/{id}/digest after the answer passed its "
+             "checks; read by GET. holdings_hash never moves with a price. Both FKs cascade. "
+             "facts = what the model was sent (no dollars, shares or names). Service-role-only."),
+    "public.portfolio_digest_attempts": T("portfolio",
+        purpose="Weekly cap ledger for the AI portfolio digest: one row per generation attempt.",
+        key=("user_id", "portfolio_id", "week_label", "outcome"),
+        note="Migration 219. Claimed only through claim_portfolio_digest_attempt (per-account "
+             "advisory lock); void attempts do not count. portfolio_id has no FK on purpose, so "
+             "deleting a portfolio never resets its cap. Service-role-only."),
 
     # ----------------------------------------------------------- notifications
     "public.notification_events": T("notifications",

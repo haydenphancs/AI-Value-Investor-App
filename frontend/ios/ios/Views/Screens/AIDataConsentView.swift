@@ -5,8 +5,10 @@
 //  Screen: the explicit consent step required before user-typed content is sent to a
 //  third-party AI provider (App Review 5.1.2(i)).
 //
-//  Shown once, on the first chat send. Declining is a real option — it leaves the rest of
-//  the app fully usable, because chat is the only feature that transmits user-typed text.
+//  Shown on the first chat send, and once more whenever its text gains a flow
+//  (AIConsentStore.currentVersion; v4 added the portfolio row). Declining is a real option —
+//  it leaves the rest of the app fully usable, because chat and the portfolio AI features
+//  are the only ones that send user content to an AI provider.
 //
 
 import SwiftUI
@@ -38,12 +40,21 @@ struct AIDataConsentView: View {
         Row(text: "In any chat, when you ask Cay AI to search the web, or when Caydex's own data "
                 + "can't answer your question, a short search query (such as the company, its "
                 + "ticker and the topic) goes to a web search provider. Amounts, percentages and "
-                + "email addresses are removed from it.")
+                + "email addresses are removed from it."),
+        // Portfolio AI (consent v4, 2026-12-10): asking Cay AI about a portfolio, or for its
+        // weekly summary, sends a description of that one portfolio. The server opens both only
+        // for an accepted consent of 4 or more (PORTFOLIO_AI_MIN_CONSENT_VERSION), which is why
+        // this row bumped `AIConsentStore.currentVersion` to 4. Weights, never amounts or share
+        // counts or the portfolio name. No vendor name and no price promise here.
+        Row(text: "If you ask Cay AI about one of your portfolios, or ask for its weekly summary, "
+                + "a description of that portfolio: its tickers, each holding's weight as a "
+                + "percentage, and data and Caydex ratings about those holdings.")
     ]
 
     private let whatWeDont: [Row] = [
         Row(text: "Your name, email, or account identifier."),
-        Row(text: "Your watchlist, portfolio, or holdings.")
+        Row(text: "Your watchlist."),
+        Row(text: "The dollar amounts or share counts in your portfolios, or their names.")
     ]
 
     /// The accuracy / not-advice half of the gate — headed "Before you act on it".
@@ -59,8 +70,11 @@ struct AIDataConsentView: View {
     private let whatItIsNot: [Row] = [
         Row(text: "Cay AI can be wrong. It can misread data, miss context, or state something "
                 + "confidently that is already out of date. Verify anything you act on."),
+        // Portfolio chat (2026-12-10 review): the advice check on a chat answer only logs, so the
+        // row says what Cay AI is told to do, never that it cannot happen.
         Row(text: "It isn't financial advice. Nothing Cay AI says is a recommendation to buy "
-                + "or sell, and it isn't tailored to your situation."),
+                + "or sell. Even about a portfolio you entered, it is instructed to describe "
+                + "only the figures, not to judge whether anything suits you."),
         Row(text: "Caydex is not a registered investment adviser or broker-dealer. Investing "
                 + "carries risk, including loss of principal.")
     ]
@@ -82,8 +96,9 @@ struct AIDataConsentView: View {
                                 .foregroundColor(AppColors.textPrimary)
 
                             Text("To answer your questions, Cay AI sends what you type to a "
-                                 + "third-party AI provider for processing. We need your "
-                                 + "permission first.")
+                                 + "third-party AI provider for processing, and, if you ask "
+                                 + "about one of your portfolios, a description of it. We "
+                                 + "need your permission first.")
                                 .font(AppTypography.body)
                                 .foregroundColor(AppColors.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -108,9 +123,9 @@ struct AIDataConsentView: View {
 
                         Text("Your conversations are saved to your account so you can come "
                              + "back to them, and you can delete any conversation at any "
-                             + "time. You can withdraw this permission in Settings — chat "
-                             + "will stop working until you grant it again. Everything else "
-                             + "in Caydex works either way.")
+                             + "time. You can withdraw this permission in Settings — chat, "
+                             + "portfolio questions and weekly summaries stop working until "
+                             + "you grant it again. Everything else in Caydex works either way.")
                             .font(AppTypography.caption)
                             .foregroundColor(AppColors.textMuted)
                             .fixedSize(horizontal: false, vertical: true)

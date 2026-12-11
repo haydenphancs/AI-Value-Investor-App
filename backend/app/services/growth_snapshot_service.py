@@ -265,6 +265,30 @@ class GrowthSnapshotService:
             degraded = [_STATUS_UNKNOWN]
         return snapshot, degraded
 
+    async def peek_growth_snapshot_with_status(
+        self, ticker: str,
+    ) -> Optional[Tuple[SnapshotItemResponse, List[str]]]:
+        """CACHE-ONLY read: the in-memory tier, then the Supabase tier — never a build,
+        never an FMP call, never an in-flight join. ``None`` on a miss. Same keys, TTLs and
+        status notes as `get_growth_snapshot` (a Supabase hit is promoted to the memory
+        tier and noted clean, exactly as there). For a caller that must rate what is
+        already known without starting work — the portfolio quality mix
+        (`portfolio_insights_service.compute_quality_for_portfolio`)."""
+        ticker = _validate_ticker(ticker)
+        cache_key = f"growth_snapshot:{ticker}"
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            degraded = _degraded_of(cache_key, cached)
+            return cached, (degraded if degraded is not None else [_STATUS_UNKNOWN])
+        db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker)
+        if db_cached is None:
+            return None
+        logger.info(f"Growth snapshot Supabase HIT (peek) for {ticker}")
+        _cache_set(cache_key, db_cached)
+        # Only clean builds are persisted, so a Tier-2 row is clean by construction.
+        _note_degraded(cache_key, db_cached, [])
+        return db_cached, []
+
     async def get_growth_snapshot(self, ticker: str) -> SnapshotItemResponse:
         """Public entry point with two-tier caching and in-flight dedup.
 

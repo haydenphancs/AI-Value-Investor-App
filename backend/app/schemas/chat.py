@@ -30,6 +30,11 @@ class ChatContextType(str, Enum):
     # The Updates tab: reference_id is the feed scope (a ticker, a coin pair or "__MARKET__").
     # The resolver reads that scope's Insight card, newest headlines and news-tone trend.
     UPDATES_SCOPE = "UPDATES_SCOPE"
+    # One portfolio the user entered (batch 2, 2026-12-10): reference_id is the portfolio's
+    # UUID. Owner-scoped and server-built only (`portfolio_chat_context`): weights, sectors,
+    # ratings and dated events — never dollar amounts, share counts or the portfolio's name.
+    # Off until `PORTFOLIO_CHAT_ENABLED` AND the chat hooks land (it fails closed before).
+    PORTFOLIO = "PORTFOLIO"
     NONE = "NONE"
 
 

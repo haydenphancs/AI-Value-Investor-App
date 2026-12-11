@@ -119,6 +119,8 @@ enum ChatHistoryItemType: String, CaseIterable {
     case normal = "NORMAL"
     case journey = "JOURNEY"
     case report = "REPORT"
+    /// A chat about one portfolio (`ChatContextType.portfolio`; backend session_type PORTFOLIO).
+    case portfolio = "PORTFOLIO"
 
     var displayName: String {
         rawValue
@@ -132,6 +134,7 @@ enum ChatHistoryItemType: String, CaseIterable {
         case .normal: return AppColors.textSecondary
         case .journey: return AppColors.caution // Amber
         case .report: return AppColors.loss // Red
+        case .portfolio: return AppColors.accentCyan // Cyan (text role)
         }
     }
 }

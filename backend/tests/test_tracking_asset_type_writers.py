@@ -303,3 +303,67 @@ async def test_a_row_whose_enrichment_throws_still_carries_its_class(monkeypatch
     assert by["AAPL"].price_known is True and by["AAPL"].asset_type == "stock"
     assert by["SPY"].price_known is False
     assert by["SPY"].asset_type == "etf", "the degraded row must keep its class"
+
+
+# ── Review round 3: a fund is stored as what the app opens it as ("etf") ────────────────
+
+@pytest.mark.parametrize("symbol, declared, expected", [
+    ("FXAIX", "fund", "etf"), ("FXAIX", " Fund ", "etf"), ("PDI", "FUND", "etf"),
+])
+def test_stored_asset_type_folds_a_declared_fund_into_etf(symbol, declared, expected):
+    """The search route labels a mutual / closed-end fund "fund"; iOS opens it on the ETF
+    screen. Stored as "stock", it passed every "companies only" filter (the quality mix
+    rated it as a company, three builds per tap)."""
+    assert stored_asset_type(symbol, declared) == expected
+
+
+def test_a_holding_declared_fund_is_stored_etf(wired):
+    sb = _SB()
+    _post_holding(sb, "FXAIX", asset_type="fund")
+    assert _last_write(sb)["asset_type"] == "etf"
+
+
+class _FundFMP(_FMP):
+    async def get_company_profile(self, ticker):
+        self.calls.append(ticker)
+        return {"companyName": f"{ticker} Fund", "isEtf": False, "isFund": True}
+
+
+@pytest.fixture
+def wired_fund(monkeypatch, wired):
+    fmp = _FundFMP()
+    monkeypatch.setattr(tr, "get_fmp_client", lambda: fmp)
+    monkeypatch.setattr(wl, "get_fmp_client", lambda: fmp)
+    return fmp
+
+
+def test_an_undeclared_holding_whose_profile_says_fund_is_stored_etf(wired_fund):
+    sb = _SB()
+    _post_holding(sb, "FXAIX")
+    assert _last_write(sb)["asset_type"] == "etf"
+
+
+def test_a_declared_stock_is_never_overridden_by_the_profile(wired_fund):
+    """A declared class is the one signal that tells same-ticker assets apart."""
+    sb = _SB()
+    _post_holding(sb, "GAB", asset_type="stock")
+    assert _last_write(sb)["asset_type"] == "stock"
+
+
+@pytest.mark.parametrize("flag", ["true", 1, None])
+def test_only_a_real_true_fund_flag_types_a_holding_etf(monkeypatch, wired, flag):
+    class _Loose(_FMP):
+        async def get_company_profile(self, ticker):
+            return {"companyName": "X", "isFund": flag, "isEtf": flag}
+    fmp = _Loose()
+    monkeypatch.setattr(tr, "get_fmp_client", lambda: fmp)
+    sb = _SB()
+    _post_holding(sb, "AAPL")
+    assert "asset_type" not in _last_write(sb)
+
+
+def test_the_holdings_update_accepts_a_declared_fund_as_etf(wired):
+    sb = _SB(rows=[{"ticker": "FXAIX", "asset_type": "stock", "shares": 1.0}])
+    asyncio.run(tr.update_holding(
+        "FXAIX", UpdateHoldingRequest(shares=2.0, asset_type="fund"), {"id": _USER}, sb))
+    assert _last_write(sb)["asset_type"] == "etf"

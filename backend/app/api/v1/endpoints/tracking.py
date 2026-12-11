@@ -51,6 +51,8 @@ from app.services._classification_common import classification_from_profile
 from app.services.asset_class import (
     WIRE_CLASSES,
     canonical_stored_symbol,
+    declared_wire_class,
+    profile_is_fund,
     stored_asset_type,
     uses_coingecko_price,
 )
@@ -200,6 +202,8 @@ async def add_holding(
     resolved_company_name: Optional[str] = request.company_name or None
     classification: dict = {}
     current_price: Optional[float] = None
+    # FMP's profile POSITIVELY says the symbol is a fund (see `POST /watchlist`).
+    profile_says_fund = False
     try:
         # A coin is priced by CoinGecko and has no FMP company profile — `profile?symbol=
         # DOGEUSD` is crypto data outside the Order Form and never carries a sector. Same
@@ -217,6 +221,7 @@ async def add_holding(
                 if not resolved_company_name:
                     resolved_company_name = profile.get("companyName") or None
                 classification = classification_from_profile(profile)
+                profile_says_fund = profile_is_fund(profile)
         if request.shares is not None and request.market_value is None:
             quote = await price_source().get_quote(ticker)
             if quote and quote.get("price"):
@@ -238,6 +243,11 @@ async def add_holding(
     # capitalised column default over the migrated value — the one writer that undid
     # migration 160's backfill (routing survived only via the symbol-suffix rule).
     asset_type = stored_asset_type(ticker, request.asset_type)
+    if asset_type is None and profile_says_fund:
+        # Nothing declared, a stock-looking symbol, a profile that says fund: store "etf"
+        # (never over a DECLARED class, which tells same-ticker assets apart). Otherwise
+        # the portfolio quality mix rated the fund as a company on every tap.
+        asset_type = "etf"
     if asset_type is not None:
         data["asset_type"] = asset_type
     if resolved_company_name is not None:
@@ -296,8 +306,10 @@ async def update_holding(
         # Same vocabulary as the insert: a client cannot persist "Crypto"/"Stock" verbatim.
         # A declared value OUTSIDE the vocabulary is refused rather than dropped — dropping
         # it answered "Nothing to update." to a request that did send a field.
-        declared = request.asset_type.strip().lower()
-        if declared not in WIRE_CLASSES:
+        # A declared "fund" is "etf" (what the app opens it as); anything else unknown is
+        # refused, never dropped.
+        declared = declared_wire_class(request.asset_type)
+        if declared is None:
             return make_error_response(
                 ErrorCode.INVALID_INPUT,
                 message=f"`asset_type` must be one of {sorted(WIRE_CLASSES)}; got {request.asset_type!r}.",

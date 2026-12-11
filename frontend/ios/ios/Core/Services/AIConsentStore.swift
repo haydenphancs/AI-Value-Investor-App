@@ -10,10 +10,11 @@
 //  the user's typed message to an external AI provider for processing, and there was no
 //  consent step — only a privacy-policy mention, which is not "explicit permission".
 //
-//  Scope note: this gates USER-TYPED content (chat). It does not gate the AI-generated
-//  research reports, because those are produced from public market data with no user
-//  content in the request — see the audit: no user id, email, watchlist, or holdings are
-//  ever sent to the provider.
+//  Scope note: this gates USER content sent to the provider: typed chat messages, and (from
+//  consent v4) the description of one portfolio a portfolio chat or a weekly summary sends —
+//  tickers and percentage weights, never amounts, share counts or the portfolio name. It does
+//  not gate the AI-generated research reports, which are produced from public market data
+//  with no user content in the request: no user id, email, watchlist, or holdings.
 //
 
 import Foundation
@@ -43,7 +44,12 @@ final class AIConsentStore: ObservableObject {
     ///       automatically when Caydex's own data cannot answer. The backend opens those two flows
     ///       only for a caller whose `X-AI-Consent-Version` header (below) is at least 3, so a
     ///       v1/v2 consent — which described report chat and an explicit ask only — never meets them.
-    static let currentVersion = 3
+    ///   4 — portfolio AI (2026-12-10): asking Cay AI about one of your portfolios, or for its
+    ///       weekly summary, sends a description of that portfolio (tickers, percentage weights,
+    ///       sectors, Caydex ratings, dated events, weekly moves; never amounts, share counts or
+    ///       the name). The backend serves both only for an `X-AI-Consent-Version` of at least
+    ///       `PORTFOLIO_AI_MIN_CONSENT_VERSION` (4), so a v3 consent never meets them.
+    static let currentVersion = 4
 
     /// The consent-text version this install has ACCEPTED, for the `X-AI-Consent-Version`
     /// request header — nil while no consent is held (never granted, withdrawn, or dropped when a

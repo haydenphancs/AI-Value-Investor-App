@@ -245,6 +245,18 @@ class ErrorCode(str, Enum):
     # reason as TOO_MANY_CONCURRENT_REPORTS: iOS swallows 429 bodies before decode,
     # so 409 lets the structured user_message surface.
     CHAT_DAILY_LIMIT_REACHED = "CHAT_DAILY_LIMIT_REACHED"
+    # A chat turn that needs a NEWER AI data permission than the caller's
+    # `X-AI-Consent-Version` (the PORTFOLIO chat: `PORTFOLIO_AI_MIN_CONSENT_VERSION`, v4).
+    # 403: the credential is fine, the turn is not allowed WITHOUT the newer consent — never
+    # 401 (a refresh cannot help, and the session must stay). Refused BEFORE the charge, so
+    # it costs nothing. The cure is on the client: show the consent sheet, then retry.
+    AI_CONSENT_REQUIRED = "AI_CONSENT_REQUIRED"
+    # A PORTFOLIO chat turn or new portfolio session while `PORTFOLIO_CHAT_ENABLED` is off
+    # (owner 2026-12-10: switched off until counsel approves). 403: the credential is fine,
+    # the feature is not available — never 401. Refused BEFORE the charge, and no turn of a
+    # portfolio chat reaches the model while off (its history may quote holdings). The app
+    # offers the chat only when the insights answer's `ask_cay_ai` is true.
+    PORTFOLIO_CHAT_UNAVAILABLE = "PORTFOLIO_CHAT_UNAVAILABLE"
 
     # ── Auth ──────────────────────────────────────────────────────────
     # Sign-in blocked because the address has not been confirmed yet. Distinct from a
@@ -660,6 +672,15 @@ _USER_MESSAGES: Dict[ErrorCode, str] = {
     ErrorCode.CHAT_DAILY_LIMIT_REACHED: (
         "You've reached today's chat limit. Please try again tomorrow."
     ),
+    # Written for a build with no consent sheet for it too (it shows this verbatim).
+    ErrorCode.AI_CONSENT_REQUIRED: (
+        "To chat about your portfolio, review and accept Caydex's updated AI data permission. "
+        "If you don't see it, update the app first."
+    ),
+    ErrorCode.PORTFOLIO_CHAT_UNAVAILABLE: (
+        "Chatting with Cay AI about a portfolio isn't available right now. You can still ask "
+        "Cay AI general questions in a new chat."
+    ),
     ErrorCode.AUTH_REQUIRED: (
         "Sign in to use this feature."
     ),
@@ -862,6 +883,10 @@ _DEFAULT_STATUS: Dict[ErrorCode, int] = {
     ErrorCode.CHAT_MESSAGE_TOO_LONG: 400,
     # 409 (NOT 429): iOS swallows 429 bodies before decode; 409 surfaces the copy.
     ErrorCode.CHAT_DAILY_LIMIT_REACHED: 409,
+    # 403, never 401: identity is fine; the turn needs a newer AI consent (see the enum).
+    ErrorCode.AI_CONSENT_REQUIRED: 403,
+    # 403, never 401 or 5xx: identity is fine and nothing is down; the feature is off.
+    ErrorCode.PORTFOLIO_CHAT_UNAVAILABLE: 403,
     # 503 Service Unavailable — the datastore is transiently unreadable. NOT 200
     # with an empty list (see the enum comment) and NOT 500: it is retryable and
     # the client must be able to tell "couldn't read" from "you have nothing".
@@ -1317,6 +1342,22 @@ def classify_exception(exc: BaseException) -> Tuple[ErrorCode, int]:
             ErrorCode.WATCHLIST_UNAVAILABLE,
             _DEFAULT_STATUS[ErrorCode.WATCHLIST_UNAVAILABLE],
         )
+
+    # ── Portfolio Insights: the quote feed is down for share-based holdings ──
+    # (portfolio_insights_service.PortfolioPricingUnavailableError). By NAME: its message
+    # carries no "timeout"/"429" for the heuristics below, and without this it would be a
+    # bare 500. It IS the market-data provider being unavailable, so the existing code (and
+    # the existing iOS branch) is the honest answer — no new ErrorCode.
+    if "portfoliopricingunavailable" in cls:
+        return ErrorCode.FMP_UNAVAILABLE, _DEFAULT_STATUS[ErrorCode.FMP_UNAVAILABLE]
+    # Its twin for a held FUND (portfolio_insights_service.PortfolioLookThroughUnavailableError,
+    # a subclass of the one above, so every catch site of that one catches it too): the
+    # fund's composition read is still running or failed, and without it the book is below
+    # the minimum. A market-data read that did not finish — FMP_UNAVAILABLE, the app's
+    # "Couldn't load · Retry" — never `200 null` ("add another ticker"). Matched by NAME:
+    # the subclass's own name does not contain the parent's.
+    if "portfoliolookthroughunavailable" in cls:
+        return ErrorCode.FMP_UNAVAILABLE, _DEFAULT_STATUS[ErrorCode.FMP_UNAVAILABLE]
 
     # ── Degraded report (deep path refuses to deliver a Gemini-outage shell) ──
     # Matched by name before the Gemini block below: the exception is raised by our own

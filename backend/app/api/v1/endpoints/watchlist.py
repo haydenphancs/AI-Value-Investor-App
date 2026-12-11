@@ -21,6 +21,8 @@ from app.services._classification_common import classification_from_profile
 from app.services.asset_class import (
     WIRE_CLASSES,
     canonical_stored_symbol,
+    declared_wire_class,
+    profile_is_fund,
     resolve_asset_class,
     uses_coingecko_price,
 )
@@ -180,7 +182,8 @@ async def add_to_watchlist(
     # that knows which of two same-ticker assets the user tapped. `resolve_asset_class`
     # deliberately distrusts a stored "stock" (the column default), which is right on the
     # READ side but would override an explicit "stock" here.
-    asset_type = declared if declared in _WIRE_CLASSES else resolve_asset_class(ticker, None)
+    declared_class = declared_wire_class(declared)   # a declared "fund" is "etf"
+    asset_type = declared_class if declared_class is not None else resolve_asset_class(ticker, None)
     is_coin = uses_coingecko_price(ticker)
     if is_coin:
         # A coin has no FMP company profile — `profile?symbol=BTCUSD` is crypto data we do
@@ -196,6 +199,12 @@ async def add_to_watchlist(
             company_name = profile.get("companyName", ticker)
             logo_url = profile.get("image")
             classification = classification_from_profile(profile)
+            if declared_class is None and asset_type == "stock" and profile_is_fund(profile):
+                # Nothing was declared and the symbol looks like a stock, but FMP's own
+                # profile POSITIVELY says it is a fund (`isEtf` / `isFund` exactly True):
+                # store what it is, as the app would show it. A declared class is never
+                # overridden — it is the one signal that tells same-ticker assets apart.
+                asset_type = "etf"
             logger.info(
                 "[Watchlist] FMP profile: %s → %s (%s)",
                 ticker, company_name,

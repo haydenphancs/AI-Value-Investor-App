@@ -98,7 +98,7 @@ struct AppSettingsView: View {
                 Button("Cancel", role: .cancel) {}
                 Button("Withdraw", role: .destructive) { aiConsent.withdraw() }
             } message: {
-                Text("Cay AI chat will stop working until you allow it again. Everything else in Caydex keeps working. Conversations you've already saved are not deleted — you can remove those individually from chat history.")
+                Text("Cay AI chat, portfolio questions and weekly summaries will stop working until you allow it again. Everything else in Caydex keeps working. Conversations you've already saved are not deleted — you can remove those individually from chat history.")
             }
             .alert("Restore Purchases", isPresented: restoreFinished) {
                 Button("OK", role: .cancel) { restoreMessage = nil }

@@ -525,6 +525,11 @@ enum PaywallContext: String, Sendable, CaseIterable {
     /// the model produced an estimate ("Lock only real estimates"), so upgrading always
     /// reveals a number; the valuation meter, multiples and peers stay free.
     case caydexFairValue = "caydex_fair_value"
+    /// The weekly AI portfolio summary on Tracking > Portfolio Insights (Pro/Max, owner
+    /// 2026-12-10 "Pro/Max only"; backend `entitlements.portfolio_digest_unlocked`). Opened only
+    /// from the digest card's `locked` state, which the server sends only while
+    /// `PORTFOLIO_DIGEST_ENABLED` is on — the same switch that emits its plan row.
+    case portfolioDigest = "portfolio_digest"
 
     var headline: String {
         switch self {
@@ -539,6 +544,7 @@ enum PaywallContext: String, Sendable, CaseIterable {
         case .trillionClub:     return "See every holding and every quarter"
         case .themeCompanies:   return "See every company in each theme"
         case .caydexFairValue:  return "Unlock the Caydex Fair Value Estimate"
+        case .portfolioDigest:  return "A portfolio's week, summed up on request"
         }
     }
 
@@ -569,6 +575,8 @@ enum PaywallContext: String, Sendable, CaseIterable {
             return "You already see every theme, how it is performing and its largest companies. A plan shows the full list and why it's moving."
         case .caydexFairValue:
             return "The valuation meter, multiples and peer comparisons stay free on the Analysis tab. Pro and Max add the DCF model's range and estimate there."
+        case .portfolioDigest:
+            return "The diversification score, upcoming earnings and the quality mix stay free on every portfolio. Pro and Max add a short AI write-up of a portfolio's week on request, up to a weekly limit per account."
         }
     }
 
@@ -588,6 +596,7 @@ enum PaywallContext: String, Sendable, CaseIterable {
         case .trillionClub:          return "whale_detail"
         case .themeCompanies:        return "theme_companies"
         case .caydexFairValue:       return "caydex_fair_value"
+        case .portfolioDigest:       return "portfolio_digest"
         }
     }
 
@@ -605,6 +614,8 @@ enum PaywallContext: String, Sendable, CaseIterable {
         case .themeCompanies:   return "square.stack.3d.up.fill"
         // The same glyph as its plan row (`PlanFeature` key "caydex_fair_value").
         case .caydexFairValue:  return "scalemass.fill"
+        // The same glyph as its plan row (`PlanFeature` key "portfolio_digest").
+        case .portfolioDigest:  return "doc.text.magnifyingglass"
         }
     }
 
@@ -613,7 +624,7 @@ enum PaywallContext: String, Sendable, CaseIterable {
         case .general, .moreCredits: return AppColors.alertOrange
         case .updatesTickers, .themeCompanies: return AppColors.primaryBlue
         // The plan row's accent is "signals" (accentCyan), so the header matches its row.
-        case .signals, .congressHolders, .caydexFairValue: return AppColors.accentCyan
+        case .signals, .congressHolders, .caydexFairValue, .portfolioDigest: return AppColors.accentCyan
         case .whaleFollowLimit, .whaleDetail, .trillionClub: return AppColors.alertPurple
         case .learnAudio:            return AppColors.gain
         }

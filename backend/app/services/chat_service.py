@@ -27,6 +27,13 @@ from app.config import settings
 from app.schemas.chat import MACRO_INDICATORS_BASIS, StockChartWidget, HistoricalDataPoint
 from app.services.agents.book_voice_prompt import book_display_title, render_book_voice
 from app.services.agents.report_voice_prompt import render_report_voice, resolve_voice_key
+from app.services.agents.portfolio_boundary import PORTFOLIO_DESCRIPTIVE_BOUNDARY
+from app.services.portfolio_chat_context import (
+    PORTFOLIO_SOURCE_LABEL,
+    is_portfolio_context,
+    portfolio_followup_chips,
+    portfolio_turn_policy,
+)
 from app.services.agents.persona_config import ADVICE_BOUNDARY, IDENTITY_RULE
 
 if TYPE_CHECKING:  # annotation only; the endpoint builds the lens
@@ -184,8 +191,10 @@ _QUOTED_WIDGET_ASSET_TYPES = frozenset({"STOCK", "ETF", "CRYPTO"})
 # grounded by live enrichment (`_resolve_stock` always returns None), COMMODITY appends to
 # the caller's string, BOOK is a pass-through, and the asset/Learn screens can fall back to
 # a persisted on-screen snapshot that still grounds the turn. Each needs its own verdict
-# before it joins this set.
-_CONTEXT_VERDICT_TYPES = frozenset({"TICKER_REPORT"})
+# before it joins this set. PORTFOLIO qualifies (batch 2, 2026-12-10): a control context,
+# grounded ONLY by the block the resolver builds from the user's holdings — the phone's text
+# is dropped at the door and never stored, so `server_grounded` is the whole answer.
+_CONTEXT_VERDICT_TYPES = frozenset({"TICKER_REPORT", "PORTFOLIO"})
 
 
 def context_grounding_verdict(context_type: Optional[str], server_grounded: bool) -> Optional[bool]:
@@ -667,6 +676,10 @@ class ChatService:
         report). When False the screen-scoped card is not built and a tool card for
         the SAME asset is dropped; a tool card for a different ticker still attaches.
         """
+        # A PORTFOLIO turn (v1): its restrictive policy — no tools, no web, no ANSWER FIRST,
+        # the descriptive boundary — and the acknowledgement the resolver's fail-closed gate
+        # waits for, so it runs BEFORE `_resolve_grounding`. None for every other chat.
+        portfolio_policy = portfolio_turn_policy(context_type, reference_id, user_id)
         # Screen-aware grounding (never raises; degrades to client context/None).
         grounding_meta: Dict[str, Any] = {}
         (context, _server_grounded, context_is_replayed, cache_safe,
@@ -771,6 +784,7 @@ class ChatService:
             reference_id=reference_id,
             report_grounded=report_grounded,
             report_persona_key=report_persona_key,
+            portfolio_boundary=portfolio_policy is not None,
             **self._web_prompt_flags(web_decision, web_turn, allowed=web_allowed),
             include_today_line=self._today_line_allowed(
                 include_today_line, is_deep_dive=is_deep_dive, context=context,
@@ -779,7 +793,10 @@ class ChatService:
                 reference_id=reference_id,
             ),
         )
-        system_instruction = self._build_system_instruction(session_type, stock_id, **instr_kwargs)
+        # A PORTFOLIO turn declares no tools (below), so its instruction claims none.
+        system_instruction = self._build_system_instruction(
+            session_type, stock_id, tools_granted=portfolio_policy is None, **instr_kwargs,
+        )
         # The instruction the answer was ACTUALLY written under (replaced by the tool-less one
         # on the fallback below) — the grounding audit's evidence.
         used_instruction = system_instruction
@@ -846,6 +863,10 @@ class ChatService:
             ).items()
             if name in allowed
         }
+        if portfolio_policy is not None:
+            # No tools on a PORTFOLIO turn (v1): the same call with nothing declared, so the
+            # model answers from the holdings block alone.
+            tools, handlers = [], {}
         # Did web results actually reach the answer? Only a SUCCESSFUL tool round counts — the
         # plain-text fallback below never saw them, even when the search itself ran.
         web_used = False
@@ -909,7 +930,8 @@ class ChatService:
             # Graceful fallback — plain text, no tools, no widget. The answer to a stock
             # question with no live data is materially less than what was charged for; the
             # stream path already refunds its degraded shapes, this path did not even say so.
-            degraded = "no_tools"
+            # A PORTFOLIO turn had no tools to lose: the fallback is the same answer, not less.
+            degraded = "no_tools" if portfolio_policy is None else None
             # Rebuilt WITHOUT tool claims: the fallback has no tools, and a prompt that
             # says "you have explain_price_move" to a model with nothing attached is an
             # invitation to supply the tool's output from memory.
@@ -1082,6 +1104,8 @@ class ChatService:
 
         Returns ``{prompt, system_instruction, citations, widget}``.
         """
+        # A PORTFOLIO turn's policy BEFORE the resolver (see generate_response).
+        portfolio_policy = portfolio_turn_policy(context_type, reference_id, user_id)
         # Screen-aware grounding (never raises).
         grounding_meta: Dict[str, Any] = {}
         (context, server_grounded, context_is_replayed, cache_safe,
@@ -1162,6 +1186,7 @@ class ChatService:
             reference_id=reference_id,
             report_grounded=report_grounded,
             report_persona_key=report_persona_key,
+            portfolio_boundary=portfolio_policy is not None,
             **web_flags,
             include_today_line=self._today_line_allowed(
                 include_today_line, is_deep_dive=is_deep_dive, context=context,
@@ -1170,7 +1195,11 @@ class ChatService:
                 reference_id=reference_id,
             ),
         )
-        system_instruction = self._build_system_instruction(session_type, stock_id, **instr_kwargs)
+        # A PORTFOLIO turn is streamed with no tools (the endpoint reads `portfolio`), so its
+        # instruction claims none.
+        system_instruction = self._build_system_instruction(
+            session_type, stock_id, tools_granted=portfolio_policy is None, **instr_kwargs,
+        )
         # The same instruction WITHOUT tool claims, for the calls on this turn that carry no
         # tools: the synthesis MERGE (`stream_text` over the specialists' answers). Telling a
         # tool-less model "call explain_price_move before answering" invites it to supply
@@ -1268,6 +1297,9 @@ class ChatService:
             # The report chat's mode voice in BOTH instructions above (None = neutral), for the
             # endpoint's guardrail log lines.
             "report_voice_key": voice_key,
+            # A PORTFOLIO turn (v1, `PortfolioTurnPolicy`): the endpoint declares no tools,
+            # routes no specialist lens and serves the closed follow-up chips.
+            "portfolio": portfolio_policy is not None,
             # Report chat's web search: the turn's `WebSearchTurn` (None = no web search this
             # turn) — the endpoint forces single mode, adds the tool and threads it to the
             # fallback — and whether the instruction above advertises the tool.
@@ -1816,6 +1848,8 @@ class ChatService:
         "JOURNEY_LESSON": "Investor Journey lesson",
         "BOOK": "Caydex study guide",
         "UPDATES_SCOPE": "Updates feed",
+        # No detail line, ever: never the portfolio's name or id (`_build_sources`).
+        "PORTFOLIO": PORTFOLIO_SOURCE_LABEL,
     }
     # context_types whose reference_id is a user-readable ticker (vs. a slug/order id).
     _TICKER_CONTEXTS = {"TICKER_REPORT", "STOCK", "ETF", "CRYPTO", "INDEX", "COMMODITY"}
@@ -1923,6 +1957,10 @@ class ChatService:
         best-effort (`[]` on any failure is a supported outcome and degrades to no chips),
         and the identity guard is the system instruction, which does not change with the
         model."""
+        if is_portfolio_context(context_type):
+            # A PORTFOLIO answer's chips come from a CLOSED server list, never the model: a
+            # generated chip is one tap from a what-if the portfolio boundary refuses.
+            return portfolio_followup_chips(user_message)
         try:
             # `context_type` and `reference_id` were accepted here and read by NOTHING, so
             # `asset_type` fell to its "STOCK" default on every call: the chips under a Bitcoin
@@ -4521,7 +4559,12 @@ class ChatService:
         web_search_none: bool = False,
         web_search_asked: bool = False,
         web_merge: bool = False,
+        portfolio_boundary: bool = False,
     ) -> str:
+        # `portfolio_boundary`: a PORTFOLIO chat (`portfolio_chat_context.portfolio_turn_policy`)
+        # — adds the trusted `PORTFOLIO_DESCRIPTIVE_BOUNDARY` ahead of the fence and turns
+        # ANSWER FIRST off for this build (v1: describe the holdings, never assess them).
+        #
         # `include_today_line`: the date line (`_today_line`) — on by default, on every build
         # (tool-less, fallback and continuation included); off only for an answer that is
         # stored and replayed (the starter warm, a cacheable deep dive — `_today_line_allowed`).
@@ -4574,7 +4617,7 @@ class ChatService:
         # (and a report chat with no voice) is byte-identical to before.
         # ANSWER FIRST (2026-12-10) for this build: `CHAT_ANSWER_FIRST_ENABLED`, never on a deep
         # dive. Off, every text below is its `_PRE_ANSWER_FIRST` twin (`_policy`), byte for byte.
-        af = self._answer_first_on(is_deep_dive)
+        af = self._answer_first_on(is_deep_dive) and not portfolio_boundary
         # Whether this build names the analysts' estimates dataset (the line below); ANSWER
         # FIRST's future-figure sentence points at it only then.
         estimates_named = FINANCIALS_TOOL in allowed and analyst_estimates_available()
@@ -4832,6 +4875,11 @@ class ChatService:
         # untrusted span so it still steers. See `_REPORT_GROUNDING_RULE`.
         if client_context and report_grounded:
             base += self._policy("_REPORT_GROUNDING_RULE", af)
+        # A PORTFOLIO chat's trusted boundary — the same position and the same bargain as the
+        # report rule, and rendered whether or not the holdings block arrived (earlier answers
+        # in the history may still carry holdings).
+        if portfolio_boundary:
+            base += PORTFOLIO_DESCRIPTIVE_BOUNDARY
         # The web search — same position and the same bargain as the report rule, and rendered
         # whether or not the report resolved (a web turn with no report block still needs the
         # attribution, no-URL, Caydex-figure-only and no-market-data lines). At most one line.

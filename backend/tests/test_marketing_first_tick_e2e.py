@@ -3587,7 +3587,7 @@ def test_news_v27_a_money_map_day_builds_up_panel_by_panel_through_the_real_app(
     run = world._run_row()
     assert "build_up_bars" in run["metadata"]["worker_capabilities"]
     out, posts, md = _prod_check(world, run, wire, ffmpeg, kind="build_up", expect=_PROD_BUILD_UP)
-    assert out["series"] == "money_map" and out["template_version"] == "news-v30"
+    assert out["series"] == "money_map" and out["template_version"] == "news-v31"
     assert all(rb["build_up"] == out["video_build_up"] for rid, rb in wire["readbacks"] if rid == str(run["id"]))
     _mm_build_up_check(world, run, out, md, ffmpeg, loss=loss)
     assert {("facebook", "video"), ("linkedin", "video")} <= {(p["platform"], p["format"]) for p in posts}

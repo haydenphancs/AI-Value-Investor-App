@@ -2814,3 +2814,111 @@ def test_the_money_map_soft_line_keeps_the_animated_word_budget():
     """Review 2026-12-10: money_map_anim.MM_ANIM_NARRATION_WORDS was measured with the 6-word download line spoken
     after the narration; the Money Map's B-week line must not be longer."""
     assert len(pc.END_CARD_SOFT_VOICE["money_map"].split()) <= len(pc.DOWNLOAD_LINE.split()) == 6
+
+
+# ── news-v31: the story captions' suffix (owner 2026-12-11; captions only) ───────────────────────────────────────────
+
+STORY = pc.CAPTION_STYLE_STORY
+STORY_CATEGORIES = tuple(pc._SERIES_TAGS)
+
+
+def test_news_v31_the_story_disclaimer_is_the_short_dated_line_and_only_in_captions():
+    assert pc.caption_disclaimer_text(DATE, STORY) == "Not investment advice. Sep 23, 2026"
+    assert pc.caption_disclaimer_text(DATE) == pc.disclaimer_text(DATE)            # v1 unchanged
+    # the video end card, the disclaimer card and the picture footer keep the long sentence (captions only)
+    assert pc.END_CARD_NOTE == pc.DISCLAIMER_SENTENCE == (
+        "Educational, impersonal information — not investment advice.")
+    assert pc.CAPTION_DISCLAIMER_SENTENCE not in pc.disclaimer_card(DATE, pc.AUTHORSHIP_TEMPLATE)
+    for bad in ("Story", "", None, 1):
+        with pytest.raises(ValueError):
+            pc.caption_disclaimer_text(DATE, bad)
+    from datetime import datetime
+    with pytest.raises(ValueError):
+        pc.caption_disclaimer_text(datetime(2026, 9, 23), STORY)
+
+
+def test_news_v31_series_tags_are_closed_curated_and_counted_per_platform():
+    assert pc._STORY_TAGS_PER_PLATFORM == {"tiktok": 5, "instagram": 5, "youtube_description": 3, "linkedin": 3,
+                                           "facebook": 2, "x": 1, "threads": 1, "bluesky": 1}
+    assert set(STORY_CATEGORIES) == {f"news:{s}" for s in (
+        "ceo_buys", "insider_buys", "insider_spotlight", "thirteen_f", "thirteen_f_spotlight", "congress_count",
+        "earnings", "money_map", "theme_explainer", "company_stakes")}
+    assert pc._SERIES_TAGS["news:thirteen_f"][0] == "#13f" and pc._SERIES_TAGS["news:ceo_buys"][1] == "#form4"
+    for cat in STORY_CATEGORIES:
+        for field in pc.CAPTION_FIELDS:
+            tags = pc.hashtags_for(field, cat, STORY)
+            assert tags == list(pc._SERIES_TAGS[cat][:pc._STORY_TAGS_PER_PLATFORM.get(field, 0)])
+            assert all(pc.hashtag_problem(t) is None for t in tags)
+            # never a person, a ticker or cashtag, a Congress narrowing or a call to trade
+            # (the scan refuses every "#" in model text, so the tag's WORD is what it reads)
+            assert not any(scan_text("tags", t[1:]) for t in tags), (cat, field)
+    assert pc.hashtags_for("youtube_title", "news:earnings", STORY) == []
+    # a lesson category (no `_SERIES_TAGS` row) keeps the v1 tags in either style
+    for cat in CATEGORIES:
+        for field in pc.CAPTION_FIELDS:
+            assert pc.hashtags_for(field, cat, STORY) == pc.hashtags_for(field, cat)
+
+
+@pytest.mark.parametrize("tag", sorted(pc.HASHTAG_DENYLIST))
+def test_news_v31_every_denylisted_tag_is_refused(tag):
+    assert pc.hashtag_problem(tag) == "denylisted"
+    assert all(tag not in tags for tags in pc._SERIES_TAGS.values())
+
+
+@pytest.mark.parametrize("tag, ok", [
+    ("#13f", True), ("#form4", True), ("#ab", True), ("#" + "a" * 30, True),
+    ("#a", False), ("#" + "a" * 31, False), ("#Form4", False), ("13f", False), ("#13-f", False),
+    ("#form_4", False), ("#form4 ", False), ("$AAPL", False), ("", False), (None, False), ("#ü", False),
+])
+def test_news_v31_the_hashtag_shape(tag, ok):
+    assert (pc.hashtag_problem(tag) is None) is ok
+
+
+@pytest.mark.parametrize("platform", pc.PLATFORMS)
+@pytest.mark.parametrize("state", STATES)
+@pytest.mark.parametrize("allow_x_url", [False, True])
+def test_news_v31_story_suffix_order_cta_then_tags_then_the_disclaimer_last(platform, state, allow_x_url):
+    field = _field(platform)
+    bodies = {"youtube_title": "Title", field: "Body line."}
+    post = pc.compose(platform, bodies, category="news:thirteen_f", run_date=DATE, allow_x_url=allow_x_url,
+                      store_state=state, authorship=pc.AUTHORSHIP_TEMPLATE, style=STORY)
+    blocks = post.caption.split("\n\n")
+    assert blocks[0] == "Body line." and blocks[-1] == "Not investment advice. Sep 23, 2026"
+    tags = pc.hashtags_for(field, "news:thirteen_f", STORY)
+    cta = pc.cta_for(field, allow_x_url=allow_x_url, store_state=state, style=STORY)
+    assert blocks[1:-1] == [b for b in (cta, " ".join(tags)) if b]
+    assert pc.check_composed(post, DATE, pc.AUTHORSHIP_TEMPLATE, style=STORY) == []
+    # read as a v1 caption, it does not end with its disclaimer: a story caption is never passed as a v1 one
+    assert {v.code for v in pc.check_composed(post, DATE, pc.AUTHORSHIP_TEMPLATE)} == {"disclaimer_missing"}
+    # the one "download" the copy rules allow is the code-owned store line, and only while live
+    if state == pc.STORE_LIVE and field != "youtube_description":
+        assert cta.startswith(pc.DOWNLOAD_LINE)
+        if field in ("tiktok", "instagram"):
+            assert cta == f"{pc.DOWNLOAD_LINE} Link in bio."
+        elif field == "x":
+            assert (pc.go_link("x") in cta) is allow_x_url
+        else:
+            assert pc.carries_go_link(platform, post.caption)
+    else:
+        assert cta == pc.cta_for(field, allow_x_url=allow_x_url, store_state=state)
+
+
+def test_news_v31_the_story_suffix_is_shorter_than_v1_on_the_tight_outlets():
+    for field in ("x", "bluesky", "threads"):
+        story = pc.body_budget(field, "news:ceo_buys", DATE, store_state=pc.STORE_LIVE,
+                               authorship=pc.AUTHORSHIP_TEMPLATE, style=STORY)
+        v1 = pc.body_budget(field, "news:ceo_buys", DATE, store_state=pc.STORE_LIVE,
+                            authorship=pc.AUTHORSHIP_TEMPLATE)
+        assert story >= v1, field
+
+
+@pytest.mark.parametrize("platform", pc.EXTRA_VIDEO_FIELDS)
+def test_news_v31_the_extra_video_caption_keeps_a_story_caption_as_is(platform):
+    post = pc.compose(platform, {platform: "Body line."}, category="news:earnings", run_date=DATE,
+                      store_state=pc.STORE_LIVE, authorship=pc.AUTHORSHIP_TEMPLATE, style=STORY)
+    assert pc.extra_video_caption(platform, post.caption, DATE, pc.AUTHORSHIP_TEMPLATE) == post.caption
+    v1 = pc.compose(platform, {platform: "Body line."}, category="news:earnings", run_date=DATE,
+                    store_state=pc.STORE_LIVE, authorship=pc.AUTHORSHIP_TEMPLATE)
+    assert pc.extra_video_caption(platform, v1.caption, DATE, pc.AUTHORSHIP_TEMPLATE) == v1.caption
+    with pytest.raises(ValueError):            # another day's story caption is not this day's
+        pc.extra_video_caption(platform, post.caption, date(2026, 9, 24), pc.AUTHORSHIP_TEMPLATE)

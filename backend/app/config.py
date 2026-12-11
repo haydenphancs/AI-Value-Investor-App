@@ -1857,6 +1857,14 @@ class Settings(BaseSettings):
     # removes a prefix from a day already built (reject that bundle in review). Fail-closed: False = every caption
     # byte for byte the unprefixed composition. Web only (the worker never composes captions).
     MARKETING_FIRST_LINE_PREFIX: bool = False
+    # STORY CAPTIONS (owner 2026-12-11, news-v31): a template caption becomes an icon + a hook (headline or question,
+    # rotated A/B/C per series and day) + one context line + the caveat, with the per-row figures the picture already
+    # draws left to the picture; the caption suffix becomes CTA → series hashtags → "Not investment advice. <date>".
+    # Captions ONLY — never the picture, video, narration, end card, image footer or YouTube title. Exact True only,
+    # read ONCE per template build beside MARKETING_FIRST_LINE_PREFIX and FROZEN into the accepted output
+    # (`story_captions`): create_posts re-composes from the frozen value. False = every caption byte for byte news-v30.
+    # Web only. Turn on in the morning ET, after reading `scripts/marketing_news_preview.py --caption-style story`.
+    MARKETING_STORY_CAPTIONS: bool = False
     # ── Per-post ART (owner decisions 2026-11-15: "Google draws, Claude checks"; "Picture and video cover";
     # main lane "Video cover now, pictures later"). A single-company template post may get ONE new 16:9 picture
     # in the Money Moves art style (app/services/money_moves_art_style.py, imported read-only — Money Moves itself

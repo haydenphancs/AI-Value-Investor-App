@@ -109,6 +109,7 @@ from __future__ import annotations
 
 import contextvars
 import copy
+import hashlib
 import json
 import logging
 import math
@@ -464,7 +465,17 @@ logger = logging.getLogger(__name__)
 #: more rows (the theme's 6, a 13F's 5, every stake) and a Congress Count may hold up to five companies. No lexicon
 #: string changes. A news-v29 day not yet through create_posts when this web deploys is skipped `template_changed` —
 #: deploy the web outside a lane's build-to-posts window.
-TEMPLATE_VERSION = "news-v30"
+#: news-v31 (owner 2026-12-11, "Currently, our caption are very boring ... tell an interesting and catchy story"):
+#: STORY CAPTIONS behind MARKETING_STORY_CAPTIONS (frozen per build as STORY_CAPTIONS_KEY, like the first-line prefix).
+#: Captions ONLY ("don't touch the video and image"): a story caption opens on a series icon (💼 🐋 🏛️ 🧾 💰 🔭 🧩;
+#: 🚨 BREAKING-only), then a hook — a headline or a question — rotated A/B/C by `story_style` (sha256 of series + run
+#: date, recorded as CAPTION_STYLE_KEY), one context line, the honest caveat and (style A) a closing question; the
+#: per-row figures the picture already draws leave the picture outlets except the rows a "+N more" or required
+#: caveat keeps. post_copy writes the story suffix (CTA → series hashtags → "Not investment advice. <date>").
+#: Switch off: every caption byte for byte news-v30. The lexicon gains the `story.*` entries; nothing else moves.
+#: A news-v30 day not yet through create_posts when this web deploys is skipped `template_changed` — deploy the web
+#: outside a lane's build-to-posts window.
+TEMPLATE_VERSION = "news-v31"
 AUTHORSHIP = post_copy.AUTHORSHIP_TEMPLATE
 NEWS_SCRIPT_LINES = 4
 HOOK_WORDS: Tuple[int, int] = (5, 14)
@@ -754,6 +765,15 @@ FIRST_LINE_PREFIXES: Dict[str, str] = {
     "insider.alert": "\U0001F6A8 Insider purchase alert:",
     "thirteen_f.filing": "\U0001F40B 13F filing:",
     "earnings.breaking": "\U0001F6A8 BREAKING:",
+    # news-v31 (story captions, owner 2026-12-11 "Full set (Recommended)"): one topic icon per series, written only
+    # by a story build (`STORY_PREFIX_IDS_BY_SERIES`). The Congress icon is the one two-code-point prefix (U+1F3DB
+    # and VS16, its emoji presentation): `compliance.clean` keeps VS16, and X weighs the pair 4.
+    "insider.purchases": "\U0001F4BC Insider purchases:",
+    "congress.disclosures": "\U0001F3DB\uFE0F Congress disclosures:",
+    "earnings.filed": "\U0001F9FE Earnings:",
+    "money_map.map": "\U0001F4B0 Money Map:",
+    "theme.theme": "\U0001F52D Theme:",
+    "stakes.stakes": "\U0001F9E9 Company stakes:",
 }
 #: series → the prefix ids it may carry, in preference order (the first that applies is used; a BREAKING id applies
 #: only while `_breaking_fresh`). A series not listed carries none.
@@ -764,6 +784,29 @@ PREFIX_IDS_BY_SERIES: Dict[str, Tuple[str, ...]] = {
     "earnings": ("earnings.breaking",),
     "thirteen_f_spotlight": ("thirteen_f.filing",),
 }
+#: news-v31: a STORY build's prefix ids per series (the topic icons; "\U0001F6A8 BREAKING:" exactly as before, fresh
+#: only — the weekly Form 4 roundups' alert becomes "\U0001F4BC Insider purchases:", so the siren says BREAKING alone).
+#: Read in place of PREFIX_IDS_BY_SERIES while the output's frozen `story_captions` is True, whatever
+#: MARKETING_FIRST_LINE_PREFIX says: the icon is part of the story caption.
+STORY_PREFIX_IDS_BY_SERIES: Dict[str, Tuple[str, ...]] = {
+    "insider_spotlight": ("insider.breaking", "insider.purchases"),
+    "ceo_buys": ("insider.purchases",),
+    "insider_buys": ("insider.purchases",),
+    "earnings": ("earnings.breaking", "earnings.filed"),
+    "thirteen_f": ("thirteen_f.filing",),
+    "thirteen_f_spotlight": ("thirteen_f.filing",),
+    "congress_count": ("congress.disclosures",),
+    "money_map": ("money_map.map",),
+    "theme_explainer": ("theme.theme",),
+    "company_stakes": ("stakes.stakes",),
+}
+#: news-v31: the frozen story-caption switch (MARKETING_STORY_CAPTIONS as the build read it; present only when True,
+#: so a build with it off is byte for byte news-v30's output but for TEMPLATE_VERSION) and the style the caption was
+#: written in ("A" headline + closing question, "B" question hook, "C" headline) — compared by `revalidate`, read back
+#: to compare reach per style.
+STORY_CAPTIONS_KEY = "story_captions"
+CAPTION_STYLE_KEY = "caption_style"
+STORY_STYLES: Tuple[str, ...] = ("A", "B", "C")
 #: The ids that say BREAKING: allowed only when the source is fresh (`_breaking_fresh`) — and so never without the
 #: record (`validate_package` without it refuses them: stricter, never looser).
 BREAKING_PREFIX_IDS: FrozenSet[str] = frozenset({"insider.breaking", "earnings.breaking"})
@@ -1939,6 +1982,32 @@ LEXICON: Dict[str, str] = {
     "cg.bu.row": "{co_sp}: {n} members disclosed purchases.",
     "ins.bu.hook": "At least {n} {roles_sp} disclosed buying stock.",
     "ins.bu.row": "{co_sp}: {amt}.",
+    # news-v31 (story captions, owner 2026-12-11 — "i need it to tell an interesting and catchy story", "no need to
+    # write a long caption and we don't need to repeat the information that already shown on the video or image",
+    # "some question hook some catchy title"): a QUESTION hook per family (style "B"), never about a named stock's
+    # value, price or future, never "expect" / "should" / "will"; a closing question about method (style "A"); one
+    # line of context the picture cannot show. Captions only: never a card, narration, picture or YouTube title.
+    "story.q.form4": "What do you read first in a Form 4 filing?",
+    "story.q.f13": "Which holdings changed in this latest 13F?",
+    "story.q.congress": "Which companies drew disclosed purchases by members of Congress?",
+    "story.q.earnings": "How did these results compare with what analysts estimated?",
+    "story.q.mm": "Do you know how {co} makes money?",
+    "story.q.theme": "Which companies make up this theme?",
+    "story.q.stakes": "Which public companies did this company disclose stakes in?",
+    "story.close.form4": "Which detail of a Form 4 do you read first: who filed, the trade dates or the amount?",
+    "story.close.f13": "What do you look at first in a 13F: new holdings, or changes in share counts?",
+    "story.close.congress": "Which of these companies surprised you?",
+    "story.close.earnings": "Which line do you check first: revenue or EPS?",
+    "story.close.mm": "Which part of this revenue breakdown surprised you?",
+    "story.close.theme": "Which company in this group surprised you?",
+    "story.close.stakes": "Which of these stakes surprised you?",
+    "story.ctx.form4": "Code P on a Form 4 marks a purchase, not a stock grant or an option exercise.",
+    "story.ctx.congress": "The STOCK Act requires members of Congress to disclose their stock transactions.",
+    "story.ctx.mm": "Revenue is what customers paid; net income is what was left after every cost.",
+    "story.mm.lead.line": "Most of {co_s} fiscal {fy} revenue came from one revenue line: {lead}.",
+    "story.mm.lead.line.of": "Most of the fiscal {fy} revenue of {co} came from one revenue line: {lead}.",
+    "story.mm.lead.region": "Most of {co_s} fiscal {fy} revenue came from one region: {lead}.",
+    "story.mm.lead.region.of": "Most of the fiscal {fy} revenue of {co} came from one region: {lead}.",
 }
 
 
@@ -2642,6 +2711,10 @@ class _Parts:
     #: the source_ref and the frozen `mm_anim_input`) — a Money Map only; None for every other series. Composed into
     #: `video_mm_anim` only when the build passes `mm_anim` and the static build-up block exists (`_compose_once`).
     mm_anim_args: Optional[Dict[str, Any]] = None
+    #: news-v31 (story captions, owner 2026-12-11): slots a builder offers the story caption (`_story_parts`) — the
+    #: Money Map's {"co", "fy"} and, when one named part is over half of revenue, {"lead", "lead_kind": "line" |
+    #: "region"}. Empty for every other series. Never part of the composed output.
+    story: Dict[str, str] = field(default_factory=dict)
 
 
 def _row_chip(symbol: str) -> Dict[str, str]:
@@ -4637,7 +4710,21 @@ def _money_map_parts(rec: rules.MoneyMap, run_date: date) -> _Parts:
                   video_headlines=heads, video_paragraphs=paras,
                   youtube_titles=[_t("mm.yt", co=co, fy=fy), _t("mm.yt.short", co=co)],
                   persons=[], names={sym: co}, footer_when=_t("foot.fiscal", fy=fy),
-                  alt_paragraphs_pre_v23=alt_pre_v23, build_up=build_up, mm_anim_args=mm_anim_args)
+                  alt_paragraphs_pre_v23=alt_pre_v23, build_up=build_up, mm_anim_args=mm_anim_args,
+                  story=_money_map_story(co, fy, segs, rev, said(segs[0].name), by_region,
+                                         revenue_basis=denom == rev))
+
+
+def _money_map_story(co: str, fy: str, segs: Sequence[rules.Segment], rev: Decimal, lead_said: str,
+                     by_region: bool, revenue_basis: bool) -> Dict[str, str]:
+    """news-v31: the Money Map's story-caption slots — the company and fiscal year, and the largest named part only
+    while the picture draws shares OF REVENUE (`revenue_basis`) and that part is MORE than half of it (the story's
+    "most of … came from one …" is then true of the record and of the picture; review 2026-12-11: on the segments'
+    own-total basis a "most of revenue" line could contradict the card's "44% of combined sales")."""
+    out = {"co": co, "fy": fy}
+    if revenue_basis and segs and _dec(segs[0].value_usd) * 2 > rev:
+        out.update(lead=lead_said, lead_kind="region" if by_region else "line")
+    return out
 
 
 # ── drop 2b: shared helpers ───────────────────────────────────────────────────
@@ -6803,13 +6890,19 @@ def _breaking_fresh(record: Any, run_date: date) -> bool:
     return False
 
 
-def _chosen_prefix(spec: SeriesSpec, record: Any, run_date: date, on: bool) -> Optional[str]:
+def _prefix_table(story: bool) -> Dict[str, Tuple[str, ...]]:
+    """The series → prefix ids table of a build: the story build's topic icons (news-v31), else news-v22's."""
+    return STORY_PREFIX_IDS_BY_SERIES if story else PREFIX_IDS_BY_SERIES
+
+
+def _chosen_prefix(spec: SeriesSpec, record: Any, run_date: date, on: bool, story: bool = False) -> Optional[str]:
     """The first-line prefix this composition writes, or None: none while the switch is off or for a series that
     lists none; else the series' first id that applies — a BREAKING id only while `_breaking_fresh` (an insider
-    spotlight then falls to its alert; earnings to no prefix at all)."""
-    if not on:
+    spotlight then falls to its alert; earnings to no prefix at all). A STORY build (news-v31) always writes its
+    series' topic icon (`STORY_PREFIX_IDS_BY_SERIES`), the BREAKING one only while fresh."""
+    if not (on or story):
         return None
-    for pid in PREFIX_IDS_BY_SERIES.get(spec.series, ()):
+    for pid in _prefix_table(story).get(spec.series, ()):
         if pid in BREAKING_PREFIX_IDS and not _breaking_fresh(record, run_date):
             continue
         return FIRST_LINE_PREFIXES[pid]
@@ -6828,8 +6921,169 @@ PICTURE_OUTLETS: Tuple[str, ...] = ("bluesky", "facebook", "linkedin", "threads"
 TEXT_PLAN_OUTLETS: Tuple[str, ...] = ("x", "bluesky")
 
 
+# ── news-v31: story captions (owner 2026-12-11) ───────────────────────────────
+
+#: The family of each series' story lines (`story.q.*`, `story.close.*`, `story.ctx.*`).
+_STORY_FAMILY: Dict[str, str] = {
+    "ceo_buys": "form4", "insider_buys": "form4", "insider_spotlight": "form4", "thirteen_f": "f13",
+    "thirteen_f_spotlight": "f13", "congress_count": "congress", "earnings": "earnings", "money_map": "mm",
+    "theme_explainer": "theme", "company_stakes": "stakes",
+}
+#: The long caption fields a story rewrites (X, Bluesky and Threads keep their plan: the headline and the rows a
+#: picture's "+N more" promises — a text post owes its reader the facts, and their budgets hold little else).
+_STORY_FIELDS: Tuple[str, ...] = ("facebook", "linkedin", "instagram", "youtube_description", "tiktok")
+_STORY_VIDEO_FIELDS: FrozenSet[str] = frozenset({"instagram", "youtube_description", "tiktok"})
+#: A caption ROW: a company's own figures ("Contoso (ZQCT): …") or any paragraph stating a dollar figure — what the
+#: picture or the video already shows, so a story caption leaves it out unless a "+N more" promise needs it.
+#: A story keeps its context line only beside a caveat of at most this many words (a long caveat is the context).
+_STORY_CTX_MAX_WORDS = 30
+_STORY_ROW_RE = re.compile(r"[^\n:]{1,80} \([A-Z0-9][A-Z0-9.\-]{0,9}\): ")
+
+
+def story_style(series: str, run_date: date) -> str:
+    """The style of a story caption ("A" headline + closing question, "B" question hook, "C" headline) — rotated by
+    series and day, deterministically across processes (sha256, never `hash()`): the owner's "some question hook some
+    catchy title" (2026-12-11), measured per style afterwards."""
+    digest = hashlib.sha256(f"{series}|{run_date.isoformat()}".encode("utf-8")).digest()
+    return STORY_STYLES[digest[0] % len(STORY_STYLES)]
+
+
+def _story_row(p: str) -> bool:
+    return bool(_money_tokens(p)) or _STORY_ROW_RE.match(p) is not None
+
+
+def _story_fact(parts: _Parts, spec: SeriesSpec) -> str:
+    """The story's FACT line: one of the series' own caption headlines (already within every rule), the one that
+    states the post's news without restating the picture's figures — or, for a Money Map whose largest named part is
+    over half of revenue, the "most of … came from one …" line built from the record."""
+    heads = list(parts.image_headlines)
+    series = spec.series
+    if series == "money_map" and parts.story.get("lead"):
+        kind = parts.story["lead_kind"]
+        pos = possessive(parts.story["co"])
+        if pos is not None:
+            return _t(f"story.mm.lead.{kind}", co_s=pos, fy=parts.story["fy"], lead=parts.story["lead"])
+        return _t(f"story.mm.lead.{kind}.of", co=parts.story["co"], fy=parts.story["fy"], lead=parts.story["lead"])
+    if series in ("ceo_buys", "insider_buys", "insider_spotlight"):
+        return heads[1] if len(heads) > 1 else heads[0]
+    if series == "earnings":
+        return next((h for h in heads if ";" not in h), heads[-1])
+    if series in ("congress_count", "theme_explainer"):
+        return heads[0]
+    return heads[-1]
+
+
+def _story_promise(parts: _Parts, f: str, paras: Sequence[str]) -> List[str]:
+    """The rows field `f` must still carry — the picture's "+N more … in the caption" (the shortest plan the series
+    offers, `field_fallbacks`' last), the video cover's (`video_promise`) and a list a rule requires
+    (`required_fields`: the earnings rows) — in the order the caption lists them."""
+    need: set = set(parts.video_promise)
+    if f not in _STORY_VIDEO_FIELDS:
+        fallbacks = parts.field_fallbacks.get(f) or parts.field_fallbacks.get("facebook") or []
+        if fallbacks:
+            last, keep = fallbacks[-1]
+            need |= set(last[:keep])
+    if f == "tiktok":
+        own = parts.field_paragraphs.get("tiktok", [])
+        need |= set(own[:parts.field_required.get("tiktok", 0)])
+    if f in parts.required_fields:
+        need |= set(paras[:parts.required_paragraphs])
+    order = list(dict.fromkeys([*paras, *parts.text_paragraphs, *parts.field_paragraphs.get(f, []),
+                                *parts.video_promise]))
+    return [p for p in order if p in need]
+
+
+def _story_notes(parts: _Parts, spec: SeriesSpec) -> List[str]:
+    """The series' own explainer and caveat paragraphs (never a row, never its old closing question): the notes of
+    its shortest picture plan where it has one, else every non-row picture paragraph. Earnings: the estimate-basis
+    caveat first (a rule: the basis is always said)."""
+    fallbacks = parts.field_fallbacks.get("facebook") or []
+    if fallbacks:
+        last, keep = fallbacks[-1]
+        notes = list(last[keep:])
+    else:
+        notes = [p for p in parts.image_paragraphs if not _story_row(p)]
+    notes = [p for p in notes if not p.rstrip().endswith("?") and not _story_row(p)]
+    if spec.series == "earnings":
+        notes.sort(key=lambda p: 0 if "basis" in p else 1)
+    elif _STORY_FAMILY[spec.series] == "f13":
+        # the 13F's honest caveat first: what a 13F is and that it does not show when shares changed hands
+        notes.sort(key=lambda p: 0 if p.startswith("A 13F") else 1)
+    return notes
+
+
+def _story_parts(parts: _Parts, spec: SeriesSpec, run_date: date, prefix: Optional[str]
+                 ) -> Tuple[_Parts, str, Dict[str, List[str]]]:
+    """news-v31: `parts` rewritten as a STORY caption, its style and each field's headlines. A story caption is a hook
+    (the fact line, or — style "B" — a question with the fact line under it), at most one line of context the
+    picture cannot show, the series' own caveat, and — style "A" — a closing question; it no longer lists the rows the
+    picture or the video draws, except those a "+N more" promise or a rule requires. X, Bluesky and Threads keep
+    their plan (the fact line first). The old headlines stay behind the new ones, so an outlet the story cannot fit
+    is written as before rather than dropped. The YouTube title, cards, narration and pictures are untouched."""
+    family = _STORY_FAMILY[spec.series]
+    style = story_style(spec.series, run_date)
+    if style == "B" and prefix is not None and prefix in {FIRST_LINE_PREFIXES[i] for i in BREAKING_PREFIX_IDS}:
+        style = "A"          # BREAKING opens on the news itself, never on a question
+    question = (_t("story.q.mm", co=parts.story["co"]) if family == "mm" and parts.story.get("co")
+                else None if family == "mm" else _t(f"story.q.{family}"))
+    if style == "B" and question is None:
+        style = "A"
+    fact = _story_fact(parts, spec)
+    fact_heads = list(dict.fromkeys([fact, *parts.image_headlines]))
+    ctx_key = f"story.ctx.{family}"
+    ctx = [_t(ctx_key)] if ctx_key in LEXICON else []
+    all_notes = _story_notes(parts, spec)
+    closer = [_t(f"story.close.{family}")] if style == "A" else []
+    lead = [fact] if style == "B" else []
+    field_paragraphs = dict(parts.field_paragraphs)
+    field_required = dict(parts.field_required)
+    field_fallbacks = dict(parts.field_fallbacks)
+    # X, Bluesky and Threads carry no paragraph: an earnings post keeps v1's headline order there, so its
+    # estimate-basis headline ("…; an estimate's basis can differ …") is still said (review 2026-12-11)
+    tight_heads = list(parts.image_headlines) if spec.series == "earnings" else fact_heads
+    heads: Dict[str, List[str]] = {f: tight_heads for f in ("x", "bluesky", "threads")}
+    stated = dict(parts.stated_by_headline)
+    wide = 4 if parts.paragraph_limit is None else parts.paragraph_limit
+    for f in _STORY_FIELDS:
+        video = f in _STORY_VIDEO_FIELDS
+        paras = parts.video_paragraphs if video else parts.image_paragraphs
+        promise = _story_promise(parts, f, paras)
+        # short by design: the series' honest caveat (its first note) always; the context line only where the field
+        # carries no promised row and the caveat is short (`_STORY_CTX_MAX_WORDS`); earnings keeps two notes (its
+        # estimate-basis caveat and the report date)
+        if spec.series == "earnings":
+            tail = all_notes[:2] + closer
+        elif ctx and not promise and (not all_notes or len(all_notes[0].split()) <= _STORY_CTX_MAX_WORDS):
+            tail = ctx + all_notes[:1] + closer
+        else:
+            tail = all_notes[:1 if (ctx or promise) else 2] + closer
+        own = lead + promise + (tail[:1] if f == "tiktok" else tail)
+        field_paragraphs[f] = own
+        field_required[f] = len(lead) + len(promise)
+        # a story that cannot fit falls back to the field's old plans, and LAST to the field's own v1 plan — written
+        # as before, never dropped where the v1 caption fit
+        if f in parts.field_paragraphs:
+            v1_own = list(parts.field_paragraphs[f])
+            v1_need = parts.field_required.get(f, parts.required_paragraphs if f in parts.required_fields else 0)
+        else:
+            v1_own = list(paras[:1 if f == "tiktok" else wide])
+            # review 2026-12-11: the field's own "+N more" requirement first, exactly as v1's `fit` reads it
+            v1_need = parts.field_required.get(f, parts.required_paragraphs if f in parts.required_fields else 0)
+        field_fallbacks[f] = list(parts.field_fallbacks.get(f, [])) + [(v1_own, v1_need)]
+        base = parts.video_headlines if video else parts.image_headlines
+        own_heads = list(dict.fromkeys([fact, *base]))
+        heads[f] = ([question] if style == "B" else []) + own_heads
+        if lead:
+            for h in own_heads:
+                stated[h] = frozenset(stated.get(h, frozenset())) | {fact}
+    story = replace(parts, field_paragraphs=field_paragraphs, field_required=field_required,
+                                field_fallbacks=field_fallbacks, stated_by_headline=stated)
+    return story, style, heads
+
+
 def _caption_bodies(parts: _Parts, spec: SeriesSpec, run_date: date, store_state: str, allow_x_url: bool,
                     prefix: Optional[str] = None, pictured: FrozenSet[str] = frozenset(PICTURE_OUTLETS),
+                    style: str = post_copy.CAPTION_STYLE_V1, heads_of: Optional[Mapping[str, Sequence[str]]] = None,
                     ) -> Tuple[Dict[str, str], Dict[str, List[Dict[str, str]]], List[str]]:
     """A9: the body of every caption field, or the outlet dropped (`over_budget`). With a first-line `prefix` (news-v22)
     every field but the YouTube title tries it CONTENT FIRST: per headline (long → short → min), the prefixed form
@@ -6844,7 +7098,7 @@ def _caption_bodies(parts: _Parts, spec: SeriesSpec, run_date: date, store_state
     (`text_outlets`: the post is frozen as TEXT, never dropped). Threads not pictured tries every row first."""
     def budget(f: str) -> int:
         return post_copy.body_budget(f, spec.category, run_date, allow_x_url=allow_x_url,
-                                     store_state=store_state, authorship=AUTHORSHIP)
+                                     store_state=store_state, authorship=AUTHORSHIP, style=style)
 
     def firsts(f: str, h: str) -> List[str]:
         if prefix is None or f == "youtube_title":
@@ -6860,7 +7114,8 @@ def _caption_bodies(parts: _Parts, spec: SeriesSpec, run_date: date, store_state
         if f != "threads":
             return False
         composed = post_copy.compose(f, {f: body}, category=spec.category, run_date=run_date,
-                                     allow_x_url=allow_x_url, store_state=store_state, authorship=AUTHORSHIP)
+                                     allow_x_url=allow_x_url, store_state=store_state, authorship=AUTHORSHIP,
+                                     style=style)
         if len(composed.caption.encode("utf-8")) > THREADS_PICTURE_CAPTION_MAX_BYTES:
             return True
         if rows:
@@ -6914,6 +7169,9 @@ def _caption_bodies(parts: _Parts, spec: SeriesSpec, run_date: date, store_state
     for f, own in parts.field_paragraphs.items():
         if f in plan and f != "youtube_title":
             plan[f] = (plan[f][0], list(own), len(own))
+    for f, hs in (heads_of or {}).items():       # news-v31: a story's headlines per field
+        if f in plan and f != "youtube_title":
+            plan[f] = (list(hs), plan[f][1], plan[f][2])
     bodies: Dict[str, str] = {}
     dropped: Dict[str, List[Dict[str, str]]] = {}
     text_outlets: List[str] = []
@@ -7010,9 +7268,15 @@ FOOTER_SOURCE_OF_SERIES: Dict[str, str] = {
 def _compose_once(record: Any, spec: SeriesSpec, run_date: date, store_state: str, allow_x_url: bool,
                   suppressed: FrozenSet[str], *, prefix_on: bool = False, prefix: Optional[str] = None,
                   pictured: Tuple[str, ...] = PICTURE_OUTLETS,
-                  mm_anim: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+                  mm_anim: Optional[Mapping[str, Any]] = None, story: bool = False) -> Dict[str, Any]:
     builder = _BUILDERS[spec.series]
     parts = (builder(record, run_date, suppressed) if builder in _PERSON_BUILDERS else builder(record, run_date))
+    caption_parts, style, heads_of = parts, post_copy.CAPTION_STYLE_V1, None
+    story_keys: Dict[str, Any] = {}
+    if story:
+        caption_parts, story_style_, heads_of = _story_parts(parts, spec, run_date, prefix)
+        style = post_copy.CAPTION_STYLE_STORY
+        story_keys = {STORY_CAPTIONS_KEY: True, CAPTION_STYLE_KEY: story_style_}
     hook, lines = _pick_script(parts.hook, parts.lines)
     footer = post_copy.image_footer(run_date, AUTHORSHIP,
                                     source=parts.footer_source or FOOTER_SOURCE_OF_SERIES[spec.series],
@@ -7020,16 +7284,16 @@ def _compose_once(record: Any, spec: SeriesSpec, run_date: date, store_state: st
     image_spec = dict(parts.image_spec)
     image_spec["footer"] = footer
     logo_refs = _logo_refs(image_spec, parts.opening, parts.names)
-    bodies, dropped, text_outlets = _caption_bodies(parts, spec, run_date, store_state, allow_x_url, prefix,
-                                                    frozenset(pictured))
+    bodies, dropped, text_outlets = _caption_bodies(caption_parts, spec, run_date, store_state, allow_x_url, prefix,
+                                                    frozenset(pictured), style, heads_of)
     posts: Dict[str, Dict[str, Any]] = {}
     for platform in post_copy.PLATFORMS:
         fields_ = ("youtube_title", "youtube_description") if platform == "youtube" else (platform,)
         if platform in dropped or not all(f in bodies for f in fields_):
             continue
         post = post_copy.compose(platform, bodies, category=spec.category, run_date=run_date,
-                                 allow_x_url=allow_x_url, store_state=store_state, authorship=AUTHORSHIP)
-        problems = post_copy.check_composed(post, run_date, AUTHORSHIP)
+                                 allow_x_url=allow_x_url, store_state=store_state, authorship=AUTHORSHIP, style=style)
+        problems = post_copy.check_composed(post, run_date, AUTHORSHIP, style=style)
         if problems:
             dropped.setdefault(platform, []).extend(v.as_dict() for v in problems)
         else:
@@ -7097,6 +7361,8 @@ def _compose_once(record: Any, spec: SeriesSpec, run_date: date, store_state: st
         "text_outlets": text_outlets,
         "persons": list(parts.persons),
         "logo_refs": logo_refs,
+        # news-v31: the frozen story switch and the caption's style (absent: a story build was not asked for)
+        **story_keys,
     }
 
 
@@ -7150,7 +7416,8 @@ def normalize_mm_anim(mm_anim: Any) -> Optional[Dict[str, Any]]:
 
 def compose(record: Any, *, run_date: date, store_state: str, allow_x_url: bool,
             first_line_prefix: bool = False, picture_outlets: Optional[Any] = None,
-            mm_anim: Optional[Mapping[str, Any]] = None, cover_rows_v30: bool = False) -> Dict[str, Any]:
+            mm_anim: Optional[Mapping[str, Any]] = None, cover_rows_v30: bool = False,
+            story_captions: bool = False) -> Dict[str, Any]:
     """The accepted-output dict of one record (script_service adds `logos` and the frozen formats).
     Deterministic and pure. Raises `NewsTemplateRefused(code)` when the record cannot be rendered
     within every rule; a `ValueError` / `TypeError` for a caller bug (a datetime, a non-bool
@@ -7176,10 +7443,13 @@ def compose(record: Any, *, run_date: date, store_state: str, allow_x_url: bool,
         raise TypeError("first_line_prefix must be a bool")
     if not isinstance(cover_rows_v30, bool):
         raise TypeError("cover_rows_v30 must be a bool")
+    if not isinstance(story_captions, bool):
+        raise TypeError("story_captions must be a bool")
     token = _COVER_ROWS_V30.set(cover_rows_v30)
     try:
         out = _compose_checked(record, run_date=run_date, store_state=store_state, allow_x_url=allow_x_url,
-                               first_line_prefix=first_line_prefix, picture_outlets=picture_outlets, mm_anim=mm_anim)
+                               first_line_prefix=first_line_prefix, picture_outlets=picture_outlets, mm_anim=mm_anim,
+                               story=story_captions)
     finally:
         _COVER_ROWS_V30.reset(token)
     if cover_rows_v30:
@@ -7188,7 +7458,8 @@ def compose(record: Any, *, run_date: date, store_state: str, allow_x_url: bool,
 
 
 def _compose_checked(record: Any, *, run_date: date, store_state: str, allow_x_url: bool, first_line_prefix: bool,
-                     picture_outlets: Optional[Any], mm_anim: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+                     picture_outlets: Optional[Any], mm_anim: Optional[Mapping[str, Any]],
+                     story: bool = False) -> Dict[str, Any]:
     """`compose`'s body, under its `cover_rows_v30` (the ContextVar)."""
     pictured = normalize_picture_outlets(picture_outlets)
     anim_input = normalize_mm_anim(mm_anim)
@@ -7199,8 +7470,8 @@ def _compose_checked(record: Any, *, run_date: date, store_state: str, allow_x_u
     if spec is None:
         raise NewsTemplateRefused("record_invalid", f"series {getattr(record, 'series', None)!r} is not shipped")
     suppressed: FrozenSet[str] = frozenset()
-    prefix = _chosen_prefix(spec, record, run_date, first_line_prefix)
-    pfx = dict(prefix_on=first_line_prefix, prefix=prefix, pictured=pictured, mm_anim=anim_input)
+    prefix = _chosen_prefix(spec, record, run_date, first_line_prefix, story)
+    pfx = dict(prefix_on=first_line_prefix, prefix=prefix, pictured=pictured, mm_anim=anim_input, story=story)
     out = _compose_once(record, spec, run_date, store_state, allow_x_url, suppressed, **pfx)
     # A person whose name collides with restricted text (a surname that is also a template word)
     # is rendered role-only — the one placement fix that never guesses. Bounded by the people a record can carry
@@ -7897,9 +8168,16 @@ def _validate_logos(output: Mapping[str, Any], v: Callable[..., None]) -> Frozen
     return onscreen.logo_keys(logos) & frozenset(refs)
 
 
+def _caption_style_of(output: Mapping[str, Any]) -> str:
+    """news-v31: the post_copy caption style an output was composed in — "story" only while its frozen
+    `story_captions` is exactly True."""
+    return post_copy.CAPTION_STYLE_STORY if output.get(STORY_CAPTIONS_KEY) is True else post_copy.CAPTION_STYLE_V1
+
+
 def _validate_captions(output: Mapping[str, Any], spec: SeriesSpec, run_date: date,
                        v: Callable[..., None]) -> None:
     captions, posts = output["captions"], output["posts"]
+    style = _caption_style_of(output)
     if any(f not in post_copy.CAPTION_FIELDS or not isinstance(b, str) for f, b in captions.items()):
         v("captions", "caption_invalid", "an unknown caption field")
         return
@@ -7908,7 +8186,7 @@ def _validate_captions(output: Mapping[str, Any], spec: SeriesSpec, run_date: da
             v(f"captions.{f}", "caption_invalid", "empty")
             continue
         budget = post_copy.body_budget(f, spec.category, run_date, allow_x_url=output["allow_x_url"],
-                                       store_state=output["store_state"], authorship=AUTHORSHIP)
+                                       store_state=output["store_state"], authorship=AUTHORSHIP, style=style)
         if post_copy.measured_length(f, body) > budget:
             v(f"captions.{f}", "caption_invalid", f"over its {budget}-character budget")
     for p, post in posts.items():
@@ -7918,11 +8196,11 @@ def _validate_captions(output: Mapping[str, Any], spec: SeriesSpec, run_date: da
             continue
         again = post_copy.compose(p, captions, category=spec.category, run_date=run_date,
                                   allow_x_url=output["allow_x_url"], store_state=output["store_state"],
-                                  authorship=AUTHORSHIP)
+                                  authorship=AUTHORSHIP, style=style)
         if post != again.as_dict():
             v(f"posts.{p}", "caption_invalid", "not its caption composed by post_copy")
             continue
-        for problem in post_copy.check_composed(again, run_date, AUTHORSHIP):
+        for problem in post_copy.check_composed(again, run_date, AUTHORSHIP, style=style):
             v(f"posts.{p}", "caption_invalid", problem.code)
     if len(posts) < NEWS_MIN_OUTLETS:
         v("posts", "too_few_outlets", f"{len(posts)} outlets (minimum {NEWS_MIN_OUTLETS})")
@@ -7940,10 +8218,11 @@ def _declared_prefix(output: Mapping[str, Any], spec: SeriesSpec) -> Optional[st
     `first_line_prefix` — only while its frozen switch is exactly True and the text is one this series may carry
     (`PREFIX_IDS_BY_SERIES`); else None, and the whole string is scanned (an emoji, "BREAKING" or "alert" is refused).
     Whether a BREAKING prefix is fresh is `_validate_prefix`'s question."""
-    if output.get("first_line_prefix_on") is not True:
+    story = output.get(STORY_CAPTIONS_KEY) is True
+    if output.get("first_line_prefix_on") is not True and not story:
         return None
     declared = output.get("first_line_prefix")
-    allowed = {FIRST_LINE_PREFIXES[i] for i in PREFIX_IDS_BY_SERIES.get(spec.series, ())}
+    allowed = {FIRST_LINE_PREFIXES[i] for i in _prefix_table(story).get(spec.series, ())}
     return declared if isinstance(declared, str) and declared in allowed else None
 
 
@@ -7962,10 +8241,11 @@ def _validate_prefix(output: Mapping[str, Any], spec: SeriesSpec, record: Any, r
     if not isinstance(declared, str):
         v("first_line_prefix", "schema", "not a string or null")
         return
-    if output["first_line_prefix_on"] is not True:
+    story = output.get(STORY_CAPTIONS_KEY) is True
+    if output["first_line_prefix_on"] is not True and not story:
         v("first_line_prefix", "structure", "a first-line prefix while the switch was off")
         return
-    ids = [i for i in PREFIX_IDS_BY_SERIES.get(spec.series, ()) if FIRST_LINE_PREFIXES[i] == declared]
+    ids = [i for i in _prefix_table(story).get(spec.series, ()) if FIRST_LINE_PREFIXES[i] == declared]
     if not ids:
         v("first_line_prefix", "structure", "not one of this series' first-line prefixes")
         return
@@ -8187,6 +8467,8 @@ COMPARED_FIELDS: Tuple[str, ...] = (
     BUILD_UP_KEY,
     # news-v28: the animated Money Map narration (absent == absent); its INPUT `mm_anim_input` is re-fed, not compared
     MM_ANIM_KEY,
+    # news-v31: the story caption's style (absent == absent); its switch `story_captions` is an input, re-fed
+    CAPTION_STYLE_KEY,
 )
 
 
@@ -8268,10 +8550,15 @@ def revalidate(output: Mapping[str, Any], *, fact_sheet: Mapping[str, Any], run_
         if COVER_ROWS_V30_KEY in output and rows30 is not True:
             v(COVER_ROWS_V30_KEY, "provenance", "the frozen cover-rows switch is not exactly True")
             return out
+        # news-v31: the story captions as the build froze them (absent: today's captions)
+        story_on = output.get(STORY_CAPTIONS_KEY, False)
+        if STORY_CAPTIONS_KEY in output and story_on is not True:
+            v(STORY_CAPTIONS_KEY, "provenance", "the frozen story-caption switch is not exactly True")
+            return out
         try:
             again = compose(record, run_date=run_date, store_state=store_state, allow_x_url=allow,
                             first_line_prefix=prefix_on, picture_outlets=list(pictured), mm_anim=mm_in,
-                            cover_rows_v30=rows30)
+                            cover_rows_v30=rows30, story_captions=story_on)
         except NewsTemplateRefused as e:
             v("package", "recompose_refused", e.code)
             return out
@@ -8455,6 +8742,7 @@ __all__ = [
     "cost_image", "cost_pair", "COST_MAX_PLACES", "FORM4_PERSON_SERIES",
     # news-v22 (2026-11-15): the closed first-line prefixes ("Loosen caption hype words")
     "FIRST_LINE_PREFIXES", "PREFIX_IDS_BY_SERIES", "BREAKING_PREFIX_IDS", "BREAKING_MAX_BUSINESS_DAYS",
+    "STORY_PREFIX_IDS_BY_SERIES", "STORY_CAPTIONS_KEY", "CAPTION_STYLE_KEY", "STORY_STYLES", "story_style",
     "THREADS_PICTURE_CAPTION_MAX_BYTES",
     # news-v26 (owner decisions 2026-11-28): the 13F build-up narration's bounds
     "F13_BU_HOOK_WORDS", "F13_BU_LINE_WORDS", "F13_BU_NARRATION_WORDS",

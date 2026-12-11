@@ -30,7 +30,8 @@ weight is appended here, by code, from constants a test can pin — never truste
   this copy at runtime, so tests pin it.
 * **Hashtags** from a curated list (a model-written hashtag is how tickers and names get in).
 
-Order is fixed: body → hashtags → CTA → disclaimer, and `check_composed` asserts the result ENDS
+Order is fixed per caption style: "v1" body → hashtags → CTA → disclaimer; "story" (news-v31, owner 2026-12-11)
+body → CTA → hashtags → disclaimer. Either way `check_composed` asserts the result ENDS
 with the disclaimer, fits the platform and carries no character the platform refuses — nothing
 is ever sliced to fit, and nothing is stripped at publish time.
 
@@ -134,6 +135,76 @@ _TAGS_PER_PLATFORM: Dict[str, int] = {
 }
 
 
+#: Caption STYLES (owner 2026-12-11, news-v31): "v1" — every caption exactly as before; "story" — the template
+#: series' story captions (`news_templates`, frozen per build as `story_captions`, switch MARKETING_STORY_CAPTIONS):
+#: the shorter caption disclaimer (`CAPTION_DISCLAIMER_SENTENCE`), the per-series hashtag sets (`_SERIES_TAGS`, more
+#: per platform), the live store line as the call to action, and the suffix order CTA → hashtags → disclaimer.
+#: Owner decisions 2026-12-11: disclaimer "Not investment advice + date (Recommended)"; hashtags "Yes, allow #13f/#form4
+#: (Recommended)". Captions only — the video end card (`END_CARD_NOTE`), the disclaimer card and the picture footer
+#: keep DISCLAIMER_SENTENCE. Lessons (class A) stay "v1".
+CAPTION_STYLE_V1 = "v1"
+CAPTION_STYLE_STORY = "story"
+CAPTION_STYLES: Tuple[str, ...] = (CAPTION_STYLE_V1, CAPTION_STYLE_STORY)
+#: The story captions' disclaimer sentence (then the run's date): the shortest in-post form that still names the
+#: one thing a reader must know, dated (owner 2026-12-11).
+CAPTION_DISCLAIMER_SENTENCE = "Not investment advice."
+#: A code-owned hashtag's shape: "#", then 2-30 lower-case letters or digits (owner 2026-12-11: "#13f", "#form4").
+HASHTAG_RE = re.compile(r"#[a-z0-9]{2,30}")
+#: Tags that read as a call to trade, hype, a person or a narrowing of a Congress count — never written, whatever a
+#: future edit to `_SERIES_TAGS` says (checked at import; tests/test_marketing_post_copy.py pins a must-reject each).
+HASHTAG_DENYLIST: frozenset = frozenset({
+    "#stockstobuy", "#buythedip", "#stocktips", "#pennystocks", "#tothemoon", "#getrichquick", "#financialfreedom",
+    "#undervalued", "#overvalued", "#insidertrading", "#whales", "#smartmoney", "#buffett", "#warrenbuffett",
+    "#pelosi", "#senate", "#house", "#politics", "#democrat", "#republican", "#copytrade", "#buynow", "#moon",
+    "#multibagger", "#100x", "#passiveincome", "#breakingnews",
+})
+#: The story style's tags per template series, most specific first (each platform takes its first
+#: `_STORY_TAGS_PER_PLATFORM` tags). Never a person, ticker, cashtag, member of Congress or a call to trade.
+_SERIES_TAGS: Dict[str, Tuple[str, ...]] = {
+    "news:ceo_buys": ("#insiderbuying", "#form4", "#secfilings", "#stocks", "#investing"),
+    "news:insider_buys": ("#insiderbuying", "#form4", "#secfilings", "#stocks", "#investing"),
+    "news:insider_spotlight": ("#insiderbuying", "#form4", "#secfilings", "#stocks", "#investing"),
+    "news:thirteen_f": ("#13f", "#secfilings", "#portfolio", "#stocks", "#investing"),
+    "news:thirteen_f_spotlight": ("#13f", "#secfilings", "#portfolio", "#stocks", "#investing"),
+    "news:congress_count": ("#congress", "#stockact", "#publicdisclosure", "#stocks", "#investing"),
+    "news:earnings": ("#earnings", "#earningsseason", "#stocks", "#investing", "#financialliteracy"),
+    "news:money_map": ("#businessmodel", "#revenue", "#stocks", "#investing", "#financialliteracy"),
+    "news:theme_explainer": ("#industrytrends", "#thematicinvesting", "#stocks", "#investing",
+                             "#financialliteracy"),
+    "news:company_stakes": ("#businessnews", "#secfilings", "#stocks", "#investing", "#financialliteracy"),
+}
+#: The story style's tags per caption field (research 2026-12-11: Instagram's cap of 5 since December 2025; TikTok
+#: 3-5; three show above a YouTube title; Threads takes one topic tag; X and Bluesky are tight).
+_STORY_TAGS_PER_PLATFORM: Dict[str, int] = {
+    "tiktok": 5, "instagram": 5, "youtube_description": 3, "linkedin": 3, "facebook": 2, "x": 1, "threads": 1,
+    "bluesky": 1,
+}
+
+
+def hashtag_problem(tag: Any) -> Optional[str]:
+    """Why `tag` may not be a code-owned story hashtag ("shape" / "denylisted"), or None. Pure."""
+    if not isinstance(tag, str) or not HASHTAG_RE.fullmatch(tag):
+        return "shape"
+    if tag in HASHTAG_DENYLIST:
+        return "denylisted"
+    return None
+
+
+for _cat, _tags in _SERIES_TAGS.items():
+    if len(set(_tags)) != len(_tags) or len(_tags) < max(_STORY_TAGS_PER_PLATFORM.values()):
+        raise RuntimeError(f"post_copy: the {_cat} tags repeat or are fewer than a platform takes")
+    for _t in _tags:
+        if hashtag_problem(_t) is not None:
+            raise RuntimeError(f"post_copy: the {_cat} tag {_t!r} is not a code-owned hashtag")
+del _cat, _tags, _t
+
+
+def _style(value: Any, where: str) -> str:
+    if not isinstance(value, str) or value not in CAPTION_STYLES:
+        raise ValueError(f"{where}: caption style must be one of {CAPTION_STYLES}, not {str(value)[:20]!r}")
+    return value
+
+
 def _date_label(run_date: date) -> str:
     return f"{run_date:%b} {run_date.day}, {run_date.year}"
 
@@ -189,6 +260,17 @@ def disclaimer_text(run_date: date) -> str:
     if not isinstance(run_date, date) or isinstance(run_date, datetime):
         raise ValueError(f"disclaimer_text: run_date must be a date, not {type(run_date).__name__}")
     return f"{DISCLAIMER_SENTENCE} {_date_label(run_date)}"
+
+
+def caption_disclaimer_text(run_date: date, style: str = CAPTION_STYLE_V1) -> str:
+    """The disclaimer a CAPTION of `style` ends with: "v1" `disclaimer_text`; "story" (owner 2026-12-11)
+    CAPTION_DISCLAIMER_SENTENCE and the run's date — "Not investment advice. Dec 11, 2026". ValueError for an unknown
+    style or a `run_date` that is not a date."""
+    if _style(style, "caption_disclaimer_text") == CAPTION_STYLE_V1:
+        return disclaimer_text(run_date)
+    if not isinstance(run_date, date) or isinstance(run_date, datetime):
+        raise ValueError(f"caption_disclaimer_text: run_date must be a date, not {type(run_date).__name__}")
+    return f"{CAPTION_DISCLAIMER_SENTENCE} {_date_label(run_date)}"
 
 
 def disclaimer_card(run_date: date, authorship: str = AUTHORSHIP_AI) -> str:
@@ -377,7 +459,7 @@ _NEVER_NARRATED = frozenset({"x", "youtube_title"})
 
 
 def disclaimer_for(field: str, run_date: date, authorship: str = AUTHORSHIP_AI, *,
-                   video: Optional[bool] = None) -> Optional[str]:
+                   video: Optional[bool] = None, style: str = CAPTION_STYLE_V1) -> Optional[str]:
     """The disclaimer a caption FIELD ends with: `disclaimer_text(run_date)` — the same one sentence and date on every
     field since news-v26 (owner 2026-11-28) — and None for the YouTube title (the description carries it; a 100-char
     title cannot). `authorship` and `video` (Batch 3: None — the per-platform rule; True — an EXTRA video post's
@@ -392,12 +474,17 @@ def disclaimer_for(field: str, run_date: date, authorship: str = AUTHORSHIP_AI, 
         raise ValueError(f"disclaimer_for: {str(field)[:40]!r} never carries the narrated-video disclaimer")
     if video is False and field in NARRATED_FIELDS:
         raise ValueError(f"disclaimer_for: every {str(field)[:40]!r} post is a narrated video")
+    _style(style, "disclaimer_for")
     if field == "youtube_title":
         return None  # the description carries it; a 100-char title cannot
-    return disclaimer_text(run_date)
+    return caption_disclaimer_text(run_date, style)
 
 
-def hashtags_for(field: str, category: str) -> List[str]:
+def hashtags_for(field: str, category: str, style: str = CAPTION_STYLE_V1) -> List[str]:
+    """The code-owned tags of a caption field. "story" (a template series with a `_SERIES_TAGS` row): that row's
+    first `_STORY_TAGS_PER_PLATFORM[field]` tags; anything else exactly as before."""
+    if _style(style, "hashtags_for") == CAPTION_STYLE_STORY and category in _SERIES_TAGS:
+        return list(_SERIES_TAGS[category][:_STORY_TAGS_PER_PLATFORM.get(field, 0)])
     n = _TAGS_PER_PLATFORM.get(field, 0)
     tags = [_CATEGORY_TAG.get(category, "#investing")] + list(_BASE_TAGS)
     out: List[str] = []
@@ -598,7 +685,8 @@ def end_card_problem(stored: Any, run_date: Any, store_state: Any, series: Any =
     return None
 
 
-def cta_for(field: str, *, allow_x_url: bool = False, store_state: Any = STORE_PRELAUNCH) -> Optional[str]:
+def cta_for(field: str, *, allow_x_url: bool = False, store_state: Any = STORE_PRELAUNCH,
+            style: str = CAPTION_STYLE_V1) -> Optional[str]:
     """The code-owned call to action of a caption field: the value line, then where to go. TikTok and
     Instagram captions are not clickable ("Link in bio."); X is link-free unless `allow_x_url` (a URL
     makes an X post cost $0.20 instead of $0.015); the YouTube description carries NO link (a Shorts
@@ -610,6 +698,15 @@ def cta_for(field: str, *, allow_x_url: bool = False, store_state: Any = STORE_P
     none (the description does)."""
     if field == "youtube_title":
         return None
+    if (_style(style, "cta_for") == CAPTION_STYLE_STORY and normalize_store_state(store_state) == STORE_LIVE
+            and field != "youtube_description"):
+        # story captions (owner 2026-12-11, "still keep the download link"): while the app is live, the store line
+        # itself — DOWNLOAD_LINE verbatim, the one "download" the copy rules allow — then where to tap
+        if field in ("tiktok", "instagram"):
+            return f"{DOWNLOAD_LINE} Link in bio."
+        if field == "x":
+            return f"{DOWNLOAD_LINE} {go_link('x')}" if allow_x_url else DOWNLOAD_LINE
+        return f"{DOWNLOAD_LINE} {go_link(field)}"
     line = value_line(store_state)
     if field in ("tiktok", "instagram"):
         return f"{line} Link in bio."
@@ -654,16 +751,18 @@ def carries_go_link(platform: Any, caption: Any) -> bool:
 
 
 def _suffix(field: str, category: str, run_date: date, allow_x_url: bool,
-            store_state: Any = STORE_PRELAUNCH, *, authorship: str = AUTHORSHIP_AI) -> str:
+            store_state: Any = STORE_PRELAUNCH, *, authorship: str = AUTHORSHIP_AI,
+            style: str = CAPTION_STYLE_V1) -> str:
     _authorship(authorship, "_suffix")
     parts: List[str] = []
-    tags = hashtags_for(field, category)
-    if tags:
-        parts.append(" ".join(tags))
-    cta = cta_for(field, allow_x_url=allow_x_url, store_state=store_state)
-    if cta:
-        parts.append(cta)
-    disc = disclaimer_for(field, run_date, authorship)
+    tags = hashtags_for(field, category, style)
+    cta = cta_for(field, allow_x_url=allow_x_url, store_state=store_state, style=style)
+    # "v1": hashtags → CTA → disclaimer; "story" (owner 2026-12-11): CTA → hashtags → disclaimer, the disclaimer
+    # still last (`check_composed`)
+    for piece in ((cta, " ".join(tags)) if style == CAPTION_STYLE_STORY else (" ".join(tags), cta)):
+        if piece:
+            parts.append(piece)
+    disc = disclaimer_for(field, run_date, authorship, style=style)
     if disc:
         parts.append(disc)
     return "".join("\n\n" + p for p in parts)
@@ -766,7 +865,8 @@ def measured_length(field: str, text: str) -> int:
 
 
 def body_budget(field: str, category: str, run_date: date, *, allow_x_url: bool = False,
-                store_state: Any = STORE_PRELAUNCH, authorship: str = AUTHORSHIP_AI) -> int:
+                store_state: Any = STORE_PRELAUNCH, authorship: str = AUTHORSHIP_AI,
+                style: str = CAPTION_STYLE_V1) -> int:
     """Maximum body length for `field` (model-written, or a template's), after the code-owned
     suffix (which carries the run's value line and the authorship's disclaimer, so the budget
     depends on `store_state` and `authorship` too)."""
@@ -774,7 +874,7 @@ def body_budget(field: str, category: str, run_date: date, *, allow_x_url: bool 
     if field in _COMPUTED_BUDGET:
         # The suffix already starts with its own "\n\n" separator and its length is additive
         # (it is whitespace-separated from the body), so the budget is exactly what is left.
-        suffix = _suffix(field, category, run_date, allow_x_url, store_state, authorship=authorship)
+        suffix = _suffix(field, category, run_date, allow_x_url, store_state, authorship=authorship, style=style)
         return max(_MIN_BODY, LIMITS[field] - measured_length(field, suffix))
     return _BODY_CAPS[field]
 
@@ -794,16 +894,16 @@ class ComposedPost:
 
 def compose(platform: str, bodies: Dict[str, str], *, category: str, run_date: date,
             allow_x_url: bool = False, store_state: Any = STORE_PRELAUNCH,
-            authorship: str = AUTHORSHIP_AI) -> ComposedPost:
+            authorship: str = AUTHORSHIP_AI, style: str = CAPTION_STYLE_V1) -> ComposedPost:
     _authorship(authorship, "compose")
     if platform == "youtube":
         desc = bodies["youtube_description"] + _suffix(
-            "youtube_description", category, run_date, allow_x_url, store_state, authorship=authorship)
+            "youtube_description", category, run_date, allow_x_url, store_state, authorship=authorship, style=style)
         return ComposedPost("youtube", bodies["youtube_title"], desc)
     return ComposedPost(
         platform, None,
         bodies[platform] + _suffix(platform, category, run_date, allow_x_url, store_state,
-                                   authorship=authorship),
+                                   authorship=authorship, style=style),
     )
 
 
@@ -827,7 +927,7 @@ def _forbidden_chars(field: str, text: Optional[str]) -> List[Violation]:
 
 
 def check_composed(post: ComposedPost, run_date: date, authorship: str = AUTHORSHIP_AI, *,
-                   video: Optional[bool] = None) -> List[Violation]:
+                   video: Optional[bool] = None, style: str = CAPTION_STYLE_V1) -> List[Violation]:
     """The composed caption ends with its disclaimer (`disclaimer_for`: since news-v26 the one sentence and the run's
     date, whatever the authorship or format) exactly once, fits the platform, and carries no character the
     platform's API refuses (`FORBIDDEN_CHARS`). A template post also must not carry an AI line
@@ -836,7 +936,7 @@ def check_composed(post: ComposedPost, run_date: date, authorship: str = AUTHORS
     who = _authorship(authorship, "check_composed")
     out: List[Violation] = []
     field = "youtube_description" if post.platform == "youtube" else post.platform
-    disc = disclaimer_for(field, run_date, who, video=video)
+    disc = disclaimer_for(field, run_date, who, video=video, style=style)
     if disc and (not post.caption.endswith(disc) or post.caption.count(disc) != 1):
         out.append(Violation(post.platform, "disclaimer_missing", "must end with the disclaimer once"))
     n = measured_length(field, post.caption)
@@ -876,12 +976,17 @@ def extra_video_caption(platform: str, caption: str, run_date: date, authorship:
                          f"(one of {EXTRA_VIDEO_FIELDS})")
     if not isinstance(run_date, date) or isinstance(run_date, datetime):
         raise ValueError(f"extra_video_caption: run_date must be a date, not {type(run_date).__name__}")
-    text = disclaimer_for(platform, run_date, who)
+    # news-v31: the caption's own style is the one whose code-owned disclaimer it ends with ("v1" first; the two
+    # sentences differ, so at most one matches)
+    style = next((st for st in CAPTION_STYLES
+                  if isinstance(caption, str) and caption.endswith(disclaimer_for(platform, run_date, who, style=st)
+                                                                   or "\0")), CAPTION_STYLE_V1)
+    text = disclaimer_for(platform, run_date, who, style=style)
     if not isinstance(caption, str) or not text or not caption.endswith(text) or caption.count(text) != 1:
         raise ValueError(f"extra_video_caption: the {platform} caption does not end, once, with its "
                          f"disclaimer of {run_date.isoformat()}")
-    out = caption[:len(caption) - len(text)] + disclaimer_for(platform, run_date, who, video=True)
-    problems = check_composed(ComposedPost(platform, None, out), run_date, who, video=True)
+    out = caption[:len(caption) - len(text)] + disclaimer_for(platform, run_date, who, video=True, style=style)
+    problems = check_composed(ComposedPost(platform, None, out), run_date, who, video=True, style=style)
     if problems:
         raise ValueError(f"extra_video_caption: the {platform} video caption fails its checks "
                          f"({', '.join(sorted({v.code for v in problems}))})")

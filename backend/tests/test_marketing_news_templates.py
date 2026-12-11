@@ -5081,7 +5081,7 @@ def test_every_sample_composes_a_valid_deterministic_json_package(name, factory,
                                         "detail": "BREAKING needs its record: its freshness cannot be shown"}]
                                       if breaking else [])
     assert a["authorship"] == "template" and a["video_layout"] == "per_line"
-    assert a["template_version"] == T.TEMPLATE_VERSION == "news-v30"
+    assert a["template_version"] == T.TEMPLATE_VERSION == "news-v31"
     assert a["content_class"] == R.SERIES_CLASS[a["series"]] == selection.SERIES_BY_ID[a["series"]].content_class
     assert a["source_ref"] == R.ledger_key(factory())
     assert a["carousel_slides"] == [] and a["dropped_outlets"] == {}
@@ -5097,7 +5097,7 @@ def test_the_lexicon_is_pinned_verbatim_and_versioned():
     # news-v22: the closed first-line prefixes are pinned beside the lexicon, under their own key (kept out of
     # LEXICON, so the lexicon's word scan needs no exemption for "BREAKING" / "alert" / an emoji)
     assert set(doc) == {"_about", "version", "entries", "first_line_prefixes"}
-    assert doc["version"] == T.TEMPLATE_VERSION == "news-v30"
+    assert doc["version"] == T.TEMPLATE_VERSION == "news-v31"
     assert doc["entries"] == T.LEXICON
     assert list(doc["entries"]) == list(T.LEXICON)
     assert doc["first_line_prefixes"] == T.FIRST_LINE_PREFIXES
@@ -6805,13 +6805,22 @@ def test_compared_fields_cover_every_public_field():
     # news-v26: `video_build_up` (the 13F build-up narration) is written only for a 13F list, compared likewise
     # news-v28: `video_mm_anim` (the animated Money Map narration) only when the build passed `mm_anim`, compared
     # likewise; its INPUT `mm_anim_input` is re-fed by `revalidate`, never compared
-    assert set(T.COMPARED_FIELDS) | inputs == set(out) | {"image_post_pre_v23", "video_build_up", "video_mm_anim"}
-    assert set(T.COMPARED_FIELDS) | inputs == set(compose(rivian(), THU)) | {"video_build_up", "video_mm_anim"}
+    assert set(T.COMPARED_FIELDS) | inputs == set(out) | {"image_post_pre_v23", "video_build_up", "video_mm_anim",
+                                                          "caption_style"}
+    assert set(T.COMPARED_FIELDS) | inputs == set(compose(rivian(), THU)) | {"video_build_up", "video_mm_anim",
+                                                                              "caption_style"}
     assert set(T.COMPARED_FIELDS) | inputs == set(compose(f13s_list2(), SPOT_SAT)) | {"image_post_pre_v23",
-                                                                                     "video_mm_anim"}
+                                                                                     "video_mm_anim", "caption_style"}
     anim = T.compose(rivian(), run_date=THU, store_state="live", allow_x_url=False,
                      mm_anim={"teach": True, "avoid": []})
-    assert set(T.COMPARED_FIELDS) | inputs | {"mm_anim_input"} == set(anim)
+    assert set(T.COMPARED_FIELDS) | inputs | {"mm_anim_input"} == set(anim) | {"caption_style"}
+    # news-v31: `caption_style` (the story rotation's pick) is written only with story captions on, compared like
+    # every other field; its INPUT `story_captions` is the frozen switch, re-fed by `revalidate`, never compared
+    story = T.compose(ceo_roundup(), run_date=MON, store_state="live", allow_x_url=False, story_captions=True)
+    assert set(T.COMPARED_FIELDS) | inputs | {T.STORY_CAPTIONS_KEY} == set(story) | {"image_post_pre_v23",
+                                                                                    "video_build_up", "video_mm_anim"}
+    assert story[T.STORY_CAPTIONS_KEY] is True and story[T.CAPTION_STYLE_KEY] in T.STORY_STYLES
+    assert T.CAPTION_STYLE_KEY in T.COMPARED_FIELDS and T.STORY_CAPTIONS_KEY not in T.COMPARED_FIELDS
     assert "first_line_prefix" in T.COMPARED_FIELDS and not inputs & set(T.COMPARED_FIELDS)
     assert "video_mm_anim" in T.COMPARED_FIELDS and "mm_anim_input" not in T.COMPARED_FIELDS
     assert "text_outlets" in T.COMPARED_FIELDS
@@ -11302,6 +11311,11 @@ BREAKING = "\U0001F6A8 BREAKING:"
 ALERT = "\U0001F6A8 Insider purchase alert:"
 F13_FILING = "\U0001F40B 13F filing:"
 _PREFIXES = frozenset({BREAKING, ALERT, F13_FILING})
+#: news-v31 (owner 2026-12-11 "Full set"): the icons only a STORY caption may open on
+STORY_ONLY_PREFIXES = {
+    "insider.purchases": "\U0001F4BC Insider purchases:", "congress.disclosures": "\U0001F3DB\uFE0F Congress disclosures:",
+    "earnings.filed": "\U0001F9FE Earnings:", "money_map.map": "\U0001F4B0 Money Map:",
+    "theme.theme": "\U0001F52D Theme:", "stakes.stakes": "\U0001F9E9 Company stakes:"}
 #: the samples whose series may carry a prefix (the rest must compose byte for byte as with the switch off)
 _PREFIX_SAMPLES = [s for s in SAMPLES if s[1]().series in T.PREFIX_IDS_BY_SERIES]
 
@@ -11311,8 +11325,11 @@ def compose_on(rec, run_date, store_state="live", allow_x_url=False):
 
 
 def test_news_v22_the_first_line_prefixes_are_a_closed_pinned_table():
+    # news-v31: the story captions' icons joined the closed table; the switch-off path (PREFIX_IDS_BY_SERIES) uses
+    # exactly the four news-v22 ids, and the story path (STORY_PREFIX_IDS_BY_SERIES, pinned in its own test) the rest
     assert T.FIRST_LINE_PREFIXES == {"insider.breaking": BREAKING, "insider.alert": ALERT,
-                                     "thirteen_f.filing": F13_FILING, "earnings.breaking": BREAKING}
+                                     "thirteen_f.filing": F13_FILING, "earnings.breaking": BREAKING,
+                                     **STORY_ONLY_PREFIXES}
     assert T.PREFIX_IDS_BY_SERIES == {
         "insider_spotlight": ("insider.breaking", "insider.alert"), "ceo_buys": ("insider.alert",),
         "insider_buys": ("insider.alert",), "earnings": ("earnings.breaking",),
@@ -11322,7 +11339,7 @@ def test_news_v22_the_first_line_prefixes_are_a_closed_pinned_table():
     assert T.BREAKING_MAX_BUSINESS_DAYS is R.BREAKING_MAX_BUSINESS_DAYS and T.BREAKING_MAX_BUSINESS_DAYS == 1
     assert set(T.PREFIX_IDS_BY_SERIES) <= set(T.SERIES_SPECS)
     used = {i for ids in T.PREFIX_IDS_BY_SERIES.values() for i in ids}
-    assert used == set(T.FIRST_LINE_PREFIXES) and T.BREAKING_PREFIX_IDS <= used
+    assert used == set(T.FIRST_LINE_PREFIXES) - set(STORY_ONLY_PREFIXES) and T.BREAKING_PREFIX_IDS <= used
     # a weekly roundup and a 13F never say BREAKING; the series outside the owner's scope carry nothing
     for series in ("ceo_buys", "insider_buys", "thirteen_f_spotlight"):
         assert not set(T.PREFIX_IDS_BY_SERIES[series]) & T.BREAKING_PREFIX_IDS, series
@@ -13549,7 +13566,7 @@ def test_v24_a_profit_year_never_says_costs_after_other_items():
 
 
 def test_v24_the_lexicon_carries_the_new_label_and_its_alt_twins_and_the_version_moved():
-    assert T.TEMPLATE_VERSION == "news-v30"                     # news-v25 / v26 (2026-11-28), v27, v28 moved it again
+    assert T.TEMPLATE_VERSION == "news-v31"                     # news-v25 / v26 (2026-11-28), v27, v28 moved it again
     assert T.LEXICON["mm.cost.total"] == "Costs and expenses"                      # unchanged: still the default
     assert T.LEXICON["mm.cost.total.after"] == "Costs, after other items"
     assert T.LEXICON["mm.alt.costs.after"].replace("costs after other items", "costs and expenses") == T.LEXICON[
@@ -14508,7 +14525,7 @@ _MM_BU_FACTORIES = {"costco": costco, "coca_cola": coca_cola, "mcdonalds": mcdon
 
 
 def test_news_v27_the_money_map_build_up_lexicon_and_bounds_are_pinned():
-    assert T.TEMPLATE_VERSION == "news-v30"                     # news-v28 (2026-12-06) moved it again
+    assert T.TEMPLATE_VERSION == "news-v31"                     # news-v28 (2026-12-06) moved it again
     assert T.LEXICON["mm.bu.hook"] == "Do you know how {co_sp} makes money?"
     assert T.LEXICON["mm.bu.callout.profit"] == "So for every $100 of revenue, {co_sp} kept {per100} as net income."
     assert T.LEXICON["mm.bu.callout.loss"] == ("So for every $100 of revenue, costs were {c100}, and the net loss was "
@@ -14871,7 +14888,7 @@ def _words_of(variant):
 
 
 def test_news_v28_mm_anim_lexicon_and_bounds_are_pinned():
-    assert T.TEMPLATE_VERSION == "news-v30"
+    assert T.TEMPLATE_VERSION == "news-v31"
     assert {k: T.LEXICON[k] for k in _NEW_V28_IDS} == {
         "mm.bu.rev.one.nofy": "{co_sp} reported revenue of {rev}: {s1} brought in {v1}.",
         "mm.bu.rev.none.nofy": "{co_sp} reported revenue of {rev}.",
@@ -15455,3 +15472,259 @@ def test_theme_build_up_hook_says_the_year_or_the_date_its_rows_do_not():
     rec = power_machine()
     ranked = compose30(rec, rec.posted_on)
     assert ranked["video_build_up"]["hook"].endswith("ranked by market value on November 24th.")
+
+
+# ── news-v31: story captions (owner 2026-12-11; captions only, behind MARKETING_STORY_CAPTIONS) ──────────────────────
+
+#: the caption ends of a story caption: "Not investment advice. <Mon D, YYYY>" (owner: "Not investment advice + date")
+_STORY_END_RE = re.compile(r"\n\nNot investment advice\. [A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4}\Z")
+#: what a story caption may change; every other key of the package (picture, video, cards, narration, hook, the
+#: YouTube title) is byte for byte the switch-off composition ("don't touch the video and image")
+_STORY_CHANGED_KEYS = {"captions", "posts", "first_line_prefix", "text_outlets", "dropped_outlets",
+                       T.STORY_CAPTIONS_KEY, T.CAPTION_STYLE_KEY}
+
+
+def _story_rec(factory):
+    rec = factory()
+    return one(rec) if isinstance(rec, R.CompanyStake) else rec
+
+
+def compose_story(rec, run_date, **kw):
+    return T.compose(rec, run_date=run_date, store_state="live", allow_x_url=False, story_captions=True, **kw)
+
+
+def test_news_v31_story_style_is_a_pinned_sha256_rotation_over_series_and_day():
+    # pinned values: a different process (or a `hash()` slip) would move them
+    assert T.story_style("money_map", date(2026, 12, 14)) == "B"
+    assert T.story_style("theme_explainer", date(2026, 12, 14)) == "C"
+    assert T.story_style("company_stakes", date(2026, 12, 15)) == "A"
+    for series in T.SERIES_SPECS:
+        seen = set()
+        for i in range(90):
+            d = date(2026, 12, 1) + timedelta(days=i)
+            want = T.STORY_STYLES[hashlib.sha256(f"{series}|{d.isoformat()}".encode()).digest()[0] % 3]
+            assert T.story_style(series, d) == want
+            seen.add(want)
+        assert seen == set(T.STORY_STYLES), series          # every style is reached for every series
+    out = subprocess.run([sys.executable, "-c", "from datetime import date; from app.services.marketing import "
+                          "news_templates as T; print(T.story_style('earnings', date(2027, 1, 4)))"],
+                         capture_output=True, text=True, cwd=str(Path(__file__).resolve().parents[1]), timeout=120)
+    assert out.stdout.strip().splitlines()[-1] == T.story_style("earnings", date(2027, 1, 4))
+
+
+def test_news_v31_the_story_prefix_table_is_closed_and_pinned():
+    assert T.STORY_PREFIX_IDS_BY_SERIES == {
+        "insider_spotlight": ("insider.breaking", "insider.purchases"), "ceo_buys": ("insider.purchases",),
+        "insider_buys": ("insider.purchases",), "earnings": ("earnings.breaking", "earnings.filed"),
+        "thirteen_f": ("thirteen_f.filing",), "thirteen_f_spotlight": ("thirteen_f.filing",),
+        "congress_count": ("congress.disclosures",), "money_map": ("money_map.map",),
+        "theme_explainer": ("theme.theme",), "company_stakes": ("stakes.stakes",)}
+    assert set(T.STORY_PREFIX_IDS_BY_SERIES) == set(T.SERIES_SPECS)
+    # 🚨 is BREAKING-only in a story: the weekly "Insider purchase alert" is never a story prefix
+    used = {i for ids in T.STORY_PREFIX_IDS_BY_SERIES.values() for i in ids}
+    assert "insider.alert" not in used and used | {"insider.alert"} == set(T.FIRST_LINE_PREFIXES)
+    for i in used - T.BREAKING_PREFIX_IDS:
+        assert not T.FIRST_LINE_PREFIXES[i].startswith("\U0001F6A8"), i
+    # exactly one emoji (🏛️ with its variation selector) and a colon, and never a word a caption body may not say
+    for i, prefix in T.FIRST_LINE_PREFIXES.items():
+        head, _, rest = prefix.partition(" ")
+        assert head and rest.endswith(":") and all(ord(c) < 0x2000 for c in rest), i
+        assert len(head.replace("️", "")) == 1 and ord(head[0]) >= 0x1F300, i
+
+
+@pytest.mark.parametrize("style", T.STORY_STYLES)
+@pytest.mark.parametrize("name, factory, run_date", SAMPLES, ids=[s[0] for s in SAMPLES])
+def test_news_v31_every_sample_composes_a_clean_story_package_in_every_style(monkeypatch, name, factory, run_date,
+                                                                             style):
+    monkeypatch.setattr(T, "story_style", lambda series, d: style)
+    rec = _story_rec(factory)
+    v1 = T.compose(rec, run_date=run_date, store_state="live", allow_x_url=False)
+    out = compose_story(rec, run_date)
+    assert out == compose_story(_story_rec(factory), run_date)                      # deterministic
+    assert json.loads(json.dumps(out, allow_nan=False)) == out
+    assert T.validate_package(out, record=_story_rec(factory)) == []
+    assert T.revalidate(out, fact_sheet=sheet(rec), run_date=run_date) == []
+    assert T.revalidate(_jsonb(out), fact_sheet=_jsonb(sheet(rec)), run_date=run_date) == []
+    assert out[T.STORY_CAPTIONS_KEY] is True
+    breaking = out["first_line_prefix"] in {T.FIRST_LINE_PREFIXES[i] for i in T.BREAKING_PREFIX_IDS}
+    assert out[T.CAPTION_STYLE_KEY] == ("A" if style == "B" and breaking else style)
+    # captions only: every other key is the switch-off composition's
+    for key in set(out) | set(v1):
+        if key not in _STORY_CHANGED_KEYS:
+            assert out.get(key) == v1.get(key), key
+    assert out["captions"]["youtube_title"] == v1["captions"]["youtube_title"]
+    # never an outlet lost the v1 caption kept
+    assert set(out["dropped_outlets"]) <= set(v1["dropped_outlets"]), out["dropped_outlets"]
+    # the declared icon is one of the series' story icons, at position 0 of the long captions
+    assert out["first_line_prefix"] in {T.FIRST_LINE_PREFIXES[i] for i in T.STORY_PREFIX_IDS_BY_SERIES[rec.series]}
+    for f in ("facebook", "linkedin", "instagram", "youtube_description", "tiktok"):
+        body = out["captions"].get(f)
+        if body is None:
+            continue
+        # roomy fields always open on the icon; a tight one (TikTok's 600 characters beside a theme's rows) gives the
+        # icon up before content, exactly like the v1 prefix — never another emoji (validate_package)
+        assert body.startswith(out["first_line_prefix"] + " ") or f not in ("facebook", "linkedin"), f
+        post = out["posts"]["youtube" if f.startswith("youtube") else f]["caption"]
+        assert _STORY_END_RE.search(post) and post_copy.DISCLAIMER_SENTENCE not in post, f
+        if out[T.CAPTION_STYLE_KEY] == "B" and f in ("facebook", "linkedin"):
+            assert body.split("\n", 1)[0].endswith("?"), f
+    # the long captions are no longer than the v1 ones they replace, give or take the context line
+    assert len(out["captions"]["facebook"].split()) <= len(v1["captions"]["facebook"].split()) + 15
+
+
+@pytest.mark.parametrize("name, factory, run_date", SAMPLES, ids=[s[0] for s in SAMPLES])
+def test_news_v31_the_switch_off_never_writes_a_story_key_or_icon(name, factory, run_date):
+    for kw in ({}, {"first_line_prefix": True}):
+        out = T.compose(_story_rec(factory), run_date=run_date, store_state="live", allow_x_url=False, **kw)
+        assert T.STORY_CAPTIONS_KEY not in out and T.CAPTION_STYLE_KEY not in out
+        story_only = {T.FIRST_LINE_PREFIXES[i] for ids in T.STORY_PREFIX_IDS_BY_SERIES.values() for i in ids} - {
+            T.FIRST_LINE_PREFIXES[i] for ids in T.PREFIX_IDS_BY_SERIES.values() for i in ids}
+        assert out["first_line_prefix"] not in story_only
+        assert not any(p["caption"].endswith(post_copy.caption_disclaimer_text(run_date, "story"))
+                       for p in out["posts"].values())
+
+
+def test_news_v31_the_compose_argument_is_exactly_a_bool():
+    for bad in (1, "true", None):
+        with pytest.raises((TypeError, ValueError)):
+            T.compose(ceo_roundup(), run_date=MON, store_state="live", allow_x_url=False, story_captions=bad)
+
+
+def test_news_v31_revalidate_refuses_a_tampered_story_package():
+    rec = ceo_roundup()
+    out = compose_story(rec, MON)
+    assert T.revalidate(out, fact_sheet=sheet(rec), run_date=MON) == []
+    codes = lambda o: {(x["field"], x["code"]) for x in T.revalidate(o, fact_sheet=sheet(rec), run_date=MON)}
+    # the frozen switch must be exactly True
+    assert (T.STORY_CAPTIONS_KEY, "provenance") in codes({**out, T.STORY_CAPTIONS_KEY: "yes"})
+    assert (T.STORY_CAPTIONS_KEY, "provenance") in codes({**out, T.STORY_CAPTIONS_KEY: False})
+    # dropping the switch re-composes the v1 captions: the stored story captions no longer match
+    gone = {k: v for k, v in out.items() if k != T.STORY_CAPTIONS_KEY}
+    assert ("captions", "field_mismatch") in codes(gone)
+    # another style than the rotation's, or a caption with the v1 disclaimer, is not the template's own
+    other = next(s for s in T.STORY_STYLES if s != out[T.CAPTION_STYLE_KEY])
+    assert (T.CAPTION_STYLE_KEY, "field_mismatch") in codes({**out, T.CAPTION_STYLE_KEY: other})
+    posts = {k: dict(v) for k, v in out["posts"].items()}
+    posts["facebook"]["caption"] = _STORY_END_RE.sub("\n\n" + post_copy.disclaimer_text(MON),
+                                                     posts["facebook"]["caption"])
+    assert codes({**out, "posts": posts})
+    # and a v1 package claiming the story table's icon is refused
+    v1 = T.compose(rec, run_date=MON, store_state="live", allow_x_url=False, first_line_prefix=True)
+    assert codes({**v1, "first_line_prefix": out["first_line_prefix"]})
+
+
+def test_news_v31_breaking_never_opens_on_a_question(monkeypatch):
+    monkeypatch.setattr(T, "story_style", lambda series, d: "B")
+    hit = 0
+    for name, factory, run_date in SAMPLES:
+        rec = _story_rec(factory)
+        if rec.series not in ("insider_spotlight", "earnings"):
+            continue
+        out = compose_story(rec, run_date)
+        if out["first_line_prefix"] in {T.FIRST_LINE_PREFIXES[i] for i in T.BREAKING_PREFIX_IDS}:
+            hit += 1
+            assert out[T.CAPTION_STYLE_KEY] == "A"
+            assert not out["captions"]["facebook"].split("\n", 1)[0].endswith("?")
+        else:
+            assert out[T.CAPTION_STYLE_KEY] == "B"
+    assert hit, "no sample reached BREAKING — the guard above proves nothing"
+
+
+def test_news_v31_a_story_keeps_every_promised_row_and_the_series_caveats():
+    # 13F: the explainer caveat ("does not show when shares changed hands") stays in every long caption
+    out = compose_story(berkshire(), TUE)
+    for f in ("facebook", "linkedin", "instagram", "youtube_description"):
+        assert "does not show when shares changed hands" in out["captions"][f], f
+    # earnings: the estimate-basis caveat and every company row (a rule: the rows are always listed)
+    out = compose_story(earnings(), EARNINGS_RUN)
+    for f in ("facebook", "linkedin"):
+        assert "basis" in out["captions"][f] and out["captions"][f].count("analyst estimate of") == 2, f
+    # Form 4 with a required caveat the picture cannot carry (shares held indirectly)
+    out = compose_story(ceo_roundup5(), MON)
+    assert "held indirectly" in out["captions"]["facebook"]
+    # Congress: the first line still says "disclosed" (validated) and never a member, party or chamber
+    out = compose_story(congress(), CONGRESS_RUN)
+    for f, body in out["captions"].items():
+        if body:
+            assert "disclosed" in body.split("\n", 1)[0], f
+            assert not T.CONGRESS_NARROWING_RE.search(body.replace("Congress", "")), f
+
+
+def test_news_v31_a_story_with_no_room_falls_back_to_the_v1_plan_never_a_drop(monkeypatch):
+    """The theme's TikTok used to drop (`over_budget`) when its promised rows and the story tail could not fit: the
+    field's own v1 plan is the last fallback, so a story never loses an outlet the v1 caption kept."""
+    for name, factory, run_date in SAMPLES:
+        if not name.startswith("theme_"):
+            continue
+        for style in T.STORY_STYLES:
+            monkeypatch.setattr(T, "story_style", lambda series, d, s=style: s)
+            out = compose_story(_story_rec(factory), run_date)
+            assert "tiktok" in out["captions"] and out["dropped_outlets"] == {}, (name, style)
+
+
+# ── news-v31: the adversarial review of 2026-12-11 (each a confirmed defect, pinned) ────────────────────────────────
+
+@pytest.mark.parametrize("style", T.STORY_STYLES)
+def test_news_v31_money_map_says_most_only_on_the_revenue_basis(monkeypatch, style):
+    """A "Most of … revenue came from one revenue line" story line only while the picture draws shares OF REVENUE:
+    on the segments' own-total basis (large eliminations) the card says "44% of combined sales", and the caption must
+    never contradict it."""
+    monkeypatch.setattr(T, "story_style", lambda series, d: style)
+    big_elim = costco(segments=(R.Segment("Alpha", 140e9), R.Segment("Beta", 100e9), R.Segment("Gamma", 80e9)),
+                      eliminations_usd=-45e9, revenue_usd=275e9)
+    tie = costco(segments=(R.Segment("Warehouse Clubs", 165e9), R.Segment("Ecommerce Services", 165e9)),
+                 eliminations_usd=-54.8e9, revenue_usd=275.2e9)
+    for rec in (big_elim, tie):
+        out = compose_story(rec, THU)
+        assert T.validate_package(out, record=rec) == []
+        for f, body in out["captions"].items():
+            assert "Most of" not in (body or ""), f
+    # ... and on the revenue basis a part over half of revenue still gets the line (the guard is not vacuous)
+    lead = costco(segments=(R.Segment("Alpha", 180e9), R.Segment("Beta", 95.2e9)), revenue_usd=275.2e9)
+    assert "Most of Costco's fiscal 2025 revenue came from one revenue line: Alpha." in \
+        compose_story(lead, THU)["captions"]["facebook"]
+
+
+@pytest.mark.parametrize("style", T.STORY_STYLES)
+@pytest.mark.parametrize("factory", [earnings, earnings_profit])
+def test_news_v31_earnings_keeps_its_estimate_basis_caveat_on_every_outlet(monkeypatch, style, factory):
+    monkeypatch.setattr(T, "story_style", lambda series, d: style)
+    v1 = T.compose(factory(), run_date=EARNINGS_RUN, store_state="live", allow_x_url=False)
+    out = compose_story(factory(), EARNINGS_RUN)
+    for f, body in out["captions"].items():
+        if f != "youtube_title" and body is not None and "basis" in (v1["captions"].get(f) or ""):
+            assert "basis" in body, f
+
+
+def test_news_v31_the_v1_fallback_keeps_the_fields_own_promise(monkeypatch):
+    """The story's last fallback (the field's v1 plan) keeps v1's `field_required` — with a Facebook cap no plan can
+    meet, the story drops Facebook exactly where v1 drops it, never a caption without the picture's promised rows."""
+    monkeypatch.setitem(post_copy._BODY_CAPS, "facebook", 93)
+    for name, factory, run_date in SAMPLES:
+        if not (name.startswith("theme_") or name.startswith("f13s_") or name.startswith("stake")):
+            continue
+        rec = _story_rec(factory)
+        try:
+            v1 = T.compose(rec, run_date=run_date, store_state="live", allow_x_url=False)
+        except T.NewsTemplateRefused:
+            continue
+        for style in T.STORY_STYLES:
+            monkeypatch.setattr(T, "story_style", lambda series, d, s=style: s)
+            out = compose_story(_story_rec(factory), run_date)
+            body = out["captions"].get("facebook")
+            if body is None:
+                continue
+            # a kept Facebook caption carries at least the rows v1's SHORTEST plan promises (a shorter story hook may
+            # fit where v1's headline could not — never by dropping a promised row)
+            fallbacks = _parts(rec, run_date).field_fallbacks.get("facebook") or []
+            if fallbacks:
+                last, keep = fallbacks[-1]
+                for row in last[:keep]:
+                    assert row in body, (name, style, row)
+            if "facebook" in v1["dropped_outlets"] and not fallbacks:
+                raise AssertionError((name, style, "kept a Facebook caption v1 could not write, with no promise known"))
+
+
+def test_news_v31_no_13f_post_calls_its_filer_a_hedge_fund():
+    for cat, tags in post_copy._SERIES_TAGS.items():
+        assert "#hedgefunds" not in tags, cat

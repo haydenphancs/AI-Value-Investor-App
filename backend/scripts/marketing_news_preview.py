@@ -31,6 +31,7 @@ bucket object, no post, no cache row — enforced, not just intended: every mode
 
 Usage (from backend/):
     ./venv/bin/python scripts/marketing_news_preview.py --series ceo_buys --fixture            # built-in samples
+    ./venv/bin/python scripts/marketing_news_preview.py --fixture --caption-style story       # story captions (news-v31)
     ./venv/bin/python scripts/marketing_news_preview.py --candidates                          # next posting day
     ./venv/bin/python scripts/marketing_news_preview.py --candidates --date 2026-11-16 --series ceo_buys \\
         --record marketing/out/news-preview/day.json --logos --render
@@ -217,7 +218,23 @@ NEXT_SPOTLIGHT_DAY_HORIZON_DAYS = 7
 FREEZE_SWITCHES: Tuple[str, ...] = ("MARKETING_IMAGE_PLATFORMS", "MARKETING_X_IMAGES", "MARKETING_VIDEO_FEATURES",
                                     "MARKETING_VIDEO_EXTRA_PLATFORMS",
                                     # news-v22: the first-line prefixes, read once per build like production's
-                                    "MARKETING_FIRST_LINE_PREFIX")
+                                    "MARKETING_FIRST_LINE_PREFIX",
+                                    # news-v31: the story captions, read once per build the same way
+                                    "MARKETING_STORY_CAPTIONS")
+#: news-v31: `--caption-style` — "env" (default) reads MARKETING_STORY_CAPTIONS as production does; "v1" / "story"
+#: override it for this preview only, so the owner can read both before turning the switch on.
+CAPTION_STYLE_CHOICES: Tuple[str, ...] = ("env", "v1", "story")
+_caption_style_choice = "env"
+
+
+def story_captions_on() -> bool:
+    """MARKETING_STORY_CAPTIONS as this preview composes it: the environment's (strictly True), unless
+    `--caption-style v1|story` overrode it."""
+    from app.config import settings
+
+    if _caption_style_choice == "env":
+        return settings.MARKETING_STORY_CAPTIONS is True
+    return _caption_style_choice == "story"
 #: --art (workstream C): what one record TYPICALLY costs, in dollars (one or two drawings + the brief and check calls)
 #: — the docstring and the console's warning say it. The worst case one record can reach (every retry billed,
 #: `post_art.run_worst_micros`, about $1.91 at the defaults) is printed beside it; the build's monthly cap reserves
@@ -761,7 +778,10 @@ def freeze_switches() -> Dict[str, str]:
     """FREEZE_SWITCHES as this environment holds them — what `compose_stored`'s freeze just read."""
     from app.config import settings
 
-    return {name: str(getattr(settings, name)) for name in FREEZE_SWITCHES}
+    out = {name: str(getattr(settings, name)) for name in FREEZE_SWITCHES}
+    if _caption_style_choice != "env":
+        out["MARKETING_STORY_CAPTIONS"] = f"{story_captions_on()} (--caption-style {_caption_style_choice})"
+    return out
 
 
 def narrowed_record(rec: Any, run_date: date) -> Any:
@@ -801,11 +821,13 @@ def compose_stored(rec: Any, run_date: date, *, logos_in: Optional[Path], logos_
     sheet = json.loads(json.dumps(R.fact_sheet(rec, rejections={}, selection={"preview": True}), allow_nan=False))
     # news-v22: MARKETING_FIRST_LINE_PREFIX read NOW, once, as `_build_template_day` reads it (strictly True)
     first_line_prefix = settings.MARKETING_FIRST_LINE_PREFIX is True
+    # news-v31: the story captions, read NOW, once, the same way (or `--caption-style`)
+    story_captions = story_captions_on()
     picture_outlets = template_picture_outlets(True, bool(settings.MARKETING_X_IMAGES), image_platforms_setting())
     try:
         out = news_templates.compose(rec, run_date=run_date, store_state=store_state, allow_x_url=allow_x_url,
                                      first_line_prefix=first_line_prefix, picture_outlets=picture_outlets,
-                                     cover_rows_v30=rows30)
+                                     cover_rows_v30=rows30, story_captions=story_captions)
     except news_templates.NewsTemplateRefused as e:
         raise PreviewRefused(f"compose refused: {e.code} ({getattr(e, 'detail', '')})") from e
     problems = news_templates.revalidate(out, fact_sheet=sheet, run_date=run_date)
@@ -1036,6 +1058,11 @@ def post_markdown(stored: Dict[str, Any], *, series: str, ref: str, run_date: da
         lines += ["_Frozen as a template day stores it, with this environment's switches: "
                   + ", ".join(f"{k}={v if v else '(empty)'}" for k, v in switches.items())
                   + " · image posts on · the worker holding the run is today's._", ""]
+    if stored.get(news_templates.STORY_CAPTIONS_KEY) is True:
+        style = stored.get(news_templates.CAPTION_STYLE_KEY)
+        lines += [f"**Caption style:** story {style} ("
+                  + {"A": "headline hook + closing question", "B": "question hook",
+                     "C": "headline hook"}.get(str(style), "?") + ")", ""]
     features = stored.get(VIDEO_FEATURES_KEY) or []
     lines += ["## Video", "",
               f"**Video features:** {', '.join(map(str, features)) if features else 'none (the video as before)'}", "",
@@ -1360,7 +1387,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--exclude-ref", action="append", metavar="news:money_map:<SYM>:<FY>",
                     help="preview a REPLACEMENT ('🔄 Next company'): Money Map only, keeping out this record and its "
                          f"lead company (repeatable, at most {RUN_REPLACEMENT_MAX})")
+    ap.add_argument("--caption-style", choices=CAPTION_STYLE_CHOICES, default="env",
+                    help="captions as MARKETING_STORY_CAPTIONS says (env, default), or force v1 / story captions "
+                         "for this preview only (news-v31)")
     args = ap.parse_args(argv)
+    global _caption_style_choice
+    _caption_style_choice = args.caption_style
 
     # The guard goes on BEFORE anything else runs — the adapter, its lazy import, a logo fetch — and
     # covers every mode; without a Supabase host to protect, nothing runs at all.

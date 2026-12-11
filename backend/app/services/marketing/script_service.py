@@ -2753,6 +2753,8 @@ class MarketingScriptService:
         # news-v22: the closed first-line prefixes, read ONCE for this build like allow_x_url and frozen into the
         # accepted output (`first_line_prefix_on`): create_posts re-composes from the frozen value, never today's switch
         first_line_prefix = settings.MARKETING_FIRST_LINE_PREFIX is True
+        # news-v31: story captions, read ONCE for this build and frozen into the output (`story_captions`) the same way
+        story_captions = settings.MARKETING_STORY_CAPTIONS is True
         image_posts = bool(settings.MARKETING_IMAGE_POSTS)   # read ONCE for this build, like a generation
         # review 2026-11-20: the platforms whose post will carry the picture, read ONCE for this build with the switches
         # the freeze reads (MARKETING_X_IMAGES, MARKETING_IMAGE_PLATFORMS) — `compose` writes a list series' X /
@@ -2846,6 +2848,7 @@ class MarketingScriptService:
                     store_state=store_state, allow_x_url=allow_x_url, image_posts=image_posts,
                     deadline=deadline, news=news, refused=refused, excluded=excluded, avoid_leads=avoid_leads,
                     first_line_prefix=first_line_prefix, art_holder=art_holder, picture_outlets=picture_outlets,
+                    story_captions=story_captions,
                     replaced_leads=replaced_leads, mm_anim=mm_anim if series == MM_ANIM_SERIES else None)
                 if built is None:
                     # Only a TEMPLATE refusal reaches the source's refusal memo; a cross-lane exclusion never does
@@ -3184,7 +3187,7 @@ class MarketingScriptService:
         deadline: float, news: Any, refused: List[str], excluded: List[str], avoid_leads: FrozenSet[str],
         first_line_prefix: bool = False, art_holder: Optional[Dict[str, Any]] = None,
         picture_outlets: Optional[Sequence[str]] = None, replaced_leads: FrozenSet[str] = frozenset(),
-        mm_anim: Optional[Mapping[str, Any]] = None,
+        mm_anim: Optional[Mapping[str, Any]] = None, story_captions: bool = False,
     ) -> Optional[Tuple[Dict[str, Any], Dict[str, Any], str]]:
         """(output, fact sheet, ledger key) of ONE candidate record, as stored — or None, its refusal code
         appended to `refused` (logged). Never raises but for a cancellation: a candidate the template
@@ -3199,6 +3202,7 @@ class MarketingScriptService:
 
         `first_line_prefix` (news-v22): MARKETING_FIRST_LINE_PREFIX as THIS build read it, once — `compose` freezes it
         into the output (`first_line_prefix_on`), and both re-checks here and create_posts' re-compose from that.
+        `story_captions` (news-v31): MARKETING_STORY_CAPTIONS as THIS build read it, frozen the same way (`story_captions`).
 
         `art_holder` (workstream C): handed to `_frozen_output`, which records its one holder read there for the art
         step (`_attach_art`); None while the art switch is off.
@@ -3277,7 +3281,7 @@ class MarketingScriptService:
             ref = news_rules.ledger_key(rec)
             out = news_templates.compose(rec, run_date=run_date, store_state=store_state, allow_x_url=allow_x_url,
                                          first_line_prefix=first_line_prefix, picture_outlets=picture_outlets,
-                                         cover_rows_v30=rows30,
+                                         cover_rows_v30=rows30, story_captions=story_captions,
                                          **({"mm_anim": mm_anim} if mm_anim is not None else {}))
         except asyncio.CancelledError:
             raise

@@ -10434,6 +10434,22 @@ too … it's up what they have", green "Video and picture (Recommended)".
   `MARKETING_END_LINE_AB` alternates the spoken store line by ISO week — a per-series soft line (`post_copy.
   END_CARD_SOFT_VOICE`) on odd weeks, "Download Caydex on the App Store." on even ones; the drawn CTA never changes.
 
+### 12.33 Story captions (news-v31, owner decisions 2026-12-11)
+
+Built 2026-12-11 (no migration, web only; `TEMPLATE_VERSION` news-v31), behind `MARKETING_STORY_CAPTIONS` (False),
+read once per template build and frozen into the output (`story_captions`), so `revalidate` / `create_posts`
+re-compose from the frozen value. **Captions only** ("for caption only right? don't touch the video and image"): the
+picture, video, cards, narration, hook, end card, image footer and YouTube title are unchanged byte for byte.
+- **Shape** (`news_templates._story_parts`): a series icon (`STORY_PREFIX_IDS_BY_SERIES`; 🚨 BREAKING only), a hook
+  rotated A (headline + closing question) / B (question) / C (headline) by `story_style` (sha256 of series and run
+  date, stored as `caption_style` so reach can be compared per style), one context line, the series' caveat always, and
+  only the rows a "+N more" or a rule requires; the field's v1 plan is the last fallback, so no outlet is lost.
+- **Suffix** (`post_copy`, style "story"): CTA (the live store line + link) → per-series hashtags
+  (`_SERIES_TAGS`, a closed curated set, digits allowed, `HASHTAG_DENYLIST`) → "Not investment advice. <date>".
+- **Deploy.** The web outside 10:00 / 16:00 ET until that day's `media_ready` (a news-v30 day not yet through
+  create_posts is skipped `template_changed`); the switch on in the morning ET after the preview
+  (`--caption-style story`); rollback = the switch off.
+
 ## Appendix A: Where things live
 
 ### iOS

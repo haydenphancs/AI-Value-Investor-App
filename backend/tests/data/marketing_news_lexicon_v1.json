@@ -1,6 +1,6 @@
 {
   "_about": "Company Weekly news templates, pinned verbatim (contract D7). Every sentence a news post can say. Changing ANY entry requires the same edit in app/services/marketing/news_templates.py LEXICON and a TEMPLATE_VERSION bump; tests/test_marketing_news_templates.py fails otherwise.",
-  "version": "news-v30",
+  "version": "news-v31",
   "entries": {
     "list.1": "{a}",
     "list.2": "{a} and {b}",
@@ -831,12 +831,39 @@
     "cg.bu.hook": "Members of Congress disclosed purchases.",
     "cg.bu.row": "{co_sp}: {n} members disclosed purchases.",
     "ins.bu.hook": "At least {n} {roles_sp} disclosed buying stock.",
-    "ins.bu.row": "{co_sp}: {amt}."
+    "ins.bu.row": "{co_sp}: {amt}.",
+    "story.q.form4": "What do you read first in a Form 4 filing?",
+    "story.q.f13": "Which holdings changed in this latest 13F?",
+    "story.q.congress": "Which companies drew disclosed purchases by members of Congress?",
+    "story.q.earnings": "How did these results compare with what analysts estimated?",
+    "story.q.mm": "Do you know how {co} makes money?",
+    "story.q.theme": "Which companies make up this theme?",
+    "story.q.stakes": "Which public companies did this company disclose stakes in?",
+    "story.close.form4": "Which detail of a Form 4 do you read first: who filed, the trade dates or the amount?",
+    "story.close.f13": "What do you look at first in a 13F: new holdings, or changes in share counts?",
+    "story.close.congress": "Which of these companies surprised you?",
+    "story.close.earnings": "Which line do you check first: revenue or EPS?",
+    "story.close.mm": "Which part of this revenue breakdown surprised you?",
+    "story.close.theme": "Which company in this group surprised you?",
+    "story.close.stakes": "Which of these stakes surprised you?",
+    "story.ctx.form4": "Code P on a Form 4 marks a purchase, not a stock grant or an option exercise.",
+    "story.ctx.congress": "The STOCK Act requires members of Congress to disclose their stock transactions.",
+    "story.ctx.mm": "Revenue is what customers paid; net income is what was left after every cost.",
+    "story.mm.lead.line": "Most of {co_s} fiscal {fy} revenue came from one revenue line: {lead}.",
+    "story.mm.lead.line.of": "Most of the fiscal {fy} revenue of {co} came from one revenue line: {lead}.",
+    "story.mm.lead.region": "Most of {co_s} fiscal {fy} revenue came from one region: {lead}.",
+    "story.mm.lead.region.of": "Most of the fiscal {fy} revenue of {co} came from one region: {lead}."
   },
   "first_line_prefixes": {
     "insider.breaking": "\ud83d\udea8 BREAKING:",
     "insider.alert": "\ud83d\udea8 Insider purchase alert:",
     "thirteen_f.filing": "\ud83d\udc0b 13F filing:",
-    "earnings.breaking": "\ud83d\udea8 BREAKING:"
+    "earnings.breaking": "\ud83d\udea8 BREAKING:",
+    "insider.purchases": "\ud83d\udcbc Insider purchases:",
+    "congress.disclosures": "\ud83c\udfdb\ufe0f Congress disclosures:",
+    "earnings.filed": "\ud83e\uddfe Earnings:",
+    "money_map.map": "\ud83d\udcb0 Money Map:",
+    "theme.theme": "\ud83d\udd2d Theme:",
+    "stakes.stakes": "\ud83e\udde9 Company stakes:"
   }
 }

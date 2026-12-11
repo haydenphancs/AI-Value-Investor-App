@@ -9565,11 +9565,12 @@ def test_final_stale_template_problem_names_any_version_but_this_codes():
     assert mrs.stale_template_problem({"template_version": _TPL_VERSION}) is None
     # news-v24 (2026-11-27): the shipped news-v23 is now another version too; news-v25 (2026-11-28): so is news-v24;
     # news-v26 (2026-11-28): so is the shipped news-v25; news-v27 (2026-12-04): so is news-v26; news-v28 (2026-12-06):
-    # so is news-v27; news-v29 (2026-12-08): so is news-v28; news-v30 (2026-12-10): so is news-v29, and "news-v31"
-    # stands for a later one
+    # so is news-v27; news-v29 (2026-12-08): so is news-v28; news-v30 (2026-12-10): so is news-v29; news-v31
+    # (2026-12-11): so is news-v30, and "news-v32" stands for a later one
     for out in ({"template_version": "news-v21"}, {"template_version": "news-v23"}, {"template_version": "news-v24"},
                 {"template_version": "news-v25"}, {"template_version": "news-v26"}, {"template_version": "news-v27"},
-                {"template_version": "news-v28"}, {"template_version": "news-v29"}, {"template_version": "news-v31"},
+                {"template_version": "news-v28"}, {"template_version": "news-v29"}, {"template_version": "news-v30"},
+                {"template_version": "news-v32"},
                 {}, {"template_version": None},
                 {"template_version": 26}, None, "news-v26"):
         problem = mrs.stale_template_problem(out)

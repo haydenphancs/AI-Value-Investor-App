@@ -3570,6 +3570,141 @@ def test_an_automatic_web_turn_routed_to_a_synthesis_drops_its_search(harness, m
     assert svc.gemini.stream_calls == [], "a synthesis, not a single agentic stream"
 
 
+def test_an_automatic_web_turn_routed_to_a_synthesis_keeps_one_search_on_the_lead_lens(
+        harness, monkeypatch, caplog):
+    """Answer first (2026-12-10, "Any gap, keep caps"): when prep built the merge's web
+    instruction (switch on, not a deep dive), the synthesis keeps the turn and its web tool —
+    `stream_synthesis` gives it to the LEAD lens alone — instead of dropping the search."""
+    client, db, quota, _ = harness
+    _synthesize_router(monkeypatch)
+    called = []
+    monkeypatch.setattr(_FakeChatService, "stream_synthesis",
+                        lambda self, prep, msg, route, tools, handlers, signals=None:
+                        (called.append((prep, route, tools, handlers))
+                         or _events(("answer", "merged answer."))()))
+    turn = _auto_turn()
+    _FakeChatService.prep_overrides = {
+        "web_turn": turn, "web_search_granted": True, "asset_type": "STOCK",
+        "web_force_first": None, "web_search_mode": "auto",
+        "system_instruction": "SYS WITH WEB", "system_instruction_no_tools": "SYS NO TOOLS",
+        "system_instruction_no_web": "SYS NO WEB", "system_instruction_no_tools_no_web": "SYS NT NW",
+        "system_instruction_merge_web": "SYS MERGE WEB",
+    }
+    with caplog.at_level(_logging.INFO, logger="app.api.v1.endpoints.chat"):
+        r = _post(client, message="How likely is Apple to lose the DOJ case?")
+    assert r.status_code == 200, r.text
+    routing = [d for e, d in _parse_sse(r.text) if e == "routing"]
+    assert routing and routing[0]["mode"] == "synthesize"
+    prep, route, tools, handlers = called[0]
+    assert prep["web_turn"] is turn and prep["web_lead_lens"] == "valuation"
+    assert prep["system_instruction"] == "SYS WITH WEB"
+    assert "web_search" in handlers
+    assert "web_search" in {fd.name for t in tools for fd in (t.function_declarations or [])}
+    msgs = [rec.getMessage() for rec in caplog.records]
+    assert any(m.startswith("AUTO_WEB_LEAD_LENS lens=valuation") for m in msgs), msgs
+    assert not any("AUTO_WEB_DROPPED" in m for m in msgs)
+
+
+# ── Final review 2026-12-10: a lead-lens web result that delivered nothing is NEUTRAL ────────
+_FIN_DOWN = {"error": "timed_out", "tool": "check_company_financials", "upstream": True}
+_LEAD_PREP = {
+    "web_search_granted": True, "asset_type": "STOCK", "web_force_first": None,
+    "web_search_mode": "auto", "system_instruction": "SYS WITH WEB",
+    "system_instruction_no_tools": "SYS NO TOOLS", "system_instruction_no_web": "SYS NO WEB",
+    "system_instruction_no_tools_no_web": "SYS NT NW", "system_instruction_merge_web": "SYS MW",
+}
+_EMPTY_WEB_RESULTS = {
+    "daily_limit": {"web_search": True, "status": "daily_limit", "result_count": 0, "results": [],
+                    "note": "n"},
+    "disabled": {"web_search": True, "status": "disabled", "result_count": 0, "results": [],
+                 "note": "n"},
+    "refused": {"web_search": True, "status": "refused", "query": "AAPL price", "result_count": 0,
+                "results": [], "note": "n"},
+    "no_results": {"web_search": True, "status": "no_results", "result_count": 0, "results": [],
+                   "note": "n"},
+    "invalid_query": {"error": "invalid or missing web query", "note": "n"},
+    "deferred": {"web_search": True, "status": "deferred", "result_count": 0, "results": [],
+                 "note": "n", "deferred": True},
+}
+
+
+def _outage_events(web_result):
+    """A lead-lens synthesis during an FMP outage: both lenses' financials fail upstream, and the
+    lead's one search comes back with `web_result`."""
+    return [
+        ("tool_start", {"name": "web_search"}),
+        ("tool_start", {"name": "check_company_financials"}),
+        ("tool", {"name": "check_company_financials", "args": {"ticker": "AAPL"},
+                  "result": dict(_FIN_DOWN)}),
+        ("tool", {"name": "web_search", "args": {"query": "Apple DOJ case"},
+                  "result": dict(web_result)}),
+        ("tool", {"name": "check_company_financials", "args": {"ticker": "AAPL"},
+                  "result": dict(_FIN_DOWN)}),
+        ("answer", "Merged answer from what the lenses had."),
+    ]
+
+
+@pytest.mark.parametrize("kind", sorted(_EMPTY_WEB_RESULTS))
+def test_a_lead_lens_search_that_delivered_nothing_never_turns_an_outage_into_a_charge(
+        harness, monkeypatch, kind):
+    """Before 2026-12-10 a synthesis carried no search, so a turn whose every Caydex tool failed
+    upstream settled `no_tools` (refunded). The lead lens's search must not change that when it
+    ran or delivered nothing: counted as a successful call, it made the outage turn look partly
+    served and charged it. The same neutrality the send door gives a deferred search."""
+    client, db, quota, _ = harness
+    _synthesize_router(monkeypatch)
+    _FakeChatService.prep_overrides = {**_LEAD_PREP, "web_turn": _auto_turn()}
+    _FakeChatService.events = _outage_events(_EMPTY_WEB_RESULTS[kind])
+    r = _post(client, message="How likely is Apple to lose the DOJ case?")
+    assert r.status_code == 200, r.text
+    assert [d for e, d in _parse_sse(r.text) if e == "routing"][0]["mode"] == "synthesize"
+    assert quota.settled == ["chat_degraded_no_tools"], (kind, quota.settled)
+
+
+def test_a_lead_lens_search_that_delivered_keeps_the_turn_charged(harness, monkeypatch):
+    """Anti-vacuity: web results DID reach the answer — the turn is served, and charged."""
+    client, db, quota, _ = harness
+    _synthesize_router(monkeypatch)
+    _FakeChatService.prep_overrides = {**_LEAD_PREP, "web_turn": _auto_turn()}
+    delivered = {"web_search": True, "status": "ok", "result_count": 1,
+                 "results": [{"title": "Apple faces DOJ case"}], "note": "n"}
+    _FakeChatService.events = _outage_events(delivered)
+    r = _post(client, message="How likely is Apple to lose the DOJ case?")
+    assert r.status_code == 200, r.text
+    assert quota.settled == [] and quota.delivered == 1, quota.settled
+
+
+def test_an_upstream_web_failure_on_the_lead_lens_still_counts_toward_the_refund(
+        harness, monkeypatch):
+    client, db, quota, _ = harness
+    _synthesize_router(monkeypatch)
+    _FakeChatService.prep_overrides = {**_LEAD_PREP, "web_turn": _auto_turn()}
+    _FakeChatService.events = _outage_events(
+        {"web_search": True, "status": "unavailable", "result_count": 0, "results": [],
+         "note": "n", "error": "web search unavailable", "upstream": True})
+    r = _post(client, message="How likely is Apple to lose the DOJ case?")
+    assert r.status_code == 200, r.text
+    assert quota.settled == ["chat_degraded_no_tools"], quota.settled
+
+
+def test_single_mode_keeps_its_pre_answer_first_accounting(harness, monkeypatch):
+    """The wider neutrality is the LEAD-LENS synthesis's only (it had no search before
+    2026-12-10); a single-mode web turn keeps HEAD's rule — only a deferred search is neutral."""
+    client, db, quota, _ = harness
+    _FakeChatService.prep_overrides = {**_LEAD_PREP, "web_turn": _auto_turn()}
+    _FakeChatService.events = [
+        ("tool", {"name": "check_company_financials", "args": {"ticker": "AAPL"},
+                  "result": dict(_FIN_DOWN)}),
+        ("tool", {"name": "web_search", "args": {"query": "Apple DOJ case"},
+                  "result": dict(_EMPTY_WEB_RESULTS["daily_limit"])}),
+        ("answer", "Apple is doing fine."),
+    ]
+    r = _post(client, message="Any lawsuits against Apple?")
+    assert r.status_code == 200, r.text
+    assert [d for e, d in _parse_sse(r.text) if e == "routing"][0]["mode"] == "single"
+    assert quota.settled == [], quota.settled
+
+
 def test_an_automatic_web_turn_in_single_mode_is_declared_unforced(harness, monkeypatch):
     client, db, quota, _ = harness
     from app.services.agents import chat_tools
@@ -4892,3 +5027,155 @@ def test_the_send_door_keeps_a_500_for_a_non_ai_failure(harness, monkeypatch):
     r = client.post(f"/api/v1/chat/sessions/{_SESSION}/messages", json={"message": "hi"})
     assert r.status_code == 500
     assert quota.refunds == ["chat_undelivered"]
+
+
+# ── Live steps: the `status` frame (2026-12-10) ──────────────────────────────────────────────
+
+def _status_frames(frames):
+    return [d for e, d in frames if e == "status"]
+
+
+def test_a_caydex_tool_start_sends_one_status_frame_and_no_tool_start(harness):
+    client, db, quota, _ = harness
+    _FakeChatService.events = [
+        ("tool_start", {"name": "check_company_financials"}),
+        # The same tool again in the SAME round (no result yet): not re-announced.
+        ("tool_start", {"name": "check_company_financials"}),
+        ("tool", {"name": "check_company_financials", "args": {"ticker": "AAPL"},
+                  "result": {"sections": {}}}),
+        ("tool", {"name": "check_company_financials", "args": {"ticker": "MSFT"},
+                  "result": {"sections": {}}}),
+        ("tool_start", {"name": "get_ticker_news"}),
+        ("tool", {"name": "get_ticker_news", "args": {"ticker": "AAPL"},
+                  "result": {"articles": []}}),
+        ("answer", "Apple is doing fine."),
+    ]
+    frames = _parse_sse(_post(client).text)
+    names = [e for e, _ in frames]
+    assert _status_frames(frames) == [
+        {"phase": "caydex_data", "tool": "check_company_financials"},
+        {"phase": "caydex_data", "tool": "get_ticker_news"},
+    ]
+    assert "tool_start" not in names
+    # A status frame is announced before its tool's step and never marks the stream as started.
+    assert names.index("status") < names.index("tool_step") < names.index("token")
+
+
+def test_a_later_round_of_the_same_tool_announces_its_live_step_again(harness):
+    """Final review 2026-12-10: once the tool the live step names has answered, a later round's
+    start of the SAME tool is a new step — it used to be swallowed as a repeat, leaving the
+    thinking card on a finished step while round 2 ran."""
+    client, db, quota, _ = harness
+    _FakeChatService.events = [
+        ("tool_start", {"name": "check_company_financials"}),                       # round 1
+        ("tool", {"name": "check_company_financials", "args": {"ticker": "AAPL"},
+                  "result": {"sections": {}}}),
+        ("tool_start", {"name": "check_company_financials"}),                       # round 2
+        ("tool", {"name": "check_company_financials", "args": {"ticker": "MSFT"},
+                  "result": {"sections": {}}}),
+        ("answer", "Apple and Microsoft are doing fine."),
+    ]
+    frames = _parse_sse(_post(client).text)
+    assert _status_frames(frames) == [
+        {"phase": "caydex_data", "tool": "check_company_financials"},
+        {"phase": "caydex_data", "tool": "check_company_financials"},
+    ]
+    names = [e for e, _ in frames]
+    status_at = [i for i, n in enumerate(names) if n == "status"]
+    steps_at = [i for i, n in enumerate(names) if n == "tool_step"]
+    assert status_at[0] < steps_at[0] < status_at[1] < steps_at[1]
+    # Another tool's result does not reset the step it does not name.
+    _FakeChatService.events = [
+        ("tool_start", {"name": "check_company_financials"}),
+        ("tool", {"name": "get_ticker_news", "args": {"ticker": "AAPL"},
+                  "result": {"articles": []}}),
+        ("tool_start", {"name": "check_company_financials"}),
+        ("answer", "Fine."),
+    ]
+    frames = _parse_sse(_post(client).text)
+    assert _status_frames(frames) == [
+        {"phase": "caydex_data", "tool": "check_company_financials"}]
+
+
+@pytest.mark.parametrize("name", ["not_a_tool", "", None, 7, "Searching the web"])
+def test_an_unregistered_tool_name_sends_no_status_frame(harness, name):
+    client, db, quota, _ = harness
+    _FakeChatService.events = [("tool_start", {"name": name}), ("answer", "Fine.")]
+    frames = _parse_sse(_post(client).text)
+    assert _status_frames(frames) == []
+
+
+def test_a_delivered_web_search_sends_web_reading_with_its_pill_count(harness, monkeypatch):
+    client, db, quota, _ = harness
+    monkeypatch.setattr(chat_mod.settings, "CHAT_WEB_SOURCES_PERSIST", False)
+    _web_prep(_turn_with_pills([_WEB_PILL, _WEB_PILL_2]))
+    _FakeChatService.events = [
+        ("tool_start", {"name": "check_company_financials"}),
+        ("tool", {"name": "check_company_financials", "args": {"ticker": "AAPL"},
+                  "result": {"sections": {}}}),
+        *_web_tool_events(memo_replay=True),
+        ("answer", "Reuters, Sep 30, 2026: the DOJ case advanced."),
+    ]
+    frames = _parse_sse(_post(client, message="Can you verify the DOJ case?").text)
+    names = [e for e, _ in frames]
+    assert _status_frames(frames) == [
+        {"phase": "caydex_data", "tool": "check_company_financials"},
+        {"phase": "web_reading", "count": 2},      # the memo replay sends no second one
+    ]
+    assert [d for e, d in frames if e == "tool_start"] == [{"name": "web_search"}]
+    web_reading = max(i for i, (e, d) in enumerate(frames)
+                      if e == "status" and d["phase"] == "web_reading")
+    assert names.index("tool_start") < web_reading < names.index("token")
+
+
+def test_a_web_search_with_no_results_sends_no_web_reading(harness):
+    client, db, quota, _ = harness
+    _web_prep(_turn_with_pills([]))
+    _FakeChatService.events = [*_web_tool_events({"web_search": True, "status": "no_results",
+                                                  "result_count": 0, "results": []}),
+                               ("answer", "Nothing found.")]
+    frames = _parse_sse(_post(client, message="Search the web for the DOJ case").text)
+    assert [d for d in _status_frames(frames) if d["phase"] == "web_reading"] == []
+
+
+def test_the_fallback_clears_the_live_step(harness):
+    client, db, quota, _ = harness
+    _FakeChatService.fallback_result = {"content": "Full healthy answer. " * 3, "tokens_used": 80}
+
+    async def _boom(*a, **k):
+        yield ("tool_start", {"name": "check_company_financials"})
+        raise RuntimeError("stream died")
+    orig = _FakeGemini.stream_agentic
+    _FakeGemini.stream_agentic = lambda self, prompt, **kw: _boom()
+    try:
+        frames = _parse_sse(_post(client).text)
+    finally:
+        _FakeGemini.stream_agentic = orig
+    assert _status_frames(frames) == [
+        {"phase": "caydex_data", "tool": "check_company_financials"}, {"phase": "none"}]
+    # Nothing had streamed: no reset is owed for a status frame.
+    assert "reset" not in [e for e, _ in frames]
+    assert frames[-1][1]["message"]["content"].startswith("Full healthy answer.")
+
+
+def test_a_fallback_with_no_live_step_sends_no_status_frame(harness):
+    client, db, quota, _ = harness
+    _FakeChatService.fallback_result = {"content": "Full healthy answer. " * 3, "tokens_used": 80}
+
+    async def _boom(*a, **k):
+        yield ("answer", "partial…")
+        raise RuntimeError("stream died")
+    orig = _FakeGemini.stream_agentic
+    _FakeGemini.stream_agentic = lambda self, prompt, **kw: _boom()
+    try:
+        frames = _parse_sse(_post(client).text)
+    finally:
+        _FakeGemini.stream_agentic = orig
+    assert _status_frames(frames) == []
+
+
+def test_every_status_frame_uses_the_closed_vocabulary():
+    from pathlib import Path
+    src = Path(chat_mod.__file__).read_text(encoding="utf-8")
+    phases = set(_re.findall(r'_sse\(\s*"status",\s*\{"phase":\s*"([a-z_]+)"', src))
+    assert phases == set(chat_mod._STATUS_PHASES) == {"caydex_data", "web_reading", "none"}

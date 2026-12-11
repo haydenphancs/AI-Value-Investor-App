@@ -124,10 +124,12 @@ def test_every_setting_or_error_code_the_page_names_exists():
 
 
 # Frames the page describes → how each side handles them. `suggestions` is emitted and
-# ignored by iOS (the chips land on `done`). There is NO `widget` frame: the internal
+# ignored by iOS (the chips land on `done`). `status` (2026-12-10, live steps) has its
+# `case "status"` arm in ChatViewModel (the thinking card's live step); builds shipped before
+# it ignore the frame through `default: continue`. There is NO `widget` frame: the internal
 # ("widget", payload) generator event is collected into the terminal `done` message.
 _FRAMES_BOTH_SIDES = ["meta", "sources", "routing", "reasoning", "token", "tool_step",
-                      "tool_start", "reset", "credits", "done", "error"]
+                      "tool_start", "reset", "credits", "done", "error", "status"]
 _FRAMES_SERVER_ONLY = ["suggestions"]
 
 

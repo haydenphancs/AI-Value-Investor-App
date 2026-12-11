@@ -39,7 +39,10 @@ def _bundle(**over):
         "balance_annual": [{"date": "2025-09-27", "fiscalYear": "2025", "reportedCurrency": "USD",
                             "totalDebt": 1.06629e11, "cashAndCashEquivalents": 2.9943e10,
                             "cashAndShortTermInvestments": 6.5171e10, "netDebt": 7.6686e10}],
-        "cashflow_annual": [],
+        # A complete bundle holds the annual cash-flow statement (its empty slice is a named
+        # "did not load", 2026-12-10 — the cash runway's input).
+        "cashflow_annual": [{"date": "2025-09-27", "reportedCurrency": "USD",
+                             "freeCashFlow": 1.08807e11}],
         "analyst_est": [{"date": "2027-09-25", "epsAvg": 8.6}, {"date": "2020-09-26", "epsAvg": 3.0}],
         "shares_float": {"floatShares": 14.8e9, "freeFloat": 99.7, "outstandingShares": 14.84e9},
         "inst_ownership": [{"ownershipPercent": 61.2}],
@@ -408,8 +411,12 @@ async def test_a_complete_bundle_is_not_degraded(monkeypatch):
 
 @pytest.mark.parametrize("over,expected", [
     # `_get_fundamentals` folds an FMP outage into an empty profile and empty slices.
-    ({"profile": {}, "key_metrics": [], "income_quarterly": [], "balance_annual": []},
-     ["profile", "key_metrics", "quarterly_income", "balance_sheet"]),
+    ({"profile": {}, "key_metrics": [], "income_quarterly": [], "balance_annual": [],
+      "cashflow_annual": []},
+     ["profile", "key_metrics", "quarterly_income", "balance_sheet", "annual_cash_flow"]),
+    # Not an essential leg (a failed fetch is cached as []): still "did not load" (2026-12-10).
+    ({"cashflow_annual": []}, ["annual_cash_flow"]),
+    ({"cashflow_annual": None}, ["annual_cash_flow"]),
     ({"profile": None}, ["profile"]),
     ({"balance_annual": []}, ["balance_sheet"]),
     ({"balance_annual": "garbage"}, ["balance_sheet"]),

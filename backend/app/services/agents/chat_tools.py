@@ -449,8 +449,8 @@ TOOL_DESCRIPTIONS: Dict[str, str] = {
         "quarter, margins, the last earnings result and the next report date, valuation "
         "multiples, and the balance sheet's debt and cash), growth (revenue, EPS, net income, "
         "operating income, free cash flow, operating cash flow and capital expenditure by fiscal "
-        "year and quarter, with year-over-year change), margins, health (debt, cash, liquidity "
-        "and leverage), earnings (results "
+        "year and quarter, with year-over-year change), margins, health (debt, cash, cash runway, "
+        "liquidity, leverage, Altman Z), earnings (results "
         "against analysts' estimates and the next report date), estimates (analysts' forward "
         "revenue and EPS estimates, when available), valuation (multiples and a fair-value "
         "model estimate), segments (revenue by business segment) or dividends (yield, "
@@ -589,8 +589,8 @@ _WEB_QUERY_GUIDE = (
     "date — not Caydex data and not the report's view."
 )
 _WEB_NEVER_MARKET = (
-    "Never use this for prices, quotes, price changes or other market data — exchange rates, "
-    "the VIX and the DXY included."
+    "Never use this for prices, quotes, price changes or other market data — bond yields, "
+    "credit spreads, exchange rates, the VIX and the DXY included."
 )
 WEB_SEARCH_TIER_DESCRIPTIONS: Dict[str, str] = {
     "explicit": TOOL_DESCRIPTIONS[WEB_SEARCH_TOOL],
@@ -601,15 +601,27 @@ WEB_SEARCH_TIER_DESCRIPTIONS: Dict[str, str] = {
         "once, and only for what those headlines and Caydex's data do not cover. "
         + _WEB_QUERY_GUIDE + " " + _WEB_NEVER_MARKET
     ),
+    # Answer first (2026-12-10, "Any gap, keep caps"): any gap Caydex's data and tools cannot
+    # settle, not only a recent fact. `CHAT_ANSWER_FIRST_ENABLED` off → `_AUTO_WEB_DESCRIPTION_
+    # PRE_ANSWER_FIRST` (`web_search_description`).
     "auto": (
-        "Search the public web as a FALLBACK: call it only after Caydex's data and tools could "
-        "not answer — for example an event, a lawsuit or regulatory action, a product launch, "
+        "Search the public web, at most once, after Caydex's data and tools, for whatever they "
+        "cannot settle — for example an event, a lawsuit or regulatory action, a product launch, "
         "what management said or announced (plans, investments, spending commitments, deals, "
-        "partnerships), an IPO or economic calendar, a filing's text or a private "
-        "company — and at most once. Never call it to restate or check a figure Caydex's data "
-        "holds. " + _WEB_QUERY_GUIDE + " " + _WEB_NEVER_MARKET
+        "partnerships), an IPO or economic calendar, a filing's text, a private company, "
+        "industry context, or a historical default or failure study an estimate rests on. Never "
+        "call it to restate or check a figure Caydex's data holds. "
+        + _WEB_QUERY_GUIDE + " " + _WEB_NEVER_MARKET
     ),
 }
+_AUTO_WEB_DESCRIPTION_PRE_ANSWER_FIRST = (
+    "Search the public web as a FALLBACK: call it only after Caydex's data and tools could "
+    "not answer — for example an event, a lawsuit or regulatory action, a product launch, "
+    "what management said or announced (plans, investments, spending commitments, deals, "
+    "partnerships), an IPO or economic calendar, a filing's text or a private "
+    "company — and at most once. Never call it to restate or check a figure Caydex's data "
+    "holds. " + _WEB_QUERY_GUIDE + " " + _WEB_NEVER_MARKET
+)
 WEB_SEARCH_TIER_CAPABILITIES: Dict[str, str] = {
     "explicit": TOOL_CAPABILITIES[WEB_SEARCH_TOOL],
     "news": (
@@ -618,11 +630,41 @@ WEB_SEARCH_TIER_CAPABILITIES: Dict[str, str] = {
         "(exchange rates, the VIX and the DXY included)"
     ),
     "auto": (
-        "web_search as a fallback for third-party web pages, only when Caydex's data and tools "
-        "cannot answer — once per question, never to restate a Caydex figure, and never for "
-        "prices, quotes or market data (exchange rates, the VIX and the DXY included)"
+        "web_search for third-party web pages on whatever Caydex's data and tools cannot "
+        "settle — once per question, never to restate a Caydex figure, and never for prices, "
+        "quotes or market data (bond yields, credit spreads, exchange rates, the VIX and the "
+        "DXY included)"
     ),
 }
+_AUTO_WEB_CAPABILITY_PRE_ANSWER_FIRST = (
+    "web_search as a fallback for third-party web pages, only when Caydex's data and tools "
+    "cannot answer — once per question, never to restate a Caydex figure, and never for "
+    "prices, quotes or market data (exchange rates, the VIX and the DXY included)"
+)
+
+
+def answer_first_enabled() -> bool:
+    """`CHAT_ANSWER_FIRST_ENABLED`, exactly True (anything else is the pre-2026-12-10 text)."""
+    return settings.CHAT_ANSWER_FIRST_ENABLED is True
+
+
+def web_search_description(mode: Optional[str], answer_first: Optional[bool] = None) -> str:
+    """The `web_search` declaration's description for a tier (`WEB_SEARCH_TIER_DESCRIPTIONS`),
+    the automatic tier's pre-answer-first twin when the switch is off."""
+    m = _web_mode(mode)
+    af = answer_first_enabled() if answer_first is None else answer_first
+    if m == "auto" and not af:
+        return _AUTO_WEB_DESCRIPTION_PRE_ANSWER_FIRST
+    return WEB_SEARCH_TIER_DESCRIPTIONS[m]
+
+
+def web_search_capability(mode: Optional[str], answer_first: Optional[bool] = None) -> str:
+    """The capability block's `web_search` line for a tier, twin as above."""
+    m = _web_mode(mode)
+    af = answer_first_enabled() if answer_first is None else answer_first
+    if m == "auto" and not af:
+        return _AUTO_WEB_CAPABILITY_PRE_ANSWER_FIRST
+    return WEB_SEARCH_TIER_CAPABILITIES[m]
 
 
 def _web_mode(mode: Optional[str]) -> str:
@@ -647,7 +689,7 @@ _QUERY_ARG_TOOLS = frozenset({WEB_SEARCH_TOOL})
 
 def _declaration(name: str, web_search_mode: Optional[str] = None) -> types.FunctionDeclaration:
     description = (
-        WEB_SEARCH_TIER_DESCRIPTIONS[_web_mode(web_search_mode)] if name == WEB_SEARCH_TOOL
+        web_search_description(web_search_mode) if name == WEB_SEARCH_TOOL
         else TOOL_DESCRIPTIONS[name]
     )
     if name in _NO_ARG_TOOLS:
@@ -780,7 +822,8 @@ def _round_job_cap() -> int:
     return 8
 
 
-def capability_block(allowed: frozenset, *, web_search_mode: Optional[str] = None) -> str:
+def capability_block(allowed: frozenset, *, web_search_mode: Optional[str] = None,
+                     answer_first: Optional[bool] = None) -> str:
     """The system-prompt paragraph that names ONLY the tools this chat actually has.
 
     Two rules ride on it and are conditioned the same way:
@@ -792,12 +835,15 @@ def capability_block(allowed: frozenset, *, web_search_mode: Optional[str] = Non
         returns it is granted.
 
     Returns "" when no tool is granted, so a tool-less chat is told nothing false.
+    `answer_first` (None = the switch, `answer_first_enabled`) picks the 2026-12-10 wording or the
+    text before it.
     """
+    af = answer_first_enabled() if answer_first is None else answer_first is True
     names = [n for n in _TOOL_ORDER if n in allowed]
     if not names:
         return ""
     lines = "; ".join(
-        WEB_SEARCH_TIER_CAPABILITIES[_web_mode(web_search_mode)] if n == WEB_SEARCH_TOOL
+        web_search_capability(web_search_mode, af) if n == WEB_SEARCH_TOOL
         else TOOL_CAPABILITIES[n]
         for n in names
     )
@@ -873,7 +919,12 @@ def capability_block(allowed: frozenset, *, web_search_mode: Optional[str] = Non
     # information on who maintains DOGE" (TestFlight 2026-09-16, E5). Background facts
     # are the model's own to answer (`ChatService._KNOWLEDGE_RULE`); the guard is on
     # invented CAUSES, and on padding, only.
+    # Answer first (2026-12-10): "never pad an answer with a guess" read as a ban on any
+    # estimate; the guard is on invented CAUSES and on passing an estimate off as a finding.
     text += (
+        "Never invent a CAUSE for a price move that a tool did not give you, and never present "
+        "an estimate as a tool's finding — but never stop at 'I don't know' either. "
+        if af else
         "Never invent a CAUSE for a price move that a tool did not give you, and never pad "
         "an answer with a guess — but never stop at 'I don't know' either. "
     )
@@ -1015,10 +1066,20 @@ _CHIP_SCOPE_BY_ASSET_TYPE: Dict[str, str] = {
     "INDEX": "the index's constituents, breadth, sector rotation and valuation; the level and today's move shown on screen; ",
     "COMMODITY": "supply and demand, seasonality, geopolitics and the rates/inflation link; the price and move shown on screen; ",
 }
-_CHIP_FORBIDDEN = (
+_CHIP_FORBIDDEN_PRE_ANSWER_FIRST = (
     "NEVER propose: whether to buy, sell, hold or trade it ('should I…'); whether it suits "
     "the user personally; a price prediction, price target or forecast ('will it go up', "
     "'what will the price be'); portfolio sizing"
+)
+# Answer first (2026-12-10): Cay AI now answers "how likely is…" and "how long will the cash
+# last" with a labelled estimate, so a chip may ask one; a PRICE prediction or its odds, a
+# valuation verdict or own fair value, and a credit rating are still declined (ANSWER FIRST's
+# bans), so they are still never proposed.
+_CHIP_FORBIDDEN = (
+    "NEVER propose: whether to buy, sell, hold or trade it ('should I…'); whether it suits "
+    "the user personally; a price prediction or price target, or the odds of a price move "
+    "('will it go up', 'what will the price be'); whether it is cheap, expensive, undervalued "
+    "or overvalued, or what it is worth; its credit rating; portfolio sizing"
 )
 _CHIP_FORBIDDEN_ANALYST = "; analyst ratings, consensus or upgrades/downgrades"
 _CHIP_FORBIDDEN_TAIL = ". Cay AI declines those, and a chip the answer declines is a dead end."
@@ -1036,8 +1097,11 @@ _CHIP_SCOPE_LEARN = (
     "idea just discussed — what it means, how it works, how an investor applies it, a "
     "worked example, the common mistakes, how it connects to related concepts, and where "
     "the reader could go next in the material. "
-    + _CHIP_FORBIDDEN + _CHIP_FORBIDDEN_ANALYST + _CHIP_FORBIDDEN_TAIL + " "
 )
+
+
+def _chip_forbidden() -> str:
+    return _CHIP_FORBIDDEN if answer_first_enabled() else _CHIP_FORBIDDEN_PRE_ANSWER_FIRST
 
 
 def chip_scope_block(asset_type: Optional[str], context_type: Optional[str] = None) -> str:
@@ -1052,7 +1116,8 @@ def chip_scope_block(asset_type: Optional[str], context_type: Optional[str] = No
     """
     ctx = (context_type or "").strip().upper()
     if ctx in _LEARN_CONTEXT_TYPES:
-        return _CHIP_SCOPE_LEARN
+        return (_CHIP_SCOPE_LEARN + _chip_forbidden() + _CHIP_FORBIDDEN_ANALYST
+                + _CHIP_FORBIDDEN_TAIL + " ")
     key = (asset_type or "NORMAL").strip().upper()
     specific = _CHIP_SCOPE_BY_ASSET_TYPE.get(key, _CHIP_SCOPE_BY_ASSET_TYPE["NORMAL"])
     if ctx == "UPDATES_SCOPE":
@@ -1066,7 +1131,7 @@ def chip_scope_block(asset_type: Optional[str], context_type: Optional[str] = No
 
     data_clauses = [_clause(name) for name in _TOOL_ORDER if name in allowed and name in _CHIP_SCOPE_BY_TOOL]
     data = "; ".join(data_clauses)
-    forbidden = _CHIP_FORBIDDEN + ("" if "get_analyst_analysis" in allowed else _CHIP_FORBIDDEN_ANALYST) + _CHIP_FORBIDDEN_TAIL
+    forbidden = _chip_forbidden() + ("" if "get_analyst_analysis" in allowed else _CHIP_FORBIDDEN_ANALYST) + _CHIP_FORBIDDEN_TAIL
     return (
         "ANSWERABLE SCOPE — propose ONLY questions Cay AI can answer, which are about: "
         + specific + (data + "; " if data else "") + _CHIP_SCOPE_ALWAYS + ". " + forbidden + " "

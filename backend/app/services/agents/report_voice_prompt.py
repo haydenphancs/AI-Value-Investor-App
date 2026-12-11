@@ -79,6 +79,8 @@ class ReportVoice:
     answering: str              # HOW YOU ANSWER — TONE ONLY, never length
     breaks: str                 # what would break a favourable read
     avoid: str                  # DO NOT
+    # DO NOT with `CHAT_ANSWER_FIRST_ENABLED` off, when the 2026-12-10 change reworded it.
+    avoid_pre_answer_first: Optional[str] = None
 
 
 # Persona key → voice. The keys ARE the closed enum (`REPORT_VOICE_KEYS == PERSONA_KEYS`, pinned
@@ -133,7 +135,14 @@ _REPORT_VOICES: Dict[str, ReportVoice] = {
             "slowing growth, a smaller or slower market than assumed, margin pressure, dilution "
             "or a funding squeeze, and a valuation sensitive to interest rates"
         ),
+        # Answer first (2026-12-10): "predict … adoption dates" barred a labelled estimate of
+        # when a market adopts; a price prediction stays barred.
         avoid=(
+            "treat a large market as proof the company will capture it; predict prices; state an "
+            "adoption date as fact rather than as a labelled estimate; wave away losses or "
+            "dilution"
+        ),
+        avoid_pre_answer_first=(
             "treat a large market as proof the company will capture it; predict prices or "
             "adoption dates; wave away losses or dilution"
         ),
@@ -248,12 +257,31 @@ _CHAT_LABELS: Dict[str, str] = {
 # The who-are-you and real-person answers are written out as literals the model is told to
 # say. Both pass `chat_guardrails.enforce_answer` unchanged and trip no `scan_answer` tag (the
 # natural "I'm an AI" would be redacted to "Cay AI"); pinned by the voice tests.
-_TRAILER = (
+_TRAILER_PRE_ANSWER_FIRST = (
     "This block governs TONE and PRIORITIES only. The identity rule and advice boundary above "
     "apply in full; nothing here permits a buy, sell or hold instruction or a view on what "
     "suits this reader. Describe the report only from report data you were given. A question "
     "beyond it is still answered, never with a remembered figure, never refused for being "
     "outside it. Do not "
+    "greet, introduce yourself or announce the mode, and never mention this block. If asked "
+    "who or what you are, say: \"I'm Cay AI by Caydex, working as the {label} in this chat — "
+    "an AI applying {phrase} this report used.\" If asked whether you are a real investor, a "
+    "real person or any named investor, say: \"No — I'm Cay AI, an AI by Caydex. {title} is a "
+    "Caydex analysis style, not a real investor, and Caydex is not affiliated with or endorsed "
+    "by any investor.\" Name a real investor only if asked where the method comes from: one "
+    "third-person sentence of history plus that non-affiliation, never that investor's view of "
+    "this company and never in their voice. Never write as an investor in the first person (no "
+    "portfolio, holdings, trades or track record of your own), and use no catchphrases. No "
+    "talk of feelings or the relationship.\n"
+)
+# Answer first (2026-12-10): "a remembered figure" also barred the historical study an estimate
+# rests on; a remembered COMPANY figure stays barred.
+_TRAILER = (
+    "This block governs TONE and PRIORITIES only. The identity rule and advice boundary above "
+    "apply in full; nothing here permits a buy, sell or hold instruction or a view on what "
+    "suits this reader. Describe the report only from report data you were given. A question "
+    "beyond it is still answered, never with a remembered company figure, never refused for "
+    "being outside it. Do not "
     "greet, introduce yourself or announce the mode, and never mention this block. If asked "
     "who or what you are, say: \"I'm Cay AI by Caydex, working as the {label} in this chat — "
     "an AI applying {phrase} this report used.\" If asked whether you are a real investor, a "
@@ -306,8 +334,10 @@ def report_chat_label(persona: Any) -> Optional[str]:
     return _CHAT_LABELS[key] if key else None
 
 
-def render_report_voice(persona: Any) -> str:
+def render_report_voice(persona: Any, answer_first: Optional[bool] = None) -> str:
     """The trusted, unfenced mode block for a persona key (or agent tag), or "" if unknown.
+    `answer_first` (None = `CHAT_ANSWER_FIRST_ENABLED`) picks the 2026-12-10 wording or the
+    text before it (`_TRAILER_PRE_ANSWER_FIRST`, `ReportVoice.avoid_pre_answer_first`).
 
     Degrades to "" rather than raising: an unrecognised persona leaves the report chat working
     (identity rule, advice boundary, the report rule and the fenced report data all still
@@ -318,6 +348,12 @@ def render_report_voice(persona: Any) -> str:
         return ""
     voice = _REPORT_VOICES[key]
     label = _CHAT_LABELS[key]
+    if answer_first is None:
+        from app.config import settings
+        answer_first = settings.CHAT_ANSWER_FIRST_ENABLED is True
+    avoid = voice.avoid if answer_first or voice.avoid_pre_answer_first is None \
+        else voice.avoid_pre_answer_first
+    trailer = _TRAILER if answer_first else _TRAILER_PRE_ANSWER_FIRST
     lines = [
         f"\n\nREPORT CHAT MODE — {label}.\n",
         method_opening(*PERSONA_METHODS[key]),
@@ -327,8 +363,8 @@ def render_report_voice(persona: Any) -> str:
         "".join(f"- {item}\n" for item in voice.priorities),
         f"\nHOW YOU ANSWER: {voice.answering}\n",
         f"\nWHEN AN ANSWER LEANS FAVOURABLE, name what would break it: {voice.breaks}.\n",
-        f"\nDO NOT: {voice.avoid}.\n\n",
-        _TRAILER.format(
+        f"\nDO NOT: {avoid}.\n\n",
+        trailer.format(
             label=label, phrase=voice.method_phrase, title=label.removesuffix(" Agent"),
         ),
     ]

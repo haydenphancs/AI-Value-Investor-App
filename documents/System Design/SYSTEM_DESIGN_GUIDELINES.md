@@ -4262,9 +4262,20 @@ door.
 **Rounds and doors.** An explicit-tier web turn is answered in single mode (`single_lens_route`,
 decided before the `routing` frame): the synthesis merge is a tool-less pass over short summaries
 that would strip publisher-and-date attributions, and two specialists would both reach for the
-search. An AUTOMATIC turn the router sends to a synthesis keeps its lenses and DROPS its search
-(`AUTO_WEB_DROPPED reason=synthesis`); the stream→non-stream fallback receives that dropped decision
-(`decision_without_web`, passed as `web_decision`) so it neither re-decides nor re-logs the turn.
+search. An AUTOMATIC turn the router sends to a synthesis keeps its lenses; since 2026-12-10
+(answer first, §9b.11a) it keeps its ONE search on the LEAD lens (`AUTO_WEB_LEAD_LENS`): the other
+lenses run without the web tool and on an instruction with NO web lines
+(`system_instruction_lens_no_web`: no offer to search, no "not available" notice beside a lead that
+searched), the lead lens's answer reaches the merge whole — fenced as untrusted data — when it
+delivered web results (the others stay at 1,200 characters, which would cut an attribution); a lead
+search that delivered nothing (daily limit, disabled, refused, no results, invalid query) never
+counts as a tool success for the `no_tools` refund gate, since the pre-change synthesis ran no
+search at all; and the merge
+runs over a tool-less web instruction (`system_instruction_merge_web`, `_WEB_MERGE_RULE`: every web
+fact kept attributed as written, none added). With `CHAT_ANSWER_FIRST_ENABLED` off — or a prep with
+no merge instruction — it still DROPS its search (`AUTO_WEB_DROPPED reason=synthesis`); the
+stream→non-stream fallback receives that dropped decision (`decision_without_web`, passed as
+`web_decision`) so it neither re-decides nor re-logs the turn.
 Otherwise the turn's `WebSearchTurn` is handed to the fallback, and the FIRST call elects the search
 synchronously: every later call, round, specialist or fallback replays its outcome — **one search
 per turn**. The non-stream door (`generate_with_tools`, single round) gives a forced turn ONE extra
@@ -5071,6 +5082,96 @@ carry; and the "filings context" wording appears only while chat RAG is on.
 **Measured, not yet enforced.** `CHAT_GROUNDING` (§9.3 LLM09) logs, per answer, how many of its
 numbers this data grounds. Its two-week baseline starts with the deploy; an enforced note waits on
 that baseline and an 80% precision check on hand-labelled turns.
+
+### 9b.11a Answer first: Cay AI answers the question asked (2026-12-10)
+
+*(Added 2026-12-10.)* A JOBY report chat asked "What is the % chance it will go bankrupt?" and got
+"Caydex's data does not provide a specific percentage probability…", then the Altman Z-Score and
+cash flow as bullets — no answer, no web search. Not a bug: about ten trusted texts each closed a
+path (the company tier's scripted "does not include it" opener, the background tier's "decline a
+specific number", the report rule's "never for a figure", OUTLOOK's "date-bound forecast", the
+voice trailer, the capability block's "never pad an answer with a guess", the financials tool's
+"Never estimate or forecast it"), and the automatic web tier read a report that already held a
+score as "answered". Owner, that day: estimates "i lean to the option 1" (a labelled range with its
+basis) as a general skill, "No memory figures", web on "Any gap, keep caps", status "Live steps in
+thinking card".
+
+- **The rule.** `ANSWER FIRST` sits after CAYDEX DATA FIRST and before `ADVICE_BOUNDARY` (which
+  still narrows it), with a one-line recap after the client-context fence; never on a deep dive (its
+  ACCURACY rule and 24 h shared cache are unchanged). The first sentence answers; how likely / how
+  much / what if gets a figure or range with its horizon, labelled an estimate, from Caydex's data
+  and a NAMED method or historical study; a missing input goes in one short clause AFTER the
+  answer, with the proxy used. A future company figure is the analysts' estimate in Caydex's
+  estimates section only on a build that has that dataset; every other build gets a labelled
+  scenario range and never a remembered analyst estimate. Still never, from memory or as its own
+  estimate: a figure a company, fund or coin reported, a current price or market level, a
+  third-party forecast or market-size figure, a current official statistic (deals, guidance and
+  dates included); never a future price / return / market level or its odds; never its OWN fair
+  value / intrinsic value / price target / credit rating / cheap-expensive call, nor the rating
+  category a named company resembles (a published rating from a cited web result, or a method's
+  reading in a book or report voice, is not its own call). Asked for one, it answers with what
+  the evidence shows instead — no deflecting opener, which OUTLOOK also forbids. A lens or the live-quote line added after the
+  build goes in front of the recap, so the recap stays last. Refused as before: trade directives,
+  personal suitability, the licence lines.
+- **Switches.** `CHAT_ANSWER_FIRST_ENABLED` (True): `false` returns every system instruction to
+  the previous text BYTE FOR BYTE — each changed constant keeps a `_PRE_ANSWER_FIRST` twin chosen by
+  `ChatService._policy`, pinned by a golden of 400 prompt shapes captured before the change
+  (`tests/data/chat_prompt_pre_answer_first_golden.json`) — and so are the tool-result notes it
+  changed (the web search's not-run / deferred / no-results / refused notes, the financials tool's
+  future-period notes), read at call time, and the synthesis lead lens (off → the search is dropped,
+  as before). Deliberately NOT rolled back, because each is additive or a safety fix: the `status`
+  frames and the live `tool_start` during a synthesis, the cash runway and Altman Z reading in the
+  financials tool, the bond / credit-spread / CDS market-data refusal (query regex and
+  `_WEB_NEVER_MARKET`), the financials tool's new description and fiscal-year label, and the
+  counts-only log lines. `CHAT_ISSUER_ESTIMATES_ENABLED` (True):
+  `false` keeps the rest but gives no company-specific likelihood — the historical rate for
+  companies with a similar profile plus this company's evidence (the attorney review of AI chat is
+  still open). Set `false`; a value that is not a yes/no word fails startup.
+- **Web fills any gap, caps unchanged** (§9b.10). The automatic tier's tool description and rule
+  now search, at most once, whenever Caydex's data and tools cannot settle the question — an event,
+  filing, lawsuit, what management announced, a private company, industry context, or a historical
+  default or failure study an estimate rests on; still never for market data and never to
+  restate a Caydex figure. A debt or derivative LEVEL joined the refusal beside an unchanged
+  `_Q_MARKET_RE`: `_Q_DEBT_LEVEL_RE` (a maturity-named bond, an index OAS, a CDS tenor or
+  CDS-implied rate, and issuer-bound terms — "Boeing bonds prices", "Carvana notes trading below
+  par") and `_Q_DEBT_INSTR_RE` (bond yields, credit spreads, CDS spreads, YTM, OAS, implied
+  volatility, an options chain, a call / put price) refused only beside a level signal: a time
+  word (`_Q_DEBT_NOW_RE`) or a named issuer (`_Q_DEBT_ISSUER_RE`; never an "-ing" word, a
+  sentence-case determiner or the closed list `_Q_DEBT_NOT_ISSUER`). A topic, explainer, study or
+  news query searches as before; when in doubt it behaves as before (a miss over a false
+  refusal), since the digest scrub still removes market figures from results. A deposit "CDs"
+  question is not refused. The deferred and
+  no-results notes no longer default to not searching / not answering.
+- **Evidence the tool already held** (`chat_financials_tool.py`, cached bundle, zero new FMP
+  calls): a `cash_runway` block in the health section — fiscal-year-end cash and short-term
+  investments (cash and cash equivalents when that is the larger plausible figure; the data's 0
+  is a blank) ÷ that SAME year's negative free cash flow (`StockOverviewService.get_key_facts`
+  now carries `annual_free_cash_flow` from the bundle's `cashflow_annual` slice, and
+  `financial_services` — the growth section's own free-cash-flow gate, `score_excluded_rows`, so
+  banks, insurers and the listed brokers are "not meaningful" while bitcoin miners, crypto
+  treasuries and asset managers keep a runway), with `months_since_period_end` and fixed statuses:
+  "not meaningful" for a financial company, no burn, or a negative free cash flow from capital
+  spending while that year's operating cash flow was positive (a utility or a fab build is not a
+  cash burn); "elapsed" when that year's runway is shorter than the months since its year end;
+  "not computed: …" for a missing or unloaded year, cash, operating cash flow, sector or currency
+  match; never 0, its basis naming the figure divided. An `altman_z_reading` note sits beside an
+  Altman row (the card's bands, one input to a risk assessment, low by construction for an
+  early-stage company; a study's failure share is a base rate for similar companies, not a
+  reported probability for this company). Both are neutral historical evidence
+  (no estimate wording), so they ship whatever the switch says and reach deep dives safely. The
+  balance sheet's fiscal-year label is normalised like the growth rows; the future-period notes
+  never present a figure as a reported result (a not-yet-reported period's figure comes only from
+  a cited web result), licensing no estimate of their own (the ANSWER FIRST rule does that, never on a deep dive);
+  switched off, they read exactly as before.
+- **Live steps.** The stream door sends a `status` frame (closed vocabulary: `caydex_data` + the
+  registered tool name, `web_reading` + a count > 0, `none` at the stream→non-stream fallback);
+  `tool_start {web_search}` stays the "Searching the web…" signal, and shipped builds ignore the
+  new frame (`default: continue`) until the iOS build that shows it.
+- **Measurement, counts only.** `CHAT_ANSWER_SHAPE` (one line per enforced answer: door, context,
+  `chat_intent.answer_ask_kind`, opener direct/deflect + kind; a web-result turn is counted, its
+  text never classified), `AUTO_WEB_GATE` (the tier decision and its reason), `AUTO_WEB_UNUSED`
+  (an automatic turn that never searched, and why), `AUTO_WEB_LEAD_LENS`, and the log-only
+  `ungrounded_estimate` subset of `CHAT_GROUNDING`.
 
 ### 9b.12 Paid allowances follow the Apple paid period (migrations 196, 198)
 
@@ -10197,6 +10298,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-06 | The animated Money Map (§12.30): `mm_animated`, a `MARKETING_VIDEO_FEATURES` token frozen for a Money Map beside `build_up` + a voiced `short_end`, on a LIVE day, only for a `video_v6` holder (the thirteenth capability); the server composes the narration (`video_mm_anim`, news-v28, from its frozen input `mm_anim_input`) and the worker draws it frame by frame (Pillow, one raw-video ffmpeg encode, tight voice, ticks, two-pass loudnorm); every failure is today's static build-up video with a declared `mm_anim_fallback`, two run-metadata markers bound a crash to one attempt, and the declarations are tied to the narration | The owner, 2026-12-06: "Yes, as recommended" — the five new kinds of string, (a) the Clerk and bills on the Money Map only, (b) the cover subtitle from frame 0, (c) no 200 px loss card, (d) no wider cards, (e) a shorter flow line before the teaching line is dropped; the voice reserve set from 56 production runs (voiced max 76.5 s) | A new Setting or migration (the switch and the existing JSONB carry it); tying the `mm_anim*` keys to the stored feature alone (a v5 holder re-claiming the run could never register); declaring `video_v6` per host (always declared; a missing anim filter is reported apart and fails only the animation); checkpoint references without the badge; writing frames to ffmpeg on the polling thread (a full pipe would stall the clock); a guessed voice reserve; real company figures on the phone; skipping the day when the animation fails |
 | 2026-12-07 | Live earnings CATCH-UP READS (§11.8; owner, that day: "Next morning (Recommended)", "A short note (Recommended)"): a previous live day's report FMP completed with no release read on its day is read once the next weekday from 06:00 ET (Friday's on Monday), one a calm round as the round's last step, for its outlook and link alone, no landing and no push, only filings accepted on its own ET day, 3 reads at most (an SEC outage or a found release whose read failed spends none), `EARNINGS_LIVE_CATCH_UP_READS_ENABLED` (on); the iOS sheet says "No revenue or EPS outlook we could confirm in the release." above "View the filing" when the server says a read release has no outlook the sheet can show (`no_outlook`), preliminary or not | TOL (12-07): 8-K accepted 16:39:50 ET, added to a watchlist 22:29:50 ET; its late read was logged at 22:35 ET but the watch keeps 06:00–22:00 ET and from the next morning asks about today alone, so the sheet never showed an outlook or a link. Its release guides deliveries, prices, margins and tax in a table, with no revenue or EPS figure, so even a read gives no Outlook: the sheet then drew nothing, which read as a bug | Reading the same night after 22:00 ET (EDGAR accepts nothing then, and the owner chose the next morning); folding earlier days' keys into the same-day loop (about a dozen places there assume one report day); reading a catch-up's figures onto the record (a landing, and so a push, a day late); hiding the Outlook block when empty (what TOL's sheet did); excluding a stale earlier row from the catch-up (the review of 12-07: the exclusion also dropped real reports, and the accepted-on-day filter already stops a misread); deciding the note on iOS from what the sheet draws (a held row still waiting for FMP's actual would read as "no outlook"); counting any held row as an outlook (the fix-pass review: a row that can never be drawn kept the note off for good); hiding the note while preliminary (nothing about the outlook changes on FMP's confirmation); reading again a release out of attempts on its day (three skipped reads logged as "no release found") |
 | 2026-12-08 | The detail screens' after-hours line and 1D gray tail (§7.1, the Tier 1 paragraph after the Assets tab's print): stocks, ETFs, the index screens (their proxy fund) and the ETF-backed commodity screens show the pre-market / after-hours move on a second line under the day change, and on 1D after the bell the after-hours bars in gray after the session, the axis to 8:00 PM ET; one route per router, one in-memory cache per symbol shared by every interval, no Supabase tier | The owner, 2026-12-08: "we need after-hour for the main card too"; "Second line (Recommended)", "Gray after-hours tail (Recommended)", and the screens "Stocks", "ETFs", "check index and the other too (but not crypto)" | FMP's `aftermarket-quote` (unlicensed); replacing the big price with the print (the close keeps its meaning); a move computed on the server (each header's price comes from a different service); merging the tail into the screen's bars (the toggle test, the half-day check and the pane guards would read it); drawing pre-market on the chart; a 1-minute tail (the licensed read is 5-minute bars); FRED and crypto screens (no after-hours session) |
+| 2026-12-10 | Ask Cay AI answers first (§9b.11a): the ANSWER FIRST rule + recap (labelled estimates from Caydex data and a named method or study; the missing input after the answer; no remembered company figures; never on a deep dive), every changed prompt text twinned behind `CHAT_ANSWER_FIRST_ENABLED` (byte-identical rollback, golden-pinned) and the issuer % behind `CHAT_ISSUER_ESTIMATES_ENABLED`; the automatic web search on any gap (caps unchanged; bond yields, credit spreads and CDS refused as market data); a synthesis keeps its one search on the lead lens; a cash runway and an Altman Z reading in the financials tool from the cached bundle; `status` live-step frames; counts-only `CHAT_ANSWER_SHAPE` / `AUTO_WEB_GATE` / `AUTO_WEB_UNUSED` lines | JOBY report chat, "What is the % chance it will go bankrupt?" → "Caydex's data does not provide…". The owner, 2026-12-10: "i lean to the option 1 … it's up to you to decide how to improve Cay Ai", "No memory figures (Recommended)", "Any gap, keep caps (Recommended)", "Live steps in thinking card (Recommended)" | Per-question rules (thousands of questions); remembered company figures with a hedge; lifting the web caps; a bare "forecast" ban on chips (blocked every "how likely" chip); dropping the search on a synthesis (the lens that needs it loses it); a quarterly balance sheet for a current runway (+1 FMP call per bundle miss — left to the owner); changing the deep dive (cached and shared) |
 
 ---
 

@@ -149,6 +149,8 @@ _KS_STATEMENT_BASED = ("EPS (TTM)",)
 # The fundamentals legs each key-facts block is built from (`get_key_facts`'s `degraded`).
 _KS_LEGS = frozenset({"profile", "key_metrics", "quarterly_income"})
 _BALANCE_LEGS = frozenset({"balance_sheet"})
+_CASH_FLOW_LEGS = frozenset({"annual_cash_flow"})     # the cash runway's free cash flow
+_PROFILE_LEGS = frozenset({"profile"})                # the cash runway's sector test
 _SNAPSHOT_INCOMPLETE = ("Some of this card's inputs did not load in this build - anything "
                         "missing was not loaded, never zero.")
 _KEY_STATS_NO_PRICE = (" The live price did not load, so Market Cap, the 52-week range, the P/E "
@@ -631,6 +633,211 @@ def _key_stats_block(kf: Dict[str, Any], labels: Tuple[str, ...]) -> Optional[Di
     return block
 
 
+def _balance_period_label(kf: Dict[str, Any]) -> str:
+    """The balance sheet's fiscal-year label, normalised like the growth rows (`_fiscal_anchor`:
+    a year closing Jan 1-7 is the fiscal year before), so "FY2025" names the same year in both
+    sections (2026-12-10); the raw label only when no 4-digit fiscal year is known."""
+    anchor = _fiscal_anchor(kf)
+    if anchor is not None:
+        return f"FY{anchor[0]}"
+    sheet = kf.get("balance_sheet") if isinstance(kf.get("balance_sheet"), dict) else {}
+    fy = _text(sheet.get("fiscal_year"), 8)
+    return f"FY{fy}" if fy and fy.isdigit() else (fy or "latest annual")
+
+
+# ── Cash runway (2026-12-10, answer first) ──────────────────────────────────────
+# "How long can the cash last?" / "how likely is it to run out?" were answered "Caydex's data does
+# not provide…" although the balance sheet and the cash-flow statement were both cached. One
+# fiscal year's year-end cash ÷ that SAME year's burn, from the cached bundle (no new call). Its
+# statuses are fixed strings and a runway is never 0 or a guess: a figure that is not there is
+# "not computed", a company with no burn is "not meaningful".
+# ADDITIVE evidence that ships whatever `CHAT_ANSWER_FIRST_ENABLED` says (no twin), so every text
+# here is NEUTRAL for every reader — a deep dive's rule says never estimate: no "estimate"
+# wording (`test_the_runway_and_altman_texts_never_speak_of_an_estimate`). The basis names the
+# cash figure the block actually divides (`_runway_cash`), never the other one.
+_RUNWAY_BASIS_TAIL = (
+    " divided by that same fiscal year's cash burn (negative free cash flow / 12): how many "
+    "months that cash would last at that year's burn. A historical measure from the last annual "
+    "statement, not a forecast: the burn changes, and nothing after period_end "
+    "(months_since_period_end) is in it."
+)
+_RUNWAY_BASIS = "Fiscal-year-end cash and short-term investments" + _RUNWAY_BASIS_TAIL
+_RUNWAY_BASIS_CASH_EQUIVALENTS = "Fiscal-year-end cash and cash equivalents" + _RUNWAY_BASIS_TAIL
+_RUNWAY_BASES = {"cash_and_short_term_investments": _RUNWAY_BASIS,
+                 "cash_and_cash_equivalents": _RUNWAY_BASIS_CASH_EQUIVALENTS}
+# The basis of every block that divides nothing (financial company, not computed, no burn):
+# figure-neutral, so it never names a cash figure that was not used (fix round 3, 2026-12-10).
+_RUNWAY_BASIS_NOT_DIVIDED = (
+    "A cash runway is a fiscal year's year-end cash divided by that same fiscal year's cash "
+    "burn (negative free cash flow / 12): how many months that cash would last at that year's "
+    "burn. A historical measure from the last annual statement, not a forecast. Nothing was "
+    "divided for this period; the status says why."
+)
+# Whether it applies follows the growth section's FCF gate (`get_key_facts`'
+# `fcf_not_meaningful`: banks, insurers, lenders, listed brokers — never a bitcoin miner,
+# crypto treasury, trading venue or asset manager; fix round 5, 2026-12-10).
+_RUNWAY_FINANCIAL = ("not meaningful for a financial company: its cash and cash flow track "
+                     "deposits, lending and investing, not a cash burn")
+_RUNWAY_NO_BURN = "not meaningful: free cash flow was positive in {period}, so there was no cash burn"
+_RUNWAY_NOT_COMPUTED = "not computed: {reason} - never treat it as zero"
+# Only an OPERATING burn is divided (fix round 5, 2026-12-10): a free-cash-flow deficit that
+# capital spending made (a utility's build-out: OCF +8B, FCF -12B) is no cash running out.
+_RUNWAY_CAPEX_DRIVEN = ("not meaningful: operating cash flow was positive; free cash flow was "
+                        "negative because of capital spending, not an operating cash burn")
+_RUNWAY_OCF_MISSING = "not computed: operating cash flow not in the data"
+# A runway no longer than the months since period_end describes a date already passed.
+_RUNWAY_ELAPSED = ("elapsed: at that year's burn the cash would have run out before today, so it "
+                   "says nothing about today's cash; check for financing since period_end")
+# The `not computed` reasons that are not "X is not in Caydex's data" — a leg that did not load
+# in this build is never read as an absence (2026-12-10 hardening). The two sector reasons are
+# told apart: a profile that did not load vs one that loaded with no sector.
+_RUNWAY_PROFILE_NOT_LOADED = ("the company's profile did not load in this build, so it cannot be "
+                              "told apart from a bank or insurer (where a runway is not "
+                              "meaningful)")
+_RUNWAY_SECTOR_UNKNOWN = ("the company's sector is not in Caydex's data, so it cannot be told "
+                          "apart from a bank or insurer (where a runway is not meaningful)")
+# A Financial Services company whose profile names no industry: the gate cannot tell a bank
+# from a bitcoin miner (fix round 5, 2026-12-10).
+_RUNWAY_INDUSTRY_UNKNOWN = ("the company's industry is not in Caydex's data, so it cannot be told "
+                            "apart from a bank or insurer (where a runway is not meaningful)")
+_RUNWAY_FLOW_NOT_LOADED = "the cash-flow statement did not load in this build"
+_RUNWAY_MAX_MONTHS = 120
+_LATEST_ANNUAL = "latest annual"     # `_balance_period_label` with no fiscal-year label
+
+
+def _months_between(start: date, end: date) -> int:
+    months = (end.year - start.year) * 12 + (end.month - start.month)
+    return months - (1 if end.day < start.day else 0)
+
+
+def _runway_period_words(period: str) -> str:
+    """`period` as it reads inside a sentence: "the latest fiscal year" for the label-less
+    "latest annual" (never "latest annual's free cash flow")."""
+    return "the latest fiscal year" if period == _LATEST_ANNUAL else period
+
+
+def _runway_months_text(months: float) -> str:
+    """The runway in words, rounded half UP (2.5 → 3, never banker's 2), singular at 1."""
+    if months < 1:
+        return "less than 1 month"
+    if months > _RUNWAY_MAX_MONTHS:
+        return f"more than {_RUNWAY_MAX_MONTHS} months"
+    whole = int(math.floor(months + 0.5))
+    return "about 1 month" if whole == 1 else f"about {whole} months"
+
+
+def _runway_cash_figure(value: Any) -> Optional[float]:
+    """A year-end cash candidate, or None: a figure <= 0 is a blank (the data uses 0 for a line
+    it does not have), never "no cash"; an implausible amount (`_money`, which logs it) is no
+    figure either."""
+    f = _num(value)
+    if f is None or f <= 0 or _money(f) is None:
+        return None
+    return f
+
+
+def _runway_cash(sheet: Dict[str, Any]) -> Tuple[Optional[str], Optional[float]]:
+    """(key, amount) of the year-end cash a runway divides: cash and short-term investments
+    only when it is at least the cash and cash equivalents it must include, else the
+    equivalents — the larger CONSISTENT figure. Each candidate is checked BEFORE the choice
+    (`_runway_cash_figure`), so an implausible short-term-investments figure never hides real
+    equivalents: (None, None) when neither is a usable figure."""
+    sti = _runway_cash_figure(sheet.get("cash_and_short_term_investments"))
+    eq = _runway_cash_figure(sheet.get("cash_and_cash_equivalents"))
+    if sti is not None and (eq is None or sti >= eq):
+        return "cash_and_short_term_investments", sti
+    if eq is not None:
+        return "cash_and_cash_equivalents", eq
+    return None, None
+
+
+def _cash_runway_block(kf: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The cash runway beside the balance sheet (health section). None when there is no balance
+    sheet at all (the balance block already says so); otherwise a block with a fixed status."""
+    sheet = kf.get("balance_sheet") if isinstance(kf.get("balance_sheet"), dict) else None
+    if not sheet:
+        if _kf_degraded(kf) & _BALANCE_LEGS:
+            raise _Incomplete("the annual balance sheet did not load")
+        return None
+    period = _balance_period_label(kf)
+    words = _runway_period_words(period)
+    cash_key, cash = _runway_cash(sheet)
+    # Figure-neutral until something is divided; the computed path names the figure it divided.
+    block: Dict[str, Any] = {"basis": _RUNWAY_BASIS_NOT_DIVIDED, "period": period}
+    # The growth section's FCF gate decides (`fcf_not_meaningful`); the sector test only says
+    # whether a profile with no industry could still be a bank's.
+    excluded = kf.get("fcf_not_meaningful")
+    if excluded is True:
+        block["status"] = _RUNWAY_FINANCIAL
+        return block
+    financial = kf.get("financial_services")
+    degraded = _kf_degraded(kf)
+    flow = kf.get("annual_free_cash_flow") if isinstance(kf.get("annual_free_cash_flow"), dict) else {}
+    fcf = _num(flow.get("free_cash_flow"))
+    end = _iso_date(sheet.get("period_end"))
+    sheet_ccy = sheet.get("reported_currency") if isinstance(sheet.get("reported_currency"), str) else None
+    flow_ccy = flow.get("reported_currency") if isinstance(flow.get("reported_currency"), str) else None
+    reason = None
+    if excluded is not False and financial is not False:
+        # Unknown (no profile, no sector, or a Financial Services profile with no industry, to
+        # tell): a bank's deposit-driven cash flow would otherwise read as a burn and get a
+        # "computed" runway.
+        reason = (_RUNWAY_PROFILE_NOT_LOADED if degraded & _PROFILE_LEGS
+                  else _RUNWAY_INDUSTRY_UNKNOWN if financial is True
+                  else _RUNWAY_SECTOR_UNKNOWN)
+    elif not flow and degraded & _CASH_FLOW_LEGS:
+        reason = _RUNWAY_FLOW_NOT_LOADED
+    elif (fcf is None or fcf == 0 or _money(fcf) is None
+          or _iso_date(flow.get("period_end")) != end or end is None):
+        # Exactly 0 is the data's blank, never "no cash burn"; an implausible amount (a unit
+        # glitch, `_money`) is no figure either.
+        reason = f"{words}'s free cash flow is not in Caydex's data"
+    elif cash is None:                       # `_runway_cash` already refused an implausible one
+        reason = f"{words}'s cash is not in Caydex's data"
+    elif sheet_ccy and flow_ccy and sheet_ccy != flow_ccy:
+        reason = "the balance sheet and the cash-flow statement are in different currencies"
+    if reason is not None:
+        block["status"] = _RUNWAY_NOT_COMPUTED.format(reason=reason)
+        return block
+    # An amount always carries its currency, as the balance block does (final review 2026-12-10:
+    # a foreign filer's runway amounts had none).
+    money_ccy = sheet_ccy or flow_ccy or _currency_label(kf)
+    if fcf > 0:
+        block["status"] = _RUNWAY_NO_BURN.format(period=words)
+        block["free_cash_flow"] = _money(fcf)
+        block["currency"] = money_ccy
+        return block
+    # The same row's operating cash flow (fix round 5): exactly 0 is the data's blank, and an
+    # implausible amount (`_money`) is no figure either.
+    ocf = _num(flow.get("operating_cash_flow"))
+    if ocf is None or ocf == 0 or _money(ocf) is None:
+        block["status"] = _RUNWAY_OCF_MISSING
+        return block
+    if ocf > 0:
+        block["status"] = _RUNWAY_CAPEX_DRIVEN
+        return block
+    months = cash / (-fcf / 12.0)
+    runway = _runway_months_text(months)
+    block.update({
+        "basis": _RUNWAY_BASES[cash_key],      # names the figure divided, never the other one
+        "status": "computed",
+        "runway": runway,
+        "cash_used": f"{_money(cash)} ({cash_key.replace('_', ' ')})",
+        "annual_cash_burn": _money(-fcf),
+        "currency": money_ccy,
+        "period_end": end,
+    })
+    try:
+        elapsed = _months_between(date.fromisoformat(end), _today_et())
+    except ValueError:
+        elapsed = None
+    if elapsed is not None and elapsed >= 0:
+        block["months_since_period_end"] = elapsed
+        if months <= elapsed:               # the date it describes has already passed
+            block["status"] = _RUNWAY_ELAPSED
+    return block
+
+
 def _balance_block(kf: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     sheet = kf.get("balance_sheet") if isinstance(kf.get("balance_sheet"), dict) else None
     if not sheet:
@@ -647,11 +854,10 @@ def _balance_block(kf: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if not shown:
         return None
     period_end = _iso_date(sheet.get("period_end"))
-    fy = _text(sheet.get("fiscal_year"), 8)
     ccy = sheet.get("reported_currency") if isinstance(sheet.get("reported_currency"), str) else None
     block: Dict[str, Any] = {
         "basis": _BALANCE_BASIS,
-        "period": (f"FY{fy}" if fy and fy.isdigit() else (fy or "latest annual")),
+        "period": _balance_period_label(kf),
         "period_end": period_end or "not stated",
         "currency": ccy or _currency_label(kf),
     }
@@ -951,6 +1157,45 @@ def _fiscal_calendar(kf: Optional[Dict[str, Any]], period: FiscalPeriod) -> str:
             "are giving.")
 
 
+# A period after the series' last reported one (2026-12-10, answer first). These notes are tool
+# RESULTS: they also reach deep dives (whose system rule says never estimate) and rollback
+# builds, so they never license estimating — the system prompt's ANSWER FIRST rule (absent on a
+# deep dive) is what licenses a labelled scenario. Switch off → the pre-change texts, byte for
+# byte (`_answer_first_on`). Each is a `str.format` template: {label} {last} {month} {year}.
+_FUTURE_OUTLOOK = ("the estimates section holds analysts' estimates for future periods when "
+                   "Caydex has them.")
+_FUTURE_PERIOD_NOTE = ("{label} is in the future: the latest reported period in Caydex's data is "
+                       "{last}. Never present any figure as {label}'s reported result; "
+                       + _FUTURE_OUTLOOK)
+_FUTURE_PERIOD_NOTE_PRE_ANSWER_FIRST = (
+    "{label} is in the future: the latest reported period in Caydex's data is {last}. Never "
+    "estimate or forecast it.")
+_NOT_ENDED_NOTE = ("{label} has most likely not ended yet (around {month} {year}): the latest "
+                   "reported period in Caydex's data is {last}. Never present any figure as its "
+                   "reported result; " + _FUTURE_OUTLOOK)
+_NOT_ENDED_NOTE_PRE_ANSWER_FIRST = (
+    "{label} has most likely not ended yet (around {month} {year}): the latest reported period "
+    "in Caydex's data is {last}. Never estimate it.")
+# Never weaker than the pre-change "never estimate it" (a deep dive's rule says never
+# estimate). The period has ended, so a cited web result MAY hold its reported figure: the note
+# never forbids that one (fix round 5, 2026-12-10). The future / not-ended notes above keep
+# "never present any figure as its reported result": no reported result can exist yet.
+_NOT_REPORTED_NOTE = ("{label} is not in Caydex's data yet: the latest reported period is {last}. "
+                      "It may not have been reported yet - never estimate it; only a cited web "
+                      "result can give its reported figure.")
+_NOT_REPORTED_NOTE_PRE_ANSWER_FIRST = (
+    "{label} is not in Caydex's data yet: the latest reported period is {last}. It may not have "
+    "been reported yet - never estimate it.")
+
+
+def _answer_first_on() -> bool:
+    """`CHAT_ANSWER_FIRST_ENABLED`, exactly True, read at CALL time (anything else is the
+    pre-2026-12-10 text). Never per deep dive: both variants are deep-dive-safe."""
+    from app.config import settings
+
+    return settings.CHAT_ANSWER_FIRST_ENABLED is True
+
+
 def _absence(period: FiscalPeriod, keys: set, other_keys: set,
              kf: Optional[Dict[str, Any]]) -> str:
     """Why `period` has no row, from the series' REAL first and last periods."""
@@ -971,23 +1216,26 @@ def _absence(period: FiscalPeriod, keys: set, other_keys: set,
                 "company did not report it or that the figure does not exist.")
     if want > last:
         today = _today_et()
+        # Answer first (2026-12-10): never a licence to estimate. A future or unended period:
+        # no figure as its REPORTED result, and a pointer to the analysts' estimates
+        # (`_FUTURE_OUTLOOK`); an ended one: only a cited web result for its reported figure.
+        on = _answer_first_on()
         if period.year > today.year + 1:
-            return (f"{label} is in the future: the latest reported period in Caydex's data is "
-                    f"{_key_name(last)}. Never estimate or forecast it.")
+            return (_FUTURE_PERIOD_NOTE if on else _FUTURE_PERIOD_NOTE_PRE_ANSWER_FIRST).format(
+                label=label, last=_key_name(last))
         fye = _fiscal_year_end(kf)
         end = _approx_end(period, fye) if fye is not None else None
         if end is not None and end >= (today.year, today.month):
-            return (f"{label} has most likely not ended yet (around {_MONTHS[end[1] - 1]} "
-                    f"{end[0]}): the latest reported period in Caydex's data is "
-                    f"{_key_name(last)}. Never estimate it.")
+            return (_NOT_ENDED_NOTE if on else _NOT_ENDED_NOTE_PRE_ANSWER_FIRST).format(
+                label=label, last=_key_name(last), month=_MONTHS[end[1] - 1], year=end[0])
         # Ended within the reporting lag (a 10-K can follow its year by ~3 months, a foreign
         # filer's by ~4) — else the series simply ENDS there (an acquired or delisted company,
         # a filer that stopped reporting) and "not reported yet" would be false.
         months_ago = (today.year * 12 + today.month - (end[0] * 12 + end[1])) if end else None
         if (months_ago is not None and months_ago <= _REPORTING_LAG_MONTHS) or (
                 end is None and period.year >= today.year - 1):
-            return (f"{label} is not in Caydex's data yet: the latest reported period is "
-                    f"{_key_name(last)}. It may not have been reported yet - never estimate it.")
+            return (_NOT_REPORTED_NOTE if on else _NOT_REPORTED_NOTE_PRE_ANSWER_FIRST).format(
+                label=label, last=_key_name(last))
         return (f"Caydex's data for this company ends at {_key_name(last)} ({words}), so it "
                 f"holds nothing for {label}. Say exactly that - never that the company did not "
                 "report it, and never estimate it.")
@@ -1189,6 +1437,19 @@ def _snapshot_metrics(snap: Any, ticker: Optional[str] = None) -> Tuple[List[str
     return shown, missing
 
 
+# How to read the Altman Z-Score row (2026-12-10): the JOBY answer treated the score as the
+# whole answer to "what is the chance it goes bankrupt". Bands are the Health Check card's.
+# Additive evidence on every build (no switch twin), so neutral wording: no "estimate".
+_ALTMAN_Z_READING = (
+    "Altman Z-Score bands (the Health Check card's): above 3.0 safe, 1.8 to 3.0 grey, 1.8 or "
+    "below distress. It is one input to a risk assessment, not a probability of failure: it "
+    "runs low by construction for a company with little revenue or a large accumulated deficit "
+    "(an early-stage company), and the share of distress-zone companies that later failed in "
+    "published studies is a base rate for similar companies, not a reported probability for "
+    "this company."
+)
+
+
 def _health_block(value: Any) -> Optional[Dict[str, Any]]:
     """The Financial Health card. A degraded build with nothing to show (its legs failed — the
     card then carries only a placeholder metric) did not load; it never reads as "none"."""
@@ -1199,6 +1460,8 @@ def _health_block(value: Any) -> Optional[Dict[str, Any]]:
             raise _Incomplete("the health card's build was degraded: " + ", ".join(degraded[:4]))
         return None
     block: Dict[str, Any] = {"basis": _HEALTH_BASIS, "ratios": shown}
+    if any(row.lower().startswith("altman z") for row in shown):
+        block["altman_z_reading"] = _ALTMAN_Z_READING
     as_of = _text(_get(snap, "computed_at"), 24)
     if as_of:
         block["as_of"] = as_of
@@ -1839,6 +2102,7 @@ def _plan(sec: str, period: Optional[FiscalPeriod] = None) -> List[Tuple[str, st
         "health": [
             ("health", "health", lambda v, _kf: _health_block(v)),
             ("balance_sheet", "key_facts", lambda kf, _kf: _balance_block(kf)),
+            ("cash_runway", "key_facts", lambda kf, _kf: _cash_runway_block(kf)),
         ],
         "earnings": [("earnings", "earnings", lambda v, kf: _earnings_block(v, kf, _EARNINGS_ROWS))],
         "estimates": [("estimates", "estimates", None)],     # licence-aware, below
@@ -1994,7 +2258,7 @@ _TRIM = (
 )
 _TRIM_RANK = {key: (rank, keep) for key, rank, keep in _TRIM}
 # Whole blocks, least needed first — each dropped one is NAMED under `not_shown`.
-_DROP_ORDER = ("balance_sheet", "margins", "valuation", "earnings", "growth", "key_stats",
+_DROP_ORDER = ("balance_sheet", "cash_runway", "margins", "valuation", "earnings", "growth", "key_stats",
                "health", "estimates", "segments", "dividends", "splits", "unavailable")
 
 

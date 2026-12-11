@@ -258,18 +258,60 @@ _NOTE_DISABLED_REPORT = (
     "Web search is not available right now, so no search ran. Do not say you searched the web; "
     "answer from Caydex's data and the report."
 )
+# ANSWER FIRST (2026-12-10, `CHAT_ANSWER_FIRST_ENABLED`): each note the change rewrote keeps its
+# pre-change text, byte for byte, in a `<NAME>_PRE_ANSWER_FIRST` twin. The twin is picked at CALL
+# time (`_answer_first_notes`), so with the switch off every tool result the model reads — note
+# AND selection — is exactly the pre-change build's.
 # The automatic tier: the user never asked for a search, so a search that did not run is never
 # announced — and never as a "limit" the user knows nothing about.
+# Answer first: the old note ended on "say plainly what it does not cover", which read as the
+# whole answer; the gap is now one clause AFTER the answer.
 _NOTE_AUTO_NOT_RUN = (
+    "No web search ran. Do not mention web search or any limit; answer directly from Caydex's "
+    "data and your reasoning, and name any missing input in one short clause after the answer."
+)
+_NOTE_AUTO_NOT_RUN_PRE_ANSWER_FIRST = (
     "No web search ran. Do not mention web search or any limit; answer from Caydex's data and "
     "say plainly what it does not cover."
 )
+# The automatic tier's no-results notes (2026-12-10): a search the user did not ask for is never
+# announced, and the gap comes after the answer. An explicit ask keeps `_NOTE_NO_RESULTS(_REPORT)`
+# ("say so in one short sentence") — the user asked, so they are told.
+_NOTE_AUTO_NO_RESULTS = (
+    "The web search found nothing usable. Do not mention web search; answer directly from "
+    "Caydex's data and your reasoning, and name any missing input in one short clause after the "
+    "answer."
+)
+_NOTE_AUTO_NO_RESULTS_REPORT = (
+    "The web search found nothing usable. Do not mention web search; answer directly from "
+    "Caydex's data, the report and your reasoning, and name any missing input in one short "
+    "clause after the answer."
+)
+# Answer first: the old note ended on "say plainly that Caydex's data does not include it" — the
+# deflection the change removes. The answer comes first, from Caydex's data and tools and
+# reasoning; a missing market figure is named in one clause after it, never supplied from memory.
 _NOTE_REFUSED = (
+    "No web search ran: the query asked for market data, and web search is never used for "
+    "prices, quotes, price changes, market capitalisation, index levels, exchange rates, bond, "
+    "swap or option prices, yields or spreads, the VIX or the DXY. Answer the question directly "
+    "from Caydex's data and tools (Caydex's own price tools hold prices) and your reasoning. "
+    "Never quote a market figure from memory; name any market figure Caydex's data does not give "
+    "in one short clause after the answer."
+)
+_NOTE_REFUSED_PRE_ANSWER_FIRST = (
     "No web search ran: web search is never used for prices, quotes, price changes, market "
     "capitalisation, index levels, exchange rates, the VIX or the DXY. Answer from the live "
     "quote or a market-data tool result, or say plainly that Caydex's data does not include it."
 )
+# Answer first: the old note defaulted to NOT searching ("only if they do not answer the
+# question"), and a report already holding a distress score read as "answered".
 _NOTE_DEFERRED = (
+    "No web search ran yet: Caydex's own tools are answering beside it this round. Read their "
+    "results first, then call the web search again in your next step only for a fact, event or "
+    "published study the answer still needs that their results do not give. Do not mention web "
+    "search."
+)
+_NOTE_DEFERRED_PRE_ANSWER_FIRST = (
     "No web search ran yet: on this turn the web search is only a fallback, and Caydex's own "
     "tools are answering beside it. Read their results first, and call the web search again only "
     "if they do not answer the question. Do not mention web search."
@@ -282,6 +324,12 @@ _INVALID_QUERY = {
     "error": "invalid or missing web query",
     "note": "Call it with a short query: the company or ticker, the topic and, if needed, a year.",
 }
+
+
+def _answer_first_notes() -> bool:
+    """`CHAT_ANSWER_FIRST_ENABLED`, read at CALL time: exactly True picks the answer-first notes;
+    anything else picks every `_PRE_ANSWER_FIRST` twin and the pre-change selection."""
+    return settings.CHAT_ANSWER_FIRST_ENABLED is True
 
 # ── Host policy ──────────────────────────────────────────────────────────────
 # Social networks, forums, video, self-publishing and search-engine result pages: not
@@ -503,6 +551,161 @@ _Q_MARKET_RE = re.compile(
     r"\d{1,2}[\s-]year\s+(?:treasury\s+)?(?:yield|note)s?|treasury\s+yields?)\b",
     re.IGNORECASE,
 )
+# DEBT AND DERIVATIVES market data (2026-12-10): a CURRENT LEVEL of a bond / note / debt / CDS /
+# option is market data too (the Privacy Policy promises no market-data search; "Joby Aviation
+# bond yield spread" ran). Kept OUT of `_Q_MARKET_RE`, which stays the pre-change pattern. One
+# question decides it — does the query ask for a level? (round 4, 2026-12-10, replacing three
+# rounds of study / explainer exemptions that kept refusing what the pre-change build searched;
+# round 5 narrowed it again wherever it still refused a query the pre-change build searched):
+#
+#   1. `_Q_DEBT_LEVEL_RE` — a term that only ever names a quote, refused whatever surrounds it: a
+#      bond or note named by its maturity ("Ford bonds due 2030 yield", "Ford 2030 notes yield"),
+#      an index OAS ("high yield OAS"), a CDS tenor's spread and a CDS-implied rate. The other
+#      level terms are ISSUER-BOUND — a capitalised issuer directly before "bonds | notes | debt":
+#      "Boeing bonds prices", "Ford bonds quoted at", "AMC debt trading price", "Ford bonds
+#      trading at 80", "Carvana notes trading below par", "WeWork bonds cents on the dollar",
+#      "Joby convertible notes trading price". Without one they are explainers ("why would a bond
+#      trade below par", "settle my debt for 40 cents on the dollar") and search.
+#   2. `_Q_DEBT_INSTR_RE` — an instrument that is also a TOPIC (bond yields / prices, credit /
+#      junk / high-yield / investment-grade spreads, CDS spreads, YTM, OAS, implied volatility,
+#      an options chain, a call / put option's price, …). Refused only beside a level signal: a
+#      time word (`_Q_DEBT_NOW_RE`: "today", "now", "this week", or "current" / "latest" right
+#      before an instrument that ENDS the query), or a named issuer asking for its level
+#      (`_Q_DEBT_ISSUER_RE`). Without one — a topic, explainer, relationship, history, study or
+#      news — it searches, as before the change.
+#
+# Bounded quantifiers only (linear time on the capped query).
+_Q_DEBT_MONTH = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
+    r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+# A maturity: a year, with an optional month and day before it ("March 2030", "Mar. 15, 2030").
+_Q_DEBT_DATE = r"(?:" + _Q_DEBT_MONTH + r"\.?\s+(?:\d{1,2},?\s+)?)?(?:19|20)\d{2}s?"
+_Q_DEBT_DUE = r"(?:due|maturing)(?:\s+in)?\s+" + _Q_DEBT_DATE
+_Q_DEBT_LEVEL_WORD = r"(?:yields?|spreads?|prices?|quotes?|quoted|ytm|oas)"
+_Q_DEBT_TENOR = r"(?:\d{1,2}|one|two|three|five|seven|ten)[\s-]?(?:y|yr|yrs|year|years)"
+# An issuer is a capitalised word — never a capitalised function word, query verb or instrument
+# modifier ("Why bonds prices fall", "What Is CDS", "Corporate bonds prices").
+_Q_DEBT_ISSUER = (
+    r"(?!(?:is|are|was|were|do|does|did|can|will|should|would|could|the|an|what|whats|which|who|"
+    r"when|where|how|why|of|for|on|in|to|and|or|vs|about|with|by|from|explain|define|compare|"
+    r"corporate|sovereign|government|treasury|municipal|junk|high|investment|speculative|hy|ig|"
+    r"if|some|most|many|all|any|these|those|their|its|my|your|our|existing|callable|convertible|"
+    r"premium|discount|zero-coupon|startup|seed)\b)"
+    r"(?-i:[A-Z])[\w&.'’-]{1,40}"
+)
+# The ONE closed list of non-company words that read as an issuer in sentence case (see
+# `_Q_DEBT_ISSUER_RE` below); a hyphenated compound of one ("Emerging-market", "Euro-area",
+# "Inflation-linked") is excluded too.
+_Q_DEBT_NOT_ISSUER = (
+    r"(?:calculate|explain|explained|understand|higher|lower|high|low|negative|positive|real|"
+    r"nominal|long-term|short-term|global|world|european|euro|eurozone|japanese|german|uk|us|"
+    r"u\.s\.?|american|emerging|muni|municipal|corporate|sovereign|government|treasury|average|"
+    r"typical|historical|historic|recession|inflation|black-scholes|current|latest)"
+    r"(?![\w&.'’])"
+)
+_Q_DEBT_LEVEL_RE = re.compile(
+    r"\b(?:"
+    # a bond named by its maturity: "Ford bonds due in 2030 yield", "Ford bonds 2030 maturity
+    # yield", "Ford 5.25% bonds of 2030 price"; a note only with "due" (a "Galaxy Note 2024" is not)
+    r"bonds?\s+(?:" + _Q_DEBT_DUE + r"|of\s+" + _Q_DEBT_DATE + r"|" + _Q_DEBT_DATE +
+    r"\s+maturity)\s+" + _Q_DEBT_LEVEL_WORD + r"|"
+    r"notes?\s+" + _Q_DEBT_DUE + r"\s+" + _Q_DEBT_LEVEL_WORD + r"|"
+    # "Ford 2030 notes yield" (plural: "Samsung 2020 Note prices" is a phone)
+    r"(?:19|20)\d{2}s?\s+(?:bonds|notes)\s+" + _Q_DEBT_LEVEL_WORD + r"|"
+    # "high yield OAS": an index's level by its name
+    r"(?:credit|junk|corporate|high[\s-]yield|(?:investment|speculative)[\s-]grade|hy|ig)\s+oas|"
+    # "ford cds 5y spread", "Joby CDS-implied default rate", "Joby default rate implied by CDS"
+    r"cds\s+" + _Q_DEBT_TENOR + r"\s+(?:spreads?|prices?|levels?|quotes?|quoted|curves?)|"
+    r"cds[\s-]implied|implied\s+by\s+(?:the\s+)?(?:cds|credit[\s-]default[\s-]swaps?)"
+    r")\b|"
+    # ISSUER-BOUND (round 5): a capitalised issuer directly before the debt word. Without one each
+    # is an explainer ("why would a bond trade below par", "convertible note price cap",
+    # "startup convertible notes price", "bonds prices fall when rates rise").
+    r"(?<![\w&.'’-])(?!" + _Q_DEBT_NOT_ISSUER + r")" + _Q_DEBT_ISSUER + r"\s+(?:"
+    # "Joby convertible notes trading price", "Ford senior notes due 2030 yield"
+    r"(?:convertible|senior|corporate|secured|unsecured|subordinated|exchangeable)\s+notes?\s+"
+    r"(?:" + _Q_DEBT_DUE + r"\s+)?(?:trading\s+prices?|quoted|quotes?|prices?|yields?|spreads?)|"
+    # "Boeing bonds prices", "Ford bonds quoted at", "AMC debt trading price" (the plural: "bond
+    # prices" is also a topic — "why do bond prices fall when rates rise")
+    r"(?:bonds|debt)\s+(?:prices?|quotes?|quoted|trading\s+prices?)|notes\s+(?:quoted|trading\s+prices?)|"
+    # "Ford bonds trading at 80", "Carvana notes trading below par" — a figure or par, never a
+    # "discount" / "premium" ("why do bonds trade at a discount"), never "bond trading at Goldman"
+    r"(?:bonds?|notes|debt)\s+trad(?:e|es|ed|ing)\s+(?:well\s+)?(?:(?:at|below|above|near|around|"
+    r"under|over)\s+(?:a\s+)?\d{1,3}(?:\.\d{1,4})?|(?:below|above|under|over|near|at)\s+par)|"
+    # "WeWork bonds cents on the dollar" — bonds or notes only ("settle my debt for 40 cents on
+    # the dollar"; never "bondholders recovered … cents on the dollar")
+    r"(?:bonds?|notes)\s+(?:(?:trad(?:e|es|ed|ing)|quoted|priced|at|around|near|for|"
+    r"below|under)\s+){0,2}(?:\d{1,3}\s+)?cents\s+on\s+the\s+dollar"
+    r")\b",
+    re.IGNORECASE,
+)
+# The instruments that are also topics (step 2 above). Bare "CDS" is not one here: it is read only
+# as a named issuer's ("Joby CDS"), never beside a time word alone, so a bank's "brokered CDs"
+# (certificates of deposit) still searches.
+_Q_DEBT_MOD = r"(?:corporate|sovereign|junk|high[\s-]yield|(?:investment|speculative)[\s-]grade|hy|ig)"
+_Q_DEBT_INSTR = (
+    r"(?:(?:" + _Q_DEBT_MOD + r"\s+)?(?:bonds?\s+(?:yield\s+)?(?:yields?|spreads?|prices?|quotes?)|"
+    r"(?:credit|yield|swap)\s+spreads?)|"
+    + _Q_DEBT_MOD + r"\s+spreads?|"
+    r"cds\s+(?:spreads?|levels?|prices?|quotes?|curves?)|credit[\s-]default[\s-]swaps?(?:\s+spreads?)?|"
+    r"(?:bonds?\s+)?(?:yields?[\s-]to[\s-](?:maturity|worst|call)|ytm|ytw|oas|"
+    r"option[\s-]adjusted\s+spreads?)|"
+    r"implied\s+vol(?:atility|atilities)?|options?\s+chains?|options?\s+premiums?|open\s+interest|"
+    # a DERIVATIVE's price ("Joby call options price"); a product's "options price" — "Rivian R1S
+    # options prices", "battery technologies options prices" — is a price of goods, and so may be
+    # an employee's "stock options price" ("SpaceX stock options price")
+    r"(?:call|put)\s+options?\s+(?:prices?|premiums?|quotes?)|"
+    r"spreads?\s+(?:over|to|versus|vs\.?)\s+(?:the\s+)?(?:treasur(?:y|ies)|benchmark|gilts?|bunds?|"
+    r"sofr|libor|swaps?)|"
+    r"bonds\s+trading)"
+)
+_Q_DEBT_INSTR_RE = re.compile(r"\b" + _Q_DEBT_INSTR + r"\b", re.IGNORECASE)
+_Q_DEBT_NOW_WORDS = r"(?:today|tonight|now|yesterday|currently|this\s+(?:week|month|morning|afternoon))"
+# The END of a level request: at most one time word or tenor, then only punctuation.
+_Q_DEBT_TAIL = (
+    r"(?:\s+(?:" + _Q_DEBT_NOW_WORDS + r"|right\s+now|current|latest|" + _Q_DEBT_TENOR + r"))?"
+    r"[\s.,;:!?'\"()]{0,8}$"
+)
+# "<instrument> for|of <Issuer>": 1-3 capitalised words, the LAST never ending in a lower-case "s"
+# — a plural audience or asset class, not an issuer ("credit spreads for Dummies", "bond yields
+# for REITs", "implied volatility for ETFs", "yield to maturity for Treasuries"). Known cost:
+# "CDS spread for Goldman Sachs" reads the same and searches.
+_Q_DEBT_FOR_ISSUER = (
+    r"(?:" + _Q_DEBT_ISSUER + r"\s+){0,2}" + _Q_DEBT_ISSUER + r"(?-i:(?<!s)(?<!s[.'’])(?<!s[.'’][.'’]))"
+)
+# A time word asks for the level now. "current" / "latest" count only right before an instrument
+# that ENDS the query (a time word, a tenor or "for|of <Issuer>" may follow): "current credit
+# spreads" and "latest credit spreads?" ask a level; "current account deficits and bond yields",
+# "latest research on credit spreads", "latest credit spread research", "latest bond yields news"
+# and "current bond prices explained" do not.
+_Q_DEBT_NOW_RE = re.compile(
+    r"\b(?:" + _Q_DEBT_NOW_WORDS + r"\b|(?:current|latest)\s+" + _Q_DEBT_INSTR +
+    r"(?:\s+(?:for|of)\s+" + _Q_DEBT_FOR_ISSUER + r")?" + _Q_DEBT_TAIL + r")",
+    re.IGNORECASE,
+)
+# A NAMED ISSUER's level: the query ENDS on "<Issuer> <instrument>" ("Tesla credit spread", "Joby
+# CDS?", "Lam Research bond yield spread", "Ford CDS 5y", "Ford CDS today") or on "<instrument>
+# for|of <Issuer>" at its start or after "what is|are" ("what is CDS spread for Ford"). Words
+# after the instrument make it a topic ("what happens to Ford bond prices if it is downgraded",
+# "Morgan Stanley bonds trading revenue"). The instrument is written in lower case or as an
+# upper-case acronym, so a Title Case topic ("What Are Junk Bond Spreads For Investors") names no
+# issuer, and neither does "what is a credit spread for Dummies" (the article).
+#
+# The issuer right before a final instrument is never a word ending in "-ing" ("Calculating yield
+# to maturity", "Falling bond yields", "Reading options chain") nor a word on the ONE closed list
+# of non-company words (`_Q_DEBT_NOT_ISSUER`, above) ("Global bond yields", "Muni bond yields", "Average credit spreads",
+# "Black-Scholes implied volatility"). Known costs: "Boeing CDS" (an "-ing" company) searches;
+# a word off the list reads as an issuer — rightly for "Italian bond spreads" (a level), wrongly
+# for "Canada OAS" or "USA Today bond yields" (accepted).
+_Q_DEBT_END_ISSUER = r"(?!" + _Q_DEBT_NOT_ISSUER + r")" + _Q_DEBT_ISSUER + r"(?<!ing)"
+_Q_DEBT_NAMED = r"(?=(?-i:[a-z]|CDS\b|YTM\b|YTW\b|OAS\b))(?:" + _Q_DEBT_INSTR + r"|cds)"
+_Q_DEBT_ISSUER_RE = re.compile(
+    r"(?:(?<![\w&.'’-])" + _Q_DEBT_END_ISSUER + r"\s+" + _Q_DEBT_NAMED + r"|"
+    r"(?:^\s*|\bwhat(?:['’]s|\s+is|\s+are)\s+)" + _Q_DEBT_NAMED + r"\s+(?:for|of)\s+"
+    + _Q_DEBT_FOR_ISSUER + r")" + _Q_DEBT_TAIL,
+    re.IGNORECASE,
+)
 _Q_TICKER_PRICE_RE = re.compile(r"\b[A-Z]{1,5}(?:[.-][A-Z]{1,2})?\s+(?:price|prices|quote|quotes|stock\s+price)\b")
 # "AAPL close yesterday", "TSLA closed at", "NVDA closing price", "AAPL close October" — an
 # UPPER-CASE ticker before a close word and a when / level word (case-sensitive: "FTC closes
@@ -578,13 +781,20 @@ class WebSearchOutcome:
     pills: List[Dict[str, Any]] = field(default_factory=list)
     upstream_error: bool = False
 
-    def for_model(self, *, repeat: bool = False, tier: Optional[str] = None) -> Dict[str, Any]:
+    def for_model(self, *, repeat: bool = False, tier: Optional[str] = None,
+                  report_chat: bool = False) -> Dict[str, Any]:
         """The tool result the model reads. Never a URL, never the engine's name. On the
-        automatic tier (`tier="auto"`) a search that did not run is never announced, and never as
-        a limit the user did not ask about (`_NOTE_AUTO_NOT_RUN`)."""
+        automatic tier (`tier="auto"`) a search that did not run, or found nothing, is never
+        announced, and never as a limit the user did not ask about (`_NOTE_AUTO_NOT_RUN`,
+        `_NOTE_AUTO_NO_RESULTS`); `report_chat` picks the latter's report wording. With
+        `CHAT_ANSWER_FIRST_ENABLED` off (read here, per call) the notes AND their selection are
+        the pre-change build's: the `_PRE_ANSWER_FIRST` twins, and no automatic-tier wording for
+        an empty search (`report_chat` is then ignored)."""
         auto = tier == TIER_AUTO
         # The report's wording only on the report tier (a chat grounded on a report).
         report = tier == TIER_REPORT_EXPLICIT
+        answer_first = _answer_first_notes()
+        auto_not_run = _NOTE_AUTO_NOT_RUN if answer_first else _NOTE_AUTO_NOT_RUN_PRE_ANSWER_FIRST
         out: Dict[str, Any] = {"web_search": True, "status": self.status}
         if self.query:
             out["query"] = self.query
@@ -595,19 +805,24 @@ class WebSearchOutcome:
             out["results"] = [dict(r) for r in self.results]
             out["note"] = _NOTE_OK_REPORT if report else _NOTE_OK
         elif self.status == STATUS_NO_RESULTS:
-            out.update(result_count=0, results=[],
-                       note=_NOTE_NO_RESULTS_REPORT if report else _NOTE_NO_RESULTS)
+            if auto and answer_first:
+                # The automatic tier: never announced (`_NOTE_AUTO_NO_RESULTS`). Its report
+                # wording keys off the turn's caveat date, which only a report chat sets.
+                note = _NOTE_AUTO_NO_RESULTS_REPORT if report_chat else _NOTE_AUTO_NO_RESULTS
+            else:
+                note = _NOTE_NO_RESULTS_REPORT if report else _NOTE_NO_RESULTS
+            out.update(result_count=0, results=[], note=note)
         elif self.status == STATUS_DAILY_LIMIT:
             out.update(result_count=0, results=[],
-                       note=_NOTE_AUTO_NOT_RUN if auto
+                       note=auto_not_run if auto
                        else (_NOTE_DAILY_LIMIT_REPORT if report else _NOTE_DAILY_LIMIT))
         elif self.status == STATUS_DISABLED:
             out.update(result_count=0, results=[],
-                       note=_NOTE_AUTO_NOT_RUN if auto
+                       note=auto_not_run if auto
                        else (_NOTE_DISABLED_REPORT if report else _NOTE_DISABLED))
         else:
             out.update(result_count=0, results=[],
-                       note=_NOTE_AUTO_NOT_RUN if auto
+                       note=auto_not_run if auto
                        else (_NOTE_UNAVAILABLE_REPORT if report else _NOTE_UNAVAILABLE),
                        error="web search unavailable")
             if self.upstream_error:
@@ -617,6 +832,9 @@ class WebSearchOutcome:
         if repeat:
             out["repeat_note"] = _NOTE_REPEAT
         return out
+
+
+_UNRUN_REASONS = frozenset({"deferred_only", "refused", "invalid_query"})
 
 
 @dataclass(eq=False)
@@ -645,6 +863,12 @@ class WebSearchTurn:
     # observer): an AUTOMATIC search called beside one of Caydex's own tools waits for their
     # results (`run_web_search` → `STATUS_DEFERRED`).
     _round_names: frozenset = field(default=frozenset(), repr=False)
+    # The gate's context label (`WebSearchDecision.context`), for the counts-only diagnostics.
+    context: Optional[str] = None
+    # Why an AUTOMATIC turn's search never ran (`log_unused`, 2026-12-10): the last call that did
+    # not elect it ("deferred_only" | "refused" | "invalid_query"); None = never called.
+    _unrun_reason: Optional[str] = field(default=None, repr=False)
+    _unused_logged: bool = field(default=False, repr=False)
 
     def outcome(self) -> Optional[WebSearchOutcome]:
         """The search's outcome once it finished (not cancelled), else None."""
@@ -707,6 +931,31 @@ class WebSearchTurn:
         decision 2026-10-03): a refund there let a search that came back empty be repeated for
         free until the day's cap was gone."""
         return self._unit_spent
+
+    def note_unrun(self, reason: str) -> None:
+        """Record why a `web_search` call did not elect the turn's search (`run_web_search`).
+        Never raises."""
+        try:
+            if self._task is None and reason in _UNRUN_REASONS:
+                self._unrun_reason = reason
+        except Exception as e:  # noqa: BLE001 — a diagnostic must never break a turn
+            logger.warning("web search: unrun note failed (%s)", type(e).__name__)
+
+    def log_unused(self) -> None:
+        """ONE counts-only `AUTO_WEB_UNUSED reason= context= asked=` line for an AUTOMATIC turn
+        whose search never ran (2026-12-10): `not_called` (the model answered without calling
+        it), `deferred_only` (every call came beside Caydex's own tools and none followed),
+        `refused` (a market-data query) or `invalid_query`. Nothing for an explicit tier or a
+        search that ran. Idempotent across the stream and its fallback; never raises."""
+        try:
+            if self._unused_logged or self.tier != TIER_AUTO or self._task is not None:
+                return
+            self._unused_logged = True
+            logger.info("AUTO_WEB_UNUSED reason=%s context=%s asked=%d",
+                        self._unrun_reason or "not_called", self.context or "none",
+                        1 if self.ask_kind else 0)
+        except Exception as e:  # noqa: BLE001 — a diagnostic must never break a turn
+            logger.warning("web search: unused log failed (%s)", type(e).__name__)
 
     def begin_generation(self) -> None:
         """A NEW generation of the same turn (the stream→non-stream fallback): its first call
@@ -1049,6 +1298,13 @@ def _log_decision(decision: WebSearchDecision, session_type: Optional[str],
     """The gate's counts-only log lines — the reason, the parsed version or consent and the
     category, never the message or a query. Never raises."""
     try:
+        if _auto_mode() == "on":
+            # The automatic tier's gate, one line per turn while it is on (2026-12-10): granted or
+            # the closed reason it was not (`auto_off` never shows here) — with `AUTO_WEB_UNUSED`,
+            # this tells "never offered" from "offered but not called".
+            logger.info("AUTO_WEB_GATE granted=%d tier=%s reason=%s context=%s",
+                        1 if decision.granted else 0, decision.tier or "none",
+                        decision.reason or "none", decision.context or "none")
         if decision.shadow:
             # The automatic tier's demand while it is in shadow: one line per eligible turn.
             logger.info("AUTO_WEB_SHADOW category=%s context=%s",
@@ -1096,7 +1352,7 @@ def open_web_search_turn(
         return WebSearchTurn(
             user_id=uid, ticker=sym, session_id=session_id, tier=d.tier, ask_kind=d.ask_kind,
             market_data_ask=bool(d.market_data),
-            _message_key=_message_key(uid, session_id, user_message),
+            _message_key=_message_key(uid, session_id, user_message), context=d.context,
         )
     except Exception as e:  # noqa: BLE001 — a gate must never break a turn
         logger.warning("web search: gate failed (%s: %s) — no web search this turn",
@@ -2078,7 +2334,10 @@ def _is_market_data_query(query: Optional[str]) -> bool:
     2026-10-08: never the web for prices, quotes, % moves, market caps, index levels, FX rates,
     the VIX or the DXY). The question classifier, plus query shapes ("AAPL stock price", "TSLA
     quote", "bitcoin price") a question pattern would not see. A product's price ("Vision Pro
-    price") is not refused. Never raises (fails toward refusing)."""
+    price", "Samsung Galaxy Note price", "Rivian R1S options prices") is not refused. A CURRENT
+    LEVEL of a bond / note / debt / CDS / option is refused too (2026-12-10, `_debt_level`); a
+    topic about one ("bond yields and REITs", "latest research on credit spreads") is not. Never
+    raises (fails toward refusing)."""
     if not query:
         return False
     try:
@@ -2090,16 +2349,31 @@ def _is_market_data_query(query: Optional[str]) -> bool:
             or _Q_MARKET_NOW_RE.search(query)
             or _FX_PAIR_RE.search(query)
             or _Q_FX_BARE_PAIR_RE.search(query)
+            or _debt_level(query)
         )
     except Exception as e:  # noqa: BLE001
         logger.warning("web search: market-data query check failed (%s) — refused", type(e).__name__)
         return True
 
 
+def _debt_level(query: str) -> bool:
+    """Does the query ask for a CURRENT LEVEL of a debt or derivative instrument (see the comment
+    block above `_Q_DEBT_LEVEL_RE`)? A level-only term ("Ford bonds due 2030 yield", "high yield
+    OAS") or an issuer-bound one ("Boeing bonds prices", "Ford bonds trading at 80"), or an
+    instrument that is also a topic beside a time word ("high yield spreads today", "latest credit
+    spreads") or a named issuer asking for its level ("Tesla credit spread", "what is CDS spread
+    for Ford")."""
+    return bool(_Q_DEBT_LEVEL_RE.search(query)
+                or _Q_DEBT_ISSUER_RE.search(query)
+                or (_Q_DEBT_INSTR_RE.search(query) and _Q_DEBT_NOW_RE.search(query)))
+
+
 def _refused(query: str) -> Dict[str, Any]:
-    """The fixed, non-upstream result of a refused market-data query (no claim, no search)."""
+    """The fixed, non-upstream result of a refused market-data query (no claim, no search). Its
+    note follows `CHAT_ANSWER_FIRST_ENABLED` at call time (`_NOTE_REFUSED` or its twin)."""
     return {"web_search": True, "status": STATUS_REFUSED, "query": query, "result_count": 0,
-            "results": [], "note": _NOTE_REFUSED}
+            "results": [],
+            "note": _NOTE_REFUSED if _answer_first_notes() else _NOTE_REFUSED_PRE_ANSWER_FIRST}
 
 
 def _deferred(query: str) -> Dict[str, Any]:
@@ -2107,7 +2381,9 @@ def _deferred(query: str) -> Dict[str, Any]:
     (no claim, no search). `deferred: True` keeps `gemini`'s per-turn memo from replaying it to a
     later, identical call — that call must run."""
     return {"web_search": True, "status": STATUS_DEFERRED, "query": query, "result_count": 0,
-            "results": [], "note": _NOTE_DEFERRED, "deferred": True}
+            "results": [],
+            "note": _NOTE_DEFERRED if _answer_first_notes() else _NOTE_DEFERRED_PRE_ANSWER_FIRST,
+            "deferred": True}
 
 
 async def run_web_search(turn: WebSearchTurn, raw_query: Any, raw_recency: Any = None) -> Dict[str, Any]:
@@ -2129,11 +2405,14 @@ async def run_web_search(turn: WebSearchTurn, raw_query: Any, raw_recency: Any =
             query is not None and _is_market_data_query(query)):
         logger.info("REPORT_WEB_SEARCH_REFUSED tier=%s reason=market_data q_chars=%d",
                     turn.tier, len(query or ""))
+        turn.note_unrun("refused")
         return _refused(query or "")
     if query is None and turn._task is None:
+        turn.note_unrun("invalid_query")
         return dict(_INVALID_QUERY)
     if turn.would_defer():
         logger.info("REPORT_WEB_SEARCH_DEFERRED tier=%s reason=caydex_tools_in_round", turn.tier)
+        turn.note_unrun("deferred_only")
         return _deferred(query or "")
     freshness = _RECENCY.get(raw_recency.strip().lower()) if isinstance(raw_recency, str) else None
     repeat = turn._served_this_generation
@@ -2152,4 +2431,5 @@ async def run_web_search(turn: WebSearchTurn, raw_query: Any, raw_recency: Any =
             raise
     # The notes follow the TIER (an asked turn that reached the automatic tier is ruled by
     # `_AUTO_WEB_RULE`, which forbids naming a limit — its notes must agree with it).
-    return outcome.for_model(repeat=repeat, tier=turn.tier)
+    return outcome.for_model(repeat=repeat, tier=turn.tier,
+                             report_chat=turn.context == "TICKER_REPORT")

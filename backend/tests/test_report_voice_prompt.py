@@ -254,8 +254,13 @@ def test_the_trailer_keeps_the_scope_rules_open(key):
     # 2026-11-14 (owner: report chat answers beyond the report too): describing the REPORT stays
     # limited to report data, and a question beyond it is still answered.
     assert "describe the report only from report data you were given." in low
+    # 2026-12-10 (answer first): never a remembered COMPANY figure; a named historical study an
+    # estimate rests on is no longer barred. The switch-off twin keeps the 2026-11-14 wording.
+    assert ("a question beyond it is still answered, never with a remembered company figure, never "
+            "refused for being outside it.") in low
+    pre = render_report_voice(key, answer_first=False).lower()
     assert ("a question beyond it is still answered, never with a remembered figure, never refused "
-            "for being outside it.") in low
+            "for being outside it.") in pre
 
 
 # ── Identity lines ────────────────────────────────────────────────────────────

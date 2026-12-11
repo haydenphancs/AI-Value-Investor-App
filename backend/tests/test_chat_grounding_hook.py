@@ -187,7 +187,8 @@ def test_generate_response_audits_the_final_text_from_the_instruction_it_used():
 
 def test_the_stream_prep_seeds_the_evidence_after_the_quote_line():
     body = _func_source(_CHAT_SERVICE, "ChatService", "prepare_stream_generation")
-    quote = body.index("system_instruction += quote_line")
+    # The quote line goes in front of the ANSWER FIRST recap (2026-12-10), still before the seed.
+    quote = body.index("system_instruction = insert_before_recap(system_instruction, quote_line)")
     seed = body.index('"grounding_seed": self._grounding_seed(')
     assert quote < seed
 

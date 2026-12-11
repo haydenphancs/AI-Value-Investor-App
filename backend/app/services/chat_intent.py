@@ -598,3 +598,65 @@ def web_fallback_topic(text: Optional[str]) -> Optional[str]:
     except Exception as e:  # noqa: BLE001
         logger.warning("web topic classifier failed (%s)", type(e).__name__)
         return None
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# ANSWER ASK KIND — what kind of answer a question asks for, for counts-only logging (2026-12-10)
+# ═════════════════════════════════════════════════════════════════════════════
+#
+# `CHAT_ANSWER_SHAPE ask=<label>` (`chat_answer_shape.log_answer_shape`) splits the rate of answers
+# that open with a deflection by the KIND of question — the owner's 2026-12-10 goal is that Cay AI
+# answers every question first, with a labelled estimate where one is asked for. Like
+# `web_fallback_topic`, it decides NOTHING: no prompt, gate or tool reads it. Closed vocabulary
+# (never message text), first match wins in table order, a message that matches no row is "other".
+ANSWER_ASK_KINDS = ("probability", "what_if", "estimate", "comparison", "outlook", "other")
+_ASK_KIND_TABLE = (
+    ("probability", re.compile(
+        r"\b(?:chances?|odds|probabilit(?:y|ies)|likelihood|how\s+likely|is\s+it\s+likely|"
+        r"likely\s+to|risk\s+of|at\s+risk\s+of|percent\s+chance)\b|%\s*chance", re.IGNORECASE)),
+    ("what_if", re.compile(
+        r"(?:^|[.?!]\s*)what\s+if\b|\bwhat\s+(?:would|will)\s+happen\s+(?:if|when)\b|\bsuppose\b|"
+        r"\bimagine\b|\bhypothetical(?:ly)?\b|\bin\s+a\s+scenario\b|"
+        # "What happens to Apple's earnings if iPhone sales drop?" — the condition after a short
+        # object, inside the same question (bounded, never past a sentence end).
+        r"\bwhat\s+(?:happens|would\s+happen|will\s+happen|could\s+happen)\s+to\b[^.?!]{1,80}?"
+        r"\b(?:if|when|should)\b", re.IGNORECASE)),
+    ("estimate", re.compile(
+        r"\b(?:how\s+(?:much|many|long|big|large|fast)|estimates?|estimated?|roughly|approximately|"
+        r"ballpark|runway|worth|size\s+of|market\s+size|tam\b|break[\s-]?even)", re.IGNORECASE)),
+    ("comparison", re.compile(
+        r"\b(?:vs\.?|versus|compared?\s+(?:to|with)|comparison|better\s+than|worse\s+than|"
+        r"relative\s+to|(?:its|their)\s+peers|rivals?|competitors?)\b|"
+        # "Which has the stronger balance sheet, Ford or General Motors?" — "which" with a
+        # comparative in the same question ("Which company makes the iPhone?" stays other).
+        r"\bwhich\b[^.?!]{0,80}?\b(?:better|worse|stronger|weaker|cheaper|pricier|safer|riskier|"
+        r"bigger|larger|smaller|higher|lower|faster|slower|more|less|best|worst|strongest|weakest|"
+        r"cheapest|safest|biggest|largest)\b", re.IGNORECASE)),
+    ("outlook", re.compile(
+        r"\b(?:outlook|future|next\s+(?:year|quarter|decade|\d+\s+years?)|in\s+\d+\s+years?|"
+        r"by\s+20\d\d|over\s+the\s+next|long[\s-]term|going\s+forward|will\s+(?:it|they|the)|"
+        r"where\s+(?:will|could|is)\s+\w+\s+(?:be|go|head(?:ed|ing)?)|"
+        # "… two years from now?", "in three years", "a decade from now".
+        r"(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|a\s+few|several|"
+        r"a\s+couple\s+(?:of\s+)?)\s+(?:years?|quarters?|months?|decades?)\s+from\s+now|"
+        r"in\s+(?:a|one|two|three|four|five|six|seven|eight|nine|ten|a\s+few|several)\s+"
+        r"(?:years?|decades?)|(?:could|would|will|might)\s+\w+(?:'s)?\s+(?:\w+\s+){0,3}?look\s+like)\b",
+        re.IGNORECASE)),
+)
+
+
+def answer_ask_kind(text: Optional[str]) -> Optional[str]:
+    """The answer-shape log's question kind (`ANSWER_ASK_KINDS`), or None for a non-string /
+    blank message. Used ONLY for counts-only logging. Pure, linear-time on a capped input,
+    never raises."""
+    try:
+        t = _fold_web_text(text)
+        if t is None:
+            return None
+        for label, rx in _ASK_KIND_TABLE:
+            if rx.search(t):
+                return label
+        return "other"
+    except Exception as e:  # noqa: BLE001
+        logger.warning("answer ask-kind classifier failed (%s)", type(e).__name__)
+        return None

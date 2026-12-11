@@ -17,6 +17,7 @@ import re
 
 import pytest
 
+from app.config import settings
 from app.services.agents import chat_tools
 from app.services.chat_service import ChatService
 
@@ -374,8 +375,13 @@ def test_the_narrowed_ratings_clause_still_refuses_ratings_and_targets(monkeypat
     _estimates_patch(monkeypatch, ratings=False, estimates=True)
     instr = _svc()._build_system_instruction("NORMAL", "AAPL", asset_type="STOCK")
     for phrase in ("If asked about analyst ratings, a rating consensus, price targets, or "
-                   "upgrades/downgrades", "rather than estimating or recalling it"):
+                   "upgrades/downgrades", "never estimating or recalling it",
+                   "answer the rest of the question first, then say in one short clause after it"):
         assert phrase in instr, phrase
+    # Switch off (2026-12-10): the clause before ANSWER FIRST, which ended the answer there.
+    monkeypatch.setattr(settings, "CHAT_ANSWER_FIRST_ENABLED", False)
+    instr = _svc()._build_system_instruction("NORMAL", "AAPL", asset_type="STOCK")
+    assert "say plainly that Caydex does not have that data rather than estimating or recalling it" in instr
 
 
 def test_the_financials_capability_names_no_vendor_and_no_rating():
@@ -618,8 +624,20 @@ def test_the_auto_and_news_texts_never_say_the_tool_must_be_called():
         text = chat_tools.WEB_SEARCH_TIER_DESCRIPTIONS[mode]
         assert "call it for that request" not in text and "explicitly asked" not in text
         assert "at most once" in text
-    assert "only after Caydex's data and tools could not answer" in chat_tools.WEB_SEARCH_TIER_DESCRIPTIONS["auto"]
-    assert "Never call it to restate or check a figure" in chat_tools.WEB_SEARCH_TIER_DESCRIPTIONS["auto"]
+    # Answer first (2026-12-10, "Any gap, keep caps"): whatever Caydex cannot settle, not only
+    # what it "could not answer"; the switch-off twin keeps the fallback wording.
+    auto = chat_tools.WEB_SEARCH_TIER_DESCRIPTIONS["auto"]
+    assert "at most once, after Caydex's data and tools, for whatever they cannot settle" in auto
+    assert "a historical default or failure study an estimate rests on" in auto
+    assert "Never call it to restate or check a figure" in auto
+    assert "bond yields, credit spreads" in auto
+    pre = chat_tools._AUTO_WEB_DESCRIPTION_PRE_ANSWER_FIRST
+    assert "only after Caydex's data and tools could not answer" in pre
+    assert chat_tools.web_search_description("auto", answer_first=False) == pre
+    assert chat_tools.web_search_description("auto", answer_first=True) == auto
+    for mode in ("explicit", "news"):
+        assert (chat_tools.web_search_description(mode, answer_first=False)
+                == chat_tools.WEB_SEARCH_TIER_DESCRIPTIONS[mode])
     assert "licensed headlines come first" in chat_tools.WEB_SEARCH_TIER_DESCRIPTIONS["news"]
     # with no company in view round 1 reads the market-wide news (review 2026-10-09)
     assert "the market-wide news when no company is in view" in chat_tools.WEB_SEARCH_TIER_DESCRIPTIONS["news"]
@@ -667,10 +685,23 @@ def test_the_vix_and_dxy_line_lives_once_in_the_macro_readings_paragraph():
 #
 # The system prompt grew ~50% in one change, mostly from the same rule said three times. A
 # ceiling makes the next regrowth a decision: raise it on purpose, with a reason.
+#
+# Raised 2026-12-10 for ANSWER FIRST (owner: "Cay AI should able to answer things outside of the
+# scope"): the rule (841 chars with issuer estimates on, 1,025 off) and its one-line recap (139)
+# are new instructions, not a repeat — measured +1,034..1,037 on every class with the switch on.
+# Raised again the same day after the adversarial review: the bans now also name your own fair
+# value / price target, the rating category a company resembles and a fund's, coin's or official
+# figure from memory, and say how to answer a banned ask (+256 chars). Each ceiling = the
+# issuer-OFF build (the longer variant) + 50 chars of headroom, rounded up to the next 100:
+# STOCK 16,578, NORMAL 16,508, ETF 14,300, CRYPTO 14,402, INDEX 12,213, COMMODITY 12,290.
+# Re-measured 2026-12-10 after the final review (the future-figure sentence follows the estimates
+# dataset; the bans merged and widened; no deflecting opener): issuer OFF, estimates dataset ON
+# (the longest variant) STOCK 16,584, NORMAL 16,514, ETF 14,288, CRYPTO 14,390, INDEX 12,201,
+# COMMODITY 12,278 — each + 50 still rounds up to the same ceiling, so none moved.
 _PROMPT_CEILINGS = {
     # asset_type: (system instruction chars, declaration description chars)
-    "STOCK": (15_200, 6_400), "NORMAL": (15_200, 6_400), "ETF": (13_100, 4_000),
-    "CRYPTO": (13_200, 4_000), "INDEX": (11_000, 1_200), "COMMODITY": (11_100, 1_500),
+    "STOCK": (16_700, 6_400), "NORMAL": (16_600, 6_400), "ETF": (14_400, 4_000),
+    "CRYPTO": (14_500, 4_000), "INDEX": (12_300, 1_200), "COMMODITY": (12_400, 1_500),
 }
 
 
@@ -686,6 +717,11 @@ def test_the_prompt_stays_under_its_ceiling(asset_type, licensed_analyst_data, m
     instr_cap, desc_cap = _PROMPT_CEILINGS[asset_type]
     assert len(instr) <= instr_cap, (asset_type, len(instr))
     assert desc_chars <= desc_cap, (asset_type, desc_chars)
+    # The narrower issuer-estimate sentence is the longer variant: it must fit too.
+    monkeypatch.setattr(settings, "CHAT_ISSUER_ESTIMATES_ENABLED", False)
+    narrow = _svc()._build_system_instruction("NORMAL", symbol, asset_type=asset_type,
+                                              tools_granted=True)
+    assert len(narrow) <= instr_cap, (asset_type, "issuer estimates off", len(narrow))
 
 
 def test_the_four_data_tool_capabilities_are_short_noun_lists():

@@ -73,6 +73,8 @@ from app.services.chat_numeric_grounding import (
     start_grounding_audit,
 )
 from app.services.chat_intent import is_trade_intent
+# Log-only answer shape (`CHAT_ANSWER_SHAPE`): labels only, never changes an answer.
+from app.services.chat_answer_shape import log_answer_shape
 from app.services.chat_chip_filter import filter_answerable_chips
 # The unanswered-turn refund (2026-10-09): gates → a cheap judge → a per-account daily allowance →
 # `settle_no_cost("chat_unanswered")`, one decision for both doors. Silent in chat (no label).
@@ -1002,6 +1004,26 @@ async def _with_keepalive(agen, deadline: Optional[float] = None):
                 await aclose()
             except BaseException:  # noqa: BLE001 — closing a dead generator must not mask the cause
                 pass
+
+
+
+# ── Live steps for the thinking card: the `status` frame (2026-12-10) ─────────────────────────
+# A closed vocabulary, additive (a shipped build ignores an unknown frame — `ChatViewModel`'s
+# `default: continue`), never message or result text:
+#   {"phase": "caydex_data", "tool": <a registered chat tool>}  a Caydex data tool started
+#   {"phase": "web_reading", "count": 1..MAX_WEB_PILLS}           web results reached the answer
+#   {"phase": "none"}                                              the stream fell back: clear it
+# `tool_start {"name": "web_search"}` stays THE "Searching the web…" signal. Like `tool_start`, a
+# `status` frame never marks the stream as started.
+_STATUS_PHASES = ("caydex_data", "web_reading", "none")
+
+
+def _status_tool_name(name: Any) -> Optional[str]:
+    """A registered Caydex chat tool's name (never `web_search`), else None."""
+    if not isinstance(name, str) or name == WEB_SEARCH_TOOL:
+        return None
+    from app.services.agents.chat_tools import TOOL_DESCRIPTIONS
+    return name if name in TOOL_DESCRIPTIONS else None
 
 
 def _sse(event: str, data: dict) -> str:
@@ -2065,6 +2087,22 @@ async def send_chat_message(
         # The answer read a web-sourced Insights card (jump mode, 2026-10-28): never judged,
         # and marked on the stored row so the NEXT turn is not judged either.
         web_card = ai_result.get("web_assisted_card") is True
+        # Log-only answer shape (`CHAT_ANSWER_SHAPE`, 2026-12-10): did the ENFORCED answer open
+        # with the answer or with a deflection — labels only, before the code-written notes.
+        try:
+            log_answer_shape(
+                clean_answer, msg, door="send", context_type=ctx_type, trade_intent=trade_intent,
+                web_turn=web_used or web_card,
+                replay=(
+                    "cached"
+                    if (ai_result.get("grounding_audit") or {}).get("skipped") == "cached"
+                    else None
+                ),
+                session_id=session_id,
+            )
+        except Exception as e:  # noqa: BLE001 — log-only
+            logger.warning("CHAT_ANSWER_SHAPE (send) hook failed (%s: %s) — answer unaffected",
+                           type(e).__name__, e)
         ai_result["content"], _ = finalize_answer_notes(
             clean_answer, trade_intent=trade_intent, web_used=web_used,
             report_as_of=ai_result.get("report_as_of"),
@@ -2585,6 +2623,8 @@ async def stream_chat_message(
         # A later `web_search` call on the same turn REPLAYS the one search (no second "Searching
         # the web…" flash): only the turn's first start is forwarded.
         web_start_sent = False
+        # The last live-step `status` frame sent (`_STATUS_PHASES`): a repeat is not re-sent.
+        last_status: Optional[tuple] = None
         # Log-only numeric grounding audit (`CHAT_GROUNDING`). Bound before the try (the hook
         # after it reads them when prep raised): the evidence seeded from prep plus the turn's
         # non-web tool results, the asset class, whether the answer is a replay (cached deep
@@ -2667,15 +2707,30 @@ async def stream_chat_message(
             # a tool-less pass over 1,200-char summaries that would strip the publisher/date
             # attributions, and two specialists would each reach for the search. So a turn the
             # user ASKED to search (an explicit tier) is answered in SINGLE mode, and an
-            # AUTOMATIC web turn routed to a synthesis keeps its lenses and DROPS the web search
-            # (no tool, no claim, the no-web instructions prep built) — a synthesis turn carries
-            # the turn's single search or none, never one per specialist.
+            # AUTOMATIC web turn routed to a synthesis keeps its lenses and either gives the
+            # search to the LEAD lens alone (answer first, below) or DROPS it (no tool, no
+            # claim, the no-web instructions prep built) — a synthesis turn carries the turn's
+            # single search or none, never one per specialist.
             web_turn = prep.get("web_turn")
             fallback_web_decision = prep.get("web_decision")
             web_tier = getattr(web_turn, "tier", None) if web_turn is not None else None
             if web_turn is not None and web_tier != TIER_AUTO:
                 # An explicit tier (an unknown one reads as explicit: the conservative side).
                 route = single_lens_route(route)
+            elif (
+                web_turn is not None and route.get("mode") == "synthesize"
+                and prep.get("system_instruction_merge_web")
+                and route.get("specialists")
+            ):
+                # ANSWER FIRST (2026-12-10, "Any gap, keep caps"): the synthesis keeps the turn's
+                # ONE search on its LEAD lens (the router's first); every other lens runs
+                # Caydex-only, and the merge reads the lead's answer whole under a tool-less web
+                # rule that keeps its attributions (`stream_synthesis`). Prep builds that merge
+                # instruction only while `CHAT_ANSWER_FIRST_ENABLED` is on and never for a deep
+                # dive — otherwise the branch below drops the search, as before.
+                logger.info("AUTO_WEB_LEAD_LENS lens=%s session=%s",
+                            route["specialists"][0], session_id)
+                prep = {**prep, "web_lead_lens": route["specialists"][0]}
             elif web_turn is not None and route.get("mode") == "synthesize":
                 logger.info("AUTO_WEB_DROPPED reason=synthesis session=%s", session_id)
                 web_turn = None
@@ -2830,7 +2885,9 @@ async def stream_chat_message(
                     prep, user_message, route, tools, handlers, signals=stream_signals,
                 )
             else:
-                system_instruction = apply_specialist(prep["system_instruction"], route["specialists"][0])
+                system_instruction = apply_specialist(
+                    prep["system_instruction"], route["specialists"][0],
+                    is_deep_dive=bool(prep.get("is_deep_dive")))
                 # Free cost lever: the classification above is already paid for. A
                 # ticker-less conceptual question does not need the flagship model.
                 # Anything unproven falls back to it — see select_model.
@@ -2899,7 +2956,16 @@ async def stream_chat_message(
                         and not (web_turn is not None and web_turn.would_defer())
                     ):
                         web_start_sent = True
+                        last_status = None
                         yield _sse("tool_start", {"name": WEB_SEARCH_TOOL})
+                    else:
+                        # A Caydex data tool: the live step "Checking company financials…"
+                        # (`status`), once per tool until another step replaces it.
+                        _tool = _status_tool_name(
+                            payload.get("name") if isinstance(payload, dict) else None)
+                        if _tool is not None and last_status != ("caydex_data", _tool):
+                            last_status = ("caydex_data", _tool)
+                            yield _sse("status", {"phase": "caydex_data", "tool": _tool})
                     continue
                 streamed_any = True
                 if kind == "thought":
@@ -2916,12 +2982,30 @@ async def stream_chat_message(
                     # exactly like the non-streaming door.
                     _res = payload.get("result")
                     _err = _res.get("error") if isinstance(_res, dict) else None
+                    if last_status == ("caydex_data", payload.get("name")):
+                        # The tool the live step names has answered: a later round's start of
+                        # the same tool announces itself again (final review 2026-12-10).
+                        last_status = None
                     # A web search DEFERRED behind Caydex's own tools ran nothing — our own
                     # scheduling, not a delivered result — so it is NEUTRAL for the refund gate:
                     # counted, it made a turn whose every real tool failed upstream look partly
                     # successful and charged it (review 2026-10-09). The send door applies the
                     # same rule (`chat_service.generate_response`).
-                    if not (isinstance(_res, dict) and _res.get("deferred") is True):
+                    _neutral = isinstance(_res, dict) and _res.get("deferred") is True
+                    if (
+                        not _neutral and prep.get("web_lead_lens")
+                        and payload.get("name") == WEB_SEARCH_TOOL
+                        and not web_results_delivered(_res)
+                        and not (isinstance(_res, dict) and _res.get("upstream"))
+                    ):
+                        # The same neutrality on a LEAD-LENS synthesis (answer first, final
+                        # review 2026-12-10) for every web result that ran or delivered nothing
+                        # (daily limit, disabled, refused, no results, an invalid query): before
+                        # 2026-12-10 a synthesis carried no search, so an FMP outage settled it
+                        # `no_tools`, and an empty search must not turn that into a charge. An
+                        # UPSTREAM web failure still counts, as seen and as failed.
+                        _neutral = True
+                    if not _neutral:
                         tool_calls_seen += 1
                     # Only an UPSTREAM failure (timeout, FMP/CoinGecko/Supabase error —
                     # tagged `upstream` at the source) counts toward the refund. A result
@@ -2971,11 +3055,17 @@ async def stream_chat_message(
                         # never saw) join the base pills, and the FULL list is re-sent — iOS
                         # replaces its pills with each `sources` frame. A memoized replay merges
                         # to the same list and sends nothing.
-                        merged = _merge_web_pills(sources, web_turn.source_pills())
+                        _pills = web_turn.source_pills()
+                        merged = _merge_web_pills(sources, _pills)
                         if merged != (sources or []):
                             sources = merged
                             yield _sse("sources", {"sources": sources})
                             sent_sources = sources
+                        # The live step "Reading N sources…" (`status`): once per delivered search.
+                        _count = min(len(_pills), MAX_WEB_PILLS)
+                        if _count > 0 and last_status != ("web_reading", _count):
+                            last_status = ("web_reading", _count)
+                            yield _sse("status", {"phase": "web_reading", "count": _count})
                     w = widget_from_tool_result(_res)
                     if w is not None and widget_key(w) not in seen_widgets:
                         seen_widgets.add(widget_key(w))
@@ -3130,6 +3220,11 @@ async def stream_chat_message(
                 type(e).__name__, e,
             )
             used_fallback = True
+            if last_status is not None:
+                # The live step no longer describes what runs: the fallback generates the answer
+                # whole. Clear it (the fallback's `done` replaces the thinking card anyway).
+                last_status = None
+                yield _sse("status", {"phase": "none"})
             try:
                 # The turn deadline the fallback runs under (below), computed BEFORE the task so
                 # its tool rounds settle inside it too.
@@ -3285,6 +3380,11 @@ async def stream_chat_message(
                 session_id, report_voice_key, enforced, advice_flags, content[:200],
             )
 
+        if web_turn is not None:
+            # Counts-only `AUTO_WEB_UNUSED` for an automatic turn whose search never ran
+            # (idempotent: the fallback's own call logged it already). Never raises.
+            web_turn.log_unused()
+
         # Log-only numeric grounding audit (`CHAT_GROUNDING`), on the ENFORCED answer and
         # BEFORE `finalize_answer_notes` (code-written notes are never audited). It runs as a
         # background task (off the loop, in a worker thread) awaited only after the durable
@@ -3341,6 +3441,17 @@ async def stream_chat_message(
         # The suffix is streamed live only on the pure-streamed path; a fallback answer
         # arrives whole via `done`, so there is no live token to chase there.
         trade_intent = is_trade_intent(user_message) or ("advice_directive" in advice_flags)
+        # Log-only answer shape (`CHAT_ANSWER_SHAPE`, 2026-12-10), on the ENFORCED answer and
+        # before the code-written notes below — labels only, it cannot change the answer.
+        try:
+            log_answer_shape(
+                content, user_message, door="stream", context_type=ctx_type,
+                trade_intent=trade_intent, web_turn=web_search_used or web_card_used,
+                replay=None if used_fallback else grounding_replay, session_id=session_id,
+            )
+        except Exception as e:  # noqa: BLE001 — log-only
+            logger.warning("CHAT_ANSWER_SHAPE (stream) hook failed (%s: %s) — answer unaffected",
+                           type(e).__name__, e)
         # …plus report chat's code-authored web-results caveat: appended LAST and only when web
         # results reached THIS answer (`web_search_used`, the fallback's own verdict after a
         # fallback); a model-written copy is stripped on every turn. One live token carries the

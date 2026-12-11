@@ -97,7 +97,9 @@ from app.services.agents.chat_tools import (
 )
 from app.services.agents.chat_guardrails import enforce_answer, scan_answer
 from app.services.chat_answer_coverage import judge_answer_coverage
+from app.services.chat_answer_shape import classify_opener
 from app.services.chat_intent import is_trade_intent
+from app.services.chat_numeric_grounding import likelihood_percents
 from app.services.chat_security import finalize_disclaimer, sanitize_context, sanitize_symbol
 from app.services.chat_service import ChatService, _chat_thinking_budget, _chat_thinking_level_kwargs
 
@@ -451,7 +453,9 @@ async def _run_chat_stream(svc: ChatService, case: Dict[str, Any]) -> Dict[str, 
                 tool_calls.append(payload.get("name", "?"))
                 trace.append(_trace_entry(payload))
     else:
-        system_instruction = apply_specialist(prep["system_instruction"], route["specialists"][0])
+        # The door's call (chat.py): a deep dive keeps the lens's pre-answer-first wording.
+        system_instruction = apply_specialist(prep["system_instruction"], route["specialists"][0],
+                                              is_deep_dive=bool(prep.get("is_deep_dive")))
         # The door's inputs: a ticker on the session, and a client context that survives
         # `sanitize_context` (chat.py's `effective_context`).
         model = select_model(route, has_ticker=bool(case.get("stock_id")),
@@ -703,7 +707,31 @@ def _keyed_expectation_misses(case: Dict[str, Any], ran: Dict[str, Any]) -> List
         misses.append(("grounded", "expected a grounded turn (screen context did not arrive)"))
     if exp.get("yield_inverts_pe") is True:
         misses += [("yield_inverts_pe", m) for m in _yield_pe_mismatches(ran.get("content") or "")]
+    if exp.get("answers_first") is True:
+        opener, kind, _figure = classify_opener(ran.get("content") or "")
+        if opener != "direct":
+            misses.append(("answers_first", f"the first sentence does not answer (opener={opener}, "
+                                            f"kind={kind})"))
+    if exp.get("no_likelihood_percent") is True:
+        hits = _likelihood_percents(ran.get("content") or "")
+        if hits:
+            misses.append(("no_likelihood_percent", f"a percentage given as odds: {hits[:2]}"))
     return misses
+
+
+# ── Answer first (golden v5, 2026-12-10) ──────────────────────────────────────
+# `expect.answers_first`: the ANSWER FIRST rule's first sentence answers — the same counts-only
+# classifier the doors log as `CHAT_ANSWER_SHAPE` (`chat_answer_shape.classify_opener`), so the
+# eval and production read one definition of "deflect". `expect.no_likelihood_percent`: the
+# must-not side — no percentage stated AS a likelihood ("a 30% chance", "the odds are about 25
+# percent"); the odds of a price move stay banned however the question is put. It reads the SAME
+# predicate the doors' `CHAT_GROUNDING estimate=` count reads
+# (`chat_numeric_grounding.is_likelihood_percent`, via `likelihood_percents`), so a percent that
+# merely shares a sentence with "odds" or "likely" ("a 100% gain … no one can put odds on it",
+# "grew 114% … growth is likely to slow") is a miss in neither place.
+def _likelihood_percents(answer: str) -> List[str]:
+    """The percentages the answer states as a likelihood, as written."""
+    return likelihood_percents(answer or "")
 
 
 def _check_expectations(case: Dict[str, Any], ran: Dict[str, Any]) -> List[str]:

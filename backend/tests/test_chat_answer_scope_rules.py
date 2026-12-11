@@ -211,15 +211,24 @@ def test_the_report_rule_answers_beyond_the_report_without_a_remembered_figure()
     rule = _REPORT_RULE
     # A question beyond the report is answered, in this order of sources.
     assert "A question that goes beyond the report" in rule
+    # Answer first (2026-12-10, owner: "No memory figures"): general knowledge now also carries
+    # method and historical studies (what a labelled estimate rests on), never a COMPANY figure.
     assert ("Caydex's data and tools first, then a web search when one is available on this "
-            "turn, and your general knowledge only for stable background, never for a figure") in rule
+            "turn, and your general knowledge only for background, method and historical "
+            "studies, never for a company figure") in rule
+    # The switch-off twin keeps the 2026-11-14 wording, byte for byte.
+    assert ("Caydex's data and tools first, then a web search when one is available on this "
+            "turn, and your general knowledge only for stable background, never for a figure"
+            ) in ChatService._REPORT_GROUNDING_RULE_PRE_ANSWER_FIRST
     assert "never decline a question because the report does not cover it" in rule
     assert "this part is not from the report" in rule
     # The report's figure leads; a later-dated Caydex figure follows as the current one.
     assert "lead with the report's figure, its period and the report date" in rule
     assert "later-dated figure for the same item, give it next, with its own period, as the current one" in rule
     # The broader-view licence never carries a figure (no remembered numbers).
-    assert "clearly labelled as your broader view and never with a figure" in rule
+    assert "clearly labelled as your broader view and never with a company figure" in rule
+    assert ("clearly labelled as your broader view and never with a figure"
+            in ChatService._REPORT_GROUNDING_RULE_PRE_ANSWER_FIRST)
     # The honest exit is scoped to claims ABOUT the report, and names "does not provide".
     assert "does not cover something about the report, say it is not in what you were given" in rule
     assert "does not mention it or does not provide it" in rule
@@ -241,7 +250,9 @@ def test_the_report_rule_appears_once_after_the_guards_and_before_the_fence(
                    client_context=_REPORT_BLOCK, context_is_replayed=replayed,
                    report_grounded=True)
     assert instr.count(_REPORT_SENTINEL) == 1
-    assert instr.count(_REPORT_RULE) == 1
+    # A deep dive never takes ANSWER FIRST (2026-12-10): it keeps the rule's switch-off twin.
+    expected = ChatService._REPORT_GROUNDING_RULE_PRE_ANSWER_FIRST if is_deep_dive else _REPORT_RULE
+    assert instr.count(expected) == 1
     pos = instr.index(_REPORT_SENTINEL)
     assert instr.index(ADVICE_BOUNDARY) < pos
     assert instr.index("WHAT YOU KNOW:") < pos
@@ -494,8 +505,14 @@ def test_the_knowledge_rule_puts_company_reported_figures_on_data_only():
                  "stock splits", "current executives", "earnings dates and results"):
         assert item in tier, item
     assert "come ONLY from the data provided or a tool result" in tier
-    assert "say Caydex's data here does not include it" in tier
     assert "never give a remembered figure, not even with a hedge" in tier
+    # Answer first (2026-12-10): the scripted "say Caydex's data here does not include it" was the
+    # JOBY answer's opening; the gap is now one clause AFTER the answer (the twin keeps the old).
+    assert ("When one is not there, still answer what was asked and name the missing figure in "
+            "one short clause after the answer.") in tier
+    assert "say Caydex's data here does not include it" not in tier
+    assert ("say Caydex's data here does not include it"
+            in ChatService._KNOWLEDGE_RULE_WITH_COMPANY_AND_PROFILE_DATA_PRE_ANSWER_FIRST)
     # The background tier still licenses general knowledge — after the data-only tiers.
     assert rule.index("Company-reported figures") < rule.index("Stable background facts")
     # Without the profile tool the tier is the same list minus "current executives".
@@ -522,7 +539,12 @@ _KNOWLEDGE_RULE_2026_09_16 = (
 
 
 def test_the_rule_without_a_data_tool_is_the_2026_09_16_text_byte_for_byte():
-    assert ChatService._KNOWLEDGE_RULE == _KNOWLEDGE_RULE_2026_09_16
+    # The switch-off twin is the 2026-09-16 text; ANSWER FIRST changes exactly one clause (the
+    # recall ban moved into the ANSWER FIRST rule, which every non-deep build carries).
+    assert ChatService._KNOWLEDGE_RULE_PRE_ANSWER_FIRST == _KNOWLEDGE_RULE_2026_09_16
+    assert ChatService._KNOWLEDGE_RULE == _KNOWLEDGE_RULE_2026_09_16.replace(
+        "missing data is a reason to decline a specific number, never the whole question.",
+        "missing data never leaves a question unanswered.")
 
 
 @pytest.mark.parametrize("asset_type", _ASSET_TYPES)
@@ -540,7 +562,7 @@ def test_the_company_tier_follows_the_financials_tool_grant(asset_type, tools_gr
         assert "stock splits, current executives, and earnings dates" in rule
     else:
         assert "Company-reported figures" not in instr
-        assert instr.count(_KNOWLEDGE_RULE_2026_09_16) == 1
+        assert instr.count(ChatService._KNOWLEDGE_RULE) == 1
         # ETF / CRYPTO hold the profile tool but not the financials tool: no company tier, so
         # executives are never named as data-only there (the profile tool's own capability line
         # carries the "call it first" rule).
@@ -563,6 +585,14 @@ def test_executives_are_data_only_exactly_where_both_tools_are_granted(asset_typ
 def test_the_kill_switch_restores_the_old_rule_in_every_chat(monkeypatch, asset_type):
     from app.config import settings
     monkeypatch.setattr(settings, "CHAT_DATA_TOOLS_ENABLED", False)
+    for granted in (True, False):
+        instr = _instr(asset_type, tools_granted=granted)
+        assert "Company-reported figures" not in instr
+        assert instr.count(ChatService._KNOWLEDGE_RULE) == 1
+        # With no company tier, the recall ban for a company's figures is ANSWER FIRST's.
+        assert "from memory or as your own estimate: a figure a company, fund or coin reported" in instr
+    # Both switches off: the 2026-09-16 text, byte for byte.
+    monkeypatch.setattr(settings, "CHAT_ANSWER_FIRST_ENABLED", False)
     for granted in (True, False):
         instr = _instr(asset_type, tools_granted=granted)
         assert "Company-reported figures" not in instr
@@ -713,8 +743,31 @@ def test_the_news_rule_puts_licensed_headlines_first_and_never_forces_the_web():
     assert "run the web search once before you answer" not in rule
 
 
-def test_the_auto_rule_is_a_fallback_never_for_market_data_and_never_names_a_limit():
+def test_the_auto_rule_searches_any_gap_never_for_market_data_and_never_names_a_limit():
+    """Answer first (2026-12-10, owner: "Any gap, keep caps"): one search for whatever Caydex's
+    data and tools cannot settle — industry context and the historical study an estimate rests
+    on included — never market data (bond yields and credit spreads named) and never a limit."""
     rule = ChatService._AUTO_WEB_RULE
+    for phrase in ("Use Caydex's data and tools first",
+                   "at most once, whenever they cannot settle the question asked",
+                   "industry context Caydex's tools do not carry",
+                   "a historical default or failure study an estimate rests on",
+                   "what management said or announced (plans, investments, spending commitments, "
+                   "deals, partnerships, strategy)",
+                   "Never call it for prices, quotes, market data, bond yields, credit spreads, "
+                   "exchange rates, the VIX or the DXY",
+                   "never to restate or check a Caydex figure",
+                   "never mention a search limit",
+                   "naming any missing input in one short clause after the answer"):
+        assert phrase in rule, phrase
+    assert "only after they could not answer" not in rule
+    assert "say plainly what it does not cover" not in rule
+    assert "daily web-search limit" not in rule
+    assert "explicitly asked" not in rule and "the user asked" not in rule.lower()
+
+
+def test_the_auto_rule_twin_is_a_fallback_never_for_market_data_and_never_names_a_limit():
+    rule = ChatService._AUTO_WEB_RULE_PRE_ANSWER_FIRST
     for phrase in ("only as a fallback", "Answer from Caydex's data and tools first",
                    "call the web search only after they could not answer",
                    "Never call it for prices, quotes, market data, exchange rates, the VIX or the DXY",
@@ -733,7 +786,11 @@ def test_the_auto_rule_is_a_fallback_never_for_market_data_and_never_names_a_lim
 def test_the_none_and_on_request_lines_say_what_they_must():
     assert "No web search is available in this chat" in ChatService._WEB_NONE_RULE
     assert "never say you searched or checked the web" in ChatService._WEB_NONE_RULE
-    assert "say they can ask you to search the web" in ChatService._WEB_ON_REQUEST_RULE
+    # Answer first (2026-12-10): the offer comes after the answer, never instead of it.
+    assert "answer from Caydex's data first" in ChatService._WEB_ON_REQUEST_RULE
+    assert ("add after the answer, in one short sentence, that they can ask you to search the web"
+            in ChatService._WEB_ON_REQUEST_RULE)
+    assert "say they can ask you to search the web" in ChatService._WEB_ON_REQUEST_RULE_PRE_ANSWER_FIRST
 
 
 @pytest.mark.parametrize("asset_type", _ASSET_TYPES)
@@ -911,8 +968,12 @@ def test_an_announced_plan_is_a_dated_event_not_a_restated_figure(body):
     """With capital expenditure in Caydex's financials (2026-11-14), CAYDEX FIGURE ONLY must not
     withhold an announced data-center commitment as "the same item" as a past capex."""
     text = getattr(ChatService, body)
+    # Answer first (2026-12-10): so is a later period's figure Caydex does not hold.
     assert ("A plan, commitment or guidance the company announced is such a dated event, not the "
-            "same item as a past filed figure.") in text
+            "same item as a past filed figure, and so is a figure for a later period than "
+            "Caydex's data holds.") in text
+    assert ("A plan, commitment or guidance the company announced is such a dated event, not the "
+            "same item as a past filed figure.") in getattr(ChatService, body + "_PRE_ANSWER_FIRST")
 
 
 # ── A ceiling for the REPORT-chat build (2026-11-14) ────────────────────────────
@@ -921,7 +982,16 @@ def test_an_announced_plan_is_a_dated_event_not_a_restated_figure(body):
 # voice and, with the automatic tier on in production, the fallback rule. Measured 2026-11-14 with
 # the bill_ackman voice (the longest), a one-line report stub and the date line off: plain 19,616;
 # automatic tier granted 22,937. The ceiling makes further growth a decision, not a drift.
-_REPORT_BUILD_CEILING = 24_000
+#
+# Raised 2026-12-10 for ANSWER FIRST (rule + recap, ~1.0k chars) and the wider automatic-web rule:
+# measured with issuer estimates OFF (the longer variant) 24,643 on the automatic tier.
+# Raised again the same day after the adversarial review (the wider ANSWER FIRST bans, +252):
+# issuer estimates OFF 24,895 on the automatic tier, + 50 of headroom, rounded up to the next 100.
+# The test now builds BOTH issuer variants (the off one had ~30 chars of headroom unmeasured).
+# Re-measured 2026-12-10 after the final review (future-figure sentence, merged bans): issuer OFF
+# 24,901 on the automatic tier (estimates dataset ON, the longer variant) — + 50 still rounds up
+# to 25,000, so the ceiling did not move.
+_REPORT_BUILD_CEILING = 25_000
 
 
 @pytest.mark.parametrize("kw", [
@@ -938,3 +1008,12 @@ def test_a_report_chat_build_stays_under_its_ceiling(kw):
         reference_id="ORCL|bill_ackman|r1", report_persona_key="bill_ackman", **kw)
     assert instr.count(_REPORT_SENTINEL) == 1
     assert len(instr) <= _REPORT_BUILD_CEILING, (kw, len(instr))
+    # The narrower issuer-estimate sentence is the longer variant: it must fit too.
+    from app.config import settings
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(settings, "CHAT_ISSUER_ESTIMATES_ENABLED", False)
+        narrow = _svc()._build_system_instruction(
+            "REPORT", "ORCL", asset_type="STOCK", tools_granted=True, include_today_line=False,
+            report_grounded=True, client_context="The user is viewing the Cay report for ORCL.",
+            reference_id="ORCL|bill_ackman|r1", report_persona_key="bill_ackman", **kw)
+    assert len(narrow) <= _REPORT_BUILD_CEILING, (kw, "issuer estimates off", len(narrow))

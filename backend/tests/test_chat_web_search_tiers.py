@@ -836,7 +836,12 @@ def test_the_automatic_tier_never_announces_a_search_that_did_not_run(status):
                                   cws._NOTE_REFUSED, cws._NOTE_REPEAT, cws._NOTE_DEFERRED,
                                   cws._NOTE_OK_REPORT, cws._NOTE_NO_RESULTS_REPORT,
                                   cws._NOTE_DAILY_LIMIT_REPORT, cws._NOTE_UNAVAILABLE_REPORT,
-                                  cws._NOTE_DISABLED_REPORT])
+                                  cws._NOTE_DISABLED_REPORT, cws._NOTE_AUTO_NO_RESULTS,
+                                  cws._NOTE_AUTO_NO_RESULTS_REPORT,
+                                  # the answer-first switch's pre-change twins (2026-12-10)
+                                  cws._NOTE_AUTO_NOT_RUN_PRE_ANSWER_FIRST,
+                                  cws._NOTE_REFUSED_PRE_ANSWER_FIRST,
+                                  cws._NOTE_DEFERRED_PRE_ANSWER_FIRST])
 def test_every_note_names_no_vendor_and_no_url(note):
     low = note.lower()
     for word in ("brave", "google", "gemini", "bing", "http", "www."):

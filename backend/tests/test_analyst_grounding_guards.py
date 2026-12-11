@@ -175,7 +175,10 @@ def test_the_system_prompt_does_not_advertise_a_tool_that_is_gone():
     assert "incorporate the consensus rating" not in instruction
     lowered = instruction.lower()
     assert "no analyst ratings or price-target data" in lowered
-    assert "rather than estimating or recalling it" in lowered
+    # Answer first (2026-12-10): the rest of the question is answered first, then the gap in one
+    # clause after it (never an opener).
+    assert "never estimating or recalling it" in lowered
+    assert "answer the rest of the question first, then say in one short clause after it" in lowered
 
 
 # ── 2. Door two: the 20-credit report's Stage-A prompt ──────────────────────

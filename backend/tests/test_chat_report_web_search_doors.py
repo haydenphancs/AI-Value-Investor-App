@@ -396,7 +396,7 @@ async def test_two_specialists_share_one_search(web_env, monkeypatch):
     class _SynthGem:
         def stream_agentic(self, prompt, tools=None, tool_handlers=None, **kw):
             async def _g():
-                yield "tool_start", {"name": "web_search"}      # consumers must ignore it
+                yield "tool_start", {"name": "web_search"}      # forwarded live (2026-12-10)
                 res = await tool_handlers["web_search"]({"query": next(_queries)})
                 yield "tool", {"name": "web_search", "args": {}, "result": res}
                 yield "answer", "a specialist answer"
@@ -417,7 +417,11 @@ async def test_two_specialists_share_one_search(web_env, monkeypatch):
     assert len(brave.calls) == 1
     assert led.claims == [cws._REPORT_WEB_SEARCH_BUCKET], "one global unit, no per-account bucket"
     assert [k for k, _ in events].count("tool") == 2
-    assert "tool_start" not in [k for k, _ in events], "synthesis consumes the specialists' events"
+    # 2026-12-10 (live steps): each lens's `tool_start` reaches the endpoint as it happens — it
+    # decides what to show ("Searching the web…", a Caydex step) — and always before the merge.
+    kinds = [k for k, _ in events]
+    assert kinds.count("tool_start") == 2
+    assert max(i for i, k in enumerate(kinds) if k == "tool_start") < kinds.index("answer")
 
 
 # ── the stream door (source-scan) ─────────────────────────────────────────────

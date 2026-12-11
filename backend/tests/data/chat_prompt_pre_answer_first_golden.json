@@ -1,0 +1,1605 @@
+{
+ "captured_from": "HEAD d51d8a39 (2026-12-10, before the answer-first change)",
+ "shapes": {
+  "deep_dive|COMMODITY|estimates=False": {
+   "len": 11223,
+   "sha256": "7e954d30017230846c3d845a428260a31c1dced7937ee53d3dc18292318a3b80"
+  },
+  "deep_dive|COMMODITY|estimates=True": {
+   "len": 11223,
+   "sha256": "7e954d30017230846c3d845a428260a31c1dced7937ee53d3dc18292318a3b80"
+  },
+  "deep_dive|CRYPTO|estimates=False": {
+   "len": 13335,
+   "sha256": "1d0720a2e094b8828217b071eb172db9aeea472275d72b9f59e5ba6549627385"
+  },
+  "deep_dive|CRYPTO|estimates=True": {
+   "len": 13335,
+   "sha256": "1d0720a2e094b8828217b071eb172db9aeea472275d72b9f59e5ba6549627385"
+  },
+  "deep_dive|ETF|estimates=False": {
+   "len": 13233,
+   "sha256": "313ea8efc5933886bbf9d29781899ce55624eea44ae1aea86630d2cb910e13ad"
+  },
+  "deep_dive|ETF|estimates=True": {
+   "len": 13233,
+   "sha256": "313ea8efc5933886bbf9d29781899ce55624eea44ae1aea86630d2cb910e13ad"
+  },
+  "deep_dive|INDEX|estimates=False": {
+   "len": 11146,
+   "sha256": "40976077b5df82c7ea4085a0d48432e37fc3c853ca6ba311a9529cb0e95f2f45"
+  },
+  "deep_dive|INDEX|estimates=True": {
+   "len": 11146,
+   "sha256": "40976077b5df82c7ea4085a0d48432e37fc3c853ca6ba311a9529cb0e95f2f45"
+  },
+  "deep_dive|NORMAL|estimates=False": {
+   "len": 15110,
+   "sha256": "d2b818a34d9adee060c47d3b3cba269c02b2034d8ce17c56bf54113ff04285f5"
+  },
+  "deep_dive|NORMAL|estimates=True": {
+   "len": 15393,
+   "sha256": "0418b3078c829949ff1faebaaa4a18cc04763ded9e983cb1edfba6378c0bed24"
+  },
+  "deep_dive|STOCK|estimates=False": {
+   "len": 15180,
+   "sha256": "1fec4f5bcee6a7d6943d3b12e665fad1bbd16771864218c512086d72dd6b39d4"
+  },
+  "deep_dive|STOCK|estimates=True": {
+   "len": 15463,
+   "sha256": "188f3f946169bc6cf9e8af4eef86f50da95fd86b4ec8845c865f684a7ad416b3"
+  },
+  "learn|BOOK": {
+   "len": 14769,
+   "sha256": "b632e6e0f056729e3ee535440fd31b69b6496878567451540ba90a0055e1e0a0"
+  },
+  "learn|CONCEPT": {
+   "len": 14769,
+   "sha256": "b632e6e0f056729e3ee535440fd31b69b6496878567451540ba90a0055e1e0a0"
+  },
+  "learn|JOURNEY": {
+   "len": 14769,
+   "sha256": "b632e6e0f056729e3ee535440fd31b69b6496878567451540ba90a0055e1e0a0"
+  },
+  "lens|STOCK": {
+   "len": 14902,
+   "sha256": "2a60301281583464b01ec8f75fc3a870825e631e6b35cdd0e3ac4d7b219a2740"
+  },
+  "plain|COMMODITY|tools=False|web=none|analyst=False|data_tools=False": {
+   "len": 7810,
+   "sha256": "1ce133c3437bf4fadf1442efb6e8a1a45a5a0266f033189225f5e039038b5e23"
+  },
+  "plain|COMMODITY|tools=False|web=none|analyst=False|data_tools=True": {
+   "len": 7810,
+   "sha256": "1ce133c3437bf4fadf1442efb6e8a1a45a5a0266f033189225f5e039038b5e23"
+  },
+  "plain|COMMODITY|tools=False|web=none|analyst=True|data_tools=False": {
+   "len": 7810,
+   "sha256": "1ce133c3437bf4fadf1442efb6e8a1a45a5a0266f033189225f5e039038b5e23"
+  },
+  "plain|COMMODITY|tools=False|web=none|analyst=True|data_tools=True": {
+   "len": 7810,
+   "sha256": "1ce133c3437bf4fadf1442efb6e8a1a45a5a0266f033189225f5e039038b5e23"
+  },
+  "plain|COMMODITY|tools=False|web=web_none|analyst=False|data_tools=False": {
+   "len": 7955,
+   "sha256": "76f0028abf3db4dadcfe07635ad8d1cf9dbcb2672b56e3579a56f131d830672b"
+  },
+  "plain|COMMODITY|tools=False|web=web_none|analyst=False|data_tools=True": {
+   "len": 7955,
+   "sha256": "76f0028abf3db4dadcfe07635ad8d1cf9dbcb2672b56e3579a56f131d830672b"
+  },
+  "plain|COMMODITY|tools=False|web=web_none|analyst=True|data_tools=False": {
+   "len": 7955,
+   "sha256": "76f0028abf3db4dadcfe07635ad8d1cf9dbcb2672b56e3579a56f131d830672b"
+  },
+  "plain|COMMODITY|tools=False|web=web_none|analyst=True|data_tools=True": {
+   "len": 7955,
+   "sha256": "76f0028abf3db4dadcfe07635ad8d1cf9dbcb2672b56e3579a56f131d830672b"
+  },
+  "plain|COMMODITY|tools=True|web=auto|analyst=False|data_tools=False": {
+   "len": 13765,
+   "sha256": "9dad5380a307cbd9f8b3be85def6e5f1359514ea58d4e245c66a9ebfd6196e5d"
+  },
+  "plain|COMMODITY|tools=True|web=auto|analyst=False|data_tools=True": {
+   "len": 13765,
+   "sha256": "9dad5380a307cbd9f8b3be85def6e5f1359514ea58d4e245c66a9ebfd6196e5d"
+  },
+  "plain|COMMODITY|tools=True|web=auto|analyst=True|data_tools=False": {
+   "len": 13765,
+   "sha256": "9dad5380a307cbd9f8b3be85def6e5f1359514ea58d4e245c66a9ebfd6196e5d"
+  },
+  "plain|COMMODITY|tools=True|web=auto|analyst=True|data_tools=True": {
+   "len": 13765,
+   "sha256": "9dad5380a307cbd9f8b3be85def6e5f1359514ea58d4e245c66a9ebfd6196e5d"
+  },
+  "plain|COMMODITY|tools=True|web=explicit|analyst=False|data_tools=False": {
+   "len": 12889,
+   "sha256": "d1b7fc2136367b658d6c92ae03fcf2240bc47bd8fd4f51456776778bdfdf3df4"
+  },
+  "plain|COMMODITY|tools=True|web=explicit|analyst=False|data_tools=True": {
+   "len": 12889,
+   "sha256": "d1b7fc2136367b658d6c92ae03fcf2240bc47bd8fd4f51456776778bdfdf3df4"
+  },
+  "plain|COMMODITY|tools=True|web=explicit|analyst=True|data_tools=False": {
+   "len": 12889,
+   "sha256": "d1b7fc2136367b658d6c92ae03fcf2240bc47bd8fd4f51456776778bdfdf3df4"
+  },
+  "plain|COMMODITY|tools=True|web=explicit|analyst=True|data_tools=True": {
+   "len": 12889,
+   "sha256": "d1b7fc2136367b658d6c92ae03fcf2240bc47bd8fd4f51456776778bdfdf3df4"
+  },
+  "plain|COMMODITY|tools=True|web=news|analyst=False|data_tools=False": {
+   "len": 13009,
+   "sha256": "b09a3a2330b98804e323e6e0aec51d5338529ec321394c1c603a520937d71128"
+  },
+  "plain|COMMODITY|tools=True|web=news|analyst=False|data_tools=True": {
+   "len": 13009,
+   "sha256": "b09a3a2330b98804e323e6e0aec51d5338529ec321394c1c603a520937d71128"
+  },
+  "plain|COMMODITY|tools=True|web=news|analyst=True|data_tools=False": {
+   "len": 13009,
+   "sha256": "b09a3a2330b98804e323e6e0aec51d5338529ec321394c1c603a520937d71128"
+  },
+  "plain|COMMODITY|tools=True|web=news|analyst=True|data_tools=True": {
+   "len": 13009,
+   "sha256": "b09a3a2330b98804e323e6e0aec51d5338529ec321394c1c603a520937d71128"
+  },
+  "plain|COMMODITY|tools=True|web=none|analyst=False|data_tools=False": {
+   "len": 10599,
+   "sha256": "99a84ef6a0709905ad25c3da46f779f7b5d77b5f71443a0f06da4a25c2fa3d8d"
+  },
+  "plain|COMMODITY|tools=True|web=none|analyst=False|data_tools=True": {
+   "len": 10599,
+   "sha256": "99a84ef6a0709905ad25c3da46f779f7b5d77b5f71443a0f06da4a25c2fa3d8d"
+  },
+  "plain|COMMODITY|tools=True|web=none|analyst=True|data_tools=False": {
+   "len": 10599,
+   "sha256": "99a84ef6a0709905ad25c3da46f779f7b5d77b5f71443a0f06da4a25c2fa3d8d"
+  },
+  "plain|COMMODITY|tools=True|web=none|analyst=True|data_tools=True": {
+   "len": 10599,
+   "sha256": "99a84ef6a0709905ad25c3da46f779f7b5d77b5f71443a0f06da4a25c2fa3d8d"
+  },
+  "plain|COMMODITY|tools=True|web=on_request|analyst=False|data_tools=False": {
+   "len": 10972,
+   "sha256": "5583c3da40faa1a600f3f002938d4583486e114d330ae0184d7e5d3beb00aa56"
+  },
+  "plain|COMMODITY|tools=True|web=on_request|analyst=False|data_tools=True": {
+   "len": 10972,
+   "sha256": "5583c3da40faa1a600f3f002938d4583486e114d330ae0184d7e5d3beb00aa56"
+  },
+  "plain|COMMODITY|tools=True|web=on_request|analyst=True|data_tools=False": {
+   "len": 10972,
+   "sha256": "5583c3da40faa1a600f3f002938d4583486e114d330ae0184d7e5d3beb00aa56"
+  },
+  "plain|COMMODITY|tools=True|web=on_request|analyst=True|data_tools=True": {
+   "len": 10972,
+   "sha256": "5583c3da40faa1a600f3f002938d4583486e114d330ae0184d7e5d3beb00aa56"
+  },
+  "plain|COMMODITY|tools=True|web=unavailable_asked|analyst=False|data_tools=False": {
+   "len": 10858,
+   "sha256": "1448b13b18da341523e88df5d3c2ae17a838f2886fa667b3c05602e2a144d040"
+  },
+  "plain|COMMODITY|tools=True|web=unavailable_asked|analyst=False|data_tools=True": {
+   "len": 10858,
+   "sha256": "1448b13b18da341523e88df5d3c2ae17a838f2886fa667b3c05602e2a144d040"
+  },
+  "plain|COMMODITY|tools=True|web=unavailable_asked|analyst=True|data_tools=False": {
+   "len": 10858,
+   "sha256": "1448b13b18da341523e88df5d3c2ae17a838f2886fa667b3c05602e2a144d040"
+  },
+  "plain|COMMODITY|tools=True|web=unavailable_asked|analyst=True|data_tools=True": {
+   "len": 10858,
+   "sha256": "1448b13b18da341523e88df5d3c2ae17a838f2886fa667b3c05602e2a144d040"
+  },
+  "plain|COMMODITY|tools=True|web=unavailable|analyst=False|data_tools=False": {
+   "len": 10685,
+   "sha256": "86d414bee6ce3e4fe27cebc5d348426d0ac372d9aa829f474faa21d26a457cbd"
+  },
+  "plain|COMMODITY|tools=True|web=unavailable|analyst=False|data_tools=True": {
+   "len": 10685,
+   "sha256": "86d414bee6ce3e4fe27cebc5d348426d0ac372d9aa829f474faa21d26a457cbd"
+  },
+  "plain|COMMODITY|tools=True|web=unavailable|analyst=True|data_tools=False": {
+   "len": 10685,
+   "sha256": "86d414bee6ce3e4fe27cebc5d348426d0ac372d9aa829f474faa21d26a457cbd"
+  },
+  "plain|COMMODITY|tools=True|web=unavailable|analyst=True|data_tools=True": {
+   "len": 10685,
+   "sha256": "86d414bee6ce3e4fe27cebc5d348426d0ac372d9aa829f474faa21d26a457cbd"
+  },
+  "plain|COMMODITY|tools=True|web=web_none|analyst=False|data_tools=False": {
+   "len": 10744,
+   "sha256": "beb12c790ac83ca6e3074f9bc2696e200ed1c110d2e6fe19aeba78eda22e2e3b"
+  },
+  "plain|COMMODITY|tools=True|web=web_none|analyst=False|data_tools=True": {
+   "len": 10744,
+   "sha256": "beb12c790ac83ca6e3074f9bc2696e200ed1c110d2e6fe19aeba78eda22e2e3b"
+  },
+  "plain|COMMODITY|tools=True|web=web_none|analyst=True|data_tools=False": {
+   "len": 10744,
+   "sha256": "beb12c790ac83ca6e3074f9bc2696e200ed1c110d2e6fe19aeba78eda22e2e3b"
+  },
+  "plain|COMMODITY|tools=True|web=web_none|analyst=True|data_tools=True": {
+   "len": 10744,
+   "sha256": "beb12c790ac83ca6e3074f9bc2696e200ed1c110d2e6fe19aeba78eda22e2e3b"
+  },
+  "plain|CRYPTO|tools=False|web=none|analyst=False|data_tools=False": {
+   "len": 7901,
+   "sha256": "557c9f6fd0de8da52cb98240eca0df8b7d4e2c01ef5fc8b74220d90b2e4b8f7b"
+  },
+  "plain|CRYPTO|tools=False|web=none|analyst=False|data_tools=True": {
+   "len": 7901,
+   "sha256": "557c9f6fd0de8da52cb98240eca0df8b7d4e2c01ef5fc8b74220d90b2e4b8f7b"
+  },
+  "plain|CRYPTO|tools=False|web=none|analyst=True|data_tools=False": {
+   "len": 7901,
+   "sha256": "557c9f6fd0de8da52cb98240eca0df8b7d4e2c01ef5fc8b74220d90b2e4b8f7b"
+  },
+  "plain|CRYPTO|tools=False|web=none|analyst=True|data_tools=True": {
+   "len": 7901,
+   "sha256": "557c9f6fd0de8da52cb98240eca0df8b7d4e2c01ef5fc8b74220d90b2e4b8f7b"
+  },
+  "plain|CRYPTO|tools=False|web=web_none|analyst=False|data_tools=False": {
+   "len": 8046,
+   "sha256": "a252956590080ad5ea30c7467f724ff9d62e36ab1d63f7b75c3ddd3ff46d1169"
+  },
+  "plain|CRYPTO|tools=False|web=web_none|analyst=False|data_tools=True": {
+   "len": 8046,
+   "sha256": "a252956590080ad5ea30c7467f724ff9d62e36ab1d63f7b75c3ddd3ff46d1169"
+  },
+  "plain|CRYPTO|tools=False|web=web_none|analyst=True|data_tools=False": {
+   "len": 8046,
+   "sha256": "a252956590080ad5ea30c7467f724ff9d62e36ab1d63f7b75c3ddd3ff46d1169"
+  },
+  "plain|CRYPTO|tools=False|web=web_none|analyst=True|data_tools=True": {
+   "len": 8046,
+   "sha256": "a252956590080ad5ea30c7467f724ff9d62e36ab1d63f7b75c3ddd3ff46d1169"
+  },
+  "plain|CRYPTO|tools=True|web=auto|analyst=False|data_tools=False": {
+   "len": 15078,
+   "sha256": "dc0d45926e3cf882e703ce9b96858e1cb507475c5c38293a72e5c496a04d484f"
+  },
+  "plain|CRYPTO|tools=True|web=auto|analyst=False|data_tools=True": {
+   "len": 15877,
+   "sha256": "6feaafd664f204be53720e73e750f775abfd9305f3ea8174a487c2f60fa407d2"
+  },
+  "plain|CRYPTO|tools=True|web=auto|analyst=True|data_tools=False": {
+   "len": 15078,
+   "sha256": "dc0d45926e3cf882e703ce9b96858e1cb507475c5c38293a72e5c496a04d484f"
+  },
+  "plain|CRYPTO|tools=True|web=auto|analyst=True|data_tools=True": {
+   "len": 15877,
+   "sha256": "6feaafd664f204be53720e73e750f775abfd9305f3ea8174a487c2f60fa407d2"
+  },
+  "plain|CRYPTO|tools=True|web=explicit|analyst=False|data_tools=False": {
+   "len": 14202,
+   "sha256": "1f1db4f3ab4d988c9ef0a0bac22a357c5abd62fe8df4b7dfc78c50dbc6296a96"
+  },
+  "plain|CRYPTO|tools=True|web=explicit|analyst=False|data_tools=True": {
+   "len": 15001,
+   "sha256": "758d41fde50f27d72ecd6ed5322a3932cc2f5fbfe94cd48a38d3307dcc4f4bc2"
+  },
+  "plain|CRYPTO|tools=True|web=explicit|analyst=True|data_tools=False": {
+   "len": 14202,
+   "sha256": "1f1db4f3ab4d988c9ef0a0bac22a357c5abd62fe8df4b7dfc78c50dbc6296a96"
+  },
+  "plain|CRYPTO|tools=True|web=explicit|analyst=True|data_tools=True": {
+   "len": 15001,
+   "sha256": "758d41fde50f27d72ecd6ed5322a3932cc2f5fbfe94cd48a38d3307dcc4f4bc2"
+  },
+  "plain|CRYPTO|tools=True|web=news|analyst=False|data_tools=False": {
+   "len": 14322,
+   "sha256": "9fd633f7d82800b18159e958be54ee40ec993907ab3cec53b79ade1012cf8fc4"
+  },
+  "plain|CRYPTO|tools=True|web=news|analyst=False|data_tools=True": {
+   "len": 15121,
+   "sha256": "0a8bf0a855bcfa4d5a6f3ddc307ddd32c5565f9d4cda68ccc3de8fc7a5351f8f"
+  },
+  "plain|CRYPTO|tools=True|web=news|analyst=True|data_tools=False": {
+   "len": 14322,
+   "sha256": "9fd633f7d82800b18159e958be54ee40ec993907ab3cec53b79ade1012cf8fc4"
+  },
+  "plain|CRYPTO|tools=True|web=news|analyst=True|data_tools=True": {
+   "len": 15121,
+   "sha256": "0a8bf0a855bcfa4d5a6f3ddc307ddd32c5565f9d4cda68ccc3de8fc7a5351f8f"
+  },
+  "plain|CRYPTO|tools=True|web=none|analyst=False|data_tools=False": {
+   "len": 11912,
+   "sha256": "54448d30284ba44337cf1e9bb2fdcc5955f3ab1a7e2f56e0d409259026a75f01"
+  },
+  "plain|CRYPTO|tools=True|web=none|analyst=False|data_tools=True": {
+   "len": 12711,
+   "sha256": "219f93164e8bbe095644210d2a3ef9ea6c509d11b64c028b57dfc7212f148a71"
+  },
+  "plain|CRYPTO|tools=True|web=none|analyst=True|data_tools=False": {
+   "len": 11912,
+   "sha256": "54448d30284ba44337cf1e9bb2fdcc5955f3ab1a7e2f56e0d409259026a75f01"
+  },
+  "plain|CRYPTO|tools=True|web=none|analyst=True|data_tools=True": {
+   "len": 12711,
+   "sha256": "219f93164e8bbe095644210d2a3ef9ea6c509d11b64c028b57dfc7212f148a71"
+  },
+  "plain|CRYPTO|tools=True|web=on_request|analyst=False|data_tools=False": {
+   "len": 12285,
+   "sha256": "32338a162cb9e631108e07b9be179737b1f2dabc5ec15435d2d43d4787b0ad50"
+  },
+  "plain|CRYPTO|tools=True|web=on_request|analyst=False|data_tools=True": {
+   "len": 13084,
+   "sha256": "69367a0299695ec04fca58af410e78ec3bcba7a5bb837d006bffb1f6957b2ab3"
+  },
+  "plain|CRYPTO|tools=True|web=on_request|analyst=True|data_tools=False": {
+   "len": 12285,
+   "sha256": "32338a162cb9e631108e07b9be179737b1f2dabc5ec15435d2d43d4787b0ad50"
+  },
+  "plain|CRYPTO|tools=True|web=on_request|analyst=True|data_tools=True": {
+   "len": 13084,
+   "sha256": "69367a0299695ec04fca58af410e78ec3bcba7a5bb837d006bffb1f6957b2ab3"
+  },
+  "plain|CRYPTO|tools=True|web=unavailable_asked|analyst=False|data_tools=False": {
+   "len": 12171,
+   "sha256": "a183ce364b40ee5f5f57e8f948c924247ec4677679f243976440875442d22520"
+  },
+  "plain|CRYPTO|tools=True|web=unavailable_asked|analyst=False|data_tools=True": {
+   "len": 12970,
+   "sha256": "ae9e8c1fcaebdfb886a31614f66c4ef30ee98b33b92ff94f3255b5979556f97b"
+  },
+  "plain|CRYPTO|tools=True|web=unavailable_asked|analyst=True|data_tools=False": {
+   "len": 12171,
+   "sha256": "a183ce364b40ee5f5f57e8f948c924247ec4677679f243976440875442d22520"
+  },
+  "plain|CRYPTO|tools=True|web=unavailable_asked|analyst=True|data_tools=True": {
+   "len": 12970,
+   "sha256": "ae9e8c1fcaebdfb886a31614f66c4ef30ee98b33b92ff94f3255b5979556f97b"
+  },
+  "plain|CRYPTO|tools=True|web=unavailable|analyst=False|data_tools=False": {
+   "len": 11998,
+   "sha256": "c76b326ee13bdf62ff307f1246d2c820257de22844f7cad0e29488b2a1e3ee7d"
+  },
+  "plain|CRYPTO|tools=True|web=unavailable|analyst=False|data_tools=True": {
+   "len": 12797,
+   "sha256": "08f87653459d6c19208f1cf348b7f9e4231a8eea7832f59780d46ca4db76c95d"
+  },
+  "plain|CRYPTO|tools=True|web=unavailable|analyst=True|data_tools=False": {
+   "len": 11998,
+   "sha256": "c76b326ee13bdf62ff307f1246d2c820257de22844f7cad0e29488b2a1e3ee7d"
+  },
+  "plain|CRYPTO|tools=True|web=unavailable|analyst=True|data_tools=True": {
+   "len": 12797,
+   "sha256": "08f87653459d6c19208f1cf348b7f9e4231a8eea7832f59780d46ca4db76c95d"
+  },
+  "plain|CRYPTO|tools=True|web=web_none|analyst=False|data_tools=False": {
+   "len": 12057,
+   "sha256": "32aa8985a431cf49f668acabdcc0f10825424ee696ed919c6ffe88fcaee081f2"
+  },
+  "plain|CRYPTO|tools=True|web=web_none|analyst=False|data_tools=True": {
+   "len": 12856,
+   "sha256": "ddee01f20d11c2d955c1d6c8851fbe8ea81bfc6d263ed92c0654fd366d5eb9ea"
+  },
+  "plain|CRYPTO|tools=True|web=web_none|analyst=True|data_tools=False": {
+   "len": 12057,
+   "sha256": "32aa8985a431cf49f668acabdcc0f10825424ee696ed919c6ffe88fcaee081f2"
+  },
+  "plain|CRYPTO|tools=True|web=web_none|analyst=True|data_tools=True": {
+   "len": 12856,
+   "sha256": "ddee01f20d11c2d955c1d6c8851fbe8ea81bfc6d263ed92c0654fd366d5eb9ea"
+  },
+  "plain|ETF|tools=False|web=none|analyst=False|data_tools=False": {
+   "len": 7799,
+   "sha256": "f5096a1e83dc67e3496d290c0ba56c8d3e7fb60a6e340e7dad34acc0e37c3e02"
+  },
+  "plain|ETF|tools=False|web=none|analyst=False|data_tools=True": {
+   "len": 7799,
+   "sha256": "f5096a1e83dc67e3496d290c0ba56c8d3e7fb60a6e340e7dad34acc0e37c3e02"
+  },
+  "plain|ETF|tools=False|web=none|analyst=True|data_tools=False": {
+   "len": 7799,
+   "sha256": "f5096a1e83dc67e3496d290c0ba56c8d3e7fb60a6e340e7dad34acc0e37c3e02"
+  },
+  "plain|ETF|tools=False|web=none|analyst=True|data_tools=True": {
+   "len": 7799,
+   "sha256": "f5096a1e83dc67e3496d290c0ba56c8d3e7fb60a6e340e7dad34acc0e37c3e02"
+  },
+  "plain|ETF|tools=False|web=web_none|analyst=False|data_tools=False": {
+   "len": 7944,
+   "sha256": "d3f263efab0f6d555e48910952b611c46161fe1969fea41c969d9adb5fac8a24"
+  },
+  "plain|ETF|tools=False|web=web_none|analyst=False|data_tools=True": {
+   "len": 7944,
+   "sha256": "d3f263efab0f6d555e48910952b611c46161fe1969fea41c969d9adb5fac8a24"
+  },
+  "plain|ETF|tools=False|web=web_none|analyst=True|data_tools=False": {
+   "len": 7944,
+   "sha256": "d3f263efab0f6d555e48910952b611c46161fe1969fea41c969d9adb5fac8a24"
+  },
+  "plain|ETF|tools=False|web=web_none|analyst=True|data_tools=True": {
+   "len": 7944,
+   "sha256": "d3f263efab0f6d555e48910952b611c46161fe1969fea41c969d9adb5fac8a24"
+  },
+  "plain|ETF|tools=True|web=auto|analyst=False|data_tools=False": {
+   "len": 14976,
+   "sha256": "1cab4176c5fb220065265923cf7586149d9f7bf6d5d222f3520e16d08c4894d7"
+  },
+  "plain|ETF|tools=True|web=auto|analyst=False|data_tools=True": {
+   "len": 15775,
+   "sha256": "4f4bbfede3a0cac68129178467ba5b05029eb000896158cbded353b5488e8066"
+  },
+  "plain|ETF|tools=True|web=auto|analyst=True|data_tools=False": {
+   "len": 14976,
+   "sha256": "1cab4176c5fb220065265923cf7586149d9f7bf6d5d222f3520e16d08c4894d7"
+  },
+  "plain|ETF|tools=True|web=auto|analyst=True|data_tools=True": {
+   "len": 15775,
+   "sha256": "4f4bbfede3a0cac68129178467ba5b05029eb000896158cbded353b5488e8066"
+  },
+  "plain|ETF|tools=True|web=explicit|analyst=False|data_tools=False": {
+   "len": 14100,
+   "sha256": "124cf69613bb6ce01a8feedbcc49fdcbf38af3656206528affaaaee86bc59ef3"
+  },
+  "plain|ETF|tools=True|web=explicit|analyst=False|data_tools=True": {
+   "len": 14899,
+   "sha256": "bbbd7bcfd974d39d31959dc567c88f99fe98f01af336839b8e9f9fa02c0c9b89"
+  },
+  "plain|ETF|tools=True|web=explicit|analyst=True|data_tools=False": {
+   "len": 14100,
+   "sha256": "124cf69613bb6ce01a8feedbcc49fdcbf38af3656206528affaaaee86bc59ef3"
+  },
+  "plain|ETF|tools=True|web=explicit|analyst=True|data_tools=True": {
+   "len": 14899,
+   "sha256": "bbbd7bcfd974d39d31959dc567c88f99fe98f01af336839b8e9f9fa02c0c9b89"
+  },
+  "plain|ETF|tools=True|web=news|analyst=False|data_tools=False": {
+   "len": 14220,
+   "sha256": "40cf554044872306fa439d9c237dbefe697162e5700c982d367b7f473d3e2809"
+  },
+  "plain|ETF|tools=True|web=news|analyst=False|data_tools=True": {
+   "len": 15019,
+   "sha256": "86c022d39eb66b0cd338d6dc60c931746cc59c50e57cfff8f6b99fc689469fb1"
+  },
+  "plain|ETF|tools=True|web=news|analyst=True|data_tools=False": {
+   "len": 14220,
+   "sha256": "40cf554044872306fa439d9c237dbefe697162e5700c982d367b7f473d3e2809"
+  },
+  "plain|ETF|tools=True|web=news|analyst=True|data_tools=True": {
+   "len": 15019,
+   "sha256": "86c022d39eb66b0cd338d6dc60c931746cc59c50e57cfff8f6b99fc689469fb1"
+  },
+  "plain|ETF|tools=True|web=none|analyst=False|data_tools=False": {
+   "len": 11810,
+   "sha256": "9ce2bb6d5f24fae8d0711aa4a764b66c575206a30e97627e64da7714972dfdef"
+  },
+  "plain|ETF|tools=True|web=none|analyst=False|data_tools=True": {
+   "len": 12609,
+   "sha256": "be7c1a6dae2d674d85a36eb16c691f5d73c49aeb265c40cb11d21457b4add7d5"
+  },
+  "plain|ETF|tools=True|web=none|analyst=True|data_tools=False": {
+   "len": 11810,
+   "sha256": "9ce2bb6d5f24fae8d0711aa4a764b66c575206a30e97627e64da7714972dfdef"
+  },
+  "plain|ETF|tools=True|web=none|analyst=True|data_tools=True": {
+   "len": 12609,
+   "sha256": "be7c1a6dae2d674d85a36eb16c691f5d73c49aeb265c40cb11d21457b4add7d5"
+  },
+  "plain|ETF|tools=True|web=on_request|analyst=False|data_tools=False": {
+   "len": 12183,
+   "sha256": "929a7b6747c5028041a0e412c353a40cea1be5a542b304a947d50d77605735ce"
+  },
+  "plain|ETF|tools=True|web=on_request|analyst=False|data_tools=True": {
+   "len": 12982,
+   "sha256": "22710f83a309a18a69cfeaf2a6ccdca4a2a87f163ea5cdb2191e95ea1ac26d3d"
+  },
+  "plain|ETF|tools=True|web=on_request|analyst=True|data_tools=False": {
+   "len": 12183,
+   "sha256": "929a7b6747c5028041a0e412c353a40cea1be5a542b304a947d50d77605735ce"
+  },
+  "plain|ETF|tools=True|web=on_request|analyst=True|data_tools=True": {
+   "len": 12982,
+   "sha256": "22710f83a309a18a69cfeaf2a6ccdca4a2a87f163ea5cdb2191e95ea1ac26d3d"
+  },
+  "plain|ETF|tools=True|web=unavailable_asked|analyst=False|data_tools=False": {
+   "len": 12069,
+   "sha256": "18004b1badfcd1ab173c8e7a8bd4115ad1967140c6ac883556cf02cc2337be36"
+  },
+  "plain|ETF|tools=True|web=unavailable_asked|analyst=False|data_tools=True": {
+   "len": 12868,
+   "sha256": "cf4de34093556fa1e7c051c5369972f7a98d431372ce81f9711c1269026036fe"
+  },
+  "plain|ETF|tools=True|web=unavailable_asked|analyst=True|data_tools=False": {
+   "len": 12069,
+   "sha256": "18004b1badfcd1ab173c8e7a8bd4115ad1967140c6ac883556cf02cc2337be36"
+  },
+  "plain|ETF|tools=True|web=unavailable_asked|analyst=True|data_tools=True": {
+   "len": 12868,
+   "sha256": "cf4de34093556fa1e7c051c5369972f7a98d431372ce81f9711c1269026036fe"
+  },
+  "plain|ETF|tools=True|web=unavailable|analyst=False|data_tools=False": {
+   "len": 11896,
+   "sha256": "4cc8b3c554a8b3ecad6206be027ae198e1eb737fc40f670b6abda92faddb6941"
+  },
+  "plain|ETF|tools=True|web=unavailable|analyst=False|data_tools=True": {
+   "len": 12695,
+   "sha256": "9de57f954e2a0f15601f1a13d88072476e18d7e0da745c3354bbdde7854533a2"
+  },
+  "plain|ETF|tools=True|web=unavailable|analyst=True|data_tools=False": {
+   "len": 11896,
+   "sha256": "4cc8b3c554a8b3ecad6206be027ae198e1eb737fc40f670b6abda92faddb6941"
+  },
+  "plain|ETF|tools=True|web=unavailable|analyst=True|data_tools=True": {
+   "len": 12695,
+   "sha256": "9de57f954e2a0f15601f1a13d88072476e18d7e0da745c3354bbdde7854533a2"
+  },
+  "plain|ETF|tools=True|web=web_none|analyst=False|data_tools=False": {
+   "len": 11955,
+   "sha256": "f11a6c4f016a8c3d7549a43fb420ebf09a470e44d60078034156acf825272b3d"
+  },
+  "plain|ETF|tools=True|web=web_none|analyst=False|data_tools=True": {
+   "len": 12754,
+   "sha256": "6aa63f8c09fe41463a841a891eb889733b1bda2fad4cbc6f747a143b0fcaac38"
+  },
+  "plain|ETF|tools=True|web=web_none|analyst=True|data_tools=False": {
+   "len": 11955,
+   "sha256": "f11a6c4f016a8c3d7549a43fb420ebf09a470e44d60078034156acf825272b3d"
+  },
+  "plain|ETF|tools=True|web=web_none|analyst=True|data_tools=True": {
+   "len": 12754,
+   "sha256": "6aa63f8c09fe41463a841a891eb889733b1bda2fad4cbc6f747a143b0fcaac38"
+  },
+  "plain|INDEX|tools=False|web=none|analyst=False|data_tools=False": {
+   "len": 7959,
+   "sha256": "2a17a66886ad1e3f2ac076af02025818ba3f7dfd95c98a34f85b6a22b77f340a"
+  },
+  "plain|INDEX|tools=False|web=none|analyst=False|data_tools=True": {
+   "len": 7959,
+   "sha256": "2a17a66886ad1e3f2ac076af02025818ba3f7dfd95c98a34f85b6a22b77f340a"
+  },
+  "plain|INDEX|tools=False|web=none|analyst=True|data_tools=False": {
+   "len": 7959,
+   "sha256": "2a17a66886ad1e3f2ac076af02025818ba3f7dfd95c98a34f85b6a22b77f340a"
+  },
+  "plain|INDEX|tools=False|web=none|analyst=True|data_tools=True": {
+   "len": 7959,
+   "sha256": "2a17a66886ad1e3f2ac076af02025818ba3f7dfd95c98a34f85b6a22b77f340a"
+  },
+  "plain|INDEX|tools=False|web=web_none|analyst=False|data_tools=False": {
+   "len": 8104,
+   "sha256": "6a0e8c841e5ad18010b1ce6580dc72d0e5f584263d1ef29fe129e9a46cb50b66"
+  },
+  "plain|INDEX|tools=False|web=web_none|analyst=False|data_tools=True": {
+   "len": 8104,
+   "sha256": "6a0e8c841e5ad18010b1ce6580dc72d0e5f584263d1ef29fe129e9a46cb50b66"
+  },
+  "plain|INDEX|tools=False|web=web_none|analyst=True|data_tools=False": {
+   "len": 8104,
+   "sha256": "6a0e8c841e5ad18010b1ce6580dc72d0e5f584263d1ef29fe129e9a46cb50b66"
+  },
+  "plain|INDEX|tools=False|web=web_none|analyst=True|data_tools=True": {
+   "len": 8104,
+   "sha256": "6a0e8c841e5ad18010b1ce6580dc72d0e5f584263d1ef29fe129e9a46cb50b66"
+  },
+  "plain|INDEX|tools=True|web=auto|analyst=False|data_tools=False": {
+   "len": 13688,
+   "sha256": "ef28f1b7a4b87548a19af87ba4577e6cbd2ba6f4e36808275295fde87b3d1e74"
+  },
+  "plain|INDEX|tools=True|web=auto|analyst=False|data_tools=True": {
+   "len": 13688,
+   "sha256": "ef28f1b7a4b87548a19af87ba4577e6cbd2ba6f4e36808275295fde87b3d1e74"
+  },
+  "plain|INDEX|tools=True|web=auto|analyst=True|data_tools=False": {
+   "len": 13688,
+   "sha256": "ef28f1b7a4b87548a19af87ba4577e6cbd2ba6f4e36808275295fde87b3d1e74"
+  },
+  "plain|INDEX|tools=True|web=auto|analyst=True|data_tools=True": {
+   "len": 13688,
+   "sha256": "ef28f1b7a4b87548a19af87ba4577e6cbd2ba6f4e36808275295fde87b3d1e74"
+  },
+  "plain|INDEX|tools=True|web=explicit|analyst=False|data_tools=False": {
+   "len": 12812,
+   "sha256": "678103024626f9d56cb8d2debf3b1ce15a75f510812b31ae329acb5787610fa5"
+  },
+  "plain|INDEX|tools=True|web=explicit|analyst=False|data_tools=True": {
+   "len": 12812,
+   "sha256": "678103024626f9d56cb8d2debf3b1ce15a75f510812b31ae329acb5787610fa5"
+  },
+  "plain|INDEX|tools=True|web=explicit|analyst=True|data_tools=False": {
+   "len": 12812,
+   "sha256": "678103024626f9d56cb8d2debf3b1ce15a75f510812b31ae329acb5787610fa5"
+  },
+  "plain|INDEX|tools=True|web=explicit|analyst=True|data_tools=True": {
+   "len": 12812,
+   "sha256": "678103024626f9d56cb8d2debf3b1ce15a75f510812b31ae329acb5787610fa5"
+  },
+  "plain|INDEX|tools=True|web=news|analyst=False|data_tools=False": {
+   "len": 12932,
+   "sha256": "628fd121efc0deacff5bcb2c7ef5c8cd495af1f363ee32b60aec79a84ef489ea"
+  },
+  "plain|INDEX|tools=True|web=news|analyst=False|data_tools=True": {
+   "len": 12932,
+   "sha256": "628fd121efc0deacff5bcb2c7ef5c8cd495af1f363ee32b60aec79a84ef489ea"
+  },
+  "plain|INDEX|tools=True|web=news|analyst=True|data_tools=False": {
+   "len": 12932,
+   "sha256": "628fd121efc0deacff5bcb2c7ef5c8cd495af1f363ee32b60aec79a84ef489ea"
+  },
+  "plain|INDEX|tools=True|web=news|analyst=True|data_tools=True": {
+   "len": 12932,
+   "sha256": "628fd121efc0deacff5bcb2c7ef5c8cd495af1f363ee32b60aec79a84ef489ea"
+  },
+  "plain|INDEX|tools=True|web=none|analyst=False|data_tools=False": {
+   "len": 10522,
+   "sha256": "3eb108c1a73975312e3fd55de069eec997698735788e3998d8cc4c251a273028"
+  },
+  "plain|INDEX|tools=True|web=none|analyst=False|data_tools=True": {
+   "len": 10522,
+   "sha256": "3eb108c1a73975312e3fd55de069eec997698735788e3998d8cc4c251a273028"
+  },
+  "plain|INDEX|tools=True|web=none|analyst=True|data_tools=False": {
+   "len": 10522,
+   "sha256": "3eb108c1a73975312e3fd55de069eec997698735788e3998d8cc4c251a273028"
+  },
+  "plain|INDEX|tools=True|web=none|analyst=True|data_tools=True": {
+   "len": 10522,
+   "sha256": "3eb108c1a73975312e3fd55de069eec997698735788e3998d8cc4c251a273028"
+  },
+  "plain|INDEX|tools=True|web=on_request|analyst=False|data_tools=False": {
+   "len": 10895,
+   "sha256": "4e7cbf8ffa49eb136fde1dcb5e61a91c15dc50518277b79c04065896e91ff910"
+  },
+  "plain|INDEX|tools=True|web=on_request|analyst=False|data_tools=True": {
+   "len": 10895,
+   "sha256": "4e7cbf8ffa49eb136fde1dcb5e61a91c15dc50518277b79c04065896e91ff910"
+  },
+  "plain|INDEX|tools=True|web=on_request|analyst=True|data_tools=False": {
+   "len": 10895,
+   "sha256": "4e7cbf8ffa49eb136fde1dcb5e61a91c15dc50518277b79c04065896e91ff910"
+  },
+  "plain|INDEX|tools=True|web=on_request|analyst=True|data_tools=True": {
+   "len": 10895,
+   "sha256": "4e7cbf8ffa49eb136fde1dcb5e61a91c15dc50518277b79c04065896e91ff910"
+  },
+  "plain|INDEX|tools=True|web=unavailable_asked|analyst=False|data_tools=False": {
+   "len": 10781,
+   "sha256": "8d3129bf9a9dd478ac0713a13abfca7cd349406dc0c10acca87b8b341773ea3e"
+  },
+  "plain|INDEX|tools=True|web=unavailable_asked|analyst=False|data_tools=True": {
+   "len": 10781,
+   "sha256": "8d3129bf9a9dd478ac0713a13abfca7cd349406dc0c10acca87b8b341773ea3e"
+  },
+  "plain|INDEX|tools=True|web=unavailable_asked|analyst=True|data_tools=False": {
+   "len": 10781,
+   "sha256": "8d3129bf9a9dd478ac0713a13abfca7cd349406dc0c10acca87b8b341773ea3e"
+  },
+  "plain|INDEX|tools=True|web=unavailable_asked|analyst=True|data_tools=True": {
+   "len": 10781,
+   "sha256": "8d3129bf9a9dd478ac0713a13abfca7cd349406dc0c10acca87b8b341773ea3e"
+  },
+  "plain|INDEX|tools=True|web=unavailable|analyst=False|data_tools=False": {
+   "len": 10608,
+   "sha256": "df7d91ed97fce6995139c5a1cd9f1001c766357089da9d6a8d6db65374e94041"
+  },
+  "plain|INDEX|tools=True|web=unavailable|analyst=False|data_tools=True": {
+   "len": 10608,
+   "sha256": "df7d91ed97fce6995139c5a1cd9f1001c766357089da9d6a8d6db65374e94041"
+  },
+  "plain|INDEX|tools=True|web=unavailable|analyst=True|data_tools=False": {
+   "len": 10608,
+   "sha256": "df7d91ed97fce6995139c5a1cd9f1001c766357089da9d6a8d6db65374e94041"
+  },
+  "plain|INDEX|tools=True|web=unavailable|analyst=True|data_tools=True": {
+   "len": 10608,
+   "sha256": "df7d91ed97fce6995139c5a1cd9f1001c766357089da9d6a8d6db65374e94041"
+  },
+  "plain|INDEX|tools=True|web=web_none|analyst=False|data_tools=False": {
+   "len": 10667,
+   "sha256": "5c85cebf0327729a79cea85a002fe5f0c7a6b08ebc7708c52c894800caf4c6f2"
+  },
+  "plain|INDEX|tools=True|web=web_none|analyst=False|data_tools=True": {
+   "len": 10667,
+   "sha256": "5c85cebf0327729a79cea85a002fe5f0c7a6b08ebc7708c52c894800caf4c6f2"
+  },
+  "plain|INDEX|tools=True|web=web_none|analyst=True|data_tools=False": {
+   "len": 10667,
+   "sha256": "5c85cebf0327729a79cea85a002fe5f0c7a6b08ebc7708c52c894800caf4c6f2"
+  },
+  "plain|INDEX|tools=True|web=web_none|analyst=True|data_tools=True": {
+   "len": 10667,
+   "sha256": "5c85cebf0327729a79cea85a002fe5f0c7a6b08ebc7708c52c894800caf4c6f2"
+  },
+  "plain|NORMAL|tools=False|web=none|analyst=False|data_tools=False": {
+   "len": 7594,
+   "sha256": "b68279e4463786b744d054af342503b1cae7e6102a186f0d03ed4cc9ec949031"
+  },
+  "plain|NORMAL|tools=False|web=none|analyst=False|data_tools=True": {
+   "len": 8034,
+   "sha256": "a8a9a405012ae423cb8b58941d15080fa9e7b60633629eabf37c6e9098738406"
+  },
+  "plain|NORMAL|tools=False|web=none|analyst=True|data_tools=False": {
+   "len": 7594,
+   "sha256": "b68279e4463786b744d054af342503b1cae7e6102a186f0d03ed4cc9ec949031"
+  },
+  "plain|NORMAL|tools=False|web=none|analyst=True|data_tools=True": {
+   "len": 8034,
+   "sha256": "a8a9a405012ae423cb8b58941d15080fa9e7b60633629eabf37c6e9098738406"
+  },
+  "plain|NORMAL|tools=False|web=web_none|analyst=False|data_tools=False": {
+   "len": 7739,
+   "sha256": "ac4b0548c9e59239bd94f4b39b1f5f794bcdb58649248c10120c33fb72b612d0"
+  },
+  "plain|NORMAL|tools=False|web=web_none|analyst=False|data_tools=True": {
+   "len": 8179,
+   "sha256": "fe342a6f6a5f0c2f32f9f4f72aa37b049de5f251bccb96ea544a4ee9635caf7d"
+  },
+  "plain|NORMAL|tools=False|web=web_none|analyst=True|data_tools=False": {
+   "len": 7739,
+   "sha256": "ac4b0548c9e59239bd94f4b39b1f5f794bcdb58649248c10120c33fb72b612d0"
+  },
+  "plain|NORMAL|tools=False|web=web_none|analyst=True|data_tools=True": {
+   "len": 8179,
+   "sha256": "fe342a6f6a5f0c2f32f9f4f72aa37b049de5f251bccb96ea544a4ee9635caf7d"
+  },
+  "plain|NORMAL|tools=True|web=auto|analyst=False|data_tools=False": {
+   "len": 15700,
+   "sha256": "04c3332760a2a825188220e0b5d57959bab4667c8b6da341cdc160a470fdbe34"
+  },
+  "plain|NORMAL|tools=True|web=auto|analyst=False|data_tools=True": {
+   "len": 17935,
+   "sha256": "9af25d520798209e8cf8f1581192d3ceeaba151e7bf9a51f90853f5359681fca"
+  },
+  "plain|NORMAL|tools=True|web=auto|analyst=True|data_tools=False": {
+   "len": 15741,
+   "sha256": "73d04db5dd901d5548e9de75a11a74c5e69757f575893b31b984819c6c16edc2"
+  },
+  "plain|NORMAL|tools=True|web=auto|analyst=True|data_tools=True": {
+   "len": 17976,
+   "sha256": "eece51424a8f1232cb4dedbedd6b5e516610437f4d7a29b0e3a72afdc793f79d"
+  },
+  "plain|NORMAL|tools=True|web=explicit|analyst=False|data_tools=False": {
+   "len": 14824,
+   "sha256": "ab67c674e2e366163b5ccaa9070d1ef7fb778cb766ea465e3c6f15059e9c91ec"
+  },
+  "plain|NORMAL|tools=True|web=explicit|analyst=False|data_tools=True": {
+   "len": 17059,
+   "sha256": "dc21bddf48039650393d6e7ed753df3db70fee61e495f44b3656ef9e739dfda4"
+  },
+  "plain|NORMAL|tools=True|web=explicit|analyst=True|data_tools=False": {
+   "len": 14865,
+   "sha256": "8bde35e5f776f1ad4b0562d13c750e34a9a7e5af3d78d3cb64c26d76ceca8ba2"
+  },
+  "plain|NORMAL|tools=True|web=explicit|analyst=True|data_tools=True": {
+   "len": 17100,
+   "sha256": "7fd76bf669899689205ae98a90e6a5f746a6431c674315bef15e363822773964"
+  },
+  "plain|NORMAL|tools=True|web=news|analyst=False|data_tools=False": {
+   "len": 14944,
+   "sha256": "e36fb053db33e79c27bee0b852db3d0f434219cb75ac2ebe151432053c1b4def"
+  },
+  "plain|NORMAL|tools=True|web=news|analyst=False|data_tools=True": {
+   "len": 17179,
+   "sha256": "cb26adad1cc60f95a3d2122d10aba88600455594d09984047eddaa8e8e591e6d"
+  },
+  "plain|NORMAL|tools=True|web=news|analyst=True|data_tools=False": {
+   "len": 14985,
+   "sha256": "0c4d31d6ffeb11a6bc5e6e3fd4016dce4a2e660f6ac12d21e8427402edb88d9b"
+  },
+  "plain|NORMAL|tools=True|web=news|analyst=True|data_tools=True": {
+   "len": 17220,
+   "sha256": "040f94e5febddbbd99cc1570c023359d75524507dc5c1519738d32e19be0d363"
+  },
+  "plain|NORMAL|tools=True|web=none|analyst=False|data_tools=False": {
+   "len": 12534,
+   "sha256": "24207656b6b9c1ac7d9696f798c438f9b24754be89021273d0e36b273ed3f90a"
+  },
+  "plain|NORMAL|tools=True|web=none|analyst=False|data_tools=True": {
+   "len": 14769,
+   "sha256": "b632e6e0f056729e3ee535440fd31b69b6496878567451540ba90a0055e1e0a0"
+  },
+  "plain|NORMAL|tools=True|web=none|analyst=True|data_tools=False": {
+   "len": 12575,
+   "sha256": "2185bacf3927164758e435761e1a02e130444cd22285ae7b7bbf6d69b29dd42a"
+  },
+  "plain|NORMAL|tools=True|web=none|analyst=True|data_tools=True": {
+   "len": 14810,
+   "sha256": "6a07b7c5808ed77b9c4c77d77836c6f8dbb01056872d6772ec37fd273f082ea3"
+  },
+  "plain|NORMAL|tools=True|web=on_request|analyst=False|data_tools=False": {
+   "len": 12907,
+   "sha256": "f49b0e60c7c7cf5446a2d8b58d93dccbc16817c80dfc77372374e0191eff54aa"
+  },
+  "plain|NORMAL|tools=True|web=on_request|analyst=False|data_tools=True": {
+   "len": 15142,
+   "sha256": "f706f601b61315f12240849ee02048e2f6992094e59f9b64ef6cd367252bbe65"
+  },
+  "plain|NORMAL|tools=True|web=on_request|analyst=True|data_tools=False": {
+   "len": 12948,
+   "sha256": "4213c124cedc10ff5d74add829f801b8b7fba4d122f87d6e3cc6e6adbaf82991"
+  },
+  "plain|NORMAL|tools=True|web=on_request|analyst=True|data_tools=True": {
+   "len": 15183,
+   "sha256": "6033fbbb7a122255121b97d39947a52aa8dc16330ee8ee82d235d897c32ce906"
+  },
+  "plain|NORMAL|tools=True|web=unavailable_asked|analyst=False|data_tools=False": {
+   "len": 12793,
+   "sha256": "5e302ff94bfed935001dc9e3d6bb97280d929f65eb6daa1db844080c70f61962"
+  },
+  "plain|NORMAL|tools=True|web=unavailable_asked|analyst=False|data_tools=True": {
+   "len": 15028,
+   "sha256": "43c915df3598e85bb6ccf82275cb6453e97402739f21ea4343f154d4787e5fc7"
+  },
+  "plain|NORMAL|tools=True|web=unavailable_asked|analyst=True|data_tools=False": {
+   "len": 12834,
+   "sha256": "581d5eab200ed8d40e80eef5a847799ea15832b17c9fb4e148f32324a1bb8151"
+  },
+  "plain|NORMAL|tools=True|web=unavailable_asked|analyst=True|data_tools=True": {
+   "len": 15069,
+   "sha256": "233913b42d21704659897e2d64798429935e01674ffc623ec7b01cd8ba948899"
+  },
+  "plain|NORMAL|tools=True|web=unavailable|analyst=False|data_tools=False": {
+   "len": 12620,
+   "sha256": "750607ee2ef16970fb6526b73d06efc4193c403c2c84c2194d0c414a3c52d1dc"
+  },
+  "plain|NORMAL|tools=True|web=unavailable|analyst=False|data_tools=True": {
+   "len": 14855,
+   "sha256": "65ccfce2fe290956aa0b4fc65f5847938c96fdc18d1bd8c86b3b190f6e0ff886"
+  },
+  "plain|NORMAL|tools=True|web=unavailable|analyst=True|data_tools=False": {
+   "len": 12661,
+   "sha256": "da9ead9b69a064c9ddfd59a8c912ab459d7a5da096d680b7c15761a3047d15c1"
+  },
+  "plain|NORMAL|tools=True|web=unavailable|analyst=True|data_tools=True": {
+   "len": 14896,
+   "sha256": "f1916a61d87a8454e47a80af300b55e4a99718cdcd364858364bcb6c8686f172"
+  },
+  "plain|NORMAL|tools=True|web=web_none|analyst=False|data_tools=False": {
+   "len": 12679,
+   "sha256": "785d956f79b0e297312745436e1dc8929b3c445e1f9d7e4f4b8151628353c39a"
+  },
+  "plain|NORMAL|tools=True|web=web_none|analyst=False|data_tools=True": {
+   "len": 14914,
+   "sha256": "14fd3078f38f802975423a8a5d79169f6a016005e18b2d3ba8a209dec8631a91"
+  },
+  "plain|NORMAL|tools=True|web=web_none|analyst=True|data_tools=False": {
+   "len": 12720,
+   "sha256": "d8560f29999be863adaa8fced979e938aca7f78ee397d37e1b2a1777b66e91c3"
+  },
+  "plain|NORMAL|tools=True|web=web_none|analyst=True|data_tools=True": {
+   "len": 14955,
+   "sha256": "aa220536db154a92b517edec21908296d0958e86137c883921ff7ec02e8bc6e8"
+  },
+  "plain|STOCK|tools=False|web=none|analyst=False|data_tools=False": {
+   "len": 7664,
+   "sha256": "9ba37a3fb8a38fa90e181de07b7ae54b34bba1698ef9df23fdf981e16318f935"
+  },
+  "plain|STOCK|tools=False|web=none|analyst=False|data_tools=True": {
+   "len": 8104,
+   "sha256": "88faa9d6cc4566b22419735385e58ed8def3a0ea6f6f2546616fb07ec6efcd69"
+  },
+  "plain|STOCK|tools=False|web=none|analyst=True|data_tools=False": {
+   "len": 7664,
+   "sha256": "9ba37a3fb8a38fa90e181de07b7ae54b34bba1698ef9df23fdf981e16318f935"
+  },
+  "plain|STOCK|tools=False|web=none|analyst=True|data_tools=True": {
+   "len": 8104,
+   "sha256": "88faa9d6cc4566b22419735385e58ed8def3a0ea6f6f2546616fb07ec6efcd69"
+  },
+  "plain|STOCK|tools=False|web=web_none|analyst=False|data_tools=False": {
+   "len": 7809,
+   "sha256": "b8033eba1ef071b0fc107b6e07f179e12ef7e38f24c8377c7315e912bc6b3a85"
+  },
+  "plain|STOCK|tools=False|web=web_none|analyst=False|data_tools=True": {
+   "len": 8249,
+   "sha256": "734ff2367f0e42dec94a5eaf8f40a2b17a65234cdfc8f73d27537f67fab766e3"
+  },
+  "plain|STOCK|tools=False|web=web_none|analyst=True|data_tools=False": {
+   "len": 7809,
+   "sha256": "b8033eba1ef071b0fc107b6e07f179e12ef7e38f24c8377c7315e912bc6b3a85"
+  },
+  "plain|STOCK|tools=False|web=web_none|analyst=True|data_tools=True": {
+   "len": 8249,
+   "sha256": "734ff2367f0e42dec94a5eaf8f40a2b17a65234cdfc8f73d27537f67fab766e3"
+  },
+  "plain|STOCK|tools=True|web=auto|analyst=False|data_tools=False": {
+   "len": 15770,
+   "sha256": "0ced2c911611d6e07768c0070eb3ad003c4bb1b53527bfad34b5ad29716d2f00"
+  },
+  "plain|STOCK|tools=True|web=auto|analyst=False|data_tools=True": {
+   "len": 18005,
+   "sha256": "fcf07bf7b4bef5eabf838f0c2c3549b7c97f1bc2132b9c86fcfe7ac48fbcc257"
+  },
+  "plain|STOCK|tools=True|web=auto|analyst=True|data_tools=False": {
+   "len": 15811,
+   "sha256": "2b8948cbade2521c2e5b80c02f343843f3068a4ae7ba8e064686a3829ffa7ceb"
+  },
+  "plain|STOCK|tools=True|web=auto|analyst=True|data_tools=True": {
+   "len": 18046,
+   "sha256": "24788ca49653b86a0112bc521d321547f5402371c19a77c8c99a720d36f8f8a9"
+  },
+  "plain|STOCK|tools=True|web=explicit|analyst=False|data_tools=False": {
+   "len": 14894,
+   "sha256": "734128d2525187e57cb12295ba0bb0d3e64685c5e93fd555c0590cb188c58d86"
+  },
+  "plain|STOCK|tools=True|web=explicit|analyst=False|data_tools=True": {
+   "len": 17129,
+   "sha256": "adf41e9645421d77ffcb2428892fda9dba0b3fc0bb7f8dc1f5faf50b96e76562"
+  },
+  "plain|STOCK|tools=True|web=explicit|analyst=True|data_tools=False": {
+   "len": 14935,
+   "sha256": "acbe24dc25cb7e1d5192f33755d99d524f80d2792279dfa8a8557d5094b6a971"
+  },
+  "plain|STOCK|tools=True|web=explicit|analyst=True|data_tools=True": {
+   "len": 17170,
+   "sha256": "921312f3d3ef02284ddfc42b8c5ead5dcc73120f16ec05354bbfc29d057769ae"
+  },
+  "plain|STOCK|tools=True|web=news|analyst=False|data_tools=False": {
+   "len": 15014,
+   "sha256": "6e9f9acd6d172afac97aa1f413f913a80339536e8049167a5e715392e4cbf5d8"
+  },
+  "plain|STOCK|tools=True|web=news|analyst=False|data_tools=True": {
+   "len": 17249,
+   "sha256": "fb929648e05c8425e419796516f43c72f5ad2dad0b601ef7f31d949cb3780fd3"
+  },
+  "plain|STOCK|tools=True|web=news|analyst=True|data_tools=False": {
+   "len": 15055,
+   "sha256": "09f139b4c3e991fec9b122af8e453286ace8ab30ee2a59efc53f0fb3923526f6"
+  },
+  "plain|STOCK|tools=True|web=news|analyst=True|data_tools=True": {
+   "len": 17290,
+   "sha256": "6c54d32af4f0a68b98edf1e49a4c317222c285f710f7423d0f807b4849f141c8"
+  },
+  "plain|STOCK|tools=True|web=none|analyst=False|data_tools=False": {
+   "len": 12604,
+   "sha256": "7a7e911947055f8879ecf32a2ed0a549384676a9906eb046c003783cb1274582"
+  },
+  "plain|STOCK|tools=True|web=none|analyst=False|data_tools=True": {
+   "len": 14839,
+   "sha256": "57ebdee6eb8de448bacef8a462f046695abbcab6803961c947deb2df46385623"
+  },
+  "plain|STOCK|tools=True|web=none|analyst=True|data_tools=False": {
+   "len": 12645,
+   "sha256": "3c4adb4de2bed7c0bcaf3910762139b23957a84e7836281ce6d47be3ccdf2995"
+  },
+  "plain|STOCK|tools=True|web=none|analyst=True|data_tools=True": {
+   "len": 14880,
+   "sha256": "c740a6b537cc984f37c5852e9861223448c30c6be3ab5021f264122e3cebb42d"
+  },
+  "plain|STOCK|tools=True|web=on_request|analyst=False|data_tools=False": {
+   "len": 12977,
+   "sha256": "9acc0d508a41e27218b5478a2baaf7c8368cd48ea11ffcba7f79a873c5b06dad"
+  },
+  "plain|STOCK|tools=True|web=on_request|analyst=False|data_tools=True": {
+   "len": 15212,
+   "sha256": "61d6dd56650f3289d1e70b9ce5588daa591865d9b361b53e5502585934ed17d1"
+  },
+  "plain|STOCK|tools=True|web=on_request|analyst=True|data_tools=False": {
+   "len": 13018,
+   "sha256": "b0220455e1025d286e0947bf5b1d603cfe9b029b8f6676d7e2c0a6be63f6c4ff"
+  },
+  "plain|STOCK|tools=True|web=on_request|analyst=True|data_tools=True": {
+   "len": 15253,
+   "sha256": "963ba6d46cc0716d05b150e9c55211e477a83e4c1a2d1f91fce88415318df2af"
+  },
+  "plain|STOCK|tools=True|web=unavailable_asked|analyst=False|data_tools=False": {
+   "len": 12863,
+   "sha256": "91ad41b6124736a6c2d83bf25896cdd790be7a7840bd56f37ef0c44b81587b0e"
+  },
+  "plain|STOCK|tools=True|web=unavailable_asked|analyst=False|data_tools=True": {
+   "len": 15098,
+   "sha256": "95e0c581d9360731be9a080a3e768612bca76b41334a08a823b4d2f2c8bb79b7"
+  },
+  "plain|STOCK|tools=True|web=unavailable_asked|analyst=True|data_tools=False": {
+   "len": 12904,
+   "sha256": "c99921fa0134d9193da1f9d5d4595908c0adc194f0520a91352e4037efde03b2"
+  },
+  "plain|STOCK|tools=True|web=unavailable_asked|analyst=True|data_tools=True": {
+   "len": 15139,
+   "sha256": "a0b27464e8f2e01be06d12f95145abd420e94eaaad39dd3786d8eeb42d7264a4"
+  },
+  "plain|STOCK|tools=True|web=unavailable|analyst=False|data_tools=False": {
+   "len": 12690,
+   "sha256": "bd11d68bc64005bc23dc931bdbfbb864c89bcdd1a94ac04f5e96aa57b787cefd"
+  },
+  "plain|STOCK|tools=True|web=unavailable|analyst=False|data_tools=True": {
+   "len": 14925,
+   "sha256": "c3be3775c27f07c3a1bf647dbb4f03757b5ecb7b514f79b7f1ce207c05520c79"
+  },
+  "plain|STOCK|tools=True|web=unavailable|analyst=True|data_tools=False": {
+   "len": 12731,
+   "sha256": "88034ca3cd5b4f3014f2ba6e523acf352885680915485038e4df628afb07d4a6"
+  },
+  "plain|STOCK|tools=True|web=unavailable|analyst=True|data_tools=True": {
+   "len": 14966,
+   "sha256": "9939b8f3afef52a59871c2232f78a7a3061499f3eb51167d075ef4bea36232cf"
+  },
+  "plain|STOCK|tools=True|web=web_none|analyst=False|data_tools=False": {
+   "len": 12749,
+   "sha256": "48d0e8c916f6fc3685b6ccb4c593d48a9c6d7c1cb2da5e0efbc3a86526cc355f"
+  },
+  "plain|STOCK|tools=True|web=web_none|analyst=False|data_tools=True": {
+   "len": 14984,
+   "sha256": "d413a821a04f66c781ad985c2ca1cbcf37b9e8c8778c386764e26afd8f5f4a91"
+  },
+  "plain|STOCK|tools=True|web=web_none|analyst=True|data_tools=False": {
+   "len": 12790,
+   "sha256": "aa85441843e91d1907708be769b1c037dbc4391f0187ac23ae41f0c984b1c911"
+  },
+  "plain|STOCK|tools=True|web=web_none|analyst=True|data_tools=True": {
+   "len": 15025,
+   "sha256": "9db2efb50fa73b135a36923fd6c73bc28535b4cc41787175aaeca6e19e19199d"
+  },
+  "report|bill_ackman|web=auto|voice=False|grounded=False": {
+   "len": 18498,
+   "sha256": "0452d02d32c88f8f2976dc24a03422aa09adc44d2792da4a00170373f849df21"
+  },
+  "report|bill_ackman|web=auto|voice=False|grounded=True": {
+   "len": 20159,
+   "sha256": "1c965dbdefc935e25a277c150f1c23f2e828caa53a733304ecf2261fc2f5a7c3"
+  },
+  "report|bill_ackman|web=auto|voice=True|grounded=False": {
+   "len": 21473,
+   "sha256": "626b3a26778821ba90860badde943496e1884f213d1f6c7ef90fbc950c224731"
+  },
+  "report|bill_ackman|web=auto|voice=True|grounded=True": {
+   "len": 23134,
+   "sha256": "a1ae8619b679ed67fdec0dde50c92096759a7d7be0356d567273cac7a05dd470"
+  },
+  "report|bill_ackman|web=news|voice=False|grounded=False": {
+   "len": 17757,
+   "sha256": "881925e3294327012efaaa7946d2a289848fa317e771bfc6696761f49eae3973"
+  },
+  "report|bill_ackman|web=news|voice=False|grounded=True": {
+   "len": 19418,
+   "sha256": "fa27e46a5238287bfbf6b56da0534746cef0667a236ca3d5e5666da1cd6b6b46"
+  },
+  "report|bill_ackman|web=news|voice=True|grounded=False": {
+   "len": 20732,
+   "sha256": "abc43f0355e82f1a8e376d450c515bfd2c2ec2dee7e8546ae1db27b44054863c"
+  },
+  "report|bill_ackman|web=news|voice=True|grounded=True": {
+   "len": 22393,
+   "sha256": "146b644ee075cbbff903f0f3d5f0f24b12d6597f0968e6e12dc13702ebff860d"
+  },
+  "report|bill_ackman|web=none|voice=False|grounded=False": {
+   "len": 15177,
+   "sha256": "28eeb034a576c2f9f44c6656db25638efbd36ab03d7b98ac70b1429d81d50257"
+  },
+  "report|bill_ackman|web=none|voice=False|grounded=True": {
+   "len": 16838,
+   "sha256": "06176e9f787e1e608f7fbb3e8e26e57630f563ebf80bddc49950aa4f3e5d72a0"
+  },
+  "report|bill_ackman|web=none|voice=True|grounded=False": {
+   "len": 18152,
+   "sha256": "75dceb79025b66b728c6ff644097a27f49557e0a3fc87c3cd48fc383ac1039f3"
+  },
+  "report|bill_ackman|web=none|voice=True|grounded=True": {
+   "len": 19813,
+   "sha256": "05a0c0648b96ed2bd16277408f969e17b0ad316162e84179b339a598dbc4cca9"
+  },
+  "report|bill_ackman|web=on_request|voice=False|grounded=False": {
+   "len": 15550,
+   "sha256": "5f9da410b1037759bcd77f514460e0100a7140ac18ee47fd9d3ceed55024e754"
+  },
+  "report|bill_ackman|web=on_request|voice=False|grounded=True": {
+   "len": 17211,
+   "sha256": "4a80fdc4c03239776327e90bc1b4c4f1a62a9a1eee281388797d5b0841eebfce"
+  },
+  "report|bill_ackman|web=on_request|voice=True|grounded=False": {
+   "len": 18525,
+   "sha256": "195d8895130b51472fb78fd5c65fdeed14a819d893032c8572fb6a1f6aa4ef8a"
+  },
+  "report|bill_ackman|web=on_request|voice=True|grounded=True": {
+   "len": 20186,
+   "sha256": "e32e9da3ddc630df5b0eb42c03b6e8ed20a60a83da868d4a9ea18902eddd533f"
+  },
+  "report|bill_ackman|web=report_explicit|voice=False|grounded=False": {
+   "len": 17637,
+   "sha256": "9f1de6359bf50404527328504305956c1b35048ac41049861bb49d11f607d86e"
+  },
+  "report|bill_ackman|web=report_explicit|voice=False|grounded=True": {
+   "len": 19298,
+   "sha256": "202d0539f6ac9f300ff5edf8074711937ed59e50c5910b6f72c5e07feb908ae8"
+  },
+  "report|bill_ackman|web=report_explicit|voice=True|grounded=False": {
+   "len": 20612,
+   "sha256": "844c171bda52ac56874694ee066ae4ab5fe41bc2ef3fc65bc90660656b1c5d04"
+  },
+  "report|bill_ackman|web=report_explicit|voice=True|grounded=True": {
+   "len": 22273,
+   "sha256": "61410a73a313cc6ee4d6c59651d1aa220a3a6c1563a22d84f3a33946b083e78d"
+  },
+  "report|bill_ackman|web=unavailable_asked|voice=False|grounded=False": {
+   "len": 15436,
+   "sha256": "37443c309dfdf906755b2c20b483ad24e9f55c6161de882832541f2d8ef3c344"
+  },
+  "report|bill_ackman|web=unavailable_asked|voice=False|grounded=True": {
+   "len": 17097,
+   "sha256": "b9243e2f1778a17f53209a83f5f04cbdac2aab3e27b9b1d2f0a179c28d2bf760"
+  },
+  "report|bill_ackman|web=unavailable_asked|voice=True|grounded=False": {
+   "len": 18411,
+   "sha256": "3c7bb1b80ecd94b4eb85e17a8978453d12571065573b566ece45b7fce7c6686f"
+  },
+  "report|bill_ackman|web=unavailable_asked|voice=True|grounded=True": {
+   "len": 20072,
+   "sha256": "03a927d6361d6312cf54dbdaea23754b230f89bb42294b5fa8d713da8a25f098"
+  },
+  "report|bill_ackman|web=web_none|voice=False|grounded=False": {
+   "len": 15322,
+   "sha256": "1c6b2589dd700dbccef085037aee156ce633dab3379391e7235eb629bf439f72"
+  },
+  "report|bill_ackman|web=web_none|voice=False|grounded=True": {
+   "len": 16983,
+   "sha256": "926a60ed006c997d5c298b799f5846200aae7a406b47a2bf48b2710848c2e5e5"
+  },
+  "report|bill_ackman|web=web_none|voice=True|grounded=False": {
+   "len": 18297,
+   "sha256": "6781c835b3d05812a2be167e5b70026378775e29064b7d217802f36fd6f5325d"
+  },
+  "report|bill_ackman|web=web_none|voice=True|grounded=True": {
+   "len": 19958,
+   "sha256": "577c55203312e78c1e24eea45bd41e2a17f16318d068d9135207a79cdb2030dd"
+  },
+  "report|cathie_wood|web=auto|voice=False|grounded=False": {
+   "len": 18498,
+   "sha256": "0452d02d32c88f8f2976dc24a03422aa09adc44d2792da4a00170373f849df21"
+  },
+  "report|cathie_wood|web=auto|voice=False|grounded=True": {
+   "len": 20159,
+   "sha256": "1c965dbdefc935e25a277c150f1c23f2e828caa53a733304ecf2261fc2f5a7c3"
+  },
+  "report|cathie_wood|web=auto|voice=True|grounded=False": {
+   "len": 21373,
+   "sha256": "014adb5e9fb9263a143c95277e74abe3a620af8933d076cdcda2e4deac3e79b1"
+  },
+  "report|cathie_wood|web=auto|voice=True|grounded=True": {
+   "len": 23034,
+   "sha256": "dfa7d50c02892b949fe0b4cc63cf6ab2395f1fac296df3e17a9ea4cecef5285a"
+  },
+  "report|cathie_wood|web=news|voice=False|grounded=False": {
+   "len": 17757,
+   "sha256": "881925e3294327012efaaa7946d2a289848fa317e771bfc6696761f49eae3973"
+  },
+  "report|cathie_wood|web=news|voice=False|grounded=True": {
+   "len": 19418,
+   "sha256": "fa27e46a5238287bfbf6b56da0534746cef0667a236ca3d5e5666da1cd6b6b46"
+  },
+  "report|cathie_wood|web=news|voice=True|grounded=False": {
+   "len": 20632,
+   "sha256": "fd7e9f131ac922f928d1507601a19353635787a8721f7105de454c9203f271cf"
+  },
+  "report|cathie_wood|web=news|voice=True|grounded=True": {
+   "len": 22293,
+   "sha256": "3b572ab9d0e3d54a068b0a03024b258ae83ebdb7dd9876671ba86c9d65ab95d8"
+  },
+  "report|cathie_wood|web=none|voice=False|grounded=False": {
+   "len": 15177,
+   "sha256": "28eeb034a576c2f9f44c6656db25638efbd36ab03d7b98ac70b1429d81d50257"
+  },
+  "report|cathie_wood|web=none|voice=False|grounded=True": {
+   "len": 16838,
+   "sha256": "06176e9f787e1e608f7fbb3e8e26e57630f563ebf80bddc49950aa4f3e5d72a0"
+  },
+  "report|cathie_wood|web=none|voice=True|grounded=False": {
+   "len": 18052,
+   "sha256": "9c0f033e5ae7048041daa8f0f88daa357180e4d116dbbd6bc3bfdce070921c50"
+  },
+  "report|cathie_wood|web=none|voice=True|grounded=True": {
+   "len": 19713,
+   "sha256": "ebc67aa2dcf48cf775ede803ac7419d105118b520b1c8761f710f7fb2d5b9313"
+  },
+  "report|cathie_wood|web=on_request|voice=False|grounded=False": {
+   "len": 15550,
+   "sha256": "5f9da410b1037759bcd77f514460e0100a7140ac18ee47fd9d3ceed55024e754"
+  },
+  "report|cathie_wood|web=on_request|voice=False|grounded=True": {
+   "len": 17211,
+   "sha256": "4a80fdc4c03239776327e90bc1b4c4f1a62a9a1eee281388797d5b0841eebfce"
+  },
+  "report|cathie_wood|web=on_request|voice=True|grounded=False": {
+   "len": 18425,
+   "sha256": "c61c870ba23f1a89d1749947a2512913da10f0371204bd9bdcb420f33b44b3a7"
+  },
+  "report|cathie_wood|web=on_request|voice=True|grounded=True": {
+   "len": 20086,
+   "sha256": "84538c257cddffa194de6a1e9833f076271a318b558ca2d5f0eaab0a1571065f"
+  },
+  "report|cathie_wood|web=report_explicit|voice=False|grounded=False": {
+   "len": 17637,
+   "sha256": "9f1de6359bf50404527328504305956c1b35048ac41049861bb49d11f607d86e"
+  },
+  "report|cathie_wood|web=report_explicit|voice=False|grounded=True": {
+   "len": 19298,
+   "sha256": "202d0539f6ac9f300ff5edf8074711937ed59e50c5910b6f72c5e07feb908ae8"
+  },
+  "report|cathie_wood|web=report_explicit|voice=True|grounded=False": {
+   "len": 20512,
+   "sha256": "94c5c8165abf9dada414599da9c4116850bba04e2628529fff34219961d18bd1"
+  },
+  "report|cathie_wood|web=report_explicit|voice=True|grounded=True": {
+   "len": 22173,
+   "sha256": "6e5390189c7ff3820e7b22a8c65cc943c36b4d4d288d57f25b5f33afece87791"
+  },
+  "report|cathie_wood|web=unavailable_asked|voice=False|grounded=False": {
+   "len": 15436,
+   "sha256": "37443c309dfdf906755b2c20b483ad24e9f55c6161de882832541f2d8ef3c344"
+  },
+  "report|cathie_wood|web=unavailable_asked|voice=False|grounded=True": {
+   "len": 17097,
+   "sha256": "b9243e2f1778a17f53209a83f5f04cbdac2aab3e27b9b1d2f0a179c28d2bf760"
+  },
+  "report|cathie_wood|web=unavailable_asked|voice=True|grounded=False": {
+   "len": 18311,
+   "sha256": "03b422e184c7c9c77c6716a8f2162e43421fe147055a79b1cc2089e55c334f28"
+  },
+  "report|cathie_wood|web=unavailable_asked|voice=True|grounded=True": {
+   "len": 19972,
+   "sha256": "d84cc12d46e98b59587a80138b18cc610fbd355945d3c9831abfc21d6205503f"
+  },
+  "report|cathie_wood|web=web_none|voice=False|grounded=False": {
+   "len": 15322,
+   "sha256": "1c6b2589dd700dbccef085037aee156ce633dab3379391e7235eb629bf439f72"
+  },
+  "report|cathie_wood|web=web_none|voice=False|grounded=True": {
+   "len": 16983,
+   "sha256": "926a60ed006c997d5c298b799f5846200aae7a406b47a2bf48b2710848c2e5e5"
+  },
+  "report|cathie_wood|web=web_none|voice=True|grounded=False": {
+   "len": 18197,
+   "sha256": "2b8a37dc766dfa95fba1564404be55bf776bf635e6abe2a4f33106bf902900fd"
+  },
+  "report|cathie_wood|web=web_none|voice=True|grounded=True": {
+   "len": 19858,
+   "sha256": "98e8247670e339f084d5a7e562c0c7920edfaaff10ae8b46d7e41e1a2bf2c448"
+  },
+  "report|michael_burry|web=auto|voice=False|grounded=False": {
+   "len": 18498,
+   "sha256": "0452d02d32c88f8f2976dc24a03422aa09adc44d2792da4a00170373f849df21"
+  },
+  "report|michael_burry|web=auto|voice=False|grounded=True": {
+   "len": 20159,
+   "sha256": "1c965dbdefc935e25a277c150f1c23f2e828caa53a733304ecf2261fc2f5a7c3"
+  },
+  "report|michael_burry|web=auto|voice=True|grounded=False": {
+   "len": 21357,
+   "sha256": "f3afae5c5edf932ea00eb640062268d3e838337d2609c8809ce4acc0dcd8612b"
+  },
+  "report|michael_burry|web=auto|voice=True|grounded=True": {
+   "len": 23018,
+   "sha256": "995655d4a555275e34825f73d36af689b35774abdb67ff2cab7e75312ebf7467"
+  },
+  "report|michael_burry|web=news|voice=False|grounded=False": {
+   "len": 17757,
+   "sha256": "881925e3294327012efaaa7946d2a289848fa317e771bfc6696761f49eae3973"
+  },
+  "report|michael_burry|web=news|voice=False|grounded=True": {
+   "len": 19418,
+   "sha256": "fa27e46a5238287bfbf6b56da0534746cef0667a236ca3d5e5666da1cd6b6b46"
+  },
+  "report|michael_burry|web=news|voice=True|grounded=False": {
+   "len": 20616,
+   "sha256": "34222b54bc9d0b66baf334fbf14a1e3a677591f5eae27b165bb9a85c45d9fae3"
+  },
+  "report|michael_burry|web=news|voice=True|grounded=True": {
+   "len": 22277,
+   "sha256": "8ed86d9eeac6c5628613fcd8e6a6fa31a5f9f0af01f9fa3707e50709e881e4b4"
+  },
+  "report|michael_burry|web=none|voice=False|grounded=False": {
+   "len": 15177,
+   "sha256": "28eeb034a576c2f9f44c6656db25638efbd36ab03d7b98ac70b1429d81d50257"
+  },
+  "report|michael_burry|web=none|voice=False|grounded=True": {
+   "len": 16838,
+   "sha256": "06176e9f787e1e608f7fbb3e8e26e57630f563ebf80bddc49950aa4f3e5d72a0"
+  },
+  "report|michael_burry|web=none|voice=True|grounded=False": {
+   "len": 18036,
+   "sha256": "d208c6559dcebd354dcea6c88a357a1d7102a3d8c52ed16aa5f60f835c39f79d"
+  },
+  "report|michael_burry|web=none|voice=True|grounded=True": {
+   "len": 19697,
+   "sha256": "58ccda547a2323e0f508fee8fed96f603ed73f55dcc3bf1040ecaddfcd2d0fc8"
+  },
+  "report|michael_burry|web=on_request|voice=False|grounded=False": {
+   "len": 15550,
+   "sha256": "5f9da410b1037759bcd77f514460e0100a7140ac18ee47fd9d3ceed55024e754"
+  },
+  "report|michael_burry|web=on_request|voice=False|grounded=True": {
+   "len": 17211,
+   "sha256": "4a80fdc4c03239776327e90bc1b4c4f1a62a9a1eee281388797d5b0841eebfce"
+  },
+  "report|michael_burry|web=on_request|voice=True|grounded=False": {
+   "len": 18409,
+   "sha256": "988f4d0886bc067cc47dd070554f8a2da4d7c068819aad5203918971acb7b031"
+  },
+  "report|michael_burry|web=on_request|voice=True|grounded=True": {
+   "len": 20070,
+   "sha256": "0eb53a611cc7789245f3c5df98cabc2b6ab09a22e14c12745f36419cc4a22787"
+  },
+  "report|michael_burry|web=report_explicit|voice=False|grounded=False": {
+   "len": 17637,
+   "sha256": "9f1de6359bf50404527328504305956c1b35048ac41049861bb49d11f607d86e"
+  },
+  "report|michael_burry|web=report_explicit|voice=False|grounded=True": {
+   "len": 19298,
+   "sha256": "202d0539f6ac9f300ff5edf8074711937ed59e50c5910b6f72c5e07feb908ae8"
+  },
+  "report|michael_burry|web=report_explicit|voice=True|grounded=False": {
+   "len": 20496,
+   "sha256": "c36c4fef60a75715b68f96865ac9f89b3ca35eeedee047ecc6700d70eab12c3c"
+  },
+  "report|michael_burry|web=report_explicit|voice=True|grounded=True": {
+   "len": 22157,
+   "sha256": "0ed1bb62e2b1d4a86367372233a662b26ddf100c13ce0a6a14cd6bcbc90a37f0"
+  },
+  "report|michael_burry|web=unavailable_asked|voice=False|grounded=False": {
+   "len": 15436,
+   "sha256": "37443c309dfdf906755b2c20b483ad24e9f55c6161de882832541f2d8ef3c344"
+  },
+  "report|michael_burry|web=unavailable_asked|voice=False|grounded=True": {
+   "len": 17097,
+   "sha256": "b9243e2f1778a17f53209a83f5f04cbdac2aab3e27b9b1d2f0a179c28d2bf760"
+  },
+  "report|michael_burry|web=unavailable_asked|voice=True|grounded=False": {
+   "len": 18295,
+   "sha256": "17f05f47a91b2a23d6e39e0d33abb945f1e3b0ed1bebe87cfb622d8df3993621"
+  },
+  "report|michael_burry|web=unavailable_asked|voice=True|grounded=True": {
+   "len": 19956,
+   "sha256": "b26d084884285817e3074dd9fb538a14d6507b7b3c8bcb136d259d2e81db2f56"
+  },
+  "report|michael_burry|web=web_none|voice=False|grounded=False": {
+   "len": 15322,
+   "sha256": "1c6b2589dd700dbccef085037aee156ce633dab3379391e7235eb629bf439f72"
+  },
+  "report|michael_burry|web=web_none|voice=False|grounded=True": {
+   "len": 16983,
+   "sha256": "926a60ed006c997d5c298b799f5846200aae7a406b47a2bf48b2710848c2e5e5"
+  },
+  "report|michael_burry|web=web_none|voice=True|grounded=False": {
+   "len": 18181,
+   "sha256": "5b08922d972774b89f3666f525dadc43f46fea5a450a85e9212eb61684814476"
+  },
+  "report|michael_burry|web=web_none|voice=True|grounded=True": {
+   "len": 19842,
+   "sha256": "3d83186d3bc425f2d197d292591404ee120a681acc95069f6c04e739c9267389"
+  },
+  "report|peter_lynch|web=auto|voice=False|grounded=False": {
+   "len": 18498,
+   "sha256": "0452d02d32c88f8f2976dc24a03422aa09adc44d2792da4a00170373f849df21"
+  },
+  "report|peter_lynch|web=auto|voice=False|grounded=True": {
+   "len": 20159,
+   "sha256": "1c965dbdefc935e25a277c150f1c23f2e828caa53a733304ecf2261fc2f5a7c3"
+  },
+  "report|peter_lynch|web=auto|voice=True|grounded=False": {
+   "len": 21379,
+   "sha256": "e1e384f5320b2061eac3bfba6da018ffeaf036e311b628fd20d178584cbd0886"
+  },
+  "report|peter_lynch|web=auto|voice=True|grounded=True": {
+   "len": 23040,
+   "sha256": "d7cbf548ffb7efccefd2d22529c0d350222b51d131caba257182757f3abfa340"
+  },
+  "report|peter_lynch|web=news|voice=False|grounded=False": {
+   "len": 17757,
+   "sha256": "881925e3294327012efaaa7946d2a289848fa317e771bfc6696761f49eae3973"
+  },
+  "report|peter_lynch|web=news|voice=False|grounded=True": {
+   "len": 19418,
+   "sha256": "fa27e46a5238287bfbf6b56da0534746cef0667a236ca3d5e5666da1cd6b6b46"
+  },
+  "report|peter_lynch|web=news|voice=True|grounded=False": {
+   "len": 20638,
+   "sha256": "daf6e97ed32be7499b80aa43fd6342420fd035f9467168bf4514a70017785d07"
+  },
+  "report|peter_lynch|web=news|voice=True|grounded=True": {
+   "len": 22299,
+   "sha256": "e07729f2f9f69bd18170e65ff517feb26dca521df784177bd518f3f1afe473a2"
+  },
+  "report|peter_lynch|web=none|voice=False|grounded=False": {
+   "len": 15177,
+   "sha256": "28eeb034a576c2f9f44c6656db25638efbd36ab03d7b98ac70b1429d81d50257"
+  },
+  "report|peter_lynch|web=none|voice=False|grounded=True": {
+   "len": 16838,
+   "sha256": "06176e9f787e1e608f7fbb3e8e26e57630f563ebf80bddc49950aa4f3e5d72a0"
+  },
+  "report|peter_lynch|web=none|voice=True|grounded=False": {
+   "len": 18058,
+   "sha256": "f91e0edf982d4cb42602706c20ef918f1872892358e4819a0941af4fdf6d6356"
+  },
+  "report|peter_lynch|web=none|voice=True|grounded=True": {
+   "len": 19719,
+   "sha256": "e80d42d81fe580104e52c7440aff050068578be52ce053e8057a3c7edfc018cc"
+  },
+  "report|peter_lynch|web=on_request|voice=False|grounded=False": {
+   "len": 15550,
+   "sha256": "5f9da410b1037759bcd77f514460e0100a7140ac18ee47fd9d3ceed55024e754"
+  },
+  "report|peter_lynch|web=on_request|voice=False|grounded=True": {
+   "len": 17211,
+   "sha256": "4a80fdc4c03239776327e90bc1b4c4f1a62a9a1eee281388797d5b0841eebfce"
+  },
+  "report|peter_lynch|web=on_request|voice=True|grounded=False": {
+   "len": 18431,
+   "sha256": "da7394ec57f83bd6f92d6ed2419f7e09f52d8db82d4691e56bdfedefe2c4a725"
+  },
+  "report|peter_lynch|web=on_request|voice=True|grounded=True": {
+   "len": 20092,
+   "sha256": "def702eb2c2f0416f8723f55c155fdb134766bc223dc4d44b043a3a54b5e09fd"
+  },
+  "report|peter_lynch|web=report_explicit|voice=False|grounded=False": {
+   "len": 17637,
+   "sha256": "9f1de6359bf50404527328504305956c1b35048ac41049861bb49d11f607d86e"
+  },
+  "report|peter_lynch|web=report_explicit|voice=False|grounded=True": {
+   "len": 19298,
+   "sha256": "202d0539f6ac9f300ff5edf8074711937ed59e50c5910b6f72c5e07feb908ae8"
+  },
+  "report|peter_lynch|web=report_explicit|voice=True|grounded=False": {
+   "len": 20518,
+   "sha256": "7baffe01f9bad672d19ad18c453f1943eaab5706003f9b1e814b31033e6499fc"
+  },
+  "report|peter_lynch|web=report_explicit|voice=True|grounded=True": {
+   "len": 22179,
+   "sha256": "25437a3bac97eaf4bb255ac75a32d7f9d930e509288e1f1dbfd6da3ca67dca56"
+  },
+  "report|peter_lynch|web=unavailable_asked|voice=False|grounded=False": {
+   "len": 15436,
+   "sha256": "37443c309dfdf906755b2c20b483ad24e9f55c6161de882832541f2d8ef3c344"
+  },
+  "report|peter_lynch|web=unavailable_asked|voice=False|grounded=True": {
+   "len": 17097,
+   "sha256": "b9243e2f1778a17f53209a83f5f04cbdac2aab3e27b9b1d2f0a179c28d2bf760"
+  },
+  "report|peter_lynch|web=unavailable_asked|voice=True|grounded=False": {
+   "len": 18317,
+   "sha256": "66a782ce14a1eb3f3bdfcc275c48c23dc3ad5da4553ac669d7bb24e96c122405"
+  },
+  "report|peter_lynch|web=unavailable_asked|voice=True|grounded=True": {
+   "len": 19978,
+   "sha256": "4049e6fb5c4278ab88b982545005d09b7fd7f6498f1beedf0d60b765fcaf759c"
+  },
+  "report|peter_lynch|web=web_none|voice=False|grounded=False": {
+   "len": 15322,
+   "sha256": "1c6b2589dd700dbccef085037aee156ce633dab3379391e7235eb629bf439f72"
+  },
+  "report|peter_lynch|web=web_none|voice=False|grounded=True": {
+   "len": 16983,
+   "sha256": "926a60ed006c997d5c298b799f5846200aae7a406b47a2bf48b2710848c2e5e5"
+  },
+  "report|peter_lynch|web=web_none|voice=True|grounded=False": {
+   "len": 18203,
+   "sha256": "b71976a168e2e12bf82eacf1bb6f4061afa82de16464c5c4741a86320ed402cf"
+  },
+  "report|peter_lynch|web=web_none|voice=True|grounded=True": {
+   "len": 19864,
+   "sha256": "7385d318fd8d61a27bdc34ce8efb0e945cf2a581e54fdbcab287a3c1564eee89"
+  },
+  "report|warren_buffett|web=auto|voice=False|grounded=False": {
+   "len": 18498,
+   "sha256": "0452d02d32c88f8f2976dc24a03422aa09adc44d2792da4a00170373f849df21"
+  },
+  "report|warren_buffett|web=auto|voice=False|grounded=True": {
+   "len": 20159,
+   "sha256": "1c965dbdefc935e25a277c150f1c23f2e828caa53a733304ecf2261fc2f5a7c3"
+  },
+  "report|warren_buffett|web=auto|voice=True|grounded=False": {
+   "len": 21368,
+   "sha256": "6d1a55c099e1ff35606996dddbf1b812f3045e046f916ae12c654f9df8f51a81"
+  },
+  "report|warren_buffett|web=auto|voice=True|grounded=True": {
+   "len": 23029,
+   "sha256": "a3eebafa97eebaf1df2b16fbc070342521a6f4b154574d929444367d5b2bbc36"
+  },
+  "report|warren_buffett|web=news|voice=False|grounded=False": {
+   "len": 17757,
+   "sha256": "881925e3294327012efaaa7946d2a289848fa317e771bfc6696761f49eae3973"
+  },
+  "report|warren_buffett|web=news|voice=False|grounded=True": {
+   "len": 19418,
+   "sha256": "fa27e46a5238287bfbf6b56da0534746cef0667a236ca3d5e5666da1cd6b6b46"
+  },
+  "report|warren_buffett|web=news|voice=True|grounded=False": {
+   "len": 20627,
+   "sha256": "27555ba922eaa895f2530061eb8dabbedc6bb0b42b42f6f1c567ef56f8babd7b"
+  },
+  "report|warren_buffett|web=news|voice=True|grounded=True": {
+   "len": 22288,
+   "sha256": "782daa3c133f5397ca12426ecf3386622f504e37aeba2e7b0d173badb7d51178"
+  },
+  "report|warren_buffett|web=none|voice=False|grounded=False": {
+   "len": 15177,
+   "sha256": "28eeb034a576c2f9f44c6656db25638efbd36ab03d7b98ac70b1429d81d50257"
+  },
+  "report|warren_buffett|web=none|voice=False|grounded=True": {
+   "len": 16838,
+   "sha256": "06176e9f787e1e608f7fbb3e8e26e57630f563ebf80bddc49950aa4f3e5d72a0"
+  },
+  "report|warren_buffett|web=none|voice=True|grounded=False": {
+   "len": 18047,
+   "sha256": "9d547f15fe99dbc764473ec1bf8559766913073b693aa2f24c45c806194b9df2"
+  },
+  "report|warren_buffett|web=none|voice=True|grounded=True": {
+   "len": 19708,
+   "sha256": "c524ad319be7cd81abf8448a6e8151a2d99cec3461312935fb3689afb114663f"
+  },
+  "report|warren_buffett|web=on_request|voice=False|grounded=False": {
+   "len": 15550,
+   "sha256": "5f9da410b1037759bcd77f514460e0100a7140ac18ee47fd9d3ceed55024e754"
+  },
+  "report|warren_buffett|web=on_request|voice=False|grounded=True": {
+   "len": 17211,
+   "sha256": "4a80fdc4c03239776327e90bc1b4c4f1a62a9a1eee281388797d5b0841eebfce"
+  },
+  "report|warren_buffett|web=on_request|voice=True|grounded=False": {
+   "len": 18420,
+   "sha256": "2999549110aaf43dc7d12aa79d566c030195f075053b69fc171574fe58e6c4a2"
+  },
+  "report|warren_buffett|web=on_request|voice=True|grounded=True": {
+   "len": 20081,
+   "sha256": "9b6d6d52ee70775fe57391dd62e327ab88250aab274fc214949953090e575928"
+  },
+  "report|warren_buffett|web=report_explicit|voice=False|grounded=False": {
+   "len": 17637,
+   "sha256": "9f1de6359bf50404527328504305956c1b35048ac41049861bb49d11f607d86e"
+  },
+  "report|warren_buffett|web=report_explicit|voice=False|grounded=True": {
+   "len": 19298,
+   "sha256": "202d0539f6ac9f300ff5edf8074711937ed59e50c5910b6f72c5e07feb908ae8"
+  },
+  "report|warren_buffett|web=report_explicit|voice=True|grounded=False": {
+   "len": 20507,
+   "sha256": "2d750b48ffb87fa00b17d5b6031090511e71dc72e53677c4fc0ea3330dda7427"
+  },
+  "report|warren_buffett|web=report_explicit|voice=True|grounded=True": {
+   "len": 22168,
+   "sha256": "0440b78163fa5a140c9d7abde863242d200301b85aa2ec1a35d61dfa86e03b81"
+  },
+  "report|warren_buffett|web=unavailable_asked|voice=False|grounded=False": {
+   "len": 15436,
+   "sha256": "37443c309dfdf906755b2c20b483ad24e9f55c6161de882832541f2d8ef3c344"
+  },
+  "report|warren_buffett|web=unavailable_asked|voice=False|grounded=True": {
+   "len": 17097,
+   "sha256": "b9243e2f1778a17f53209a83f5f04cbdac2aab3e27b9b1d2f0a179c28d2bf760"
+  },
+  "report|warren_buffett|web=unavailable_asked|voice=True|grounded=False": {
+   "len": 18306,
+   "sha256": "f24ab3c580cf5092f943c67016f6a6f1ffe34bc3a8727b7acd39671e690a9cd7"
+  },
+  "report|warren_buffett|web=unavailable_asked|voice=True|grounded=True": {
+   "len": 19967,
+   "sha256": "d694d71da08374cf31c1aacf7c0aa4bfd75016529e5fbfdae938ecd8161fd105"
+  },
+  "report|warren_buffett|web=web_none|voice=False|grounded=False": {
+   "len": 15322,
+   "sha256": "1c6b2589dd700dbccef085037aee156ce633dab3379391e7235eb629bf439f72"
+  },
+  "report|warren_buffett|web=web_none|voice=False|grounded=True": {
+   "len": 16983,
+   "sha256": "926a60ed006c997d5c298b799f5846200aae7a406b47a2bf48b2710848c2e5e5"
+  },
+  "report|warren_buffett|web=web_none|voice=True|grounded=False": {
+   "len": 18192,
+   "sha256": "ef14d1c56ffa7bed933a5abc74f65ee8903656e5f6ef6b4c69c7419c515914af"
+  },
+  "report|warren_buffett|web=web_none|voice=True|grounded=True": {
+   "len": 19853,
+   "sha256": "292594c59689f99beab0b5d382b0d868f91a7fd54d2dc02a51cc4ce2723eb9d9"
+  },
+  "screen|replayed=False|web=auto": {
+   "len": 18338,
+   "sha256": "041516965be4c800941ccbb19bdd7b47d5f7ace4e90ea8bfd82c65a2a40cd0ed"
+  },
+  "screen|replayed=False|web=none": {
+   "len": 15172,
+   "sha256": "4329c81c833467e524b72291805af9fa9c4334e9df691b1555848abf630d3028"
+  },
+  "screen|replayed=True|web=auto": {
+   "len": 18569,
+   "sha256": "75c534d33613c6dc1c4d77aa6de4ec913df50aed5c11aa659b7c95f8c27105eb"
+  },
+  "screen|replayed=True|web=none": {
+   "len": 15403,
+   "sha256": "1d9a1d8337c175e2ce788b972177efced1bc603d788d161207c48197d0b07ac2"
+  }
+ }
+}

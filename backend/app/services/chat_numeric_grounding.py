@@ -215,6 +215,168 @@ _METRIC_RE = re.compile(
 )
 
 
+#: An answer-first likelihood (2026-12-10): the percent IS the probability. A NARROW positive
+#: grammar (round 4, which replaced three rounds of exception lists): a figure counts only in one
+#: of three shapes, each read on a bounded window around ONE mention, never across a sentence, a
+#: clause or a line break (a heading's "Chances" never reads the figure above it). Anything else
+#: keeps the audit's pre-subset bucket (`shadow_enforce` when the sentence names a metric): a
+#: missed likelihood is acceptable, a false one is not.
+#:
+#: (a) AFTER — "a" / "an" before the figure (up to two hedges between: "a roughly 20% chance";
+#:     a hedge before the article is anything: "roughly a 20% probability"), the noun after it,
+#:     at most one closed-list adjective between: "a 20% chance", "a 15–30% chance" (the range's
+#:     low end too). With no article the figure is a level ("If gross margin holds above 40%
+#:     chances are …", "With revenue up 94% odds are …"); "I'd give it 20% odds" is a miss.
+#:     Never a hyphenated compound ("a 20% probability-weighted return"), never "risk".
+#: (b) SUBJECT — the noun opens its clause ("The probability of default is roughly 20%.", "Odds of
+#:     default: 20%."): [the] NOUN, an optional of / that / for phrase of 1-6 words with no digit,
+#:     no percent and no copula, conjunction or subordinator ("given", "assuming", "now", "as" …),
+#:     then IMMEDIATELY a link (is, are, was, were, stands at, sits at, would be, could be, might
+#:     be, ':', '=', a dash), hedges, the figure.
+#: (c) PUT — "I'd put the odds at roughly 10%": put / peg / place / set + "the" + NOUN + "at",
+#:     hedges, the figure. NO phrase between: "It's hard to put the odds of gross margin staying
+#:     AT 30%" is a level ("I'd put the odds of a doubling at 10%" is a miss). Never estimate /
+#:     rate ("estimate the odds of a stock compounding AT 100%").
+#:
+#: In (b) and (c) the figure must END its clause: optionally its range's high end ("to 30%") and
+#: "or so", optionally a time frame ("over three years", "within a year", "by 2027", "per year"),
+#: then the clause's end (". ! ? ; )", a line break) or a comma. A noun ("a 20% drop"), "or
+#: more", "-plus" or "and higher" after it makes it a size or a level. A "that" clause holds a
+#: verb of its own, so after one only the clause's end closes, never a comma ("The odds that NVDA
+#: doubles in a year are roughly 10%."). After a DASH link only a sentence's end closes (". ! ?"
+#: or the text's end): "The odds of a gross margin cut — 20%, say — are low" is the cut's size.
+#:
+#: 0% and 100% are never a likelihood, in any shape: "No one can promise a 100% chance that …" is
+#: a certainty refused, not an estimate.
+_PROB_NOUN = r"(?:chances?|odds|probabilit(?:y|ies)|likelihood)"
+_PROB_ADJ = (r"(?:annual|annualized|yearly|cumulative|estimated|implied|rough|approximate|overall|"
+             r"combined|historical|baseline|conditional|independent|total)")
+#: A range's high end after the figure: "15-30%", "15% to 30%".
+_PROB_RANGE_TAIL = (r"(?:[ \t]{0,2}(?:to|-|–|—)[ \t]{0,2}\d[\d.,]{0,8}[ \t]{0,2}"
+                    r"(?:%|percent\b)?)")
+_PROB_AFTER_RE = re.compile(
+    rf"(?i){_PROB_RANGE_TAIL}?(?:[ \t]{{1,2}}|-)(?:{_PROB_ADJ}[ \t]{{1,2}})?"
+    rf"{_PROB_NOUN}\b(?![-–]\w)")
+#: Each likelihood noun in the window before the figure.
+_PROB_NOUN_RE = re.compile(rf"(?i)\b{_PROB_NOUN}\b")
+#: (b) What may precede the noun: a sentence or clause start (bullets and emphasis allowed), then
+#: an optional "the". Run on a short slice ending at the noun; "\n" stands for the text's start.
+_PROB_SUBJECT_LEAD_RE = re.compile(
+    r"(?i)[\n.!?;:,(][\s*_•-]{0,6}(?:\d{1,2}[.)]\s{1,2})?(?:the\s{1,2})?\Z")
+#: (c) put / peg / place / set + "the" right before the noun.
+_PROB_PUT_LEAD_RE = re.compile(
+    r"(?i)[^\w'’](?:put|puts|putting|peg|pegs|pegged|place|places|placing|set|sets|setting)"
+    r"[ \t]{1,2}the[ \t]{1,2}\Z")
+#: A word that may not sit inside the noun's phrase: a copula, a conjunction, a relative or a
+#: subordinator — each opens a clause of its own ("The odds of a recovery are good AND margin is
+#: 20%", "probability rises ASSUMING margins are 5%", "the odds improve NOW margins are 20%").
+_PROB_PHRASE_STOP = (r"(?:is|are|was|were|and|but|or|nor|yet|so|that|which|who|whom|whose|where|"
+                     r"though|although|whereas|given|after|before|until|when|whenever|if|"
+                     r"assuming|provided|considering|now|whether|once|since|because|while|unless|"
+                     r"as)")
+#: One word of that phrase: letters only (no digit, no percent, no sentence end).
+_PROB_WORD = rf"(?!{_PROB_PHRASE_STOP}\b)[a-z][a-z'’&/-]{{0,23}}"
+_PROB_PHRASE = rf"[ \t]{{1,2}}(?P<opener>of|that|for)(?:[ \t]{{1,2}}{_PROB_WORD}){{1,6}}"
+_PROB_LINK = (r"(?:[ \t]{0,2}[:=]|(?P<dash>[ \t]{0,2}[–—]|[ \t]{1,2}-)|[ \t]{1,2}(?:is|are|was|"
+              r"were|(?:stands?|sits?)[ \t]{1,2}at|(?:would|could|might)[ \t]{1,2}be)\b)")
+_PROB_HEDGE = (r"(?:about|around|roughly|approximately|nearly|near|maybe|perhaps|probably|likely|"
+               r"only|just|under|over|below|above|some|close[ \t]{1,2}to|less[ \t]{1,2}than|"
+               r"more[ \t]{1,2}than|at[ \t]{1,2}(?:least|most)|"
+               r"in[ \t]{1,2}the[ \t]{1,2}range[ \t]{1,2}of|"
+               r"on[ \t]{1,2}the[ \t]{1,2}order[ \t]{1,2}of)")
+#: The low end of a range whose high end is this figure ("are 15% to 30%", "is 15-30%").
+_PROB_RANGE_HEAD = r"(?:[ \t]{0,2}\d[\d.,]{0,8}[ \t]{0,2}(?:%|percent\b)?[ \t]{0,2}(?:to|-|–|—))"
+_PROB_VALUE = (rf"(?:[ \t]{{1,2}}{_PROB_HEDGE}\b){{0,2}}{_PROB_RANGE_HEAD}?"
+               r"[ \t]{0,2}[~≈]?[ \t]{0,2}\Z")
+_PROB_SUBJECT_TAIL_RE = re.compile(rf"(?i)(?:{_PROB_PHRASE})?{_PROB_LINK}{_PROB_VALUE}")
+_PROB_PUT_TAIL_RE = re.compile(rf"(?i)[ \t]{{1,2}}at\b{_PROB_VALUE}")
+#: (a) The article before the figure: "a" / "an", up to two hedges, a range's low end, the figure.
+#: Run on a short slice ending at the figure.
+_PROB_ARTICLE_RE = re.compile(
+    rf"(?i)(?<![\w'’])an?(?:[ \t]{{1,2}}{_PROB_HEDGE}\b){{0,2}}{_PROB_RANGE_HEAD}?"
+    r"[ \t]{0,2}[~≈]?[ \t]{0,2}\Z")
+_PROB_TIME = (r"(?:(?:(?:the|a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|next|"
+              r"coming|following|this|each|every|\d{1,3})[ \t]{1,2}){0,3}"
+              r"(?:years?|months?|quarters?|weeks?|days?|decades?|annum)\b|(?:19|20)\d{2}\b)")
+#: (b) / (c): what may follow the figure. "\n" stands for the text's end.
+_PROB_END_RE = re.compile(
+    rf"(?i){_PROB_RANGE_TAIL}?(?:[ \t]{{1,2}}or[ \t]{{1,2}}so\b)?"
+    rf"(?:[ \t]{{1,2}}(?:over|within|in|by|for|per|during)[ \t]{{1,2}}{_PROB_TIME})?"
+    r"[ \t]{0,2}(?:[\n.!?;)]|(?P<comma>,))")
+_PROB_AFTER_WINDOW = 40
+_PROB_ARTICLE_WINDOW = 80
+_PROB_BEFORE_WINDOW = 120
+_PROB_LEAD_WINDOW = 24
+_PROB_END_WINDOW = 64
+#: Never a likelihood: a certainty (refused or not) is no estimate.
+_PROB_CERTAINTIES = (0.0, 100.0)
+
+
+def _noun_states_figure(text: str, m: NumberMention) -> Optional[Tuple[str, bool]]:
+    """(b) or (c): a likelihood noun before this figure links to it as its value. (the phrase's
+    opener — "of" / "that" / "for"; "" with no phrase or for a PUT —, the link is a dash), or
+    None."""
+    start = max(0, m.start - _PROB_BEFORE_WINDOW)
+    window = text[start:m.start]
+    for noun in _PROB_NOUN_RE.finditer(window):
+        pos = start + noun.start()
+        lead = text[max(0, pos - _PROB_LEAD_WINDOW):pos]
+        if pos <= _PROB_LEAD_WINDOW:
+            lead = "\n" + lead
+        if _PROB_SUBJECT_LEAD_RE.search(lead):
+            tail = _PROB_SUBJECT_TAIL_RE.match(window, noun.end())
+            if tail is not None:
+                return tail.group("opener") or "", tail.group("dash") is not None
+        if _PROB_PUT_LEAD_RE.search(lead) and _PROB_PUT_TAIL_RE.match(window, noun.end()):
+            return "", False
+    return None
+
+
+def is_likelihood_percent(m: NumberMention, text: str) -> bool:
+    """True when this PERCENT mention is the likelihood its clause states, in one of the three
+    shapes above ("a 20% chance", "The probability of default is roughly 20%.", "I'd put the odds
+    at 15%."); False for anything else — a size ("the odds of a 20% drop"), a level ("the odds
+    improve now margins are 20%"), a figure whose likelihood word sits in another sentence or
+    clause, and every shape this grammar does not know (a miss keeps the pre-subset audit). `m`
+    must come from `text` (its offsets index it). Linear: bounded windows, bounded patterns, one
+    tail match per likelihood noun in a 120-character window. The ONE definition shared by the
+    `CHAT_GROUNDING` `estimate=` subset and the chat eval's `no_likelihood_percent` check
+    (`scripts/eval_chat.py`)."""
+    if m.unit != PERCENT or abs(m.value) in _PROB_CERTAINTIES:
+        return False
+    if (_PROB_AFTER_RE.match(text[m.end:m.end + _PROB_AFTER_WINDOW])
+            and _PROB_ARTICLE_RE.search(text, max(0, m.start - _PROB_ARTICLE_WINDOW), m.start)):
+        return True
+    stated = _noun_states_figure(text, m)
+    if stated is None:
+        return False
+    opener, dash = stated
+    end = m.end + _PROB_END_WINDOW
+    at_end = end >= len(text)
+    after = text[m.end:end] + ("\n" if at_end else "")
+    follow = _PROB_END_RE.match(after)
+    if follow is None:
+        return False
+    if dash:
+        # Only a sentence's end: the closing character is . ! ? or the text's end itself (a
+        # line break with nothing but white space after it) — never a comma, ';' or ')'.
+        closer = after[follow.end() - 1]
+        return closer in ".!?" or (closer == "\n" and at_end
+                                   and not after[follow.end():].strip())
+    return not (opener == "that" and follow.group("comma"))
+
+
+def likelihood_percents(text: Any) -> List[str]:
+    """The percent figures in `text` that state a likelihood (`is_likelihood_percent`), as
+    written, in order — read on the same capped text and number extraction the audit uses. For
+    the offline eval only: production logs the COUNT, never these strings. [] for a non-string."""
+    if not isinstance(text, str) or not text:
+        return []
+    capped = text[:ANSWER_AUDIT_CHARS]
+    return [m.raw for m in _numbers_in(capped)[:MAX_ANSWER_NUMBERS]
+            if is_likelihood_percent(m, capped)]
+
+
 @dataclass
 class GroundingAudit:
     """The counts for one answer. `numbers` = exempt + grounded + scaled + prior + ungrounded."""
@@ -226,6 +388,9 @@ class GroundingAudit:
     prior_answer_only: int = 0
     ungrounded: int = 0
     shadow_enforce: int = 0
+    # The ungrounded percents that are a LIKELIHOOD the answer states ("a 15–30% chance"): an
+    # answer-first estimate (2026-12-10), counted apart and never under `shadow_enforce`.
+    ungrounded_estimate: int = 0
     evidence_values: int = 0
     answer_capped: bool = False
     evidence_capped: bool = False
@@ -582,7 +747,9 @@ def _audit(answer: Any, evidence: Any, web_turn: bool) -> GroundingAudit:
                 audit.prior_answer_only += 1
                 continue
         audit.ungrounded += 1
-        if m.unit in _SHADOW_UNITS and sentences.names_metric(m.start):
+        if is_likelihood_percent(m, text):
+            audit.ungrounded_estimate += 1
+        elif m.unit in _SHADOW_UNITS and sentences.names_metric(m.start):
             audit.shadow_enforce += 1
     return audit
 
@@ -626,7 +793,7 @@ async def audit_answer_bounded(
 
 _LABEL_RE = re.compile(r"[^A-Za-z0-9_\-]")
 _COUNT_KEYS = ("numbers", "exempt", "grounded", "scaled", "prior_answer_only", "ungrounded",
-               "shadow_enforce", "evidence_values")
+               "shadow_enforce", "ungrounded_estimate", "evidence_values")
 
 
 def _label(value: Any, limit: int = 40) -> str:
@@ -659,13 +826,14 @@ def log_grounding_audit(
         capped = bool(d.get("answer_capped")) or bool(d.get("evidence_capped"))
         logger.info(
             "CHAT_GROUNDING door=%s session=%s asset=%s ctx=%s fallback=%s numbers=%d exempt=%d "
-            "grounded=%d scaled=%d prior=%d ungrounded=%d shadow_enforce=%d evidence=%d "
-            "capped=%s skipped=%s",
+            "grounded=%d scaled=%d prior=%d ungrounded=%d shadow_enforce=%d estimate=%d "
+            "evidence=%d capped=%s skipped=%s",
             # The audit's own asset first: a fallback's audit names the class IT resolved.
             _label(door), _label(session_id, 64), _label(d.get("asset") or asset_type),
             _label(context_type), bool(fallback), counts["numbers"], counts["exempt"],
             counts["grounded"], counts["scaled"], counts["prior_answer_only"],
-            counts["ungrounded"], counts["shadow_enforce"], counts["evidence_values"],
+            counts["ungrounded"], counts["shadow_enforce"], counts["ungrounded_estimate"],
+            counts["evidence_values"],
             capped, _label(d.get("skipped")),
         )
     except Exception as e:  # noqa: BLE001

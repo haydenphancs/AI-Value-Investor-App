@@ -553,6 +553,48 @@ def _statement_number(row: Dict[str, Any], key: str) -> Optional[float]:
     return f if math.isfinite(f) else None
 
 
+def _annual_free_cash_flow(
+    cashflow_annual: List[Dict[str, Any]], period_end: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    """The free cash flow of the annual cash-flow statement for the SAME fiscal year-end as the
+    newest balance sheet (`period_end`), for Ask Cay AI's cash-runway reading (2026-12-10) — read
+    from the bundle's cached `cashflow_annual` slice, so no new provider call.
+
+    FMP's ``freeCashFlow``; only when that is absent — or exactly 0, FMP's blank — operating
+    cash flow minus the capital expenditure's magnitude (FMP signs capex negative; either sign
+    reads as an outflow), and only when both are present AND neither is exactly 0 (that is
+    FMP's blank too on such a row: 0 − capex would pass the capex off as the whole year's burn,
+    and ocf − 0 would pass operating cash flow off as free cash flow). None when no statement
+    ends on that date, a figure is missing or non-finite, or the result is still exactly 0 (a
+    blank, never "no cash burn") — never another year's figure: a runway pairs one year's cash
+    with that year's burn.
+
+    ``operating_cash_flow`` is the SAME row's ``operatingCashFlow`` (None when absent,
+    non-finite or exactly 0, FMP's blank): the runway divides only an operating burn, never a
+    free-cash-flow deficit that capital spending made (fix round 5, 2026-12-10).
+    """
+    if not (isinstance(period_end, str) and len(period_end) >= 10):
+        return None
+    for row in cashflow_annual:
+        day = row.get("date")
+        if not (isinstance(day, str) and day[:10] == period_end[:10]):
+            continue
+        fcf = _statement_number(row, "freeCashFlow")
+        ocf = _statement_number(row, "operatingCashFlow")
+        if ocf == 0:
+            ocf = None                      # FMP's blank, never "no operating cash flow"
+        if fcf is None or fcf == 0:
+            capex = _statement_number(row, "capitalExpenditure")
+            if ocf is None or capex is None or capex == 0:
+                return None
+            fcf = ocf - abs(capex)
+        if fcf == 0:
+            return None
+        return {"free_cash_flow": fcf, "operating_cash_flow": ocf, "period_end": day[:10],
+                "reported_currency": _currency_code(row.get("reportedCurrency"))}
+    return None
+
+
 def _balance_sheet_totals(balance_annual: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """The newest annual balance sheet's debt and cash totals, or None when there is none.
 
@@ -1937,8 +1979,9 @@ class StockOverviewService:
              "short_interest_settlement_date", "degraded": [slice, ...]}
 
         * ``degraded`` names the fundamentals slices that came back empty for a company that
-          always has them ("profile", "key_metrics", "quarterly_income", "balance_sheet") — the
-          caller says "did not load", never "none reported". Empty for a fund.
+          always has them ("profile", "key_metrics", "quarterly_income", "balance_sheet",
+          "annual_cash_flow") — the caller says "did not load", never "none reported". Empty
+          for a fund. A reader acts only on the names it knows (an unknown one is ignored).
 
         * ``rows`` holds only real values. A placeholder the screen prints for "unknown"
           ('—', 'N/A', empty) goes to ``unavailable`` — never a value a model could quote.
@@ -1959,6 +2002,12 @@ class StockOverviewService:
         * ``balance_sheet`` is the newest annual balance sheet's totals (total debt, cash and
           short-term investments, net debt) with its period end; a missing or non-finite
           figure is omitted, never 0.
+        * ``annual_free_cash_flow`` is that same fiscal year's free and operating cash flow
+          (`_annual_free_cash_flow`, None when that year's statement is not in the bundle),
+          ``fcf_not_meaningful`` the growth section's FCF gate ("fcf_growth" in
+          `score_excluded_rows`; None without an industry) and ``financial_services`` the
+          profile's sector test (None without a profile or a sector) — the financials tool's
+          cash runway.
 
         Raises only what the fundamentals read raises (it folds upstream failures itself);
         the caller degrades that one block.
@@ -2042,6 +2091,11 @@ class StockOverviewService:
                 degraded.append("quarterly_income")
             if not balance_annual:
                 degraded.append("balance_sheet")
+            # Not an essential leg: a failed fetch is cached as [] for up to 24 h. Named so the
+            # cash runway says "did not load", never "not in Caydex's data" (2026-12-10). Every
+            # reader intersects this list with the names it knows (`chat_financials_tool`).
+            if not _rows_of("cashflow_annual"):
+                degraded.append("annual_cash_flow")
         if degraded:
             logger.info("key facts for %s served with empty slices: %s", sym, ", ".join(degraded))
         statement_currency = (
@@ -2054,6 +2108,30 @@ class StockOverviewService:
             profile, quote, _rows_of("income_quarterly"), income_annual)
         settlement = short_interest.get("settlement_date")
         name = profile.get("companyName")
+        from app.services.financials_metric_gate import (
+            is_financial_services_sector,
+            resolve_payment_network,
+            score_excluded_rows,
+            trailing_interest_row,
+        )
+
+        balance_sheet = _balance_sheet_totals(balance_annual)
+        industry = profile.get("industry")
+        industry = industry.strip() if isinstance(industry, str) and industry.strip() else None
+        # The growth section's FCF gate (`GrowthService._build_growth`), the same call on the
+        # same inputs — the profile's industry and the trailing four quarters already in this
+        # bundle (no new call) — so the runway is "not meaningful" exactly where that section
+        # withholds free cash flow: banks, insurers, lenders and the listed brokers, never a
+        # bitcoin miner, crypto treasury, trading venue or asset manager (owner 2026-11-05).
+        # None = no industry to test (fix round 5, 2026-12-10).
+        fcf_not_meaningful = (
+            "fcf_growth" in score_excluded_rows(
+                industry,
+                network=resolve_payment_network(
+                    sym, industry, trailing_interest_row(_rows_of("income_quarterly")),
+                    source="key_facts_runway"),
+                ticker=sym)
+            if industry is not None else None)
         out: Dict[str, Any] = {
             "ticker": sym,
             "company_name": name.strip()[:120] if isinstance(name, str) and name.strip() else None,
@@ -2064,7 +2142,18 @@ class StockOverviewService:
             "price_currency": trading_currency,
             "pe_basis": pe_basis(trading_currency, eps_currency),
             "is_fund": profile_is_fund(profile),
-            "balance_sheet": _balance_sheet_totals(balance_annual),
+            "balance_sheet": balance_sheet,
+            # The cash-runway inputs (2026-12-10): that same year's free and operating cash flow,
+            # the growth section's FCF gate (above), and whether the company is in Financial
+            # Services (None = no profile, or no sector, to tell) for a profile with no industry.
+            "annual_free_cash_flow": _annual_free_cash_flow(
+                _rows_of("cashflow_annual"),
+                balance_sheet.get("period_end") if isinstance(balance_sheet, dict) else None),
+            "fcf_not_meaningful": fcf_not_meaningful,
+            "financial_services": (
+                is_financial_services_sector(profile.get("sector"))
+                if isinstance(profile.get("sector"), str) and profile.get("sector").strip()
+                else None),
             "short_interest_settlement_date": (
                 settlement[:10] if isinstance(settlement, str) and settlement.strip() else None),
             "degraded": degraded,

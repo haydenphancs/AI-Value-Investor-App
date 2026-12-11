@@ -1918,9 +1918,51 @@ async def test_a_fiscal_year_older_than_the_annual_rows_lists_that_years_quarter
 @pytest.mark.asyncio
 async def test_a_future_or_unreported_period_is_never_estimated(monkeypatch, period, expected):
     _install(monkeypatch, {"growth": _deep_growth()})
+    # Answer first (2026-12-10, hardened): the note is a TOOL RESULT that also reaches deep dives
+    # (never estimate) and rollback builds, so with the switch on it is NEUTRAL — never a figure
+    # as the period's REPORTED result, a pointer to the analysts' estimates, and never a licence
+    # to estimate ("scenario range"): the system prompt's ANSWER FIRST rule licenses that.
+    monkeypatch.setattr(settings, "CHAT_ANSWER_FIRST_ENABLED", True)
     g = (await _run_period("growth", period))["growth"]
-    assert expected in g["not_in_data"] and "never estimate" in g["not_in_data"].lower()
+    note = g["not_in_data"]
+    assert expected in note
+    if "not in Caydex's data yet" in note:
+        # Fix round 2: never weaker than HEAD's "never estimate it" — "never estimate it as a
+        # reported figure" implied other estimates were fine, which weakened deep dives.
+        # Fix round 5: the period has ENDED, so a cited web result may hold its reported figure
+        # — the note never forbids that one ("never present any figure" did).
+        assert note == (f"{expected}. It may not have been reported yet - never estimate it; "
+                        "only a cited web result can give its reported figure.")
+        assert "as a reported figure" not in note
+        assert "present any figure" not in note
+    else:
+        # A future or unended period: no reported result can exist, from any source.
+        assert "Never present any figure as" in note and "reported result" in note
+        assert "analysts' estimate" in note
+    for licence in ("scenario", "trend", "labelled as an estimate", "Never estimate or forecast it",
+                    "never estimate it."):
+        assert licence not in note, licence
     assert "revenue" not in g
+    # Switch off (rollback) → the pre-change text, byte for byte (HEAD before 2026-12-10).
+    pre = {
+        "FY2030": ("FY2030 is in the future: the latest reported period in Caydex's data is "
+                   "FY2025. Never estimate or forecast it."),
+        "Q2 2031": ("Q2 FY2031 is in the future: the latest reported period in Caydex's data is "
+                    "Q4 FY2025. Never estimate or forecast it."),
+        "Q1 FY2027": ("Q1 FY2027 has most likely not ended yet (around December 2026): the latest "
+                      "reported period in Caydex's data is Q4 FY2025. Never estimate it."),
+        "FY2027": ("FY2027 has most likely not ended yet (around September 2027): the latest "
+                   "reported period in Caydex's data is FY2025. Never estimate it."),
+        "Q4 2026": ("Q4 FY2026 is not in Caydex's data yet: the latest reported period is Q4 "
+                    "FY2025. It may not have been reported yet - never estimate it."),
+        "FY2026": ("FY2026 is not in Caydex's data yet: the latest reported period is FY2025. It "
+                   "may not have been reported yet - never estimate it."),
+    }
+    for off in (False, None, "true", 1):
+        monkeypatch.setattr(settings, "CHAT_ANSWER_FIRST_ENABLED", off)
+        g_off = (await _run_period("growth", period))["growth"]
+        assert g_off["not_in_data"] == pre[period], off
+        assert "revenue" not in g_off
 
 
 @pytest.mark.asyncio
@@ -2222,8 +2264,11 @@ async def test_a_series_that_ends_is_never_called_not_reported_yet(monkeypatch, 
                             + [_g(_ql(2020, 1), 5e9), _g(_ql(2020, 2), 5e9)])
     kf = _kf(balance_sheet=None if sheet is None else {**_kf()["balance_sheet"], **sheet})
     _install(monkeypatch, {"key_facts": kf, "growth": growth})
-    g = (await _run_period("growth", period, "OLD"))["growth"]
-    assert expected in g["not_in_data"] and "never estimate" in g["not_in_data"]
+    # Both sides of the answer-first switch (2026-12-10): "never estimate" holds on each.
+    for on in (True, False):
+        monkeypatch.setattr(settings, "CHAT_ANSWER_FIRST_ENABLED", on)
+        g = (await _run_period("growth", period, "OLD"))["growth"]
+        assert expected in g["not_in_data"] and "never estimate" in g["not_in_data"], on
 
 
 # ── operating cash flow and capital expenditure (2026-11-14) ──────────────────────

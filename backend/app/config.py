@@ -951,8 +951,10 @@ class Settings(BaseSettings):
     # supply). False withdraws BOTH tools from every chat at once — the declarations, the handler
     # maps and the prompt's capability block all filter through `chat_tools.tools_for_asset_type`
     # — and the WHAT YOU KNOW rule drops its company-reported tier, "current executives"
-    # included (`ChatService._knowledge_rule`), back to the 2026-09-16 text. Read per turn;
-    # flipping it needs a Railway variable change and a restart.
+    # included (`ChatService._knowledge_rule`), back to the 2026-09-16 text — with
+    # CHAT_ANSWER_FIRST_ENABLED also off (with it on, the background tier is its answer-first
+    # wording, and ANSWER FIRST carries the no-memory-figures ban). Read per turn; flipping it
+    # needs a Railway variable change and a restart.
     CHAT_DATA_TOOLS_ENABLED: bool = True
     # Wall-clock budget for the NON-STREAMING chat door (`POST /messages`, the client's
     # stream-failure fallback). It sends nothing until the answer is complete and iOS gives
@@ -991,6 +993,26 @@ class Settings(BaseSettings):
     # already open simply loses or regains the voice. The iOS chip's mode label is
     # independent of it (the app shows the label whatever the backend renders).
     CHAT_REPORT_VOICE_ENABLED: bool = True
+    # Cay AI ANSWERS FIRST (owner, 2026-12-10: "Cay AI should able to answer things outside of
+    # the scope … it should not have just answers like because ground truth doesn't have the
+    # answer so i can't answer"). On, the chat system instruction carries `ANSWER FIRST`: the
+    # first sentence answers; a how-likely / how-much / what-if question gets a labelled estimate
+    # built from Caydex's data and a named method or study; a missing input is one clause AFTER
+    # the answer; remembered company figures, future prices/returns/levels and their odds,
+    # cheap/expensive verdicts and credit ratings for a named company stay banned. The automatic
+    # web tier searches any gap Caydex's tools cannot settle (caps unchanged). Ships ON; this is
+    # the ROLLBACK switch: set it to exactly `false` (a malformed value fails the boot, and
+    # Railway keeps the previous deployment) and every chat system instruction returns to its
+    # 2026-12-09 text byte for byte (`tests/test_chat_answer_first_policy.py`). Deep dives are
+    # unchanged either way. Read per turn; a Railway variable change and a restart.
+    CHAT_ANSWER_FIRST_ENABLED: bool = True
+    # With ANSWER FIRST on: may Cay AI give a probability for a NAMED company ("a 15-30% chance
+    # Joby needs new funding within a year")? On (the owner's choice, 2026-12-10, "option 1"),
+    # yes, labelled as an estimate with its basis. Off, a how-likely question about a named
+    # company gets the historical rate for companies with a similar profile and this company's
+    # own evidence, with no company-specific probability. It exists because counsel's review of
+    # AI chat answers (documents/OWNER_TASKS.md) is still open: off is the narrower posture.
+    CHAT_ISSUER_ESTIMATES_ENABLED: bool = True
 
     # How many specialist lenses a cross-domain ("synthesize") turn may run in parallel.
     # This is the single most expensive path in chat and the only one that is not

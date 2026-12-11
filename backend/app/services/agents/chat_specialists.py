@@ -108,20 +108,69 @@ SPECIALIST_KEYS: Tuple[str, ...] = (
 )
 
 
+def _answer_first_enabled() -> bool:
+    from app.config import settings
+    return settings.CHAT_ANSWER_FIRST_ENABLED is True
+
+
 def get_specialist(key: str) -> ChatSpecialist:
     """Return the specialist for ``key`` (case-insensitive); unknown → the general agent."""
     return _SPECIALISTS.get((key or "").strip().lower(), _GENERAL)
 
 
-def apply_specialist(system_instruction: str, key: str) -> str:
+# Answer first (2026-12-10): "is it cheap or expensive?" asked for the one verdict ANSWER FIRST
+# bans (MAR/ESMA read a cheap / undervalued call on a named stock as a recommendation); the lens
+# now asks what the price implies. Appended LAST, so it must not contradict the base prompt.
+# `CHAT_ANSWER_FIRST_ENABLED` off (or a deep dive) keeps the registry text.
+_VALUATION_FOCUS_ANSWER_FIRST = _SPECIALISTS["valuation"].focus.replace(
+    "LENS: Answer through a VALUATION lens — is it cheap or expensive, and why? Anchor on "
+    "P/E and the other multiples in your data (earnings yield and any others it gives, each "
+    "with its period and basis), and what the multiple implies about expectations.",
+    "LENS: Answer through a VALUATION lens — what the multiples imply about the expectations "
+    "priced in, and why. Anchor on P/E and the other multiples in your data (earnings yield "
+    "and any others it gives, each with its period and basis).",
+).replace(
+    # Review 2026-12-10: the unconditional "say Caydex has no analyst ratings" put an unprompted
+    # deflection into every valuation answer. Only when they were asked for, and after the answer.
+    "if no analyst tool is offered, say Caydex has no analyst ratings or price targets rather "
+    "than recalling them;",
+    "if analyst ratings or price targets are asked for and no analyst tool is offered, say in "
+    "one short clause after the answer that Caydex has none, never recalling them;",
+)
+assert _VALUATION_FOCUS_ANSWER_FIRST.count("one short clause after the answer") == 1
+assert "is it cheap or expensive" not in _VALUATION_FOCUS_ANSWER_FIRST
+
+# The ANSWER FIRST recap (`ChatService._ANSWER_FIRST_RECAP`) is the build's closing reminder; a
+# lens or the live-quote line added after the build goes BEFORE it, so the recap stays the last
+# instruction the model reads (review 2026-12-10). Without a recap (switch off, a deep dive) the
+# block is appended exactly as before.
+ANSWER_FIRST_RECAP_MARK = "\nRECAP (ANSWER FIRST"
+
+
+def insert_before_recap(system_instruction: str, block: str) -> str:
+    """`system_instruction + block`, except that `block` goes in front of the ANSWER FIRST recap
+    when the instruction ENDS with it. Only the last line counts: the same words inside the
+    untrusted client context (a rollback build or a deep dive carries no recap) must never pull a
+    trusted block into the fence (review 2026-12-10)."""
+    i = system_instruction.rfind(ANSWER_FIRST_RECAP_MARK)
+    if i < 0 or "\n" in system_instruction[i + 1:]:
+        return f"{system_instruction}{block}"
+    return f"{system_instruction[:i]}{block}{system_instruction[i:]}"
+
+
+def apply_specialist(system_instruction: str, key: str, *, is_deep_dive: bool = False) -> str:
     """Append the specialist's focus lens to the base system instruction. General → unchanged.
     Includes a guard so the model answers WITH the emphasis without narrating it (no "lens"/"as a
-    valuation specialist" meta-phrasing leaking into the user-facing answer)."""
-    focus = get_specialist(key).focus
+    valuation specialist" meta-phrasing leaking into the user-facing answer). The valuation lens
+    takes its answer-first wording while `CHAT_ANSWER_FIRST_ENABLED` is on, never on a deep dive."""
+    spec = get_specialist(key)
+    focus = spec.focus
+    if spec.key == "valuation" and not is_deep_dive and _answer_first_enabled():
+        focus = _VALUATION_FOCUS_ANSWER_FIRST
     if not focus:
         return system_instruction
-    return (
-        f"{system_instruction}\n\n{focus}\n"
+    return insert_before_recap(system_instruction, (
+        f"\n\n{focus}\n"
         "Answer WITH this emphasis, but never mention it — do not use the words 'lens', "
         "'perspective', or 'specialist', and don't say 'as a … analyst'. Just answer."
-    )
+    ))

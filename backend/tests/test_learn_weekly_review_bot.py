@@ -1556,3 +1556,66 @@ def test_a_photo_telegram_refuses_never_blocks_the_bundle(fake, tg, configured, 
     assert out["bundles"] == 1 and piece_row(fake, p["id"])["status"] == c.IN_REVIEW
     assert "sendAudio" in tg.methods()
     assert any("cover art not sent as a photo" in r.getMessage() for r in caplog.records)
+
+
+# ── the topic card: tap line, fallback score, covered companies (W50 2026-12-10) ─────────────
+
+
+def _card_cand(**kw: Any) -> Dict[str, Any]:
+    base = {"kind": "theme", "key": "powering-machine", "label": "Energy Infrastructure",
+            "category": "blueprints", "score": 4.25, "reason": "ranked", "tickers": ["OKLO", "TLN", "POWL"],
+            "subjects": [{"name": "Dominion Energy, Inc.", "cik": "0000715957", "ticker": "D"},
+                         {"name": "BWX Technologies, Inc.", "cik": "0001486957", "ticker": "BWXT"},
+                         {"name": "NextEra Energy, Inc.", "cik": "0000753308", "ticker": "NEE"}],
+            "peg_facts": []}
+    base.update(kw)
+    return base
+
+
+def _card(cands: List[Dict[str, Any]]) -> str:
+    piece = {"kind": "deep_dive", "period_key": KEY, "scheduled_publish_at": None}
+    return review.topic_card_text(piece, {"version": 1, "chosen_index": None, "candidates": cands})
+
+
+@pytest.mark.parametrize("n, tap, never", [
+    (1, "Only 1 topic qualified this week. Tap 1 to use it.", ("Tap 1, 2 or 3", "Tap 1 or 2")),
+    (2, "Tap 1 or 2.", ("Tap 1, 2 or 3", "Only 1 topic")),
+    (3, "Tap 1, 2 or 3.", ("Tap 1 or 2.", "Only 1 topic")),
+])
+def test_the_tap_line_names_only_the_candidates_offered(n, tap, never):
+    text = _card([_card_cand(key=f"k{i}") for i in range(n)])
+    assert tap in text
+    assert "→ #1 is used." in text            # KEY parses, so the auto-pick time is always shown
+    for bad in never:
+        assert bad not in text
+
+
+def test_a_quiet_week_fallback_reads_not_ranked_never_score_zero():
+    text = _card([_card_cand(score=0.0, reason="quiet_week_fallback")])
+    assert "not ranked (quiet-week fallback)" in text
+    assert "score 0.00" not in text and "score" not in text
+
+
+def test_a_ranked_candidate_keeps_its_score():
+    text = _card([_card_cand(score=4.25)])
+    assert " · score 4.25" in text and "not ranked" not in text
+
+
+def test_the_card_names_the_covered_subjects_not_the_scored_members():
+    text = _card([_card_cand()])
+    assert "D, BWXT, NEE" in text
+    assert "OKLO" not in text
+
+
+@pytest.mark.parametrize("subjects, expected", [
+    (None, "OKLO, TLN, POWL"),
+    ([], "OKLO, TLN, POWL"),
+    ("D", "OKLO, TLN, POWL"),                                       # not a list
+    ([1, None, {"ticker": 7}], "OKLO, TLN, POWL"),                  # nothing readable
+    ([{"ticker": "  "}, {"name": "Acme Holdings"}], "Acme Holdings"),  # name when no ticker
+    ([{"ticker": "D"}, "junk", {"ticker": "NEE"}], "D, NEE"),
+    ([{"ticker": f"T{i}"} for i in range(9)], "T0, T1, T2, T3, T4, T5"),
+])
+def test_subject_line_degrades_to_the_scored_tickers(subjects, expected):
+    line = [ln for ln in _card([_card_cand(subjects=subjects)]).splitlines() if ln.startswith("   ")][0]
+    assert line.strip().startswith(expected)

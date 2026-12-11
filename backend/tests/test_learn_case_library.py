@@ -363,12 +363,20 @@ def test_no_real_case_echo_tag_can_file_a_live_company_under_value_traps():
 
 def test_every_real_company_primer_names_one_sec_filer_on_a_theme():
     """A company primer is what lets a single-company Deep Dive run (`company_primer_ciks`), so
-    each names exactly one SEC filer and sits on a theme, and no filer has two primers."""
+    each names exactly one SEC filer, and no filer has two primers. A primer MAY sit on no theme
+    (2026-12-10: AMZN, GOOGL, META, ADBE are on no Emerging Frontiers basket): the single-company
+    path matches by CIK alone (`primed_tickers`, `single_company_problem`, `build._library_entries`),
+    and such a primer adds to no theme's `primer_count`. Any theme it names must be a real slug."""
     library = cl.parse_library(_real(), source="real")
     primers = library.usable_entries(kinds=(cl.KIND_COMPANY,))
     assert primers
+    known = _theme_slugs()
+    themed = 0
     for e in primers:
         assert len(e.companies) == 1, e.id
         assert e.companies[0].cik and e.companies[0].ticker, e.id
-        assert e.themes, e.id
+        themed += bool(e.themes)
+        for slug in e.themes:
+            assert slug in known, (e.id, slug)
+    assert themed >= 12                    # the themed primers that make themes eligible stay themed
     assert len(library.company_primer_ciks()) == len(primers)

@@ -134,16 +134,22 @@ logger = logging.getLogger("marketing.cards")
 # ── geometry ─────────────────────────────────────────────────────────────────
 
 WIDTH, HEIGHT = captions.PLAY_RES     # 1080 × 1920, the caption file's PlayRes
-#: Card text lives in these rows: below the platforms' top chrome ("Following | For You"),
-#: above the caption band.
-TEXT_ZONE_Y: Tuple[int, int] = (160, 1120)
-#: …and these columns: the captions' own safe width (920), centred.
-SAFE_X: Tuple[int, int] = ((WIDTH - captions.SAFE_WIDTH) // 2, (WIDTH + captions.SAFE_WIDTH) // 2)
+#: news-v30 (owner 2026-12-10, "Clear what covers it"): what the platforms draw OVER a video, measured on the owner's
+#: Facebook Reels screenshot and checked against TikTok / Reels / Shorts guidance — the back / search / "…" icons end
+#: by y ≈ 220 (TOP_CLEAR: nothing of ours above it but the gradient), the like / comment / share / save rail covers
+#: x ≥ ~900 from y ≈ 1190 down (RAIL: nothing of ours inside it; TikTok's and YouTube's rails start higher, so the
+#: box starts at y 900), and the account name / caption from y ≈ 1660 (SAFE_BOTTOM).
+TOP_CLEAR = 270
+RAIL: Tuple[int, int, int, int] = (900, 900, WIDTH, HEIGHT)
+#: Card text lives in these rows: below the brand row (itself under TOP_CLEAR), above the caption band.
+TEXT_ZONE_Y: Tuple[int, int] = (TOP_CLEAR + 30, 1250)
+#: …and these columns: the captions' own column (x 80-880), 20 px left of RAIL (the push-in's 3 % zoom reaches 892).
+SAFE_X: Tuple[int, int] = captions.SAFE_X
 #: Rows a burned caption can ink, half-open [top, bottom). libass sizes the face so that
 #: usWinAscent+usWinDescent = Fontsize, so a \\an5 line centred on POS spans ±FONT_SIZE/2, plus
 #: its OUTLINE (the style has no shadow and WrapStyle 2 never wraps), plus a 16 px margin:
-#: 1240 ± (48 + 6 + 16) = (1170, 1310). Measured through ffmpeg/libass on "ÅÉÎ gjpqy Quality|":
-#: rows 1184-1293 (tests/test_marketing_cards.py burns one and checks the band covers it).
+#: 1360 ± (48 + 6 + 16) = (1290, 1430) (news-v30; was 1240 → (1170, 1310), measured through ffmpeg/libass on
+#: "ÅÉÎ gjpqy Quality|": rows 1184-1293 — tests/test_marketing_cards.py burns one and checks the band covers it).
 _CAPTION_MARGIN = 16
 _CAPTION_HALF = captions.FONT_SIZE // 2 + captions.OUTLINE + _CAPTION_MARGIN
 CAPTION_BAND_Y: Tuple[int, int] = (captions.POS[1] - _CAPTION_HALF, captions.POS[1] + _CAPTION_HALF)
@@ -221,14 +227,21 @@ VIDEO_FEATURE_SERIES_BADGE = "series_badge"
 #: `mm_animated` (a Money Map video only: the read-back's `mm_anim` block — the build-up animated over its own
 #: narration; any failure renders today's build-up video and declares why). A template feature, never a lesson's.
 VIDEO_FEATURE_MM_ANIMATED = "mm_animated"
+#: 2026-12-10 (owner: "Faceless walker (Recommended)") — one more, drawn only by a worker that declares `safe_zone_v1`
+#: (main.py): `walker` (walker.py — the half-size faceless Clerk walking under the captions; never on the animated Money
+#: Map). Draws no string.
+VIDEO_FEATURE_WALKER = "walker"
 VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN,
                                    VIDEO_FEATURE_BUILD_UP, VIDEO_FEATURE_SHORT_END, VIDEO_FEATURE_ENTRANCE,
-                                   VIDEO_FEATURE_SFX, VIDEO_FEATURE_SERIES_BADGE, VIDEO_FEATURE_MM_ANIMATED)
+                                   VIDEO_FEATURE_SFX, VIDEO_FEATURE_SERIES_BADGE, VIDEO_FEATURE_MM_ANIMATED,
+                                   VIDEO_FEATURE_WALKER)
 LESSON_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_SHORT_END,
-                                          VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX, VIDEO_FEATURE_SERIES_BADGE)
+                                          VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX, VIDEO_FEATURE_SERIES_BADGE,
+                                          VIDEO_FEATURE_WALKER)
 TEMPLATE_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_BUILD_UP,
                                             VIDEO_FEATURE_SHORT_END, VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX,
-                                            VIDEO_FEATURE_SERIES_BADGE, VIDEO_FEATURE_MM_ANIMATED)
+                                            VIDEO_FEATURE_SERIES_BADGE, VIDEO_FEATURE_MM_ANIMATED,
+                                            VIDEO_FEATURE_WALKER)
 #: Mirror of app.schemas.marketing.VIDEO_V6_FEATURES (pinned equal): what only a `video_v6` worker draws.
 VIDEO_V6_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_MM_ANIMATED,)
 #: 2026-12-06 — mirrors of app.services.marketing.money_map_anim.APP_BEAT_TEXT / APP_SAMPLE_VALUES (pinned equal): the
@@ -291,14 +304,18 @@ SERIES_BADGE_LESSON_IDS: Tuple[str, ...] = ("myth_vs_fact",)
 BUILD_UP_LIST_SERIES: Tuple[str, ...] = ("thirteen_f", "thirteen_f_spotlight")
 BUILD_UP_BARS_SERIES: Tuple[str, ...] = ("money_map",)
 BUILD_UP_ROSTER_SERIES: Tuple[str, ...] = ("congress_count", "ceo_buys", "insider_buys", "insider_spotlight")
-BUILD_UP_SERIES: Tuple[str, ...] = BUILD_UP_LIST_SERIES + BUILD_UP_BARS_SERIES + BUILD_UP_ROSTER_SERIES
+#: news-v30 (owner 2026-12-10): the theme build-up (mirror of app.schemas.marketing.BUILD_UP_THEME_SERIES).
+BUILD_UP_THEME_SERIES: Tuple[str, ...] = ("theme_explainer",)
+BUILD_UP_SERIES: Tuple[str, ...] = (BUILD_UP_LIST_SERIES + BUILD_UP_BARS_SERIES + BUILD_UP_ROSTER_SERIES
+                                    + BUILD_UP_THEME_SERIES)
 MONEY_MAP_BUILD_UP_ROWS: Tuple[int, ...] = (1, 2, 3)
 BUILD_UP_FALLBACK_REASONS: Tuple[str, ...] = ("missing_glyphs", "no_fit")
-BUILD_UP_MAX_ROWS = 3
+#: news-v30 (owner 2026-12-10): a 13F and a Congress build-up reveal up to five rows (the safe_zone_v1 covers).
+BUILD_UP_MAX_ROWS = 5
 BUILD_UP_MAX_LINES = BUILD_UP_MAX_ROWS + 1
 BUILD_UP_MAX_ROWS_BY_SERIES: Dict[str, int] = {
-    "thirteen_f": BUILD_UP_MAX_ROWS, "thirteen_f_spotlight": BUILD_UP_MAX_ROWS, "congress_count": 3,
-    "ceo_buys": 5, "insider_buys": 5, "insider_spotlight": 5}
+    "thirteen_f": BUILD_UP_MAX_ROWS, "thirteen_f_spotlight": BUILD_UP_MAX_ROWS, "congress_count": 5,
+    "ceo_buys": 5, "insider_buys": 5, "insider_spotlight": 5, "theme_explainer": 6}
 BUILD_UP_BLOCK_KEYS: Tuple[str, ...] = ("hook", "video_script", "rows")
 #: news-v26 — mirror of post_copy.END_CARD_KEYS (pinned equal): the frozen end-card block's keys, and the longest store
 #: line this worker speaks (the web's are 33 and 34 characters; anything longer is not the code-owned line).
@@ -335,7 +352,7 @@ END_VOICE_MAX_CHARS = 64
 #: v10 (2026-12-08, news-v29): the ROSTER build-up's `frame` cards — a Congress Count / Form 4 cover laid out ONCE, frame
 #: k its rows 1..k (the placers record each row's marks; marks draw nothing). Every card and picture that draws none
 #: keeps its v9 bytes.
-CARD_RENDER_VERSION = "cards/v10"
+CARD_RENDER_VERSION = "cards/v11"
 
 #: news-v26 adds `frame` (one step of a 13F build-up: the cover with its first rows) and `end` (the short end card).
 KINDS: Tuple[str, ...] = ("brand", "text", "stat", "disclaimer", "opening", "hook", "data", "frame", "end")
@@ -476,6 +493,9 @@ OPENING_LIST_KEYS: Tuple[Tuple[str, ...], Tuple[str, ...]] = (("rows",), ("headi
                                                                          "heads", "unit", "note"))
 #: Owner decisions 2026-11-20: five — the Form 4 lists' compact all-rows cover (insider_multi5_cover_alt_all5.jpg).
 MAX_OPENING_ROWS = 5
+#: news-v30 mirror of template_onscreen.MAX_THEME_COVER_ROWS / MAX_OPENING_LIST_ROWS: the most rows a list cover holds.
+MAX_THEME_COVER_ROWS = 6
+MAX_OPENING_LIST_ROWS = MAX_THEME_COVER_ROWS
 #: A `feature` fact row (2026-11-15): template_onscreen.FACT_KEYS, pinned equal.
 FACT_KEYS: Tuple[Tuple[str, ...], Tuple[str, ...]] = (("label", "value"), ())
 #: Drop 2b: a pair's sides (the investee may have no logo key — a wordmark plate of its name) and a
@@ -519,11 +539,13 @@ STAT_BODY_STYLE = _Style(44, 30, 1.3)           # its body (INK2)
 DISCLAIMER_STYLE = _Style(46, 28, 1.3)          # the end card's disclaimer text (SUB)
 CTA_STYLE = _Style(60, 40, 1.2)                 # "caydexinvest.com" (GOLD)
 #: "Search Caydex on the App Store" (GOLD): 885 px at 56 px — ONE line in the 920 px column at every step.
-STORE_CTA_STYLE = _Style(56, 40, 1.2)
+#: news-v30 (safe zone, owner 2026-12-10): 793 px at 50 px under BASIC — ONE line in the 800 px column at every step.
+STORE_CTA_STYLE = _Style(50, 40, 1.2)
 #: news-v26 (owner 2026-12-03): "Download Caydex on the App Store" (GOLD) on the disclaimer card — wider than CTA (965
 #: px at 56 px would leave "Store" alone on a second line), so its own sizes: 896 px at 52 px under BASIC, 894 under
 #: RAQM — ONE line in the 920 px column at every step (CTA's card keeps STORE_CTA_STYLE and its bytes).
-DOWNLOAD_CTA_STYLE = _Style(52, 40, 1.2)
+#: news-v30: 795 px at 46 px under BASIC (RAQM measured narrower) — ONE line in the 800 px column.
+DOWNLOAD_CTA_STYLE = _Style(46, 40, 1.2)
 #: The SHORT END CARD (news-v26, kind `end` — owner 2026-11-28: "keep it simple … use only "educational,...... not
 #: investment advice" sentence and date … and move this sentence below", and "add a download icon"): the store CTA in
 #: GOLD on ONE line (never wrapped: the icon belongs to it — "Search Caydex on the App Store" is 790 px at 50 px) with
@@ -531,12 +553,14 @@ DOWNLOAD_CTA_STYLE = _Style(52, 40, 1.2)
 #: + 790 = 878 ≤ 920 at step 0), the row centred in the content area; then, BELOW the burned captions, the one sentence
 #: (SUB, ≤ 2 balanced lines — 851 px on one line at 28 px) and the date alone (GREY), the date's foot on the frame's
 #: footer line. The legacy CTA ("caydexinvest.com": prelaunch, nothing to download) keeps CTA_STYLE and draws no icon.
-END_CTA_STYLE = _Style(50, 32, 1.2)
+#: news-v30 (safe zone): the row is 63 + 16 + 711 = 790 px at 45 px under BASIC — inside the 800 px column.
+END_CTA_STYLE = _Style(45, 32, 1.2)
 #: news-v26 (owner 2026-12-03): "Download Caydex on the App Store" beside the icon — at END_CTA_STYLE's 50 px its row
 #: would be 956 px; at 47 px it is 66 + 17 + 812 = 895 px under BASIC (891 under RAQM) ≤ 920, about the width of the
 #: "Search …" row (881 px), ONE line at every step. The icon keeps END_ICON_RATIO / END_ICON_GAP_RATIO of the CTA's
 #: size; the "Search …" end card keeps END_CTA_STYLE and its bytes.
-END_DOWNLOAD_CTA_STYLE = _Style(47, 32, 1.2)
+#: news-v30 (safe zone): 59 + 15 + 722 = 796 px at 42 px under BASIC — inside the 800 px column.
+END_DOWNLOAD_CTA_STYLE = _Style(42, 32, 1.2)
 END_ICON_RATIO = 1.4
 END_ICON_GAP_RATIO = 0.36
 END_NOTE_STYLE = _Style(28, 22, 1.3)
@@ -582,7 +606,9 @@ ART_LABEL_PAD_X, ART_LABEL_PAD_Y = 16, 10
 ART_LABEL_BASE_UP = 10
 #: The lesson hook card (Batch 2; news-v23 look): the accepted hook alone, big, two-tone, centred in the content
 #: zone. 14 words of 8-15 letters (writer_prompts.HOOK_MAX_WORDS) fit before the floor.
-HOOK_STYLE = _Style(92, 56, 1.08)
+#: news-v30 (safe zone, owner 2026-12-10): 86 px (was 92) — the widest word of every real hook ("MANUFACTURING", 782 px)
+#: still sits on one line in the 784 px column at step 0.
+HOOK_STYLE = _Style(86, 56, 1.08)
 #: A logo plate: corner radius and inner padding as fractions of its shorter side; the padding
 #: keeps the logo clear of the rounded corners (it exceeds radius × (1 − 1/√2)).
 PLATE_RADIUS_RATIO = 0.14
@@ -1198,7 +1224,7 @@ def build_up_problem_for(series: Any, block: Any, opening_card: Any, image_spec:
     never raises."""
     if series in BUILD_UP_LIST_SERIES:
         return build_up_problem(block, opening_card)
-    if series in BUILD_UP_ROSTER_SERIES:
+    if series in BUILD_UP_ROSTER_SERIES or series in BUILD_UP_THEME_SERIES:
         return build_up_problem(block, opening_card, max_rows=BUILD_UP_MAX_ROWS_BY_SERIES[series])
     if series in BUILD_UP_BARS_SERIES:
         return money_map_build_up_problem(block, image_spec)

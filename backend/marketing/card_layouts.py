@@ -194,16 +194,19 @@ def _opening(page: look.Page, spec: CardSpec, top: int, bottom: int) -> None:
     gap = 16
     group_w = n * 2 * ring + (n - 1) * gap
     cy = top + 6 + ring
+    # news-v30 (owner 2026-12-10): the plate sits above the platforms' button rail, so it keeps the brand row's right
+    # edge (look.VIDEO_FRAME.right, the column's text edge before news-v30) and the headline beside it sets as before
+    hx1 = max(tx1, page.frame.right)
     for i, art in enumerate(spec.logos):
-        cx = tx1 - group_w + ring + i * (2 * ring + gap)
+        cx = hx1 - group_w + ring + i * (2 * ring + gap)
         page.disc(cx, cy, r, art, ring=True)
     plate_bottom = cy + ring
-    group_x0 = tx1 - group_w
+    group_x0 = hx1 - group_w
     if _present(spec.label):
         cs = page.px(cards.OPENING_CHIP_STYLE)
         cw, ch = look.chip_size(page, spec.label, cs)
-        mid = tx1 - group_w / 2
-        px0 = max(tx0, min(mid - cw / 2, tx1 - cw))
+        mid = hx1 - group_w / 2
+        px0 = max(tx0, min(mid - cw / 2, hx1 - cw))
         pill = look.chip(page, "label", spec.label, cs, px0, cy + r - 4, fill=look.GOLD, ink=look.INK)
         plate_bottom = pill[3]
         group_x0 = min(group_x0, pill[0])
@@ -227,9 +230,24 @@ def _opening(page: look.Page, spec: CardSpec, top: int, bottom: int) -> None:
             except _NoFit:
                 page.rollback(mk)
     if y is None:
-        # a long headline (or a chip as wide as the column): under the plate, full width, up to 6 lines
-        y = look.headline(page, "title", spec.title, OPENING_HEADLINE_STYLE, tx0, plate_bottom + _gap(page, 24),
-                          tx1 - tx0, max_lines=8)
+        # a long headline (or a chip as wide as the column): under the plate, full width, up to 6 lines. news-v30: on
+        # a 9:16 card a headline that ends above the platforms' button rail keeps the header edge (hx1, 992) — the
+        # column the server's title bounds were measured on; one that would reach the rail sets in the 80-880 column
+        y = None
+        if hx1 > tx1:
+            mk = page.mark()
+            try:
+                y = look.headline(page, "title", spec.title, OPENING_HEADLINE_STYLE, tx0,
+                                  plate_bottom + _gap(page, 24), hx1 - tx0, max_lines=8)
+            except _NoFit:
+                y = None
+            if y is not None and y > cards.RAIL[1]:
+                y = None
+            if y is None:
+                page.rollback(mk)
+        if y is None:
+            y = look.headline(page, "title", spec.title, OPENING_HEADLINE_STYLE, tx0, plate_bottom + _gap(page, 24),
+                              tx1 - tx0, max_lines=8)
     if _present(spec.figure):
         y = _figure_card(page, spec, x0, x1, y + _gap(page, 40), OPENING_FIGURE_STYLE)
     # the cover's content starts at the top, as the list covers' does (cover_13f_berkshire.jpg) — never centred
@@ -328,7 +346,7 @@ def _end(page: look.Page, spec: CardSpec, top: int, bottom: int) -> None:
                         max_lines=2, balance=True)
     date = page.measure(spec.label, page.px(END_DATE_STYLE), x1 - x0, "date", leading=END_DATE_STYLE.leading,
                         max_lines=1)
-    cx = page.frame.canvas[0] / 2
+    cx = (page.frame.footer_span[0] + page.frame.footer_span[1]) / 2  # the column's centre (news-v30)
     date_top = page.frame.footer_bottom - date.height
     note_top = date_top - _gap(page, cards.END_NOTE_DATE_GAP) - note.height
     if note_top < END_BAND[1]:

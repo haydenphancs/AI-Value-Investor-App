@@ -9219,7 +9219,7 @@ RESTYLE_SPEC.md and the main checkout's gitignored marketing preview output (FIN
   80 px, shrinking only to fit; warm-white cards (radius 26) with ticker chips; real company logos on a white disc, or
   on a dark disc when the logo is made for a dark background; a wordmark only when there is no verified logo. Colours
   carry meaning, each text-safe on the card: GREEN (21, 128, 61) a purchase, an increase, a new holding, a profit, a
-  positive surprise; RED (185, 28, 28) a sale, a decrease, "Closed out", a loss, a negative surprise; GOLD / GOLD_INK
+  positive surprise, and (news-v30, §12.32) a theme row's segment and share; RED (185, 28, 28) a sale, a decrease, "Closed out", a loss, a negative surprise; GOLD / GOLD_INK
   neutral emphasis; earnings' Estimate / Reported cells neutral. Inter Bold only, every text at 22 px or more (logo
   wordmarks aside), nothing truncated or clipped: a text that cannot fit at the floor is a `CardOverflow`, never a
   cut. Fidelity to each mock's own sizes and gaps is pinned (`test_fidelity_*`, `test_fidelity2_*`). Since the
@@ -10010,6 +10010,55 @@ start those" (step-by-step at about 3 s a row).
   scripts/marketing_news_preview.py --fixture --series ceo_buys …`), then turn the switch on in the morning ET. Off
   again = today's videos from the next write. Owner call open, as for the 13F: the platform cover pinned at 0.5 s is
   frame 1 (the title and one row).
+
+### 12.32 Clear of the platforms' buttons; longer covers; green theme shares (news-v30, owner decisions 2026-12-10)
+
+Built 2026-12-10 (no migration; `TEMPLATE_VERSION` news-v30, worker cards/v11 + render/v13 + video …/v5, animated Money
+Map mm-anim/v2, the FIFTEENTH capability `safe_zone_v1`); nothing deployed. The owner's Facebook Reels screenshot showed
+the back / search icons over the Caydex logo and the FILED chip, and the like / comment / share column over the content:
+"we should avoid these area". Approved: "Clear what covers it (Recommended)", rows "13F can do 5. similar with congress
+too … it's up what they have", green "Video and picture (Recommended)".
+
+- **Geometry (every 9:16 card, static and animated).** Brand row y 140 → 270 (below the icons; nothing above
+  `cards.TOP_CLEAR` 270); content x 80-880, nothing on `cards.RAIL` (x ≥ 900 from y 900) — `news_layouts._place` refuses
+  rail ink so the ramp steps down, never a clip; a header plate and a full-width headline sit above y 900 and keep the
+  brand row's right edge (x 992), so the server's title bounds were not moved; captions (480, 1360) in 800 px; footer
+  centred on the column, its foot at y 1600 (above the account row, ≈ 1660). Content keeps about its old height
+  (y 362-1250). CTA, hook and end-card sizes shrank to fit 800 px; burned-caption phrases are shorter (800 px box).
+  Where a row does not fit the narrower column it adapts rather than losing the list: theme table rows stack the chip
+  over the name, a Form 4 row's chip rides its name's last line, a stake's as-of line may take three lines and four
+  stakes go on the cover only when each as-of line fits two (`_stakes_cover_n`), else three.
+  The same holds for the other longer covers: a 13F keeps five rows only while every holding name fits
+  (`_f13_cover_n`), a Congress Count five / four companies only while every name fits (`congress_v30_companies`,
+  applied before the fact sheet), else three. The animated loss plate is centred on, and no wider than, the content
+  column. The push-in lifts card 0's brand row to ≈ 255 at full zoom, still clear of the icons (≈ 220).
+- **Longer covers, gated.** Only for a `safe_zone_v1` worker (`compose(cover_rows_v30=True)`, frozen `cover_rows_v30`,
+  replayed by `revalidate` / `extra_video_problems`): the theme's 6 (rows of more than 4 draw COMPACT — the chip on the
+  name's line — and only when every name fits; else 4), a 13F's 5 with a 5-row build-up, every stake (≤ 4), a Congress
+  Count of 2-5 companies (5-row build-up; no names list in a headline past 4). Any other worker gets today's covers: its
+  Congress Count keeps the first 3 (`script_service`, before the fact sheet), `compose` refuses 4-5 without the switch,
+  and a re-claimed news-v30 run is read back with today's opening card and no build-up.
+- **Colour.** A theme row's segment name and share are GREEN (`TH_FACT_INK`, picture and video); " · " and "of revenue"
+  stay INK2. Green on a theme line is a business's share of revenue, not a gain claim; RED never appears on a theme.
+- **Deploy.** Worker FIRST (it draws today's covers until the web composes news-v30), then the web outside 10:00 /
+  16:00 ET until that day's `media_ready` (a news-v29 day not yet through create_posts is skipped `template_changed`).
+  Roll the worker back only after both lanes' `media_ready`.
+- **Theme step by step, a slower pace, the walker (same release, owner 2026-12-10).** "show each card step by step.
+  and the voice read each card … keep the same screen, just adding card": the theme's grid and ranked covers build up
+  one row per spoken line (`BUILD_UP_THEME_SERIES`, `_theme_bu_line` — the line is derived from the DRAWN row, so the
+  composer and the checker are one function; the table angles keep today's video), behind
+  `MARKETING_BUILD_UP_THEME_ENABLED` (off) and a `safe_zone_v1` holder; the grouping line stays in the captions
+  ("Captions only"). "don't make each card showing too fast": the voice stage lengthens the pause after any build-up
+  card line so each card holds ≥ 3.8 s (`voice.pace_build_up`, pure PCM re-layout; voice pipeline v3; halved or
+  skipped when the video budget cannot hold it). "add an animated person": the `walker` video feature — the Money Map's
+  faceless Clerk at half size, an RGBA strip overlaid under the captions (`marketing/walker.py`, `video.build_argv`),
+  for a `safe_zone_v1` holder; not drawn on the animated Money Map; an effect, never a gate (`FALLBACK_FEATURES`). Then
+  "like flying to give money for each card showing": at each card it hops on a jet pack and throws green bills that
+  rise through the caption band and fade (walker2), always under the caption's words. The FIRST delivery flies up to
+  just under that video's own first card — measured from the card itself (`walker.ink_extent`), never a per-series
+  position — and throws the money there, landing before card 2 (walker3); no room under the card → a small hop. "do B for the last spoken line":
+  `MARKETING_END_LINE_AB` alternates the spoken store line by ISO week — a per-series soft line (`post_copy.
+  END_CARD_SOFT_VOICE`) on odd weeks, "Download Caydex on the App Store." on even ones; the drawn CTA never changes.
 
 ## Appendix A: Where things live
 

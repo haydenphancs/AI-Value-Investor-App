@@ -1966,7 +1966,7 @@ def _compose(rec, run_date: date) -> Dict[str, Any]:
     return T.compose(rec, run_date=run_date, store_state="live", allow_x_url=False)
 
 
-def _lay_out_list_post(out: Dict[str, Any], engine: str) -> int:
+def _lay_out_list_post(out: Dict[str, Any], engine: str, *, cover_floor_ok: bool = False) -> int:
     """news-v23: a several-company LIST post (the Congress Count's cards, the earnings table) — its cards FLEX to the
     room (mock_congress_multi / mock_earnings_multi), so the floor-room measure of a content-sized picture reads ~0.
     The bar instead: the picture and its cover (the list on the 9:16 frame) fit BEFORE the floor step — a step of room
@@ -1983,7 +1983,8 @@ def _lay_out_list_post(out: Dict[str, Any], engine: str) -> int:
     assert specs[0].image is not None                                             # the cover is the list
     for spec in specs:
         card = cards.layout_card(spec, font_path=FONT, layout_engine=engine)
-        assert card.step < cards.RAMP_STEPS if spec.kind == "opening" else card.step <= cards.RAMP_STEPS
+        assert card.step < cards.RAMP_STEPS if spec.kind == "opening" and not cover_floor_ok else \
+            card.step <= cards.RAMP_STEPS
     return layout.step
 
 
@@ -2157,7 +2158,7 @@ def _worst_stakes(n: int, *, source_len: int = 60, name_len: int = 32):
     return R.CompanyStakes(series="company_stakes", investor=inv, stakes=tuple(rows))
 
 
-def _lay_out_stakes_post(out: Dict[str, Any], engine: str) -> None:
+def _lay_out_stakes_post(out: Dict[str, Any], engine: str, *, cover_floor_ok: bool = False) -> None:
     """news-v23: a company stakes LIST post — the picture and its cover (the list on the 9:16 frame) fit BEFORE the floor
     step, drawing exactly their strings (the investor plate's NAME is declared, never drawn: its pill draws the ticker,
     the title names the company — the 13F list's rule), the cover's content above the burned-caption band; every other
@@ -2174,7 +2175,7 @@ def _lay_out_stakes_post(out: Dict[str, Any], engine: str) -> None:
     assert [s.kind for s in specs] == ["opening", "text", "text", "text", "text", "disclaimer"]
     assert specs[0].image is not None                                             # the cover is the list
     cover = cards.layout_card(specs[0], font_path=FONT, layout_engine=engine)
-    assert cover.step < cards.RAMP_STEPS, cover.step
+    assert cover.step < cards.RAMP_STEPS or (cover_floor_ok and cover.step == cards.RAMP_STEPS), cover.step
     content = [ln for ln in cover.lines if ln.field not in ("brand", "kicker", "footer")
                and not look.is_logo_standin(ln.field)]
     assert max(ln.ink[3] for ln in content) <= cards.CAPTION_BAND_Y[0]
@@ -2183,20 +2184,50 @@ def _lay_out_stakes_post(out: Dict[str, Any], engine: str) -> None:
 
 
 @pytest.mark.parametrize("engine", _F13_ENGINES)
+@pytest.mark.parametrize("rows30", [False, True])
 @pytest.mark.parametrize("n", [1, 2, 3, 4])
-def test_the_company_stakes_list_image_and_video_fit(engine, n):
+def test_the_company_stakes_list_image_and_video_fit(engine, n, rows30):
     """news-v23 (owner 2026-11-19: one investor's stakes in 1-4 public companies, every one on the picture — review
     2026-11-20; stakes_nvidia.jpg): the worst post the server lets through (`_worst_stakes`: the widest names, basis
     word, figure and drawn source) fits the picture and every video card — the cover is the list, its first three rows
-    and "+1 more stake in the caption" for a fourth — before the floor step, every string drawn whole."""
+    and "+1 more stake in the caption" for a fourth — before the floor step, every string drawn whole. news-v30
+    (2026-12-10): on the 800 px column the worst three-row cover fits AT the floor step (still the list); a safe_zone
+    holder's cover keeps all four only while every as-of line takes two lines of the 9:16 tile
+    (`T._stakes_cover_n`) — the worst one's takes three, so it keeps three."""
     rec = _worst_stakes(n)
-    out = _compose(rec, date(2026, 12, 29))
+    out = T.compose(rec, run_date=date(2026, 12, 29), store_state="live", allow_x_url=False, cover_rows_v30=rows30)
     rows = out["image_spec"]["sections"][0]["rows"]
     assert len(rows) == n and rows[0]["label"] == "committed up to" and rows[0]["cells"][2] == "$999.9B"
     assert len(rows[0]["cells"][1]) == len("As of Sep 30, 2026 · ") + T.STAKE_ROW_SOURCE_MAX_CHARS
     assert out["image_spec"]["sections"][0].get("more") is None
     assert (out["opening_card"]["list"].get("more") is not None) is (n > T.STAKES_COVER_ROWS)
-    _lay_out_stakes_post(out, engine)
+    _lay_out_stakes_post(out, engine, cover_floor_ok=n >= 3)
+
+
+def test_news_v30_four_stakes_go_on_the_cover_only_when_their_as_of_lines_fit_two_lines():
+    """`T._stakes_cover_n`: a safe_zone holder's four-stake cover keeps every stake when each as-of line fits
+    STAKES_COVER_META_LINES of the 9:16 tile, else its first three ("+1 more"); and that four-row cover lays out. The
+    server's tile width is at most the worker's narrowest (probed at the floor while the 4-row worst lays out)."""
+    short = T.compose(_worst_stakes(4, source_len=20), run_date=date(2026, 12, 29), store_state="live",
+                      allow_x_url=False, cover_rows_v30=True)
+    long_ = T.compose(_worst_stakes(4), run_date=date(2026, 12, 29), store_state="live", allow_x_url=False,
+                      cover_rows_v30=True)
+    assert len(short["opening_card"]["list"]["rows"]) == 4 and short["opening_card"]["list"].get("more") is None
+    assert len(long_["opening_card"]["list"]["rows"]) == 3 and long_["opening_card"]["list"]["more"]
+    _lay_out_stakes_post(short, "basic")
+    seen = []
+    real = look.Page.measure
+
+    def spy(self, text, size, width, field, *a, **k):
+        if field.endswith("cells[1]") and nl._on_video(self.frame):
+            seen.append(width)
+        return real(self, text, size, width, field, *a, **k)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(look.Page, "measure", spy)
+        _lay_out_stakes_post(short, "basic")
+    assert seen and T.STAKES_COVER_META_W <= min(seen)
+    assert T.STAKES_COVER_META_FLOOR_PX == nl.ST_META[0].floor == nl.ST_META[1].floor
 
 
 @pytest.mark.parametrize("engine", _F13_ENGINES)
@@ -2454,8 +2485,11 @@ _BODY_COLUMN = (look.VIDEO_FRAME.area[2] - 40) - (look.VIDEO_FRAME.area[0] + 96)
 def test_the_card_title_word_cap_is_the_widest_W_run_a_card_title_holds(engine):
     """Only the theme's video cards are titled with company names in 2b: CARD_TITLE_WORD_MAX_CHARS fits a text
     card's title at the floor (news-v23: the title column is wider than the old panel's, so the cap is a SAFE bound
-    now — any name word, NAME_WORD_MAX_CHARS, fits too); a body holds every name word."""
-    assert _w_cap(cards.TITLE_STYLE, _CARD_COLUMN, engine) >= T.NAME_WORD_MAX_CHARS >= T.CARD_TITLE_WORD_MAX_CHARS
+    now — any name word, NAME_WORD_MAX_CHARS, fits too); a body holds every name word. news-v30 (2026-12-10): the
+    column is 784 px (x 80-880), so a title holds 18 W's — still above CARD_TITLE_WORD_MAX_CHARS, the server's gate on
+    every name it puts in a card title (no longer every name word: those stay in bodies)."""
+    assert _w_cap(cards.TITLE_STYLE, _CARD_COLUMN, engine) >= T.CARD_TITLE_WORD_MAX_CHARS
+    assert T.NAME_WORD_MAX_CHARS >= T.CARD_TITLE_WORD_MAX_CHARS
     assert _w_cap(cards.BODY_STYLE, _BODY_COLUMN, engine) >= T.NAME_WORD_MAX_CHARS
     for style in (cards.TITLE_STYLE, cards.BODY_STYLE):
         font = _floor_font(style, engine)
@@ -2731,11 +2765,14 @@ def test_the_two_frames():
     # the brand row as cover_13f_berkshire.jpg draws it (mock_f13_lists.render_cover: brand(size=56) — a 34 px word —
     # and kicker_right(size=28), the glow lowered with the row), on the TEXT column: the area's side + 8, so the mark,
     # the kicker's right edge and the headline (x0 + 8) line up, as the picture's 64 = 56 + 8 and the mock's 98 = 90 + 8
-    assert v.brand == (v.area[0] + 8, 140) and v.right == v.area[2] - 8
-    assert (v.brand_px, v.brand_word_px, v.kicker_px, v.glow_y) == (56, 34, 28, (140 - 260, 140 + 420))
+    # news-v30 (owner 2026-12-10): the row at y 270, ON the platforms' top-icon line (cards.TOP_CLEAR); its right
+    # edge (the kicker's, a header plate's) stays 992 — above the button rail; the content column ends at 880
+    assert v.brand == (v.area[0] + 8, 270) and v.right == 992 and v.area[2] == cards.SAFE_X[1] == 880
+    assert v.brand[1] >= cards.TOP_CLEAR
+    assert (v.brand_px, v.brand_word_px, v.kicker_px, v.glow_y) == (56, 34, 28, (270 - 260, 270 + 420))
     assert (p.brand_px, p.brand_word_px, p.kicker_px, p.glow_y) == (52, 32, 26, (-260, 420))     # style_kit's
     assert v.area[1] > v.brand[1] + v.brand_px
-    assert cards.CAPTION_BAND_Y[1] < v.footer_bottom - 30 and v.footer_bottom <= look.VIDEO_SAFE_BOTTOM == 1500
+    assert cards.CAPTION_BAND_Y[1] < v.footer_bottom - 30 and v.footer_bottom <= look.VIDEO_SAFE_BOTTOM
     assert nl._place.__defaults__ == (nl.POST_IMAGE_FRAME, 0, None, None)      # the post image keeps its frame
     assert nl.DATA_CARD_MIN_PX == 22
 
@@ -2764,7 +2801,7 @@ _LEGIBLE = {
     # fidelity review 2026-11-20: the row block advances by font size (mock_form4.wide_row_card) — one step earlier
     "rows_3": (lambda: _rows_spec(3), 7),
     "rows_4_no_header": (lambda: _rows_spec(4, header=False), 6),
-    "pair": (_pair_spec, 0),
+    "pair": (_pair_spec, 4),                     # news-v30: the 800 px column
     "grid_4": (_grid_spec, 0),
     "grid_8": (lambda: _grid_spec(8), 0),
     "grid_6_no_lines": (lambda: _grid_spec(6, lines=False), 0),
@@ -2792,11 +2829,19 @@ def _assert_data_card_inside(layout) -> None:
             assert cards.CAPTION_BAND_Y[1] <= ln.ink[1] and ln.ink[3] <= look.VIDEO_SAFE_BOTTOM, ln
             assert cards._within(ln.ink, (cards.SAFE_X[0], 0, cards.SAFE_X[1], cards.HEIGHT)), ln
         elif ln.field in ("brand", "kicker"):
-            assert cards._within(ln.ink, (cards.SAFE_X[0], 130, cards.SAFE_X[1], panel[1])), ln
+            # news-v30: the brand row sits under the platforms' top icons and may reach the header edge (992)
+            assert cards._within(ln.ink, (cards.SAFE_X[0], cards.TOP_CLEAR, look.VIDEO_FRAME.right, panel[1])), ln
         else:
-            assert cards._within(ln.ink, panel), (ln.field, ln.ink, panel)
+            assert _in_panel(ln.ink, panel), (ln.field, ln.ink, panel)
     for box in [t[0] for t in layout.tiles] + [r.box for r in layout.rects if r.box[1] >= panel[1]]:
-        assert cards._within(box, panel)
+        assert _in_panel(box, panel)
+
+
+def _in_panel(box, panel) -> bool:
+    """Inside the panel — or (news-v30, owner 2026-12-10) a header plate / headline above the platforms' button rail
+    reaching the header edge VIDEO_FRAME.right (992)."""
+    return cards._within(box, panel) or (box[3] <= cards.RAIL[1] and cards._within(
+        box, (panel[0], panel[1], look.VIDEO_FRAME.right, panel[3])))
 
 
 @pytest.mark.parametrize("name", sorted(_LEGIBLE))
@@ -2882,8 +2927,9 @@ def test_the_data_card_draws_only_inside_the_zone_neutrally_and_deterministicall
     px = np.asarray(img)
     base = np.asarray(look.canvas(look.VIDEO_FRAME))
     x0, y0, x1, y1 = nl.DATA_CARD_FRAME.area
-    for region in (np.s_[:130], np.s_[y1:cards.CAPTION_BAND_Y[1]], np.s_[look.VIDEO_SAFE_BOTTOM:], np.s_[:, :x0],
-                   np.s_[:, x1:]):                     # chrome, the gap and the caption band, the safe bottom, margins
+    # news-v30: nothing above cards.TOP_CLEAR; right of the column only a header reaching 992 above the button rail
+    for region in (np.s_[:cards.TOP_CLEAR], np.s_[y1:cards.CAPTION_BAND_Y[1]], np.s_[look.VIDEO_SAFE_BOTTOM:],
+                   np.s_[:, :x0], np.s_[:cards.RAIL[1], look.VIDEO_FRAME.right:], np.s_[cards.RAIL[1]:, x1:]):
         assert (px[region] == base[region]).all()
     mask = np.ones(px.shape[:2], dtype=bool)
     for box, _art in layout.tiles:
@@ -3284,19 +3330,19 @@ _FEATURE_GOLDEN = {
 #: apart — the rows picture (both modes) and the rows_4_no_header and rows_5 data cards re-pinned; nothing else moved
 #: (rows_1 and rows_3 did not).
 _PRE_FEATURE_GOLDEN = {
-    "data:bars": "635267a0808af4b8b50b5d6c191cb5105a6c816cbd8668c489b4e7f3d532efc4",
+    "data:bars": "efd7d800f301e6a7c75bcdd9027866ee9bea1a0376d1ee6d2df5b54aeda9f1d8",
     # news-v23 phase 3 (2026-11-20): the grid data cards re-pinned with the theme grid's new placer (the other
     # pictures did not move); cards/v6 is not shipped yet, so no version bump
-    "data:grid_12": "cf3d32ff76e3a441ff25ea45b6d88554f162dcebe6b775b87ef61f6151a25f90",
-    "data:grid_4": "2f2f6ac5f78ae7a32c2c3b1ef13224123d5f496d76c4154f3311c3a99dde120e",
-    "data:grid_6_no_lines": "0b7b05e73b03c8a30249c6f1c0d7ea38639f810ff72da51b748cbf6239c347be",
-    "data:grid_8": "90b2208c71f02223eeea92f90536a10885849f785ffac2a596d5e4b8c309515b",
-    "data:pair": "0788138721a45ed4f15557b526465d1df995d3cb708f1de2db891cb754f13744",
-    "data:rows_1": "450e5a1f4aa0e13a16113285da45399f043ab456ecb983bdeff0c4bd25422b32",
-    "data:rows_3": "97dd287a09eff3c47227d5457cf2f3e0983de1052e3f0d5cf79db81f339a3c89",
-    "data:rows_4_no_header": "d32c3aef67548a71868bce75cd04832e6c4e039a1511a31e474e9083ab50d67e",
-    "data:rows_5": "caa7a2ad98bfed5635a156cd46c71dd4bf267fd46b8d642fcc87f14830c97556",
-    "data:spotlight": "0d9c5ba3d75d1c3be0f53867e865cdc687b28b6e31b2e784c433af16c98efcb1",
+    "data:grid_12": "336ca06393afb5018360d9b0b6ea347d323df0b424227d7eb917321e831df7cc",
+    "data:grid_4": "9c870e941942150bd2a3930c10a0aac03b3fa07ce46eb84e00697f9fd935b03e",
+    "data:grid_6_no_lines": "83b4e247f65c700de4e8771414e7e29059d495edb01c1e483bce4b51df825c54",
+    "data:grid_8": "5e1b7ba5c20e4d5b344847c17e4f581f62ba91c7a8fa24ff1e7566ce0eae8d8e",
+    "data:pair": "d0f6c93e7cea6fc33293cf4de4bd46d675efdeb25380fbfdce69b8a573b0678e",
+    "data:rows_1": "57c0fbc7a4103f995933ca07002d464985d7282611b5ed8a318888c0a773eeab",
+    "data:rows_3": "ccf3551d0291efebe6985844ed0ff4a0cceb2b63d12d95bd551ba7a4b28114ab",
+    "data:rows_4_no_header": "956eff88d246568ef9a75ca90bf4e586c79299cc84bb173608023b00ee3dc097",
+    "data:rows_5": "d0661cf3e95440370b3947feb9aa10cf2490e327a7749eeab6a772537ee6d175",
+    "data:spotlight": "ef71ae32eac731a915f86353e95946e081c5397e2d0983857047190b40a39f78",
     "post:bars:logos": "cb5da843b9c31c85756293fa348216d4a22a88b021b137c1746fb01d327e86ef",
     "post:bars:wm": "c21a3a4379d37813a1d75383db27935beaa6165be754113ab9054052e9da2abd",
     "post:rows:logos": "f9fa441be8f4b757b58ccbbbc3f0da7f21fbb3bf9afea0f42a5368c2086838f3",
@@ -4756,7 +4802,9 @@ def test_phase3_the_table_image_and_cover_fit_the_servers_worst(engine, layout, 
     assert len(out["opening_card"]["list"]["rows"]) == min(n, 6)
     if layout == "figures":
         assert {r["growth"] for r in spec["rows"]} == {"+500%", "−50%"} and "−$1,000" in {r["profit"] for r in spec["rows"]}
-    _lay_out_list_post(out, engine)
+    # news-v30 (2026-12-10): on the 800 px column the worst ledger cover (a three-line title of 20-letter words, six
+    # stacked rows, "+8 more") fits AT the floor step — still the list, never the plain card; every other one before it
+    _lay_out_list_post(out, engine, cover_floor_ok=(layout, n) == ("ledger", 14))
 
 
 @pytest.mark.parametrize("engine", _F13_ENGINES)
@@ -5789,7 +5837,14 @@ def test_final_every_congress_card_keeps_its_line_on_two_lines_on_the_picture_an
     cover = cards.layout_card(cards.cards_for_script(script, table)[0], font_path=FONT, layout_engine=engine)
     want = [("members disclosed", f"purchases of {name} stock") for _sym, name in names]
     for what, lay in (("picture", picture), ("cover", cover)):
-        assert _congress_line_plans(lay.lines, len(names)) == want, (what, names)
+        if what == "picture":
+            assert _congress_line_plans(lay.lines, len(names)) == want, (what, names)
+        else:
+            # news-v30 (2026-12-10): the cover's card is 120 px narrower (x 80-880) — a long name's line may take a
+            # third line there (two lines would need a count tile under 70 px); the words in order, "members disclosed"
+            # first, at most three lines
+            for got, (a, b) in zip(_congress_line_plans(lay.lines, len(names)), want):
+                assert got[0] == a and " ".join(got[1:]) == b and len(got) <= 3, (what, names, got)
         tiles = [r.box[2] - r.box[0] for r in lay.rects if r.fill == look.GREEN_TINT]
         assert len(tiles) == len(names)
         assert all(nl.CG_TILE_NARROW_FLOOR <= t <= nl.CG_CARD_CAP - 2 * nl.CG_PAD for t in tiles), (what, tiles)
@@ -6598,6 +6653,9 @@ def _v25_old_and_new(rec, run_date):
 #: 57; cover 151 px, 38, 59: `test_v25_fix_berkshires_production_record_keeps_the_mocks_picture_and_cover`). A new
 #: regression fails here; widening a number is an owner-visible change, never a quiet re-pin.
 _V25_ACCEPTED_SHRINK = {"picture": {"row": 31, "name": 3, "figure": 5}, "cover": {"row": 58, "name": 2, "figure": 3}}
+#: news-v30: on the 800 px cover a long-name roundup's new title may cost ONE ramp step against the old title (never
+#: more); measured 2026-12-10 — reported to the owner.
+_V25_COVER_STEP_SLACK = 1
 
 
 @pytest.mark.parametrize("filer, symbol, club", _V25_REAL_CONFIGS,
@@ -6625,8 +6683,10 @@ def test_v25_fix_every_real_filer_keeps_the_old_titles_layout(filer, symbol, clu
                 assert look.two_tone(title)[0] == "Trillion Club:", where
             else:
                 assert look._two_tone_parts(title)[2] is True, where
-            assert new["step"] == old["step"] and new["under"] == old["under"], (where, old, new)
-            assert new["title_px"] >= old["title_px"], (where, old, new)
+            slack = _V25_COVER_STEP_SLACK if surface == "cover" else 0
+            assert new["step"] <= old["step"] + slack and new["under"] == old["under"], (where, old, new)
+            if new["step"] <= old["step"]:          # one ramp step later (the cover's slack) sets a smaller title
+                assert new["title_px"] >= old["title_px"], (where, old, new)
             cap = _V25_ACCEPTED_SHRINK[surface]
             for key in ("row", "name", "figure"):
                 assert old[key] - new[key] <= cap[key], (where, key, old, new)
@@ -6680,36 +6740,37 @@ def test_v25_fix2_a_plateless_title_keeps_every_page_the_old_title_sets_at_the_s
 #: step to 4).
 _V25_CLUB_LAYOUTS = {
     ("NVIDIA", "roundup5", "picture"): ("full", (0, False, 72, 150, 38, 58), (0, False, 72, 148, 37, 57)),
-    ("NVIDIA", "roundup5", "cover"): ("full", (0, False, 80, 162, 40, 62), (0, False, 80, 151, 38, 59)),
+    ("NVIDIA", "roundup5", "cover"): ("full", (0, False, 80, 162, 35, 62), (0, False, 80, 151, 36, 59)),
     ("NVIDIA", "spot2", "picture"): ("full", (0, False, 72, 210, 38, 58), (0, False, 72, 210, 37, 57)),
     ("NVIDIA", "spot2", "cover"): ("full", (0, False, 80, 210, 40, 62), (0, False, 80, 210, 40, 62)),
     ("NVIDIA", "spot8", "picture"): ("full", (0, False, 72, 114, 36, 56), (0, False, 72, 112, 36, 56)),
     ("NVIDIA", "spot8", "cover"): ("full", (0, False, 80, 162, 40, 62), (0, False, 80, 151, 38, 59)),
     ("AMD", "roundup5", "picture"): ("full", (0, False, 72, 150, 38, 58), (0, False, 72, 148, 37, 57)),
-    ("AMD", "roundup5", "cover"): ("full", (0, False, 80, 162, 40, 62), (0, False, 80, 151, 38, 59)),
+    ("AMD", "roundup5", "cover"): ("full", (0, False, 80, 162, 35, 62), (0, False, 80, 151, 36, 59)),
     ("AMD", "spot2", "picture"): ("full", (0, False, 72, 210, 38, 58), (0, False, 72, 210, 37, 57)),
     ("AMD", "spot2", "cover"): ("full", (0, False, 80, 210, 40, 62), (0, False, 80, 210, 40, 62)),
     ("AMD", "spot8", "picture"): ("full", (0, False, 72, 114, 36, 56), (0, False, 72, 112, 36, 56)),
     ("AMD", "spot8", "cover"): ("full", (0, False, 80, 162, 40, 62), (0, False, 80, 151, 38, 59)),
     ("Alphabet", "roundup5", "picture"): ("full", (0, False, 72, 150, 38, 58), (0, False, 72, 148, 37, 57)),
-    ("Alphabet", "roundup5", "cover"): ("short", (0, False, 80, 162, 40, 62), (0, False, 80, 151, 38, 59)),
+    ("Alphabet", "roundup5", "cover"): ("short", (0, False, 80, 162, 35, 62), (0, False, 80, 151, 36, 59)),
     ("Alphabet", "spot2", "picture"): ("full", (0, False, 72, 210, 38, 58), (0, False, 72, 210, 37, 57)),
     ("Alphabet", "spot2", "cover"): ("short", (0, False, 80, 210, 40, 62), (0, False, 80, 210, 40, 62)),
     ("Alphabet", "spot8", "picture"): ("full", (0, False, 72, 114, 36, 56), (0, False, 72, 112, 36, 56)),
     ("Alphabet", "spot8", "cover"): ("short", (0, False, 80, 162, 40, 62), (0, False, 80, 151, 38, 59)),
     ("Amazon", "roundup5", "picture"): ("full", (0, False, 72, 150, 38, 58), (0, False, 72, 148, 37, 57)),
-    ("Amazon", "roundup5", "cover"): ("short", (0, False, 80, 162, 40, 62), (0, False, 80, 151, 38, 59)),
+    ("Amazon", "roundup5", "cover"): ("short", (0, False, 80, 162, 35, 62), (0, False, 80, 151, 36, 59)),
     ("Amazon", "spot2", "picture"): ("full", (0, False, 72, 210, 38, 58), (0, False, 72, 210, 37, 57)),
     ("Amazon", "spot2", "cover"): ("short", (0, False, 80, 210, 40, 62), (0, False, 80, 210, 40, 62)),
     ("Amazon", "spot8", "picture"): ("full", (0, False, 72, 114, 36, 56), (0, False, 72, 112, 36, 56)),
     ("Amazon", "spot8", "cover"): ("short", (0, False, 80, 162, 40, 62), (0, False, 80, 151, 38, 59)),
     ("Berkshire Hathaway", "roundup5", "picture"): ("old", (0, False, 72, 148, 37, 57), (0, False, 72, 148, 37, 57)),
-    ("Berkshire Hathaway", "roundup5", "cover"): ("old", (0, False, 80, 151, 38, 59), (0, False, 80, 151, 38, 59)),
+    ("Berkshire Hathaway", "roundup5", "cover"): ("old", (0, False, 80, 151, 36, 59), (0, False, 80, 151, 36, 59)),
     ("Berkshire Hathaway", "spot2", "picture"): ("old", (0, False, 72, 210, 37, 57), (0, False, 72, 210, 37, 57)),
     ("Berkshire Hathaway", "spot2", "cover"): ("old", (0, False, 80, 210, 40, 62), (0, False, 80, 210, 40, 62)),
     ("Berkshire Hathaway", "spot8", "picture"): ("old", (0, False, 72, 112, 36, 56), (0, False, 72, 112, 36, 56)),
     ("Berkshire Hathaway", "spot8", "cover"): ("old", (0, False, 80, 151, 38, 59), (0, False, 80, 151, 38, 59)),
 }
+# news-v30 (2026-12-10): the roundup5 cover names are 2 px smaller on the 800 px list column (spot8 unchanged).
 _V25_CLUB_SYMBOLS = {"NVIDIA": "NVDA", "AMD": "AMD", "Alphabet": "GOOGL", "Amazon": "AMZN",
                      "Berkshire Hathaway": "BRK-B"}
 
@@ -6744,10 +6805,11 @@ def test_v25_fix_the_start_bound_is_the_workers_step_0_title():
         page = look.Page(frame, 0, FONT, "basic", 0)
         _x0, _x1, tx0, tx1 = nl._columns(page)
         ring = page.px(nl.PLATE_DISC) + look.GOLD_RING_GAP
-        cx = tx1 - ring
+        hx1 = nl._head_x1(page, tx1)                 # news-v30: the 9:16 header keeps the brand row's edge (992)
+        cx = hx1 - ring
         cw, _h = look.chip_size(page, "WWWWW-B", page.px(nl.CHIP_PX))
-        beside = int(min(cx - ring, min(cx - cw / 2, tx1 - cw)) - tx0 - 28)
-        assert T.F13_TITLE_START_W[surface] == {"beside": beside, "full": tx1 - tx0}, surface
+        beside = int(min(cx - ring, min(cx - cw / 2, hx1 - cw)) - tx0 - 28)
+        assert T.F13_TITLE_START_W[surface] == {"beside": beside, "full": nl._head_w(page, tx0, tx1)}, surface
         assert R.canonical_symbol("WWWWW-B") == "WWWWW-B"                         # the widest symbol the rules allow
     assert "- tx0 - 28" in inspect.getsource(nl._f13_title)
 
@@ -6809,7 +6871,7 @@ def test_v25_the_servers_fit_constants_are_the_workers():
         page = look.Page(frame, cards.RAMP_STEPS, FONT, "basic", 0)
         assert page.px(nl.HEADLINE_STYLE) == T.F13_TITLE_FLOOR_PX
         _x0, _x1, tx0, tx1 = nl._columns(page)
-        assert T.F13_TITLE_COLUMN_W[surface] <= tx1 - tx0, surface
+        assert T.F13_TITLE_COLUMN_W[surface] <= nl._head_w(page, tx0, tx1), surface
     assert set(T.F13_TITLE_COLUMN_W) == {"picture", "cover"}
 
 
@@ -6833,7 +6895,8 @@ def test_v25_the_servers_line_count_bounds_the_workers(filer, club):
         page = look.Page(frame, cards.RAMP_STEPS, FONT, "basic", 0)
         _x0, _x1, tx0, tx1 = nl._columns(page)
         for title in titles:
-            assert _headline_lines(title, font, tx1 - tx0) <= T.f13_title_floor_lines(title, surface), (surface, title)
+            assert _headline_lines(title, font, nl._head_w(page, tx0, tx1)) <= T.f13_title_floor_lines(title, surface), (
+                surface, title)
 
 
 def _v25_worst_lines(width: float, *, club: bool) -> int:
@@ -6967,11 +7030,12 @@ def test_v25_the_bound_matters_one_line_more_loses_a_picture_under_raqm():
     assert fails and {(b, surface) for b, _c, surface in fails} <= {("roundup_listed", "picture")}
 
 
-def test_v25_the_basic_engine_alone_would_have_allowed_six_lines():
-    """The basic engine's own limit (measured 2026-11-28): six lines still fit there and seven lose a listed cover — so
-    the three-line bound is set by raqm, the production engine, never by this Mac's basic layout."""
-    assert _v25_fails(6, "basic") == []
-    fails = _v25_fails(7, "basic")
+def test_v25_the_basic_engine_alone_would_have_allowed_five_lines():
+    """The basic engine's own limit (measured 2026-11-28: six; news-v30 2026-12-10, the safe-zone cover's list room
+    878 px: five): five lines still fit there and six lose a cover — so the three-line bound is set by raqm, the
+    production engine, never by this Mac's basic layout, and it keeps two lines of headroom here."""
+    assert _v25_fails(5, "basic") == []
+    fails = _v25_fails(6, "basic")
     assert fails and all(surface == "cover" for _b, _c, surface in fails)
     assert {b for b, _c, _s in fails} <= {"n8_listed", "roundup_listed", "n2_listed"}
 
@@ -7489,3 +7553,183 @@ def test_news_v29_a_frame_is_cut_only_from_a_list_cover_its_placer_marks():
     for rec, day in ((NT.nvidia_stakes(), NT.STAKES_RUN), (NT.earnings(), NT.EARNINGS_RUN)):
         s, _l = _f13l_cover(_compose(rec, day))
         assert s.image is None or not nl.list_build_up_cover(s.image)
+
+
+# ── news-v30 (owner 2026-12-10, "show the top 6"): the compact theme cover ───────────────────────────────────────
+
+def _widest_compact_name(chip: str) -> str:
+    """The widest "W…W W…W" name the server's compact-row bound (`T._theme_cover_compact_fits`) accepts beside `chip`."""
+    k = 1
+    while T._theme_cover_compact_fits([{"chip": chip, "cells": [("W" * (k + 1) + " " + "W" * (k + 1)), "x"]}]):
+        k += 1
+    return "W" * k + " " + "W" * k
+
+
+@pytest.mark.parametrize("engine", _F13_ENGINES)
+@pytest.mark.parametrize("slug", ["worst", "ai-chips"])
+def test_news_v30_six_compact_rows_at_the_servers_bound_fit(engine, slug, shipped_pair_grid):
+    """Six cover rows, each name the widest the server lets onto a compact row beside the widest chip a symbol can be,
+    under the theme's tallest title and its heading, "+N more": the cover lays out before the floor step, every row
+    drawn compact (its chip on the name's line) and whole; the server's column is the worker's narrowest."""
+    out = T.compose(_theme_worst(slug), run_date=date(2026, 11, 16), store_state="live", allow_x_url=False,
+                    cover_rows_v30=True)
+    rows = out["opening_card"]["list"]["rows"]
+    assert len(rows) == T.THEME_COVER_ROWS                     # the worst names are past the compact bound
+    chip = "WWWWW-A"
+    name = _widest_compact_name(chip)
+    tiles = out["image_spec"]["tiles"]
+    six = [{"logo": rows[i % len(rows)]["logo"], "chip": chip, "cells": [name, tiles[i]["line"]]} for i in range(6)]
+    assert T._theme_cover_compact_fits(six)
+    out["opening_card"]["list"]["rows"] = six
+    out["opening_card"]["list"]["more"] = T._t("th.img.more", k=len(tiles) - 6)
+    image, table = _f13_image(out)
+    script = dict(out, look=cards.LOOK, logos=[{"key": r["key"], "name": r["name"], "url": None, "sha256": None,
+                                                "bytes": None, "width": None, "height": None}
+                                               for r in out["logo_refs"]])
+    cover = cards.cards_for_script(script, table)[0]
+    layout = cards.layout_card(cover, font_path=FONT, layout_engine=engine)
+    assert layout.step < cards.RAMP_STEPS, layout.step
+    names = [ln for ln in layout.lines if ln.field.endswith(".cells[0]")]
+    chips = [ln for ln in layout.lines if ln.field.endswith(".chip")]
+    assert len(names) == len(chips) == 6 and all(ln.text == name for ln in names)
+    for nm, ch in zip(names, chips):
+        assert abs((nm.ink[1] + nm.ink[3]) / 2 - (ch.ink[1] + ch.ink[3]) / 2) < 12 and ch.ink[2] < nm.ink[0]
+    # the server's column is the worker's at step 0 (start-size disc and gaps — its narrowest): conservative later,
+    # never looser — a name past it keeps today's four rows
+    x0, _y0, x1, _y1 = look.VIDEO_FRAME.area
+    assert T.THEME_COVER_NAME_W == (x1 - 32) - (x0 + 24 + 2 * nl.TH_COVER_DISC.start + 24)
+    assert T.THEME_COVER_RANK_LEAD == 2 * (nl.TH_RANK_R + 3) + 14
+
+
+def _cg_v30_names_at(width: float, n: int) -> List[List[str]]:
+    """Name sets of `n` distinct names, each as wide as the server lets through for an `n`-card cover (at most `width`
+    px at CONGRESS_V30_NAME_PX), in one, two and three words of the widest letters, plus real long defence names."""
+    from app.services.marketing import text_metrics as tm
+
+    def widest(make):
+        k = 1
+        while k < 40 and tm.text_width(make(k + 1), T.CONGRESS_V30_NAME_PX) <= width and len(make(k + 1)) <= 32:
+            k += 1
+        return make(k)
+    sets = []
+    for make in (lambda k: "W" * min(k, 20),
+                 lambda k: "W" * min(20, (k + 1) // 2) + " " + "W" * min(20, k // 2),
+                 lambda k: " ".join(["W" * max(1, k // 3)] * 3)):
+        base = widest(make)
+        sets.append([base[:-1] + c for c in "WMNHK"[:n]])
+    real = ["Lockheed Martin", "Booz Allen Hamilton", "General Dynamics", "Northrop Grumman", "Leidos Holdings"]
+    if all(tm.text_width(x, T.CONGRESS_V30_NAME_PX) <= width for x in real[:n]):
+        sets.append(real[:n])
+    return sets
+
+
+@pytest.mark.parametrize("n", [4, 5])
+def test_news_v30_a_congress_cover_of_four_or_five_draws_every_name_the_server_lets_through(n):
+    """Review 2026-12-10: four or five Congress companies had no fit bound — wide names lost the list cover (and the
+    roster build-up), the widest the picture (a lost day). `news_templates.congress_v30_companies` lets n through only
+    while every name is within CONGRESS_V30_NAME_W[n]: at that bound, in every word shape, three-digit counts and the
+    longest month, the picture lays out and the cover stays the LIST."""
+    syms = ["AAAAA-A", "BBBBB-A", "CCCCC-A", "DDDDD-A", "EEEEE-A"]
+    for names in _cg_v30_names_at(T.CONGRESS_V30_NAME_W[n], n):
+        counts = tuple(R.CongressCount(series="congress_count", company=_co(syms[i], names[i]), month="2026-09",
+                                       members=535 - i, fetched_on=date(2026, 10, 13)) for i in range(n))
+        assert T.congress_v30_companies(counts) == n, names
+        rec = R.CongressMonth(series="congress_count", month="2026-09", fetched_on=date(2026, 10, 13), counts=counts)
+        out = T.compose(rec, run_date=date(2026, 10, 13), store_state="live", allow_x_url=False, cover_rows_v30=True)
+        assert len(out["opening_card"]["list"]["rows"]) == n
+        image, table = _f13_image(out)
+        nl.layout_template(image, font_path=FONT, layout_engine="basic")           # the picture: never a lost day
+        script = dict(out, look=cards.LOOK, logos=[{"key": r["key"], "name": r["name"], "url": None, "sha256": None,
+                                                    "bytes": None, "width": None, "height": None}
+                                                   for r in out["logo_refs"]])
+        cover = cards.cards_for_script(script, table, font_path=FONT, layout_engine="basic")[0]
+        assert cover.image is not None, (n, names)                                 # the list, never the plain card
+
+
+def test_news_v30_a_congress_name_too_wide_for_five_keeps_four_or_three_and_compose_refuses_more():
+    from app.services.marketing import text_metrics as tm
+
+    narrow = [("AAAA", "Apple"), ("BBBB", "Boeing"), ("CCCC", "Cisco"), ("DDDD", "Dell"), ("EEEE", "eBay")]
+
+    def counts_of(pairs):
+        return tuple(R.CongressCount(series="congress_count", company=_co(s, nm), month="2026-09", members=9 - i,
+                                     fetched_on=date(2026, 10, 13)) for i, (s, nm) in enumerate(pairs))
+    assert T.congress_v30_companies(counts_of(narrow)) == 5
+    over5 = narrow[:4] + [("WWWW", "W" * 20)]
+    assert tm.text_width("W" * 20, T.CONGRESS_V30_NAME_PX) > T.CONGRESS_V30_NAME_W[5]
+    assert T.congress_v30_companies(counts_of(over5)) == 4
+    over4 = [("WWWW", "W" * 20 + " " + "W" * 11)] + narrow[:4]
+    assert T.congress_v30_companies(counts_of(over4)) == 3
+    rec = R.CongressMonth(series="congress_count", month="2026-09", fetched_on=date(2026, 10, 13),
+                          counts=counts_of(over4))
+    with pytest.raises(T.NewsTemplateRefused):
+        T.compose(rec, run_date=date(2026, 10, 13), store_state="live", allow_x_url=False, cover_rows_v30=True)
+
+
+@pytest.mark.parametrize("filer, symbol", [("Berkshire Hathaway", "BRK-B"), ("Pershing Square Capital Management", None),
+                                           (_w_name(60, 16), "WWWWB"), (_w_name(60, 20), None)])
+def test_news_v30_a_five_row_13f_cover_draws_every_name_the_server_lets_through(filer, symbol):
+    """Review 2026-12-10: the five-row 13F cover had no fit bound — the server's widest holding names lost the LIST
+    cover (the plain card, no build-up). `T._f13_cover_n` keeps five only while every name is within F13_V30_NAME_W: at
+    that bound, in every word shape, the cover stays the list with five rows; a wider name keeps today's three."""
+    from app.services.marketing import text_metrics as tm
+
+    for word in (20, 10, 6):
+        k = 6
+        while tm.text_width(_w_name(k + 1, word) if k + 1 > word else "W" * (k + 1), T.F13_V30_NAME_PX) \
+                <= T.F13_V30_NAME_W:
+            k += 1
+        base = _w_name(k, word) if k > word else "W" * k
+        out = T.compose(_f13l_record(filer, [base[:-1] + c for c in "WMNHKXYZ"], n=8, symbol=symbol),
+                        run_date=_F13L_RUN, store_state="live", allow_x_url=False, cover_rows_v30=True)
+        assert len(out["opening_card"]["list"]["rows"]) == 5, (word, base)
+        spec, _cover = _f13l_cover(out)
+        assert spec.image is not None, (filer, word, base)                     # the list, never the plain card
+    wide = _w_name(32, 20)
+    assert tm.text_width(wide, T.F13_V30_NAME_PX) > T.F13_V30_NAME_W
+    out = T.compose(_f13l_record(filer, [wide[:-1] + c for c in "WMNHKXYZ"], n=8, symbol=symbol),
+                    run_date=_F13L_RUN, store_state="live", allow_x_url=False, cover_rows_v30=True)
+    assert len(out["opening_card"]["list"]["rows"]) == T.F13_COVER_ROWS
+
+
+# ── 2026-12-10: the THEME build-up frames (owner: "keep the same screen, just adding card") ─────────────────────────
+
+
+def _theme_cover_outputs() -> Dict[str, Any]:
+    import test_marketing_news_templates as NT
+    from app.schemas import marketing as sch
+    from app.services.marketing import news_templates as T
+    from app.services.marketing import script_service as ss
+    outs = {}
+    for name, rec, day, rows30 in (("grid6", NT.ai_chips(), NT.THEME_RUN, True), ("grid4", NT.ai_chips(), NT.THEME_RUN, False),
+                                   ("ranked", NT.power_machine(), NT.power_machine().posted_on, True)):
+        out = NT.compose30(rec, day, rows30=rows30)
+        out["logos"] = [{"key": r["key"], "name": r["name"], "url": None, "sha256": None, "bytes": None,
+                         "width": None, "height": None} for r in T.logo_refs(out)]
+        out[sch.VIDEO_FEATURES_KEY] = ["build_up"]
+        sent = ss.worker_script(out, run_id="t", capabilities=list(sch.WORKER_CAPABILITIES))
+        sent["image_footer"] = FOOTER          # sent beside frozen post formats (a picture day); the cover draws it
+        outs[name] = sent
+    return outs
+
+
+@pytest.mark.parametrize("name", ["grid6", "grid4", "ranked"])
+def test_theme_cover_frames_add_one_card_each_on_the_covers_own_layout(name):
+    script = _theme_cover_outputs()[name]
+    assert script["build_up"] is not None and "build_up" in script["video_features"]
+    specs = cards.cards_for_script(dict(script, look=cards.LOOK), font_path=FONT, layout_engine="basic", build_up=True)
+    frames = [sp for sp in specs if sp.kind == "frame"]
+    # the last frame IS the full cover: every row, the "+N more"
+    full = cards.layout_card(frames[-1], font_path=FONT, layout_engine="basic")
+    n = len(script["opening_card"]["list"]["rows"])
+    assert len(frames) == n                                                   # one frame per card, nothing else
+    full_lines = {(ln.field, ln.text, ln.x, ln.y, ln.ink) for ln in full.lines}
+    for k, sp in enumerate(frames, start=1):
+        layout = cards.layout_card(sp, font_path=FONT, layout_engine="basic")
+        assert layout.step == full.step                                     # nothing resizes as cards are added
+        lines = {(ln.field, ln.text, ln.x, ln.y, ln.ink) for ln in layout.lines}
+        assert lines <= full_lines
+        drawn_rows = {int(ln.field.split("rows[")[1].split("]")[0]) for ln in layout.lines
+                      if ln.field.startswith("sections[0].rows[")}
+        assert drawn_rows == set(range(k)), (name, k, drawn_rows)
+        assert set(layout.rects) <= set(full.rects)

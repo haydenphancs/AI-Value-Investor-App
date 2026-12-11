@@ -2753,3 +2753,64 @@ def test_news_v26_end_card_problem_refuses_anything_but_the_code_owned_block():
         assert pc.end_card_problem(good, day, "live") is not None
     with pytest.raises(TypeError):
         pc.end_card(datetime(2026, 9, 23, 1), "live")
+
+
+# ── 2026-12-10: the last spoken line's A/B (owner: "do B for the last spoken line") ────────────────────────────────
+
+_SOFT_SERIES = ("ceo_buys", "insider_buys", "insider_spotlight", "thirteen_f", "thirteen_f_spotlight",
+                "congress_count", "money_map", "earnings", "theme_explainer", "company_stakes")
+
+
+def test_the_soft_lines_cover_every_shipped_series_and_read_like_the_store_line():
+    from app.services.marketing import selection
+
+    assert set(pc.END_CARD_SOFT_VOICE) == set(selection.SHIPPED_SERIES) == set(_SOFT_SERIES)
+    for line in [*pc.END_CARD_SOFT_VOICE.values(), pc.END_CARD_SOFT_DEFAULT]:
+        assert line.endswith(" on the App Store.") and "Caydex" in line and len(line) <= 64   # worker END_VOICE cap
+        assert clean(line) == line and "\n" not in line and pc.x_link_tokens(line) == []
+        assert not re.search(r"[%$#]", line) and not contains_banned_copy(line) and not contains_forecast(line)
+        for word in ("download", "now", "available", "free", "today", "best", "#1", "buy", "buys", "bought", "sold",
+                     "sell", "invest", "profit", "trade"):
+            assert not re.search(rf"(?<![a-z]){re.escape(word)}(?![a-z])", line.lower()), (line, word)
+        for kw in ({"allow_emoji": True}, {"allow_emoji": False, "strict_instruments": True},
+                   {"allow_emoji": False, "strict_instruments": False}):
+            assert [v.code for v in scan_text("f", clean(line), **kw)] == ["brand_mention"], (line, kw)
+        from app.schemas.marketing import AUDIO_WORD_MAX_CHARS
+        assert all(len(w) <= AUDIO_WORD_MAX_CHARS for w in line.split())
+    assert "disclosures" in pc.END_CARD_SOFT_VOICE["congress_count"]                  # Congress: never "bought"
+
+
+@pytest.mark.parametrize("day, arm", [(date(2026, 12, 7), "A"),    # ISO week 50 (Monday)
+                                      (date(2026, 12, 13), "A"),   # its Sunday: the same week, the same arm
+                                      (date(2026, 12, 14), "B"),   # week 51
+                                      (date(2026, 12, 31), "B"),   # week 53 (2026 has 53)
+                                      (date(2027, 1, 4), "B")])    # week 1 of 2027: two B weeks meet at the year end
+def test_the_arm_alternates_by_iso_week(day, arm):
+    assert pc.end_card_arm(day) == arm
+    assert pc.end_card_arm(None) is None and pc.end_card_arm("2026-12-14") is None
+
+
+def test_the_soft_line_is_spoken_only_live_in_arm_b_with_the_switch():
+    a, b = date(2026, 12, 7), date(2026, 12, 14)
+    assert pc.end_card(b, "live", "ceo_buys")["voice"] == pc.DOWNLOAD_LINE                    # switch off
+    assert pc.end_card(a, "live", "ceo_buys", soft=True)["voice"] == pc.DOWNLOAD_LINE          # arm A
+    got = pc.end_card(b, "live", "ceo_buys", soft=True)
+    assert got["voice"] == pc.END_CARD_SOFT_VOICE["ceo_buys"] and got["icon"] is True          # the CTA still drawn
+    assert pc.end_card(b, "live", "myth_vs_fact", soft=True)["voice"] == pc.END_CARD_SOFT_DEFAULT
+    assert pc.end_card(b, "live", None, soft=True)["voice"] == pc.END_CARD_SOFT_DEFAULT
+    assert pc.end_card(b, "preorder", "ceo_buys", soft=True)["voice"] == "Pre-order Caydex on the App Store."
+    assert pc.end_card(b, "prelaunch", "ceo_buys", soft=True)["voice"] is None
+    assert pc.end_card(b, "live", "ceo_buys", soft="yes")["voice"] == pc.DOWNLOAD_LINE         # exact True only
+    # the read-back accepts either code-owned line of THIS day and series, nothing else
+    assert pc.end_card_problem(got, b, "live", "ceo_buys") is None
+    assert pc.end_card_problem(pc.end_card(b, "live", "ceo_buys"), b, "live", "ceo_buys") is None
+    assert pc.end_card_problem(got, b, "live", "thirteen_f") is not None                        # another series' line
+    assert pc.end_card_problem(pc.end_card(b, "live", "thirteen_f", soft=True), b, "live", "ceo_buys") is not None
+    assert pc.end_card_problem(dict(got, date=pc.end_card_date(a)), a, "live", "ceo_buys") is not None   # arm A day
+    assert pc.end_card_problem(dict(got, voice="Track it in Caydex."), b, "live", "ceo_buys") is not None
+
+
+def test_the_money_map_soft_line_keeps_the_animated_word_budget():
+    """Review 2026-12-10: money_map_anim.MM_ANIM_NARRATION_WORDS was measured with the 6-word download line spoken
+    after the narration; the Money Map's B-week line must not be longer."""
+    assert len(pc.END_CARD_SOFT_VOICE["money_map"].split()) <= len(pc.DOWNLOAD_LINE.split()) == 6

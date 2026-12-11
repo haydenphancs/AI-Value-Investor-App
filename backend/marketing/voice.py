@@ -67,8 +67,9 @@ logger = logging.getLogger("marketing.voice")
 #: Bump whenever synthesis, grouping or encoding changes: it is part of the reuse key and is
 #: written into the m4a, so a new pipeline produces new bytes (a new object), never a silent
 #: mismatch between an old file and new timings. v2 (news-v26): the planned narration (the build-up's lines, the
-#: store line) and the store line's cut-before-speed-up fitting.
-PIPELINE_VERSION = "kokoro-0.9.4+misaki-0.9.4/aac160k-48k/v2"
+#: store line) and the store line's cut-before-speed-up fitting. v3 (2026-12-10): a build-up narration's card lines
+#: are paced to MIN_CARD_SECONDS (`pace_build_up`).
+PIPELINE_VERSION = "kokoro-0.9.4+misaki-0.9.4/aac160k-48k/v3"
 KOKORO_REPO = "hexgrad/Kokoro-82M"
 DEFAULT_VOICE = "af_heart"
 SEED = 20260926
@@ -629,6 +630,112 @@ def store_line_fits(narration: Narration, max_seconds: float) -> bool:
     return narration.duration + tail <= max_seconds
 
 
+#: 2026-12-10 (owner: "don't make each card showing too fast. the speed is just like the insiders disclosed buying";
+#: "Floor of 3.8 s per card (Recommended)"): on a BUILD-UP narration each card line's start to the next line's start is
+#: at least this long — a short card line gets a longer pause after it (`pace_build_up`). The Form 4 roster's
+#: measured dwell (~3.8-3.9 s) is the reference; the animated Money Map's narration is never paced.
+MIN_CARD_SECONDS = 3.8
+
+
+def _first_start(timed: Any) -> float:
+    try:
+        return max(0.0, float(min(t[1] for t in timed)))
+    except (TypeError, ValueError, IndexError):
+        return 0.0
+
+
+def _line_samples(narration: Narration) -> List[int]:
+    return [int(round(d * tm.SAMPLE_RATE)) for _t, d in narration.per_line]
+
+
+def pace_build_up(narration: Narration, *, content_lines: int, spoke_store_line: bool, max_seconds: float,
+                  out_dir: Path, floor: float = MIN_CARD_SECONDS) -> Narration:
+    """`narration` (a build-up's: the hook, then one line per card, then maybe the store line) with a longer pause
+    after each CARD line (content lines 1..content_lines-1) whose start-to-next-start would run under `floor`, so no
+    card is shown for less than it (the frames start on their line's first word). Pure PCM: the WAV is re-laid from
+    its own line samples (the child's exact layout, as `cut_store_line` relies on) with silence inserted, and the
+    word table re-assembled (`timings.assemble(pauses=)`). The added time is halved (up to 3 times) when the paced
+    video would not fit `max_seconds` (with the store line: `store_line_fits`; without: the duration alone); when even
+    that does not fit, or the narration carries no per-line timings, the narration is returned unchanged with a
+    WARNING — never a lost day."""
+    n = len(narration.lines)
+    if n < 2 or len(narration.per_line) != n or content_lines < 2:
+        if content_lines >= 2:
+            logger.warning("build-up pacing skipped: the narration carries no per-line timings (today's pace)")
+        return narration
+    pause = tm.LINE_PAUSE_SECONDS
+    # extras[i]: silence added after line i (i < n − 1: before line i + 1; i == n − 1: after the narration's end).
+    # Each card's frame is measured the way `video.build_up_timeline` shows it: card 1 opens at 0 (beside the hook),
+    # card i ≥ 2 on its line's first word; a card ends on the next line's first word, or — the LAST card when no store
+    # line follows — at D, where the end card starts (review 2026-12-10: the last card is held too).
+    extras = [0.0] * n
+    starts = [0.0] * n                               # each line's first word, absolute, before any pacing
+    at = 0.0
+    for i in range(n):
+        starts[i] = at + _first_start(narration.per_line[i][0])
+        at += narration.per_line[i][1] + (pause if i + 1 < n else 0.0)
+    for i in range(1, min(content_lines, n)):
+        opens = 0.0 if i == 1 else starts[i]
+        closes = starts[i + 1] if i + 1 < n else (None if spoke_store_line else at)
+        if closes is None:
+            break                                    # the store line's own first word ends it (always follows)
+        extras[i] = max(0.0, floor + 0.01 - (closes - opens))
+    if not any(extras):
+        return narration
+    samples = _line_samples(narration)
+    try:
+        with wave.open(str(narration.wav_path), "rb") as src:
+            params = src.getparams()
+            layout = sum(samples) + int(pause * tm.SAMPLE_RATE) * (n - 1)
+            if params.nchannels != 1 or params.sampwidth != 2 or src.getnframes() < layout:
+                logger.warning("build-up pacing skipped: the WAV (%d frames, %d channel(s)) is not the child's layout "
+                               "of %d frames (today's pace)", src.getnframes(), params.nchannels, layout)
+                return narration
+            pcm = src.readframes(src.getnframes())
+    except (OSError, EOFError, wave.Error) as e:
+        # an effect, never a gate: an unreadable WAV keeps today's pace (the encoder reports it if it is really gone)
+        logger.warning("build-up pacing skipped: the narration WAV %s cannot be read (%s: %s) — today's pace",
+                       narration.wav_path, type(e).__name__, e)
+        return narration
+    gap = int(pause * tm.SAMPLE_RATE)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for attempt in range(4):
+        scale = 0.5 ** attempt
+        add = [int(round(x * scale * tm.SAMPLE_RATE)) for x in extras]
+        chunks: List[bytes] = []
+        at = 0
+        for i, k in enumerate(samples):
+            chunks.append(pcm[at * 2:(at + k) * 2])
+            at += k
+            if i + 1 < n:
+                chunks.append(pcm[at * 2:(at + gap) * 2] + b"\x00\x00" * add[i])
+                at += gap
+            elif add[i]:
+                chunks.append(b"\x00\x00" * add[i])     # the last card's hold: D moves, the end card waits
+        body = b"".join(chunks)
+        path = out_dir / f"paced{attempt}.wav"
+        with wave.open(str(path), "wb") as dst:
+            dst.setnchannels(1)
+            dst.setsampwidth(2)
+            dst.setframerate(params.framerate)
+            dst.writeframes(body)
+        pauses = [pause + a / float(tm.SAMPLE_RATE) for a in add[:-1]] + [pause]
+        timed = [(list(t), d) for t, d in narration.per_line]
+        words = tm.as_table(tm.assemble(list(narration.lines), timed, pauses=pauses))
+        paced = Narration(path, words, len(body) // 2 / float(params.framerate), narration.speed,
+                          narration.exact_lines, lines=narration.lines, per_line=narration.per_line)
+        fits = (store_line_fits(paced, max_seconds) if spoke_store_line
+                else paced.duration <= max_seconds - DISCLAIMER_CARD_SECONDS)
+        if fits:
+            logger.info("build-up paced: %d card line(s) held to >= %.1fs (+%.2fs%s)", sum(1 for a in add if a),
+                        floor * scale if scale < 1 else floor, sum(add) / float(tm.SAMPLE_RATE),
+                        "" if scale == 1 else f", halved {attempt}x to fit {max_seconds:.0f}s")
+            return paced
+    logger.warning("build-up pacing skipped: even a short pause after the card lines runs past %.1fs (today's pace)",
+                   max_seconds)
+    return narration
+
+
 def cut_store_line(narration: Narration, out_dir: Path) -> Optional[Narration]:
     """`narration` with its LAST line (the store line) cut away (news-v26, DESIGN_REVIEW_1 R1-5): the WAV truncated at
     the content's AUDIO end — the exact sample counts of every line before it and of the pauses between them (each
@@ -1000,6 +1107,11 @@ def stage_voice(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *,
             except NarrationTooLong as e:
                 logger.warning("narration too long run_id=%s: %s — skipping the day", run["id"], e)
                 raise SkipRun("narration_too_long") from e
+            if plan.build_up:
+                # 2026-12-10 (owner: "Floor of 3.8 s per card"): no card line shorter than MIN_CARD_SECONDS
+                narration = pace_build_up(narration, content_lines=len(plan.content_lines), spoke_store_line=spoke_end,
+                                          max_seconds=video_budget_seconds() + DISCLAIMER_CARD_SECONDS,
+                                          out_dir=workdir / "paced")
             narration = shape_narration(narration, shape)
         data, duration = encoder(narration.wav_path, workdir / "narration.m4a")
         words = clamp_to_duration(narration.words, duration)

@@ -1738,6 +1738,19 @@ class Settings(BaseSettings):
     # worker that declares build_up_lists (deploy the worker first). Web only: the worker never reads it. Change it
     # only in the morning ET (rules/marketing.md §3).
     MARKETING_BUILD_UP_ROSTER_ENABLED: bool = False
+    # Owner 2026-12-10 (news-v30, "show each card step by step. and the voice read each card"): the THEME build-up —
+    # the weekly theme video keeps its cover and reveals one company card per spoken line. Read at freeze time, exact
+    # True only: off keeps today's theme video byte for byte. Needs a worker that declares safe_zone_v1 (deploy the
+    # worker first). Web only. Change it only in the morning ET (rules/marketing.md §3).
+    MARKETING_BUILD_UP_THEME_ENABLED: bool = False
+    # Owner 2026-12-10 ("do B for the last spoken line"): the weekly A/B of the video's spoken LAST line — on a live
+    # day of an odd ISO week (arm B, post_copy.end_card_arm) the end card's voice says the series' soft line
+    # (post_copy.END_CARD_SOFT_VOICE, "Track insider filings like these in Caydex on the App Store.") instead of
+    # "Download Caydex on the App Store."; even weeks keep that line (arm A, the control). Read at freeze time, exact
+    # True only: off keeps today's line every week. The end card still DRAWS the download CTA. Web only; any worker.
+    # Rollback: switch off first, then roll the web back below this release only after that day's media_ready on both
+    # lanes — an older web refuses a stored soft end_card.voice (that day's video would lose its end card).
+    MARKETING_END_LINE_AB: bool = False
     # The spotlight lane's run hour, MIRRORED here like MARKETING_RUN_HOUR_ET: the ET hour (0-23) from which the
     # worker's hourly tick may claim a spotlight run. It MUST equal the worker service's own
     # MARKETING_SPOTLIGHT_HOUR_ET (marketing/main.py; the defaults are pinned equal) — change both together.
@@ -2124,7 +2137,9 @@ class Settings(BaseSettings):
     # series_badge (the series' code-owned name in a pill in the brand row, schemas.SERIES_BADGES), only for a holder
     # that declared `video_v5` — same order. 2026-12-06 (owner: "Yes, as recommended"): mm_animated (the animated
     # Money Map, Money Map only, frozen beside build_up + short_end on a LIVE store day), only for a holder that
-    # declared `video_v6` — same order.
+    # declared `video_v6` — same order. 2026-12-10 (owner: "Faceless walker (Recommended)"): walker (the half-size
+    # faceless Clerk walking under the captions on every video but the animated Money Map), only for a holder that
+    # declared `safe_zone_v1` — same order.
     MARKETING_VIDEO_FEATURES: str = ""
 
     # 2026-12-05 (owner: "retiring checklist and re-routing earnings and question_hook: do what you need to … the goal
@@ -2147,7 +2162,7 @@ class Settings(BaseSettings):
         import logging
 
         known = ("hook_card", "data_card", "push_in", "build_up", "short_end", "entrance", "sfx", "series_badge",
-                 "mm_animated")
+                 "mm_animated", "walker")
         if not isinstance(value, str):
             logging.getLogger(__name__).error(
                 "MARKETING_VIDEO_FEATURES: not a string (%s) — no video feature", type(value).__name__)

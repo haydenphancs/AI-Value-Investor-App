@@ -53,7 +53,7 @@ __all__ = ["AnimRefused", "AnimPlan", "AnimStats", "ANIM_RENDER_VERSION", "plan"
            "render"]
 
 #: Part of the animated video's reuse key (render.py): bump with any change to what the frames draw.
-ANIM_RENDER_VERSION = "mm-anim/v1"
+ANIM_RENDER_VERSION = "mm-anim/v2"   # v2 (2026-12-10, news-v30): the safe zone
 FPS = 30
 #: The animated encode's container offsets (video.build_anim_argv: x264 `-bf 3`, AAC at 48 kHz, NO edit list —
 #: `-use_editlist 0`, which Instagram needs): the first video frame is PRESENTED at x264's B-frame delay (2 frames) and
@@ -117,7 +117,8 @@ HEADER_BADGE_PX = 26
 #: The cover's year line (a profit cover; a loss cover draws its own): size, x, gap under the title.
 YEAR_LINE_PX, YEAR_LINE_X, YEAR_LINE_GAP = 32, 88, 20
 #: The Clerk walks a profit cover only where its lower band is free; its feet sit this far under the cover card.
-COVER_CLERK_MAX_CARD_BOTTOM = 960
+#: news-v30: 1080 (was 960) — the caption band it must stay above moved down 120 px (D.CAP_BAND).
+COVER_CLERK_MAX_CARD_BOTTOM = 960 + (D.CAP_BAND[0] - 1170)
 COVER_CLERK_FEET = 225
 #: A loss cover's sweep + badge pulse repeat this often (s) while the hook is spoken.
 LOSS_COVER_CYCLE = 2.4
@@ -673,7 +674,9 @@ class _Animation:
         hdr = F1.copy()
         hdr.paste(P.crop(tuple(int(v) for v in D.pad(self.p1, 3))), (int(self.p1[0]) - 3, int(self.p1[1]) - 3))
         self.HDR = hdr
-        top = max(r["box"][3] for r in M3["rects"] if r["box"][1] < 200) + 6   # under the kicker pill
+        # under the kicker pill: the brand row's rects (news-v30: the row moved to y 280; the content area starts
+        # under it, look.VIDEO_FRAME.area — was the mock's literal 200)
+        top = max(r["box"][3] for r in M3["rects"] if r["box"][1] < D.look.VIDEO_FRAME.area[1]) + 6
         self.top = top
         chrome = hdr.copy()
         chrome.paste(P.crop((0, top, W, int(self.p1[1]) - 3)), (0, top))
@@ -915,7 +918,9 @@ class _Animation:
         if self.cover_card[3] < COVER_CLERK_MAX_CARD_BOTTOM:
             for drop in (40.0, 30.0, 20.0, 10.0, 0.0):
                 boxes = self._cover_deco_boxes(drop)
+                # news-v30 (owner 2026-12-10, "we should avoid these area"): never under the platforms' button rail
                 if all(b[3] <= CAP_BAND[0] - 10 and b[2] <= W - 40 and b[1] > self.cover_card[3]
+                       and not D.overlaps(b, D.RAIL, 0)
                        and not any(D.overlaps(b, o, 6) for o in occupied) for b in boxes):
                     self.cover_clerk, self.cover_drop = True, drop
                     break
@@ -1132,7 +1137,9 @@ class _Animation:
             ImageDraw.Draw(p2_).rectangle([fb[0] - pb0[0], fb[1] - pb0[1], fb[2] - pb0[0], fb[3] - pb0[1]], fill=D.CARD)
             nofig = (p2_, m)
             figl = D.ink_layer(C, D.pad(fig_c, 3), D.CARD)
-            self.plate_scale = LOSS_PLATE_SCALE
+            # news-v30 (review 2026-12-10): the scaled plate stays inside the content column (x 80-880, left of the
+            # platforms' button rail) — at most LOSS_PLATE_SCALE, less for a wide callout
+            self.plate_scale = min(LOSS_PLATE_SCALE, (cards.SAFE_X[1] - cards.SAFE_X[0]) / w)
         # the per-$100 qualifier ALWAYS travels on the plate (never the figure line alone)
         refuse_unless(any("$100" in tx for tx, _b in texts) and any(fig in tx for tx, _b in texts), "payoff",
                       "the plate would not carry both the figure and its $100 qualifier")
@@ -1193,8 +1200,13 @@ class _Animation:
             y0 = min(pb0[1], net_focus[1] - 14 - sh)
         else:                                          # below the net-loss row
             y0 = net_focus[3] + 14
-        x0 = (W - sw) / 2 if self.loss else pb0[0]
+        # news-v30: a loss plate is centred on the CONTENT column (x 80-880), never the canvas — its right edge would
+        # land on the platforms' button rail
+        x0 = (cards.SAFE_X[0] + cards.SAFE_X[1] - sw) / 2 if self.loss else pb0[0]
         self.hold = (x0, y0, x0 + sw, y0 + sh)
+        refuse_unless(not D.overlaps(self.hold, D.RAIL, 0) and (not self.loss or (
+            cards.SAFE_X[0] - 0.5 <= self.hold[0] and self.hold[2] <= cards.SAFE_X[1] + 0.5)), "payoff",
+                      "the payoff plate would reach the platforms' button rail")
         refuse_unless(self.hold[1] >= self.p1[1] - 10, "payoff", "the payoff plate would cover the header")
         refuse_unless(self.hold[3] <= CAP_BAND[0] - 20, "payoff", "the payoff plate reaches the caption band")
         refuse_unless(not D.overlaps(D.pad(self.hold, 12), net_focus), "payoff", "the plate touches the focus row")
@@ -1960,7 +1972,8 @@ class _Animation:
 
     def _solve_lane(self) -> float:
         """The lane x for the drop: the smallest move from the plate's figure centre that keeps the flying figure
-        FLY_LANE_PAD px clear of line 1 on every sampled step. AnimRefused "payoff" when none does."""
+        FLY_LANE_PAD px clear of line 1 on every sampled step — and (news-v30 review 2026-12-10) off the platforms'
+        button rail (`D.RAIL`) on every step. AnimRefused "payoff" when none does."""
         b_ = self.p3_parts["l1"][1]
         l1b = (b_[0] - FLY_LANE_PAD, b_[1] - 2, b_[2] + FLY_LANE_PAD, b_[3] + 2)
         hb, pb0, fc = self.hold, self.pb0, self.fig_c
@@ -1969,9 +1982,10 @@ class _Animation:
         for dx in range(0, 400, 4):
             for lane in ((c0x + dx, c0x - dx) if dx else (c0x,)):
                 self.fly_lane = lane
-                if all(not D.overlaps(self.fly_box(k / 200)[0], l1b) for k in range(201)):
+                if all(not D.overlaps(bx, l1b) and not D.overlaps(bx, D.RAIL, 0)
+                       for bx in (self.fly_box(k / 200)[0] for k in range(201))):
                     return lane
-        raise AnimRefused("payoff", "no flight lane clears panel 3's line 1")
+        raise AnimRefused("payoff", "no flight lane clears panel 3's line 1 and the button rail")
 
     def fly_box(self, qr: float) -> Tuple[Tuple[float, float, float, float], float]:
         cx, cy, s, a = self.fly_at(qr)

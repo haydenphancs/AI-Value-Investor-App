@@ -1282,7 +1282,7 @@ def test_the_push_in_filters_zoom_from_the_upscale_then_hold_the_last_frame():
     up, zoom, down, hold = f.split(",format=yuv444p,")[0], f.split(",")[3], f.split(",")[5], f.split(",")[7]
     assert up == ("setsar=1,scale=w=2160:h=3840:flags=bicubic+accurate_rnd+full_chroma_int+bitexact"
                   ":out_color_matrix=bt709:out_range=tv")
-    assert zoom == "zoompan=z=1+0.0300*on/44:x=(iw-iw/zoom)*540/1080:y=(ih-ih/zoom)*640/1920:d=45:s=1080x1920:fps=30"
+    assert zoom == "zoompan=z=1+0.0300*on/44:x=(iw-iw/zoom)*480/1080:y=(ih-ih/zoom)*775/1920:d=45:s=1080x1920:fps=30"
     # 4:4:4 → 4:2:0 with the matrix and range stated on BOTH sides: a chroma step, never a colour shift.
     assert down == ("scale=flags=bicubic+accurate_rnd+full_chroma_int+bitexact:in_color_matrix=bt709:in_range=tv"
                     ":out_color_matrix=bt709:out_range=tv")
@@ -1348,12 +1348,19 @@ def test_the_push_in_anchor_is_the_text_zones_centre_and_keeps_card_text_above_t
     assert at(cards.TEXT_ZONE_Y[1], ay) < cards.CAPTION_BAND_Y[0]          # ≈ 1134 < 1170
     assert at(cards.TEXT_ZONE_Y[0], ay) >= 0
     assert at(cards.SAFE_X[0], ax) >= 0 and at(cards.SAFE_X[1], ax) <= vid.SIZE[0]
+    # news-v30 (owner 2026-12-10): at full zoom the content column still ends left of the platforms' button rail, and
+    # the brand row (above the zone) rises at most 3% of its distance from the anchor — 270 → ≈ 255, still ≥ 250, 30 px
+    # below the measured top icons (≈ 220; cards.TOP_CLEAR keeps a 50 px margin for exactly this)
+    from marketing import look
+    assert at(cards.SAFE_X[1], ax) <= cards.RAIL[0]
+    assert at(look.VIDEO_FRAME.brand[1], ay) >= 250 and at(cards.TEXT_ZONE_Y[0], ay) >= cards.TOP_CLEAR
     assert 1.0 < z <= 1.05 and vid.PUSH_IN_FRAMES == 45 and vid.PUSH_IN_UPSCALE >= 2
     # the pipeline version names the push-in's parameters (they change the bytes)
     assert f"push{z:g}x{vid.PUSH_IN_FRAMES}up{vid.PUSH_IN_UPSCALE}" in vid.VIDEO_RENDER_VERSION
     # v3 (news-v26): the end card may start at the spoken store line; the build-up's one-frame-per-line timeline.
-    # v4 (2026-12-05): the entrance (its frame count named) and the SFX bed (its version named)
-    assert vid.VIDEO_RENDER_VERSION.endswith("/v4")
+    # v4 (2026-12-05): the entrance (its frame count named) and the SFX bed (its version named); v5 (news-v30,
+    # 2026-12-10): the push-in's anchor moved with the content column (480, 775)
+    assert vid.VIDEO_RENDER_VERSION.endswith("/v5")
     assert f"entr{motion.ENTRANCE_FRAMES}" in vid.VIDEO_RENDER_VERSION and f"/{sfx.SFX_VERSION}/" in vid.VIDEO_RENDER_VERSION
 
 

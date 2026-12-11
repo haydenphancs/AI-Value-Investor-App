@@ -180,7 +180,8 @@ _FONT = str(_PKG / "assets" / "fonts" / "Inter-Bold.ttf")
 def test_phrases_respect_lines_sentences_abbreviations_and_function_words():
     words = _timed("Meet Mr. Market today.") + _timed("He waits.", line=1)
     groups = [" ".join(w["w"] for w in g) for g in cap.phrases(words, cap.font_measurer(_FONT))]
-    assert groups == ["Meet Mr. Market today.", "He waits."]
+    # news-v30: the 800 px caption box cuts after "Market" — never inside "Mr. Market"
+    assert groups == ["Meet Mr. Market", "today.", "He waits."]
     groups = [" ".join(w["w"] for w in g) for g in cap.phrases(_timed("one two three four a five six"))]
     assert not any(g.split()[-1] in ("a", "the", "of") for g in groups if len(g.split()) > 1)
 
@@ -668,7 +669,8 @@ def _groups(text: str, measure=None) -> List[str]:
 
 
 @pytest.mark.parametrize("text, groups", [
-    ("Amazon invested $50 billion in OpenAI.", ["Amazon invested", "$50 billion in OpenAI."]),
+    # news-v30 (2026-12-10): the caption box is 800 px (x 80-880, clear of the platforms' button rail) — shorter phrases
+    ("Amazon invested $50 billion in OpenAI.", ["Amazon invested", "$50 billion", "in OpenAI."]),
     ("Eli Lilly invested $35 million in Scribe Therapeutics.",
      ["Eli Lilly invested", "$35 million in Scribe", "Therapeutics."]),
 ])
@@ -796,7 +798,7 @@ def _wav_runner(line_seconds, calls=None):
 
 
 def test_news_v26_the_pipeline_version_and_the_reuse_identity():
-    assert vc.PIPELINE_VERSION == "kokoro-0.9.4+misaki-0.9.4/aac160k-48k/v2"
+    assert vc.PIPELINE_VERSION == "kokoro-0.9.4+misaki-0.9.4/aac160k-48k/v3"
     assert vc.script_sha256(SCRIPT) == vc.script_sha256(SCRIPT, tm.narrated_lines(SCRIPT))   # today's digest
     assert vc.script_sha256(SCRIPT, [*tm.narrated_lines(SCRIPT), _STORE]) != vc.script_sha256(SCRIPT)
     assert vc.worst_case_seconds(120.0) == (vc.NARRATION_PLAN_SECONDS + vc.VOICE_TIMEOUT_SECONDS
@@ -1068,3 +1070,116 @@ def test_the_stage_shapes_a_run_that_froze_the_entrance_and_the_sfx(tmp_path):
     (reg2,) = [f for k, f in api2.calls if k == "register"]
     assert "voice_shape" not in reg2["metadata"] and reg2["metadata"]["words"][0]["s"] == pytest.approx(0.4)
     assert reg2["metadata"]["pipeline_version"] == vc.PIPELINE_VERSION        # v2's audio, byte for byte
+
+
+# ── 2026-12-10: the build-up's 3.8 s floor per card (owner: "Floor of 3.8 s per card (Recommended)") ───────────────
+
+
+def _first_starts(narration) -> dict:
+    out: dict = {}
+    for w in narration.words:
+        out.setdefault(w["line"], w["s"])
+    return out
+
+
+def test_pace_holds_every_short_card_line_to_the_floor_and_leaves_the_rest_alone(tmp_path):
+    # the hook (2.5 s), card lines of 1.2 / 4.0 / 1.0 s, the store line
+    secs = [2.5, 1.2, 4.0, 1.0, 1.8]
+    run, _ = _wav_runner(lambda speed, i: secs[i])
+    lines = ["Hook line here now.", "Acme: $1.3 million.", "Bigco: a long line of words here.", "Zed: $640,000.",
+             _STORE]
+    n = run(lines, voice="v", speed=1.0, out_dir=tmp_path / "n")
+    paced = vc.pace_build_up(n, content_lines=4, spoke_store_line=True, max_seconds=75.0, out_dir=tmp_path / "p")
+    s0, s1 = _first_starts(n), _first_starts(paced)
+    # the hook is never stretched: line 1 starts where it did
+    assert s1[1] == s0[1]
+    # card 1 opens at 0 beside the hook (video.build_up_timeline): hook 2.5 + 0.28 + 1.2 + 0.28 > 3.8 — no pause added
+    # (review 2026-12-10: measured from its line's first word it was padded for nothing)
+    assert s1[2] == s0[2]
+    for i in (2, 3):
+        assert s1[i + 1] - s1[i] >= vc.MIN_CARD_SECONDS - 0.002, (i, s1)
+    # a long card line (4.0 s) keeps today's pause
+    assert abs((s1[3] - s1[2]) - (s0[3] - s0[2])) < 0.002
+    # every word's audio is moved, never cut: the WAV holds the same non-silent samples, in order
+    with wave.open(str(n.wav_path), "rb") as a, wave.open(str(paced.wav_path), "rb") as b:
+        x, y = a.readframes(a.getnframes()), b.readframes(b.getnframes())
+    nz = lambda pcm: [pcm[k:k + 2] for k in range(0, len(pcm), 2) if pcm[k:k + 2] != b"\x00\x00"]
+    assert nz(x) == nz(y) and len(y) > len(x)
+    assert abs(paced.duration - len(y) / 2 / tm.SAMPLE_RATE) < 1e-9 and paced.words[-1]["e"] <= paced.duration
+    # deterministic
+    again = vc.pace_build_up(n, content_lines=4, spoke_store_line=True, max_seconds=75.0, out_dir=tmp_path / "q")
+    assert again.wav_path.read_bytes() == paced.wav_path.read_bytes() and again.words == paced.words
+
+
+def test_pace_changes_nothing_when_every_card_line_is_long_enough(tmp_path):
+    run, _ = _wav_runner(lambda speed, i: 4.0)
+    n = run(["Hook.", "Acme: one.", "Bigco: two.", _STORE], voice="v", speed=1.0, out_dir=tmp_path / "n")
+    assert vc.pace_build_up(n, content_lines=3, spoke_store_line=True, max_seconds=75.0, out_dir=tmp_path / "p") is n
+
+
+def test_pace_holds_card_one_from_zero_and_the_last_card_to_the_end_when_no_store_line_follows(tmp_path):
+    """Review 2026-12-10: card 1 is on screen from 0 (beside the hook) to line 2's first word; with no store line the
+    LAST card runs from its first word to D, where the end card starts — both held to the floor, the last one by a
+    silent tail (D moves), never by stretching a word."""
+    run, _ = _wav_runner(lambda speed, i: 1.0)
+    n = run(["Hook.", "Acme: one.", "Bigco: two."], voice="v", speed=1.0, out_dir=tmp_path / "n")
+    paced = vc.pace_build_up(n, content_lines=3, spoke_store_line=False, max_seconds=75.0, out_dir=tmp_path / "p")
+    s = _first_starts(paced)
+    assert s[2] >= vc.MIN_CARD_SECONDS - 0.002                     # card 1: 0 → line 2's first word
+    assert paced.duration - s[2] >= vc.MIN_CARD_SECONDS - 0.002   # the last card: its first word → D
+    assert paced.words[-1]["e"] <= paced.duration
+    assert paced.duration < s[2] + vc.MIN_CARD_SECONDS + 0.05     # held, not more
+    with wave.open(str(n.wav_path), "rb") as a, wave.open(str(paced.wav_path), "rb") as b:
+        x, y = a.readframes(a.getnframes()), b.readframes(b.getnframes())
+    assert y.endswith(b"\x00\x00" * int(0.5 * tm.SAMPLE_RATE))  # the hold is silence after the last word
+    # with the store line after it, the last card is ended by the store line's first word instead
+    n2 = run(["Hook.", "Acme: one.", "Bigco: two.", _STORE], voice="v", speed=1.0, out_dir=tmp_path / "n2")
+    p2 = vc.pace_build_up(n2, content_lines=3, spoke_store_line=True, max_seconds=75.0, out_dir=tmp_path / "p2")
+    s2 = _first_starts(p2)
+    assert s2[3] - s2[2] >= vc.MIN_CARD_SECONDS - 0.002 and s2[2] >= vc.MIN_CARD_SECONDS - 0.002
+
+
+def test_pace_shrinks_or_skips_rather_than_run_past_the_video_budget(tmp_path, caplog):
+    run, _ = _wav_runner(lambda speed, i: 1.0)
+    n = run(["Hook.", "Acme: one.", "Bigco: two.", "Cee: three.", _STORE], voice="v", speed=1.0, out_dir=tmp_path / "n")
+    # a budget that holds the narration but not the full floor: halved until it fits
+    full = vc.pace_build_up(n, content_lines=4, spoke_store_line=True, max_seconds=75.0, out_dir=tmp_path / "f")
+    tight = vc.pace_build_up(n, content_lines=4, spoke_store_line=True, max_seconds=full.duration + 1.0,
+                             out_dir=tmp_path / "t")
+    assert n.duration < tight.duration < full.duration and vc.store_line_fits(tight, full.duration + 1.0)
+    # no room at all: today's narration, a WARNING
+    with caplog.at_level("WARNING", logger="marketing.voice"):
+        same = vc.pace_build_up(n, content_lines=4, spoke_store_line=True, max_seconds=n.duration + 1.6,
+                                out_dir=tmp_path / "s")
+    assert same is n and "pacing skipped" in caplog.text
+    # no per-line timings: today's narration
+    bare = vc.Narration(n.wav_path, n.words, n.duration, 1.0, 5)
+    assert vc.pace_build_up(bare, content_lines=4, spoke_store_line=True, max_seconds=75.0,
+                            out_dir=tmp_path / "b") is bare
+
+
+def test_assemble_without_pauses_is_todays_table():
+    timed = [([("a", 0.1, 0.4), ("b", 0.5, 0.9)], 1.0), ([("c", 0.0, 0.3)], 0.5)]
+    assert tm.assemble(["a b", "c"], timed) == tm.assemble(["a b", "c"], timed, pauses=[tm.LINE_PAUSE_SECONDS] * 2)
+    wide = tm.assemble(["a b", "c"], timed, pauses=[2.0, 0.0])
+    assert abs(wide[2].s - 3.0) < 1e-3
+
+
+def test_the_voice_stage_paces_only_a_build_up_narration():
+    src = (Path(vc.__file__)).read_text(encoding="utf-8")
+    stage = src[src.index("def stage_voice"):]
+    body = "\n".join(l for l in stage.splitlines() if not l.strip().startswith("#"))
+    assert "if plan.build_up:\n                narration = pace_build_up(" in body
+    # never on the animated narration: pacing sits in the today's-narration branch only
+    assert body.index("pace_build_up(") > body.index("if got is not None:")
+    assert body.index("pace_build_up(") > body.index("else:", body.index("if got is not None:"))
+
+
+def test_pace_keeps_todays_narration_when_its_wav_cannot_be_read(tmp_path, caplog):
+    run, _ = _wav_runner(lambda speed, i: 1.0)
+    n = run(["Hook.", "Acme: one.", "Bigco: two.", _STORE], voice="v", speed=1.0, out_dir=tmp_path / "n")
+    n.wav_path.unlink()
+    with caplog.at_level("WARNING", logger="marketing.voice"):
+        assert vc.pace_build_up(n, content_lines=3, spoke_store_line=True, max_seconds=75.0,
+                                out_dir=tmp_path / "p") is n
+    assert "cannot be read" in caplog.text

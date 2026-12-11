@@ -66,7 +66,8 @@ def _readback(rec: str, *, teach: bool = True, features=FEATS, run_date=None,
     import test_marketing_news_templates as NT
 
     run_date = run_date or NT.THU
-    record = pepsico() if rec == "pepsico" else getattr(NT, rec)()
+    record = (pepsico() if rec == "pepsico" else NT.rivian(gross_profit_usd=None) if rec == "rivian_nogross"
+              else getattr(NT, rec)())
     keep = mma.MM_ANIM_NARRATION_WORDS
     try:
         if cap is not None:                     # a tighter word cap: the ladder's shorter lines (test-only)
@@ -120,6 +121,9 @@ _CASES = {
     "rivian_total": ("rivian", True, cards.NARRATION_MM_ANIM),
     # fix pass 2026-12-06: PepsiCo over its REAL Kokoro word table (a long part name; a gross ring on a tight flow)
     "pepsico_teach": ("pepsico", True, cards.NARRATION_MM_ANIM_TEACH),
+    # review 2026-12-10: a loss year with no gross line (a smaller costs card, so a bigger line 1) — its rightward
+    # flight lane would run onto the platforms' button rail
+    "rivian_nogross": ("rivian_nogross", True, cards.NARRATION_MM_ANIM),
 }
 _CASE_KW: Dict[str, Dict[str, Any]] = {"rivian_total": {"cap": 63}, "pepsico_teach": {"run_date": PEP_DAY}}
 _PLANS: Dict[Tuple[str, Tuple[str, ...]], Any] = {}
@@ -250,12 +254,15 @@ def test_the_checkpoint_references_carry_the_badge_without_series_badge_frozen()
 
 
 #: SPEC §4's still rule: a frame is STILL when fewer than STILL_PX pixels change by more than STILL_GREY grey levels
-#: from the frame before, outside the burned-caption band (rows 1170-1310) — so the Clerk's idle bob alone (≤ 364 px)
+#: from the frame before, outside the burned-caption band (news-v30: rows 1290-1430, was 1170-1310) — so the Clerk's idle bob alone (≤ 364 px)
 #: never counts as motion. Fix pass 2026-12-06: the earlier exact-hash rule counted any 1 px change as motion.
-STILL_PX, STILL_GREY, CAPTION_ROWS = 1000, 10, (1170, 1311)
+STILL_PX, STILL_GREY, CAPTION_ROWS = 1000, 10, (A.CAP_BAND[0], A.CAP_BAND[1] + 1)
 #: The longest still run allowed before the 1.0 s end hold (SPEC §4): 1.5 s starting in the first 10 s, 2.5 s after.
 #: PepsiCo (its real narration) must stay WELL under the first (it sat exactly AT 1.5 s before the fix): ≤ 1.25 s.
-STILL_MAX_FIRST_10S, STILL_MAX_AFTER, PEPSICO_MAX_FIRST_10S = 1.5, 2.5, 1.25
+#: news-v30 (safe zone, 2026-12-10): 1.35 (was 1.25) — the 800 px column wraps the cover's headline to four lines, so
+#: the cover card sits lower and the Clerk's walk no longer fits above the caption band; the cover holds 1.33 s until
+#: the badge pops. Still under SPEC's 1.5 s — an owner-visible change reported with the news-v30 previews.
+STILL_MAX_FIRST_10S, STILL_MAX_AFTER, PEPSICO_MAX_FIRST_10S = 1.5, 2.5, 1.35
 
 
 def _still_runs(frames: List[bytes]) -> List[Tuple[int, int]]:
@@ -298,7 +305,7 @@ def test_the_still_rule_counts_what_spec_counts():
     assert _still_runs([still, poke(1, 255), still]) == [(0, 3)]
     assert _still_runs([still, poke(999, 255), still]) == [(0, 3)]
     assert _still_runs([still, poke(1000, 255), still]) == []
-    assert _still_runs([still, poke(5000, 255, row=1200), still]) == [(0, 3)]
+    assert _still_runs([still, poke(5000, 255, row=1320), still]) == [(0, 3)]
     assert _still_runs([still, poke(5000, 10), still]) == [(0, 3)]
     assert _still_runs([still, still, poke(5000, 255), poke(5000, 255)]) == [(0, 2), (2, 2)]
 
@@ -422,7 +429,9 @@ def test_the_ring_is_chosen_by_its_label_and_clears_every_text():
 def test_the_loss_plate_carries_the_figure_with_its_100_qualifier():
     _s, _out, _w, _dur, p = _plan("rivian_loss")
     a = p.animation
-    assert a.loss and a.plate_scale == A.LOSS_PLATE_SCALE and a.min_label_px >= 18
+    # news-v30 review: at most LOSS_PLATE_SCALE, capped so the plate fits the content column (x 80-880)
+    assert a.loss and 1.0 < a.plate_scale <= A.LOSS_PLATE_SCALE and a.min_label_px >= 18
+    assert a.hold[2] - a.hold[0] <= cards.SAFE_X[1] - cards.SAFE_X[0] + 0.5
     texts = [t for t, _b in a.plate_texts]
     assert any("$100" in t for t in texts) and a.figure in texts
     assert {"costs.revenue", "costs.net", "costs.total", "part0"} <= set(a.c_layer)   # the costs card, from frame 2
@@ -533,8 +542,8 @@ def test_the_registry_checks_on_their_own():
     assert not A.overlap_violations([t1, (1, "clerk", "opaque", (250, 110, 350, 200), 0.05, None)])
     assert not A.overlap_violations([t1, (1, "x", "text", (101, 100, 301, 130), 1.0, "Revenue")])   # in place
     assert A.overlap_violations([t1, (1, "x", "text", (150, 100, 350, 130), 1.0, "Other")])
-    assert not A.overlap_violations([t1, (1, "x", "opaque", (100, 1180, 300, 1300), 1.0, None),
-                                     (2, "y", "text", (100, 1180, 300, 1300), 1.0, "caption band")])
+    assert not A.overlap_violations([t1, (1, "x", "opaque", (100, 1300, 300, 1420), 1.0, None),
+                                     (2, "y", "text", (100, 1300, 300, 1420), 1.0, "caption band")])
 
 
 def test_a_changed_still_fails_its_checkpoint_and_a_passed_deadline_stops_the_frames():
@@ -590,8 +599,8 @@ def test_frames_runs_the_runtime_guards_on_every_frame(reason, poison):
 #: (the animated video's reuse key) in the same change, then re-pin.
 _STREAM_PINS: Dict[str, Dict[str, str]] = {
     "pillow12.0.0/ft2.14.1/basic": {
-        "nike_teach": "5388891a6ed936f27b49fc4b76b3108722df20f743a4436f4cd7d9f7e4b7b41a",
-        "rivian_loss": "61a310da752f901560dc5cf43f2925a77981ff274d2755657004ba7dfa51f832",
+        "nike_teach": "179a8cc3330a4d03e4499726b37951f9ed56244223b56dbc49d03d5850298067",
+        "rivian_loss": "0d346437740b80e427ba699b0d8b699c18dbd253bd953fe5c5c579ef22cab256",
     },
 }
 _STREAMS: Dict[str, str] = {}
@@ -614,7 +623,7 @@ def _host_signature() -> str:
 def test_the_animated_video_version_names_its_effects_version():
     from marketing import sfx
 
-    assert A.ANIM_RENDER_VERSION == "mm-anim/v1"
+    assert A.ANIM_RENDER_VERSION == "mm-anim/v2"
     assert f"/{sfx.ANIM_SFX_VERSION}/" in video.ANIM_VIDEO_VERSION
 
 
@@ -627,7 +636,7 @@ def test_the_drawing_is_pinned_until_its_version_is_bumped(case):
     if case not in _STREAMS:                                                # run alone: draw the stream here
         _s, _out, _w, _dur, p = _plan(case)
         _STREAMS[case] = _stream_digest([hashlib.sha256(f).hexdigest() for f in A.frames(p)])
-    assert A.ANIM_RENDER_VERSION == "mm-anim/v1", "re-pin _STREAM_PINS for the new version"
+    assert A.ANIM_RENDER_VERSION == "mm-anim/v2", "re-pin _STREAM_PINS for the new version"
     assert _STREAMS[case] == pins[case], (
         f"{case}: the animation's frames changed on {sig} — bump ANIM_RENDER_VERSION, then re-pin _STREAM_PINS")
 
@@ -813,3 +822,35 @@ def test_every_ring_target_finds_its_drawn_label_and_clears_the_text(case, targe
     finally:
         a.variant = keep
         a.teach_ring = a.teach_box() if keep.ring is not None else None
+
+
+@pytest.mark.parametrize("case", ["nike_teach", "costco_teach", "rivian_loss", "rivian_total", "pepsico_teach"])
+def test_news_v30_the_payoff_plate_never_reaches_the_button_rail(case):
+    """Review 2026-12-10: a loss year's payoff plate (both callout lines, scaled) was centred on the 1080 px canvas, so
+    its right part (x 900-986, from y 900) sat under the platforms' like / comment / share column for the whole hold.
+    It is now centred on the content column and scaled at most to its width; a profit plate (the cover's own card)
+    stays clear of the rail too."""
+    _s, _out, _w, _dur, p = _plan(case)
+    a = p.animation
+    assert not D.overlaps(a.hold, D.RAIL, 0), (case, a.hold)
+    if a.loss:
+        assert cards.SAFE_X[0] - 0.5 <= a.hold[0] and a.hold[2] <= cards.SAFE_X[1] + 0.5, (case, a.hold)
+        assert abs((a.hold[0] + a.hold[2]) / 2 - (cards.SAFE_X[0] + cards.SAFE_X[1]) / 2) < 1
+
+
+@pytest.mark.parametrize("case", ["nike_teach", "costco_teach", "rivian_loss", "rivian_total", "pepsico_teach",
+                                  "rivian_nogross"])
+def test_news_v30_the_flying_figure_never_crosses_the_button_rail(case):
+    """Review 2026-12-10 (confirmed): the payoff figure's L-shaped flight lane (`_solve_lane`) tried the rightward lane
+    first and only kept clear of line 1 — with no gross line (Rivian without one: line 1 ends ~25 px further right)
+    the figure flew ~18 px into `cards.RAIL` for ~40% of its flight. Every sampled step now stays off the rail; a
+    flight with no clear lane is refused ("payoff") — the day's static video with a declared fallback, never a lost day."""
+    if case == "rivian_nogross":
+        with pytest.raises(A.AnimRefused) as e:
+            _plan(case)
+        assert e.value.reason == "payoff" and "button rail" in str(e.value)
+        return
+    _s, _out, _w, _dur, p = _plan(case)
+    a = p.animation
+    boxes = [a.fly_box(k / 200)[0] for k in range(201)]
+    assert not [b for b in boxes if D.overlaps(b, D.RAIL, 0)], case

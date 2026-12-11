@@ -11835,8 +11835,12 @@ async def test_news_v23_a_congress_month_is_one_post_of_two_or_three_companies()
     (rec,) = got.records
     assert isinstance(rec, R.CongressMonth) and rec.month == "2026-11" and got.skip_reason is None
     # the most members first, then the symbol; the fourth company (2 members, symbol last) is left out
-    assert [(c.company.symbol, c.members) for c in rec.counts] == [("AAPL", 4), ("MSFT", 3), ("AMZN", 2)]
-    assert R.CONGRESS_MONTH_COMPANIES == (2, 3) and R.ledger_key(rec) == CONGRESS_KEY
+    # news-v30 (owner 2026-12-10, "we can have 5 rows ... up what they have"): up to five companies; the web trims a
+    # non-safe_zone_v1 worker's post to the first three (script_service)
+    assert [(c.company.symbol, c.members) for c in rec.counts][:3] == [("AAPL", 4), ("MSFT", 3), ("AMZN", 2)]
+    assert len(rec.counts) <= 5 and all(c.members >= 2 for c in rec.counts)
+    assert R.CONGRESS_MONTH_COMPANIES == (2, 5) and R.CONGRESS_MONTH_COMPANIES_PRE_V30 == 3
+    assert R.ledger_key(rec) == CONGRESS_KEY
 
 
 @pytest.mark.asyncio
@@ -12502,7 +12506,8 @@ async def test_phase3_the_congress_angle_shares_the_congress_counts_one_walk_of_
     assert walked >= 2
     got = await run("congress_count", world["fmp"], run_date=THEME_RUN)
     assert world["fmp"].calls["congress"] == walked
-    assert [(c.company.symbol, c.members) for c in got.records[0].counts] == [("AVGO", 4), ("NVDA", 3), ("AMD", 2)]
+    assert [(c.company.symbol, c.members) for c in got.records[0].counts][:3] == [("AVGO", 4), ("NVDA", 3),
+                                                                                   ("AMD", 2)]   # news-v30: ≤ 5
 
 
 @pytest.mark.asyncio

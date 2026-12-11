@@ -3686,8 +3686,12 @@ def test_a_non_string_video_features_setting_is_no_feature(caplog, value):
 @pytest.mark.parametrize("raw, expected, logs", [
     ("push_in,HOOK_CARD", ("hook_card", "push_in"), False),          # VIDEO_FEATURES order, whatever the input
     # _ALL_FEATURES predates 2026-12-06's mm_animated (the animated Money Map): every feature but VIDEO_V6_FEATURES
-    (_ALL_FEATURES, tuple(f for f in schemas.VIDEO_FEATURES if f not in schemas.VIDEO_V6_FEATURES), False),
-    (_ALL_FEATURES + ",mm_animated", schemas.VIDEO_FEATURES, False),
+    # (and 2026-12-10's walker, VIDEO_SAFE_ZONE_FEATURES)
+    (_ALL_FEATURES, tuple(f for f in schemas.VIDEO_FEATURES
+                          if f not in schemas.VIDEO_V6_FEATURES + schemas.VIDEO_SAFE_ZONE_FEATURES), False),
+    (_ALL_FEATURES + ",mm_animated", tuple(f for f in schemas.VIDEO_FEATURES
+                                           if f not in schemas.VIDEO_SAFE_ZONE_FEATURES), False),
+    (_ALL_FEATURES + ",mm_animated,walker", schemas.VIDEO_FEATURES, False),
     ("", (), False),
     ("count_up", (), True),
     (None, (), True),
@@ -3712,7 +3716,8 @@ _LESSON_OUT = {"hook": "A calm idea.", "posts": {"tiktok": {"caption": "c"}}}
     (_B2_SWITCH, False, []),                                  # an older worker holds the run: today's video
     (_B2_SWITCH, True, ["hook_card", "push_in"]),
     # news-v26: every lesson ends short; 2026-12-05: every lesson may enter and carry the SFX
-    (schemas.VIDEO_FEATURES, True, ["entrance", "hook_card", "push_in", "sfx", "short_end"]),
+    # 2026-12-10: and the walker
+    (schemas.VIDEO_FEATURES, True, ["entrance", "hook_card", "push_in", "sfx", "short_end", "walker"]),
     (("push_in",), True, ["push_in"]),
     (("hook_card",), True, ["hook_card"]),
     (("data_card",), True, []),                               # a template feature on a lesson
@@ -7678,7 +7683,8 @@ def test_production_video_switch_names_every_feature_and_quotes_would_cost_two(c
     # test_the_badge_switch_…)
     assert ss.parse_video_features(stored) == ss.parse_video_features(_PROD_VIDEO_SWITCH) == tuple(
         f for f in schemas.VIDEO_FEATURES
-        if f not in schemas.VIDEO_V4_FEATURES + schemas.VIDEO_V5_FEATURES + schemas.VIDEO_V6_FEATURES)
+        if f not in schemas.VIDEO_V4_FEATURES + schemas.VIDEO_V5_FEATURES + schemas.VIDEO_V6_FEATURES
+        + schemas.VIDEO_SAFE_ZONE_FEATURES)
     # the same value pasted WITH its quotes: the first and the last token are unknown words, dropped with an ERROR on
     # both paths, never guessed — the hazard OWNER_TASKS warns about
     quoted = f'"{_PROD_VIDEO_SWITCH}"'
@@ -7709,7 +7715,8 @@ async def test_the_next_video_switch_adds_the_entrance_and_the_sfx_to_every_kind
     _image_switches(monkeypatch, images=True)
     _video_switch(monkeypatch, _NEXT_VIDEO_SWITCH)
     assert ss.parse_video_features(_NEXT_VIDEO_SWITCH) == tuple(
-        f for f in schemas.VIDEO_FEATURES if f not in schemas.VIDEO_V5_FEATURES + schemas.VIDEO_V6_FEATURES)
+        f for f in schemas.VIDEO_FEATURES
+        if f not in schemas.VIDEO_V5_FEATURES + schemas.VIDEO_V6_FEATURES + schemas.VIDEO_SAFE_ZONE_FEATURES)
     svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
     caps = list(schemas.WORKER_CAPABILITIES)
     rid = _b2_run(sb, day, caps=caps)
@@ -7750,7 +7757,7 @@ async def test_the_badge_switch_freezes_the_series_badge_and_the_read_back_names
     _image_switches(monkeypatch, images=True)
     _video_switch(monkeypatch, _BADGE_VIDEO_SWITCH)
     assert ss.parse_video_features(_BADGE_VIDEO_SWITCH) == tuple(
-        f for f in schemas.VIDEO_FEATURES if f not in schemas.VIDEO_V6_FEATURES)
+        f for f in schemas.VIDEO_FEATURES if f not in schemas.VIDEO_V6_FEATURES + schemas.VIDEO_SAFE_ZONE_FEATURES)
     svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
     caps = list(schemas.WORKER_CAPABILITIES)
     rid = _b2_run(sb, day, caps=caps)
@@ -8213,10 +8220,10 @@ async def test_mm_animated_needs_the_written_end_card_to_speak_its_store_line(wo
     rid = _b2_run(sb, _MM_DAY, caps=_MM6_CAPS)
     real = post_copy.end_card
 
-    def fake(day, state):
+    def fake(day, state, series=None, soft=False):
         if broken == "raises":
             raise RuntimeError("boom")
-        return {**real(day, state), "voice": None}
+        return {**real(day, state, series, soft=soft), "voice": None}
 
     monkeypatch.setattr(ss.post_copy, "end_card", fake)
     with caplog.at_level(logging.INFO, logger=ss.logger.name):
@@ -8542,3 +8549,111 @@ def test_news_v29_the_read_back_sends_a_roster_block_only_to_a_build_up_lists_ho
     # a holder without look_v23 is sent no list: no block either (ERROR), never frames over a missing list
     no_look = ss.worker_script(out, run_id="r-nolook", capabilities=[c for c in _RO_CAPS if c != "look_v23"])
     assert no_look["build_up"] is None
+
+
+# ── news-v30 (owner 2026-12-10): an older worker re-claiming a news-v30 run gets today's cover ────────────────────
+
+def test_news_v30_the_read_back_sends_the_longer_cover_only_to_a_safe_zone_holder(caplog):
+    """A run a safe_zone_v1 worker built (the 13F's five-row cover and its build-up, the key frozen True): a holder (or
+    an unknown one) is sent both as stored; an older worker re-claiming it is sent today's opening card — no list —
+    and no build_up (WARNING each), never a cover its closed walker would refuse."""
+    import test_marketing_news_templates as NT
+    out = news_templates.compose(NT.berkshire8(), run_date=NT.TUE, store_state="live", allow_x_url=False,
+                                 cover_rows_v30=True)
+    out["logos"] = [{"key": r["key"], "name": r["name"], "url": None, "sha256": None, "bytes": None,
+                     "width": None, "height": None} for r in news_templates.logo_refs(out)]
+    out[schemas.VIDEO_FEATURES_KEY] = ["build_up", "short_end"]
+    out[schemas.END_CARD_KEY] = post_copy.end_card(NT.TUE, out["store_state"])
+    caps30 = [*_RO_CAPS, "safe_zone_v1"]
+    for caps in (caps30, None):
+        script = ss.worker_script(out, run_id="r", capabilities=caps)
+        assert len(script["opening_card"]["list"]["rows"]) == 5
+        assert "build_up" in script["video_features"] and script["build_up"] is not None
+    with caplog.at_level(logging.WARNING, logger=ss.logger.name):
+        old = ss.worker_script(out, run_id="r-old", capabilities=_RO_CAPS)
+    assert "list" not in old["opening_card"] and old["build_up"] is None
+    assert "build_up" not in old["video_features"]
+    assert sum("safe_zone_v1" in r.getMessage() and "r-old" in r.getMessage() for r in caplog.records) == 2
+    # a news-v29 output (no key) is unchanged for the same older worker
+    today = news_templates.compose(NT.berkshire8(), run_date=NT.TUE, store_state="live", allow_x_url=False)
+    today["logos"] = out["logos"]
+    assert len(ss.worker_script(today, run_id="r", capabilities=_RO_CAPS)["opening_card"]["list"]["rows"]) == 3
+
+
+# ── 2026-12-10: the THEME build-up's switch and holder (owner: "show each card step by step") ───────────────────────
+
+_TH_CAPS = list(schemas.WORKER_CAPABILITIES)
+
+
+def _th_composed() -> Dict[str, Any]:
+    import test_marketing_news_templates as NT
+    out = news_templates.compose(NT.ai_chips(), run_date=NT.THEME_RUN, store_state="live", allow_x_url=False)
+    out["logos"] = [{"key": r["key"], "name": r["name"], "url": None, "sha256": None, "bytes": None,
+                     "width": None, "height": None} for r in news_templates.logo_refs(out)]
+    return out
+
+
+def test_theme_build_up_switch_decides_the_freeze(monkeypatch, caplog):
+    out = _th_composed()
+    assert out[schemas.BUILD_UP_KEY] is not None
+    switch = ("build_up", "push_in", "short_end")
+    for off in (False, None, "true", 1):
+        monkeypatch.setattr(ss.settings, "MARKETING_BUILD_UP_THEME_ENABLED", off)
+        with caplog.at_level(logging.INFO, logger=ss.logger.name):
+            got = ss.freeze_video_features(copy.deepcopy(out), switch=switch, holder_v2=True, run_id="r-th")
+        assert "build_up" not in got and "push_in" in got, (off, got)
+    assert any("MARKETING_BUILD_UP_THEME_ENABLED" in r.getMessage() for r in caplog.records)
+    monkeypatch.setattr(ss.settings, "MARKETING_BUILD_UP_THEME_ENABLED", True)
+    assert ss.freeze_video_features(copy.deepcopy(out), switch=switch, holder_v2=True, run_id="r-th") == [
+        "build_up", "short_end"]
+    from app.config import Settings
+    assert Settings.model_fields["MARKETING_BUILD_UP_THEME_ENABLED"].default is False
+
+
+def test_theme_build_up_is_sent_only_to_a_safe_zone_holder(world, caplog):
+    sb, runs = world
+    svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
+    run = {"worker_version": "w", "metadata": {"worker_capabilities": list(_V3_CAPS)}}
+    wanted = ("build_up", "push_in", "short_end")
+    with caplog.at_level(logging.WARNING, logger=ss.logger.name):
+        assert svc._holder_video_features("r-h", "g", (run, None), wanted, series="theme_explainer") == (
+            "push_in", "short_end")
+    assert any("safe_zone_v1" in r.getMessage() for r in caplog.records)
+    run["metadata"]["worker_capabilities"] = list(_TH_CAPS)
+    assert svc._holder_video_features("r-h", "g", (run, None), wanted, series="theme_explainer") == wanted
+    out = _th_composed()
+    out[schemas.VIDEO_FEATURES_KEY] = ["build_up"]
+    sent = ss.worker_script(out, run_id="r", capabilities=_TH_CAPS)
+    assert sent["video_features"] == ["build_up"] and sent["build_up"] == out[schemas.BUILD_UP_KEY]
+    old = ss.worker_script(out, run_id="r-old", capabilities=_V3_CAPS)
+    assert old["build_up"] is None and "build_up" not in old["video_features"]
+
+
+# ── 2026-12-10: the last spoken line's A/B (owner: "do B for the last spoken line") ────────────────────────────────
+
+@pytest.mark.parametrize("on", [True, False, "true", 1, None])
+@pytest.mark.asyncio
+async def test_the_end_line_switch_freezes_the_series_soft_line_on_a_b_week(world, monkeypatch, caplog, on):
+    sb, runs = world
+    assert post_copy.end_card_arm(_F13_DAY) == "B"                     # ISO week 47
+    _video_switch(monkeypatch, "build_up,short_end")
+    monkeypatch.setattr(ss.settings, "MARKETING_END_LINE_AB", on)
+    svc = ss.MarketingScriptService(runs, writer=FakeWriter(["accepted"]))
+    rid = _b2_run(sb, _F13_DAY, caps=_V3_CAPS)
+    with caplog.at_level(logging.INFO, logger=ss.logger.name):
+        stored = await svc._frozen_output(_f13_composed(), _F13_DAY, run_id=rid, gen_id="g", image_posts=False)
+    voice = stored[schemas.END_CARD_KEY]["voice"]
+    if on is True:
+        assert voice == post_copy.END_CARD_SOFT_VOICE["thirteen_f"] == "Track 13F filings like this in Caydex on the App Store."
+        assert any("last line arm B" in r.getMessage() for r in caplog.records)
+    else:
+        assert voice == post_copy.DOWNLOAD_LINE
+    # the read-back accepts the frozen block (the ONE predicate) and sends it whole
+    assert mrs.end_card_block(stored, _F13_DAY) == stored[schemas.END_CARD_KEY]
+    sent = ss.worker_script(json.loads(json.dumps(stored)), run_id=rid, capabilities=_V3_CAPS)
+    assert sent["end_card"]["voice"] == voice and sent["end_card_cta"] == schemas.VIDEO_DOWNLOAD_CTA
+
+
+def test_the_end_line_switch_defaults_off():
+    from app.config import Settings
+    assert Settings.model_fields["MARKETING_END_LINE_AB"].default is False

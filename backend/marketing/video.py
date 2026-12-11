@@ -122,7 +122,7 @@ CARD_RENDER_SECONDS = 30
 #: an image2 sequence of Pillow frames, motion.py — `entr15`) and the narration may be mixed with the SFX bed
 #: (`sfx_file`: `amix` with normalize=0, sfx.py — `sfx1`). A video drawing neither keeps v3's argv, but every file's
 #: `comment` (and so its bytes) changes with the string.
-VIDEO_RENDER_VERSION = "x264-high-crf20-bf3-bt709/aac160k-48k/xfade0.3/push1.03x45up2/entr15/sfx1/v4"
+VIDEO_RENDER_VERSION = "x264-high-crf20-bf3-bt709/aac160k-48k/xfade0.3/push1.03x45up2/entr15/sfx1/walker3/v5"
 #: The entrance's frames, written by the render as entrance000.png, entrance001.png, … — the ONE input name that may
 #: hold an image2 sequence pattern (`build_argv`; `_check_name` refuses '%' everywhere else).
 ENTRANCE_PATTERN = "entrance%03d.png"
@@ -139,12 +139,13 @@ PUSH_IN_FRAMES = 45
 #: per-frame scale steps of 0 to 1.8× the mean); on the 2× upscale every step moves (0.5 to 1.8×).
 PUSH_IN_UPSCALE = 2
 #: The zoom's fixed point in output pixels: the centre of the cards' text zone (cards.SAFE_X ×
-#: cards.TEXT_ZONE_Y = 80-1000 × 160-1120 → (540, 640)) — every card centres its content there (a
-#: hook card, an opening card) or lays its panel inside the zone, so the text grows about its own
-#: middle. At PUSH_IN_ZOOM the zone's bottom row lands at 640 + 480 × 1.03 ≈ 1134, above the caption
-#: band's top (cards.CAPTION_BAND_Y[0] = 1170). Mirrored here (this module imports nothing of the
+#: cards.TEXT_ZONE_Y = 80-880 × 300-1250 → (480, 775), news-v30; was 80-1000 × 160-1120 → (540, 640)) — every
+#: card centres its content there (a hook card, an opening card) or lays its panel inside the zone, so the text
+#: grows about its own middle. At PUSH_IN_ZOOM the zone's bottom row lands at 775 + 475 × 1.03 ≈ 1264, above the
+#: caption band's top (cards.CAPTION_BAND_Y[0] = 1290), and its right edge at 480 + 400 × 1.03 = 892, left of the
+#: platforms' button rail (cards.RAIL, x 900). Mirrored here (this module imports nothing of the
 #: package) and pinned against cards.py by tests/test_marketing_video.py.
-PUSH_IN_ANCHOR = (540, 640)
+PUSH_IN_ANCHOR = (480, 775)
 #: |probed duration − expected| allowed: the B-frame start (2 frames), frame quantisation
 #: (≤ half a frame) and the AAC tail frame, with room to spare.
 DURATION_TOLERANCE_SECONDS = 0.25
@@ -576,10 +577,25 @@ def entrance_name(k: int) -> str:
     return ENTRANCE_PATTERN % k
 
 
+def _walker_top(walker_top: Optional[int]) -> int:
+    """The walker overlay's top y (2026-12-10, walker3: raised for the big first flight, `walker.frame_top`): None =
+    the strip's own top; else an int from the content area's top (look.VIDEO_FRAME.area[1]) to the strip's top.
+    ValueError otherwise (it decides where ffmpeg puts the frames: never a guess)."""
+    from marketing import look, walker as walker_mod
+
+    if walker_top is None:
+        return walker_mod.STRIP[1]
+    if (isinstance(walker_top, bool) or not isinstance(walker_top, int)
+            or not look.VIDEO_FRAME.area[1] <= walker_top <= walker_mod.STRIP[1]):
+        raise ValueError(f"walker_top must be an int from {look.VIDEO_FRAME.area[1]} to {walker_mod.STRIP[1]}, "
+                         f"got {walker_top!r}")
+    return walker_top
+
+
 def build_argv(*, ffmpeg: str, card_files: Sequence[str], segments: Sequence[Segment],
                audio_file: str, ass_file: str, fonts_dir: str, out_file: str,
                threads: int, push_in: bool = False, entrance_frames: int = 0,
-               sfx_file: Optional[str] = None) -> List[str]:
+               sfx_file: Optional[str] = None, walker_frames: int = 0, walker_top: Optional[int] = None) -> List[str]:
     """The ONE ffmpeg command for the video. PURE and deterministic.
 
     `card_files[i]` is the PNG shown in `segments[i]` (parallel lists; one `-i` per segment, so a
@@ -605,6 +621,9 @@ def build_argv(*, ffmpeg: str, card_files: Sequence[str], segments: Sequence[Seg
         raise ValueError(f"entrance_frames must be an int >= 0, got {entrance_frames!r}")
     if entrance_frames and push_in:
         raise ValueError("entrance_frames carry the push-in themselves: push_in must be False beside them")
+    if isinstance(walker_frames, bool) or not isinstance(walker_frames, int) or walker_frames < 0:
+        raise ValueError(f"walker_frames must be an int >= 0, got {walker_frames!r}")
+    _walker_top(walker_top)
     if len(card_files) != len(segments):
         raise ValueError(f"{len(card_files)} card files for {len(segments)} segments "
                          f"(card_files[i] is segment i's card)")
@@ -638,6 +657,15 @@ def build_argv(*, ffmpeg: str, card_files: Sequence[str], segments: Sequence[Seg
         chains.append(f"[{acc}][v{i}]xfade=transition=fade:duration={_fmt(XFADE_SECONDS)}"
                       f":offset={_fmt(frames[i] / FPS)}[x{i}]")
         acc = f"x{i}"
+    if walker_frames:
+        # 2026-12-10: the WALKER (walker.py) — its RGBA strip overlaid after the cross-fades and BEFORE the captions
+        # (a caption is always on top); its last frame passes through (eof_action=pass)
+        from marketing import walker as walker_mod
+
+        wi = n + 1 + (1 if sfx is not None else 0)
+        chains.append(f"[{wi}:v]format=rgba,setpts=N/({FPS}*TB)[wk]")
+        chains.append(f"[{acc}][wk]overlay=x={walker_mod.STRIP[0]}:y={_walker_top(walker_top)}:eof_action=pass[wv]")
+        acc = "wv"
     chains.append(f"[{acc}]ass=filename={ass}:fontsdir={fonts}[vout]")
     if sfx is None:
         chains.append(f"[{n}:a]apad=whole_dur={_fmt(total)}[aout]")
@@ -655,6 +683,10 @@ def build_argv(*, ffmpeg: str, card_files: Sequence[str], segments: Sequence[Seg
     argv += ["-i", audio]
     if sfx is not None:
         argv += ["-i", sfx]
+    if walker_frames:
+        from marketing import walker as walker_mod
+
+        argv += ["-framerate", str(FPS), "-start_number", "0", "-i", walker_mod.PATTERN]
     argv += ["-filter_complex", ";".join(chains),
              "-map", "[vout]", "-map", "[aout]",
              "-c:v", "libx264", "-profile:v", "high", "-preset", "veryfast", "-crf", "20",
@@ -1001,7 +1033,8 @@ def render_video(*, workdir: str, card_files: Sequence[str], segments: Sequence[
                  max_seconds: float, max_bytes: int = DEFAULT_MAX_BYTES,
                  push_in: bool = False, timeout: float = RENDER_TIMEOUT_SECONDS,
                  narration_seconds: Optional[float] = None, entrance_frames: int = 0,
-                 sfx_file: Optional[str] = None) -> Tuple[bytes, ProbeResult]:
+                 sfx_file: Optional[str] = None, walker_frames: int = 0,
+                 walker_top: Optional[int] = None) -> Tuple[bytes, ProbeResult]:
     """Render, probe, gate; return (mp4 bytes, probe). Every file name is relative to `workdir`.
 
     Before ffmpeg runs: the tools exist, every input is there (each card a 1080×1920 PNG, the
@@ -1029,7 +1062,7 @@ def render_video(*, workdir: str, card_files: Sequence[str], segments: Sequence[
     argv = build_argv(ffmpeg=ffmpeg_exe, card_files=card_files, segments=segments,
                       audio_file=audio_file, ass_file=ass_file, fonts_dir=fonts_dir,
                       out_file=out_file, threads=threads, push_in=push_in, entrance_frames=entrance_frames,
-                      sfx_file=sfx_file)
+                      sfx_file=sfx_file, walker_frames=walker_frames, walker_top=walker_top)
 
     def at(name: str) -> str:
         return os.path.join(workdir, name)
@@ -1045,6 +1078,16 @@ def render_video(*, workdir: str, card_files: Sequence[str], segments: Sequence[
         if dims != SIZE:
             raise RenderFailed(f"run {run_id}: card {name} is {dims[0]}x{dims[1]}, "
                                f"not {SIZE[0]}x{SIZE[1]}")
+    if walker_frames:
+        from marketing import walker as walker_mod
+
+        wsize = (walker_mod.STRIP[2] - walker_mod.STRIP[0], walker_mod.STRIP[3] - _walker_top(walker_top))
+        for k in (0, walker_frames - 1):
+            dims = _png_size(at(walker_mod.PATTERN % k))
+            if dims != wsize:
+                raise RenderFailed(f"run {run_id}: walker frame {walker_mod.PATTERN % k} is {dims}, not {wsize}")
+        if os.path.exists(at(walker_mod.PATTERN % walker_frames)):
+            raise RenderFailed(f"run {run_id}: a stray {walker_mod.PATTERN % walker_frames} would join the walker")
     for label, name in (("narration", audio_file), ("captions", ass_file)) + ((("sfx", sfx_file),) if sfx_file else ()):
         if not os.path.isfile(at(name)):
             raise RenderFailed(f"run {run_id}: {label} file {name} is missing")
@@ -1123,7 +1166,7 @@ def render_video(*, workdir: str, card_files: Sequence[str], segments: Sequence[
 
 #: Written into an animated MP4's `comment` (and so its bytes); render.py puts the animation's own token
 #: (anim_money_map.ANIM_RENDER_VERSION) into the reuse key. Bump on ANY change to the anim argv, loudness or mux.
-ANIM_VIDEO_VERSION = "x264-high-crf20-bf3-g300-bt709/aac160k-48k/ln14tp15/sfx2/anim1"
+ANIM_VIDEO_VERSION = "x264-high-crf20-bf3-g300-bt709/aac160k-48k/ln14tp15/sfx2/anim2"
 #: The animated encode's keyframe interval (frames): 10 s.
 ANIM_GOP_FRAMES = 300
 #: The animation holds its end card at least this long after the store line's last word (today's

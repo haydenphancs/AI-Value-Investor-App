@@ -332,7 +332,8 @@ def _video_request(**meta):
 
 def test_mm_anim_contract_constants_are_pinned():
     assert sch.VIDEO_FEATURE_MM_ANIMATED == "mm_animated" and sch.VIDEO_V6_FEATURES == ("mm_animated",)
-    assert sch.VIDEO_FEATURES[-1] == sch.TEMPLATE_VIDEO_FEATURES[-1] == "mm_animated"
+    # 2026-12-10 appended the walker after it
+    assert sch.VIDEO_FEATURES[-2:] == sch.TEMPLATE_VIDEO_FEATURES[-2:] == ("mm_animated", "walker")
     assert "mm_animated" not in sch.LESSON_VIDEO_FEATURES                  # Money Map only (owner decision a)
     assert (sch.ASSET_METADATA_MM_ANIM, sch.ASSET_METADATA_MM_ANIM_FALLBACK, sch.ASSET_METADATA_MM_ANIM_TEACH,
             sch.ASSET_METADATA_MM_ANIM_STATS) == ("mm_anim", "mm_anim_fallback", "mm_anim_teach", "mm_anim_stats")
@@ -445,23 +446,25 @@ def test_the_script_read_back_declares_art_as_an_optional_object():
 def test_post_art_is_a_known_capability_appended_last_and_never_dropped(caplog):
     import logging
 
-    assert sch.WORKER_CAPABILITY_POST_ART == "post_art" and sch.WORKER_CAPABILITIES[-9] == "post_art"
-    assert sch.WORKER_CAPABILITIES[-8] == sch.WORKER_CAPABILITY_LOOK_V23 == "look_v23"   # news-v23, appended after it
+    assert sch.WORKER_CAPABILITY_POST_ART == "post_art" and sch.WORKER_CAPABILITIES[-10] == "post_art"
+    assert sch.WORKER_CAPABILITIES[-9] == sch.WORKER_CAPABILITY_LOOK_V23 == "look_v23"   # news-v23, appended after it
     # news-v23 phase 3 (the weekly theme post's angles), appended after that
-    assert sch.WORKER_CAPABILITIES[-7] == sch.WORKER_CAPABILITY_THEME_ANGLES == "theme_angles"
+    assert sch.WORKER_CAPABILITIES[-8] == sch.WORKER_CAPABILITY_THEME_ANGLES == "theme_angles"
     # news-v26 (2026-11-28: the 13F build-up and the short end card), the ninth
-    assert sch.WORKER_CAPABILITIES[-6] == sch.WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
+    assert sch.WORKER_CAPABILITIES[-7] == sch.WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
     # news-v27 (2026-12-04: the Money Map build-up), the tenth
-    assert sch.WORKER_CAPABILITIES[-5] == sch.WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"
+    assert sch.WORKER_CAPABILITIES[-6] == sch.WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"
     # 2026-12-05 (§12.28: the entrance and the sfx), the eleventh
-    assert sch.WORKER_CAPABILITIES[-4] == sch.WORKER_CAPABILITY_VIDEO_V4 == "video_v4"
+    assert sch.WORKER_CAPABILITIES[-5] == sch.WORKER_CAPABILITY_VIDEO_V4 == "video_v4"
     # 2026-12-05 (§12.29: the series badge), the twelfth
-    assert sch.WORKER_CAPABILITIES[-3] == sch.WORKER_CAPABILITY_VIDEO_V5 == "video_v5"
+    assert sch.WORKER_CAPABILITIES[-4] == sch.WORKER_CAPABILITY_VIDEO_V5 == "video_v5"
     # 2026-12-06 (the animated Money Map), the thirteenth
-    assert sch.WORKER_CAPABILITIES[-2] == sch.WORKER_CAPABILITY_VIDEO_V6 == "video_v6"
-    # 2026-12-08 (news-v29: the Congress / Form 4 build-up), the fourteenth, appended LAST
-    assert sch.WORKER_CAPABILITIES[-1] == sch.WORKER_CAPABILITY_BUILD_UP_LISTS == "build_up_lists"
-    assert len(sch.WORKER_CAPABILITIES) == 14
+    assert sch.WORKER_CAPABILITIES[-3] == sch.WORKER_CAPABILITY_VIDEO_V6 == "video_v6"
+    # 2026-12-08 (news-v29: the Congress / Form 4 build-up), the fourteenth
+    assert sch.WORKER_CAPABILITIES[-2] == sch.WORKER_CAPABILITY_BUILD_UP_LISTS == "build_up_lists"
+    # 2026-12-10 (news-v30: the platform safe zone + the bigger covers), the fifteenth, appended LAST
+    assert sch.WORKER_CAPABILITIES[-1] == sch.WORKER_CAPABILITY_SAFE_ZONE == "safe_zone_v1"
+    assert len(sch.WORKER_CAPABILITIES) == 15
     assert sch.POST_METADATA_ART == "art"
     body = {"run_date": "2026-11-17", "worker_version": "c", "claim_nonce": "ab" * 16,
             "capabilities": list(sch.WORKER_CAPABILITIES)}

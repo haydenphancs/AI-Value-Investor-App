@@ -75,6 +75,7 @@ import re
 from typing import Any, Collection, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from app.schemas.marketing import (BUILD_UP_BARS_SERIES, BUILD_UP_LIST_SERIES, BUILD_UP_ROSTER_SERIES,
+                                    BUILD_UP_THEME_SERIES,
                                    ONSCREEN_TEXT_MAX, ONSCREEN_TEXT_MAX_CHARS)
 from app.services.marketing.compliance import clean
 
@@ -253,6 +254,11 @@ OPENING_LIST_KEYS: Tuple[Tuple[str, ...], Tuple[str, ...]] = (("rows",), ("headi
 #: insider_multi5_cover_alt_all5.jpg): five rows — every company a Form 4 picture draws. Every other list cover caps
 #: itself lower (the 13F's three, stakes' three, the theme grid's four, earnings' four).
 MAX_OPENING_ROWS = 5
+#: news-v30 (owner 2026-12-10: "show the top 6"): a theme grid / ranked cover's rows for a WORKER_CAPABILITY_SAFE_ZONE
+#: holder (news_templates.THEME_COVER_ROWS_V30) — and so the most rows ANY list cover may carry (MAX_OPENING_LIST_ROWS):
+#: each series' composer caps its own cover lower (Form 4 MAX_OPENING_ROWS, 13F 5, stakes 4, Congress 5).
+MAX_THEME_COVER_ROWS = 6
+MAX_OPENING_LIST_ROWS = MAX_THEME_COVER_ROWS
 #: news-v23 phase 3 (2026-11-20): a theme TABLE's cover (`list.layout`, THEME_TABLE_LAYOUTS) shows up to this many of
 #: the picture's rows — six fit the 9:16 card, and the companies the cover leaves out are the ones every video caption
 #: must list (its "+N more" promise): four left a 16-company theme's TikTok caption twelve rows to list, past its budget.
@@ -944,7 +950,7 @@ def _walk_opening(card: Any, logo_keys: Collection[str]) -> _Walk:
                 _fail("unknown_key", f"opening_card.list.{k}", "only a theme table's cover carries it")
         w.opt_text(lst, "heading", "opening_card.list")
         tabled = _columns(w, lst, "opening_card.list")
-        for j, raw in enumerate(w.seq(lst["rows"], "opening_card.list.rows", 1, MAX_OPENING_ROWS)):
+        for j, raw in enumerate(w.seq(lst["rows"], "opening_card.list.rows", 1, MAX_OPENING_LIST_ROWS)):
             if isinstance(raw, Mapping) and raw.get("detail") is not None:
                 # owner decisions 2026-11-20 (insider_multi5_cover_alt_all5.jpg, "All rows, compact"): a cover row is
                 # the picture's row WITHOUT its detail line — the filed cost per share never reaches a video frame
@@ -1181,7 +1187,10 @@ def data_card_slot(series: Any, cards: Any, picture: Any) -> Optional[int]:
 #: pinned equal by tests/test_marketing_template_onscreen.py, mirrored in the worker's `cards.BUILD_UP_MAX_ROWS`).
 #: Measured on both layout engines (DESIGN §1.2): three is the most every record shape fits above the burned-caption
 #: band in the approved tall row. Raising it is an owner call that also moves the cover's count.
-BUILD_UP_MAX_ROWS = 3
+#: news-v30 (owner 2026-12-10, "13F can do 5"): five — a WORKER_CAPABILITY_SAFE_ZONE holder's 13F cover
+#: (news_templates.F13_COVER_ROWS_V30) on the taller news-v30 content column; any other holder's cover keeps three rows,
+#: so its block never reveals more.
+BUILD_UP_MAX_ROWS = 5
 #: The most narration lines a build-up block holds: one per revealed row, plus at most one line on the full frame.
 BUILD_UP_MAX_LINES = BUILD_UP_MAX_ROWS + 1
 BUILD_UP_BLOCK_KEYS: Tuple[str, ...] = ("hook", "video_script", "rows")
@@ -1192,9 +1201,11 @@ BUILD_UP_BLOCK_KEYS: Tuple[str, ...] = ("hook", "video_script", "rows")
 #: rules by tests/test_marketing_template_onscreen.py and mirrored in the worker's `cards.BUILD_UP_MAX_ROWS_BY_SERIES`.
 BUILD_UP_MAX_ROWS_BY_SERIES: Dict[str, int] = {"thirteen_f": BUILD_UP_MAX_ROWS,
                                                "thirteen_f_spotlight": BUILD_UP_MAX_ROWS,
-                                               "congress_count": 3, "ceo_buys": MAX_OPENING_ROWS,
+                                               "congress_count": 5, "ceo_buys": MAX_OPENING_ROWS,
                                                "insider_buys": MAX_OPENING_ROWS,
-                                               "insider_spotlight": MAX_OPENING_ROWS}
+                                               "insider_spotlight": MAX_OPENING_ROWS,
+                                               # news-v30 (owner 2026-12-10): the theme cover's whole list
+                                               "theme_explainer": MAX_THEME_COVER_ROWS}
 
 
 def _int_value(value: Any) -> bool:
@@ -1346,7 +1357,7 @@ def build_up_problem_for(series: Any, block: Any, opening_card: Any, image_spec:
     freeze, the read-back, the server's checks and `news_templates` read. Pure; never raises."""
     if series in BUILD_UP_LIST_SERIES:
         return build_up_problem(block, opening_card)
-    if series in BUILD_UP_ROSTER_SERIES:
+    if series in BUILD_UP_ROSTER_SERIES or series in BUILD_UP_THEME_SERIES:
         return build_up_problem(block, opening_card, max_rows=BUILD_UP_MAX_ROWS_BY_SERIES[series])
     if series in BUILD_UP_BARS_SERIES:
         return money_map_build_up_problem(block, image_spec)

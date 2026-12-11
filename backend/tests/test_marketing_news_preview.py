@@ -2000,3 +2000,19 @@ def test_news_v27_post_md_labels_a_money_map_build_up_by_its_panels(make, panel_
     assert f"1. 🔊 {block['video_script'][0]}  — frame: the header and the revenue breakdown" in page
     assert f"2. 🔊 {block['video_script'][1]}  — frame: {panel_2}" in page
     assert f"3. 🔊 {block['video_script'][2]}  — frame: + the callout (the whole picture)" in page
+
+
+def test_news_v30_the_preview_composes_as_a_safe_zone_holder(tmp_path):
+    """Review 2026-12-10 (confirmed): the preview's holder declares every capability (safe_zone_v1 included) but its
+    compose never passed `cover_rows_v30` — a four- or five-company Congress Count read "a real day would refuse it"
+    and every series drew the old covers. It now composes as the build composes for that worker."""
+    import test_marketing_news_templates as NT
+    from app.services.marketing import news_templates as T
+
+    rec = NT.congress_of(5)
+    stored, _script = NP.compose_stored(rec, NT.CONGRESS_RUN, logos_in=None, logos_out=tmp_path / "logos")
+    assert stored.get(T.COVER_ROWS_V30_KEY) is True
+    assert len(stored["opening_card"]["list"]["rows"]) == T.congress_v30_companies(rec.counts) == 5
+    wide = NT.congress_month([*NT.congress_of(4).counts, NT.congress_row(company=NT.co("WWWW", "W" * 20), members=2)])
+    stored, _script = NP.compose_stored(wide, NT.CONGRESS_RUN, logos_in=None, logos_out=tmp_path / "logos2")
+    assert len(stored["opening_card"]["list"]["rows"]) == 4                # cut before the sheet, as the build cuts

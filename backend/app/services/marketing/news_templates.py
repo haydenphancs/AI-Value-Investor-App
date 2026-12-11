@@ -107,6 +107,7 @@ Pure: stdlib + the pure marketing modules (`company_news_rules`, `post_copy`, `t
 
 from __future__ import annotations
 
+import contextvars
 import copy
 import json
 import logging
@@ -118,6 +119,7 @@ from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from app.schemas.marketing import (AUDIO_WORD_MAX_CHARS, BUILD_UP_BARS_SERIES, BUILD_UP_KEY, BUILD_UP_ROSTER_SERIES,
+                                    BUILD_UP_THEME_SERIES,
                                    BUILD_UP_SERIES, MM_ANIM_INPUT_KEY, MM_ANIM_KEY, image_post_problem)
 from app.services._earnings_common import eps_digit_shift_suspect
 from app.services.marketing import company_news_rules as rules
@@ -456,7 +458,13 @@ logger = logging.getLogger(__name__)
 #: read only by a worker declaring build_up_lists while MARKETING_BUILD_UP_ROSTER_ENABLED is on (script_service). A
 #: news-v28 day not yet through create_posts when this web deploys is skipped `template_changed` — deploy the web
 #: outside a lane's build-to-posts window.
-TEMPLATE_VERSION = "news-v29"
+#: news-v30 (owner 2026-12-10, the platforms' buttons covered the video — "we should avoid these area"): a 9:16 cover's
+#: content moved inside x 80-880 (a headline above the rail keeps its 904 px column, so no title bound moved), and for
+#: a WORKER_CAPABILITY_SAFE_ZONE holder only (`compose(cover_rows_v30=True)`, frozen COVER_ROWS_V30_KEY) the covers show
+#: more rows (the theme's 6, a 13F's 5, every stake) and a Congress Count may hold up to five companies. No lexicon
+#: string changes. A news-v29 day not yet through create_posts when this web deploys is skipped `template_changed` —
+#: deploy the web outside a lane's build-to-posts window.
+TEMPLATE_VERSION = "news-v30"
 AUTHORSHIP = post_copy.AUTHORSHIP_TEMPLATE
 NEWS_SCRIPT_LINES = 4
 HOOK_WORDS: Tuple[int, int] = (5, 14)
@@ -490,6 +498,11 @@ MM_BU_NARRATION_WORDS: Tuple[int, int] = (10, NARRATION_WORDS[1])
 RO_BU_HOOK_WORDS: Tuple[int, int] = (3, 12)
 RO_BU_LINE_WORDS: Tuple[int, int] = (2, 13)
 RO_BU_NARRATION_WORDS: Tuple[int, int] = (10, NARRATION_WORDS[1])
+#: news-v30 (owner 2026-12-10): the THEME build-up's bounds — the theme's own hook (up to HOOK_WORDS' 14: "Where do 8
+#: companies in Warehouse robots get their revenue?"), a roster-length line per row, the series' narration cap.
+TH_BU_HOOK_WORDS: Tuple[int, int] = (3, HOOK_WORDS[1])
+TH_BU_LINE_WORDS: Tuple[int, int] = (2, 13)
+TH_BU_NARRATION_WORDS: Tuple[int, int] = (10, NARRATION_WORDS[1])
 NEWS_MIN_OUTLETS = 3
 CARD_TITLE_MAX_WORDS = 8
 CARD_BODY_MAX_WORDS = 28
@@ -1485,6 +1498,23 @@ LEXICON: Dict[str, str] = {
     "th.img.line.share": "{seg} · {share} of revenue",
     "th.img.line": "{seg}",
     "th.img.more": "+{k} more",
+    # news-v30 (owner 2026-12-10, "show each card step by step. and the voice read each card"): the THEME build-up —
+    # one line per cover row, saying exactly what the row draws (`_theme_bu_line`); the grouping line stays in the
+    # captions only (owner: "Captions only")
+    "th.bu.row.share": "{co}: {seg}, {share} of revenue.",
+    "th.bu.row.fy": "{co}: {seg}, in fiscal {fy}.",
+    "th.bu.row.fy.share": "{co}: {seg}, {share} of revenue in fiscal {fy}.",
+    "th.bu.row.seg": "{co}: {seg}.",
+    "th.bu.row.none": "{co}: also in this group.",
+    "th.bu.row.value": "{co}: about {amt}.",
+    # the build-up's own hooks (review 2026-12-10): its row lines carry no year for an untagged fact and no date for a
+    # market value, so the hook says them — the picture's subtitle does ("fiscal {fys}", "market value as of …")
+    "th.bu.hook": "Where did {n} companies in {theme} get their revenue in fiscal {fys}?",
+    "th.bu.hook.part": "Where did {n} of the {m} companies in {theme} get their revenue in fiscal {fys}?",
+    "th.bu.hook.min": "{theme}: each company's largest revenue line in fiscal {fys}.",
+    "th.bu.big.hook": "{theme}: its {n} companies, ranked by market value on {day_sp}.",
+    "th.bu.big.hook.part": "{theme}: {n} of its {m} companies, ranked by market value on {day_sp}.",
+    "th.bu.big.hook.min": "{theme}, ranked by market value on {day_sp}.",
     # "each one's" only when every listed member has its revenue-line fact in the post
     # news-v19 (the review of 2026-10-16, TH-1): "revenue line", as the explainer defines it — never "product or
     # business line", false for a member whose breakdown is regional
@@ -3359,6 +3389,58 @@ F13_MAX_WORD_CHARS = 20
 #: (`_f13_list_parts`). The record's own minimum is two (`rules.THIRTEEN_F_LIST_MIN_MOVES`): no single-holding post.
 F13_PICTURE_ROWS = rules.THIRTEEN_F_LIST_ROWS
 F13_COVER_ROWS = rules.THIRTEEN_F_COVER_ROWS
+#: news-v30 (owner 2026-12-10: "13F can do 5. similar with congress too"): the cover's rows for a worker that declared
+#: WORKER_CAPABILITY_SAFE_ZONE (`compose(cover_rows_v30=True)`, frozen as COVER_ROWS_V30_KEY) — up to five, never more
+#: than the filing's own rows.
+F13_COVER_ROWS_V30 = 5
+#: news-v30 review (2026-12-10): five rows only while every one of them names its holding in at most F13_V30_NAME_W px
+#: at F13_V30_NAME_PX (`text_metrics`, an upper bound) — measured on the worker 2026-12-10 (basic engine, every title
+#: shape and filer at the bounds, the widest figures): five rows of names up to ~467 px kept the LIST cover; wider
+#: ones lost it (the plain card, no build-up). Else the first F13_COVER_ROWS (`_f13_cover_n`).
+F13_V30_NAME_PX = 24
+F13_V30_NAME_W = 450
+
+
+def _f13_cover_n(rows: Sequence[Mapping[str, Any]]) -> int:
+    """A 13F video cover's rows: today's F13_COVER_ROWS, or (news-v30) F13_COVER_ROWS_V30 while every row it would draw
+    names its holding within F13_V30_NAME_W."""
+    n = _cover_rows(F13_COVER_ROWS, F13_COVER_ROWS_V30)
+    if n > F13_COVER_ROWS and any(text_metrics.text_width(row["cells"][0], F13_V30_NAME_PX) > F13_V30_NAME_W
+                                  for row in rows[:n]):
+        logger.info("news template 13F: a holding name is too wide for the five-row 9:16 cover — its first %d rows",
+                    F13_COVER_ROWS)
+        return F13_COVER_ROWS
+    return n
+#: The frozen output key of `compose(cover_rows_v30=...)`: present (exactly True) only on an output composed with the
+#: news-v30 covers, so every other output stays byte for byte; `revalidate` re-composes from it.
+COVER_ROWS_V30_KEY = "cover_rows_v30"
+#: The composition in progress' `cover_rows_v30` (a ContextVar: set by `compose` around its own build, read by the
+#: cover builders through `_cover_rows`, so no builder signature changes; deterministic per call).
+_COVER_ROWS_V30: "contextvars.ContextVar[bool]" = contextvars.ContextVar("news_templates_cover_rows_v30", default=False)
+
+
+#: news-v30 review (2026-12-10): a Congress Count of four or five companies only while every name fits the worker's
+#: four- / five-card cover — each name at most CONGRESS_V30_NAME_W[n] px at CONGRESS_V30_NAME_PX (`text_metrics`, an
+#: upper bound). Measured on the worker 2026-12-10 (basic engine, the widest-letter names in one, two and three words,
+#: three-digit counts, the longest month): five cards held to ~338 px, four to ~557 px; the bounds keep a margin. Wider
+#: names keep the first three (the most members first) — never a lost list cover or a picture that cannot be drawn.
+CONGRESS_V30_NAME_PX = 24
+CONGRESS_V30_NAME_W = {5: 320, 4: 520}
+
+
+def congress_v30_companies(counts: Sequence[Any]) -> int:
+    """How many of a Congress Count's companies (most members first) a news-v30 cover draws: 5, 4, else
+    rules.CONGRESS_MONTH_COMPANIES_PRE_V30 — the largest whose every name fits CONGRESS_V30_NAME_W."""
+    for n in (5, 4):
+        if len(counts) >= n and all(text_metrics.text_width(c.company.name, CONGRESS_V30_NAME_PX)
+                                    <= CONGRESS_V30_NAME_W[n] for c in counts[:n]):
+            return n
+    return rules.CONGRESS_MONTH_COMPANIES_PRE_V30
+
+
+def _cover_rows(old: int, new: int) -> int:
+    """A video cover's row cap: `new` while the composition in progress is a news-v30 one, else `old` (today's)."""
+    return new if _COVER_ROWS_V30.get() else old
 #: news-v25 (owner decision 2026-11-28, "TRILLION CLUB: INSIDE ALPHABET'S PORTFOLIO (Recommended)"): the title's WHITE
 #: line on a Trillion Club member's 13F — the only clause boundary of `f13s.title.club.*`, so the worker's two-tone rule
 #: (`marketing.look.two_tone`: a sentence, then a clause boundary) draws it white and the rest gold.
@@ -3814,7 +3896,7 @@ def _f13_list_parts(rec: Any, run_date: date, *, moves: Sequence[rules.ThirteenF
     names[logo_key] = filer
     # the cover (cover_13f_berkshire.jpg): the same title (news-v25: its own fit, `_f13_titles`), plate and list — its
     # first F13_COVER_ROWS rows
-    cover_rows = rows[:F13_COVER_ROWS]
+    cover_rows = rows[:_f13_cover_n(rows)]
     cover_more = n - len(cover_rows)
     cover_list: Dict[str, Any] = {"heading": _t("f13s.list.heading"), "rows": cover_rows}
     if cover_more > 0:
@@ -4639,7 +4721,9 @@ def _congress_row(count: rules.CongressCount) -> None:
 
 def _congress_parts(rec: rules.CongressMonth, run_date: date) -> _Parts:
     """ONE Congress Count post of 2-3 companies (news-v23, the restyle — owner 2026-11-19: "for congress disclosed, i
-    want to have 2-3 companies at once"; congress_multi3.jpg + theme_congress_defense.jpg): the most members first.
+    want to have 2-3 companies at once"; congress_multi3.jpg + theme_congress_defense.jpg) — up to five since news-v30
+    (owner 2026-12-10: "similar with congress too. we can have 5 rows", for a safe_zone_v1 holder only:
+    `script_service` trims a record for any other to the first three): the most members first.
 
     * the PICTURE (`rows`): the kicker, the title "Members of Congress disclosed purchases", the subtitle "{month} ·
       disclosures as of {day}", one row per company — its logo, ticker chip, name, "members disclosed purchases of
@@ -4656,6 +4740,13 @@ def _congress_parts(rec: rules.CongressMonth, run_date: date) -> _Parts:
         _congress_row(count)
     counts = list(rec.counts)
     n_co = len(counts)
+    if n_co > rules.CONGRESS_MONTH_COMPANIES_PRE_V30 and not _COVER_ROWS_V30.get():
+        # news-v30: four or five companies only for a WORKER_CAPABILITY_SAFE_ZONE holder (script_service trims the
+        # record for any other worker first; this is the backstop — an older worker's cover holds three)
+        raise NewsTemplateRefused("record_invalid", f"{n_co} Congress companies need a news-v30 cover")
+    if n_co > congress_v30_companies(counts):
+        # the backstop of script_service's trim: names too wide for a four- or five-card cover
+        raise NewsTemplateRefused("record_invalid", f"{n_co} Congress companies whose names do not fit the cover")
     fetched = rec.fetched_on
     month = dict(month_long=month_words(start), month_name=month_name(start), month_upper=month_name(start).upper(),
                  month_short=month_image(start), as_of_img=date_image(fetched), as_of_sp=date_spoken(fetched, run_date),
@@ -4702,16 +4793,25 @@ def _congress_parts(rec: rules.CongressMonth, run_date: date) -> _Parts:
 
     # captions: every count in the first line where it fits (else the names), a paragraph per company (left out under
     # the long line, which states every count), then the period, once per company and the report hedges
-    names = _join_list(cos, n_co, n_co)
-    long_head = (_t("cg.m.h.2", n=ns[0], co=cos[0], n2=ns[1], co2=cos[1], **month) if n_co == 2 else
-                 _t("cg.m.h.3", n=ns[0], co=cos[0], n2=ns[1], co2=cos[1], n3=ns[2], co3=cos[2], **month))
+    # news-v30: the names line lists every company (at most four: "A, B, C and D"); a five-company post opens on its
+    # lead company instead (`named` False) — never "… and 2 more stock"
+    named = n_co <= 4
+    names = _join_list(cos, n_co, n_co) if named else ""
+    # news-v30 (owner 2026-12-10, up to five companies): the line stating EVERY count exists for two or three only — a
+    # four- or five-company post opens on the names (its every-count paragraphs then always follow)
+    long_head: Optional[str] = (
+        _t("cg.m.h.2", n=ns[0], co=cos[0], n2=ns[1], co2=cos[1], **month) if n_co == 2 else
+        _t("cg.m.h.3", n=ns[0], co=cos[0], n2=ns[1], co2=cos[1], n3=ns[2], co3=cos[2], **month) if n_co == 3 else
+        None)
     lead_heads = [_t("cg.m.h.lead", n=ns[0], co=cos[0], **month), _t("cg.m.h.lead.min", n=ns[0], co=cos[0], **month)]
-    heads = [long_head, _t("cg.m.h.names", names=names, **month), _t("cg.m.h.min", names=names, **month),
+    heads = [*([long_head] if long_head is not None else []),
+             *([_t("cg.m.h.names", names=names, **month), _t("cg.m.h.min", names=names, **month)] if named else []),
              *lead_heads]
     row_paras = [_t("cg.m.p.row", co=co, sym=sym, n=n, **month) for co, sym, n in zip(cos, syms, ns)]
     paras = row_paras + [_t("cg.m.p.count", **month), _t("cg.m.p.once"), _t("cg.l3"), _t("cg.l4")]
-    stated = {long_head: frozenset(row_paras), **{h: frozenset(row_paras[:1]) for h in lead_heads}}
-    yt = [_t("cg.m.yt", names=names, **month), _t("cg.m.yt.short", names=names, **month),
+    stated = {**({long_head: frozenset(row_paras)} if long_head is not None else {}),
+              **{h: frozenset(row_paras[:1]) for h in lead_heads}}
+    yt = [*([_t("cg.m.yt", names=names, **month), _t("cg.m.yt.short", names=names, **month)] if named else []),
           _t("cg.m.yt.lead", n=ns[0], co=cos[0], **month), _t("cg.m.yt.min", **month)]
     alt = [_t("cg.m.alt", n=n_co, **month),
            _t("cg.m.alt.rows", items="; ".join(_t("cg.m.alt.row", co=co, n=n) for co, n in zip(cos, ns)))]
@@ -4795,6 +4895,28 @@ def _stake_background(text: Any, names: Sequence[str]) -> Optional[str]:
 #: four rows above the burned-caption band squeezed each card to ~120 px with the chip beside the name).
 STAKES_PICTURE_ROWS = 4
 STAKES_COVER_ROWS = min(3, STAKES_PICTURE_ROWS, onscreen.MAX_OPENING_ROWS)
+#: news-v30 (owner 2026-12-10): every stake on the cover (`compose(cover_rows_v30=True)` only) — four only while every
+#: row's as-of line ("As of … · source") takes at most STAKES_COVER_META_LINES lines of the worker's narrowest 9:16
+#: tile column (STAKES_COVER_META_W at STAKES_COVER_META_FLOOR_PX, `news_layouts._lay_stakes`; pinned by
+#: tests/test_marketing_news_layouts); else the first three (`_stakes_cover_n`). Measured 2026-12-10: four rows of
+#: the widest names with a three-line as-of line overflow the 800 px cover even at the floor.
+STAKES_COVER_ROWS_V30 = min(STAKES_PICTURE_ROWS, onscreen.MAX_OPENING_ROWS)
+STAKES_COVER_META_W = 660
+STAKES_COVER_META_FLOOR_PX = 22
+STAKES_COVER_META_LINES = 2
+
+
+def _stakes_cover_n(rows: Sequence[Mapping[str, Any]]) -> int:
+    """How many stake rows the cover draws: today's STAKES_COVER_ROWS, or (news-v30) STAKES_COVER_ROWS_V30 when every
+    row the cover would draw keeps its as-of line within STAKES_COVER_META_LINES of the 9:16 tile."""
+    n = _cover_rows(STAKES_COVER_ROWS, STAKES_COVER_ROWS_V30)
+    if n > STAKES_COVER_ROWS and any(
+            text_metrics.line_count(row["cells"][1], STAKES_COVER_META_FLOOR_PX, STAKES_COVER_META_W)
+            > STAKES_COVER_META_LINES for row in rows[:n]):
+        logger.info("news template company_stakes: an as-of line takes three lines of the 9:16 cover — its first "
+                    "%d stakes", STAKES_COVER_ROWS)
+        return STAKES_COVER_ROWS
+    return n
 #: A source title's trailing parenthetical that only DATES the document — left off the picture's as-of line when its
 #: date is the row's own as-of date (`_stake_source_shown`; stakes_nvidia.jpg). The captions keep the title whole.
 _SOURCE_DATE_TAIL_RE = re.compile(r"(.*\S)\s\((?:quarter ended |fiscal year ended )?([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4})\)")
@@ -4959,7 +5081,7 @@ def _stakes_parts(rec: rules.CompanyStakes, run_date: date) -> _Parts:
                             "header": {"logo": inv_sym, "name": inv, "chip": inv_sym}, "title": title,
                             "sections": [section]}
     # the cover: the same title, plate and list — its first STAKES_COVER_ROWS rows
-    cover_rows = rows[:STAKES_COVER_ROWS]
+    cover_rows = rows[:_stakes_cover_n(rows)]
     cover_more = n - len(cover_rows)
     cover_list: Dict[str, Any] = {"rows": cover_rows}
     if cover_more > 0:
@@ -5360,6 +5482,41 @@ THEME_LIST_FIELDS: Tuple[str, ...] = ("facebook", "linkedin", "instagram", "yout
 THEME_PICTURE_TILES = onscreen.MAX_TILES
 THEME_RANKED_ROWS = onscreen.MAX_RANKED_ROWS
 THEME_COVER_ROWS = min(4, onscreen.MAX_OPENING_ROWS)
+#: news-v30 (owner 2026-12-10: "show the top 6"): the grid and ranked covers' rows (`compose(cover_rows_v30=True)`).
+THEME_COVER_ROWS_V30 = onscreen.MAX_THEME_COVER_ROWS
+#: news-v30: a cover of more than THEME_COVER_COMPACT_FROM rows is drawn COMPACT by the worker (the ticker chip on the
+#: name's line: `news_layouts.TH_COVER_COMPACT_FROM`, pinned equal), so it takes THEME_COVER_ROWS_V30 rows only when
+#: every one of them keeps its name on ONE line at the worker's floor (THEME_COVER_NAME_FLOOR_PX) beside its chip —
+#: measured in the narrowest name column the worker sets at any step (THEME_COVER_NAME_W: x 80-880 less the card's
+#: pads, the start-size logo disc and gaps; THEME_COVER_RANK_LEAD more for a ranked row, the widest value at
+#: THEME_COVER_VALUE_PX + 24 more for a valued one); else today's THEME_COVER_ROWS. Pinned against the worker by
+#: tests/test_marketing_news_layouts.py.
+THEME_COVER_COMPACT_FROM = 4
+THEME_COVER_NAME_FLOOR_PX = 24
+THEME_COVER_NAME_W = 608
+THEME_COVER_RANK_LEAD = 54
+THEME_COVER_VALUE_PX = 56
+THEME_COVER_CHIP_PX = 22
+THEME_COVER_CHIP_ROOM = 24 + 12
+
+
+def _theme_cover_compact_fits(rows: Sequence[Mapping[str, Any]]) -> bool:
+    """Every row's name on one line beside its chip in the compact cover's name column (THEME_COVER_NAME_W)."""
+    # the worker's own rule (`news_layouts._lay_theme_list`): a ranked list of two-cell rows draws its values big
+    valued = (any(r.get("label") is not None for r in rows) and all(len(r["cells"]) == 2 for r in rows))
+    v_w = (max((text_metrics.text_width(r["cells"][1], THEME_COVER_VALUE_PX) for r in rows), default=0.0)
+           if valued else 0.0)
+    for row in rows:
+        w = float(THEME_COVER_NAME_W)
+        if row.get("label") is not None:
+            w -= THEME_COVER_RANK_LEAD
+        if valued:
+            w -= v_w + 24
+        if row.get("chip") is not None:
+            w -= math.ceil(text_metrics.text_width(row["chip"], THEME_COVER_CHIP_PX)) + THEME_COVER_CHIP_ROOM
+        if w <= 0 or text_metrics.line_count(row["cells"][0], THEME_COVER_NAME_FLOOR_PX, w) != 1:
+            return False
+    return True
 #: The worker's TILE geometry (marketing/news_layouts.py, mirrored and pinned equal by tests/test_marketing_news_layouts):
 #: the tile text column (px) and the floor size of a tile's name and line. A tile draws at most THEME_TILE_MAX_LINES
 #: lines at the floor (its name's, then its line's), a name at most THEME_NAME_MAX_LINES — counted with the worker's
@@ -5593,7 +5750,12 @@ def _theme_row_plan(rows: Sequence[str], n: int, shown: int, cover: int, tail: S
 def _theme_cover(b: _ThemeBase, rows: Sequence[Dict[str, Any]], heading: str, n: int) -> Dict[str, Any]:
     """The video's opening card: the theme's title and its list's first THEME_COVER_ROWS rows (the 13F cover's idea),
     "+N more" for the rest; `figure` (the company count) for a worker that draws today's opening card (no list)."""
-    cover_rows = list(rows[:THEME_COVER_ROWS])
+    cover_rows = list(rows[:_cover_rows(THEME_COVER_ROWS, THEME_COVER_ROWS_V30)])
+    if len(cover_rows) > THEME_COVER_ROWS and not _theme_cover_compact_fits(cover_rows):
+        # news-v30: a name too wide for the compact row keeps today's cover — never a refused or clipped one
+        logger.info("news template theme_explainer: %s — a cover name does not fit the compact row; %d rows, not %d",
+                    b.theme, THEME_COVER_ROWS, len(cover_rows))
+        cover_rows = cover_rows[:THEME_COVER_ROWS]
     cover: Dict[str, Any] = {"heading": heading, "rows": cover_rows}
     if n > len(cover_rows):
         cover["more"] = _t("th.img.more", k=n - len(cover_rows))
@@ -5834,7 +5996,12 @@ def _theme_make_money(b: _ThemeBase, run_date: date) -> _Parts:
           else [_t("th.yt", **fill)] + ([_t("th.yt.short", **fill)] if b.size is not None else []))
     return _Parts(hook=hook, lines=lines, cards=cards, opening=opening, image_spec=spec,
                   alt_title=_alt_title([b.theme, _t("th.alt.title.min")]),
-                  alt_paragraphs=[alt_body, _t("th.alt.names", names=shown)], source=rules.source_label(b.rec),
+                  alt_paragraphs=[alt_body, _t("th.alt.names", names=shown)],
+                  build_up=_theme_build_up(
+                      [_t("th.bu.hook.part", n=n, m=b.size, theme=b.theme_sp, fys=fys) if b.part
+                       else _t("th.bu.hook", n=n, theme=b.theme_sp, fys=fys),
+                       _t("th.bu.hook.min", theme=b.theme_sp, fys=fys)], opening),
+                  source=rules.source_label(b.rec),
                   as_of=_theme_members_as_of(b.rec),
                   image_headlines=heads, video_headlines=heads, youtube_titles=yt, persons=[],
                   names={t["logo"]: t["name"] for t in tiles}, **plan)
@@ -5899,7 +6066,7 @@ def _theme_biggest(b: _ThemeBase, run_date: date) -> _Parts:
                  for m in members]
     short_paras = [_t("th.big.p.short", co=m.company.name, v=market_value_image(float(m.market_value_usd or 0.0)))
                    for m in members]
-    plan = _theme_row_plan(row_paras, n, len(rows), len(cover_rows[:THEME_COVER_ROWS]),
+    plan = _theme_row_plan(row_paras, n, len(rows), len(opening["list"]["rows"]),
                            [_t("th.big.p.explainer", date_cap=date_cap), _t("th.grouping")], short_rows=short_paras)
     if b.size is None:
         alt_body = _t("th.big.alt.body.some", k=len(rows), theme=b.theme, date_img=date_image(as_of))
@@ -5911,6 +6078,10 @@ def _theme_biggest(b: _ThemeBase, run_date: date) -> _Parts:
     return _Parts(hook=hook, lines=[l1, l2, l3, l4], cards=[c1, c2, c3, c4], opening=opening, image_spec=spec,
                   alt_title=_alt_title([b.theme, _t("th.alt.title.min")]),
                   alt_paragraphs=[alt_body, _t("th.alt.names", names="; ".join(r["name"] for r in rows))],
+                  build_up=_theme_build_up(
+                      [_t(f"th.bu.big.hook{'.part' if b.part else ''}",
+                          **{**fill, "theme": b.theme_sp, "day_sp": date_spoken(as_of, run_date)}),
+                       _t("th.bu.big.hook.min", theme=b.theme_sp, day_sp=date_spoken(as_of, run_date))], opening),
                   source=rules.source_label(b.rec), as_of=_theme_members_as_of(rec),
                   image_headlines=heads, video_headlines=heads, youtube_titles=yt, persons=[],
                   names={r["logo"]: r["name"] for r in rows}, footer_source=post_copy.FOOTER_SOURCE_FILINGS_MARKET,
@@ -6352,6 +6523,8 @@ def _build_up_bounds(series: Any) -> Tuple[Tuple[int, int], Tuple[int, int], Tup
         return MM_BU_HOOK_WORDS, MM_BU_LINE_WORDS, MM_BU_NARRATION_WORDS
     if series in BUILD_UP_ROSTER_SERIES:
         return RO_BU_HOOK_WORDS, RO_BU_LINE_WORDS, RO_BU_NARRATION_WORDS
+    if series in BUILD_UP_THEME_SERIES:
+        return TH_BU_HOOK_WORDS, TH_BU_LINE_WORDS, TH_BU_NARRATION_WORDS
     return F13_BU_HOOK_WORDS, F13_BU_LINE_WORDS, F13_BU_NARRATION_WORDS
 
 
@@ -6464,6 +6637,89 @@ def _roster_build_up_problem(series: str, block: Mapping[str, Any], opening: Map
     return None
 
 
+_TH_FY_RE = re.compile(r"(?P<seg>.+), FY(?P<fy>[0-9]{4})")
+#: every form `pct` writes (review 2026-12-10: "8.5%", "less than 1%", "more than 99%" — the same set as `_SHARE_CELL_RE`)
+_TH_SHARE_RE = re.compile(r"(?P<share>[0-9]{1,2}(?:\.[0-9])?%|100%|less than 1%|more than 99%) of revenue")
+#: A tile's SHORT segment label (`THEME_SEGMENT_SHORT_LABELS`) as narration reads it: its abbreviations spelled out —
+#: "the caption, the narration and the alt text keep the full name" (review 2026-12-10: "Intl." read as a stop).
+_TH_SEG_SPOKEN = ((re.compile(r"\bIntl\."), "International"), (re.compile(r"\bEMEA\b"), "Europe, Middle East and Africa"),
+                  (re.compile(r"\bEDA\b"), "Electronic Design Automation"))
+
+
+def _theme_seg_spoken(seg: str) -> str:
+    for rx, full in _TH_SEG_SPOKEN:
+        seg = rx.sub(full, seg)
+    return spoken_company(seg)
+
+
+def _theme_bu_line(row: Any) -> Optional[str]:
+    """The THEME build-up line of one cover row (news-v30, owner 2026-12-10): exactly what the row DRAWS, spoken — a
+    grid row "{company}: {segment}, 62% of revenue." (", in fiscal 2022." for a tagged fact; "{company}: {segment}."
+    without a share; "{company}: also in this group." for a member without a fact); a ranked row "{company}: about
+    $182 billion." (the drawn value at its precision, `_drawn_amount_spoken`). Derived from the DRAWN row alone, so the
+    composer and the checker (`_theme_build_up_problem`) are one function. None for a row it cannot speak. Pure."""
+    if not isinstance(row, Mapping):
+        return None
+    cells = row.get("cells")
+    if not isinstance(cells, list) or not cells or not all(isinstance(c, str) and c for c in cells):
+        return None
+    co = spoken_company(cells[0])
+    if "label" in row:                                   # the ranked angle: rank, name, value
+        amt = _drawn_amount_spoken(cells[1]) if len(cells) == 2 else None
+        return None if amt is None else _t("th.bu.row.value", co=co, amt=amt)
+    if len(cells) == 1:
+        return _t("th.bu.row.none", co=co)
+    if len(cells) != 2:
+        return None
+    seg, _sep, tail = cells[1].partition(" · ")
+    share = None
+    if tail:
+        m = _TH_SHARE_RE.fullmatch(tail)
+        if m is None:
+            return None
+        share = m.group("share")
+    fy = None
+    m = _TH_FY_RE.fullmatch(seg)
+    if m is not None:
+        seg, fy = m.group("seg"), m.group("fy")
+    seg_sp = _theme_seg_spoken(seg)
+    if fy is not None:
+        return (_t("th.bu.row.fy.share", co=co, seg=seg_sp, share=share, fy=fy) if share is not None
+                else _t("th.bu.row.fy", co=co, seg=seg_sp, fy=fy))
+    if share is not None:
+        return _t("th.bu.row.share", co=co, seg=seg_sp, share=share)
+    return _t("th.bu.row.seg", co=co, seg=seg_sp)
+
+
+def _theme_build_up(hooks: Sequence[str], opening: Mapping[str, Any]) -> Optional[Tuple[str, List[str], List[int]]]:
+    """A THEME build-up (news-v30): the first of the theme's own hooks within TH_BU_HOOK_WORDS, one line per cover row
+    (`_theme_bu_line`) — or None (the video stays today's). `_pick_build_up` checks the bounds and the lines. Pure."""
+    lst = opening.get("list") if isinstance(opening, Mapping) else None
+    rows = lst.get("rows") if isinstance(lst, Mapping) else None
+    if not isinstance(rows, list) or not rows:
+        return None
+    hook = next((h for h in hooks if TH_BU_HOOK_WORDS[0] <= _words(h) <= TH_BU_HOOK_WORDS[1]), None)
+    if hook is None:
+        return None
+    return _roster_build_up(hook, [_theme_bu_line(r) for r in rows], rows)
+
+
+def _theme_build_up_problem(block: Mapping[str, Any], opening: Mapping[str, Any]) -> Optional[str]:
+    """What a THEME build-up block (shape already accepted against `opening`) SAYS against the rows its frames draw, or
+    None: exactly one line per cover row (no trailing full-list line), each EXACTLY `_theme_bu_line` of the row it
+    reveals; the hook speaks no dollar figure and no share. Pure."""
+    rows = opening["list"]["rows"]
+    if len(block["video_script"]) != len(rows):
+        return "a theme block holds exactly one line per cover row"
+    if _money_tokens(block["hook"]) or "%" in block["hook"]:
+        return "the hook speaks a figure"
+    for i, j in onscreen.build_up_revealing_lines(block):
+        want = _theme_bu_line(rows[j])
+        if want is None or block["video_script"][i] != want:
+            return f"line {i} does not say exactly what its row draws (row {j + 1})"
+    return None
+
+
 def _money_map_build_up_problem(block: Mapping[str, Any], spec: Any, opening: Any) -> Optional[str]:
     """What a Money Map build-up block (shape already accepted) SAYS against the picture its frames draw (news-v27), or
     None: the hook names the company (as narration reads it) and speaks no figure frame 1 does not draw; each line j
@@ -6511,6 +6767,8 @@ def _pick_build_up(parts: "_Parts", opening: Mapping[str, Any], *, series: str, 
         problem = _money_map_build_up_problem(block, image_spec, opening)
     if problem is None and series in BUILD_UP_ROSTER_SERIES:
         problem = _roster_build_up_problem(series, block, opening)
+    if problem is None and series in BUILD_UP_THEME_SERIES:
+        problem = _theme_build_up_problem(block, opening)
     if problem is not None:
         logger.info("news template %s: source_ref=%s — no build-up narration fits (%s); the video stays today's",
                     series, source_ref, problem)
@@ -6892,7 +7150,7 @@ def normalize_mm_anim(mm_anim: Any) -> Optional[Dict[str, Any]]:
 
 def compose(record: Any, *, run_date: date, store_state: str, allow_x_url: bool,
             first_line_prefix: bool = False, picture_outlets: Optional[Any] = None,
-            mm_anim: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+            mm_anim: Optional[Mapping[str, Any]] = None, cover_rows_v30: bool = False) -> Dict[str, Any]:
     """The accepted-output dict of one record (script_service adds `logos` and the frozen formats).
     Deterministic and pure. Raises `NewsTemplateRefused(code)` when the record cannot be rendered
     within every rule; a `ValueError` / `TypeError` for a caller bug (a datetime, a non-bool
@@ -6902,6 +7160,9 @@ def compose(record: Any, *, run_date: date, store_state: str, allow_x_url: bool,
     `picture_outlets` (review 2026-11-20): the platforms whose post will carry the picture, as the build read
     MARKETING_IMAGE_POSTS / MARKETING_X_IMAGES / MARKETING_IMAGE_PLATFORMS (None: every one) — frozen into the output;
     a list series' X / Bluesky caption follows it (`_caption_bodies`).
+    `cover_rows_v30` (news-v30, owner 2026-12-10): True only for a holder that declared WORKER_CAPABILITY_SAFE_ZONE —
+    the video covers show more rows (13F 5, company stakes all, the theme's grid and ranked lists 6; COVER_ROWS_V30_KEY
+    frozen True); False composes today's covers byte for byte.
     `mm_anim` (news-v28): the ANIMATED Money Map's build input {"teach": bool, "avoid": [teaching ids]}
     (`normalize_mm_anim`; script_service passes it only while the `mm_animated` video feature is on the switch) — None
     (the default) writes every key exactly as before; given, a Money Map whose static build-up composes also stores it
@@ -6913,6 +7174,22 @@ def compose(record: Any, *, run_date: date, store_state: str, allow_x_url: bool,
         raise TypeError("allow_x_url must be a bool")
     if not isinstance(first_line_prefix, bool):
         raise TypeError("first_line_prefix must be a bool")
+    if not isinstance(cover_rows_v30, bool):
+        raise TypeError("cover_rows_v30 must be a bool")
+    token = _COVER_ROWS_V30.set(cover_rows_v30)
+    try:
+        out = _compose_checked(record, run_date=run_date, store_state=store_state, allow_x_url=allow_x_url,
+                               first_line_prefix=first_line_prefix, picture_outlets=picture_outlets, mm_anim=mm_anim)
+    finally:
+        _COVER_ROWS_V30.reset(token)
+    if cover_rows_v30:
+        out = {**out, COVER_ROWS_V30_KEY: True}
+    return out
+
+
+def _compose_checked(record: Any, *, run_date: date, store_state: str, allow_x_url: bool, first_line_prefix: bool,
+                     picture_outlets: Optional[Any], mm_anim: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+    """`compose`'s body, under its `cover_rows_v30` (the ContextVar)."""
     pictured = normalize_picture_outlets(picture_outlets)
     anim_input = normalize_mm_anim(mm_anim)
     store_state = post_copy.normalize_store_state(store_state)
@@ -7453,6 +7730,10 @@ def _validate_build_up(output: Mapping[str, Any], spec: SeriesSpec, v: Callable[
         problem = _roster_build_up_problem(spec.series, block, output["opening_card"])
         if problem is not None:
             v(BUILD_UP_KEY, "script_shape", problem)
+    if spec.series in BUILD_UP_THEME_SERIES:
+        problem = _theme_build_up_problem(block, output["opening_card"])
+        if problem is not None:
+            v(BUILD_UP_KEY, "script_shape", problem)
 
 
 _MM_ANIM_BLOCK_KEYS = frozenset({"variants", "ghost"})
@@ -7982,9 +8263,15 @@ def revalidate(output: Mapping[str, Any], *, fact_sheet: Mapping[str, Any], run_
                 v(MM_ANIM_INPUT_KEY, "provenance", f"the frozen animated input does not read ({problem})")
                 return out
             mm_in = output[MM_ANIM_INPUT_KEY]
+        # news-v30: the covers' rows as the build froze them (absent: today's covers)
+        rows30 = output.get(COVER_ROWS_V30_KEY, False)
+        if COVER_ROWS_V30_KEY in output and rows30 is not True:
+            v(COVER_ROWS_V30_KEY, "provenance", "the frozen cover-rows switch is not exactly True")
+            return out
         try:
             again = compose(record, run_date=run_date, store_state=store_state, allow_x_url=allow,
-                            first_line_prefix=prefix_on, picture_outlets=list(pictured), mm_anim=mm_in)
+                            first_line_prefix=prefix_on, picture_outlets=list(pictured), mm_anim=mm_in,
+                            cover_rows_v30=rows30)
         except NewsTemplateRefused as e:
             v("package", "recompose_refused", e.code)
             return out
@@ -8005,22 +8292,31 @@ def revalidate(output: Mapping[str, Any], *, fact_sheet: Mapping[str, Any], run_
     return out
 
 
-def _picture_bound(record: Any, spec: SeriesSpec, run_date: date) -> bool:
+def _parts_as_built(record: Any, spec: SeriesSpec, run_date: date, rows30: bool) -> "_Parts":
+    """The series builder's parts under the output's frozen cover rows (news-v30: COVER_ROWS_V30_KEY), as `compose`
+    built them — never today's covers for a news-v30 output."""
+    builder = _BUILDERS[spec.series]
+    token = _COVER_ROWS_V30.set(rows30 is True)
+    try:
+        return builder(record, run_date, frozenset()) if builder in _PERSON_BUILDERS else builder(record, run_date)
+    finally:
+        _COVER_ROWS_V30.reset(token)
+
+
+def _picture_bound(record: Any, spec: SeriesSpec, run_date: date, rows30: bool = False) -> bool:
     """Do the record's PICTURE caption parts speak of what only its picture shows (`_Parts.picture_bound`,
     B3-LIVE-1)? Re-derived with the series' own builder (the person suppression `compose` may apply never changes
     it). A builder that refuses raises: the caller reads that as a violation, never as a pass."""
-    builder = _BUILDERS[spec.series]
-    parts = builder(record, run_date, frozenset()) if builder in _PERSON_BUILDERS else builder(record, run_date)
-    return bool(parts.picture_bound)
+    return bool(_parts_as_built(record, spec, run_date, rows30).picture_bound)
 
 
-def _video_promise(record: Any, spec: SeriesSpec, run_date: date) -> Tuple[Tuple[str, ...], ...]:
+def _video_promise(record: Any, spec: SeriesSpec, run_date: date,
+                   rows30: bool = False) -> Tuple[Tuple[str, ...], ...]:
     """What the record's VIDEO COVER promises (`_Parts.video_promise`: a list cover's "+N more … in the caption" — the
     rows it leaves out), re-derived with the series' own builder: per row, the caption paragraphs that keep its promise
     (the paragraph itself and — company stakes, news-v23 — its short form, `video_promise_short`); () for every other
     series. A builder that refuses raises: the caller reads that as a violation, never as a pass."""
-    builder = _BUILDERS[spec.series]
-    parts = builder(record, run_date, frozenset()) if builder in _PERSON_BUILDERS else builder(record, run_date)
+    parts = _parts_as_built(record, spec, run_date, rows30)
     shorts = tuple(parts.video_promise_short)
     return tuple((p,) + ((shorts[i],) if i < len(shorts) else ()) for i, p in enumerate(parts.video_promise))
 
@@ -8090,12 +8386,16 @@ def extra_video_problems(output: Any, *, fact_sheet: Any, run_date: Any, platfor
         if rules.members_elect_for_run(run_date):
             for f, _person in _withheld_name_hits(probe, record):
                 v(f, "placement", "a person named in the members-elect window")
-        if video_draws_picture is not True and _picture_bound(record, spec, run_date):
+        rows30 = output.get(COVER_ROWS_V30_KEY, False)
+        if COVER_ROWS_V30_KEY in output and rows30 is not True:
+            v(COVER_ROWS_V30_KEY, "provenance", "the frozen cover-rows switch is not exactly True")
+            return out
+        if video_draws_picture is not True and _picture_bound(record, spec, run_date, rows30):
             v(f"posts.{name}", "picture_caption",
               "its caption speaks of the picture's rows, and the video does not draw the picture (no data card)")
         # news-v23 (the 13F list): the video's cover says "+N more changes in the caption" — this caption must list
         # every holding the cover leaves out (a Threads caption carries only the picture's)
-        missing = [forms for forms in _video_promise(record, spec, run_date) if not any(p in caption for p in forms)]
+        missing = [forms for forms in _video_promise(record, spec, run_date, rows30) if not any(p in caption for p in forms)]
         if missing:
             v(f"posts.{name}", "cover_caption",
               f"the cover's '+N more changes in the caption' promises {len(missing)} holding(s) this caption leaves out")

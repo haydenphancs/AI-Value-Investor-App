@@ -142,16 +142,21 @@ def align_line(line: str, tokens: Sequence[Token], duration: float) -> tuple:
     return proportional(words, span_start, span_end), False
 
 
-def assemble(lines: Sequence[str], per_line: Sequence[tuple]) -> List[Word]:
+def assemble(lines: Sequence[str], per_line: Sequence[tuple],
+             pauses: Optional[Sequence[float]] = None) -> List[Word]:
     """Place each line's words on the narration timeline: line i starts after the audio of
-    lines 0..i-1 plus LINE_PAUSE_SECONDS each. `per_line[i]` = (timed words, line duration)."""
+    lines 0..i-1 plus LINE_PAUSE_SECONDS each. `per_line[i]` = (timed words, line duration).
+    2026-12-10: `pauses` (one per line; the last one unused) replaces the uniform pause after each
+    line — the build-up's paced narration (`voice.pace_build_up`); None = today's, byte for byte."""
     out: List[Word] = []
     offset = 0.0
+    last_pause = LINE_PAUSE_SECONDS
     for i, (line, (timed, duration)) in enumerate(zip(lines, per_line)):
         for w, s, e in timed:
             out.append(Word(w, offset + max(s, 0.0), offset + max(e, 0.0), i))
-        offset += duration + LINE_PAUSE_SECONDS
-    return enforce_order(out, total=max(offset - LINE_PAUSE_SECONDS, 0.0))
+        last_pause = LINE_PAUSE_SECONDS if pauses is None else float(pauses[i])
+        offset += duration + last_pause
+    return enforce_order(out, total=max(offset - last_pause, 0.0))
 
 
 def enforce_order(words: List[Word], *, total: float) -> List[Word]:

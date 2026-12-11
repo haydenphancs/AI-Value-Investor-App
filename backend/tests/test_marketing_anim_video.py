@@ -152,22 +152,23 @@ def _pin_words() -> List[Dict]:
 def test_todays_caption_file_is_byte_identical():
     """`build_ass` (every video but the animated Money Map) is untouched: the sha was taken from the module BEFORE the
     anim captions were added (2026-12-06). The heuristic measurer is pure (every host); the real font's widths depend
-    on Pillow's layout engine (BASIC in the test venv, RAQM in the production image), so that sha is pinned for BASIC."""
+    on Pillow's layout engine (BASIC in the test venv, RAQM in the production image), so that sha is pinned for BASIC.
+    Re-pinned for news-v30 (owner 2026-12-10): the captions moved to (480, 1360) in the 800 px column x 80-880."""
     from PIL import features
 
     words = _pin_words()
     assert hashlib.sha256(cap.build_ass(words).encode()).hexdigest() == \
-        "416abdf2ac896a19b66eb0d4aa91715edff652ec18a8f4119addccba23823682"
+        "b46874a8487bc07e2bc90f105e0737e2d82135d5a02605cc74d9a9a5924d02cd"
     if not features.check("raqm"):
         got = cap.build_ass(words) + cap.build_ass(words, cap.font_measurer(_FONT))
         assert hashlib.sha256(got.encode()).hexdigest() == \
-            "00a86a15eb904d1260306843a6a43e393837f09b2158e806dbfd73b2897a4148"
-    assert cap.SAFE_WIDTH == 920 and cap.POS == (540, 1240)
+            "26c8037de48f234a8df452bbb701eead32fc77cec1904382a306ce3a831a3d17"
+    assert cap.SAFE_WIDTH == 800 and cap.POS == (480, 1360)
 
 
 def test_the_shared_ass_writer_is_todays_header():
     words = _pin_words()
-    assert cap._ass_text(cap.events(words), 80) == cap.build_ass(words)
+    assert cap._ass_text(cap.events(words), 80, 200) == cap.build_ass(words)
 
 
 # ── captions: the animated layout ────────────────────────────────────────────
@@ -207,7 +208,7 @@ def test_no_anim_chunk_is_wider_than_the_box_at_its_scale():
             assert width * scale / 100 <= cap.ANIM_SAFE_WIDTH + 1e-6, [w["w"] for w in g]
             if len(g) > 1:
                 assert scale >= 100 * cap.ANIM_MIN_SCALE, ([w["w"] for w in g], scale)
-    assert cap.ANIM_SAFE_WIDTH == 760 and cap.ANIM_CAPTION_X == (160, 920)
+    assert cap.ANIM_SAFE_WIDTH == 760 and cap.ANIM_CAPTION_X == (100, 860)     # news-v30: centred on x 80-880
     assert sum(cap.ANIM_CAPTION_X) / 2 == cap.POS[0]       # the narrow box is centred where the wide one is
 
 
@@ -257,7 +258,7 @@ def test_the_anim_ass_file_uses_the_narrow_box_and_is_deterministic():
     words = _timed_lines(_NIKE)
     text = cap.build_ass_anim(words, cap.font_measurer(_FONT))
     assert text == cap.build_ass_anim(words, cap.font_measurer(_FONT))
-    assert ",5,160,160,0,1" in text and "\\pos(540,1240)" in text
+    assert ",5,100,220,0,1" in text and "\\pos(480,1360)" in text
     dialogue = [ln for ln in text.splitlines() if ln.startswith("Dialogue:")]
     assert len(dialogue) >= len(_NIKE_CHUNKS)
     scales = [int(m) for m in re.findall(r"\\fscx(\d+)", text)]
@@ -316,10 +317,13 @@ def _todays_argvs():
 
 def test_todays_argv_and_version_are_byte_identical():
     """The sha was taken from video.py BEFORE the anim section was added (2026-12-06): every static video's argv is
-    today's, flag for flag (the bit-exact renders in test_marketing_video.py prove the bytes)."""
+    today's, flag for flag (the bit-exact renders in test_marketing_video.py prove the bytes). Re-pinned for news-v30
+    (2026-12-10): the push-in's anchor moved with the content column (480, 775); then the version's `walker1` token
+    (2026-12-10, review) `walker2` (the flying delivery) and `walker3` (the big first flight, 2026-12-10) — the MP4 comment is the
+    only argv change (walker2: cfef8160…; walker1: fb59c682…; before it: d415796d…)."""
     assert hashlib.sha256(json.dumps(_todays_argvs()).encode()).hexdigest() == \
-        "fcd7d253591aa46316b83721dfb9c11a76ed3a1bfa786b6700bf785cadc748d2"
-    assert vid.VIDEO_RENDER_VERSION == "x264-high-crf20-bf3-bt709/aac160k-48k/xfade0.3/push1.03x45up2/entr15/sfx1/v4"
+        "652efc85fe4305102745e0b6090fe0480a88c7ddf16a199d63f95e7f17abf54f"
+    assert vid.VIDEO_RENDER_VERSION == "x264-high-crf20-bf3-bt709/aac160k-48k/xfade0.3/push1.03x45up2/entr15/sfx1/walker3/v5"
     assert vid.END_CARD_HOLD_SECONDS == 1.5 and vid.RENDER_TIMEOUT_SECONDS == 300
     assert all(vid.ANIM_VIDEO_VERSION not in " ".join(a) and "-g" in a and a[a.index("-g") + 1] == "60"
                for a in _todays_argvs())
@@ -338,7 +342,7 @@ def _opt(argv: List[str], flag: str) -> str:
 
 def test_the_anim_argv_streams_raw_rgb_and_carries_its_own_profile():
     a = _anim_argv()
-    assert vid.ANIM_VIDEO_VERSION == "x264-high-crf20-bf3-g300-bt709/aac160k-48k/ln14tp15/sfx2/anim1"
+    assert vid.ANIM_VIDEO_VERSION == "x264-high-crf20-bf3-g300-bt709/aac160k-48k/ln14tp15/sfx2/anim2"
     assert vid.ANIM_GOP_FRAMES == 300 and vid.ANIM_END_HOLD_SECONDS == 1.0
     assert a[a.index("-i") - 8:a.index("-i") + 2] == ["-f", "rawvideo", "-pix_fmt", "rgb24", "-video_size",
                                                        "1080x1920", "-framerate", "30", "-i", "pipe:0"]

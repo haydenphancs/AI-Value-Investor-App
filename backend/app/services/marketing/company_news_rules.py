@@ -212,7 +212,11 @@ CONGRESS_MAX_MEMBERS = 535
 #: congress_count post per disclosure month holds this many companies (`CongressMonth`), each counted from
 #: CONGRESS_MIN_MEMBERS distinct members; a month with fewer qualifying companies posts nothing
 #: (``congress_too_few_companies``, the chain falls through).
-CONGRESS_MONTH_COMPANIES: Tuple[int, int] = (2, 3)
+#: news-v30 (owner 2026-12-10: "similar with congress too. we can have 5 rows (but not always, it's up what they have")
+#: — up to five companies, only as many as qualify; a worker without WORKER_CAPABILITY_SAFE_ZONE gets the first
+#: CONGRESS_MONTH_COMPANIES_PRE_V30 (`script_service`), as before (owner 2026-11-19: "2-3 companies at once").
+CONGRESS_MONTH_COMPANIES: Tuple[int, int] = (2, 5)
+CONGRESS_MONTH_COMPANIES_PRE_V30 = 3
 #: news-v23 (owner 2026-11-19: "combine 2 to 4 companies at once"): ONE earnings post holds this many companies
 #: (`EarningsDay`), the largest first; a day with fewer qualifying reports posts nothing (``earnings_too_few_companies``).
 EARNINGS_DAY_COMPANIES: Tuple[int, int] = (2, 4)
@@ -4647,7 +4651,7 @@ __all__ = [
     "RECORD_TYPE_BY_SERIES", "ledger_key", "source_label", "record_to_dict", "record_from_dict",
     "fact_sheet", "record_from_fact_sheet",
     # news-v23 (the restyle, owner 2026-11-19): ONE post of several companies — earnings and Congress Count
-    "CongressMonth", "EarningsDay", "CONGRESS_MONTH_COMPANIES", "EARNINGS_DAY_COMPANIES", "EARNINGS_KEY_JOIN",
+    "CongressMonth", "EarningsDay", "CONGRESS_MONTH_COMPANIES", "CONGRESS_MONTH_COMPANIES_PRE_V30", "EARNINGS_DAY_COMPANIES", "EARNINGS_KEY_JOIN",
     "EARNINGS_REF_MAX_CHARS", "earnings_ref_items",
     # news-v23 (company stakes, owner 2026-11-19): ONE investor's stakes in 1-4 PUBLIC companies a post
     "CompanyStakes", "STAKES_POST_STAKES", "STAKES_REF_MAX_IDS", "PUBLIC_STAKE_KINDS", "STAKES_KEY_JOIN",

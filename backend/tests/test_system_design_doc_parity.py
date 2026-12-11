@@ -432,6 +432,8 @@ _CURATED_TABLES = {
     # §11.8 (2026-10-29): live earnings explains why the new push ships behind a flag — the
     # device registrations carry no app version to gate on.
     "device_tokens",
+    # §11.4 (2026-12-10): the 13F sector donut reads company profiles from it (read only).
+    "company_profile_cache",
     # 2026-09-11: `news_articles` was removed from the §7.1 cache tree — it is a DEAD table
     # (no read or write anywhere in app/ or scripts/) that migration 168 drops. The exemplar
     # is the live per-ticker cache. Curated so the doc line and the table stay coupled.

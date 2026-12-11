@@ -500,7 +500,11 @@ def calc_13f_trade_dollars(
 #   v4 (2026-10-09): a quarter is diffed ONLY with the adjacent previous quarter; a gap or a
 #                    first filing writes no trades (`select_13f_comparison`), and the
 #                    comparison basis + the previous positions join the hash.
-THIRTEEN_F_DIFF_VERSION = 4
+#   v5 (2026-12-10): the sector donut + the sector words in the summaries read the SHARE
+#                    holdings' company-profile sectors (`sectors_from_holdings`), not FMP's
+#                    holder-industry-breakdown, which counts option notional (Scion's PLTR /
+#                    NVDA puts drew "Technology 79.5%" over a MOH / LULU / SLM stock book).
+THIRTEEN_F_DIFF_VERSION = 5
 
 
 def _finite_or_zero(value: Any) -> float:
@@ -816,6 +820,208 @@ def uncompared_13f_note(selection: ThirteenFComparison) -> str:
     return "this is the first 13F on file"
 
 
+# ── Sector exposure from the SHARE holdings ──────────────────────────────────
+#
+# The Sector Exposure donut used to be FMP's `institutional-ownership/holder-industry-
+# breakdown`, which weights a 13F's put/call rows at their UNDERLYING's notional — the very
+# rows the holdings stopped counting on 2026-10-09 (`thirteen_f_holdings`). Scion's Q3 2025
+# book is MOH / LULU / SLM stock, yet its donut read "Technology 79.5%" from PLTR and NVDA
+# PUTS (bets AGAINST technology), and the AI summary repeated it. The donut is the free
+# preview of every whale profile, so every user saw it.
+#
+# Now the donut is the holdings' own weights, bucketed by each ticker's company-profile
+# sector. Three rules keep it honest:
+#   1. A slice is only ever a sector some holding's PROFILE named. An ETF / fund, a
+#      placeholder ("N/A", ""), an unknown label or a holding with no ticker is "Other" —
+#      never guessed.
+#   2. Only the holdings covering ``SECTOR_CLASSIFY_COVERAGE_PCT`` of the book are looked up
+#      (the "prefix"); the long tail of a 6,000-line quant book goes to "Other" on purpose,
+#      which bounds the profile calls without moving the picture.
+#   3. A PREFIX ticker whose lookup FAILED is "unresolved". Above
+#      ``SECTOR_UNRESOLVED_MAX_PCT`` of the book the caller publishes NO donut (``[]`` —
+#      iOS "No sector data available") and leaves the snapshot hash-less so it is
+#      re-derived: a missing donut, never a wrong one.
+
+SECTOR_COLORS: Dict[str, str] = {
+    "Technology": "3B82F6",
+    "Financial Services": "22C55E",
+    "Healthcare": "EF4444",
+    "Energy": "F97316",
+    "Consumer Cyclical": "8B5CF6",
+    "Industrials": "6366F1",
+    "Communication Services": "EC4899",
+    "Consumer Defensive": "14B8A6",
+    "Real Estate": "F59E0B",
+    "Utilities": "6B7280",
+    "Basic Materials": "A78BFA",
+}
+DEFAULT_SECTOR_COLOR = "6B7280"
+SECTOR_OTHER = "Other"
+
+SECTOR_CLASSIFY_COVERAGE_PCT = 98.0
+SECTOR_UNRESOLVED_MAX_PCT = 5.0
+
+_unknown_sector_labels_logged: Set[str] = set()
+
+
+def profile_sector(profile: Any) -> Optional[str]:
+    """The donut sector for one company profile, or ``None`` when there is no profile.
+
+    Accepts both shapes stored in ``company_profile_cache`` (FMP's raw profile and the
+    Overview's formatted row, whose empty sector is the literal "N/A"). An ETF or fund has
+    no single sector, so it is "Other"; so is a placeholder or a label outside
+    ``SECTOR_COLORS`` (logged once per label, so a renamed FMP sector is noticed)."""
+    if not isinstance(profile, Mapping):
+        return None
+    if profile.get("isEtf") is True or profile.get("isFund") is True:
+        return SECTOR_OTHER
+    raw = profile.get("sector")
+    # Imported here: a pure helper module, kept off this module's import-time graph.
+    from app.services._classification_common import is_placeholder_text
+    if is_placeholder_text(raw):
+        return SECTOR_OTHER
+    label = str(raw).strip()
+    if label in SECTOR_COLORS:
+        return label
+    if label not in _unknown_sector_labels_logged:
+        _unknown_sector_labels_logged.add(label)
+        logger.info("sector: profile sector %r is not a donut sector — bucketed as Other", label)
+    return SECTOR_OTHER
+
+
+def _holding_weight(h: Mapping[str, Any]) -> float:
+    w = _finite_or_zero(h.get("allocation"))
+    return w if w > 0 else 0.0
+
+
+def sector_classify_prefix(
+    holdings: Sequence[Mapping[str, Any]],
+    coverage: float = SECTOR_CLASSIFY_COVERAGE_PCT,
+) -> List[str]:
+    """Tickers worth classifying: largest allocation first (ties by ticker), until the
+    running allocation reaches ``coverage`` % of the book. Rows without a ticker or a
+    positive allocation are skipped (they are "Other" either way)."""
+    rows = [
+        (str(h.get("ticker")).strip(), _holding_weight(h))
+        for h in holdings
+        if isinstance(h, Mapping) and h.get("ticker") and str(h.get("ticker")).strip()
+    ]
+    rows = [r for r in rows if r[1] > 0]
+    rows.sort(key=lambda r: (-r[1], r[0]))
+    out: List[str] = []
+    seen: Set[str] = set()
+    running = 0.0
+    for ticker, weight in rows:
+        if running >= coverage:
+            break
+        if ticker in seen:
+            continue
+        seen.add(ticker)
+        out.append(ticker)
+        running += weight
+    return out
+
+
+def sectors_from_holdings(
+    holdings: Sequence[Mapping[str, Any]],
+    sector_by_ticker: Mapping[str, Optional[str]],
+    prefix: Sequence[str],
+) -> Tuple[List[Dict[str, Any]], float]:
+    """The donut for a set of holdings, and the % of the book whose sector is UNRESOLVED.
+
+    ``sector_by_ticker`` maps a ticker to its donut sector (`profile_sector`), or to
+    ``None`` when its lookup FAILED. A holding with no ticker, a tail ticker (not in
+    ``prefix``) and a ticker with no entry at all are "Other" and resolved; a PREFIX ticker
+    mapped to ``None`` is "Other" AND counts toward the unresolved %. Slices: named sectors
+    by weight (ties by name), "Other" last; summed unrounded, rounded to 1 dp, 0..100.
+    ``([], 0.0)`` when no holding has a positive allocation."""
+    in_prefix = set(prefix)
+    accum: Dict[str, float] = {}
+    unresolved = 0.0
+    for h in holdings:
+        if not isinstance(h, Mapping):
+            continue
+        weight = _holding_weight(h)
+        if weight <= 0:
+            continue
+        ticker = str(h.get("ticker") or "").strip()
+        sector = SECTOR_OTHER
+        if ticker and ticker in sector_by_ticker:
+            resolved = sector_by_ticker[ticker]
+            if resolved is None:
+                if ticker in in_prefix:
+                    unresolved += weight
+            else:
+                sector = resolved if resolved in SECTOR_COLORS else SECTOR_OTHER
+        accum[sector] = accum.get(sector, 0.0) + weight
+    if not accum:
+        return [], 0.0
+
+    def _slice(name: str, weight: float) -> Dict[str, Any]:
+        return {
+            "name": name,
+            "allocation": max(0.0, min(100.0, round(weight, 1))),
+            "color_hex": SECTOR_COLORS.get(name, DEFAULT_SECTOR_COLOR),
+        }
+
+    named = sorted(
+        ((n, w) for n, w in accum.items() if n != SECTOR_OTHER),
+        key=lambda nw: (-nw[1], nw[0]),
+    )
+    out = [_slice(n, w) for n, w in named]
+    if accum.get(SECTOR_OTHER, 0.0) > 0:
+        out.append(_slice(SECTOR_OTHER, accum[SECTOR_OTHER]))
+    return out, round(unresolved, 4)
+
+
+def top_named_sectors(sectors: Any, n: int = 3) -> List[str]:
+    """The first ``n`` sector names of a donut, never "Other" — every summary sentence that
+    names a sector reads this, so a book that is mostly ETFs never "concentrates in Other"."""
+    out: List[str] = []
+    if not isinstance(sectors, (list, tuple)):
+        return out
+    for s in sectors:
+        if not isinstance(s, Mapping):
+            continue
+        name = str(s.get("name") or "").strip()
+        if not name or name == SECTOR_OTHER or name in out:
+            continue
+        out.append(name)
+        if len(out) >= n:
+            break
+    return out
+
+
+def carried_sector_map(holdings: Any) -> Dict[str, str]:
+    """``{ticker: sector}`` stamped on a stored snapshot's holdings by an earlier derivation
+    (``holding["sector"]``) — reused so a re-derive of the same book costs no lookups."""
+    out: Dict[str, str] = {}
+    if not isinstance(holdings, list):
+        return out
+    for h in holdings:
+        if not isinstance(h, Mapping):
+            continue
+        ticker = str(h.get("ticker") or "").strip()
+        sector = h.get("sector")
+        if ticker and isinstance(sector, str) and sector.strip():
+            label = sector.strip()
+            out[ticker] = label if label in SECTOR_COLORS else SECTOR_OTHER
+    return out
+
+
+def stamp_holding_sectors(
+    holdings: List[Dict[str, Any]], sector_by_ticker: Mapping[str, Optional[str]],
+) -> None:
+    """Write each RESOLVED sector onto its holding (``holding["sector"]``) for the next
+    derivation's `carried_sector_map`. An unresolved ticker carries none."""
+    for h in holdings:
+        if not isinstance(h, dict):
+            continue
+        sector = sector_by_ticker.get(str(h.get("ticker") or "").strip())
+        if isinstance(sector, str) and sector:
+            h["sector"] = sector
+
+
 def uncompared_13f_behavior(sectors: Sequence[Mapping[str, Any]]) -> Dict[str, str]:
     """``behavior_summary`` for a quarter that was NOT compared with the one before.
 
@@ -823,10 +1029,9 @@ def uncompared_13f_behavior(sectors: Sequence[Mapping[str, Any]]) -> Dict[str, s
     <secondaryFocus>". The no-trades text ("Holding existing positions and Maintaining
     portfolio allocation") claims nothing changed, which is false when nothing was
     compared — this one describes the holdings only. "Holding" is a directionless verb,
-    so iOS paints it neutral."""
-    top = ""
-    if sectors and isinstance(sectors[0], Mapping):
-        top = str(sectors[0].get("name") or "").strip()
+    so iOS paints it neutral. Only a NAMED sector is quoted — never "Other"."""
+    named = top_named_sectors(sectors, 1)
+    top = named[0] if named else ""
     return {
         "action": "Holding",
         "primaryFocus": "its disclosed positions",
@@ -849,9 +1054,8 @@ def uncompared_13f_sentiment(
         str(h.get("ticker")) for h in list(holdings)[:5]
         if isinstance(h, Mapping) and h.get("ticker")
     )
-    top = ""
-    if sectors and isinstance(sectors[0], Mapping):
-        top = str(sectors[0].get("name") or "").strip()
+    named = top_named_sectors(sectors, 1)
+    top = named[0] if named else ""
     first = f"Portfolio concentrated in {top or 'various sectors'}"
     first += f" with top positions in {tickers}." if tickers else "."
     return f"{first} Changes since the previous quarter are not shown: {uncompared_13f_note(selection)}."

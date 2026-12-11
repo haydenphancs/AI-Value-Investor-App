@@ -6408,6 +6408,19 @@ The snapshot's `raw_hash` carries `THIRTEEN_F_DIFF_VERSION` and that comparison 
 derivation fix — or FMP listing the missing quarter later — re-derives each fund's latest
 quarter in the next nightly sweep.
 
+The Sector Exposure donut is built from those same share holdings (since 2026-12-10,
+`THIRTEEN_F_DIFF_VERSION` 5): each holding's allocation is bucketed by its ticker's
+company-profile sector (`_whale_common.sectors_from_holdings`). It used to be FMP's
+`holder-industry-breakdown`, which weights options at their underlying's notional, so Scion's
+PLTR / NVDA puts drew "Technology 79.5%" over a MOH / LULU / SLM stock book. An ETF, fund,
+placeholder or unknown sector is "Other", and summaries never quote "Other". Only the holdings
+covering 98% of the book are looked up, in this order: the sectors stamped on the stored
+holdings, then the run's profiles, then `company_profile_cache` (read only), then FMP's company profile
+(nightly: at most `SECTOR_PROFILE_RUN_BUDGET` per run; live: at most 30). A failed lookup worth
+more than 5% of the book publishes no donut and no `raw_hash`, so the next sweep retries: a
+missing donut, never a wrong one. A re-derivation of a trade group already stored for the
+quarter posts no new "Large whale move" banner (`_persist(suppress_alert=…)`).
+
 ### 11.5 Quiet hours DEFER, they never drop
 
 A notification inside the window is claimed and parked (`push_state='deferred'`,

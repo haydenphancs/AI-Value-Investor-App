@@ -17,7 +17,7 @@ import math
 import time as _time
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Optional, List, Dict, Any, Set, Tuple
+from typing import Optional, List, Dict, Any, Mapping, Set, Tuple
 import logging
 
 from app.integrations.fmp import (
@@ -76,6 +76,17 @@ from app.services._whale_common import (
     restate_prev_shares_for_split,
     dedupe_congress_trades,
     congressional_raw_hash,
+    # The sector donut: the SHARE holdings' company-profile sectors (v5, 2026-12-10).
+    SECTOR_COLORS,
+    DEFAULT_SECTOR_COLOR,
+    SECTOR_OTHER,
+    SECTOR_UNRESOLVED_MAX_PCT,
+    profile_sector,
+    sector_classify_prefix,
+    sectors_from_holdings,
+    top_named_sectors,
+    carried_sector_map,
+    stamp_holding_sectors,
 )
 
 # A snapshot persisted WITHOUT `raw_hash` was built while a split lookup was failing
@@ -114,173 +125,11 @@ logger = logging.getLogger(__name__)
 
 # ── Constants ────────────────────────────────────────────────────────
 
-SECTOR_COLORS: Dict[str, str] = {
-    "Technology": "3B82F6",
-    "Financial Services": "22C55E",
-    "Healthcare": "EF4444",
-    "Energy": "F97316",
-    "Consumer Cyclical": "8B5CF6",
-    "Industrials": "6366F1",
-    "Communication Services": "EC4899",
-    "Consumer Defensive": "14B8A6",
-    "Real Estate": "F59E0B",
-    "Utilities": "6B7280",
-    "Basic Materials": "A78BFA",
-}
-DEFAULT_SECTOR_COLOR = "6B7280"
-
-# ── SIC Industry Code → GICS Sector Mapping ────────────────────────
-# FMP returns granular SEC SIC industry codes (e.g. "ELECTRONIC COMPUTERS").
-# We map them to the 11 standard GICS sectors for clean display.
-# Keys MUST be lowercase for case-insensitive lookup.
-
-SIC_TO_SECTOR: Dict[str, str] = {
-    # Technology
-    "electronic computers": "Technology",
-    "services-prepackaged software": "Technology",
-    "services-computer programming, data processing, etc.": "Technology",
-    "computer peripheral equipment, nec": "Technology",
-    "computer communications equipment": "Technology",
-    "electronic components, nec": "Technology",
-    "printed circuit boards": "Technology",
-    "services-computer integrated systems design": "Technology",
-    "services-computer processing & data preparation": "Technology",
-    "services-computer rental & leasing": "Technology",
-    "calculating & accounting machines": "Technology",
-    "computer storage devices": "Technology",
-    "semiconductors & related devices": "Technology",
-    "electronic connectors": "Technology",
-    "search, detection, navigation, guidance systems": "Technology",
-    "measuring & controlling devices, nec": "Technology",
-    # Financial Services
-    "finance services": "Financial Services",
-    "finance-services": "Financial Services",
-    "national commercial banks": "Financial Services",
-    "state chartered banks": "Financial Services",
-    "state commercial banks-federal reserve members": "Financial Services",
-    "security brokers, dealers & flotation companies": "Financial Services",
-    "insurance carriers, nec": "Financial Services",
-    "fire, marine & casualty insurance": "Financial Services",
-    "life insurance": "Financial Services",
-    "accident & health insurance": "Financial Services",
-    "investment advice": "Financial Services",
-    "services-management consulting services": "Financial Services",
-    "security & commodity services": "Financial Services",
-    "savings institutions, federally chartered": "Financial Services",
-    "savings institution, federally chartered-no": "Financial Services",
-    "short-term business credit institutions": "Financial Services",
-    "functions related to depository banking": "Financial Services",
-    "blank checks": "Financial Services",
-    "investors, nec": "Financial Services",
-    "services-misc business services nec": "Financial Services",
-    # Healthcare
-    "pharmaceutical preparations": "Healthcare",
-    "surgical & medical instruments & apparatus": "Healthcare",
-    "biological products, (no diagnostic substances)": "Healthcare",
-    "services-health services": "Healthcare",
-    "services-medical laboratories": "Healthcare",
-    "electromedical & electrotherapeutic apparatus": "Healthcare",
-    "in vitro & in vivo diagnostic substances": "Healthcare",
-    "hospital & medical service plans": "Healthcare",
-    "orthopedic, prosthetic & surgical appliances": "Healthcare",
-    "medicinal chemicals & botanical products": "Healthcare",
-    "medical instruments & supplies": "Healthcare",
-    # Energy
-    "petroleum refining": "Energy",
-    "crude petroleum & natural gas": "Energy",
-    "natural gas distribution": "Energy",
-    "electric & other services combined": "Energy",
-    "electric services": "Energy",
-    "natural gas transmission & distribution": "Energy",
-    "pipeline companies": "Energy",
-    "petroleum & petroleum products wholesalers": "Energy",
-    # Consumer Cyclical
-    "retail-catalog & mail-order houses": "Consumer Cyclical",
-    "retail-eating places": "Consumer Cyclical",
-    "retail-auto dealers & gas stations": "Consumer Cyclical",
-    "retail-variety stores": "Consumer Cyclical",
-    "retail-department stores": "Consumer Cyclical",
-    "retail-building materials, hardware": "Consumer Cyclical",
-    "retail-home furniture, furnishings & equipment": "Consumer Cyclical",
-    "motor vehicles & passenger car bodies": "Consumer Cyclical",
-    "services-miscellaneous amusement & recreation": "Consumer Cyclical",
-    "services-hotels, rooming houses, camps": "Consumer Cyclical",
-    "motor vehicle parts & accessories": "Consumer Cyclical",
-    "footwear, (no rubber)": "Consumer Cyclical",
-    "apparel & other finished prods of fabrics": "Consumer Cyclical",
-    "retail-family clothing stores": "Consumer Cyclical",
-    "retail-drug stores and proprietary stores": "Consumer Cyclical",
-    "retail-retail stores, nec": "Consumer Cyclical",
-    "retail-lumber & other building materials dealers": "Consumer Cyclical",
-    "retail-nonstore retailers": "Consumer Cyclical",
-    # Industrials
-    "railroads, line-haul operating": "Industrials",
-    "air transportation, scheduled": "Industrials",
-    "trucking & courier services (no air)": "Industrials",
-    "construction-special trade contractors": "Industrials",
-    "industrial & commercial machinery, nec": "Industrials",
-    "general industrial machinery & equipment": "Industrials",
-    "farm machinery & equipment": "Industrials",
-    "misc industrial & commercial machinery": "Industrials",
-    "aerospace product & parts": "Industrials",
-    "services-engineering services": "Industrials",
-    "services-detective, guard & armored car services": "Industrials",
-    "services-equipment rental & leasing": "Industrials",
-    "services-staffing services": "Industrials",
-    "special industry machinery, nec": "Industrials",
-    "heavy construction other than bldg const-contractors": "Industrials",
-    "general bldg contractors-residential bldgs": "Industrials",
-    "construction machinery & equip": "Industrials",
-    "transportation services": "Industrials",
-    # Communication Services
-    "services-advertising": "Communication Services",
-    "cable & other pay television services": "Communication Services",
-    "telephone & telegraph apparatus": "Communication Services",
-    "telephone communications (no radiotelephone)": "Communication Services",
-    "radio broadcasting": "Communication Services",
-    "services-motion picture & tape distribution": "Communication Services",
-    "television broadcasting stations": "Communication Services",
-    "radio & tv broadcasting & communications equipment": "Communication Services",
-    "services-computer & computer software stores": "Communication Services",
-    "services-educational services": "Communication Services",
-    # Consumer Defensive
-    "beverages": "Consumer Defensive",
-    "retail-grocery stores": "Consumer Defensive",
-    "food and kindred products": "Consumer Defensive",
-    "tobacco products": "Consumer Defensive",
-    "soap, detergent, cleaning preparations": "Consumer Defensive",
-    "perfumes, cosmetics & other toilet preparations": "Consumer Defensive",
-    "grain mill products": "Consumer Defensive",
-    "canned, frozen & preserved fruit, veg & food": "Consumer Defensive",
-    "fats & oils": "Consumer Defensive",
-    # Real Estate
-    "real estate investment trusts": "Real Estate",
-    "real estate": "Real Estate",
-    "land subdividers & developers (no cemeteries)": "Real Estate",
-    "operators of apartment buildings": "Real Estate",
-    # Utilities
-    "water supply": "Utilities",
-    "sanitary services": "Utilities",
-    "gas & other services combined": "Utilities",
-    # Basic Materials
-    "gold mining": "Basic Materials",
-    "steel works, blast furnaces": "Basic Materials",
-    "plastic materials, synth resins & nonvulcan elastomers": "Basic Materials",
-    "industrial chemicals": "Basic Materials",
-    "agricultural chemicals": "Basic Materials",
-    "mining & quarrying of nonmetallic minerals": "Basic Materials",
-    "miscellaneous metal ores": "Basic Materials",
-    "paper mills": "Basic Materials",
-    "chemicals & allied products": "Basic Materials",
-    "metal mining": "Basic Materials",
-}
-
-
-def _map_sic_to_sector(industry_title: str) -> str:
-    """Map an FMP SIC industry title to a GICS sector name."""
-    if not industry_title:
-        return "Other"
-    return SIC_TO_SECTOR.get(industry_title.lower().strip(), "Other")
+# SECTOR_COLORS / DEFAULT_SECTOR_COLOR live in `_whale_common` (imported above) — the
+# nightly hydrator and this service draw the same donut from the same table.
+# The live path's cap on extra FMP profile calls for the sector donut, per build (the
+# profile enrichment already looked up the top 30 holdings).
+_LIVE_SECTOR_PROFILE_BUDGET = 30
 
 RISK_PROFILE_LABELS: Dict[str, str] = {
     "conservative": "Safe, Long-term Value",
@@ -1917,20 +1766,16 @@ class WhaleService:
             if prev
             else _noop_list()
         )
-        industry_task = self.fmp.get_institutional_industry_breakdown(
-            cik, year=year, quarter=quarter
-        )
         perf_task = self.fmp.get_institutional_performance(cik)
 
         results = await asyncio.gather(
-            current_task, prev_task, industry_task, perf_task,
+            current_task, prev_task, perf_task,
             return_exceptions=True,
         )
 
         current_raw = results[0] if not isinstance(results[0], BaseException) else []
         prev_raw = results[1] if not isinstance(results[1], BaseException) else []
-        industry_data = results[2] if not isinstance(results[2], BaseException) else []
-        perf_data_list = results[3] if not isinstance(results[3], BaseException) else []
+        perf_data_list = results[2] if not isinstance(results[2], BaseException) else []
         perf_data = perf_data_list[0] if perf_data_list else {}
 
         # ⚠️ Distinguish "there IS no prior quarter" from "the prior-quarter fetch
@@ -1962,16 +1807,27 @@ class WhaleService:
         if prev_raw:
             holdings_data = self._apply_change_percent(holdings_data, prev_raw)
 
-        # Build sectors from FMP industry breakdown
-        sector_data = self._build_sectors_from_industry(industry_data)
+        # Single enrichment pass: logos + names (company_profile_cache, 7-day TTL).
+        holdings_data, profile_map = await self._enrich_from_profiles(holdings_data)
 
-        # Single enrichment pass: logos + names + sectors (if missing)
-        # Uses company_profile_cache table (7-day TTL) to avoid redundant FMP calls
-        holdings_data, fallback_sectors = await self._enrich_from_profiles(
-            holdings_data, need_sectors=(not sector_data),
+        # Sectors from these SHARE holdings — never FMP's holder-industry-breakdown, which
+        # weights put/call rows at their underlying's notional (Scion's PLTR / NVDA puts
+        # drew "Technology 79.5%" over a stock book of MOH / LULU / SLM). Same sources and
+        # the same degraded rule as the nightly hydrator: a missing donut, never a wrong one.
+        carried = carried_sector_map(existing.data[0].get("holdings_data")) if existing.data else {}
+        sector_map, prefix = await self._resolve_live_sector_map(
+            holdings_data, carried, profile_map,
         )
-        if not sector_data and fallback_sectors:
-            sector_data = fallback_sectors
+        sector_data, unresolved_pct = sectors_from_holdings(holdings_data, sector_map, prefix)
+        stamp_holding_sectors(holdings_data, sector_map)
+        sectors_degraded = unresolved_pct > SECTOR_UNRESOLVED_MAX_PCT
+        if sectors_degraded:
+            logger.warning(
+                "whale: sector lookups unresolved for %.1f%% of whale_id=%s period=%s "
+                "(> %.1f%%) — publishing NO sector donut and NO raw_hash",
+                unresolved_pct, whale_id, period, SECTOR_UNRESOLVED_MAX_PCT,
+            )
+            sector_data = []
 
         # Split restatement inputs — the shared 13F split block (`thirteen_f_splits`,
         # extracted verbatim; `tests/test_thirteen_f_splits_characterisation.py` pins this
@@ -2030,6 +1886,8 @@ class WhaleService:
                 whale_id, cik, period, len(lookup_failed_tickers),
                 ", ".join(sorted(lookup_failed_tickers)[:10]),
             )
+            raw_hash = None
+        if sectors_degraded:
             raw_hash = None
 
         # Step 5: Persist
@@ -2124,12 +1982,19 @@ class WhaleService:
         primary_group = trade_groups[0] if trade_groups else None
         total_value = sum(h.get("value", 0) for h in holdings_data)
 
-        # Single enrichment pass: logos + names + sectors
-        holdings_data, enriched_sectors = await self._enrich_from_profiles(
-            holdings_data, need_sectors=(not sector_data),
-        )
-        if not sector_data and enriched_sectors:
-            sector_data = enriched_sectors
+        # Single enrichment pass: logos + names; sectors from the same profiles when the
+        # aggregation carried none (the shared donut rules, `sectors_from_holdings`).
+        holdings_data, profile_map = await self._enrich_from_profiles(holdings_data)
+        if not sector_data:
+            sector_data, _ = sectors_from_holdings(
+                holdings_data[:20],
+                {
+                    h["ticker"]: profile_sector(profile_map.get(h["ticker"]))
+                    for h in holdings_data[:20]
+                    if h.get("ticker") and h["ticker"] in profile_map
+                },
+                prefix=[],
+            )
 
         behavior = self._generate_behavior_summary(primary_group, sector_data)
         sentiment = self._generate_sentiment_summary(
@@ -2740,58 +2605,6 @@ class WhaleService:
         """
         return thirteen_f_holdings(raw_holdings)
 
-    def _build_sectors_from_industry(
-        self, industry_data: List[Dict]
-    ) -> List[Dict[str, Any]]:
-        """Build sector allocation from FMP industry breakdown.
-
-        Maps ~100 granular SIC industry codes (e.g. "ELECTRONIC COMPUTERS")
-        to the 11 clean GICS sectors (e.g. "Technology") using SIC_TO_SECTOR.
-        Aggregates weights by sector, sorts descending with "Other" last.
-        """
-        if not industry_data:
-            return []
-
-        sector_accum: Dict[str, float] = {}
-        for item in industry_data:
-            raw_name = (
-                item.get("industryTitle")
-                or item.get("industry")
-                or item.get("sector")
-                or ""
-            )
-            sector = _map_sic_to_sector(raw_name)
-            weight = float(
-                item.get("weight")
-                or item.get("weightPercentage")
-                or 0
-            )
-            if weight > 0:
-                sector_accum[sector] = sector_accum.get(sector, 0) + weight
-
-        # Build list: named sectors first (desc), "Other" last
-        named = []
-        other_weight = 0.0
-        for name, weight in sector_accum.items():
-            if name == "Other":
-                other_weight += weight
-            else:
-                named.append({
-                    "name": name,
-                    "allocation": min(100.0, round(weight, 1)),
-                    "color_hex": SECTOR_COLORS.get(name, DEFAULT_SECTOR_COLOR),
-                })
-        named.sort(key=lambda x: x["allocation"], reverse=True)
-
-        if other_weight > 0:
-            named.append({
-                "name": "Other",
-                "allocation": min(100.0, round(other_weight, 1)),
-                "color_hex": DEFAULT_SECTOR_COLOR,
-            })
-
-        return named[:11]
-
     def _apply_change_percent(
         self,
         holdings: List[Dict],
@@ -2833,20 +2646,20 @@ class WhaleService:
     async def _enrich_from_profiles(
         self,
         holdings: List[Dict],
-        need_sectors: bool = False,
-    ) -> Tuple[List[Dict], List[Dict]]:
-        """One-stop enrichment: logos, company names, and sectors.
+    ) -> Tuple[List[Dict], Dict[str, Dict]]:
+        """One-stop enrichment: logos and company names for the top 30 holdings.
 
-        Uses the existing company_profile_cache table (24h TTL) to avoid
+        Uses the existing company_profile_cache table (7-day TTL) to avoid
         redundant FMP API calls. Only fetches from FMP for tickers not
         in the Supabase cache.
 
-        Returns: (enriched_holdings, sectors_list)
+        Returns: (enriched_holdings, profile_map) — the profiles it read, keyed by ticker,
+        which the sector donut reuses instead of looking them up again.
         """
         sb = get_supabase()
         tickers = [h["ticker"] for h in holdings[:30] if h.get("ticker")]
         if not tickers:
-            return holdings, []
+            return holdings, {}
 
         # ── Step 1: Batch-read from company_profile_cache ──────────
         profile_map: Dict[str, Dict] = {}
@@ -2929,38 +2742,87 @@ class WhaleService:
             ):
                 h["company_name"] = p["companyName"]
 
-        # ── Step 4: Build sectors from profiles (if needed) ────────
-        sectors: List[Dict] = []
-        if need_sectors:
-            sector_accum: Dict[str, float] = {}
-            for h in holdings[:20]:
-                p = profile_map.get(h["ticker"])
-                if p:
-                    sector = p.get("sector") or "Other"
-                    sector_accum[sector] = (
-                        sector_accum.get(sector, 0) + h.get("allocation", 0)
-                    )
-            named = []
-            other_weight = 0.0
-            for name, weight in sector_accum.items():
-                if name == "Other":
-                    other_weight += weight
-                else:
-                    named.append({
-                        "name": name,
-                        "allocation": min(100.0, round(weight, 1)),
-                        "color_hex": SECTOR_COLORS.get(name, DEFAULT_SECTOR_COLOR),
-                    })
-            named.sort(key=lambda x: x["allocation"], reverse=True)
-            if other_weight > 0:
-                named.append({
-                    "name": "Other",
-                    "allocation": min(100.0, round(other_weight, 1)),
-                    "color_hex": DEFAULT_SECTOR_COLOR,
-                })
-            sectors = named[:11]
+        return holdings, profile_map
 
-        return holdings, sectors
+    async def _resolve_live_sector_map(
+        self,
+        holdings: List[Dict],
+        carried: Mapping[str, str],
+        profile_map: Mapping[str, Dict],
+    ) -> Tuple[Dict[str, Optional[str]], List[str]]:
+        """The live path's twin of `hydrate_whales._resolve_13f_sector_map`: the donut sector
+        of every PREFIX ticker (`sector_classify_prefix`), ``None`` when its lookup FAILED.
+        Sources: carried sectors → the enrichment's profiles → `company_profile_cache` (read
+        only, any age) → at most ``_LIVE_SECTOR_PROFILE_BUDGET`` FMP profiles; past that
+        budget a ticker is unresolved (a big unhydrated book shows no donut until the nightly
+        sweep, rather than a request making hundreds of calls).
+
+        ⚠️ ``self.fmp`` is the process-wide client, so another request's failure can move
+        ``request_failures`` during the batch. That only ever marks tickers UNRESOLVED (no
+        donut, retried in an hour) — never a wrong slice."""
+        prefix = sector_classify_prefix(holdings)
+        out: Dict[str, Optional[str]] = {}
+        missing: List[str] = []
+        for t in prefix:
+            if t in carried:
+                out[t] = carried[t]
+                continue
+            sector = profile_sector(profile_map.get(t))
+            if sector is not None:
+                out[t] = sector
+            else:
+                missing.append(t)
+
+        if missing:
+            sb = get_supabase()
+            for i in range(0, len(missing), 100):
+                chunk = missing[i: i + 100]
+                try:
+                    res = await sb_exec(
+                        sb.table("company_profile_cache")
+                        .select("ticker, profile_json")
+                        .in_("ticker", chunk)
+                    )
+                except Exception as e:
+                    logger.warning(
+                        "whale: company_profile_cache sector read failed for %d ticker(s): "
+                        "%s: %s", len(chunk), type(e).__name__, e,
+                    )
+                    continue
+                for row in res.data or []:
+                    t = row.get("ticker")
+                    sector = profile_sector(row.get("profile_json"))
+                    if t in chunk and sector is not None and t not in out:
+                        out[t] = sector
+
+        still = [t for t in missing if t not in out]
+        batch = still[:_LIVE_SECTOR_PROFILE_BUDGET]
+        for t in still[_LIVE_SECTOR_PROFILE_BUDGET:]:
+            out[t] = None
+        if batch:
+            before = getattr(self.fmp, "request_failures", 0)
+            profiles: List[Dict[str, Any]] = []
+            failed = False
+            try:
+                profiles = await self.fmp.get_company_profiles_batch(batch)
+            except Exception as e:
+                failed = True
+                logger.warning(
+                    "whale: sector profile batch failed (%d ticker(s)): %s: %s",
+                    len(batch), type(e).__name__, e,
+                )
+            failed = failed or getattr(self.fmp, "request_failures", 0) != before
+            got = {
+                str(p.get("symbol") or "").upper(): p
+                for p in profiles or [] if isinstance(p, dict) and p.get("symbol")
+            }
+            for t in batch:
+                profile = got.get(t.upper())
+                if profile is not None:
+                    out[t] = profile_sector(profile) or SECTOR_OTHER
+                else:
+                    out[t] = None if failed else SECTOR_OTHER
+        return out, prefix
 
     def _build_trade_responses(
         self, trades: List[Dict]
@@ -3144,13 +3006,10 @@ class WhaleService:
         trade_group: Optional[Dict],
         sector_data: List[Dict],
     ) -> Dict[str, str]:
-        """Generate behavior_summary JSONB."""
-        top_sector = sector_data[0]["name"] if sector_data else "various sectors"
-        second_sector = (
-            sector_data[1]["name"]
-            if len(sector_data) > 1
-            else "core positions"
-        )
+        """Generate behavior_summary JSONB. Only NAMED sectors are quoted, never "Other"."""
+        named = top_named_sectors(sector_data, 2)
+        top_sector = named[0] if named else "various sectors"
+        second_sector = named[1] if len(named) > 1 else "core positions"
 
         if not trade_group:
             return {
@@ -3203,7 +3062,8 @@ class WhaleService:
         amount — we describe direction + the summed range instead.
         """
         top_tickers = ", ".join(h["ticker"] for h in holdings[:5])
-        top_sector = sector_data[0]["name"] if sector_data else "various sectors"
+        named = top_named_sectors(sector_data, 1)
+        top_sector = named[0] if named else "various sectors"
 
         if trade_group:
             activity = trade_group.get("summary", "active rebalancing")

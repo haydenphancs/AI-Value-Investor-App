@@ -20,7 +20,7 @@ Two defects this pins:
    The single-1-year fallback these used to exercise is GONE: a lone 1-year
    figure is now `insufficient_history`, never a number captioned "CAGR".
 
-2. _build_sectors_from_industry sums raw FMP industry weights per GICS sector.
+2. `sectors_from_holdings` (the donut since v5) sums holding allocations per sector.
    whale_sector_allocations.allocation has a DB CHECK (0..100); an aggregate
    above 100 (rounding/overlap on a concentrated fund) would raise a CHECK
    violation mid-sync and wipe the sector rows. Values must be clamped to 100.
@@ -33,6 +33,7 @@ from app.services._whale_common import (
     RETURN_OK,
     RETURN_UNAVAILABLE,
     compute_13f_cagr,
+    sectors_from_holdings,
 )
 from app.services.whale_service import WhaleService
 
@@ -129,18 +130,20 @@ def test_the_service_delegate_returns_the_same_answer():
 
 
 def test_sector_allocation_clamped_to_100():
-    svc = WhaleService.__new__(WhaleService)
-    # Two Technology industries whose weights aggregate to 101.5 (> 100).
-    industry = [
-        {"industryTitle": "ELECTRONIC COMPUTERS", "weight": 60.3},
-        {"industryTitle": "SEMICONDUCTORS & RELATED DEVICES", "weight": 41.2},
+    # Two Technology holdings whose allocations aggregate to 101.5 (> 100): rounding in
+    # the stored holdings can do this on a concentrated book.
+    holdings = [
+        {"ticker": "AAA", "allocation": 60.3},
+        {"ticker": "BBB", "allocation": 41.2},
     ]
-    sectors = svc._build_sectors_from_industry(industry)
+    sectors, unresolved = sectors_from_holdings(
+        holdings, {"AAA": "Technology", "BBB": "Technology"}, ["AAA", "BBB"],
+    )
     tech = next(s for s in sectors if s["name"] == "Technology")
     assert tech["allocation"] == 100.0  # 101.5 clamped to the DB CHECK ceiling
     assert all(0.0 <= s["allocation"] <= 100.0 for s in sectors)
+    assert unresolved == 0.0
 
 
 def test_sector_build_empty_input_returns_empty():
-    svc = WhaleService.__new__(WhaleService)
-    assert svc._build_sectors_from_industry([]) == []
+    assert sectors_from_holdings([], {}, []) == ([], 0.0)

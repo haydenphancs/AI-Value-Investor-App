@@ -556,3 +556,66 @@ def test_stats_sheet_guard_fires(old, new):
 ])
 def test_stats_sheet_accepts_the_share_only_wording(old, new):
     assert stats_sheet_13f_violations(_swap_once(_stats_sheet_raw(), old, new)) == []
+
+
+# ── Sector Exposure info sheet (2026-12-10) ──────────────────────────────────
+#
+# Since THIRTEEN_F_DIFF_VERSION 5 the donut is the SHARE holdings' company-profile sectors
+# (`_whale_common.sectors_from_holdings`); it used to be FMP's industry breakdown, which
+# counted option notional (Burry's PLTR / NVDA puts drew "Technology 79.5%"). The sheet must
+# say options are left out and must not promise what the app does not do: the old copy
+# claimed "U.S.-listed stocks only" (ETFs / funds show as Other) and "over time" (no sector
+# history is shown).
+
+
+def sector_sheet_violations(raw: str) -> List[str]:
+    body = _braced(raw, r"struct SectorExposureInfoSheet\b")
+    if not body:
+        return ["SectorExposureInfoSheet not found — scan drifted"]
+    # Comments stripped, string literals kept: the copy IS the string literals.
+    code = _code_only(body)
+    text = " ".join(re.findall(r'"((?:[^"\\]|\\.)*)"', code))
+    out: List[str] = []
+    if not re.search(r"\boptions\b[^.]*\bleft out\b", text, re.I):
+        out.append("the sheet no longer says options are left out of the sector weights")
+    if re.search(r"U\.S\.-listed stocks only", text):
+        out.append("the sheet claims 'U.S.-listed stocks only' — ETFs and funds show as Other")
+    if re.search(r"\bover time\b|\bacross quarters\b", text, re.I):
+        out.append("the sheet promises sector history the app does not show")
+    return out
+
+
+def _profile_view_raw() -> str:
+    p = FILES["profile_view"]
+    assert p.exists(), f"missing {p} — this guard is only meaningful if it reads real source"
+    return p.read_text(encoding="utf-8")
+
+
+def test_sector_sheet_states_the_share_only_source():
+    assert sector_sheet_violations(_profile_view_raw()) == []
+
+
+@pytest.mark.parametrize("old,new", [
+    ("Options are left out; ", ""),
+    ("Options are left out; ", "Options are included; "),
+    ("Sector weights come from the stock positions in the latest 13F filing",
+     "Sector weights come from the latest 13F filing and cover U.S.-listed stocks only"),
+    ('text: "See how diversified or concentrated their portfolio is"',
+     'text: "Track shifts in sector allocation over time"'),
+    ("struct SectorExposureInfoSheet", "struct SectorExposureSheetRenamed"),
+])
+def test_sector_sheet_guard_fires(old, new):
+    assert sector_sheet_violations(_swap_once(_profile_view_raw(), old, new))
+
+
+def test_sector_sheet_scan_ignores_comments():
+    raw = _swap_once(
+        _profile_view_raw(), "Options are left out; ",
+        "",
+    )
+    # The comment sits INSIDE the sheet's braces, where the scan looks.
+    raw = _swap_once(
+        raw, "struct SectorExposureInfoSheet: View {",
+        'struct SectorExposureInfoSheet: View {\n    // "Options are left out" — prose, not copy\n',
+    )
+    assert sector_sheet_violations(raw)

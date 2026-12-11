@@ -116,6 +116,15 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 
 ### 2.1 Do now / verify once
 
+- [ ] **Whale Sector Exposure from stock holdings (2026-12-10; PUSHED to `main` 2026-12-10, your "commit and push"; Railway deploys it).** Your "Yes, fix it too". Burry's donut read "Technology 79.5%" from his PLTR / NVDA puts; his stocks are MOH / LULU / SLM. No migration, no switch.
+  1. Deploy the backend. The next nightly whale sweep (≥ 02:00 UTC) re-derives all 45 13F filers once (version 5):
+     - about 90 Gemini calls;
+     - every 13F AI summary is rewritten;
+     - trades are updated in place, so no pushes and no new "Large whale move" banners.
+  2. Next day: Burry shows Healthcare 43.5 / Consumer Cyclical 32.4 / Financial Services 24.2, and his risk badge may drop a level. Any whale showing "No sector data available" had sector lookups fail; it retries each night.
+  3. The info-sheet wording ("Options are left out…") ships with the next app build.
+  - Burry's trades since Q3 2025 are not filed anywhere (he trades as a private person); nothing to do.
+
 - [ ] **Deep Dive topic supply + topic card fix (2026-12-10).** W50 offered one topic at "score 0.00" because no topic qualified. Silicon Rush ran in W49, and the other 6 themes had no verified entries. Your choice: "Fix card + add supply".
   1. Card (`learn_weekly/review.py`): the tap line now matches the number of choices ("Only 1 topic qualified…" / "Tap 1 or 2"). A fallback reads "not ranked (quiet-week fallback)". The ticker line names the companies the piece covers (D, BWXT, NEE, not OKLO, TLN, POWL). Deploy to take effect.
   2. ✅ **13 company entries added and AI-verified** (your "Mark AI-verified", 2026-12-10; same owner-delegated 2-agent check as the earlier entries) in `backend/data/learn_case_library.json`: SailPoint, Qualys, Planet Labs, Tesla, Intuitive Surgical, Amazon, Alphabet, Meta, Adobe, AeroVironment, Lockheed Martin, Uranium Energy, Freeport-McMoRan. Evidence per fact: `documents/learn_case_library_drafts_2026-12-10.md`. **Deploy** to take effect. After that, Cyber Wars, Final Frontier, Robot Workforce, Modern Battlefield and The New Oil each have 2 primers (eligible), and all 13 can be single-company topics. Amazon, Alphabet, Meta and Adobe sit on no theme (single-company only). SPCX was skipped (no 10-K yet); Hacking Health is still at 0.

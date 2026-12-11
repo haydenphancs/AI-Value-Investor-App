@@ -343,6 +343,40 @@ def _cand_tickers(cand: Mapping[str, Any]) -> str:
     return "no tickers"
 
 
+def _subject_tickers(cand: Mapping[str, Any]) -> str:
+    """The companies the piece would actually COVER (`subjects`, what the peg facts come from) — a
+    ticker, else the name. A quiet-week candidate's `tickers` are only its theme's top SCORED members
+    (W50 2026-12-10 printed OKLO, TLN, POWL over a piece about D, BWXT, NEE), so they are the
+    fallback only when no subject is readable."""
+    subjects = cand.get("subjects")
+    names: List[str] = []
+    if isinstance(subjects, (list, tuple)):
+        for s in subjects:
+            if not isinstance(s, Mapping):
+                continue
+            for key, cap in (("ticker", 12), ("name", 40)):
+                v = s.get(key)
+                if isinstance(v, str) and v.strip():
+                    names.append(alerts.scrub(v, cap))
+                    break
+            if len(names) >= 6:
+                break
+    return ", ".join(names) if names else _cand_tickers(cand)
+
+
+def _pick_instruction(n: int, auto: Optional[datetime]) -> str:
+    """The card's tap line, sized to the candidates it offers (W50 offered ONE and said "Tap 1, 2 or 3")."""
+    if n <= 1:
+        tap = "Only 1 topic qualified this week. Tap 1 to use it."
+    elif n == 2:
+        tap = "Tap 1 or 2."
+    else:
+        tap = "Tap 1, 2 or 3."
+    if auto:
+        return f"{tap} No tap by {_et(auto)} → #1 is used."
+    return tap if n <= 1 else "Tap a number to pick."
+
+
 def _peg_lines(cand: Mapping[str, Any], *, indent: str = "") -> List[str]:
     lines = []
     for fact in (cand.get("peg_facts") or [])[:3] if isinstance(cand.get("peg_facts"), list) else []:
@@ -392,17 +426,22 @@ def topic_card_text(piece: Mapping[str, Any], topic: Mapping[str, Any]) -> str:
     except (TypeError, ValueError):
         auto = None
     kind = alerts.kind_label(piece.get("kind"))
+    shown = list(topic["candidates"][:3])
     lines = [f"📌 {kind[:1].upper() + kind[1:]} topic · {key} · publishes "
              f"{_et(_ts(piece.get('scheduled_publish_at')))}",
-             f"Tap 1, 2 or 3. No tap by {_et(auto)} → #1 is used." if auto else "Tap a number to pick.",
+             _pick_instruction(len(shown), auto),
              ""]
-    for i, cand in enumerate(topic["candidates"][:3]):
-        score = _num(cand.get("score"))
-        score_text = f" · score {score:.2f}" if score is not None else ""
+    for i, cand in enumerate(shown):
+        if cand.get("reason") == "quiet_week_fallback":
+            # A fallback carries score 0.0 by construction (`topic_scorer._fallback_candidate`): it was
+            # never ranked, and "score 0.00" read as a failed score (W50 2026-12-10).
+            score_text = " · not ranked (quiet-week fallback)"
+        else:
+            score = _num(cand.get("score"))
+            score_text = f" · score {score:.2f}" if score is not None else ""
         cat = cand.get("category") if cand.get("category") in c.CATEGORIES else "category ?"
-        quiet = " · quiet-week fallback" if cand.get("reason") == "quiet_week_fallback" else ""
         lines.append(f"{i + 1}. {_label(cand)} — {cat}")
-        lines.append(f"   {_cand_tickers(cand)}{score_text}{quiet}")
+        lines.append(f"   {_subject_tickers(cand)}{score_text}")
         pegs = _peg_lines(cand, indent="   ")
         lines.extend(pegs or ["   • no peg fact"])
     ctx = topic.get("demand_context")

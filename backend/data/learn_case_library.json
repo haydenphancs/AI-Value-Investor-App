@@ -4078,6 +4078,1951 @@
         "That Microsoft's $350 million feature phone sale had closed: its fiscal 2016 10-K reports only the announcement"
       ],
       "catalog_subjects": []
+    },
+    {
+      "id": "co-sailpoint",
+      "kind": "company",
+      "title": "SailPoint: subscription identity security software",
+      "themes": [
+        "cyber-wars"
+      ],
+      "category_fit": [
+        "blueprints",
+        "battles"
+      ],
+      "companies": [
+        {
+          "name": "SailPoint, Inc.",
+          "cik": "0002030781",
+          "ticker": "SAIL"
+        }
+      ],
+      "sic": "7372",
+      "era": "2024-2026",
+      "status": null,
+      "llm_eligible": true,
+      "facts": [
+        {
+          "id": "f1",
+          "text": "SailPoint delivers adaptive identity security for the enterprise through the SailPoint Platform, which unifies identity data across employee identities, non-employee identities, machine identities and AI agents, and it offers both SaaS and customer-hosted versions.",
+          "source": {
+            "title": "SailPoint, Inc. Form 10-K for the fiscal year ended January 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/2030781/000203078126000003/sail-20260131.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-03-19",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f2",
+          "text": "SailPoint's chief operating decision maker reviews financial information on a consolidated basis, and the company determined that it operates in one reportable segment.",
+          "source": {
+            "title": "SailPoint, Inc. Form 10-K for the fiscal year ended January 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/2030781/000203078126000003/sail-20260131.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-03-19",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f3",
+          "text": "SailPoint's total revenue was $1,071,416 thousand for the fiscal year ended January 31, 2026, compared with $861,611 thousand for the fiscal year ended January 31, 2025.",
+          "source": {
+            "title": "SailPoint, Inc. Form 10-K for the fiscal year ended January 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/2030781/000203078126000003/sail-20260131.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-03-19",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f4",
+          "text": "For the fiscal year ended January 31, 2026, SailPoint's subscription revenue was $1,010,198 thousand, made up of $602,149 thousand of SaaS revenue, $150,879 thousand of maintenance and support, $229,292 thousand of term subscriptions and $27,878 thousand of other subscription services, while services and other revenue was $61,218 thousand.",
+          "source": {
+            "title": "SailPoint, Inc. Form 10-K for the fiscal year ended January 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/2030781/000203078126000003/sail-20260131.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-03-19",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f6",
+          "text": "SailPoint reported annual recurring revenue (ARR) of $1,124.8 million as of January 31, 2026 and $876.7 million as of January 31, 2025, and SaaS ARR of $746.2 million and $540.3 million at those same dates; the 10-K states that the share of SaaS ARR in total ARR increased from 57% to 66% from January 31, 2024 to January 31, 2026 as the company transitioned to a SaaS-first subscription model.",
+          "source": {
+            "title": "SailPoint, Inc. Form 10-K for the fiscal year ended January 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/2030781/000203078126000003/sail-20260131.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-03-19",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f7",
+          "text": "SailPoint had approximately 3,235 customer organizations in more than 65 countries as of January 31, 2026, including about 1,235 customers with more than $250,000 in ARR and about 215 with more than $1,000,000 in ARR, and its customers represent 53% of the Fortune 500 and 29% of the Forbes Global 2000.",
+          "source": {
+            "title": "SailPoint, Inc. Form 10-K for the fiscal year ended January 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/2030781/000203078126000003/sail-20260131.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-03-19",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f8",
+          "text": "No single customer accounted for more than 10% of SailPoint's revenues for the years ended January 31, 2026, 2025 and 2024, and the company sells primarily through its direct sales organization as well as through channel partners.",
+          "source": {
+            "title": "SailPoint, Inc. Form 10-K for the fiscal year ended January 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/2030781/000203078126000003/sail-20260131.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-03-19",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f9",
+          "text": "As of January 31, 2026, SailPoint's remaining performance obligations, the contract value not yet recognized as revenue, were $1.8 billion.",
+          "source": {
+            "title": "SailPoint, Inc. Form 10-K for the fiscal year ended January 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/2030781/000203078126000003/sail-20260131.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-03-19",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f10",
+          "text": "SailPoint describes its market as highly competitive, naming large public companies such as IBM, Microsoft and Oracle that offer identity solutions within their portfolios, and identity-centric providers including Palo Alto Networks (CyberArk), Okta and One Identity, among its competitors.",
+          "source": {
+            "title": "SailPoint, Inc. Form 10-K for the fiscal year ended January 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/2030781/000203078126000003/sail-20260131.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-03-19",
+            "type": "sec_filing"
+          }
+        }
+      ],
+      "verified_by": "AI check: 2 independent agents vs primary sources (owner-delegated)",
+      "verified_at": "2026-12-10",
+      "echo_tags": [
+        "identity-security",
+        "saas",
+        "annual-recurring-revenue",
+        "enterprise-software",
+        "subscription-model"
+      ],
+      "banned_claims": [
+        "Any forecast of SailPoint's revenue, ARR, SaaS ARR share or customer count, including the 10-K's own expectations",
+        "Any claim about when or how much of the remaining performance obligations will be recognized as revenue",
+        "Any market-share figure for SailPoint or claim that it is winning or losing against named competitors",
+        "Any account of SailPoint's history before this 10-K, including earlier public listings or the Thoma Bravo acquisition",
+        "Any claim about how long Thoma Bravo will keep control or how its interests may conflict with other shareholders"
+      ],
+      "catalog_subjects": []
+    },
+    {
+      "id": "co-qualys",
+      "kind": "company",
+      "title": "Qualys: cloud security software sold by subscription",
+      "themes": [
+        "cyber-wars"
+      ],
+      "category_fit": [
+        "blueprints",
+        "battles"
+      ],
+      "companies": [
+        {
+          "name": "QUALYS, INC.",
+          "cik": "0001107843",
+          "ticker": "QLYS"
+        }
+      ],
+      "sic": "7372",
+      "era": "2023-2025",
+      "status": null,
+      "llm_eligible": true,
+      "facts": [
+        {
+          "id": "f1",
+          "text": "Qualys describes itself as a provider of a cloud-based platform delivering IT, security and compliance solutions, delivered on its Enterprise TruRisk Platform, which lets customers identify and manage their IT and operational technology assets, discover and prioritize vulnerabilities, quantify cyber risk exposure, and recommend and implement remediation actions.",
+          "source": {
+            "title": "Qualys, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1107843/000110784326000008/qlys-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-20",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f2",
+          "text": "Qualys provides its solutions through a software-as-a-service model, primarily with renewable annual subscriptions; it generally invoices customers for the entire subscription amount at the start of the term, treats the invoiced amounts as deferred revenues and recognizes them ratably over the term of each subscription.",
+          "source": {
+            "title": "Qualys, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1107843/000110784326000008/qlys-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-20",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f3",
+          "text": "Qualys operates in one operating segment and has only one reportable segment, and its chief executive officer, as chief operating decision maker, allocates resources and assesses performance on a consolidated basis.",
+          "source": {
+            "title": "Qualys, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1107843/000110784326000008/qlys-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-20",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f4",
+          "text": "Qualys's total revenues were $669,125 thousand for the year ended December 31, 2025, compared with $607,571 thousand for 2024 and $554,458 thousand for 2023.",
+          "source": {
+            "title": "Qualys, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1107843/000110784326000008/qlys-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-20",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f5",
+          "text": "By customer billing address, Qualys's revenue from the United States was $377,470 thousand and from foreign customers $291,655 thousand for the year ended December 31, 2025, and customers in the United States accounted for 56%, 58% and 60% of revenues in 2025, 2024 and 2023 respectively.",
+          "source": {
+            "title": "Qualys, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1107843/000110784326000008/qlys-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-20",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f6",
+          "text": "As of December 31, 2025, Qualys had over 10,000 customers worldwide, including a majority of the Forbes Global 100, and in each of 2025, 2024 and 2023 no one customer accounted for more than 10% of its revenues.",
+          "source": {
+            "title": "Qualys, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1107843/000110784326000008/qlys-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-20",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f7",
+          "text": "Qualys sells to enterprises and government entities primarily through its field sales force and to small and medium-sized businesses through its inside sales force, and it also sells through channel partners including managed security service providers, value-added resellers and consulting firms.",
+          "source": {
+            "title": "Qualys, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1107843/000110784326000008/qlys-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-20",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f8",
+          "text": "For the years ended December 31, 2025, 2024 and 2023, Qualys derived approximately 49%, 46% and 43% of its revenues from sales of subscriptions through channel partners.",
+          "source": {
+            "title": "Qualys, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1107843/000110784326000008/qlys-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-20",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f9",
+          "text": "As of December 31, 2025, Qualys reported $517,999 thousand of revenue allocated to remaining performance obligations, which represents noncancelable orders for which service has not been performed, including deferred revenue, and excludes unexercised renewals; its current deferred revenues were $401,127 thousand at that date, compared with $371,457 thousand a year earlier.",
+          "source": {
+            "title": "Qualys, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1107843/000110784326000008/qlys-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-20",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f10",
+          "text": "Qualys's 10-K describes a highly fragmented and competitive market in which it competes with public companies such as CrowdStrike, Palo Alto Networks, Rapid7 and Tenable Holdings, with privately held security providers including Invicti, Tanium and Wiz, and with solutions that organizations have developed internally.",
+          "source": {
+            "title": "Qualys, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1107843/000110784326000008/qlys-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-20",
+            "type": "sec_filing"
+          }
+        }
+      ],
+      "verified_by": "AI check: 2 independent agents vs primary sources (owner-delegated)",
+      "verified_at": "2026-12-10",
+      "echo_tags": [
+        "cybersecurity",
+        "software-as-a-service",
+        "subscription-revenue",
+        "vulnerability-management",
+        "channel-partners",
+        "deferred-revenue"
+      ],
+      "banned_claims": [
+        "Any forecast of Qualys's revenue, renewals, customer count or remaining performance obligations being recognised",
+        "Any market-share figure for Qualys or claim that it is winning or losing against named competitors",
+        "Any claim about the outcome or effect of the pending acquisition of Wiz mentioned in the 10-K",
+        "Any claim about Qualys's security breaches, outages or legal proceedings not stated in this 10-K",
+        "Any company history, founding story or past product not described in this 10-K"
+      ],
+      "catalog_subjects": []
+    },
+    {
+      "id": "co-planet-labs",
+      "kind": "company",
+      "title": "Planet Labs: satellite imagery data sold by subscription",
+      "themes": [
+        "final-frontier"
+      ],
+      "category_fit": [
+        "blueprints",
+        "battles"
+      ],
+      "companies": [
+        {
+          "name": "Planet Labs PBC",
+          "cik": "0001836833",
+          "ticker": "PL"
+        }
+      ],
+      "sic": "3663",
+      "era": "2024-2026",
+      "status": null,
+      "llm_eligible": true,
+      "facts": [
+        {
+          "id": "f1",
+          "text": "Planet Labs designs, builds, launches and operates satellites that image the Earth, and it has collected a data set of over 3,000 images on average for every point on Earth's landmass.",
+          "source": {
+            "title": "Planet Labs PBC Form 10-K for the fiscal year ended January 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1836833/000119312526119957/pl-20260131.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-03-23",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f2",
+          "text": "Planet Labs generates revenue primarily by selling licenses to its data and analytics over a cloud-based platform through fixed price subscription and usage-based contracts, and its 10-K states that most of its revenue is recurring in nature.",
+          "source": {
+            "title": "Planet Labs PBC Form 10-K for the fiscal year ended January 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1836833/000119312526119957/pl-20260131.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-03-23",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f3",
+          "text": "Planet Labs describes a one-to-many data subscription model, in which the images it captures can be sold and used for analytics an unlimited number of times.",
+          "source": {
+            "title": "Planet Labs PBC Form 10-K for the fiscal year ended January 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1836833/000119312526119957/pl-20260131.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-03-23",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f4",
+          "text": "Planet Labs also earns revenue from long-term, milestone-based satellite services arrangements for large government and enterprise customers, which can include designing and manufacturing customer-owned satellites, mission systems engineering, launch procurement, ground station infrastructure, satellite operations and maintenance.",
+          "source": {
+            "title": "Planet Labs PBC Form 10-K for the fiscal year ended January 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1836833/000119312526119957/pl-20260131.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-03-23",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f5",
+          "text": "Planet Labs operates in one operating segment and one reportable segment, and its chief operating decision maker reviews financial information on a consolidated basis.",
+          "source": {
+            "title": "Planet Labs PBC Form 10-K for the fiscal year ended January 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1836833/000119312526119957/pl-20260131.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-03-23",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f6",
+          "text": "Planet Labs' total revenue was $307,727 thousand for the fiscal year ended January 31, 2026, compared with $244,352 thousand for the fiscal year ended January 31, 2025.",
+          "source": {
+            "title": "Planet Labs PBC Form 10-K for the fiscal year ended January 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1836833/000119312526119957/pl-20260131.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-03-23",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f7",
+          "text": "By customer type, Planet Labs reported Defense & Intelligence revenue of $180,232 thousand, Civil Government revenue of $71,910 thousand and Commercial revenue of $55,585 thousand for the fiscal year ended January 31, 2026, compared with $116,281 thousand, $71,887 thousand and $56,184 thousand for the fiscal year ended January 31, 2025.",
+          "source": {
+            "title": "Planet Labs PBC Form 10-K for the fiscal year ended January 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1836833/000119312526119957/pl-20260131.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-03-23",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f8",
+          "text": "For the fiscal year ended January 31, 2026, two customers accounted for 13% and 12% of Planet Labs' revenue, and as of January 31, 2026, one customer accounted for 33% of its accounts receivable.",
+          "source": {
+            "title": "Planet Labs PBC Form 10-K for the fiscal year ended January 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1836833/000119312526119957/pl-20260131.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-03-23",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f9",
+          "text": "Planet Labs reported remaining performance obligations of $852,435 thousand and Backlog of $900,427 thousand as of January 31, 2026, compared with $412,829 thousand and $503,749 thousand as of January 31, 2025; the 10-K defines Backlog as a non-GAAP measure that adds the cancelable portion of contract value to remaining performance obligations.",
+          "source": {
+            "title": "Planet Labs PBC Form 10-K for the fiscal year ended January 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1836833/000119312526119957/pl-20260131.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-03-23",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f10",
+          "text": "Planet Labs reported that its Percent of Recurring ACV, the recurring share of its end-of-period annual contract value book of business, was 98% as of January 31, 2026 and 97% as of January 31, 2025; the measure excludes satellite services contracts.",
+          "source": {
+            "title": "Planet Labs PBC Form 10-K for the fiscal year ended January 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1836833/000119312526119957/pl-20260131.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-03-23",
+            "type": "sec_filing"
+          }
+        }
+      ],
+      "verified_by": "AI check: 2 independent agents vs primary sources (owner-delegated)",
+      "verified_at": "2026-12-10",
+      "echo_tags": [
+        "earth-observation",
+        "satellite-imagery",
+        "data-subscription",
+        "defense-and-intelligence",
+        "satellite-services",
+        "backlog"
+      ],
+      "banned_claims": [
+        "Any forecast of when Planet Labs will turn profitable or of its future revenue or backlog conversion",
+        "Any claim that U.S. or foreign government funding for Planet's offerings will continue or be cut",
+        "The identity of the two unnamed customers that each accounted for more than 10% of revenue",
+        "Any claim that Planet's fleet or archive is permanently ahead of, or falling behind, named competitors",
+        "Any history of Planet Labs, its SPAC merger or its satellites that is not stated in this 10-K"
+      ],
+      "catalog_subjects": []
+    },
+    {
+      "id": "co-tesla",
+      "kind": "company",
+      "title": "Tesla: electric vehicles, energy storage and services",
+      "themes": [
+        "robot-workforce"
+      ],
+      "category_fit": [
+        "blueprints",
+        "battles"
+      ],
+      "companies": [
+        {
+          "name": "Tesla, Inc.",
+          "cik": "0001318605",
+          "ticker": "TSLA"
+        }
+      ],
+      "sic": "3711",
+      "era": "2023-2025",
+      "status": null,
+      "llm_eligible": true,
+      "facts": [
+        {
+          "id": "f1",
+          "text": "Tesla operates as two reportable segments, automotive and energy generation and storage.",
+          "source": {
+            "title": "Tesla, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1318605/000162828026003952/tsla-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f2",
+          "text": "Tesla's automotive segment includes the design, development, manufacturing, sales and leasing of electric vehicles and sales of automotive regulatory credits, plus services and other, which covers used vehicle sales, non-warranty maintenance and collision services, paid Supercharging sessions, automotive insurance business revenue, part sales and retail merchandise sales.",
+          "source": {
+            "title": "Tesla, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1318605/000162828026003952/tsla-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f3",
+          "text": "Tesla's total revenues were $94,827 million for the fiscal year ended December 31, 2025, compared with $97,690 million for the fiscal year ended December 31, 2024.",
+          "source": {
+            "title": "Tesla, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1318605/000162828026003952/tsla-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f4",
+          "text": "For the fiscal year ended December 31, 2025, Tesla's automotive segment revenues were $82,056 million and its energy generation and storage segment revenues were $12,771 million, compared with $87,604 million and $10,086 million for the fiscal year ended December 31, 2024.",
+          "source": {
+            "title": "Tesla, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1318605/000162828026003952/tsla-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f5",
+          "text": "For the fiscal year ended December 31, 2025, Tesla recorded automotive sales revenue of $65,821 million, automotive regulatory credits revenue of $1,993 million, automotive leasing revenue of $1,712 million and services and other revenue of $12,530 million.",
+          "source": {
+            "title": "Tesla, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1318605/000162828026003952/tsla-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f6",
+          "text": "Tesla's automotive regulatory credits revenue comes from selling regulatory credits to other automotive manufacturers, and the 10-K states that this revenue is directly related to Tesla's new vehicle production, sales and negotiated pricing.",
+          "source": {
+            "title": "Tesla, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1318605/000162828026003952/tsla-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f7",
+          "text": "Tesla sells vehicles through its website and a global network of company-owned stores, and it services its vehicles at company-owned service locations and through mobile service technicians.",
+          "source": {
+            "title": "Tesla, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1318605/000162828026003952/tsla-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f8",
+          "text": "In 2025 Tesla produced approximately 1.66 million consumer vehicles, delivered approximately 1.64 million consumer vehicles and deployed 46.7 GWh of energy storage products.",
+          "source": {
+            "title": "Tesla, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1318605/000162828026003952/tsla-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f9",
+          "text": "Tesla's energy storage products are Powerwall, designed to store energy at homes or small commercial facilities, and Megapack, a storage solution for commercial, industrial, utility and energy generation customers.",
+          "source": {
+            "title": "Tesla, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1318605/000162828026003952/tsla-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f10",
+          "text": "Tesla's 10-K describes Optimus as a general purpose, autonomous humanoid robot in development, and states that Tesla has yet to commercialize Bots, which are in a nascent industry that has yet to develop commercially.",
+          "source": {
+            "title": "Tesla, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1318605/000162828026003952/tsla-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        }
+      ],
+      "verified_by": "AI check: 2 independent agents vs primary sources (owner-delegated)",
+      "verified_at": "2026-12-10",
+      "echo_tags": [
+        "electric-vehicles",
+        "energy-storage",
+        "humanoid-robots",
+        "regulatory-credits",
+        "direct-sales"
+      ],
+      "banned_claims": [
+        "Any forecast of Tesla's vehicle deliveries, energy storage deployments, revenue or capital spending",
+        "Any claim that Optimus or other Bots will be commercialized, or any date, price or volume for them",
+        "Any claim about when Robotaxi or unsupervised self-driving will launch, expand or be approved by regulators",
+        "Any claim about the future of regulatory credit revenue or of incentive programs such as those affected by OBBBA",
+        "Any market-share figure for Tesla, or any history of Tesla not stated in this 10-K"
+      ],
+      "catalog_subjects": []
+    },
+    {
+      "id": "co-intuitive-surgical",
+      "kind": "company",
+      "title": "Intuitive Surgical: robotic systems plus recurring instruments and service",
+      "themes": [
+        "robot-workforce"
+      ],
+      "category_fit": [
+        "blueprints"
+      ],
+      "companies": [
+        {
+          "name": "INTUITIVE SURGICAL INC",
+          "cik": "0001035267",
+          "ticker": "ISRG"
+        }
+      ],
+      "sic": "3842",
+      "era": "2023-2025",
+      "status": null,
+      "llm_eligible": true,
+      "facts": [
+        {
+          "id": "f1",
+          "text": "Intuitive Surgical sells robotic-assisted platforms: da Vinci surgical systems for minimally invasive surgery across a wide range of procedures, and the Ion endoluminal system, a flexible catheter-based platform whose first cleared indication is minimally invasive biopsies in the lung.",
+          "source": {
+            "title": "Intuitive Surgical, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1035267/000103526726000010/isrg-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-03",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f2",
+          "text": "Intuitive Surgical manages its business activities on a consolidated basis and operates in one reportable segment.",
+          "source": {
+            "title": "Intuitive Surgical, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1035267/000103526726000010/isrg-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-03",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f3",
+          "text": "Intuitive Surgical's total revenue was $10,064.7 million for the year ended December 31, 2025, compared with $8,352.1 million for the year ended December 31, 2024.",
+          "source": {
+            "title": "Intuitive Surgical, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1035267/000103526726000010/isrg-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-03",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f4",
+          "text": "For the year ended December 31, 2025, Intuitive Surgical's revenue was made up of $6,018.9 million from instruments and accessories, $2,473.7 million from systems and $1,572.1 million from service.",
+          "source": {
+            "title": "Intuitive Surgical, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1035267/000103526726000010/isrg-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-03",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f5",
+          "text": "Intuitive Surgical recognizes up-front revenue when it places da Vinci systems through sales or sales-type leases, and recurring revenue from systems placed under fixed-payment or usage-based operating leases, from service arrangements, and from sales of instruments and accessories.",
+          "source": {
+            "title": "Intuitive Surgical, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1035267/000103526726000010/isrg-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-03",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f6",
+          "text": "A da Vinci surgical system generally sells for between $0.7 million and $3.1 million, its instruments and accessories have limited lives and must be replaced as they wear out or expire, and the company generally earns between $900 and $3,700 of instruments and accessories revenue per surgical procedure performed.",
+          "source": {
+            "title": "Intuitive Surgical, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1035267/000103526726000010/isrg-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-03",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f7",
+          "text": "Intuitive Surgical typically enters into service contracts when systems are sold or leased, at an annual fee between $95,000 and $225,000, and its system sale arrangements generally include a five-year period of service.",
+          "source": {
+            "title": "Intuitive Surgical, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1035267/000103526726000010/isrg-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-03",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f8",
+          "text": "Intuitive Surgical reported total recurring revenue, which it defines as revenue from instruments and accessories, service and operating lease arrangements, of $8,465.3 million for the year ended December 31, 2025, or 84% of total revenue.",
+          "source": {
+            "title": "Intuitive Surgical, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1035267/000103526726000010/isrg-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-03",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f9",
+          "text": "As of December 31, 2025, Intuitive Surgical had a da Vinci surgical system installed base of approximately 11,106 systems and an Ion system installed base of approximately 995 systems, and approximately 3,153,000 da Vinci procedures were performed during 2025.",
+          "source": {
+            "title": "Intuitive Surgical, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1035267/000103526726000010/isrg-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-03",
+            "type": "sec_filing"
+          }
+        }
+      ],
+      "verified_by": "AI check: 2 independent agents vs primary sources (owner-delegated)",
+      "verified_at": "2026-12-10",
+      "echo_tags": [
+        "surgical-robotics",
+        "razor-and-blades",
+        "recurring-revenue",
+        "installed-base",
+        "usage-based-leasing",
+        "hospital-capital-equipment"
+      ],
+      "banned_claims": [
+        "Any forecast of da Vinci or Ion procedure growth, system placements or future revenue, including the 10-K's own expectation that OUS procedures and revenue will make up a greater portion of the business",
+        "Any claim about the outcome of the China provincial limits on what hospitals can charge for robotic surgery, or of reimbursement changes by Medicare or other payors",
+        "Any claim about the outcome of litigation, investigations or other legal proceedings the 10-K mentions",
+        "Any claim that the procedure counts or installed-base figures are exact, since the 10-K says they rely on estimates and judgments",
+        "Any account of the company's history, founders or competitors' products not stated in this 10-K",
+        "Any market-share figure, competitor comparison or claim that Intuitive Surgical is dominant"
+      ],
+      "catalog_subjects": []
+    },
+    {
+      "id": "co-amazon",
+      "kind": "company",
+      "title": "Amazon: online stores, seller services, ads, Prime and AWS cloud",
+      "themes": [],
+      "category_fit": [
+        "blueprints",
+        "battles"
+      ],
+      "companies": [
+        {
+          "name": "AMAZON COM INC",
+          "cik": "0001018724",
+          "ticker": "AMZN"
+        }
+      ],
+      "sic": "5961",
+      "era": "2024-2025",
+      "status": null,
+      "llm_eligible": true,
+      "facts": [
+        {
+          "id": "f1",
+          "text": "Amazon has organized its operations into three segments: North America, International, and Amazon Web Services (AWS).",
+          "source": {
+            "title": "Amazon.com, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1018724/000101872426000004/amzn-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-06",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f2",
+          "text": "Amazon's North America and International segments primarily consist of amounts earned from retail sales of consumer products (including from sellers) and advertising and subscription services through their online stores (and, for North America, physical stores), while the AWS segment consists of amounts earned from global sales of compute, storage, database, and other services for start-ups, enterprises, government agencies, and academic institutions.",
+          "source": {
+            "title": "Amazon.com, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1018724/000101872426000004/amzn-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-06",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f3",
+          "text": "Amazon's total net sales were $716,924 million for the year ended December 31, 2025, compared with $637,959 million for the year ended December 31, 2024.",
+          "source": {
+            "title": "Amazon.com, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1018724/000101872426000004/amzn-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-06",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f4",
+          "text": "For the year ended December 31, 2025, Amazon's net sales were $426,305 million in the North America segment, $161,894 million in the International segment and $128,725 million in the AWS segment.",
+          "source": {
+            "title": "Amazon.com, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1018724/000101872426000004/amzn-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-06",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f5",
+          "text": "For the year ended December 31, 2025, Amazon's operating income was $29,619 million in the North America segment, $4,750 million in the International segment and $45,606 million in the AWS segment.",
+          "source": {
+            "title": "Amazon.com, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1018724/000101872426000004/amzn-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-06",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f6",
+          "text": "By groups of similar products and services, Amazon's net sales for the year ended December 31, 2025 were $269,287 million from online stores, $172,162 million from third-party seller services, $128,725 million from AWS, $68,635 million from advertising services, $49,619 million from subscription services, $22,561 million from physical stores and $5,935 million from other offerings.",
+          "source": {
+            "title": "Amazon.com, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1018724/000101872426000004/amzn-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-06",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f7",
+          "text": "Amazon offers programs that let third-party sellers sell their products in its stores and fulfill orders using its services; Amazon is not the seller of record in these transactions and earns fixed fees, a percentage of sales, per-unit activity fees, interest, or some combination of these.",
+          "source": {
+            "title": "Amazon.com, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1018724/000101872426000004/amzn-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-06",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f8",
+          "text": "Amazon's subscription services include annual and monthly fees for Amazon Prime memberships and other non-AWS subscriptions such as digital video, audiobooks, digital music and e-books; subscriptions are paid for at the time of or in advance of delivering the services, and the revenue is recognized over the subscription period.",
+          "source": {
+            "title": "Amazon.com, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1018724/000101872426000004/amzn-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-06",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f9",
+          "text": "AWS revenue is primarily recognized when the customer uses the services, based on the quantity of services rendered, such as compute or storage capacity delivered on demand; certain services, including compute and database, are also offered as a fixed quantity over a specified term, with revenue recognized ratably.",
+          "source": {
+            "title": "Amazon.com, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1018724/000101872426000004/amzn-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-06",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f10",
+          "text": "As of December 31, 2025, Amazon had approximately $244 billion of commitments in customer contracts with original terms exceeding one year that were not yet recognized as revenue, primarily related to AWS, and the weighted average remaining life of its long-term contracts was 4.1 years.",
+          "source": {
+            "title": "Amazon.com, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1018724/000101872426000004/amzn-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-06",
+            "type": "sec_filing"
+          }
+        }
+      ],
+      "verified_by": "AI check: 2 independent agents vs primary sources (owner-delegated)",
+      "verified_at": "2026-12-10",
+      "echo_tags": [
+        "e-commerce",
+        "marketplace",
+        "cloud-computing",
+        "advertising",
+        "subscriptions"
+      ],
+      "banned_claims": [
+        "Any forecast of Amazon's sales, AWS growth, advertising growth or capital spending",
+        "Any market-share figure for Amazon, its stores or AWS",
+        "Any claim about the outcome of pending litigation, government investigations or regulation involving Amazon",
+        "The identity of the customers behind AWS's unrecognized contract commitments",
+        "Any account of Amazon's founding or early history beyond what this 10-K states"
+      ],
+      "catalog_subjects": []
+    },
+    {
+      "id": "co-alphabet",
+      "kind": "company",
+      "title": "Alphabet: advertising, cloud and subscriptions",
+      "themes": [],
+      "category_fit": [
+        "blueprints",
+        "battles"
+      ],
+      "companies": [
+        {
+          "name": "Alphabet Inc.",
+          "cik": "0001652044",
+          "ticker": "GOOGL"
+        }
+      ],
+      "sic": "7370",
+      "era": "2024-2026",
+      "status": null,
+      "llm_eligible": true,
+      "facts": [
+        {
+          "id": "f1",
+          "text": "Alphabet reports Google in two segments, Google Services and Google Cloud, and reports all of its non-Google businesses together as Other Bets.",
+          "source": {
+            "title": "Alphabet Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000018/goog-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-05",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f2",
+          "text": "Google Services earns revenue primarily by delivering performance and brand advertising that appears on Google Search and other properties, YouTube, and the properties of Google Network partners.",
+          "source": {
+            "title": "Alphabet Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000018/goog-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-05",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f3",
+          "text": "Beyond advertising, Google Services earns revenue from consumer subscriptions such as YouTube services and Google One, from platforms, primarily Google Play sales of apps and in-app purchases, and from devices, primarily the Pixel family of devices.",
+          "source": {
+            "title": "Alphabet Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000018/goog-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-05",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f4",
+          "text": "Through Google Cloud Platform and Google Workspace, Google Cloud earns revenue primarily from consumption-based fees and subscriptions for infrastructure, platform, applications and other cloud services.",
+          "source": {
+            "title": "Alphabet Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000018/goog-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-05",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f5",
+          "text": "Alphabet's total revenues were $402,836 million for the year ended December 31, 2025, compared with $350,018 million for the year ended December 31, 2024.",
+          "source": {
+            "title": "Alphabet Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000018/goog-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-05",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f6",
+          "text": "For the year ended December 31, 2025, Google Services revenues were $342,721 million, Google Cloud revenues were $58,705 million and Other Bets revenues were $1,537 million.",
+          "source": {
+            "title": "Alphabet Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000018/goog-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-05",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f7",
+          "text": "Within Google advertising for the year ended December 31, 2025, Google Search and other revenues were $224,532 million, YouTube ads revenues were $40,367 million and Google Network revenues were $29,792 million, while Google subscriptions, platforms, and devices revenues were $48,030 million.",
+          "source": {
+            "title": "Alphabet Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000018/goog-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-05",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f8",
+          "text": "As of December 31, 2025, Alphabet had $242.8 billion of remaining performance obligations, which it calls revenue backlog, primarily related to Google Cloud; the backlog represents commitments in customer contracts not yet recognized as revenue.",
+          "source": {
+            "title": "Alphabet Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000018/goog-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-05",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f9",
+          "text": "Revenues from Other Bets are generated primarily from the sale of autonomous transportation services and internet services; the portfolio ranges from research-phase businesses such as X to businesses scaling commercialization such as Waymo.",
+          "source": {
+            "title": "Alphabet Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000018/goog-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-05",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f10",
+          "text": "Alphabet pays traffic acquisition costs to distribution partners and Google Network partners, and its overall traffic acquisition cost rate decreased from 20.7% to 20.3% from 2024 to 2025.",
+          "source": {
+            "title": "Alphabet Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000018/goog-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-05",
+            "type": "sec_filing"
+          }
+        }
+      ],
+      "verified_by": "AI check: 2 independent agents vs primary sources (owner-delegated)",
+      "verified_at": "2026-12-10",
+      "echo_tags": [
+        "digital-advertising",
+        "cloud-computing",
+        "consumer-subscriptions",
+        "revenue-backlog"
+      ],
+      "banned_claims": [
+        "Any market-share figure for Google Search, YouTube or Google Cloud",
+        "Any outcome of Alphabet's pending legal or regulatory matters",
+        "Any claim about when or whether Other Bets businesses such as Waymo will become profitable",
+        "Any forecast of how much of the revenue backlog will be recognized, or when",
+        "Any claim that Alphabet's advertising position is permanent or under threat"
+      ],
+      "catalog_subjects": []
+    },
+    {
+      "id": "co-meta-platforms",
+      "kind": "company",
+      "title": "Meta Platforms: an advertising business built on its apps",
+      "themes": [],
+      "category_fit": [
+        "blueprints",
+        "battles"
+      ],
+      "companies": [
+        {
+          "name": "Meta Platforms, Inc.",
+          "cik": "0001326801",
+          "ticker": "META"
+        }
+      ],
+      "sic": "7370",
+      "era": "2023-2025",
+      "status": null,
+      "llm_eligible": true,
+      "facts": [
+        {
+          "id": "f1",
+          "text": "Meta Platforms reports its financial results in two segments, Family of Apps and Reality Labs; Family of Apps includes Facebook, Instagram, Messenger, WhatsApp and other services, while Reality Labs includes its virtual and augmented reality related consumer hardware, software and content.",
+          "source": {
+            "title": "Meta Platforms, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1326801/000162828026003942/meta-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f2",
+          "text": "Meta generates substantially all of its revenue from selling advertising placements on its family of apps to marketers, and those ads can appear on Facebook, Instagram, Messenger, Threads and WhatsApp as well as on third-party applications and websites.",
+          "source": {
+            "title": "Meta Platforms, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1326801/000162828026003942/meta-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f3",
+          "text": "Marketers pay for Meta's ad products either directly or through advertising agencies or resellers, based on the number of impressions delivered or the number of actions, such as clicks, taken by users.",
+          "source": {
+            "title": "Meta Platforms, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1326801/000162828026003942/meta-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f4",
+          "text": "Meta's total revenue was $200,966 million for the fiscal year ended December 31, 2025, compared with $164,501 million for the fiscal year ended December 31, 2024.",
+          "source": {
+            "title": "Meta Platforms, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1326801/000162828026003942/meta-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f5",
+          "text": "For the fiscal year ended December 31, 2025, Meta's Family of Apps revenue was $198,759 million, made up of $196,175 million of advertising revenue and $2,584 million of other revenue, and its Reality Labs revenue was $2,207 million.",
+          "source": {
+            "title": "Meta Platforms, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1326801/000162828026003942/meta-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f6",
+          "text": "Meta's Family of Apps other revenue consists of revenue from paid messaging from WhatsApp, Meta Verified subscriptions, net fees received from developers using its Payments infrastructure and other sources, while Reality Labs revenue comes from delivering consumer hardware products, such as Meta Quest and AI glasses, and related software and content.",
+          "source": {
+            "title": "Meta Platforms, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1326801/000162828026003942/meta-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f7",
+          "text": "For the fiscal year ended December 31, 2025, Meta's Family of Apps segment recorded income from operations of $102,469 million, while its Reality Labs segment recorded a loss from operations of $19,193 million.",
+          "source": {
+            "title": "Meta Platforms, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1326801/000162828026003942/meta-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f8",
+          "text": "Meta's Family daily active people, its estimate of unique people visiting at least one of Facebook, Instagram, Messenger and WhatsApp on a given day, was 3.58 billion on average during December 2025, compared with 3.35 billion during December 2024.",
+          "source": {
+            "title": "Meta Platforms, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1326801/000162828026003942/meta-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f9",
+          "text": "No customer represented 10% or more of Meta's total revenue for the years ended December 31, 2025, 2024 and 2023, and the 10-K states that its marketers do not have long-term advertising commitments with it.",
+          "source": {
+            "title": "Meta Platforms, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1326801/000162828026003942/meta-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f10",
+          "text": "Meta has two classes of common stock: each share of Class A common stock carries one vote and each share of Class B common stock carries ten votes.",
+          "source": {
+            "title": "Meta Platforms, Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/1326801/000162828026003942/meta-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        }
+      ],
+      "verified_by": "AI check: 2 independent agents vs primary sources (owner-delegated)",
+      "verified_at": "2026-12-10",
+      "echo_tags": [
+        "digital-advertising",
+        "social-media",
+        "two-segments",
+        "daily-active-people",
+        "virtual-reality",
+        "dual-class-shares"
+      ],
+      "banned_claims": [
+        "Any forecast of Meta's future revenue, ad prices, ad impressions or Reality Labs losses, including the 10-K's own expectations for 2026",
+        "Any claim that Reality Labs, the metaverse, AI glasses or superintelligence efforts will or will not succeed or become the next computing platform",
+        "Any claim about the outcome of pending litigation, regulatory actions or privacy rules affecting ad targeting",
+        "Treating daily active people as an exact count; the 10-K calls it an estimate with an error margin of approximately 3% of worldwide DAP",
+        "Any history of the company (acquisitions, founding story, past controversies) not stated in this 10-K"
+      ],
+      "catalog_subjects": []
+    },
+    {
+      "id": "co-adobe",
+      "kind": "company",
+      "title": "Adobe: creative, document and marketing software sold mostly by subscription",
+      "themes": [],
+      "category_fit": [
+        "blueprints",
+        "battles"
+      ],
+      "companies": [
+        {
+          "name": "ADOBE INC.",
+          "cik": "0000796343",
+          "ticker": "ADBE"
+        }
+      ],
+      "sic": "7372",
+      "era": "2023-2025",
+      "status": null,
+      "llm_eligible": true,
+      "facts": [
+        {
+          "id": "f1",
+          "text": "In fiscal 2025, Adobe's business consisted of three reportable segments: Digital Media, Digital Experience and Publishing and Advertising.",
+          "source": {
+            "title": "Adobe Inc. Form 10-K for the fiscal year ended November 28, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/796343/000079634326000003/adbe-20251128.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-15",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f2",
+          "text": "Adobe's Digital Media solutions include Adobe Acrobat, Adobe Express and Creative Cloud subscriptions and flagship apps such as Adobe Photoshop, Adobe Illustrator, Adobe Lightroom, Adobe Premiere Pro and Adobe After Effects, as well as Adobe Firefly; its Digital Experience solutions serve marketing professionals with Adobe Experience Platform and applications such as Adobe Experience Manager Sites, Adobe Commerce and Adobe Marketo Engage.",
+          "source": {
+            "title": "Adobe Inc. Form 10-K for the fiscal year ended November 28, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/796343/000079634326000003/adbe-20251128.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-15",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f3",
+          "text": "Adobe's total revenue was $23,769 million for the fiscal year ended November 28, 2025, compared with $21,505 million for the fiscal year ended November 29, 2024.",
+          "source": {
+            "title": "Adobe Inc. Form 10-K for the fiscal year ended November 28, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/796343/000079634326000003/adbe-20251128.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-15",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f4",
+          "text": "For the fiscal year ended November 28, 2025, Adobe reported revenue of $17,649 million from Digital Media, $5,864 million from Digital Experience and $256 million from Publishing and Advertising.",
+          "source": {
+            "title": "Adobe Inc. Form 10-K for the fiscal year ended November 28, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/796343/000079634326000003/adbe-20251128.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-15",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f5",
+          "text": "Subscription revenue was $22,904 million of Adobe's total revenue for the fiscal year ended November 28, 2025, with product revenue of $325 million and services and other revenue of $540 million.",
+          "source": {
+            "title": "Adobe Inc. Form 10-K for the fiscal year ended November 28, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/796343/000079634326000003/adbe-20251128.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-15",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f6",
+          "text": "Adobe's solutions are typically subscription-based, and it generally recognizes subscription revenue ratably over the terms of subscription agreements that typically range from 1 to 36 months, so most of the subscription revenue it reports each quarter comes from agreements entered into in previous quarters.",
+          "source": {
+            "title": "Adobe Inc. Form 10-K for the fiscal year ended November 28, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/796343/000079634326000003/adbe-20251128.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-15",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f7",
+          "text": "Adobe groups its Digital Media and Digital Experience subscription revenue into two customer groups; for the fiscal year ended November 28, 2025, Creative & Marketing Professionals accounted for $16,303 million and Business Professionals & Consumers for $6,495 million.",
+          "source": {
+            "title": "Adobe Inc. Form 10-K for the fiscal year ended November 28, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/796343/000079634326000003/adbe-20251128.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-15",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f8",
+          "text": "Adobe's key performance metric, Total Adobe ARR, represents the annual value of subscription contracts in its two customer groups and was approximately $25.20 billion as of November 28, 2025.",
+          "source": {
+            "title": "Adobe Inc. Form 10-K for the fiscal year ended November 28, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/796343/000079634326000003/adbe-20251128.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-15",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f9",
+          "text": "Adobe reported remaining performance obligations of $22.52 billion as of November 28, 2025, and stated that no customer represented at least 10% of net revenue for any period presented.",
+          "source": {
+            "title": "Adobe Inc. Form 10-K for the fiscal year ended November 28, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/796343/000079634326000003/adbe-20251128.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-15",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f10",
+          "text": "Adobe sells directly to enterprise customers through its sales force and directly to businesses and consumers, licenses products through app stores and its own website at adobe.com, and also sells through distributors, retailers, systems integrators and value-added resellers, among other channels.",
+          "source": {
+            "title": "Adobe Inc. Form 10-K for the fiscal year ended November 28, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/796343/000079634326000003/adbe-20251128.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-15",
+            "type": "sec_filing"
+          }
+        }
+      ],
+      "verified_by": "AI check: 2 independent agents vs primary sources (owner-delegated)",
+      "verified_at": "2026-12-10",
+      "echo_tags": [
+        "subscription-software",
+        "creative-cloud",
+        "recurring-revenue",
+        "digital-marketing",
+        "saas"
+      ],
+      "banned_claims": [
+        "Any forecast of Adobe's revenue, ARR or subscription growth, or any claim about the effect of generative AI on its future business",
+        "Any claim about whether or when the pending Semrush acquisition will close, or its effect on Adobe",
+        "Any claim about the outcome of the FTC subscription-cancellation matter or the securities class action described in the 10-K",
+        "Any market-share figure for Adobe or any claim that its position is permanent or under threat",
+        "Any account of the terminated Figma transaction beyond the $1 billion termination fee stated in this 10-K"
+      ],
+      "catalog_subjects": []
+    },
+    {
+      "id": "co-aerovironment",
+      "kind": "company",
+      "title": "AeroVironment: defense systems sold under government contracts",
+      "themes": [
+        "modern-battlefield"
+      ],
+      "category_fit": [
+        "blueprints",
+        "battles"
+      ],
+      "companies": [
+        {
+          "name": "AeroVironment Inc",
+          "cik": "0001368622",
+          "ticker": "AVAV"
+        }
+      ],
+      "sic": "3721",
+      "era": "2024-2026",
+      "status": null,
+      "llm_eligible": true,
+      "facts": [
+        {
+          "id": "f1",
+          "text": "Effective May 1, 2025, in connection with its acquisition of BlueHalo Financing Topco, LLC (BlueHalo), AeroVironment operates its business in two reportable segments, Autonomous Systems (AxS) and Space, Cyber and Directed Energy (SCDE).",
+          "source": {
+            "title": "AeroVironment, Inc. Form 10-K for the fiscal year ended April 30, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1368622/000110465926078906/avav-20260430x10k.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-06-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f2",
+          "text": "The AxS segment designs, develops, produces, delivers and supports multi-domain robotic systems, including uncrewed aircraft systems, uncrewed underwater vehicles and ground robot systems, and it includes the company's loitering munitions business as well as integrated air and missile defense, electronic warfare and uncrewed maritime products and services from the BlueHalo acquisition.",
+          "source": {
+            "title": "AeroVironment, Inc. Form 10-K for the fiscal year ended April 30, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1368622/000110465926078906/avav-20260430x10k.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-06-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f3",
+          "text": "The SCDE segment provides space-based and ground-based platforms, cyber capabilities and directed energy systems such as high-energy lasers, and like AxS it primarily serves organizations within or supplying the U.S. Department of Defense, other federal agencies and international allied governments.",
+          "source": {
+            "title": "AeroVironment, Inc. Form 10-K for the fiscal year ended April 30, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1368622/000110465926078906/avav-20260430x10k.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-06-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f4",
+          "text": "AeroVironment's revenue was $1,976.8 million for the fiscal year ended April 30, 2026, compared with $820.6 million for the fiscal year ended April 30, 2025.",
+          "source": {
+            "title": "AeroVironment, Inc. Form 10-K for the fiscal year ended April 30, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1368622/000110465926078906/avav-20260430x10k.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-06-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f5",
+          "text": "For the year ended April 30, 2026, AxS revenue was $1,358.1 million, compared with $820.6 million for the year ended April 30, 2025, and SCDE revenue was $618.8 million, compared with $0 for the prior year, because the SCDE segment consists of business units obtained in the BlueHalo acquisition on May 1, 2025.",
+          "source": {
+            "title": "AeroVironment, Inc. Form 10-K for the fiscal year ended April 30, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1368622/000110465926078906/avav-20260430x10k.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-06-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f6",
+          "text": "AeroVironment earns its revenue under written contracts to design, develop, manufacture or modify complex products and to provide related engineering, technical and other services, and these contracts may be firm fixed price, cost-plus or time and materials; for the fiscal year ended April 30, 2026 it reported product sales of $1,415,349 thousand and contract services revenue of $561,496 thousand.",
+          "source": {
+            "title": "AeroVironment, Inc. Form 10-K for the fiscal year ended April 30, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1368622/000110465926078906/avav-20260430x10k.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-06-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f7",
+          "text": "AeroVironment sells the majority of its products and services under contracts with the U.S. government, and for the fiscal year ended April 30, 2026 it generated approximately 25% of its revenue from the U.S. Army, while other U.S. government agencies and government subcontractors accounted for 47% of its sales revenue.",
+          "source": {
+            "title": "AeroVironment, Inc. Form 10-K for the fiscal year ended April 30, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1368622/000110465926078906/avav-20260430x10k.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-06-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f8",
+          "text": "For the fiscal year ended April 30, 2026, AeroVironment reported revenue of $1,688,719 thousand from U.S. government customers and $288,126 thousand from non-U.S. government customers.",
+          "source": {
+            "title": "AeroVironment, Inc. Form 10-K for the fiscal year ended April 30, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1368622/000110465926078906/avav-20260430x10k.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-06-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f9",
+          "text": "AeroVironment's funded backlog, which it defines as remaining performance obligations under firm orders for which funding is currently appropriated, was approximately $1,183.0 million as of April 30, 2026 and $726.6 million as of April 30, 2025, and it also had unfunded backlog of $1,457.7 million and $774.6 million as of those dates; the 10-K states that unfunded backlog does not obligate the customer to purchase goods or services.",
+          "source": {
+            "title": "AeroVironment, Inc. Form 10-K for the fiscal year ended April 30, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1368622/000110465926078906/avav-20260430x10k.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-06-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f10",
+          "text": "The 10-K names principal competitors in AeroVironment's uncrewed aircraft systems market that include Lockheed Martin Corporation, Northrop Grumman Corporation, L3Harris Technologies, Inc., Anduril Industries, Inc. and Textron, Inc., and it describes its precision strike, counter-drone and electronic warfare markets as highly competitive.",
+          "source": {
+            "title": "AeroVironment, Inc. Form 10-K for the fiscal year ended April 30, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1368622/000110465926078906/avav-20260430x10k.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-06-29",
+            "type": "sec_filing"
+          }
+        }
+      ],
+      "verified_by": "AI check: 2 independent agents vs primary sources (owner-delegated)",
+      "verified_at": "2026-12-10",
+      "echo_tags": [
+        "drones",
+        "loitering-munitions",
+        "counter-uas",
+        "defense-contracts",
+        "government-backlog",
+        "directed-energy"
+      ],
+      "banned_claims": [
+        "Any forecast of how much backlog AeroVironment will turn into revenue, or when",
+        "Any claim that unfunded backlog will become orders or revenue",
+        "Any claim about the future level of U.S. or allied government defense spending or appropriations",
+        "Any market-share figure or ranking of AeroVironment against its named competitors",
+        "Any history of AeroVironment or BlueHalo not stated in this 10-K",
+        "Presenting the fiscal 2026 revenue increase as organic growth; the 10-K attributes part of it to an acquisition"
+      ],
+      "catalog_subjects": []
+    },
+    {
+      "id": "co-lockheed-martin",
+      "kind": "company",
+      "title": "Lockheed Martin: a defense contractor paid through long-term government contracts",
+      "themes": [
+        "modern-battlefield",
+        "final-frontier"
+      ],
+      "category_fit": [
+        "blueprints",
+        "battles"
+      ],
+      "companies": [
+        {
+          "name": "LOCKHEED MARTIN CORP",
+          "cik": "0000936468",
+          "ticker": "LMT"
+        }
+      ],
+      "sic": "3760",
+      "era": "2023-2025",
+      "status": null,
+      "llm_eligible": true,
+      "facts": [
+        {
+          "id": "f1",
+          "text": "Lockheed Martin operates in four business segments, Aeronautics, Missiles and Fire Control (MFC), Rotary and Mission Systems (RMS) and Space, organized by the nature of the products and services offered.",
+          "source": {
+            "title": "Lockheed Martin Corporation Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/936468/000162828026004195/lmt-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f2",
+          "text": "Aeronautics designs, builds, sustains and upgrades advanced military aircraft, including combat and air mobility aircraft and unmanned air vehicles, while MFC provides air and missile defense systems, tactical missiles and precision strike weapon systems, fire control systems and related support services.",
+          "source": {
+            "title": "Lockheed Martin Corporation Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/936468/000162828026004195/lmt-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f3",
+          "text": "RMS designs, manufactures and supports military and commercial helicopters, including Sikorsky's Black Hawk, Seahawk and CH-53K King Stallion, along with radar, missile defense and combat systems, while the Space segment builds satellites, space transportation systems and strategic and defensive systems, with programs that include NASA's Orion crew vehicle and GPS III satellites for the U.S. Space Force.",
+          "source": {
+            "title": "Lockheed Martin Corporation Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/936468/000162828026004195/lmt-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f4",
+          "text": "Lockheed Martin's total sales were $75,048 million for the fiscal year ended December 31, 2025, compared with $71,043 million for 2024; 2025 sales were made up of $62,654 million of products and $12,394 million of services.",
+          "source": {
+            "title": "Lockheed Martin Corporation Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/936468/000162828026004195/lmt-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f5",
+          "text": "For the fiscal year ended December 31, 2025, segment sales were $30,257 million at Aeronautics, $14,450 million at MFC, $17,312 million at RMS and $13,029 million at Space.",
+          "source": {
+            "title": "Lockheed Martin Corporation Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/936468/000162828026004195/lmt-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f6",
+          "text": "Lockheed Martin derived 72% of its total consolidated sales from the U.S. Government in 2025, including 63% from the Department of War, also known as the Department of Defense, and 28% of its total 2025 sales were associated with international customers.",
+          "source": {
+            "title": "Lockheed Martin Corporation Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/936468/000162828026004195/lmt-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f7",
+          "text": "Lockheed Martin's international business is conducted either through foreign military sales contracted through the U.S. Government or through direct commercial sales to international government customers; in 2025 approximately 77% of its sales to international customers were foreign military sales and about 23% were direct commercial sales.",
+          "source": {
+            "title": "Lockheed Martin Corporation Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/936468/000162828026004195/lmt-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f8",
+          "text": "The F-35 program, which consists of multiple development, production and sustainment contracts, is Lockheed Martin's largest program and generated 27% of its total consolidated sales and 67% of Aeronautics' sales in 2025.",
+          "source": {
+            "title": "Lockheed Martin Corporation Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/936468/000162828026004195/lmt-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f9",
+          "text": "Most of Lockheed Martin's sales come from long-term contracts with the U.S. Government and international customers, which are primarily fixed-price or cost-reimbursable; for the fiscal year ended December 31, 2025, fixed-price contracts produced $45,200 million of sales and cost-reimbursable contracts produced $29,848 million.",
+          "source": {
+            "title": "Lockheed Martin Corporation Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/936468/000162828026004195/lmt-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f10",
+          "text": "Lockheed Martin's backlog was $193.6 billion at December 31, 2025, compared with $176.0 billion at December 31, 2024, and its funded backlog was $120.2 billion at December 31, 2025, compared with $107.8 billion a year earlier.",
+          "source": {
+            "title": "Lockheed Martin Corporation Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/936468/000162828026004195/lmt-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-01-29",
+            "type": "sec_filing"
+          }
+        }
+      ],
+      "verified_by": "AI check: 2 independent agents vs primary sources (owner-delegated)",
+      "verified_at": "2026-12-10",
+      "echo_tags": [
+        "defense-contractor",
+        "government-contracts",
+        "backlog",
+        "fighter-jets",
+        "missile-defense",
+        "space-systems"
+      ],
+      "banned_claims": [
+        "Any forecast of how much of Lockheed Martin's backlog will turn into sales, or when",
+        "Any forecast of U.S. or allied defense budgets, F-35 orders or future aircraft purchases",
+        "Any claim about the final cost or outcome of the classified programs on which Lockheed Martin recorded reach-forward losses",
+        "Any market-share figure for Lockheed Martin or a ranking against its competitors",
+        "Any history of Lockheed Martin or its programs not stated in this 10-K"
+      ],
+      "catalog_subjects": []
+    },
+    {
+      "id": "co-uranium-energy",
+      "kind": "company",
+      "title": "Uranium Energy: a uranium miner that sells purchased inventory",
+      "themes": [
+        "the-new-oil"
+      ],
+      "category_fit": [
+        "blueprints",
+        "battles"
+      ],
+      "companies": [
+        {
+          "name": "URANIUM ENERGY CORP",
+          "cik": "0001334933",
+          "ticker": "UEC"
+        }
+      ],
+      "sic": "1090",
+      "era": "2024-2026",
+      "status": null,
+      "llm_eligible": true,
+      "facts": [
+        {
+          "id": "f1",
+          "text": "Uranium Energy reports two segments: a mining segment, which covers uranium exploration and mining activities, and a corporate segment, which covers investments and the trading of purchased uranium inventory.",
+          "source": {
+            "title": "Uranium Energy Corp Form 10-K for the fiscal year ended July 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1334933/000143774926031414/uec20260731_10k.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-09-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f2",
+          "text": "Uranium Energy's mining segment carries out exploration, pre-extraction, extraction and processing on uranium projects in the United States, Canada and the Republic of Paraguay, and it uses in-situ recovery (ISR) mining at its South Texas and Wyoming projects.",
+          "source": {
+            "title": "Uranium Energy Corp Form 10-K for the fiscal year ended July 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1334933/000143774926031414/uec20260731_10k.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-09-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f3",
+          "text": "Uranium Energy has three ISR hub-and-spoke platforms, one in South Texas and two in Wyoming; it operates out of two of them, anchored by its Hobson central processing plant in Texas and its Irigaray central processing plant in Wyoming, while the third is anchored by the Sweetwater Mill in Wyoming, which is undergoing refurbishment to accept production from ISR mines.",
+          "source": {
+            "title": "Uranium Energy Corp Form 10-K for the fiscal year ended July 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1334933/000143774926031414/uec20260731_10k.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-09-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f4",
+          "text": "During the fiscal year ended July 31, 2026, Uranium Energy produced 211,942 pounds of precipitated uranium and dried and drummed U3O8 at its Christensen Ranch Mine in Wyoming and 17,352 pounds at its Burke Hollow Mine in Texas.",
+          "source": {
+            "title": "Uranium Energy Corp Form 10-K for the fiscal year ended July 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1334933/000143774926031414/uec20260731_10k.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-09-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f5",
+          "text": "Uranium Energy's corporate segment runs a Physical Uranium Program, a portfolio of drummed uranium bought at prevailing spot prices; as of July 31, 2026 the company held 1,256,000 pounds of purchased uranium, not counting 359,260 pounds of its own production from the Burke Hollow and Christensen Ranch Mines.",
+          "source": {
+            "title": "Uranium Energy Corp Form 10-K for the fiscal year ended July 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1334933/000143774926031414/uec20260731_10k.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-09-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f6",
+          "text": "Uranium Energy's revenues come primarily from selling U3O8 that it purchased under its Physical Uranium Program; its sales contracts set the quantity, price, payment terms and delivery period, and revenue is recognized once the conversion facility confirms the title transfer to the customer.",
+          "source": {
+            "title": "Uranium Energy Corp Form 10-K for the fiscal year ended July 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1334933/000143774926031414/uec20260731_10k.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-09-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f7",
+          "text": "Uranium Energy generated revenue of $37.25 million from sales of 400,000 pounds of purchased uranium inventory at a weighted average price of $93.13 per pound in the fiscal year ended July 31, 2026, compared with revenue of $66.84 million from sales of 810,000 pounds at a weighted average price of $82.52 per pound in the fiscal year ended July 31, 2025.",
+          "source": {
+            "title": "Uranium Energy Corp Form 10-K for the fiscal year ended July 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1334933/000143774926031414/uec20260731_10k.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-09-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f8",
+          "text": "No uranium produced at Uranium Energy's Christensen Ranch Mine or Burke Hollow Mine was sold during the fiscal years ended July 31, 2026 and July 31, 2025, and the segment table records all $37,250 thousand of sales for fiscal 2026 in the corporate segment.",
+          "source": {
+            "title": "Uranium Energy Corp Form 10-K for the fiscal year ended July 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1334933/000143774926031414/uec20260731_10k.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-09-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f9",
+          "text": "Two unnamed customers accounted for all of Uranium Energy's revenue in the fiscal year ended July 31, 2026, one with 54% and the other with 46%.",
+          "source": {
+            "title": "Uranium Energy Corp Form 10-K for the fiscal year ended July 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1334933/000143774926031414/uec20260731_10k.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-09-29",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f10",
+          "text": "Although it has started mining at some projects, Uranium Energy is classed as an exploration stage issuer under the SEC's S-K 1300 rules because it has not established mineral reserves on any of its properties, and it recorded a net loss of $137.31 million in the fiscal year ended July 31, 2026 compared with $87.66 million in the fiscal year ended July 31, 2025.",
+          "source": {
+            "title": "Uranium Energy Corp Form 10-K for the fiscal year ended July 31, 2026",
+            "url": "https://www.sec.gov/Archives/edgar/data/1334933/000143774926031414/uec20260731_10k.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-09-29",
+            "type": "sec_filing"
+          }
+        }
+      ],
+      "verified_by": "AI check: 2 independent agents vs primary sources (owner-delegated)",
+      "verified_at": "2026-12-10",
+      "echo_tags": [
+        "uranium",
+        "in-situ-recovery",
+        "physical-inventory",
+        "customer-concentration",
+        "exploration-stage",
+        "nuclear-fuel"
+      ],
+      "banned_claims": [
+        "Any forecast of uranium prices, of Uranium Energy's production volumes or of when its ramp-up phase will end",
+        "Any claim that Uranium Energy will reach profitability or positive operating cash flow",
+        "Any claim about the outcome, cost, site or licensing of the planned uranium refining and conversion facility (UR&C)",
+        "Any claim about future U.S. Department of Energy, utility or data-centre demand for Uranium Energy's uranium",
+        "The identity of Uranium Energy's unnamed customers, or any history of the company not stated in this 10-K"
+      ],
+      "catalog_subjects": []
+    },
+    {
+      "id": "co-freeport-mcmoran",
+      "kind": "company",
+      "title": "Freeport-McMoRan: a copper miner selling copper at exchange-based prices",
+      "themes": [
+        "the-new-oil"
+      ],
+      "category_fit": [
+        "blueprints"
+      ],
+      "companies": [
+        {
+          "name": "FREEPORT-MCMORAN INC",
+          "cik": "0000831259",
+          "ticker": "FCX"
+        }
+      ],
+      "sic": "1000",
+      "era": "2023-2025",
+      "status": null,
+      "llm_eligible": true,
+      "facts": [
+        {
+          "id": "f1",
+          "text": "Freeport-McMoRan describes itself as an international metals company headquartered in Phoenix, Arizona, with mineral reserves of copper, gold and molybdenum, and states that it is one of the world's largest publicly traded copper producers.",
+          "source": {
+            "title": "Freeport-McMoRan Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/831259/000083125926000012/fcx-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-13",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f2",
+          "text": "Freeport-McMoRan's consolidated revenues were $25,915 million for the year ended December 31, 2025, compared with $25,455 million for 2024 and $22,855 million for 2023.",
+          "source": {
+            "title": "Freeport-McMoRan Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/831259/000083125926000012/fcx-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-13",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f3",
+          "text": "Freeport-McMoRan's consolidated revenues for 2025 primarily came from sales of copper (75%), gold (15%) and molybdenum (8%).",
+          "source": {
+            "title": "Freeport-McMoRan Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/831259/000083125926000012/fcx-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-13",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f4",
+          "text": "Freeport-McMoRan organizes its mining operations into four primary divisions, U.S. copper mines, South America operations, Indonesia operations and Molybdenum mines; its reportable segments are the Cerro Verde copper mine, Indonesia operations and U.S. Rod & Refining, and it also voluntarily discloses the Morenci copper mine and Atlantic Copper as reportable segments.",
+          "source": {
+            "title": "Freeport-McMoRan Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/831259/000083125926000012/fcx-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-13",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f5",
+          "text": "For the year ended December 31, 2025, revenues from unaffiliated customers were $8,618 million for the Indonesia operations segment, $6,850 million for U.S. Rod & Refining, $3,776 million for Cerro Verde, $3,155 million for Atlantic Copper and $303 million for Morenci.",
+          "source": {
+            "title": "Freeport-McMoRan Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/831259/000083125926000012/fcx-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-13",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f6",
+          "text": "Freeport-McMoRan sells copper as concentrate, cathode and continuous cast copper rod; during 2025, 43% of its mined copper was sold in concentrate, 33% as cathode and 24% as rod.",
+          "source": {
+            "title": "Freeport-McMoRan Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/831259/000083125926000012/fcx-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-13",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f7",
+          "text": "Most copper from Freeport-McMoRan's U.S. mines is made into copper rod at its rod plants and sold to wire and cable manufacturers, while cathode is generally sold to rod, brass or tube fabricators; U.S. cathode and rod contract prices are generally based on COMEX monthly average settlement prices for the month of shipment plus a premium.",
+          "source": {
+            "title": "Freeport-McMoRan Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/831259/000083125926000012/fcx-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-13",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f9",
+          "text": "Copper production from three mines, Morenci in the U.S., Cerro Verde in Peru and the Grasberg minerals district in Indonesia, together totaled 70% of Freeport-McMoRan's consolidated copper production in 2025, and Grasberg produced 98% of its consolidated gold production.",
+          "source": {
+            "title": "Freeport-McMoRan Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/831259/000083125926000012/fcx-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-13",
+            "type": "sec_filing"
+          }
+        },
+        {
+          "id": "f10",
+          "text": "Freeport-McMoRan holds a 48.76% share ownership in PT Freeport Indonesia, which operates the Grasberg minerals district, and the remaining 51.24% is held collectively by an Indonesian state-owned enterprise and a second Indonesian company.",
+          "source": {
+            "title": "Freeport-McMoRan Inc. Form 10-K for the fiscal year ended December 31, 2025",
+            "url": "https://www.sec.gov/Archives/edgar/data/831259/000083125926000012/fcx-20251231.htm",
+            "publisher": "U.S. Securities and Exchange Commission (EDGAR)",
+            "date": "2026-02-13",
+            "type": "sec_filing"
+          }
+        }
+      ],
+      "verified_by": "AI check: 2 independent agents vs primary sources (owner-delegated)",
+      "verified_at": "2026-12-10",
+      "echo_tags": [
+        "copper",
+        "mining",
+        "commodity-pricing",
+        "gold",
+        "molybdenum",
+        "indonesia"
+      ],
+      "banned_claims": [
+        "Any forecast of copper, gold or molybdenum prices or demand, including claims that data centers, AI or electrification will raise Freeport-McMoRan's sales.",
+        "Any claim about when or whether the Grasberg Block Cave mine will return to full production after the September 2025 mud rush incident.",
+        "Any claim about the outcome of PTFI's application to extend its Indonesian mining rights beyond 2041, or about future ownership levels in PTFI.",
+        "Any production target or expansion figure (for example the 2026 leaching target) presented as an achieved result.",
+        "Any history of the company or of copper prices not stated in this 10-K.",
+        "Any account of the cause of, or responsibility for, the September 2025 mud rush incident",
+        "Any forecast of the gap between COMEX and LME copper prices or of tariff effects"
+      ],
+      "catalog_subjects": []
     }
   ]
 }

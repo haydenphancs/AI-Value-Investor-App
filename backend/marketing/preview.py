@@ -385,6 +385,11 @@ def main(argv: list) -> int:
                 list(plan.content_lines), plan.end_voice, voice=voice.DEFAULT_VOICE, speed=1.0, workdir=out,
                 heartbeat=None, max_seconds=voice.video_budget_seconds() + voice.DISCLAIMER_CARD_SECONDS,
                 runner=voice.run_child)
+        if plan.build_up:
+            narration = voice.pace_build_up(narration, content_lines=len(plan.content_lines),
+                                            spoke_store_line=spoke_end,
+                                            max_seconds=voice.video_budget_seconds() + voice.DISCLAIMER_CARD_SECONDS,
+                                            out_dir=out / "paced")
         # 2026-12-05: the voiced stage's own shaping (`voice.voice_shape`: the lead trimmed under `entrance`, the peak
         # raised under `sfx`) — so what the preview plays is what the worker would upload
         narration = voice.shape_narration(narration, voice.voice_shape(cards.video_features(script)))

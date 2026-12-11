@@ -1292,7 +1292,7 @@ def test_a_list_cover_validates_and_allows_exactly_its_strings_in_draw_order():
 
 
 @pytest.mark.parametrize("mutate, code", [
-    (lambda c: c["list"].__setitem__("rows", c["list"]["rows"] * 3), "bad_count"),          # six rows on a cover
+    (lambda c: c["list"].__setitem__("rows", c["list"]["rows"] * 4), "bad_count"),          # eight rows (news-v30: 6)
     (lambda c: c["list"].__setitem__("rows", []), "bad_count"),
     (lambda c: c["list"].__setitem__("note", "Quarter ended"), "unknown_key"),
     (lambda c: c["list"].__setitem__("columns", ["Estimate", "Reported", "Surprise"]), "missing_key"),  # no tables
@@ -1301,7 +1301,7 @@ def test_a_list_cover_validates_and_allows_exactly_its_strings_in_draw_order():
     (lambda c: c["list"]["rows"][0].__setitem__("cells", ["a", "b", "c", "d"]), "bad_count"),
     (lambda c: c["list"].__setitem__("more", "line\nbreak"), "bad_string"),
     (lambda c: c.__setitem__("list", ["not", "an", "object"]), "not_an_object"),
-], ids=["six_rows", "no_rows", "unknown_key", "columns_without_tables", "unknown_logo", "long_chip", "four_cells",
+], ids=["eight_rows", "no_rows", "unknown_key", "columns_without_tables", "unknown_logo", "long_chip", "four_cells",
         "two_lines",
         "not_an_object"])
 def test_a_malformed_list_cover_is_refused(mutate, code):
@@ -1687,22 +1687,29 @@ def _bu_block(n=3):
 def test_news_v26_build_up_max_rows_is_the_covers_row_count():
     from app.services.marketing import company_news_rules as R
 
-    assert tos.BUILD_UP_MAX_ROWS == R.THIRTEEN_F_COVER_ROWS == 3
+    from app.services.marketing import news_templates as T
+
+    # news-v30 (owner 2026-12-10, "13F can do 5"): a safe_zone_v1 holder's cover and build-up hold five (an older
+    # holder's cover keeps R.THIRTEEN_F_COVER_ROWS, three, and its read-back carries no build-up)
+    assert tos.BUILD_UP_MAX_ROWS == T.F13_COVER_ROWS_V30 == 5 and R.THIRTEEN_F_COVER_ROWS == 3
     assert tos.BUILD_UP_MAX_LINES == tos.BUILD_UP_MAX_ROWS + 1
     assert tos.BUILD_UP_BLOCK_KEYS == ("hook", "video_script", "rows")
 
 
 def test_news_v29_the_roster_row_caps_are_the_rules_whole_lists():
     """news-v29 (owner 2026-12-08): each list build-up series reveals at most its cover's whole list — the 13F its
-    three, Congress Count its two-three companies, a Form 4 list its 3-5 (the cover draws EVERY row)."""
-    from app.schemas.marketing import BUILD_UP_LIST_SERIES, BUILD_UP_ROSTER_SERIES
+    five, Congress Count its two-five companies (news-v30, 2026-12-10), a Form 4 list its 3-5 (the cover draws EVERY
+    row)."""
+    from app.schemas.marketing import BUILD_UP_LIST_SERIES, BUILD_UP_ROSTER_SERIES, BUILD_UP_THEME_SERIES
     from app.services.marketing import company_news_rules as R
     from app.services.marketing import news_templates as T
 
     caps = tos.BUILD_UP_MAX_ROWS_BY_SERIES
-    assert set(caps) == set(BUILD_UP_LIST_SERIES) | set(BUILD_UP_ROSTER_SERIES)
-    assert caps["thirteen_f"] == caps["thirteen_f_spotlight"] == tos.BUILD_UP_MAX_ROWS == R.THIRTEEN_F_COVER_ROWS
-    assert caps["congress_count"] == R.CONGRESS_MONTH_COMPANIES[1] == 3
+    # 2026-12-10: and the theme ("show each card step by step"), its cover's six
+    assert set(caps) == set(BUILD_UP_LIST_SERIES) | set(BUILD_UP_ROSTER_SERIES) | set(BUILD_UP_THEME_SERIES)
+    assert caps["theme_explainer"] == tos.MAX_THEME_COVER_ROWS == 6
+    assert caps["thirteen_f"] == caps["thirteen_f_spotlight"] == tos.BUILD_UP_MAX_ROWS == T.F13_COVER_ROWS_V30
+    assert caps["congress_count"] == R.CONGRESS_MONTH_COMPANIES[1] == 5          # news-v30: "similar with congress too"
     for series in ("ceo_buys", "insider_buys", "insider_spotlight"):
         assert caps[series] == R.INSIDER_MAX_ROWS == T.INS_COVER_ROWS == tos.MAX_OPENING_ROWS == 5
     assert min(R.INSIDER_MIN_ROWS, R.CONGRESS_MONTH_COMPANIES[0]) >= 2     # the list rule's floor of two rows
@@ -1710,8 +1717,9 @@ def test_news_v29_the_roster_row_caps_are_the_rules_whole_lists():
 
 @pytest.mark.parametrize("series, n, ok", [
     ("ceo_buys", 5, True), ("insider_buys", 4, True), ("insider_spotlight", 3, True), ("ceo_buys", 6, False),
-    ("congress_count", 2, True), ("congress_count", 3, True), ("congress_count", 4, False),
-    ("thirteen_f", 3, True), ("thirteen_f", 4, False), ("thirteen_f_spotlight", 5, False), ("earnings", 3, False),
+    ("congress_count", 2, True), ("congress_count", 5, True), ("congress_count", 6, False),
+    ("thirteen_f", 3, True), ("thirteen_f", 5, True), ("thirteen_f", 6, False), ("thirteen_f_spotlight", 6, False),
+    ("earnings", 3, False),
 ])
 def test_news_v29_the_dispatch_caps_each_series_list(series, n, ok):
     problem = tos.build_up_problem_for(series, _bu_block(n), _bu_card(n), None)
@@ -1756,7 +1764,7 @@ def _bu_with(block, **kw):
     (_bu_with(_bu_block(), video_script=[]), _bu_card(), "video_script"),
     (_bu_with(_bu_block(), video_script="Qualcomm: a new holding."), _bu_card(), "video_script"),
     (_bu_with(_bu_block(), video_script=["ok line here.", "  padded  ", "x."]), _bu_card(), "video_script[1]"),
-    (_bu_with(_bu_block(), video_script=["a."] * 5, rows=[1, 2, 3, 3, 3]), _bu_card(), "video_script"),
+    (_bu_with(_bu_block(), video_script=["a."] * 7, rows=[1, 2, 3, 3, 3, 3, 3]), _bu_card(), "video_script"),
     (_bu_block(), {k: v for k, v in _bu_card().items() if k != "list"}, "no list"),     # an older holder's card
     (_bu_block(), None, "no list"),
     (_bu_block(1), _bu_card(1), "no list"),                                             # one row: never a build-up

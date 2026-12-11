@@ -113,6 +113,7 @@ from app.schemas.marketing import (
     THREADS_VIDEO_CAPTION_MAX_BYTES,
     BUILD_UP_BARS_SERIES,
     BUILD_UP_ROSTER_SERIES,
+    BUILD_UP_THEME_SERIES,
     BUILD_UP_SERIES,
     END_CARD_KEY,
     VIDEO_DOWNLOAD_CTA,
@@ -131,6 +132,7 @@ from app.schemas.marketing import (
     VIDEO_POSTS_KEY,
     WORKER_CAPABILITY_BUILD_UP_BARS,
     WORKER_CAPABILITY_BUILD_UP_LISTS,
+    WORKER_CAPABILITY_SAFE_ZONE,
     WORKER_CAPABILITY_LAYOUT_FEATURE,
     WORKER_CAPABILITY_LAYOUTS_2B,
     WORKER_CAPABILITY_LOOK_V23,
@@ -147,6 +149,7 @@ from app.schemas.marketing import (
     VIDEO_V4_FEATURES,
     VIDEO_V5_FEATURES,
     VIDEO_V6_FEATURES,
+    VIDEO_SAFE_ZONE_FEATURES,
     SERIES_BADGES,
     WORKER_LAYOUTS_2B,
     WORKER_LAYOUTS_FEATURE,
@@ -723,11 +726,25 @@ def worker_script(output: Dict[str, Any], *, run_id: Optional[str] = None,
         script["image_spec"] = _without_look_chips(script.get("image_spec"), run_id)
         script["opening_card"] = _without_figure_label(
             _without_list_cover(_without_costs_cover(script.get("opening_card"), run_id), run_id), run_id)
+    if _rows30_unheld(output, capabilities):
+        # news-v30: an older worker re-claiming a run a safe_zone_v1 worker built cannot draw its longer list cover
+        # (the theme's 6, a 13F's 5, a Congress Count's 4-5) — today's opening card, never a cover it would refuse
+        if isinstance(script.get("opening_card"), dict) and "list" in script["opening_card"]:
+            logger.warning("marketing script run_id=%s: the run's holder did not declare %s — its news-v30 list "
+                           "cover is sent without the list (today's opening card)", run_id,
+                           WORKER_CAPABILITY_SAFE_ZONE)
+            script["opening_card"] = {k: v for k, v in script["opening_card"].items() if k != "list"}
     if capabilities is not None and WORKER_CAPABILITY_THEME_ANGLES not in capabilities:
         script["image_spec"], script["opening_card"] = _without_theme_angles(
             script.get("image_spec"), script.get("opening_card"), output.get("series"), run_id)
     script.update(worker_video_fields(output, script, run_id=run_id, capabilities=capabilities))
     return script
+
+
+def _rows30_unheld(output: Mapping[str, Any], capabilities: Optional[Collection[str]]) -> bool:
+    """A news-v30 output (frozen COVER_ROWS_V30_KEY) read back for a known holder without WORKER_CAPABILITY_SAFE_ZONE."""
+    return (output.get(news_templates.COVER_ROWS_V30_KEY) is True and capabilities is not None
+            and WORKER_CAPABILITY_SAFE_ZONE not in capabilities)
 
 
 #: The most rows an older worker's `rows` walker takes in one section (news-v22's cards.MAX_SECTION_ROWS; news-v23's
@@ -928,6 +945,14 @@ def worker_video_fields(output: Dict[str, Any], sent: Mapping[str, Any], *,
                            "without %s (an older worker re-claimed a run a newer one froze)", run_id,
                            WORKER_CAPABILITY_VIDEO_V6, ",".join(stripped))
             features = [f for f in features if f not in VIDEO_V6_FEATURES]
+    # 2026-12-10: the walker — only a safe_zone_v1 holder knows it (same reason)
+    if capabilities is not None and WORKER_CAPABILITY_SAFE_ZONE not in capabilities:
+        stripped = [f for f in features if f in VIDEO_SAFE_ZONE_FEATURES]
+        if stripped:
+            logger.warning("marketing script run_id=%s: the run's holder did not declare %s — its read-back is sent "
+                           "without %s (an older worker re-claimed a run a newer one froze)", run_id,
+                           WORKER_CAPABILITY_SAFE_ZONE, ",".join(stripped))
+            features = [f for f in features if f not in VIDEO_SAFE_ZONE_FEATURES]
     series_badge: Optional[Dict[str, str]] = None
     if VIDEO_FEATURE_SERIES_BADGE in features:
         series_badge = series_badge_block(output, run_id)
@@ -961,6 +986,18 @@ def worker_video_fields(output: Dict[str, Any], sent: Mapping[str, Any], *,
         # build up: it gets today's video
         logger.warning("marketing script run_id=%s: the run's holder did not declare %s — its Money Map read-back is "
                        "sent without build_up (today's video)", run_id, WORKER_CAPABILITY_BUILD_UP_BARS)
+        features.remove(VIDEO_FEATURE_BUILD_UP)
+    if VIDEO_FEATURE_BUILD_UP in features and _rows30_unheld(output, capabilities):
+        # news-v30: the build-up reveals the news-v30 cover's rows (up to five) — an older worker gets today's video
+        logger.warning("marketing script run_id=%s: the run's holder did not declare %s — its news-v30 read-back is "
+                       "sent without build_up (today's video)", run_id, WORKER_CAPABILITY_SAFE_ZONE)
+        features.remove(VIDEO_FEATURE_BUILD_UP)
+    if (VIDEO_FEATURE_BUILD_UP in features and output.get("series") in BUILD_UP_THEME_SERIES
+            and capabilities is not None and WORKER_CAPABILITY_SAFE_ZONE not in capabilities):
+        # news-v30: a theme build-up is drawn only by the news-v30 worker (safe_zone_v1) — an older worker refuses the
+        # series ("never builds up") and its theme cover records no row marks
+        logger.warning("marketing script run_id=%s: the run's holder did not declare %s — its theme read-back is sent "
+                       "without build_up (today's video)", run_id, WORKER_CAPABILITY_SAFE_ZONE)
         features.remove(VIDEO_FEATURE_BUILD_UP)
     if (VIDEO_FEATURE_BUILD_UP in features and output.get("series") in BUILD_UP_ROSTER_SERIES
             and capabilities is not None and WORKER_CAPABILITY_BUILD_UP_LISTS not in capabilities):
@@ -1535,6 +1572,16 @@ def freeze_video_features(output: Dict[str, Any], *, switch: Iterable[str], hold
             # news-v29: the roster build-up has its own switch (off: today's Form 4 / Congress video, byte for byte)
             logger.info("marketing script run_id=%s: MARKETING_VIDEO_FEATURES lists build_up — a %s video builds up "
                         "only while MARKETING_BUILD_UP_ROSTER_ENABLED is on (today's video)", run_id, str(series)[:40])
+            features.remove(VIDEO_FEATURE_BUILD_UP)
+        elif series in BUILD_UP_THEME_SERIES and settings.MARKETING_BUILD_UP_THEME_ENABLED is not True:
+            # news-v30 (owner 2026-12-10): the theme build-up has its own switch (off: today's theme video)
+            logger.info("marketing script run_id=%s: MARKETING_VIDEO_FEATURES lists build_up — a theme video builds up "
+                        "only while MARKETING_BUILD_UP_THEME_ENABLED is on (today's video)", run_id)
+            features.remove(VIDEO_FEATURE_BUILD_UP)
+        elif series in BUILD_UP_THEME_SERIES and build_up_block(output) is None:
+            # a theme TABLE angle (figures / ledger / tally) composes no block: an INFO, never a daily WARNING
+            logger.info("marketing script run_id=%s: MARKETING_VIDEO_FEATURES lists build_up — this theme angle has no "
+                        "build-up block (its table is today's video)", run_id)
             features.remove(VIDEO_FEATURE_BUILD_UP)
         elif build_up_block(output) is None:
             logger.warning("marketing script run_id=%s: MARKETING_VIDEO_FEATURES lists build_up, but the %s output "
@@ -3206,11 +3253,31 @@ class MarketingScriptService:
                             "ET days (rule b); the other companies stay", series, run_id, ",".join(lead_dropped),
                             CROSS_LANE_COMPANY_DAYS)
                 rec = lead_free
+            # news-v30 (owner 2026-12-10): the bigger video covers and a Congress Count of up to five companies only
+            # for a worker that draws them (WORKER_CAPABILITY_SAFE_ZONE); any other holder gets today's — its Congress
+            # Count keeps the first CONGRESS_MONTH_COMPANIES_PRE_V30 (the most members first), before the fact sheet and
+            # the ledger key, so both name only the companies the post draws
+            rows30 = WORKER_CAPABILITY_SAFE_ZONE in run_worker_capabilities(run)
+            if (not rows30 and isinstance(rec, news_rules.CongressMonth)
+                    and len(rec.counts) > news_rules.CONGRESS_MONTH_COMPANIES_PRE_V30):
+                logger.warning("marketing series %s run_id=%s: %d companies qualify but the worker holding the run did "
+                               "not declare %r — the first %d only (deploy the news-v30 marketing worker)", series,
+                               run_id, len(rec.counts), WORKER_CAPABILITY_SAFE_ZONE,
+                               news_rules.CONGRESS_MONTH_COMPANIES_PRE_V30)
+                rec = dataclasses.replace(rec, counts=rec.counts[:news_rules.CONGRESS_MONTH_COMPANIES_PRE_V30])
+            if rows30 and isinstance(rec, news_rules.CongressMonth):
+                # news-v30 review: four or five only while every name fits the cover (`congress_v30_companies`)
+                keep = news_templates.congress_v30_companies(rec.counts)
+                if len(rec.counts) > keep:
+                    logger.info("marketing series %s run_id=%s: %d companies qualify; their names fit a cover of %d — "
+                                "the first %d", series, run_id, len(rec.counts), keep, keep)
+                    rec = dataclasses.replace(rec, counts=rec.counts[:keep])
             sheet = news_rules.fact_sheet(rec, rejections=rejections, selection=selection_block)
             sheet = json.loads(json.dumps(sheet, allow_nan=False))
             ref = news_rules.ledger_key(rec)
             out = news_templates.compose(rec, run_date=run_date, store_state=store_state, allow_x_url=allow_x_url,
                                          first_line_prefix=first_line_prefix, picture_outlets=picture_outlets,
+                                         cover_rows_v30=rows30,
                                          **({"mm_anim": mm_anim} if mm_anim is not None else {}))
         except asyncio.CancelledError:
             raise
@@ -4380,7 +4447,15 @@ class MarketingScriptService:
         stored.pop(END_CARD_KEY, None)
         if VIDEO_FEATURE_SHORT_END in features:
             try:
-                stored[END_CARD_KEY] = post_copy.end_card(run_date, stored.get("store_state"))
+                # 2026-12-10 (owner: "do B for the last spoken line"): the weekly A/B of the spoken last line, read
+                # NOW (exact True only; off = today's line)
+                ab = settings.MARKETING_END_LINE_AB is True
+                stored[END_CARD_KEY] = post_copy.end_card(run_date, stored.get("store_state"),
+                                                          series_badge_id(stored), soft=ab)
+                if ab:
+                    logger.info("marketing script: last line arm %s run_id=%s series=%s voice=%r",
+                                post_copy.end_card_arm(run_date), run_id, series_badge_id(stored),
+                                stored[END_CARD_KEY]["voice"])
             except Exception as e:  # noqa: BLE001 — an end card must never cost a paid, accepted package
                 logger.error("marketing script: could not write the end card run_id=%s generation=%s (%s: %s) — "
                              "short_end left out (today's disclaimer card)", run_id, gen_id, type(e).__name__, e,
@@ -4492,6 +4567,14 @@ class MarketingScriptService:
                            "(deploy the video_v6 marketing worker)", ",".join(v6), run_id,
                            str(run.get("worker_version") or "")[:64], WORKER_CAPABILITY_VIDEO_V6)
             can = tuple(f for f in can if f not in VIDEO_V6_FEATURES)
+        walk = [f for f in can if f in VIDEO_SAFE_ZONE_FEATURES]
+        if walk and WORKER_CAPABILITY_SAFE_ZONE not in declared:
+            # 2026-12-10: the walker is drawn only by a worker that declared safe_zone_v1 (the news-v30 worker)
+            logger.warning("marketing script: MARKETING_VIDEO_FEATURES lists %s, but the worker holding run_id=%s "
+                           "(worker_version=%r) did not declare %r on its claim — none of them this run (deploy the "
+                           "news-v30 marketing worker)", ",".join(walk), run_id,
+                           str(run.get("worker_version") or "")[:64], WORKER_CAPABILITY_SAFE_ZONE)
+            can = tuple(f for f in can if f not in VIDEO_SAFE_ZONE_FEATURES)
         if VIDEO_FEATURE_BUILD_UP in can:
             missing = [c for c in (WORKER_CAPABILITY_NEWS_TEMPLATES, WORKER_CAPABILITY_LOOK_V23) if c not in declared]
             if missing:
@@ -4506,6 +4589,13 @@ class MarketingScriptService:
                            "cannot draw the Money Map's panels as build-up frames; no build-up this run, today's video "
                            "(deploy the build_up_bars marketing worker)", run_id,
                            str(run.get("worker_version") or "")[:64], WORKER_CAPABILITY_BUILD_UP_BARS)
+            can = tuple(f for f in can if f != VIDEO_FEATURE_BUILD_UP)
+        if (VIDEO_FEATURE_BUILD_UP in can and series in BUILD_UP_THEME_SERIES
+                and WORKER_CAPABILITY_SAFE_ZONE not in declared):
+            logger.warning("marketing script: the worker holding run_id=%s (worker_version=%r) did not declare %r — it "
+                           "cannot draw the theme list as build-up frames; no build-up this run, today's video (deploy "
+                           "the news-v30 marketing worker)", run_id, str(run.get("worker_version") or "")[:64],
+                           WORKER_CAPABILITY_SAFE_ZONE)
             can = tuple(f for f in can if f != VIDEO_FEATURE_BUILD_UP)
         if (VIDEO_FEATURE_BUILD_UP in can and series in BUILD_UP_ROSTER_SERIES
                 and WORKER_CAPABILITY_BUILD_UP_LISTS not in declared):

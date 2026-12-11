@@ -49,8 +49,12 @@ FONT_SIZE = 96
 #: file by `font_em_ratio`; this is the fallback when fontTools cannot read it).
 _INTER_EM_RATIO = 2048 / (1984 + 494)
 OUTLINE = 6
-SAFE_WIDTH = 920                      # px at PlayRes: 80 px margins each side
-POS = (540, 1240)                     # \an5 anchor: centre, a little below the middle
+#: news-v30 (owner 2026-12-10, "Clear what covers it"): the captions sit in the content column x 80-880, left of the
+#: platforms' right-hand button rail (measured on Facebook Reels: x ≥ ~900 from y ≈ 1190 down), and lower, so the
+#: cards keep about their old height under the brand row that moved below the platforms' top icons.
+SAFE_X = (80, 880)
+SAFE_WIDTH = SAFE_X[1] - SAFE_X[0]    # 800 px at PlayRes
+POS = ((SAFE_X[0] + SAFE_X[1]) // 2, 1360)   # \an5 anchor: the column's centre (480), below the cards
 MIN_PHRASE_WORDS, MAX_PHRASE_WORDS = 2, 5
 MIN_EVENT_SECONDS = 0.12
 #: How long a phrase lingers after its last word when nothing follows at once.
@@ -321,7 +325,7 @@ def build_ass(words: Sequence[Dict], measure: Callable[[str], float] = _heuristi
         "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
         f"Style: Caption,{FONT_NAME},{FONT_SIZE},{WHITE},{WHITE},{OUTLINE_COLOUR},{SHADOW_COLOUR},"
-        f"-1,0,0,0,100,100,0,0,1,{OUTLINE},0,5,80,80,0,1",
+        f"-1,0,0,0,100,100,0,0,1,{OUTLINE},0,5,{SAFE_X[0]},{PLAY_RES[0] - SAFE_X[1]},0,1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -352,8 +356,9 @@ def timeline_bounds(words: Sequence[Dict]) -> Tuple[float, float]:
 # A chunk wider than ANIM_SAFE_WIDTH / ANIM_MIN_SCALE is never formed — except ONE word, which has no other way to be
 # shown: it is shrunk like a long word in `events` (floor 40 %).
 
-#: The animated layout's caption box: x 160-920 (760 px), its centre the wide box's (POS[0] = 540).
-ANIM_CAPTION_X = (160, 920)
+#: The animated layout's caption box: 760 px centred on the wide box's centre (POS[0]): x 100-860 since news-v30 (the
+#: column moved left of the platforms' button rail; was 160-920 about 540).
+ANIM_CAPTION_X = (POS[0] - 380, POS[0] + 380)
 ANIM_SAFE_WIDTH = ANIM_CAPTION_X[1] - ANIM_CAPTION_X[0]
 #: The narrowest a chunk is squeezed (`\fscx`) rather than strand a word (measured minimum on the mock: 0.809).
 ANIM_MIN_SCALE = 0.80
@@ -473,9 +478,11 @@ def events_anim(words: Sequence[Dict], measure: Callable[[str], float] = _heuris
     return evs
 
 
-def _ass_text(evs: Sequence[Event], margin_lr: int) -> str:
-    """An .ass file over `evs` with the Caption style's side margins `margin_lr` (the text is placed by `\\pos`, so
-    the margins only document the box). `_ass_text(evs, 80)` is `build_ass`'s file, byte for byte (tested)."""
+def _ass_text(evs: Sequence[Event], margin_lr: int, margin_r: Optional[int] = None) -> str:
+    """An .ass file over `evs` with the Caption style's side margins `margin_lr` (left; and right unless `margin_r`)
+    — the text is placed by `\\pos`, so the margins only document the box. `_ass_text(evs, 80, 200)` (news-v30: the
+    SAFE_X box) is `build_ass`'s file, byte for byte (tested)."""
+    right = margin_lr if margin_r is None else margin_r
     header = "\n".join([
         "[Script Info]",
         "ScriptType: v4.00+",
@@ -490,7 +497,7 @@ def _ass_text(evs: Sequence[Event], margin_lr: int) -> str:
         "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
         f"Style: Caption,{FONT_NAME},{FONT_SIZE},{WHITE},{WHITE},{OUTLINE_COLOUR},{SHADOW_COLOUR},"
-        f"-1,0,0,0,100,100,0,0,1,{OUTLINE},0,5,{margin_lr},{margin_lr},0,1",
+        f"-1,0,0,0,100,100,0,0,1,{OUTLINE},0,5,{margin_lr},{right},0,1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -500,5 +507,6 @@ def _ass_text(evs: Sequence[Event], margin_lr: int) -> str:
 
 
 def build_ass_anim(words: Sequence[Dict], measure: Callable[[str], float] = _heuristic_width) -> str:
-    """The animated Money Map's .ass file: `events_anim` in the 160-920 box (side margins ANIM_CAPTION_X[0])."""
-    return _ass_text(events_anim(words, measure), ANIM_CAPTION_X[0])
+    """The animated Money Map's .ass file: `events_anim` in the ANIM_CAPTION_X box (news-v30: x 100-860, centred on the
+    content column — its side margins name that box)."""
+    return _ass_text(events_anim(words, measure), ANIM_CAPTION_X[0], PLAY_RES[0] - ANIM_CAPTION_X[1])

@@ -92,8 +92,8 @@ def _pure_page(im: Image.Image, box: Tuple[int, int, int, int]) -> bool:
     return ImageChops.difference(im.crop(box), base.crop(box)).getbbox() is None
 
 
-#: The brand row's top (140 px from the top: cover_13f_berkshire.jpg) and the safe bottom (nothing in the last
-#: 420 px of the card).
+#: The brand row's top (news-v30: 270 px from the top, below the platforms' back / search icons — was 140,
+#: cover_13f_berkshire.jpg) and the safe bottom (nothing under the platforms' account row).
 BRAND_TOP = look.VIDEO_FRAME.brand[1]
 SAFE_BOTTOM = look.VIDEO_SAFE_BOTTOM
 _OUTSIDE_ZONE = {
@@ -102,7 +102,12 @@ _OUTSIDE_ZONE = {
     "caption band": (0, cards.CAPTION_BAND_Y[0], cards.WIDTH, cards.CAPTION_BAND_Y[1]),
     "the safe bottom": (0, SAFE_BOTTOM, cards.WIDTH, cards.HEIGHT),
     "left margin": (0, BRAND_TOP, cards.SAFE_X[0], SAFE_BOTTOM),
-    "right margin": (cards.SAFE_X[1], BRAND_TOP, cards.WIDTH, SAFE_BOTTOM),
+    # news-v30 (owner 2026-12-10, "we should avoid these area"): above the platforms' button rail (y < cards.RAIL[1])
+    # the brand row, a header plate and a headline beside it may reach VIDEO_FRAME.right (992); from the rail's top
+    # down everything stays inside the 80-880 column
+    "right of the header edge": (look.VIDEO_FRAME.right, BRAND_TOP, cards.WIDTH, cards.RAIL[1]),
+    "right margin": (cards.SAFE_X[1], cards.RAIL[1], cards.WIDTH, SAFE_BOTTOM),
+    "the platforms' button rail": (cards.RAIL[0], cards.RAIL[1], cards.WIDTH, cards.HEIGHT),
 }
 
 
@@ -219,12 +224,13 @@ def test_the_video_features_mirror_the_server():
     # 2026-12-05 (owner: "series names and badges: yes"): series_badge (both kinds) appended
     # 2026-12-06 (owner: "Yes, as recommended"): mm_animated (templates only — a Money Map video) appended
     assert cards.VIDEO_FEATURES == sch.VIDEO_FEATURES == ("hook_card", "data_card", "push_in", "build_up", "short_end",
-                                                          "entrance", "sfx", "series_badge", "mm_animated")
+                                                          "entrance", "sfx", "series_badge", "mm_animated",
+                                                          "walker")
     assert cards.LESSON_VIDEO_FEATURES == sch.LESSON_VIDEO_FEATURES == ("hook_card", "push_in", "short_end",
-                                                                        "entrance", "sfx", "series_badge")
+                                                                        "entrance", "sfx", "series_badge", "walker")
     assert cards.TEMPLATE_VIDEO_FEATURES == sch.TEMPLATE_VIDEO_FEATURES == ("data_card", "push_in", "build_up",
                                                                             "short_end", "entrance", "sfx",
-                                                                            "series_badge", "mm_animated")
+                                                                            "series_badge", "mm_animated", "walker")
     assert (cards.VIDEO_FEATURE_HOOK_CARD, cards.VIDEO_FEATURE_DATA_CARD, cards.VIDEO_FEATURE_PUSH_IN,
             cards.VIDEO_FEATURE_BUILD_UP, cards.VIDEO_FEATURE_SHORT_END, cards.VIDEO_FEATURE_ENTRANCE,
             cards.VIDEO_FEATURE_SFX, cards.VIDEO_FEATURE_SERIES_BADGE, cards.VIDEO_FEATURE_MM_ANIMATED) == (
@@ -239,7 +245,7 @@ def test_the_video_features_mirror_the_server():
     assert {"video_features", "end_card_cta", "build_up", "end_card",
             "series_badge", "mm_anim"} <= set(sch.WorkerScript.model_fields)
     assert cards.KINDS == ("brand", "text", "stat", "disclaimer", "opening", "hook", "data", "frame", "end")
-    assert cards.HOOK_CARD_KINDS == ("opening", "hook") and cards.CARD_RENDER_VERSION == "cards/v10"
+    assert cards.HOOK_CARD_KINDS == ("opening", "hook") and cards.CARD_RENDER_VERSION == "cards/v11"
 
 
 def test_the_mm_anim_app_scene_constants_are_pinned():
@@ -269,9 +275,12 @@ def test_the_brand_row_and_lesson_mirrors_are_the_servers():
 
 def test_geometry_constants():
     assert (cards.WIDTH, cards.HEIGHT) == (1080, 1920) == captions.PLAY_RES
-    assert cards.TEXT_ZONE_Y == (160, 1120)
-    assert cards.SAFE_X == (80, 1000) and cards.SAFE_X[1] - cards.SAFE_X[0] == captions.SAFE_WIDTH
-    assert cards.CAPTION_BAND_Y == (1170, 1310)
+    # news-v30 (owner 2026-12-10): clear of the platforms' top icons (TOP_CLEAR) and right-hand button rail (RAIL)
+    assert cards.TOP_CLEAR == 270 and cards.RAIL == (900, 900, 1080, 1920)
+    assert cards.TEXT_ZONE_Y == (300, 1250) and cards.TEXT_ZONE_Y[0] > cards.TOP_CLEAR
+    assert cards.SAFE_X == (80, 880) and cards.SAFE_X[1] - cards.SAFE_X[0] == captions.SAFE_WIDTH
+    assert cards.SAFE_X[1] <= cards.RAIL[0]
+    assert cards.CAPTION_BAND_Y == (1290, 1430)
     # the whole point: card text can never reach the captions
     assert cards.TEXT_ZONE_Y[1] < cards.CAPTION_BAND_Y[0]
     # the band covers the caption line's box as libass sizes it (Fontsize = win ascent+descent),
@@ -611,7 +620,21 @@ def _assert_all_words_in_order(layout: cards.CardLayout, spec: cards.CardSpec) -
 #: the brand row (the tile, "Caydex", the kicker pill) above it, the short footer under the caption band, nothing in
 #: the safe bottom.
 CONTENT = look.VIDEO_FRAME.area
-CHROME = (cards.SAFE_X[0], BRAND_TOP - 10, cards.SAFE_X[1], SAFE_BOTTOM)
+
+
+def _in_content(box) -> bool:
+    """Inside the content zone — or, news-v30 (owner 2026-12-10), a header plate / headline above the platforms'
+    button rail (its bottom above cards.RAIL[1]) reaching the header edge VIDEO_FRAME.right (992)."""
+    if cards._within(box, CONTENT):
+        return True
+    return box[3] <= cards.RAIL[1] and cards._within(box, (CONTENT[0], CONTENT[1], look.VIDEO_FRAME.right, CONTENT[3]))
+#: news-v30: the brand row reaches VIDEO_FRAME.right (above the platforms' button rail); the footer stays in SAFE_X.
+CHROME = (cards.SAFE_X[0], BRAND_TOP - 10, look.VIDEO_FRAME.right, SAFE_BOTTOM)
+
+
+def _off_the_rail(box) -> bool:
+    """news-v30 (owner 2026-12-10): nothing under the platforms' right-hand buttons (cards.RAIL)."""
+    return not cards._overlap(tuple(box), cards.RAIL)
 
 
 def _chrome_fields(layout) -> set:
@@ -629,16 +652,17 @@ def _assert_ink_inside(layout: cards.CardLayout) -> None:
     chrome = _chrome_fields(layout)
     for ln in layout.lines:
         if ln.field in chrome:
-            assert cards._within(ln.ink, CHROME), (ln.field, ln.text, ln.ink)
+            assert cards._within(ln.ink, CHROME) and _off_the_rail(ln.ink), (ln.field, ln.text, ln.ink)
             if ln.field == "footer":
                 assert ln.ink[1] >= cards.CAPTION_BAND_Y[1], (ln.text, ln.ink)
+                assert cards._within(ln.ink, (cards.SAFE_X[0], 0, cards.SAFE_X[1], cards.HEIGHT)), (ln.text, ln.ink)
             else:
                 assert ln.ink[3] <= CONTENT[1], (ln.field, ln.ink)
         elif ln.field != "art_label":
-            assert cards._within(ln.ink, CONTENT), (ln.field, ln.text, ln.ink)
+            assert _in_content(ln.ink), (ln.field, ln.text, ln.ink)
     for b in (getattr(layout, "logo", None), *(t[0] for t in layout.tiles)):
         if b:
-            assert cards._within(b, CONTENT), b
+            assert _in_content(b), b
     for r in getattr(layout, "rects", ()):
         assert cards._within(r.box, (CHROME[0], CHROME[1], CHROME[2], CONTENT[3])), r
 
@@ -1152,7 +1176,7 @@ def test_the_post_image_constants_mirror_the_server():
     # v4: Batch 2; v5 (2026-11-15): the `feature` image + the art (C); v6 (news-v23, 2026-11-19): the approved look
     # on every card and picture; v7 (news-v26, 2026-11-28): the build-up's frame cards and the short end card; v9
     # (2026-12-05): the series badge
-    assert cards.CARD_RENDER_VERSION == "cards/v10"
+    assert cards.CARD_RENDER_VERSION == "cards/v11"
 
 
 def test_image_for_script_reads_the_worker_script_verbatim():
@@ -1555,7 +1579,7 @@ def _red_logo(path: Path) -> str:
 
 
 def test_the_opening_kind_and_the_template_mirrors():
-    assert "opening" in cards.KINDS and cards.CARD_RENDER_VERSION == "cards/v10"
+    assert "opening" in cards.KINDS and cards.CARD_RENDER_VERSION == "cards/v11"
     assert cards.LAYOUTS == tos.LAYOUTS and cards.OPENING_KEYS == tos.OPENING_KEYS
     assert cards.MAX_OPENING_LOGOS == tos.MAX_OPENING_LOGOS == 2
     assert cards.TEMPLATE_AUTHORSHIP == sch.TEMPLATE_AUTHORSHIP and cards.VIDEO_LAYOUT_PER_LINE == sch.VIDEO_LAYOUT_PER_LINE
@@ -1609,7 +1633,7 @@ def test_the_opening_card_draws_exactly_its_strings_and_the_server_allows_them(r
     assert len(layout.tiles) == 1 and layout.tiles[0][1].key == "GME"
     _assert_ink_inside(layout)
     for box, _art in layout.tiles:
-        assert cards._within(box, CONTENT)
+        assert _in_content(box)
     data = cards.render_card(spec, font_path=FONT, layout_engine="basic")
     im = _assert_nothing_outside_the_zone(data, "opening")
     # the logo (pure red) is drawn on its plate, unaltered — and nowhere else is red
@@ -1769,10 +1793,11 @@ def test_a_lesson_script_keeps_the_drop_1_card_set_whatever_logos_it_is_given(tm
 #: Pillow 12.0.0, the basic layout engine) — re-pinned when the look changed every pixel (they were drop 1's).
 _DROP1_GOLDEN = {
     # 2026-11-20 (the two-tone split): "Myth: Design and Manufacturing Are One" splits at its clause boundary ("MYTH:"
+    # news-v30 (2026-12-10): the 9:16 cards re-pinned for the platform safe zone; the 4:5 picture did not move.
     # white, the rest gold) and "Why diversification matters" is one block, its last line gold — both re-pinned
-    "text": "0331593e6a1e20ef902aa0b0946a2ecfb27c4a5d875422589003868313e0441f",
-    "disclaimer": "01cf3612383604c30e6b510fb0d1c3a12c67046bc422ba0aebe8b7ffca00a904",
-    "brand": "ec891b4ddcd3f8cd93b31bd1799821b5b0ab7cd000fb87b0e8b4228b814d7755",
+    "text": "87cbe48ee75884a9e4884f8a2e14b8319f98b87f2fd45ecc178e898ae2b71c0c",
+    "disclaimer": "fca4888a66e33df47d90cffa28bf617ca63a7af800efbabb63727a1ed2e4af2f",
+    "brand": "fcef72b5f4be55e0a89eade11838b20317a30dc7ddac34f7072baaf575ae3044",
     "image": "05a9cb5e9746564681bd45687ba93fff8796c5d742a9a9ab3a044e52ecd93bbb",
 }
 
@@ -2330,8 +2355,12 @@ for name in ("lesson", "template"):
         a = cards.render_card(s, font_path=F, layout_engine="raqm")
         assert a == cards.render_card(s, font_path=F, layout_engine="raqm")
         im = Image.open(io.BytesIO(a)); im.load()
-        for box in [(0, 0, 1080, 140), (0, cards.TEXT_ZONE_Y[1], 1080, cards.CAPTION_BAND_Y[1]),
-                    (0, 1500, 1080, 1920), (0, 140, cards.SAFE_X[0], 1500), (cards.SAFE_X[1], 140, 1080, 1500)]:
+        # news-v30: clear of the platforms' top icons and button rail (look.VIDEO_FRAME / cards.RAIL)
+        top, bottom, area_top = look.VIDEO_FRAME.brand[1], look.VIDEO_SAFE_BOTTOM, look.VIDEO_FRAME.area[1]
+        for box in [(0, 0, 1080, top), (0, cards.TEXT_ZONE_Y[1], 1080, cards.CAPTION_BAND_Y[1]),
+                    (0, bottom, 1080, 1920), (0, top, cards.SAFE_X[0], bottom),
+                    (look.VIDEO_FRAME.right, top, 1080, cards.RAIL[1]), (cards.SAFE_X[1], cards.RAIL[1], 1080, bottom),
+                    cards.RAIL]:
             assert ImageChops.difference(im.crop(box), base.crop(box)).getbbox() is None, (s.kind, box)
         assert cards.layout_card(s, font_path=F, layout_engine="raqm").engine == "raqm"
 print("RAQM-FEATURES-OK")
@@ -2592,7 +2621,7 @@ def test_an_opening_card_with_art_draws_the_band_the_plate_on_its_edge_and_the_t
         elif ln.field.startswith("wordmark:"):
             assert cards._within(ln.ink, plate)
         elif ln.field in ("brand", "badge"):                                    # the brand row, on the band's scrim
-            assert cards._within(ln.ink, (cards.SAFE_X[0], BRAND_TOP - 10, cards.SAFE_X[1], CONTENT[1]))
+            assert cards._within(ln.ink, (cards.SAFE_X[0], BRAND_TOP - 10, look.VIDEO_FRAME.right, CONTENT[1]))
         else:                                                                    # under the band, above the captions
             assert ln.ink[1] >= band[3] and ln.ink[3] <= cards.TEXT_ZONE_Y[1], (ln.field, ln.ink)
             assert cards._within(ln.ink, (cards.SAFE_X[0], 0, cards.SAFE_X[1], cards.HEIGHT)), (ln.field, ln.ink)
@@ -2639,10 +2668,12 @@ def test_the_art_cover_declares_the_label_last_and_the_server_allows_it(tmp_path
 #: last line gold (the half-of-the-words split is gone); the figure card itself did not move.
 #: Visual-fidelity round 2 (2026-11-20): re-pinned — the plate is the list covers' (r 86, a 24 px chip; it was r 110 /
 #: 30 px) and the content starts at the top under the brand row (it was centred ~170 px under it).
+#: news-v30 (owner 2026-12-10, "we should avoid these area"): re-pinned — the brand row at y 270, the 80-880 column,
+#: the plate's right edge 992 above the platforms' button rail.
 _PLAIN_OPENING_GOLDEN = {
-    "opening:wm": "e74b639ef2f215384a6b253cfd1956cf0678d71ca13f2e92baf1eb08f941b693",
-    "opening:logo": "a1627a3b99dfe0c0b47a24db1f67f4a9c8273fa43c8b36e03af5e83a3040754a",
-    "opening:two": "3fe3284db93d84683538de8e98f123e4fa24a0fddac769fe15eda1c4e8cb3b6f",
+    "opening:wm": "4882181b93891abfb3da08a2327c76e3f34053a366f430cc8c8d4ef682909822",
+    "opening:logo": "9c19215f306428f9d864710b0b7e46e420a2f1f57cf840008458f4be27e14111",
+    "opening:two": "dab34ecd9d10c676640331d7cf925c47ff2757ecf0cdb1aab217033166a43e62",
 }
 
 
@@ -2759,10 +2790,12 @@ def _cover_step(composed: Dict, art, engine: str):
 #: it from insider posts"; every Form 4 post 3-5 companies): no insider post carries art — the one-company Form 4 covers
 #: and the insider spotlight's left the corpus; the Money Map is the one art series (its covers unchanged), and the
 #: frozen widest insider covers stay as the stress test.
+#: news-v30 (2026-12-10): the content zone is taller (to y 1250) but 120 px narrower (x 80-880): the real covers fit
+#: sooner; the synthetic worst-words cover no longer fits under the band and keeps the PLAIN cover (its warned path).
 _COVER_STEPS_BASIC = {
-    "costco_money_map": 8, "rivian_money_map": 9, "comcast_money_map": 9, "coca_cola_money_map": 9,
-    "mcdonalds_money_map": 9, "amazon_money_map": 9,
-    "isp_worst_cluster": 13, "isp_worst_held": 12, "isp_worst_cost": 13, "isp_worst_words": 15,
+    "costco_money_map": 5, "rivian_money_map": 6, "comcast_money_map": 5, "coca_cola_money_map": 5,
+    "mcdonalds_money_map": 5, "amazon_money_map": 5,
+    "isp_worst_cluster": 10, "isp_worst_held": 10, "isp_worst_cost": 10, "isp_worst_words": None,
 }
 #: Every real cover fits at this step or under (the ceiling the other layouts keep: never the floor sizes).
 COVER_ART_CEILING = cards.RAMP_STEPS - 2
@@ -2781,7 +2814,7 @@ def test_the_art_cover_fit_rate_over_every_real_composed_opening_card(engine, tm
     assert all(len(openings[n]["opening_card"]["logos"]) == 1 for n in steps)
     assert len(real) == 6 and all(s is not None and s <= COVER_ART_CEILING for s in real.values()), real
     fit = [n for n, s in steps.items() if s is not None]
-    assert len(fit) == 10 and len(steps) == 10, steps                  # the pinned fit rate: 10 of 10 (6 of 6 real)
+    assert len(fit) == 9 and len(steps) == 10, steps                   # the pinned fit rate: 9 of 10 (6 of 6 real)
     if engine == "basic":
         assert steps == _COVER_STEPS_BASIC, steps
 
@@ -2793,11 +2826,12 @@ def test_the_art_cover_fit_rate_over_every_real_composed_opening_card(engine, tm
 
 def test_without_the_band_at_the_zones_top_no_real_cover_would_fit(tmp_path, monkeypatch):
     """The band's height is a real bound (measured, anti-regression): were the art band 300 px taller, the text under
-    it would leave the content zone and NOT ONE real composed cover would fit even at the floor sizes."""
+    it would leave the content zone and NOT ONE real composed cover would fit even at the floor sizes. news-v30: the
+    zone is 130 px taller, so the bound is 400 px (at +300 five of the six real covers still fit at the floor)."""
     from marketing import card_layouts
 
     monkeypatch.setattr(_R, "members_elect_window", lambda day: False)
-    monkeypatch.setattr(card_layouts, "OPENING_ART_H", cards.OPENING_ART_H + 300)
+    monkeypatch.setattr(card_layouts, "OPENING_ART_H", cards.OPENING_ART_H + 400)
     art = _art(tmp_path)
     openings = _art_series_openings(monkeypatch)
     assert all(_cover_step(c, art, "basic") is None for n, c in openings.items() if "worst" not in n)
@@ -3070,7 +3104,7 @@ def test_the_video_brand_row_has_the_covers_sizes():
     brand = [ln for ln in layout.lines if ln.field == "brand"]
     pill = [ln for ln in layout.lines if ln.field == "pill"]
     assert brand[0].size == 34 and pill[0].size == 28
-    assert layout.brand == (88, 140, 144, 196) and layout.pill[3] - layout.pill[1] == 46 and layout.pill[2] == 992
+    assert layout.brand == (88, 270, 144, 326) and layout.pill[3] - layout.pill[1] == 46 and layout.pill[2] == 992
     title = [ln for ln in layout.lines if ln.field == "title"]
     assert title[0].x == layout.brand[0]                                     # the mark and the headline line up
 
@@ -3146,11 +3180,16 @@ def test_news_v26_the_build_up_and_end_card_mirrors_are_the_servers():
     # news-v29 (2026-12-08): and the roster lists (BUILD_UP_ROSTER_SERIES)
     assert cards.BUILD_UP_SERIES == sch.BUILD_UP_SERIES == ("thirteen_f", "thirteen_f_spotlight", "money_map",
                                                             "congress_count", "ceo_buys", "insider_buys",
-                                                            "insider_spotlight")
+                                                            "insider_spotlight", "theme_explainer")
     assert cards.BUILD_UP_ROSTER_SERIES == sch.BUILD_UP_ROSTER_SERIES
     assert cards.BUILD_UP_MAX_ROWS_BY_SERIES == tos.BUILD_UP_MAX_ROWS_BY_SERIES
     assert cards.BUILD_UP_FALLBACK_REASONS == sch.BUILD_UP_FALLBACK_REASONS
-    assert cards.BUILD_UP_MAX_ROWS == tos.BUILD_UP_MAX_ROWS == _R26.THIRTEEN_F_COVER_ROWS == 3
+    # news-v30 (owner 2026-12-10, "13F can do 5. similar with congress too"): a safe_zone_v1 holder's 13F cover and
+    # build-up reveal up to five rows; any other holder's cover keeps THIRTEEN_F_COVER_ROWS (3), so never more
+    nt = importlib.import_module("app.services.marketing.news_templates")
+    assert cards.BUILD_UP_MAX_ROWS == tos.BUILD_UP_MAX_ROWS == nt.F13_COVER_ROWS_V30 == 5
+    assert _R26.THIRTEEN_F_COVER_ROWS == 3 < cards.BUILD_UP_MAX_ROWS
+    assert cards.MAX_OPENING_LIST_ROWS == tos.MAX_OPENING_LIST_ROWS == cards.MAX_THEME_COVER_ROWS == 6
     assert cards.BUILD_UP_MAX_LINES == tos.BUILD_UP_MAX_LINES and cards.BUILD_UP_BLOCK_KEYS == tos.BUILD_UP_BLOCK_KEYS
     assert cards.END_CARD_KEYS == post_copy.END_CARD_KEYS
     assert max(len(v) for v in post_copy.END_CARD_VOICE.values()) <= cards.END_VOICE_MAX_CHARS
@@ -3354,12 +3393,13 @@ def test_news_v26_the_end_card_draws_the_cta_row_above_the_captions_and_the_sent
         cap_mid = cta[0].y + (cta[0].ink[1] - cta[0].y) / 2
         assert abs((y0 + y1) / 2 - cap_mid) <= 2                              # on the CTA's cap-height middle
         row_mid = (x0 + cta[0].ink[2]) / 2
-        assert abs(row_mid - cards.WIDTH / 2) <= 4                            # the row centred
+        assert abs(row_mid - sum(cards.SAFE_X) / 2) <= 4                     # the row centred on the column (news-v30)
     else:
         assert layout.icons == ()                                             # L4: no download glyph in pre-order
     im = _png(cards.render_card(spec, font_path=FONT, layout_engine=engine))
     for name in ("above the brand row (the platforms' top chrome)", "caption band", "the safe bottom",
-                 "between the content zone and the caption band", "left margin", "right margin"):
+                 "between the content zone and the caption band", "left margin", "right margin",
+                 "the platforms' button rail"):
         assert _pure_page(im, _OUTSIDE_ZONE[name]), name
     assert _off_look(im, exclude=[_brand_tile()]) == []
 
@@ -3511,8 +3551,11 @@ def test_news_v26_the_search_and_legacy_last_screens_keep_their_sizes():
     """Only "Download …" got new sizes: "Search …" keeps STORE_CTA_STYLE / END_CTA_STYLE and the legacy CTA keeps
     CTA_STYLE, so those cards keep their bytes (also checked, on both engines, against a copy of the worker from
     before the change — BUILD_LOG "Slice 3"). No CARD_RENDER_VERSION bump: a new string is a new render key."""
-    assert cards.DISCLAIMER_CTA_STYLES[cards.CTA] is cards.STORE_CTA_STYLE == cards._Style(56, 40, 1.2)
-    assert cards.END_CTA_STYLES[cards.CTA] is cards.END_CTA_STYLE == cards._Style(50, 32, 1.2)
+    # news-v30 (safe zone, 2026-12-10): every App Store CTA shrank to the 800 px column (was 56 / 50, 52 / 47)
+    assert cards.DISCLAIMER_CTA_STYLES[cards.CTA] is cards.STORE_CTA_STYLE == cards._Style(50, 40, 1.2)
+    assert cards.END_CTA_STYLES[cards.CTA] is cards.END_CTA_STYLE == cards._Style(45, 32, 1.2)
+    assert cards.DOWNLOAD_CTA_STYLE == cards._Style(46, 40, 1.2)
+    assert cards.END_DOWNLOAD_CTA_STYLE == cards._Style(42, 32, 1.2)
     assert cards.LEGACY_CTA not in cards.DISCLAIMER_CTA_STYLES and cards.LEGACY_CTA not in cards.END_CTA_STYLES
     for engine in _CTA_ENGINES:
         for spec, size in ((cards.CardSpec("disclaimer", body=DISCLAIMER, cta=cards.CTA), cards.STORE_CTA_STYLE.start),
@@ -3816,7 +3859,7 @@ def test_news_v27_the_money_map_build_up_mirrors_are_the_servers():
     assert cards.BUILD_UP_LIST_SERIES == sch.BUILD_UP_LIST_SERIES == ("thirteen_f", "thirteen_f_spotlight")
     assert cards.BUILD_UP_BARS_SERIES == sch.BUILD_UP_BARS_SERIES == ("money_map",)
     assert cards.BUILD_UP_SERIES == (cards.BUILD_UP_LIST_SERIES + cards.BUILD_UP_BARS_SERIES
-                                     + cards.BUILD_UP_ROSTER_SERIES) == sch.BUILD_UP_SERIES
+                                     + cards.BUILD_UP_ROSTER_SERIES + cards.BUILD_UP_THEME_SERIES) == sch.BUILD_UP_SERIES
     assert cards.MONEY_MAP_BUILD_UP_ROWS == tos.MONEY_MAP_BUILD_UP_ROWS == (1, 2, 3)
     assert sch.WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"
 
@@ -4061,7 +4104,8 @@ def test_the_series_badge_is_never_drawn_without_a_fit_check_or_where_it_touches
     boxes = cards._drawn_boxes(card, FONT, "basic")
     box = look.series_badge_box("Insider Week", 26, FONT, "basic")
     assert cards._series_badge_clear(boxes, 26, "Insider Week", FONT, "basic")
-    assert 300 < box[0] and box[3] < 200 and box[2] < look.VIDEO_FRAME.right
+    assert 300 < box[0] and box[1] >= cards.TOP_CLEAR and box[3] < look.VIDEO_FRAME.area[1]       # news-v30 row
+    assert box[2] < look.VIDEO_FRAME.right
     # mutation twin: a box drawn across the pill's row refuses it; an art card (None) never carries one
     assert not cards._series_badge_clear([*boxes, (box[2] + 4, box[1], box[2] + 40, box[3])], 26, "Insider Week",
                                          FONT, "basic")
@@ -4133,3 +4177,49 @@ def test_the_badge_fit_reads_layouts_only_and_logs_a_bad_feature_list_once(monke
         cards.cards_for_script(_badged(video_features=["hook_card", "series_badge"]), font_path=FONT,
                                layout_engine="basic")
     assert len([r for r in caplog.records if "do not read back" in r.getMessage()]) == 1
+
+
+# ── news-v30 (owner 2026-12-10, "we should avoid these area") ─────────────────────────────────────────────────────
+
+def _v30_boxes(layout):
+    """Every drawn box of a 9:16 layout: its lines' ink, rects, discs, ellipses, logo tiles and stacks."""
+    out = [("line:" + ln.field, tuple(ln.ink)) for ln in layout.lines]
+    for attr in ("rects", "discs", "ellipses", "stacks"):
+        for item in getattr(layout, attr, ()) or ():
+            box = getattr(item, "box", None)
+            if box is not None:
+                out.append((attr, tuple(box)))
+    out.extend(("tile", tuple(t[0])) for t in layout.tiles)
+    return out
+
+
+def _v30_sample_cards():
+    import test_marketing_news_templates as NT
+    for name, factory, run_date in NT.SAMPLES:
+        try:
+            out = _T.compose(factory(), run_date=run_date, store_state="live", allow_x_url=False, cover_rows_v30=True)
+        except _T.NewsTemplateRefused:
+            continue
+        entries = [{"key": r["key"], "name": r["name"], "url": None, "sha256": None} for r in out["logo_refs"]]
+        script = dict(out, look=cards.LOOK, logos=entries)
+        for i, spec in enumerate(cards.cards_for_script(script, cards.logo_table(script, {}))):
+            yield f"{name}[{i}:{spec.kind}]", spec
+
+
+def test_news_v30_every_samples_cards_stay_clear_of_the_platforms_buttons():
+    """Every composed sample (news-v30 covers: the theme's 6, a 13F's 5, every stake), every card of its video: no
+    ink above cards.TOP_CLEAR (the platforms' back / search icons) and none on cards.RAIL (their like / comment /
+    share column), at the step it fits — and the longer covers really are drawn (non-vacuous)."""
+    seen_rows = set()
+    n = 0
+    for label, spec in _v30_sample_cards():
+        layout = cards.layout_card(spec, font_path=FONT, layout_engine="basic")
+        n += 1
+        for what, box in _v30_boxes(layout):
+            assert box[1] >= cards.TOP_CLEAR, (label, what, box)
+            assert not cards._overlap(box, cards.RAIL), (label, what, box)
+        if spec.kind == "opening" and spec.image is not None:
+            rows = spec.image.spec.get("sections", [{}])[0].get("rows") if spec.image.spec.get("sections") else None
+            if rows:
+                seen_rows.add(len(rows))
+    assert n > 100 and {5, 6} <= seen_rows, (n, sorted(seen_rows))

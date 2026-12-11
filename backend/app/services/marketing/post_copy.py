@@ -517,24 +517,67 @@ def end_card_date(run_date: date) -> str:
     return _date_label(run_date)
 
 
-def end_card_voice(store_state: Any = STORE_PRELAUNCH) -> Optional[str]:
+#: The SOFT last line (owner 2026-12-10, "do B for the last spoken line"): on a LIVE day of an ISO week the test arm
+#: names B (`end_card_arm`), the end card's VOICE says what the viewer can do in Caydex, per series, instead of
+#: DOWNLOAD_LINE — still "on the App Store", never "download", "now", "free" or "available", never a trade verb
+#: ("buy", "bought", "sold"; Congress says "disclosures"), each ≤ 64 characters (the worker's END_VOICE_MAX_CHARS).
+#: Keyed by `run_service.series_badge_id` (a template's series, a lesson's template id); anything else the default.
+#: Only the SPOKEN line changes: the end card still DRAWS "Download Caydex on the App Store" with its icon (owner
+#: 2026-12-03), and the YouTube description and first comment keep DOWNLOAD_LINE. A pre-order keeps its own line.
+END_CARD_SOFT_VOICE: Dict[str, str] = {
+    "ceo_buys": "Track insider filings like these in Caydex on the App Store.",
+    "insider_buys": "Track insider filings like these in Caydex on the App Store.",
+    "insider_spotlight": "Track insider filings like these in Caydex on the App Store.",
+    "thirteen_f": "Track 13F filings like this in Caydex on the App Store.",
+    "thirteen_f_spotlight": "Track 13F filings like this in Caydex on the App Store.",
+    "congress_count": "Track Congress disclosures in Caydex on the App Store.",
+    # the animated Money Map's last content line already says "Look up how a company makes money, in the app.", and
+    # its word cap (money_map_anim.MM_ANIM_NARRATION_WORDS) was measured with the 6-word download line: ≤ 6 words —
+    # the already-approved search line (owner decision 6), the soft CTA without "download"
+    "money_map": SEARCH_LINE,
+    "earnings": "Track earnings reports in Caydex on the App Store.",
+    "theme_explainer": "Explore more themes like this in Caydex on the App Store.",
+    "company_stakes": "Track company filings like this in Caydex on the App Store.",
+}
+END_CARD_SOFT_DEFAULT = "Learn more ideas like this in Caydex on the App Store."
+#: The test arms: A = DOWNLOAD_LINE (the control), B = the soft line. Alternated by ISO WEEK, never by day (the series
+#: are fixed by weekday, so a daily switch would tie the ending to the series) — B on odd ISO weeks.
+END_CARD_ARMS: Tuple[str, ...] = ("A", "B")
+
+
+def end_card_arm(run_date: Any) -> Optional[str]:
+    """The last line's test arm of `run_date` ("A" on an even ISO week, "B" on an odd one), None without a date."""
+    if not isinstance(run_date, date) or isinstance(run_date, datetime):
+        return None
+    return "B" if run_date.isocalendar()[1] % 2 == 1 else "A"
+
+
+def end_card_voice(store_state: Any = STORE_PRELAUNCH, run_date: Any = None, series: Any = None,
+                   soft: bool = False) -> Optional[str]:
     """The store line the end card's voice says in `store_state` — None in prelaunch, and for anything that is not
-    one of the three exact names (`normalize_store_state`: the state that claims least)."""
-    return END_CARD_VOICE.get(normalize_store_state(store_state))
+    one of the three exact names (`normalize_store_state`: the state that claims least). On a LIVE day in arm B
+    (`end_card_arm(run_date)`) the series' soft line (`END_CARD_SOFT_VOICE`, else END_CARD_SOFT_DEFAULT) — only when
+    `soft` is True (the write-time switch MARKETING_END_LINE_AB; off = today's line every week)."""
+    state = normalize_store_state(store_state)
+    if soft is True and state == STORE_LIVE and end_card_arm(run_date) == "B":
+        return END_CARD_SOFT_VOICE.get(series, END_CARD_SOFT_DEFAULT) if isinstance(series, str) \
+            else END_CARD_SOFT_DEFAULT
+    return END_CARD_VOICE.get(state)
 
 
-def end_card(run_date: date, store_state: Any = STORE_PRELAUNCH) -> Dict[str, Any]:
+def end_card(run_date: date, store_state: Any = STORE_PRELAUNCH, series: Any = None,
+             soft: bool = False) -> Dict[str, Any]:
     """The frozen end-card block (`output.end_card`, sent as the read-back's `end_card`): {"note": END_CARD_NOTE,
     "date": "Nov 28, 2026", "voice": the state's store line or None, "icon": the state draws the download icon}.
     Deterministic and pure; `run_date` must be a date (TypeError otherwise)."""
     if not isinstance(run_date, date) or isinstance(run_date, datetime):
         raise TypeError("end_card: run_date must be a date")
     state = normalize_store_state(store_state)
-    return {"note": END_CARD_NOTE, "date": end_card_date(run_date), "voice": end_card_voice(state),
+    return {"note": END_CARD_NOTE, "date": end_card_date(run_date), "voice": end_card_voice(state, run_date, series, soft),
             "icon": state in END_CARD_ICON_STATES}
 
 
-def end_card_problem(stored: Any, run_date: Any, store_state: Any) -> Optional[str]:
+def end_card_problem(stored: Any, run_date: Any, store_state: Any, series: Any = None) -> Optional[str]:
     """Why `stored` is not exactly the end-card block of `run_date` and `store_state` (`end_card`), or None when it
     is: not an object, other keys, a note, date, voice or icon other than the code-owned ones. Pure; never raises."""
     if not isinstance(stored, dict):
@@ -543,8 +586,13 @@ def end_card_problem(stored: Any, run_date: Any, store_state: Any) -> Optional[s
         return "not exactly the keys note, date, voice, icon"
     if not isinstance(run_date, date) or isinstance(run_date, datetime):
         return "no run date to check its date against"
-    want = end_card(run_date, store_state)
+    want = end_card(run_date, store_state, series)
+    # 2026-12-10 (the last-line A/B, MARKETING_END_LINE_AB read at WRITE time, so not replayable here): the voice is
+    # either the state's own line or — on a live day of arm B — this series' soft line; both code-owned for this day
+    soft = end_card_voice(store_state, run_date, series, soft=True)
     for key in END_CARD_KEYS:
+        if key == "voice" and stored[key] == soft and type(stored[key]) is type(soft):
+            continue
         if stored[key] != want[key] or type(stored[key]) is not type(want[key]):
             return f"its {key} is not the code-owned one for this day and store state"
     return None

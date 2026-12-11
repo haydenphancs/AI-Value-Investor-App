@@ -2644,7 +2644,7 @@ async def test_news_v22_each_spotlight_series_builds_draws_and_records_end_to_en
     row = _script(sb, rid)
     out = row["output"]
     assert row["lane"] == "spotlight" and row["fact_sheet"]["selection"]["chain"][0] == series
-    assert out["template_version"] == news_templates.TEMPLATE_VERSION == "news-v29"
+    assert out["template_version"] == news_templates.TEMPLATE_VERSION == "news-v30"
     # owner decisions 2026-11-20 ("3 - 5 companies at once"): the insider LIST — a `rows` picture of three companies
     assert out["series"] == series and out["content_class"] == "C" and out["image_spec"]["layout"] == "rows"
     assert len(out["image_spec"]["sections"][0]["rows"]) == len(rec.companies) >= 3
@@ -4383,9 +4383,11 @@ def _with_the_search_line(out: Dict[str, Any]) -> None:
     ("news-v27", [("template_version", "template_changed")]),
     # news-v29 (2026-12-08): and one the news-v28 server accepted
     ("news-v28", [("template_version", "template_changed")]),
-    # a current-version output (news-v29) with the old line hand-written in: the YouTube caption is "not its caption
+    # news-v30 (2026-12-10): and one the news-v29 server accepted
+    ("news-v29", [("template_version", "template_changed")]),
+    # a current-version output (news-v30) with the old line hand-written in: the YouTube caption is "not its caption
     # composed by post_copy" (the live store line moved) and the recomposed posts differ — refused for both
-    ("news-v29", [("posts", "field_mismatch"), ("posts.youtube", "caption_invalid")]),
+    ("news-v30", [("posts", "field_mismatch"), ("posts.youtube", "caption_invalid")]),
 ])
 @pytest.mark.asyncio
 async def test_news_v26_slice4_a_template_output_with_the_old_live_line_is_refused_cleanly(tworld, caplog, version,
@@ -4411,3 +4413,61 @@ async def test_news_v26_slice4_a_template_output_with_the_old_live_line_is_refus
             await runs.create_posts(rid, [{"platform": "x", "format": "text"}], claim=_claim(sb, rid))
     assert classify_exception(ei.value) == (ErrorCode.MARKETING_TEMPLATE_REFUSED, 409)
     assert sb.tables[mrs.POSTS].rows == []
+
+
+# ══ news-v30 (owner 2026-12-10): a five-company Congress Count only for a safe_zone_v1 worker ═══════════════════
+
+@pytest.mark.parametrize("holder", [True, False])
+@pytest.mark.asyncio
+async def test_news_v30_a_five_company_congress_count_needs_a_safe_zone_worker(tworld, monkeypatch, caplog, holder):
+    """Five companies qualify: a safe_zone_v1 holder's day composes all five (the key frozen True); any other holder's
+    keeps the first three (WARNING) — before the fact sheet, so the sheet, the post and the re-check name only the three
+    it draws, and no news-v30 key is frozen."""
+    import test_marketing_news_templates as NT
+
+    sb, runs = tworld
+    rec = NT.congress_of(5)
+    monkeypatch.setattr(mrs.settings, "MARKETING_NEWS_SERIES", EVERY_SERIES)
+    _today(monkeypatch, NT.CONGRESS_RUN)
+    svc = _svc(runs, FakeNews({"congress_count": cands("congress_count", rec)}))
+    caps = _v23_caps("congress_count") + (["safe_zone_v1"] if holder else [])
+    rid = _run(sb, NT.CONGRESS_RUN, caps=caps)
+    with caplog.at_level(logging.WARNING, logger=ss.logger.name):
+        state = await svc.kick(rid, claim=_claim(sb, rid))
+        await _drain(svc)
+    assert state["status"] == "accepted" and state["template_id"] == "congress_count"
+    row = _script(sb, rid)
+    out = row["output"]
+    n = 5 if holder else 3
+    assert len(out["opening_card"]["list"]["rows"]) == n
+    assert len(row["fact_sheet"]["record"]["counts"]) == n
+    assert out.get(news_templates.COVER_ROWS_V30_KEY) is (True if holder else None)
+    assert news_templates.revalidate(out, fact_sheet=row["fact_sheet"], run_date=NT.CONGRESS_RUN) == []
+    warned = [r for r in caplog.records if "the first 3 only" in r.getMessage()]
+    assert bool(warned) is (not holder)
+
+
+@pytest.mark.asyncio
+async def test_news_v30_review_a_congress_name_too_wide_for_five_keeps_the_first_four(tworld, monkeypatch, caplog):
+    """Review 2026-12-10: a safe_zone_v1 holder's five companies are cut to what the cover draws
+    (`news_templates.congress_v30_companies`) BEFORE the fact sheet — a fifth name too wide for five cards keeps four."""
+    import test_marketing_news_templates as NT
+
+    sb, runs = tworld
+    base = NT.congress_of(4)
+    wide = NT.congress_row(company=NT.co("WWWW", "W" * 20), members=2)
+    rec = NT.congress_month([*base.counts, wide])
+    assert news_templates.congress_v30_companies(rec.counts) == 4
+    monkeypatch.setattr(mrs.settings, "MARKETING_NEWS_SERIES", EVERY_SERIES)
+    _today(monkeypatch, NT.CONGRESS_RUN)
+    svc = _svc(runs, FakeNews({"congress_count": cands("congress_count", rec)}))
+    rid = _run(sb, NT.CONGRESS_RUN, caps=_v23_caps("congress_count") + ["safe_zone_v1"])
+    with caplog.at_level(logging.INFO, logger=ss.logger.name):
+        state = await svc.kick(rid, claim=_claim(sb, rid))
+        await _drain(svc)
+    assert state["status"] == "accepted"
+    row = _script(sb, rid)
+    assert len(row["output"]["opening_card"]["list"]["rows"]) == 4
+    assert [c["company"]["symbol"] for c in row["fact_sheet"]["record"]["counts"]] == [
+        c.company.symbol for c in base.counts]
+    assert any("fit a cover of 4" in r.getMessage() for r in caplog.records)

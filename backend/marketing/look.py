@@ -214,14 +214,21 @@ POST_FRAME = Frame(name="template", canvas=(1080, 1350), brand=(64, 48), right=1
 #: because the SERVER's measured fit bounds (the 20-letter name word, the widest cover chip, the 13F and Congress
 #: worst cases — tests/test_marketing_news_layouts.py lays them out with this column) were sized on it; at 90…990
 #: those worst cases no longer fit and a legitimate day would be skipped (`unrenderable_text`).
-VIDEO_SAFE_BOTTOM = 1920 - 420
+#: news-v30 (owner 2026-12-10, "Clear what covers it"): the brand row moved from y 140 to VIDEO_BRAND_Y, under the
+#: platforms' top icons (cards.TOP_CLEAR); the content column is x 80-880, left of their button rail (cards.RAIL — the
+#: kicker pill, above the rail, keeps its 992 right edge); the captions and the footer moved down (the footer's foot
+#: at 1600, above the account-name row at ≈ 1660), so the content keeps about its old height (y 362-1250: the brand row sits ON cards.TOP_CLEAR so the Money Map
+#: cover keeps its step-0 look — 10 px less room cost Comcast ten ramp steps).
+VIDEO_SAFE_BOTTOM = 1624
 VIDEO_BRAND_X = cards.SAFE_X[0] + 8
+VIDEO_BRAND_Y = 270
 VIDEO_BRAND_PX = 56
-VIDEO_FRAME = Frame(name="data", canvas=(1080, 1920), brand=(VIDEO_BRAND_X, 140), right=1080 - VIDEO_BRAND_X,
-                    area=(cards.SAFE_X[0], 140 + VIDEO_BRAND_PX + 36, cards.SAFE_X[1], cards.TEXT_ZONE_Y[1]),
+VIDEO_FRAME = Frame(name="data", canvas=(1080, 1920), brand=(VIDEO_BRAND_X, VIDEO_BRAND_Y),
+                    right=1080 - VIDEO_BRAND_X,
+                    area=(cards.SAFE_X[0], VIDEO_BRAND_Y + VIDEO_BRAND_PX + 36, cards.SAFE_X[1], cards.TEXT_ZONE_Y[1]),
                     footer_bottom=VIDEO_SAFE_BOTTOM - 24, footer_span=cards.SAFE_X, card_inset=0,
                     brand_px=VIDEO_BRAND_PX, brand_word_px=int(VIDEO_BRAND_PX * BRAND_WORD_RATIO), kicker_px=28,
-                    glow_y=(140 - 260, 140 + 420))
+                    glow_y=(VIDEO_BRAND_Y - 260, VIDEO_BRAND_Y + 420))
 
 
 # ── drawn primitives (besides text: cards.DrawnLine) ──────────────────────────
@@ -894,7 +901,7 @@ def footer(page: Page, text: str, field_name: str = "footer") -> int:
     """Draw the short footer (`footer_lines`) centred on the canvas, its last line's foot at `frame.footer_bottom`.
     Returns its top y — nothing may be drawn below it."""
     t = footer_lines(page, text, field_name)
-    cx = page.frame.canvas[0] / 2
+    cx = (page.frame.footer_span[0] + page.frame.footer_span[1]) / 2  # the column's centre (news-v30)
     top = page.frame.footer_bottom - t.height
     x0, x1 = page.frame.footer_span
     page.put(field_name, t, cx, top, "ma", GREY, (x0, top - 4, x1, page.frame.footer_bottom + 8))

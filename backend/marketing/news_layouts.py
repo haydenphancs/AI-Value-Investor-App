@@ -827,8 +827,8 @@ def cover_image(card: Mapping[str, Any], logos: Mapping[str, LogoArt], *, footer
                              allowed=tuple(_strings(items, logos, every_name=True)),
                              series=series if isinstance(series, str) and len(series) <= 40 else None, look=look,
                              sub_break=sub_break, cover=True)
-    if not isinstance(rows, list) or not 1 <= len(rows) <= cards.MAX_OPENING_ROWS:
-        raise ValueError(f"opening_card.list.rows must be a list of 1-{cards.MAX_OPENING_ROWS} rows")
+    if not isinstance(rows, list) or not 1 <= len(rows) <= cards.MAX_OPENING_LIST_ROWS:
+        raise ValueError(f"opening_card.list.rows must be a list of 1-{cards.MAX_OPENING_LIST_ROWS} rows")
     if any(isinstance(r, Mapping) and r.get("detail") is not None for r in rows):
         # owner decisions 2026-11-20 ("All rows, compact"): a cover row never carries the picture's detail line (the
         # filed cost per share stays off every video frame) — template_onscreen refuses it first, mirrored here
@@ -931,7 +931,8 @@ def list_build_up_cover(image: TemplateImage) -> bool:
     (`look.Page.reveal_rows`) so a frame leaves its later rows out. A cover its placer refuses (a row without a logo:
     the generic rows, no marks) is not one."""
     return (isinstance(image, TemplateImage) and image.cover and image.layout == "rows"
-            and (_is_f13_list(image) or _is_congress_list(image) or _is_insider_list(image)))
+            and (_is_f13_list(image) or _is_congress_list(image) or _is_insider_list(image)
+                 or _is_theme_list(image)))
 
 
 def cover_frame(image: TemplateImage, k: int) -> TemplateImage:
@@ -1075,6 +1076,27 @@ def _cap(page: look.Page, lines: int) -> int:
     """A text's line cap: `lines` above the floor step (the look's shape), MAX_WRAP_LINES at the floor (a worst case
     the server's bounds let through must still fit if the height allows — never refused for its shape)."""
     return lines if page.step < cards.RAMP_STEPS else MAX_WRAP_LINES
+
+
+def _on_video(frame: look.Frame) -> bool:
+    """A 9:16 video card (the frame the platforms draw their buttons over)."""
+    return tuple(frame.canvas) == (cards.WIDTH, cards.HEIGHT)
+
+
+def _head_w(page: look.Page, tx0: float, tx1: float) -> float:
+    """news-v30: a full-width headline's column. A headline always ends above the button rail (y 900), so on a 9:16
+    card it keeps the brand row's right edge, the column the server's title bounds were measured on (904 px); the
+    `_place` rail check stays the backstop."""
+    return _head_x1(page, tx1) - tx0
+
+
+def _head_x1(page: look.Page, tx1: float) -> float:
+    """news-v30 (owner 2026-12-10, "Clear what covers it"): the right edge of a HEADER's plate (the logo disc beside the
+    headline, its chip). On a 9:16 card the header sits at the content's top, above the platforms' button rail
+    (cards.RAIL, from y 900), so it keeps the brand row's right edge (look.VIDEO_FRAME.right — the text edge of the
+    column before news-v30): the headline beside it sets exactly as before, while everything under it stays in the
+    narrower column. Every other surface: its column's `tx1`, byte for byte."""
+    return max(tx1, page.frame.right) if _on_video(page.frame) else tx1
 
 
 def _columns(page: look.Page) -> Tuple[int, int, int, int]:
@@ -1252,13 +1274,13 @@ def _lay_rows(page: look.Page, image: TemplateImage, top: int, bottom: int) -> N
                 continue
             mk = page.mark()
             try:
-                y = look.headline(page, "title", spec["title"], HEADLINE_STYLE, tx0, top, tx1 - tx0,
+                y = look.headline(page, "title", spec["title"], HEADLINE_STYLE, tx0, top, _head_w(page, tx0, tx1),
                                   max_lines=3 if many else 4, size=hpx)
                 break
             except _NoFit:
                 page.rollback(mk)
     if y is None:
-        y = look.headline(page, "title", spec["title"], HEADLINE_STYLE, tx0, top, tx1 - tx0)
+        y = look.headline(page, "title", spec["title"], HEADLINE_STYLE, tx0, top, _head_w(page, tx0, tx1))
     if spec.get("subtitle") is not None:
         t = page.measure(spec["subtitle"], page.px(SUBTITLE_STYLE), tx1 - tx0, "subtitle",
                          leading=SUBTITLE_STYLE.leading)
@@ -1387,7 +1409,7 @@ def _f13_title(page: look.Page, image: TemplateImage, top: int) -> int:
     spec, logos = image.spec, image.logos
     _x0, _x1, tx0, tx1 = _columns(page)
     header = spec.get("header")
-    col_w = tx1 - tx0
+    col_w = _head_w(page, tx0, tx1)              # news-v30: a plate-less title keeps the header column (904 on 9:16)
     plate_bottom = top
     ladder: Tuple[Optional[int], ...] = (None,)
     if page.frame is POST_IMAGE_FRAME:
@@ -1395,13 +1417,14 @@ def _f13_title(page: look.Page, image: TemplateImage, top: int) -> int:
     if header is not None:
         r = page.px(PLATE_DISC)
         ring = r + look.GOLD_RING_GAP
-        cx, cy = tx1 - ring, top + 6 + ring
+        hx1 = _head_x1(page, tx1)
+        cx, cy = hx1 - ring, top + 6 + ring
         page.disc(cx, cy, r, logos[header["logo"]], ring=True)
         cs = page.px(CHIP_PX)
         chip_text, chip_field = ((header["chip"], "header.chip") if header.get("chip") is not None
                                  else (header["name"], "header.name"))
         cw, _ch = look.chip_size(page, chip_text, cs)
-        pill = look.chip(page, chip_field, chip_text, cs, min(cx - cw / 2, tx1 - cw), cy + r - 4,
+        pill = look.chip(page, chip_field, chip_text, cs, min(cx - cw / 2, hx1 - cw), cy + r - 4,
                          fill=look.GOLD, ink=look.INK)
         plate_bottom = pill[3] + _gap(page, 12)
         col_w = int(min(cx - ring, pill[0]) - tx0 - 28)
@@ -1426,7 +1449,7 @@ def _f13_title(page: look.Page, image: TemplateImage, top: int) -> int:
     if y is None:
         # a title whose words do not fit beside the plate: full width under it (`_lay_bars`' rule)
         start = plate_bottom + _gap(page, 16) if header is not None else top
-        y = title(tx1 - tx0, start)
+        y = title(_head_w(page, tx0, tx1), start)
         if y is None:
             raise _NoFit("title: the 13F title does not fit in 3 lines")
         return y
@@ -1684,22 +1707,25 @@ def _is_insider_list(image: TemplateImage) -> bool:
     return all(r.get("logo") is not None and len(r["cells"]) == 3 for r in sections[0]["rows"])
 
 
-def _il_name_plan(page: look.Page, name: str, start: int, width: float, floor: int) -> Tuple[int, Tuple[str, ...]]:
+def _il_name_plan(page: look.Page, name: str, start: int, width: float, floor: int, last_room: float = 0.0
+                  ) -> Tuple[int, Tuple[str, ...]]:
     """(size, lines) of a row's company name in `width`: the largest size from `start` down to `floor` on ONE line
-    (the mock's fit_size); else two balanced lines at the largest size that fits them; _NoFit when not even that."""
+    (the mock's fit_size); else two balanced lines at the largest size that fits them; _NoFit when not even that.
+    `last_room` (news-v30, the 9:16 cover only): what the LAST line also carries (the ticker chip after it) — the first
+    line may use the whole `width`."""
     size = start
-    while size > floor and page.length(name, size) > width:
+    while size > floor and page.length(name, size) + last_room > width:
         size -= 1
-    if page.length(name, size) <= width:
+    if page.length(name, size) + last_room <= width:
         return size, (name,)
     words = name.split()
     if len(words) > 1:
         s = start
         while s >= max(floor, IL_ROLE_FLOOR_PX):
             best = min(range(1, len(words)), key=lambda i: max(page.length(" ".join(words[:i]), s),
-                                                              page.length(" ".join(words[i:]), s)))
+                                                              page.length(" ".join(words[i:]), s) + last_room))
             lines = (" ".join(words[:best]), " ".join(words[best:]))
-            if max(page.length(ln, s) for ln in lines) <= width:
+            if page.length(lines[0], s) <= width and page.length(lines[1], s) + last_room <= width:
                 return s, lines
             s -= 1
     raise _NoFit(f"an insider row's name {name[:40]!r} does not fit {int(width)}px at {floor}px")
@@ -1732,7 +1758,7 @@ def _lay_insider_list(page: look.Page, image: TemplateImage, top: int, bottom: i
                 continue
             mk = page.mark()
             try:
-                foot = look.headline(page, "title", spec["title"], HEADLINE_STYLE, tx0, top, tx1 - tx0,
+                foot = look.headline(page, "title", spec["title"], HEADLINE_STYLE, tx0, top, _head_w(page, tx0, tx1),
                                      max_lines=lines_max, size=hpx)
             except _NoFit:
                 page.rollback(mk)
@@ -1743,7 +1769,7 @@ def _lay_insider_list(page: look.Page, image: TemplateImage, top: int, bottom: i
         if y is not None:
             break
     if y is None:
-        y = look.headline(page, "title", spec["title"], HEADLINE_STYLE, tx0, top, tx1 - tx0) + _gap(page, 10)
+        y = look.headline(page, "title", spec["title"], HEADLINE_STYLE, tx0, top, _head_w(page, tx0, tx1)) + _gap(page, 10)
     right = x1 - _gap(page, IL_RIGHT_PAD, 20)
     label_px = page.px(IL_LABEL_PX)
     heading = sec.get("heading")
@@ -1820,6 +1846,7 @@ def _il_rows(page: look.Page, image: TemplateImage, rows: Sequence[Mapping[str, 
     name_px, role_px, det_px = page.px(sz.name), page.px(sz.role), page.px(sz.detail)
     amount_gap = _gap(page, IL_AMOUNT_GAP, 14)
     chip_gap = _gap(page, IL_CHIP_GAP, 8)
+    exact_chip = _on_video(page.frame)          # news-v30: the 4:5 pictures keep today's (conservative) rule
 
     def fits(amt_px: int) -> bool:
         for row in rows:
@@ -1829,6 +1856,14 @@ def _il_rows(page: look.Page, image: TemplateImage, rows: Sequence[Mapping[str, 
                 return False
             words = row["cells"][0].split()
             floor = min(IL_NAME_FLOOR_PX, name_px)
+            if exact_chip:
+                # news-v30 (the 9:16 cover's 800 px column): the chip rides the LAST line only
+                narrow = min([page.length(row["cells"][0], floor) + chip_w] + [
+                    max(page.length(" ".join(words[:i]), floor), page.length(" ".join(words[i:]), floor) + chip_w)
+                    for i in range(1, len(words))])
+                if narrow > col_right - tx:
+                    return False
+                continue
             narrow = min([page.length(row["cells"][0], floor)] + [
                 max(page.length(" ".join(words[:i]), floor), page.length(" ".join(words[i:]), floor))
                 for i in range(1, len(words))])
@@ -1862,8 +1897,11 @@ def _il_rows(page: look.Page, image: TemplateImage, rows: Sequence[Mapping[str, 
         col_right = right - page.length(total, amt_px) - amount_gap
         chip_text = row.get("chip")
         chip_w, chip_h = look.chip_size(page, chip_text, chip_px) if chip_text is not None else (0, 0)
-        ns, lines = _il_name_plan(page, name, name_px, col_right - tx - (chip_w + chip_gap if chip_text else 0),
-                                  min(IL_NAME_FLOOR_PX, name_px))
+        room = chip_w + chip_gap if chip_text else 0
+        if exact_chip:
+            ns, lines = _il_name_plan(page, name, name_px, col_right - tx, min(IL_NAME_FLOOR_PX, name_px), room)
+        else:
+            ns, lines = _il_name_plan(page, name, name_px, col_right - tx - room, min(IL_NAME_FLOOR_PX, name_px))
         page.legible(ns, f"{path}.cells[0]")
         rs = role_px
         while rs > IL_ROLE_FLOOR_PX and page.length(role, rs) > col_right - tx:
@@ -2048,7 +2086,7 @@ def _lay_earnings(page: look.Page, image: TemplateImage, top: int, bottom: int) 
     rows, columns = list(sec["rows"]), list(sec["columns"])
     n = len(rows)
     path = "sections[0]"
-    y = _ladder_title(page, spec["title"], tx0, top, tx1 - tx0)
+    y = _ladder_title(page, spec["title"], tx0, top, _head_w(page, tx0, tx1))      # news-v30: the header column
     if spec.get("subtitle") is not None:
         t = page.measure(spec["subtitle"], page.px(SUBTITLE_STYLE), tx1 - tx0, "subtitle",
                          leading=SUBTITLE_STYLE.leading)
@@ -2401,7 +2439,7 @@ def _lay_congress(page: look.Page, image: TemplateImage, top: int, bottom: int) 
     rows = list(sec["rows"])
     n = len(rows)
     path = "sections[0]"
-    y = _ladder_title(page, spec["title"], tx0, top, tx1 - tx0)
+    y = _ladder_title(page, spec["title"], tx0, top, _head_w(page, tx0, tx1))      # news-v30: the header column
     if spec.get("subtitle") is not None:
         t = page.measure(spec["subtitle"], page.px(SUBTITLE_STYLE), tx1 - tx0, "subtitle",
                          leading=SUBTITLE_STYLE.leading)
@@ -2615,15 +2653,16 @@ def _st_title(page: look.Page, image: TemplateImage, top: int) -> int:
     header = spec.get("header")
     start = page.px(HEADLINE_STYLE)
     if header is None:
-        return look.headline(page, "title", spec["title"], HEADLINE_STYLE, tx0, top, tx1 - tx0, max_lines=3)
+        return look.headline(page, "title", spec["title"], HEADLINE_STYLE, tx0, top, _head_w(page, tx0, tx1), max_lines=3)
     mark = page.mark()
     r = page.px(PLATE_DISC)
     ring = r + look.GOLD_RING_GAP
-    cx, cy = tx1 - ring, top + 6 + ring
+    hx1 = _head_x1(page, tx1)                    # news-v30: the header keeps the brand row's edge on a 9:16 card
+    cx, cy = hx1 - ring, top + 6 + ring
     page.disc(cx, cy, r, logos[header["logo"]], ring=True)
     cs = page.px(CHIP_PX)
     cw, _ch = look.chip_size(page, header["chip"], cs)
-    pill = look.chip(page, "header.chip", header["chip"], cs, min(cx - cw / 2, tx1 - cw), cy + r - 4,
+    pill = look.chip(page, "header.chip", header["chip"], cs, min(cx - cw / 2, hx1 - cw), cy + r - 4,
                      fill=look.GOLD, ink=look.INK)
     col_w = int(min(cx - ring, pill[0]) - tx0 - 28)
     for size in range(start, min(start, ST_TITLE_FLOOR_PX) - 1, -2):
@@ -2722,8 +2761,10 @@ def _lay_stakes(page: look.Page, image: TemplateImage, top: int, bottom: int) ->
     while ms > max(ST_META[k].floor, page.min_px) and any(page.length(m, ms) > meta_w for m in metas):
         ms -= 1
     page.legible(ms, f"{path}.rows[0].cells[1]")
-    meta_texts = [page.measure(m, ms, meta_w, f"{path}.rows[{j}].cells[1]", leading=ST_META[k].leading, max_lines=2)
-                  for j, m in enumerate(metas)]
+    # news-v30 (2026-12-10): the 9:16 cover's tile is 120 px narrower (x 80-880) — there the line may take three
+    meta_lines = 3 if _on_video(page.frame) else 2
+    meta_texts = [page.measure(m, ms, meta_w, f"{path}.rows[{j}].cells[1]", leading=ST_META[k].leading,
+                               max_lines=meta_lines) for j, m in enumerate(metas)]
     tile_h = max(tile_h0, max(t.height for t in meta_texts) + 2 * _gap(page, 8, 4))
     region = ch - inset - tile_h
     # the mock's air (mock_stakes_public.stake_card: `base <= t0 - 8`): the amount's baseline ends at least
@@ -2845,13 +2886,13 @@ def _lay_spotlight(page: look.Page, image: TemplateImage, top: int, bottom: int,
     if ladder:
         for hpx in SPOT_HEAD_PX:
             try:
-                y = look.headline(page, "headline", spec["headline"], HEADLINE_STYLE, tx0, top, tx1 - tx0,
+                y = look.headline(page, "headline", spec["headline"], HEADLINE_STYLE, tx0, top, _head_w(page, tx0, tx1),
                                   max_lines=3, size=hpx)
                 break
             except _NoFit:
                 continue
     if y is None:
-        y = look.headline(page, "headline", spec["headline"], HEADLINE_STYLE, tx0, top, tx1 - tx0, max_lines=4)
+        y = look.headline(page, "headline", spec["headline"], HEADLINE_STYLE, tx0, top, _head_w(page, tx0, tx1), max_lines=4)
     card_top = y + _gap(page, 30, 12)
     # the picture's card ends 36 px over the footer (mock_form4.spotlight: `bottom = foot_top - 36`), not the rows' 34
     card_bottom = bottom - (SPOT_FOOTER_GAP - 34) if ladder else bottom
@@ -2969,14 +3010,15 @@ def _bars_header(page: look.Page, image: TemplateImage, top: int, head_px: Optio
     hstep = 0 if head_px is not None else page.step
     r = PLATE_DISC.size(hstep)
     ring = r + look.GOLD_RING_GAP
-    cx, cy = tx1 - ring, top + 6 + ring
+    hx1 = _head_x1(page, tx1)                    # news-v30: the header keeps the brand row's edge on a 9:16 card
+    cx, cy = hx1 - ring, top + 6 + ring
     page.disc(cx, cy, r, logos[header["logo"]], ring=True)
     cs = CHIP_PX.size(hstep)
     page.legible(cs, "header.chip")
     chip_text, chip_field = ((header["chip"], "header.chip") if header.get("chip") is not None
                              else (header["name"], "header.name"))
     cw, ch = look.chip_size(page, chip_text, cs)
-    pill = look.chip(page, chip_field, chip_text, cs, min(cx - cw / 2, tx1 - cw), cy + r - 4,
+    pill = look.chip(page, chip_field, chip_text, cs, min(cx - cw / 2, hx1 - cw), cy + r - 4,
                      fill=look.GOLD, ink=look.INK)
     plate_bottom = pill[3] + _gap(page, 12)
     col_w = (cx - ring) - tx0 - 28
@@ -2995,7 +3037,7 @@ def _bars_header(page: look.Page, image: TemplateImage, top: int, head_px: Optio
         # a title whose words do not fit beside the plate (a long company name): full width under the plate
         # (card_layouts._opening's rule) — never a refused picture for a name the server's bounds let through
         start = pill[3] + _gap(page, 24)
-        foot = look.headline(page, "title", spec["title"], HEADLINE_STYLE, tx0, start, tx1 - tx0, max_lines=3,
+        foot = look.headline(page, "title", spec["title"], HEADLINE_STYLE, tx0, start, _head_w(page, tx0, tx1), max_lines=3,
                              size=head_px)
     hsize = HEADLINE_STYLE.size(page.step) if head_px is None else head_px
     asc, desc = page.font(hsize).getmetrics()
@@ -3822,7 +3864,7 @@ def _lay_pair(page: look.Page, image: TemplateImage, top: int, bottom: int) -> N
     x0, x1, tx0, tx1 = _columns(page)
     r = page.px(PLATE_DISC)
     ring = r + look.GOLD_RING_GAP
-    cx, cyy = tx1 - ring, top + 6 + ring
+    cx, cyy = _head_x1(page, tx1) - ring, top + 6 + ring     # news-v30: the brand row's edge on a 9:16 card
     page.disc(cx, cyy, r, _side_art(spec["left"], logos, "left"), ring=True)
     col_w = (cx - ring) - tx0 - 28
     y = look.headline(page, "left.name", spec["left"]["name"], HEADLINE_STYLE, tx0, top, col_w, max_lines=3,
@@ -3907,7 +3949,9 @@ TH_ICON_TITLE_DY = 30
 TH_BOTTOM_GAP = {"grid": 16, "ranked": 18}
 #: The Congress angle's sub-line pill: its word's padding each side (theme_congress_defense.jpg: 12).
 TH_PILL_PAD = 12
-#: A tile's line ends in a share of revenue: "<segment> · 88% of revenue" — the share GOLD_INK, the rest INK2.
+#: A theme fact's segment name and share (news-v30, owner 2026-12-10: "make it green"; picture and video).
+TH_FACT_INK = look.GREEN
+#: A tile's line ends in a share of revenue: "<segment> · 88% of revenue" — the segment and share TH_FACT_INK, the rest INK2.
 _TH_SHARE_TAIL = re.compile(r"((?:less than |more than )?[0-9][0-9.,]*%)( of revenue)\Z")
 
 
@@ -3915,13 +3959,13 @@ def _is_theme(image: TemplateImage) -> bool:
     return image.series == "theme_explainer"
 
 
-def _theme_chip(page: look.Page, field: str, text: str, x: float, y: float, bound: Box) -> Box:
-    """The kit's navy ticker chip (style_kit.chip: TH_CHIP_PX text, 12 px each side, its height the size + 16) with its
-    top-left at (x, y)."""
+def _theme_chip(page: look.Page, field: str, text: str, x: float, y: float, bound: Box, *, pad_y: int = 16) -> Box:
+    """The kit's navy ticker chip (style_kit.chip: TH_CHIP_PX text, 12 px each side, its height the size + 16 — a
+    stacked 9:16 row's the size + TH_STACK_CHIP_PAD_Y) with its top-left at (x, y)."""
     size = TH_CHIP_PX
     page.legible(size, field)
     w = int(math.ceil(page.length(text, size))) + 24
-    box = page.rect((x, y, x + w, y + size + 16), look.CHIP_RADIUS, look.NAVY_CHIP)
+    box = page.rect((x, y, x + w, y + size + pad_y), look.CHIP_RADIUS, look.NAVY_CHIP)
     page.line(field, text, size, box[0] + 12, (box[1] + box[3]) / 2, "lm", look.WHITE, box)
     if not _within(box, bound):
         raise _NoFit(f"{field}: the chip leaves its card")
@@ -3992,7 +4036,7 @@ def _theme_top(page: look.Page, image: TemplateImage, top: int, pill: Optional[s
     spec = image.spec
     _x0, _x1, tx0, tx1 = _columns(page)
     marks = len(page.lines)
-    y = look.headline(page, "title", spec["title"], HEADLINE_STYLE, tx0, top, tx1 - tx0, max_lines=3, tone="last")
+    y = look.headline(page, "title", spec["title"], HEADLINE_STYLE, tx0, top, _head_w(page, tx0, tx1), max_lines=3, tone="last")
     title_inks = [ln.ink for ln in page.lines[marks:]]
     icon: Optional[theme_art.Icon] = None
     kind = spec.get("icon")
@@ -4067,7 +4111,7 @@ def _th_more(page: look.Page, image: TemplateImage, bottom: int) -> int:
     page.legible(size, "more")
     w = page.length(more, size)
     h = size + 18
-    cx = page.frame.canvas[0] / 2
+    cx = (page.frame.area[0] + page.frame.area[2]) / 2   # the column's centre (news-v30: 480 on a 9:16 card)
     box = page.rect((cx - w / 2 - 18, bottom - h, cx + w / 2 + 18, bottom), 12, look.PILL)
     page.line("more", more, size, box[0] + 18, (box[1] + box[3]) / 2, "lm", look.GOLD, box)
     return int(box[1]) - (10 if image.layout == "grid" else 12)
@@ -4086,17 +4130,19 @@ def _th_line_runs(line: str) -> Tuple[str, Optional[str], Optional[str]]:
 def _th_fact_plan(page: look.Page, line: Optional[str], size: int, width: float, field: str
                   ) -> List[List[Tuple[str, look.RGB]]]:
     """The tile line's drawn lines as coloured runs (mock_theme.fact_lines): ONE line "<head> · 88% of revenue" when it
-    fits, else the head word-wrapped, then "88% of revenue" — the "·" is the break; a line without a share wrapped."""
+    fits, else the head word-wrapped, then "88% of revenue" — the "·" is the break; a line without a share wrapped.
+    news-v30 (owner 2026-12-10, "make it green", picture and video): the segment's name and its share are GREEN
+    (TH_FACT_INK); the " · " and "of revenue" stay INK2 (was: the name INK2, the share GOLD_INK)."""
     if not line:
         return []
     head, share, tail = _th_line_runs(line)
     if share is None:
-        return [[(ln, look.INK2)] for ln in page.measure(line, size, width, field, max_lines=3).lines]
-    one = [(head + " · ", look.INK2), (share, look.GOLD_INK), (tail or "", look.INK2)]
+        return [[(ln, TH_FACT_INK)] for ln in page.measure(line, size, width, field, max_lines=3).lines]
+    one = [(head, TH_FACT_INK), (" · ", look.INK2), (share, TH_FACT_INK), (tail or "", look.INK2)]
     if page.length("".join(r[0] for r in one), size) <= width:
         return [one]
-    return ([[(ln, look.INK2)] for ln in page.measure(head, size, width, field, max_lines=3).lines]
-            + [[(share, look.GOLD_INK), (tail or "", look.INK2)]])
+    return ([[(ln, TH_FACT_INK)] for ln in page.measure(head, size, width, field, max_lines=3).lines]
+            + [[(share, TH_FACT_INK), (tail or "", look.INK2)]])
 
 
 def _lay_grid(page: look.Page, image: TemplateImage, top: int, bottom: int) -> None:
@@ -4358,7 +4404,7 @@ def _th_table_bottom(page: look.Page, image: TemplateImage, bottom: int) -> int:
     page.legible(size, "more")
     w = page.length(more, size)
     h = size + 18
-    cx = page.frame.canvas[0] / 2
+    cx = (page.frame.area[0] + page.frame.area[2]) / 2   # the column's centre (news-v30: 480 on a 9:16 card)
     pill_bot = y - (_gap(page, 12, 8) if note is not None else 18)
     box = page.rect((cx - w / 2 - 18, pill_bot - h, cx + w / 2 + 18, pill_bot), 12, look.PILL)
     page.line("more", more, size, box[0] + 18, (box[1] + box[3]) / 2, "lm", look.GOLD, box)
@@ -4410,6 +4456,56 @@ def _th_name_block(page: look.Page, field: str, lines: Sequence[str], size: int,
         page.line(field, ln, size, x, first + k * pitch, "ls", look.INK, box)
 
 
+#: news-v30 (2026-12-10): the gap between a stacked row's ticker chip and the name under it.
+TH_STACK_GAP = 4
+#: news-v30: a stacked row's text keeps at least this much of its card above and below it (4 px each side).
+TH_STACK_MARGIN = 8
+#: news-v30: a stacked row's chip is slimmer (5 px above and below its text, not 8): the same text, the same width.
+TH_STACK_CHIP_PAD_Y = 10
+
+
+def _th_can_stack(page: look.Page, rows: Sequence[Mapping[str, Any]]) -> bool:
+    """news-v30 (owner 2026-12-10, "we should avoid these area"): a 9:16 table's rows end at x 880, 120 px narrower
+    than before, so a long name (the server's bound: two lines of THEME_TABLE_NAME_W at the floor) no longer fits
+    BESIDE the widest ticker chip. There — and only there, only when a row has a chip — the chip goes on its own line
+    over the name (the tally's own arrangement) and the name takes the chip's column. Same strings, same sizes."""
+    return _on_video(page.frame) and any(row.get("chip") is not None for row in rows)
+
+
+def _th_name_h(page: look.Page, lines: Sequence[str], size: int) -> float:
+    """The ink height of a table name block (`_th_name_block`): its cap height, plus a pitch per extra line."""
+    cap = -page.font(size).getbbox("H", anchor="ls")[1]
+    return cap + (len(lines) - 1) * int(round(size * 1.12))
+
+
+def _th_stack_h(page: look.Page, names: Sequence[Sequence[str]], size: int) -> float:
+    """A stacked row's text height: the chip (TH_CHIP_PX + TH_STACK_CHIP_PAD_Y), TH_STACK_GAP, the tallest name."""
+    return TH_CHIP_PX + TH_STACK_CHIP_PAD_Y + TH_STACK_GAP + max(_th_name_h(page, nm, size) for nm in names)
+
+
+def _th_row_text(page: look.Page, path: str, row: Mapping[str, Any], name: Sequence[str], size: int, chip_x: float,
+                 name_x: float, cy: float, box: Box, stacked: bool) -> None:
+    """A table row's chip and name: side by side, both centred on `cy` — or (news-v30, `_th_can_stack`) the chip over
+    the name, the pair centred on `cy`, both starting at `chip_x`."""
+    if not stacked:
+        if row.get("chip") is not None:
+            _theme_chip(page, f"{path}.chip", row["chip"], chip_x, cy - (TH_CHIP_PX + 16) / 2, box)
+        _th_name_block(page, f"{path}.name", name, size, name_x, cy, box)
+        return
+    nh = _th_name_h(page, name, size)
+    chip_h = TH_CHIP_PX + TH_STACK_CHIP_PAD_Y
+    top = cy - (chip_h + TH_STACK_GAP + nh) / 2
+    name_top = top
+    if row.get("chip") is not None:
+        _theme_chip(page, f"{path}.chip", row["chip"], chip_x, top, box, pad_y=TH_STACK_CHIP_PAD_Y)
+        name_top = top + chip_h + TH_STACK_GAP
+    if len(name) == 1:
+        cap = -page.font(size).getbbox("H", anchor="ls")[1]
+        page.line(f"{path}.name", name[0], size, chip_x, name_top + cap, "ls", look.INK, box)
+    else:
+        _th_name_block(page, f"{path}.name", name, size, chip_x, name_top + nh / 2, box)
+
+
 def _lay_figures(page: look.Page, image: TemplateImage, top: int, bottom: int) -> None:
     """Angle 3 of the weekly theme post, "growth + profit" (theme_growth_profit_silicon.jpg, mock_theme_growth_profit):
     the theme frame's top block, the GREY column labels ("Revenue growth" right-aligned on the growth figures, "Profit
@@ -4459,14 +4555,27 @@ def _lay_figures(page: look.Page, image: TemplateImage, top: int, bottom: int) -
         bar_w = max(TH_FIG_BAR_MIN, int(bar_x1 - 30 - name_x - need(n_px)))
     page.legible(n_px, "rows[0].name")
     bar_x0 = bar_x1 - bar_w
-    names = _th_wrap_names(page, rows, n_px, bar_x0 - 30 - name_x)
+    stacked = False
+    try:
+        names = _th_wrap_names(page, rows, n_px, bar_x0 - 30 - name_x)
+    except _NoFit:
+        if not _th_can_stack(page, rows):
+            raise
+        stacked, name_x = True, chip_x                  # news-v30: the chip over the name, the name in its column
+        bar_w = _gap(page, TH_FIG_BAR_W, 110)
+        if name_x + need(n_px) + 30 > bar_x1 - bar_w:
+            bar_w = max(TH_FIG_BAR_MIN, int(bar_x1 - 30 - name_x - need(n_px)))
+        bar_x0 = bar_x1 - bar_w
+        names = _th_wrap_names(page, rows, n_px, bar_x0 - 30 - name_x)
+        if _th_stack_h(page, names, n_px) + TH_STACK_MARGIN > row_h:
+            raise _NoFit(f"figures: a chip over its name does not fit rows of {row_h:.0f}px")
     _th_labels(page, "heads[0]", growth_head, gfig_x1, "ra", cards_top - 12, lab)
     _th_labels(page, "heads[1]", profit_head, tag_cx, "ma", cards_top - 12, lab)
     tag_h = min(TH_FIG_TAG_H, int(row_h - 12))
     if tag_h < v + 8:
         raise _NoFit(f"figures: rows of {row_h:.0f}px leave no room for the profit tag")
     two = int(round(n_px * 1.12)) - page.font(n_px).getbbox("H", anchor="ls")[1]
-    if any(len(nl_) > 1 for nl_ in names) and two + 12 > row_h:
+    if not stacked and any(len(nl_) > 1 for nl_ in names) and two + 12 > row_h:
         raise _NoFit(f"figures: a two-line name ({two}px) does not fit rows of {row_h:.0f}px")
     bh = TH_FIG_BAR_H
     for i, row in enumerate(rows):
@@ -4475,9 +4584,7 @@ def _lay_figures(page: look.Page, image: TemplateImage, top: int, bottom: int) -
         box = look.card(page, (x0, ry, x1, ry + row_h))
         cy = ry + row_h / 2
         page.disc(lcx, cy, r, logos[row["logo"]], ticker=row.get("chip"))       # a missing logo: its ticker
-        if row.get("chip") is not None:
-            _theme_chip(page, f"{path}.chip", row["chip"], chip_x, cy - (TH_CHIP_PX + 16) / 2, box)
-        _th_name_block(page, f"{path}.name", names[i], n_px, name_x, cy, box)
+        _th_row_text(page, path, row, names[i], n_px, chip_x, name_x, cy, box, stacked)
         ink, tint = _sign_tone(row["growth"])
         page.rect((bar_x0, cy - bh / 2, bar_x1, cy + bh / 2), bh // 2, look.BAR_TRACK)
         fill_w = max(bh, (bar_x1 - bar_x0) * float(row["ratio"]))
@@ -4538,9 +4645,18 @@ def _lay_ledger(page: look.Page, image: TemplateImage, top: int, bottom: int) ->
     while n_px > TH_LEDGER_NAME.floor and any(page.length(row["name"], n_px) > name_max for row in rows):
         n_px -= 1
     page.legible(n_px, "rows[0].name")
-    names = _th_wrap_names(page, rows, n_px, name_max)
+    stacked = False
+    try:
+        names = _th_wrap_names(page, rows, n_px, name_max)
+    except _NoFit:
+        if not _th_can_stack(page, rows):
+            raise
+        stacked, name_x = True, chip_x                  # news-v30: the chip over the name, the name in its column
+        names = _th_wrap_names(page, rows, n_px, buy_x0 - 24 - name_x)
+        if _th_stack_h(page, names, n_px) + TH_STACK_MARGIN > row_h:
+            raise _NoFit(f"ledger: a chip over its name does not fit rows of {row_h:.0f}px")
     two = int(round(n_px * 1.12)) - page.font(n_px).getbbox("H", anchor="ls")[1]
-    if any(len(nl_) > 1 for nl_ in names) and two + 12 > row_h:
+    if not stacked and any(len(nl_) > 1 for nl_ in names) and two + 12 > row_h:
         raise _NoFit(f"ledger: a two-line name ({two}px) does not fit rows of {row_h:.0f}px")
     for i, row in enumerate(rows):
         path = f"rows[{i}]"
@@ -4548,9 +4664,7 @@ def _lay_ledger(page: look.Page, image: TemplateImage, top: int, bottom: int) ->
         box = look.card(page, (x0, ry, x1, ry + row_h))
         cy = ry + row_h / 2
         page.disc(lcx, cy, r, logos[row["logo"]], ticker=row.get("chip"))       # a missing logo: its ticker
-        if row.get("chip") is not None:
-            _theme_chip(page, f"{path}.chip", row["chip"], chip_x, cy - (TH_CHIP_PX + 16) / 2, box)
-        _th_name_block(page, f"{path}.name", names[i], n_px, name_x, cy, box)
+        _th_row_text(page, path, row, names[i], n_px, chip_x, name_x, cy, box, stacked)
         for key, xa, xb, ink, tint in (("buys", buy_x0, buy_x1, look.GREEN, look.GREEN_TINT),
                                        ("sells", sell_x0, sell_x1, look.RED, look.RED_TINT)):
             value = row[key]
@@ -4658,6 +4772,11 @@ TH_COVER_NAME = _Style(40, 24, 1.12)
 TH_COVER_LINE = _Style(28, 22, 1.2)
 TH_COVER_VALUE = _Style(56, 30, 1.0)
 TH_COVER_ROW_CAP = 190
+#: news-v30 (owner 2026-12-10, "show the top 6"): a theme cover of more rows than this draws each row COMPACT — the
+#: ticker chip on the name's line, left of it (TH_COVER_CHIP_GAP before the name), so a row is two lines tall, not
+#: three. Mirrored by the server (news_templates.THEME_COVER_COMPACT_FROM / its name-fit bound), pinned equal.
+TH_COVER_COMPACT_FROM = 4
+TH_COVER_CHIP_GAP = 12
 
 
 def _is_theme_list(image: TemplateImage) -> bool:
@@ -4681,7 +4800,7 @@ def _lay_theme_list(page: look.Page, image: TemplateImage, top: int, bottom: int
     sec = spec["sections"][0]
     rows = list(sec["rows"])
     n = len(rows)
-    y = look.headline(page, "title", spec["title"], HEADLINE_STYLE, tx0, top, tx1 - tx0, max_lines=3, tone="last")
+    y = look.headline(page, "title", spec["title"], HEADLINE_STYLE, tx0, top, _head_w(page, tx0, tx1), max_lines=3, tone="last")
     heading = sec.get("heading")
     if heading is not None:
         sub_px = page.px(TH_COVER_SUB)
@@ -4717,7 +4836,16 @@ def _lay_theme_list(page: look.Page, image: TemplateImage, top: int, bottom: int
     n_px, l_px, v_px = page.px(TH_COVER_NAME), page.px(TH_COVER_LINE), page.px(TH_COVER_VALUE)
     v_w = max((page.length(row["cells"][1], v_px) for row in rows), default=0) if valued else 0
     name_w = (right - v_w - 24 - tx) if valued else (right - tx)
-    while n_px > TH_COVER_NAME.floor and any(page.length(row["cells"][0], n_px) > name_w for row in rows):
+    compact = n > TH_COVER_COMPACT_FROM
+
+    def chip_w(row: Mapping[str, Any]) -> float:
+        """The room a compact row's chip takes on the name's line (0: no chip, or not compact)."""
+        if not compact or row.get("chip") is None:
+            return 0.0
+        return int(math.ceil(page.length(row["chip"], TH_CHIP_PX))) + 24 + TH_COVER_CHIP_GAP
+
+    while n_px > TH_COVER_NAME.floor and any(page.length(row["cells"][0], n_px) > name_w - chip_w(row)
+                                             for row in rows):
         n_px -= 1
     page.legible(n_px, "sections[0].rows[0].cells[0]")
     used = n * row_h + gap * (n - 1)
@@ -4725,8 +4853,10 @@ def _lay_theme_list(page: look.Page, image: TemplateImage, top: int, bottom: int
     n_cap = -page.font(n_px).getbbox("H", anchor="ls")[1]
     l_cap = -page.font(l_px).getbbox("H", anchor="ls")[1]
     chip_h = TH_CHIP_PX + 16
+    marks: List[Tuple[Tuple[int, ...], Tuple[int, ...]]] = []
     for j, row in enumerate(rows):
         path = f"sections[0].rows[{j}]"
+        row_mark = page.mark()
         box = look.card(page, (x0, yy, x1, yy + row_h))
         cy = yy + row_h / 2
         cx = x0 + pad
@@ -4736,21 +4866,40 @@ def _lay_theme_list(page: look.Page, image: TemplateImage, top: int, bottom: int
             cx += 2 * rank_r + 14
         page.disc(cx + r, cy, r, logos[row["logo"]], ticker=row.get("chip"))    # a missing logo: its ticker
         name = row["cells"][0]
-        if page.length(name, n_px) > name_w:
-            raise _NoFit(f"{path}.cells[0]: does not fit its {int(name_w)}px column")
+        cw_ = chip_w(row)
+        name_lines: Tuple[str, ...] = (name,)
+        if page.length(name, n_px) > name_w - cw_:
+            if cw_ > 0:
+                # a compact row's name is one line (the server's `_theme_cover_compact_fits` bound)
+                raise _NoFit(f"{path}.cells[0]: does not fit its {int(name_w - cw_)}px column")
+            # news-v30: in the narrower 9:16 column a name too wide for one line at the floor takes two (as the
+            # picture's tiles do: the server bounds a name to two lines), never clipped
+            name_lines = page.measure(name, n_px, name_w, f"{path}.cells[0]", leading=TH_COVER_NAME.leading,
+                                      max_lines=2).lines
+        n_pitch = int(round(n_px * TH_COVER_NAME.leading))
         second = row["cells"][1] if len(row["cells"]) > 1 else None
         facts = (_th_fact_plan(page, second, l_px, right - tx, f"{path}.cells[1]")
                  if (second is not None and not valued) else [])
-        block = (chip_h + 8 if row.get("chip") is not None else 0) + n_cap + sum(
-            int(round(l_px * 1.2)) for _ in facts) + (6 if facts else 0)
+        inline = cw_ > 0
+        head_h = (max(chip_h, n_cap) if inline else (chip_h + 8 if row.get("chip") is not None else 0) + n_cap
+                  + n_pitch * (len(name_lines) - 1))
+        block = head_h + sum(int(round(l_px * 1.2)) for _ in facts) + (6 if facts else 0)
         if block > row_h - 16:
             raise _NoFit(f"{path}: its text ({block}px) does not fit the row ({row_h}px)")
         btop = cy - block / 2
-        if row.get("chip") is not None:
+        nx = tx
+        if inline:
+            # news-v30 compact row: the chip on the name's line, its middle on the name's cap-height middle
+            name_base = btop + (head_h + n_cap) / 2
+            _theme_chip(page, f"{path}.chip", row["chip"], tx, name_base - n_cap / 2 - chip_h / 2, box)
+            nx = tx + cw_
+            btop = name_base - n_cap
+        elif row.get("chip") is not None:
             _theme_chip(page, f"{path}.chip", row["chip"], tx, btop, box)
             btop += chip_h + 8
-        page.line(f"{path}.cells[0]", name, n_px, tx, btop + n_cap, "ls", look.INK, box)
-        base = btop + n_cap + 6
+        for k, text in enumerate(name_lines):
+            page.line(f"{path}.cells[0]", text, n_px, nx, btop + n_cap + k * n_pitch, "ls", look.INK, box)
+        base = btop + n_cap + n_pitch * (len(name_lines) - 1) + 6
         for k, runs in enumerate(facts):
             base += int(round(l_px * 1.2)) if k else l_cap + 6
             xx = tx
@@ -4761,18 +4910,26 @@ def _lay_theme_list(page: look.Page, image: TemplateImage, top: int, bottom: int
         if valued and second is not None:
             page.legible(v_px, f"{path}.cells[1]")
             page.line(f"{path}.cells[1]", second, v_px, right, cy, "rm", look.INK, box)
+        marks.append((row_mark, page.mark()))
         yy += row_h + gap
     yy -= gap
+    more_marks = None
     if more is not None:
         page.legible(m_px, "sections[0].more")
         w = page.length(more, m_px)
         cxm = (x0 + x1) / 2
         top_m = yy + _gap(page, 16, 8)
+        more_mark = page.mark()
         pbox = page.rect((cxm - w / 2 - 18, top_m, cxm + w / 2 + 18, top_m + m_px + 18), 12, look.PILL)
         page.line("sections[0].more", more, m_px, pbox[0] + 18, (pbox[1] + pbox[3]) / 2, "lm", look.GOLD, pbox)
+        more_marks = (more_mark, page.mark())
         yy = pbox[3]
     if yy > bottom + 0.5:
         raise _NoFit(f"theme list: the rows end at {int(yy)}px, room to {bottom}px")
+    # news-v30 (owner 2026-12-10, "show each card step by step"): each row's marks (and the "+N more" pill's), set only
+    # once the list fit, so a theme build-up frame leaves the later rows out (`_place`)
+    page.reveal_rows = marks
+    page.reveal_more = more_marks
 
 
 def _feature_card(page: look.Page, image: TemplateImage, x0: int, x1: int, top: int, bottom: int, *,
@@ -4923,12 +5080,12 @@ def _place_feature(image: TemplateImage, step: int, font_path: str, engine: str,
             mk = page.mark()
             try:
                 y = look.headline(page, "headline", spec["headline"], FEATURE_HEADLINE_STYLE, tx0, head_top,
-                                  tx1 - tx0, max_lines=FEATURE_HEAD_MAX_LINES, size=hpx)
+                                  _head_w(page, tx0, tx1), max_lines=FEATURE_HEAD_MAX_LINES, size=hpx)
                 break
             except _NoFit:
                 page.rollback(mk)
     if y is None:
-        y = look.headline(page, "headline", spec["headline"], FEATURE_HEADLINE_STYLE, tx0, head_top, tx1 - tx0,
+        y = look.headline(page, "headline", spec["headline"], FEATURE_HEADLINE_STYLE, tx0, head_top, _head_w(page, tx0, tx1),
                           max_lines=6)
     bottom = min(frame.area[3], foot_top - FEATURE_FOOT_GAP)
     if band is not None:
@@ -5008,6 +5165,10 @@ def _place(image: TemplateImage, step: int, font_path: str, engine: str,
     for ln, bound in zip(page.lines, page.bounds):
         if ln.field not in ("brand", "kicker", "footer") and not _within(ln.ink, (0, top - 8, frame.canvas[0], bottom)):
             raise _NoFit(f"{ln.field}: leaves the content area")
+        # news-v30 (owner 2026-12-10, "we should avoid these area"): on a 9:16 card nothing reaches the platforms'
+        # right-hand button rail (cards.RAIL) — a header's plate above it may keep the brand row's edge (_head_x1)
+        if _on_video(frame) and cards._overlap(tuple(ln.ink), cards.RAIL):
+            raise _NoFit(f"{ln.field}: under the platforms' button rail")
     if image.reveal is not None and image.panels:
         # news-v27, a Money Map BUILD-UP frame: the header and ALL three panels were sized, placed and checked above;
         # now the panels it does not reveal yet are left out — every element it keeps sits where frame 3 draws it

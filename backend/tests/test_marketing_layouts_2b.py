@@ -703,14 +703,26 @@ def _toned_mask(layout, shape) -> "np.ndarray":
 
 @pytest.mark.parametrize("name", sorted(SPECS_2B))
 def test_no_green_or_red_outside_the_logo_plates_and_nothing_in_the_margins(name, logo_files, shipped_2b):
-    """news-v23: a stake's figure and a theme's shares are GOLD_INK (neutral emphasis), never green or red; green and
-    red only on the logo discs; the side margins and the rows under the footer are the canvas."""
+    """news-v23: a stake's figure is GOLD_INK (neutral emphasis), never green or red; green and red only on the logo
+    discs — and, news-v30 (owner 2026-12-10: "the name of the revenue and the % ... make it green color"), a theme
+    grid's segment name and share, drawn look.GREEN on its fact lines (never red, never another field); the side
+    margins and the rows under the footer are the canvas."""
     image = _image(SPECS_2B[name](), _table(logo_files))
     img, layout = nl.draw_template(image, font_path=FONT, layout_engine="basic")
     px = np.asarray(img)
     mask = np.ones(px.shape[:2], dtype=bool)
     for box, _art in layout.tiles:
         mask[box[1]:box[3], box[0]:box[2]] = False
+    green = [ln for ln in layout.lines if ln.fill == look.GREEN]
+    assert not [ln for ln in layout.lines if ln.fill == look.RED], "a theme picture never draws red text"
+    if image.layout == "grid" and any(t.get("line") for t in image.spec.get("tiles", ())):
+        assert green, "the theme grid's segment and share are drawn green (news-v30) — the check is vacuous"
+        assert all(ln.field.startswith("tiles[") and ln.field.endswith(".line") for ln in green), \
+            sorted({ln.field for ln in green})
+    elif image.layout != "grid":
+        assert not green, sorted({ln.field for ln in green})
+    for ln in green:
+        mask[max(ln.ink[1] - 2, 0):ln.ink[3] + 2, max(ln.ink[0] - 2, 0):ln.ink[2] + 2] = False
     if any(not a.wordmark for _b, a in layout.tiles):
         assert _not_neutral(px)[~mask].any(), "the red/green test logos were not drawn — the check is vacuous"
     bad = _not_neutral(px) & mask
@@ -908,9 +920,11 @@ def test_the_opening_card_covers_every_2b_series(series):
 #: (2026-11-20, theme_ai_chips.jpg: the theme top's two-tone title, one name size and one line size for every tile, the
 #: tile text block centred; the pair pictures did not move). cards/v6 is not shipped yet, so no version bump.
 #: Fidelity review 2026-11-20: the pair wordmark pictures re-pinned (the kit's 26 px wordmark start, 1 px steps).
+#: news-v30 (owner 2026-12-10, "make it green color"): grid_12's tiles' segment and share are GREEN — re-pinned; the
+#: tile-less grid_min and the pair pictures did not move.
 _PRE_FEATURE_2B_GOLDEN = {
-    "grid_12:wm": "389f16f1d3f5312d7629b4e25bb995c386dd4b84e6e73b98b4ff67ea89cb3f93",
-    "grid_12:logos": "657dbd7567a5b680c2b0ed3e32fe5bae69d8f5e35abfbb9c8431c731599464b6",
+    "grid_12:wm": "f0a101d510819eb25d702cc02358fa472210ed02a078fc8f64bf8ea634f9eca8",
+    "grid_12:logos": "8e533972de2d1df0afdadb7d0e8928e942e2d9cdd265fb4b17f850e7c4246607",
     "grid_min:wm": "0dfba6271d703fc2ba7928042c7fc8803593a1ff9d08d19d50fab8248eb8d2a0",
     "grid_min:logos": "163d6dea458a071dc983435c8a8cf1ffe13918c90a8a33daf5a34c3adb52dd7b",
     "pair:wm": "7334ac0c82f0eeae887b19738d2420a118efe4514cb3105beb745c53ebbc4e3c",

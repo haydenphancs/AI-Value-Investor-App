@@ -306,13 +306,22 @@ WORKER_CAPABILITY_VIDEO_V6 = "video_v6"
 #: read-back strips it from any other holder (`script_service.worker_video_fields`: today's video). The FOURTEENTH,
 #: appended LAST (the claim takes 16); an older web drops it with a WARNING. NEVER required.
 WORKER_CAPABILITY_BUILD_UP_LISTS = "build_up_lists"
+#: "safe_zone_v1" (2026-12-10, news-v30 — owner: the platforms' buttons cover the video, "we should avoid these area";
+#: "Clear what covers it (Recommended)"): this worker draws every 9:16 card clear of the platforms' top icons and
+#: right-hand button rail (the brand row at y 280, the content column x 80-880, the captions and footer lower) and
+#: draws the news-v30 covers' rows (the theme's 6, a 13F's 5, every stake, a Congress Count's 5 companies). The web
+#: composes those covers (`news_templates.compose(cover_rows_v30=True)`) and a Congress Count of more than three
+#: companies only for a holder declaring this; any other holder gets today's covers. The FIFTEENTH, appended LAST
+#: (the claim takes 16); an older web drops it with a WARNING. NEVER required.
+WORKER_CAPABILITY_SAFE_ZONE = "safe_zone_v1"
 WORKER_CAPABILITIES: Tuple[str, ...] = (WORKER_CAPABILITY_POST_IMAGE, WORKER_CAPABILITY_NEWS_TEMPLATES,
                                         WORKER_CAPABILITY_LAYOUTS_2B, WORKER_CAPABILITY_VIDEO_V2,
                                         WORKER_CAPABILITY_LAYOUT_FEATURE, WORKER_CAPABILITY_POST_ART,
                                         WORKER_CAPABILITY_LOOK_V23, WORKER_CAPABILITY_THEME_ANGLES,
                                         WORKER_CAPABILITY_VIDEO_V3, WORKER_CAPABILITY_BUILD_UP_BARS,
                                         WORKER_CAPABILITY_VIDEO_V4, WORKER_CAPABILITY_VIDEO_V5,
-                                        WORKER_CAPABILITY_VIDEO_V6, WORKER_CAPABILITY_BUILD_UP_LISTS)
+                                        WORKER_CAPABILITY_VIDEO_V6, WORKER_CAPABILITY_BUILD_UP_LISTS,
+                                        WORKER_CAPABILITY_SAFE_ZONE)
 #: The template image layouts only a WORKER_CAPABILITY_LAYOUTS_2B worker draws (template_onscreen.LAYOUTS
 #: members; pinned ⊆ template_onscreen.SHIPPED_LAYOUTS and the worker's cards.SHIPPED_LAYOUTS by the tests).
 WORKER_LAYOUTS_2B: Tuple[str, ...] = ("pair", "grid")
@@ -683,16 +692,26 @@ VIDEO_FEATURE_SERIES_BADGE = "series_badge"
 #:               valid `video_mm_anim` block and a holder declaring video_v6; a worker that cannot animate renders
 #:               today's build-up video and declares why (ASSET_METADATA_MM_ANIM_FALLBACK).
 VIDEO_FEATURE_MM_ANIMATED = "mm_animated"
+#:   walker    — (2026-12-10, owner: "for all video, can you add an "animated person" to go around do something?" —
+#:               "Faceless walker (Recommended)") EVERY video but the animated Money Map: the Money Map's faceless
+#:               Clerk (shapes only, no face, never a person's likeness) at half size, walking and pausing in the strip
+#:               under the burned captions and above the footer (x 80-880, never on the button rail); it fades out on
+#:               the last card. Draws no string. Only a WORKER_CAPABILITY_SAFE_ZONE holder draws it (the news-v30
+#:               worker: its strip exists only on the news-v30 geometry).
+VIDEO_FEATURE_WALKER = "walker"
 VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN,
                                    VIDEO_FEATURE_BUILD_UP, VIDEO_FEATURE_SHORT_END, VIDEO_FEATURE_ENTRANCE,
-                                   VIDEO_FEATURE_SFX, VIDEO_FEATURE_SERIES_BADGE, VIDEO_FEATURE_MM_ANIMATED)
+                                   VIDEO_FEATURE_SFX, VIDEO_FEATURE_SERIES_BADGE, VIDEO_FEATURE_MM_ANIMATED,
+                                   VIDEO_FEATURE_WALKER)
 #: Which features a script of each kind may carry: a template already opens on its code-owned opening
 #: card (so no hook card), and only a template has an `image_spec` to draw as a data card, or a list cover to build up.
 LESSON_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_HOOK_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_SHORT_END,
-                                          VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX, VIDEO_FEATURE_SERIES_BADGE)
+                                          VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX, VIDEO_FEATURE_SERIES_BADGE,
+                                          VIDEO_FEATURE_WALKER)
 TEMPLATE_VIDEO_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_DATA_CARD, VIDEO_FEATURE_PUSH_IN, VIDEO_FEATURE_BUILD_UP,
                                             VIDEO_FEATURE_SHORT_END, VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX,
-                                            VIDEO_FEATURE_SERIES_BADGE, VIDEO_FEATURE_MM_ANIMATED)
+                                            VIDEO_FEATURE_SERIES_BADGE, VIDEO_FEATURE_MM_ANIMATED,
+                                            VIDEO_FEATURE_WALKER)
 #: The features only a WORKER_CAPABILITY_VIDEO_V3 holder draws (news-v26).
 VIDEO_V3_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_BUILD_UP, VIDEO_FEATURE_SHORT_END)
 #: The features only a WORKER_CAPABILITY_VIDEO_V4 holder draws (2026-12-05).
@@ -701,6 +720,8 @@ VIDEO_V4_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_ENTRANCE, VIDEO_FEATURE_SFX)
 VIDEO_V5_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_SERIES_BADGE,)
 #: The features only a WORKER_CAPABILITY_VIDEO_V6 holder draws (2026-12-06: the animated Money Map).
 VIDEO_V6_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_MM_ANIMATED,)
+#: The features only a WORKER_CAPABILITY_SAFE_ZONE holder draws (2026-12-10: the walker).
+VIDEO_SAFE_ZONE_FEATURES: Tuple[str, ...] = (VIDEO_FEATURE_WALKER,)
 #: The SERIES BADGE's names (owner 2026-12-05, "series names and badges: yes, do what you need to do"; the plan's
 #: names, three corrected so they never mislead — §12.29): keyed by the news series id of a template or the lesson
 #: template id, each a tuple whose LAST entry is the one drawn now. APPEND-ONLY per id: a rename appends, so a run
@@ -744,7 +765,13 @@ SERIES_BADGE_LESSON_IDS: Tuple[str, ...] = ("myth_vs_fact",)
 BUILD_UP_LIST_SERIES: Tuple[str, ...] = ("thirteen_f", "thirteen_f_spotlight")
 BUILD_UP_BARS_SERIES: Tuple[str, ...] = ("money_map",)
 BUILD_UP_ROSTER_SERIES: Tuple[str, ...] = ("congress_count", "ceo_buys", "insider_buys", "insider_spotlight")
-BUILD_UP_SERIES: Tuple[str, ...] = BUILD_UP_LIST_SERIES + BUILD_UP_BARS_SERIES + BUILD_UP_ROSTER_SERIES
+#: news-v30 (owner 2026-12-10, "i told you to show each card step by step. and the voice read each card ... keep the
+#: same screen, just adding card"): the THEME build-up — the weekly theme video's cover list (its grid or ranked
+#: angle) revealed one row per spoken line, each line saying exactly what its row draws; drawn only by a
+#: WORKER_CAPABILITY_SAFE_ZONE holder (the news-v30 worker) and frozen only while MARKETING_BUILD_UP_THEME_ENABLED is on.
+BUILD_UP_THEME_SERIES: Tuple[str, ...] = ("theme_explainer",)
+BUILD_UP_SERIES: Tuple[str, ...] = (BUILD_UP_LIST_SERIES + BUILD_UP_BARS_SERIES + BUILD_UP_ROSTER_SERIES
+                                    + BUILD_UP_THEME_SERIES)
 #: `output.video_features` — the frozen list (sorted; absent = [] = today's video).
 VIDEO_FEATURES_KEY = "video_features"
 #: `output.video_build_up` — composed by `news_templates` for a 13F list and (news-v27) a Money Map, profit or loss year

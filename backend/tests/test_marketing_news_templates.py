@@ -5081,7 +5081,7 @@ def test_every_sample_composes_a_valid_deterministic_json_package(name, factory,
                                         "detail": "BREAKING needs its record: its freshness cannot be shown"}]
                                       if breaking else [])
     assert a["authorship"] == "template" and a["video_layout"] == "per_line"
-    assert a["template_version"] == T.TEMPLATE_VERSION == "news-v29"
+    assert a["template_version"] == T.TEMPLATE_VERSION == "news-v30"
     assert a["content_class"] == R.SERIES_CLASS[a["series"]] == selection.SERIES_BY_ID[a["series"]].content_class
     assert a["source_ref"] == R.ledger_key(factory())
     assert a["carousel_slides"] == [] and a["dropped_outlets"] == {}
@@ -5097,7 +5097,7 @@ def test_the_lexicon_is_pinned_verbatim_and_versioned():
     # news-v22: the closed first-line prefixes are pinned beside the lexicon, under their own key (kept out of
     # LEXICON, so the lexicon's word scan needs no exemption for "BREAKING" / "alert" / an emoji)
     assert set(doc) == {"_about", "version", "entries", "first_line_prefixes"}
-    assert doc["version"] == T.TEMPLATE_VERSION == "news-v29"
+    assert doc["version"] == T.TEMPLATE_VERSION == "news-v30"
     assert doc["entries"] == T.LEXICON
     assert list(doc["entries"]) == list(T.LEXICON)
     assert doc["first_line_prefixes"] == T.FIRST_LINE_PREFIXES
@@ -5284,7 +5284,9 @@ CLASS_B_VALUATION_IDS = frozenset({"st.h.fair_value.poss", "st.h.fair_value.of",
                                    "th.big.l1.short", "th.big.l3", "th.big.c1.title", "th.big.c3.title",
                                    "th.big.ch.long", "th.big.ch.long.part", "th.big.ch.short", "th.big.ch.short.part",
                                    "th.big.p.explainer", "th.big.yt", "th.big.yt.part", "th.big.alt.body",
-                                   "th.big.alt.body.all", "th.big.alt.body.some"})
+                                   "th.big.alt.body.all", "th.big.alt.body.some",
+                                   # 2026-12-10: the ranked build-up's dated hooks (the same dated market value)
+                                   "th.bu.big.hook", "th.bu.big.hook.part", "th.bu.big.hook.min"})
 #: `brand_mention` only on the theme's grouping lines: the grouping IS Caydex's, and says so.
 BRAND_MENTION_IDS = frozenset({"th.grouping", "th.c.grouping.title"})
 #: `source_reference` only on the stake lines that point at the filing the post NAMES (its "Source: …"
@@ -12396,19 +12398,22 @@ def test_restyle_13f_a_listed_filers_plate_and_an_of_filer():
 
 
 def test_restyle_13f_validate_refuses_another_layout_and_a_forged_cover():
-    """The validator ties both 13F series to the list (`rows`): another layout is refused; a cover list of six rows (owner
-    decisions 2026-11-20: MAX_OPENING_ROWS is five, the Form 4 lists' compact all-rows cover), or one with an unknown
-    key, is `opening_card_invalid`."""
+    """The validator ties both 13F series to the list (`rows`): another layout is refused; a cover list past
+    MAX_OPENING_LIST_ROWS (news-v30: six, the theme's cover), or one with an unknown key, is `opening_card_invalid`; a
+    13F cover of six (one more than the series composes) is refused all the same."""
     rec = f13s_list5()
     out = compose(rec, SPOT_SAT)
     bad = copy.deepcopy(out)
     bad["image_spec"]["layout"] = "spotlight"
     assert {v["code"] for v in T.validate_package(bad, record=rec)} & {"image_spec_invalid", "schema"}
-    six = copy.deepcopy(out)
     rows5 = out["image_spec"]["sections"][0]["rows"][:5]
+    seven = copy.deepcopy(out)
+    seven["opening_card"]["list"]["rows"] = rows5 + rows5[:2]
+    assert onscreen.MAX_OPENING_LIST_ROWS == 6 and len(seven["opening_card"]["list"]["rows"]) == 7
+    assert "opening_card_invalid" in {v["code"] for v in T.validate_package(seven, record=rec)}
+    six = copy.deepcopy(out)
     six["opening_card"]["list"]["rows"] = rows5 + rows5[:1]
-    assert onscreen.MAX_OPENING_ROWS == 5 and len(six["opening_card"]["list"]["rows"]) == 6
-    assert "opening_card_invalid" in {v["code"] for v in T.validate_package(six, record=rec)}
+    assert T.validate_package(six, record=rec) != []
     odd = copy.deepcopy(out)
     odd["opening_card"]["list"]["note"] = "Quarter ended Sep 30, 2026"
     assert "opening_card_invalid" in {v["code"] for v in T.validate_package(odd, record=rec)}
@@ -13544,7 +13549,7 @@ def test_v24_a_profit_year_never_says_costs_after_other_items():
 
 
 def test_v24_the_lexicon_carries_the_new_label_and_its_alt_twins_and_the_version_moved():
-    assert T.TEMPLATE_VERSION == "news-v29"                     # news-v25 / v26 (2026-11-28), v27, v28 moved it again
+    assert T.TEMPLATE_VERSION == "news-v30"                     # news-v25 / v26 (2026-11-28), v27, v28 moved it again
     assert T.LEXICON["mm.cost.total"] == "Costs and expenses"                      # unchanged: still the default
     assert T.LEXICON["mm.cost.total.after"] == "Costs, after other items"
     assert T.LEXICON["mm.alt.costs.after"].replace("costs after other items", "costs and expenses") == T.LEXICON[
@@ -14155,12 +14160,16 @@ def test_news_v26_alphabets_build_up_speaks_the_covers_title_then_one_line_per_r
 
 
 @pytest.mark.parametrize("name, factory, run_date", _F13_BU, ids=[s[0] for s in _F13_BU])
-def test_news_v26_every_13f_sample_builds_up_its_cover_rows(name, factory, run_date):
+@pytest.mark.parametrize("rows30", [False, True])
+def test_news_v26_every_13f_sample_builds_up_its_cover_rows(name, factory, run_date, rows30):
+    """news-v30: today's 3-row cover, and a safe_zone_v1 holder's 5 (owner 2026-12-10, "13F can do 5")."""
     rec = factory()
-    out = compose(rec, run_date)
+    out = compose30(rec, run_date, rows30=rows30)
     block = out["video_build_up"]
     cover = out["opening_card"]["list"]["rows"]
-    assert 2 <= len(cover) <= onscreen.BUILD_UP_MAX_ROWS == T.F13_COVER_ROWS
+    cap = T.F13_COVER_ROWS_V30 if rows30 else T.F13_COVER_ROWS
+    assert 2 <= len(cover) <= cap <= onscreen.BUILD_UP_MAX_ROWS == T.F13_COVER_ROWS_V30
+    assert len(cover) == min(cap, len(rec.moves))
     assert onscreen.build_up_problem(block, out["opening_card"]) is None
     assert block["rows"] == list(range(1, len(cover) + 1))                 # one line per row, no explainer
     assert block["hook"] == T.spoken_company(out["opening_card"]["headline"]) + "."
@@ -14210,7 +14219,11 @@ def test_news_v26_no_other_series_composes_a_build_up():
             continue
         if factory().series in BUILD_UP_ROSTER_SERIES:   # news-v29 (owner 2026-12-08): Congress and the Form 4 lists
             continue
-        assert "video_build_up" not in compose(factory(), run_date), name
+        out = compose(factory(), run_date)
+        if factory().series == "theme_explainer":         # 2026-12-10: the theme's grid and ranked angles build up
+            assert out["image_spec"]["layout"] in ("grid", "ranked") or "video_build_up" not in out, name
+            continue
+        assert "video_build_up" not in out, name
 
 
 # ── news-v29: the ROSTER build-up (owner 2026-12-08, "it should show each card step by step") ─────────────────────
@@ -14495,7 +14508,7 @@ _MM_BU_FACTORIES = {"costco": costco, "coca_cola": coca_cola, "mcdonalds": mcdon
 
 
 def test_news_v27_the_money_map_build_up_lexicon_and_bounds_are_pinned():
-    assert T.TEMPLATE_VERSION == "news-v29"                     # news-v28 (2026-12-06) moved it again
+    assert T.TEMPLATE_VERSION == "news-v30"                     # news-v28 (2026-12-06) moved it again
     assert T.LEXICON["mm.bu.hook"] == "Do you know how {co_sp} makes money?"
     assert T.LEXICON["mm.bu.callout.profit"] == "So for every $100 of revenue, {co_sp} kept {per100} as net income."
     assert T.LEXICON["mm.bu.callout.loss"] == ("So for every $100 of revenue, costs were {c100}, and the net loss was "
@@ -14858,7 +14871,7 @@ def _words_of(variant):
 
 
 def test_news_v28_mm_anim_lexicon_and_bounds_are_pinned():
-    assert T.TEMPLATE_VERSION == "news-v29"
+    assert T.TEMPLATE_VERSION == "news-v30"
     assert {k: T.LEXICON[k] for k in _NEW_V28_IDS} == {
         "mm.bu.rev.one.nofy": "{co_sp} reported revenue of {rev}: {s1} brought in {v1}.",
         "mm.bu.rev.none.nofy": "{co_sp} reported revenue of {rev}.",
@@ -15223,3 +15236,222 @@ def test_mm_anim_a_ring_the_picture_cannot_draw_drops_the_teaching_line(monkeypa
         out = compose_anim(costco())
     assert [v["teach"] for v in out["video_mm_anim"]["variants"]] == [None]
     assert any("draws no ring" in r.getMessage() for r in caplog.records)
+
+
+# ── news-v30 (owner 2026-12-10): longer covers, only for a safe_zone_v1 worker ─────────────────────────────────────
+
+def compose30(rec, run_date, rows30=True):
+    if isinstance(rec, R.CompanyStake):
+        rec = one(rec)
+    return T.compose(rec, run_date=run_date, store_state="live", allow_x_url=False, cover_rows_v30=rows30)
+
+
+#: four more fictional companies at the 2-member floor — a five-company Congress Count ("13F can do 5. similar with
+#: congress too")
+CONGRESS_MORE = (("CTSO", "Contoso"), ("NWT", "Northwind"), ("FBRK", "Fabrikam"), ("TLSP", "Tailspin Toys"))
+
+
+def congress_of(n):
+    lead = congress_row()
+    return congress_month([lead, *[congress_row(company=co(s, m), members=2) for s, m in CONGRESS_MORE[:n - 1]]])
+
+
+def _cover_n(out):
+    return len(out["opening_card"]["list"]["rows"])
+
+
+def test_news_v30_the_cover_caps():
+    assert (T.F13_COVER_ROWS, T.F13_COVER_ROWS_V30) == (3, 5)
+    assert (T.THEME_COVER_ROWS, T.THEME_COVER_ROWS_V30) == (4, 6) == (4, T.onscreen.MAX_THEME_COVER_ROWS)
+    assert T.STAKES_COVER_ROWS_V30 == T.STAKES_PICTURE_ROWS == 4
+    assert R.CONGRESS_MONTH_COMPANIES == (2, 5) and R.CONGRESS_MONTH_COMPANIES_PRE_V30 == 3
+    assert T.onscreen.BUILD_UP_MAX_ROWS == 5 and T.onscreen.BUILD_UP_MAX_ROWS_BY_SERIES["congress_count"] == 5
+
+
+@pytest.mark.parametrize("factory, run_date, old, new", [
+    (berkshire8, TUE, 3, 5), (nvidia_stakes_more, STAKES_RUN, 3, 4), (ai_chips, THEME_RUN, 4, 6)])
+def test_news_v30_a_holder_gets_the_longer_cover_and_anyone_else_todays(factory, run_date, old, new):
+    """The gate both ways: today's cover (and NO frozen key) without the switch; the longer cover, its "+N more" the
+    rest, the key frozen exactly True, with it — and each still validates and revalidates."""
+    rec = factory()
+    today = compose(rec, run_date)
+    assert _cover_n(today) == old and T.COVER_ROWS_V30_KEY not in today
+    out = compose30(rec, run_date)
+    assert _cover_n(out) == new and out[T.COVER_ROWS_V30_KEY] is True
+    assert out["opening_card"]["list"]["rows"][:old] == today["opening_card"]["list"]["rows"]
+    assert T.validate_package(out, record=rec) == []
+    assert T.revalidate(_jsonb(out), fact_sheet=_jsonb(sheet(rec)), run_date=run_date) == []
+    assert T.revalidate(_jsonb(today), fact_sheet=_jsonb(sheet(rec)), run_date=run_date) == []
+    # the frozen key decides the recomposition: the one switch's output never passes for the other
+    swapped = dict(_jsonb(out)); swapped.pop(T.COVER_ROWS_V30_KEY)
+    assert T.revalidate(swapped, fact_sheet=_jsonb(sheet(rec)), run_date=run_date) != []
+
+
+@pytest.mark.parametrize("forged", [False, 1, "true", None, [True]])
+def test_news_v30_revalidate_refuses_a_frozen_key_not_exactly_true(forged):
+    rec = berkshire8()
+    out = dict(_jsonb(compose30(rec, TUE)), **{T.COVER_ROWS_V30_KEY: forged})
+    got = T.revalidate(out, fact_sheet=_jsonb(sheet(rec)), run_date=TUE)
+    assert [g["code"] for g in got] == ["provenance"] and got[0]["field"] == T.COVER_ROWS_V30_KEY
+
+
+def test_news_v30_the_13f_build_up_reveals_the_five_cover_rows():
+    out = compose30(berkshire8(), TUE)
+    assert out["video_build_up"]["rows"][-1] <= _cover_n(out) == 5
+    assert out["video_build_up"]["rows"] == list(range(1, 6))
+
+
+@pytest.mark.parametrize("n", [4, 5])
+def test_news_v30_a_congress_count_of_four_or_five_companies(n):
+    """Only for a holder: the cover and its build-up hold every company (≥ 2 distinct members each, "disclosed
+    purchases", no member named), no headline lists five names, the package validates and revalidates."""
+    rec = congress_of(n)
+    with pytest.raises(T.NewsTemplateRefused) as e:
+        compose(rec, CONGRESS_RUN)
+    assert e.value.code == "record_invalid"
+    out = compose30(rec, CONGRESS_RUN)
+    assert _cover_n(out) == n and out["video_build_up"]["rows"] == list(range(1, n + 1))
+    assert all(line.endswith("members disclosed purchases.") for line in out["video_build_up"]["video_script"])
+    assert T.validate_package(out, record=rec) == []
+    assert T.revalidate(_jsonb(out), fact_sheet=_jsonb(sheet(rec)), run_date=CONGRESS_RUN) == []
+    text = json.dumps(out)
+    assert "bought" not in text.lower() and "disclosed purchases" in text
+    # review 2026-12-10 (the old check read a headline that never names companies and a key that does not exist): the
+    # names line opens a caption only up to four companies — a five-company post opens on its lead; no post title
+    # (YouTube's included) lists the companies either
+    cos = [c.company.name for c in rec.counts]
+    firsts = {p: post["caption"].split("\n", 1)[0] for p, post in out["posts"].items() if post.get("caption")}
+    titles = [post[k] for post in out["posts"].values() for k in ("title", "youtube_title") if post.get(k)]
+    assert firsts
+    for line in [*firsts.values(), *titles]:
+        named = sum(co in line for co in cos)
+        assert named <= 1 if n == 5 else named in (0, 1, n), (n, line)
+    if n == 4:
+        assert any(all(co in line for co in cos) for line in firsts.values())     # anti-vacuity: four ARE listed
+
+
+def test_news_v30_a_three_company_congress_count_is_unchanged_by_the_switch():
+    rec = congress()
+    a, b = compose(rec, CONGRESS_RUN), compose30(rec, CONGRESS_RUN)
+    assert {k: v for k, v in b.items() if k != T.COVER_ROWS_V30_KEY} == a
+
+
+def test_news_v30_a_theme_name_too_wide_for_the_compact_row_keeps_four_rows(caplog):
+    """The compact row (the chip on the name's line) holds a name on ONE line at the worker's floor
+    (`_theme_cover_compact_fits`); one name past it keeps today's four rows (INFO), never a refused or clipped cover."""
+    rows = list(AI_CHIPS)
+    assert T._theme_cover_compact_fits([{"chip": "NVDA", "cells": [r[1], "x"]} for r in rows[:6]])
+    wide = "W" * 14 + " " + "W" * 14           # two lines on the picture's tile (its bound), too wide for one
+    assert not T._theme_cover_compact_fits([{"chip": "AMD", "cells": [wide, "x"]}])
+    rows[2] = (rows[2][0], wide, *rows[2][2:])
+    with caplog.at_level(logging.INFO, logger=T.logger.name):
+        out = compose30(theme(rows, theme_size=14), THEME_RUN)
+    assert _cover_n(out) == 4 and out[T.COVER_ROWS_V30_KEY] is True
+    assert any("compact row" in r.getMessage() for r in caplog.records)
+    assert T.revalidate(_jsonb(out), fact_sheet=_jsonb(sheet(theme(rows, theme_size=14))), run_date=THEME_RUN) == []
+
+
+def test_news_v30_the_compact_row_mirrors_the_worker():
+    from marketing import news_layouts as nl
+    assert T.THEME_COVER_COMPACT_FROM == nl.TH_COVER_COMPACT_FROM == T.THEME_COVER_ROWS
+    assert T.THEME_COVER_NAME_FLOOR_PX == nl.TH_COVER_NAME.floor
+    assert T.THEME_COVER_VALUE_PX == nl.TH_COVER_VALUE.start
+    assert T.THEME_COVER_CHIP_PX == nl.TH_CHIP_PX
+    assert T.THEME_COVER_CHIP_ROOM == 24 + nl.TH_COVER_CHIP_GAP
+
+
+# ── 2026-12-10: the THEME build-up (owner: "show each card step by step. and the voice read each card ... keep the same
+# screen, just adding card"; the grouping line "Captions only") ─────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("row, want", [
+    ({"cells": ["Contoso", "Robotics Systems · 62% of revenue"]}, "Contoso: Robotics Systems, 62% of revenue."),
+    ({"cells": ["Contoso", "Robotics Systems, FY2022 · 62% of revenue"]},
+     "Contoso: Robotics Systems, 62% of revenue in fiscal 2022."),
+    ({"cells": ["Contoso", "Robotics Systems, FY2022"]}, "Contoso: Robotics Systems, in fiscal 2022."),
+    ({"cells": ["Contoso", "Robotics Systems"]}, "Contoso: Robotics Systems."),
+    ({"cells": ["Contoso"]}, "Contoso: also in this group."),
+    ({"label": "1", "cells": ["Contoso", "$182B"]}, "Contoso: about $182 billion."),
+    ({"label": "2", "cells": ["Contoso", "$1.3T"]}, "Contoso: about $1.3 trillion."),
+    # review 2026-12-10: every share form `pct` writes, and a short label spoken in full
+    ({"cells": ["Contoso", "Data Center · more than 99% of revenue"]}, "Contoso: Data Center, more than 99% of revenue."),
+    ({"cells": ["Contoso", "Americas · 8.5% of revenue"]}, "Contoso: Americas, 8.5% of revenue."),
+    ({"cells": ["Contoso", "Cloud · less than 1% of revenue"]}, "Contoso: Cloud, less than 1% of revenue."),
+    ({"cells": ["Contoso", "Intl. Beverages Franchise · 40% of revenue"]},
+     "Contoso: International Beverages Franchise, 40% of revenue."),
+    ({"cells": ["Contoso", "EMEA, FY2024"]}, "Contoso: Europe, Middle East and Africa, in fiscal 2024."),
+    ({"cells": ["Contoso", "EDA Software"]}, "Contoso: Electronic Design Automation Software."),
+])
+def test_theme_build_up_line_says_exactly_what_the_row_draws(row, want):
+    assert T._theme_bu_line(row) == want
+
+
+@pytest.mark.parametrize("row", [
+    None, {}, {"cells": []}, {"cells": ["Contoso", "Seg · 62% of sales"]}, {"cells": ["Contoso", "Seg · lots"]},
+    {"label": "1", "cells": ["Contoso", "huge"]}, {"label": "1", "cells": ["Contoso"]},
+    {"cells": ["Contoso", "a", "b"]}, {"cells": ["Contoso", 5]},
+    {"cells": ["Contoso", "Seg · 100.0% of revenue"]}, {"cells": ["Contoso", "Seg · 5.25% of revenue"]},
+])
+def test_theme_build_up_line_refuses_a_row_it_cannot_speak(row):
+    assert T._theme_bu_line(row) is None
+
+
+@pytest.mark.parametrize("factory, rows30, n", [(ai_chips, True, 6), (ai_chips, False, 4),
+                                                (power_machine, True, None), (power_machine, False, None)])
+def test_theme_build_up_reveals_every_cover_row_one_line_each(factory, rows30, n):
+    rec = factory()
+    run = THEME_RUN if factory is ai_chips else rec.posted_on
+    out = compose30(rec, run, rows30=rows30)
+    rows = out["opening_card"]["list"]["rows"]
+    block = out["video_build_up"]
+    assert n is None or len(rows) == n
+    assert block["rows"] == list(range(1, len(rows) + 1))
+    assert block["video_script"] == [T._theme_bu_line(r) for r in rows]
+    assert block["hook"] in out["hook"] if isinstance(out.get("hook"), list) else True
+    assert not any(T._t("th.grouping") in line for line in [block["hook"], *block["video_script"]])
+    assert T.onscreen.build_up_problem_for("theme_explainer", block, out["opening_card"], out["image_spec"]) is None
+    assert T.validate_package(out, record=rec) == []
+    assert T.revalidate(_jsonb(out), fact_sheet=_jsonb(sheet(rec)), run_date=run) == []
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda b: b["video_script"].__setitem__(0, re.sub(r"\d+%", "99%", b["video_script"][0])),
+    lambda b: b["video_script"].__setitem__(1, b["video_script"][0]),
+    lambda b: (b["video_script"].append("This grouping is Caydex's own; its members can change."),
+               b["rows"].append(b["rows"][-1])),
+    lambda b: b.__setitem__("hook", "These companies earn 62% of revenue here."),
+])
+def test_theme_build_up_refuses_a_line_that_does_not_say_its_row(mutate):
+    rec = ai_chips()
+    out = compose30(rec, THEME_RUN)
+    bad = copy.deepcopy(out)
+    mutate(bad["video_build_up"])
+    got = T.validate_package(bad, record=rec)
+    assert got and all(g["field"].startswith(T.BUILD_UP_KEY) for g in got), got
+
+
+@pytest.mark.parametrize("factory", [silicon_growth, cyber_insiders])
+def test_a_theme_table_angle_composes_no_build_up(factory):
+    rec = factory()
+    out = compose30(rec, rec.posted_on)
+    assert T.BUILD_UP_KEY not in out or out[T.BUILD_UP_KEY] is None
+
+
+def test_theme_build_up_lexicon_and_bounds_are_pinned():
+    assert T.TH_BU_HOOK_WORDS == (3, T.HOOK_WORDS[1]) and T.TH_BU_LINE_WORDS == (2, 13)
+    assert T.onscreen.BUILD_UP_MAX_ROWS_BY_SERIES["theme_explainer"] == T.onscreen.MAX_THEME_COVER_ROWS == 6
+    from app.schemas.marketing import BUILD_UP_SERIES, BUILD_UP_THEME_SERIES
+    assert BUILD_UP_THEME_SERIES == ("theme_explainer",) and "theme_explainer" in BUILD_UP_SERIES
+    for k in ("th.bu.row.share", "th.bu.row.fy", "th.bu.row.fy.share", "th.bu.row.seg", "th.bu.row.none",
+              "th.bu.row.value"):
+        assert k in T.LEXICON
+
+
+def test_theme_build_up_hook_says_the_year_or_the_date_its_rows_do_not():
+    """Review 2026-12-10: a row line carries no year for an untagged fact and no date for a market value — the
+    build-up's hook says them, as the picture's subtitle does; no dated hook that fits → no block (today's video)."""
+    grid = compose30(ai_chips(), THEME_RUN)
+    assert "in fiscal 2025 or 2026" in grid["video_build_up"]["hook"]
+    rec = power_machine()
+    ranked = compose30(rec, rec.posted_on)
+    assert ranked["video_build_up"]["hook"].endswith("ranked by market value on November 24th.")

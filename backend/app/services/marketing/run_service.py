@@ -145,6 +145,7 @@ from app.schemas.marketing import (
     VIDEO_FEATURE_PUSH_IN,
     VIDEO_FEATURE_SERIES_BADGE,
     VIDEO_FEATURE_SFX,
+    VIDEO_FEATURE_WALKER,
     VIDEO_FEATURE_SHORT_END,
     VIDEO_FEATURES_KEY,
     VIDEO_POSTS_KEY,
@@ -1115,7 +1116,7 @@ def end_card_block(output: Any, run_date: Any) -> Optional[Dict[str, Any]]:
     if VIDEO_FEATURE_SHORT_END not in frozen_video_features(output, template=template):
         return None
     block = output.get(END_CARD_KEY)
-    problem = post_copy.end_card_problem(block, run_date, output.get("store_state"))
+    problem = post_copy.end_card_problem(block, run_date, output.get("store_state"), series_badge_id(output))
     if problem is not None:
         logger.error("marketing: short_end is frozen but the stored end card %s — read as none (today's disclaimer "
                      "card)", problem)
@@ -1514,7 +1515,8 @@ def video_features_note(output: Any, *, template: bool, run_id: Any = None,
                         "it (push_in=%s, fallback=%s) — not in its video_features note", run_id,
                         str(meta.get("push_in"))[:8], str(meta.get("effects_fallback"))[:40])
             shown.remove(VIDEO_FEATURE_PUSH_IN)
-        for feature, key in ((VIDEO_FEATURE_ENTRANCE, "entrance_frames"), (VIDEO_FEATURE_SFX, "sfx_events")):
+        for feature, key in ((VIDEO_FEATURE_ENTRANCE, "entrance_frames"), (VIDEO_FEATURE_SFX, "sfx_events"),
+                             (VIDEO_FEATURE_WALKER, "walker_frames")):
             count = meta.get(key)
             drew = isinstance(count, int) and not isinstance(count, bool) and count > 0 and feature not in dropped
             if feature in shown and not drew:

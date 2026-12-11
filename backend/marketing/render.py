@@ -198,7 +198,9 @@ RENDER_THREADS_MAX = 4
 #: cards/v9); a video drawing none changes only its key.
 #: v12 (2026-12-08, news-v29): the ROSTER build-up's frames (Congress Count, the Form 4 lists — cards/v10), timed by the
 #: same `video.build_up_timeline`; a video drawing none changes only its key.
-RENDER_STAGE_VERSION = "render/v12"
+#: v13 (2026-12-10, news-v30): every 9:16 card clear of the platforms' top icons and button rail (cards/v11, the
+#: captions lower and narrower, the push-in about the new column's middle) — every video moves.
+RENDER_STAGE_VERSION = "render/v13"
 #: The values the server freezes into an accepted script's `post_formats` (mirrors
 #: app.schemas.marketing.FROZEN_POST_FORMATS; tests/test_marketing_worker.py pins them equal).
 FROZEN_FORMATS: Tuple[str, ...] = ("video", "image", "text")
@@ -213,7 +215,7 @@ IMAGE_RENDER_SECONDS = 40
 PUSH_IN_FALLBACK_MIN_SECONDS = 60.0
 #: The frozen effects a failed render drops in its ONE fallback (`_render_media`): the push-in (Batch 2) and, since
 #: 2026-12-05, the entrance and the SFX.
-FALLBACK_FEATURES: Tuple[str, ...] = ("push_in", "entrance", "sfx")
+FALLBACK_FEATURES: Tuple[str, ...] = ("push_in", "entrance", "sfx", "walker")
 #: 2026-12-06 (the ANIMATED Money Map, `mm_animated`; DESIGN §3.4): the animation's share of the stage's ONE ffmpeg clock
 #: (video.RENDER_TIMEOUT_SECONDS, 300 s, measured from before the animation starts): its plan (the stills, drawn by
 #: Pillow), the frames, the loudness passes, the encode, the probes and any remux all end inside it — an absolute
@@ -610,7 +612,7 @@ def produce_video(*, workdir: Path, specs: Sequence[Any], words: Sequence[Dict[s
                   push_in: bool = False, ffmpeg_timeout: Optional[float] = None,
                   build_up_rows: Optional[Sequence[int]] = None,
                   end_line: Optional[int] = None, entrance: bool = False, sfx: bool = False,
-                  effects: Optional[Dict[str, Any]] = None) -> Tuple[bytes, float, List[int]]:
+                  effects: Optional[Dict[str, Any]] = None, walker: bool = False) -> Tuple[bytes, float, List[int]]:
     """Cards → PNGs, words → captions.ass, then ONE ffmpeg call. Returns (mp4 bytes, duration from
     ffprobe, the card indices the timeline actually shows). `audio_file` is relative to workdir.
     `ffmpeg_timeout` (the push-in fallback's share of the stage's ffmpeg budget) bounds the ffmpeg run;
@@ -645,7 +647,7 @@ def produce_video(*, workdir: Path, specs: Sequence[Any], words: Sequence[Dict[s
     elif not isinstance(hook_card, bool) or hook_card != opens_alone:
         raise ValueError(f"hook_card={hook_card!r} but card 0 is a {getattr(specs[0], 'kind', '?') if specs else '?'} "
                          f"card (cards.opens_on_hook_card says {opens_alone}): the timeline must match the cards")
-    for name, flag in (("push_in", push_in), ("entrance", entrance), ("sfx", sfx)):
+    for name, flag in (("push_in", push_in), ("entrance", entrance), ("sfx", sfx), ("walker", walker)):
         if not isinstance(flag, bool):
             raise ValueError(f"{name} must be a bool, got {flag!r}")
     font = str(Path(fonts_dir) / "Inter-Bold.ttf")
@@ -713,8 +715,44 @@ def produce_video(*, workdir: Path, specs: Sequence[Any], words: Sequence[Dict[s
                            type(e).__name__, e, exc_info=True)
             extra.pop("sfx_file", None)
             n_events = 0
+    walker_frames = 0
+    walker_top = None
+    if walker:
+        # 2026-12-10 (owner: "Faceless walker"): an effect, never a gate — a failure costs only the walker
+        from marketing import walker as walker_mod
+
+        try:
+            walker_mod.clear(workdir)
+            n_total = video.start_frames(segments)[-1]
+            fade_at = walker_mod.fade_at_for(segments, getattr(specs[segments[-1].card], "kind", None))
+            # 2026-12-10 (owner: "fly to near and throw money to the first card, right below the first card" — "make
+            # sure the walker doesn't fly to the wrong position"): the big first flight's hover is MEASURED from this
+            # video's own first card (`walker.ink_extent`), never a per-series position; no room → an ordinary hop
+            from PIL import Image
+
+            with Image.open(workdir / names[segments[0].card]) as first:
+                ink = walker_mod.ink_extent(first.convert("RGB"))
+            high = walker_mod.high_flight(ink, segments[1].start if len(segments) > 1 else None, fade_at)
+            logger.info("render run_id=%s: walker first card ink=%s → %s", run_id, ink,
+                        "an ordinary hop" if high is None else
+                        f"the big flight to ({high.xt:.0f}, feet {high.feet:.0f}) under ceiling {high.ceiling}, "
+                        f"{high.t0:.2f}-{high.end:.2f}s")
+            # 2026-12-10 (owner: "like flying to give money for each card showing"): a delivery at every new card
+            walker_frames = walker_mod.write_frames(
+                workdir, n_total, video.FPS, fade_at,
+                walker_mod.delivery_times([seg.start for seg in segments], fade_at, high), high)
+            walker_top = walker_mod.frame_top(high)
+        except Exception as e:  # noqa: BLE001 — logged with its stack; the video renders without the walker
+            logger.warning("render run_id=%s: the walker could not be drawn (%s: %s) — NO walker", run_id,
+                           type(e).__name__, e, exc_info=True)
+            walker_mod.clear(workdir)
+            walker_frames = 0
+        if walker_frames:
+            extra["walker_frames"] = walker_frames
+            if walker_top != walker_mod.STRIP[1]:
+                extra["walker_top"] = walker_top
     if effects is not None:
-        effects.update({"entrance_frames": entrance_frames, "sfx_events": n_events})
+        effects.update({"entrance_frames": entrance_frames, "sfx_events": n_events, "walker_frames": walker_frames})
     data, probe = video.render_video(
         workdir=str(workdir), card_files=[names[seg.card] for seg in segments], segments=segments,
         audio_file=audio_file, ass_file="captions.ass", fonts_dir="fonts", threads=threads,
@@ -924,6 +962,8 @@ def plan_video(script: Dict[str, Any], words: Sequence[Dict[str, Any]], *, narra
         opening["entrance"] = True
     if cards.VIDEO_FEATURE_SFX in features:
         opening["sfx"] = True
+    if cards.VIDEO_FEATURE_WALKER in features:
+        opening["walker"] = True
     timeline = ({"build_up_rows": opening.get("build_up_rows"), "end_line": end_line}
                 if frames_drawn or end_line is not None else None)
     fallback_reason = rep_.get("build_up_fallback") if spoken_build_up else None
@@ -1401,7 +1441,9 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
                 fonts_dir=fonts_dir, logo_path=logo, threads=threads, heartbeat=heartbeat,
                 run_id=str(run_id), max_seconds=limit, layout_engine=engine,
             )
-            if opening.get("entrance") or opening.get("sfx"):
+            # review 2026-12-10: the walker too — without the dict its frame count never reaches the fallback's
+            # `tried` list, so a render the walker broke would fail the day instead of rendering once without it
+            if opening.get("entrance") or opening.get("sfx") or opening.get("walker"):
                 render_args["effects"] = effects
             # ONE ffmpeg clock for the stage (DESIGN §3.4): taken BEFORE the animation, so the animation (≤
             # ANIM_BUDGET_SECONDS), today's static render after it and that render's effects fallback together never
@@ -1440,7 +1482,8 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
                 tried = [f for f in effects_on
                          if (f == "push_in" and opening.get("push_in"))
                          or (f == "entrance" and int(effects.get("entrance_frames") or 0) > 0)
-                         or (f == "sfx" and int(effects.get("sfx_events") or 0) > 0)]
+                         or (f == "sfx" and int(effects.get("sfx_events") or 0) > 0)
+                         or (f == "walker" and int(effects.get("walker_frames") or 0) > 0)]
                 if not tried or isinstance(e, (video.RenderTimeout, video.RenderOOM)):
                     raise
                 effects_on = tried
@@ -1459,7 +1502,7 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
                              "WITHOUT them (card 0 still, no sound effect; the run froze them, this video will not "
                              "move; %.0fs of ffmpeg budget left)", run_id, ",".join(effects_on), push_in_fallback,
                              left)
-                for key in ("push_in", "entrance", "sfx"):
+                for key in ("push_in", "entrance", "sfx", "walker"):
                     opening.pop(key, None)
                 render_args.pop("effects", None)
                 effects.clear()
@@ -1542,6 +1585,10 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
                 metadata["entrance_frames"] = int(effects.get("entrance_frames", 0))
             if cards.VIDEO_FEATURE_SFX in features:
                 metadata["sfx_events"] = int(effects.get("sfx_events", 0))
+            if cards.VIDEO_FEATURE_WALKER in features:
+                # 2026-12-10: how many walker frames the video overlaid (0: none — the animated Money Map, a failure
+                # or the fallback)
+                metadata["walker_frames"] = int(effects.get("walker_frames", 0))
             if push_in_fallback is not None:
                 metadata["push_in_fallback"] = push_in_fallback
                 metadata["effects_fallback"] = ",".join(effects_on)

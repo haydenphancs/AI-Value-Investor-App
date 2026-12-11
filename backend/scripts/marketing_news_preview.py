@@ -136,6 +136,7 @@ import argparse
 import asyncio
 import functools
 import hashlib
+import dataclasses
 import json
 import logging
 import subprocess
@@ -164,6 +165,7 @@ from app.schemas.marketing import (  # noqa: E402
     VIDEO_FEATURES_KEY,
     VIDEO_POSTS_KEY,
     WORKER_CAPABILITIES,
+    WORKER_CAPABILITY_SAFE_ZONE,
 )
 from app.services.marketing import company_news_rules as R  # noqa: E402
 from app.services.marketing import logo_check, news_templates, post_art, selection  # noqa: E402
@@ -790,13 +792,20 @@ def compose_stored(rec: Any, run_date: date, *, logos_in: Optional[Path], logos_
     from app.config import settings
 
     rec = narrowed_record(rec, run_date)
+    # news-v30 (review 2026-12-10): the holder is today's worker, so the build's safe-zone branch — the bigger covers
+    # (`cover_rows_v30`) and a Congress Count cut to what its cover draws (`congress_v30_companies`), BEFORE the fact
+    # sheet, as `script_service` cuts it
+    rows30 = WORKER_CAPABILITY_SAFE_ZONE in WORKER_CAPABILITIES
+    if rows30 and isinstance(rec, R.CongressMonth):
+        rec = dataclasses.replace(rec, counts=rec.counts[:news_templates.congress_v30_companies(rec.counts)])
     sheet = json.loads(json.dumps(R.fact_sheet(rec, rejections={}, selection={"preview": True}), allow_nan=False))
     # news-v22: MARKETING_FIRST_LINE_PREFIX read NOW, once, as `_build_template_day` reads it (strictly True)
     first_line_prefix = settings.MARKETING_FIRST_LINE_PREFIX is True
     picture_outlets = template_picture_outlets(True, bool(settings.MARKETING_X_IMAGES), image_platforms_setting())
     try:
         out = news_templates.compose(rec, run_date=run_date, store_state=store_state, allow_x_url=allow_x_url,
-                                     first_line_prefix=first_line_prefix, picture_outlets=picture_outlets)
+                                     first_line_prefix=first_line_prefix, picture_outlets=picture_outlets,
+                                     cover_rows_v30=rows30)
     except news_templates.NewsTemplateRefused as e:
         raise PreviewRefused(f"compose refused: {e.code} ({getattr(e, 'detail', '')})") from e
     problems = news_templates.revalidate(out, fact_sheet=sheet, run_date=run_date)

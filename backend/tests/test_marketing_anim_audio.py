@@ -127,7 +127,7 @@ def test_the_tight_shape_has_its_own_reuse_identity_and_mirrors_the_server():
     assert vc.SHAPE_TIGHT == "tight"
     assert vc.pipeline_version_for(vc.SHAPE_TIGHT) == vc.PIPELINE_VERSION + "/tight1"
     # every older identity is byte for byte
-    assert vc.PIPELINE_VERSION == "kokoro-0.9.4+misaki-0.9.4/aac160k-48k/v2"
+    assert vc.PIPELINE_VERSION == "kokoro-0.9.4+misaki-0.9.4/aac160k-48k/v3"
     assert vc.pipeline_version_for("") == vc.PIPELINE_VERSION
     assert vc.pipeline_version_for("trim+peak") == vc.PIPELINE_VERSION + "/trim+peak"
     assert tm.LINE_PAUSE_SECONDS == 0.28                                         # every other narration's gap

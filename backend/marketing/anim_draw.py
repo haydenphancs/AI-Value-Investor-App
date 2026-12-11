@@ -22,12 +22,15 @@ from marketing import cards, look
 W, H = 1080, 1920
 #: The supersampling factor of every motion-only shape (the mock's SS).
 SS = 3
-#: The burned-caption band (cards.CAPTION_BAND_Y in the mock's measure): nothing of the animation's own is placed in it.
-CAP_BAND: Tuple[int, int] = (1170, 1310)
-#: The platform UI (TikTok / Reels): the cover's big badge stays between these.
-UNSAFE_TOP, UNSAFE_BOTTOM = 220, 1920 - 400
-#: The right-rail buttons (TikTok / Reels).
-RAIL: Tuple[int, int, int, int] = (930, 900, 1080, 1500)
+#: The burned-caption band (cards.CAPTION_BAND_Y): nothing of the animation's own is placed in it. news-v30 (owner
+#: 2026-12-10, "we should avoid these area"): the captions moved down with every video's — was the mock's (1170, 1310).
+CAP_BAND: Tuple[int, int] = cards.CAPTION_BAND_Y
+#: The platform UI (TikTok / Reels / Facebook): the cover's big badge stays between these. news-v30: the top clears the
+#: platforms' back / search icons (cards.TOP_CLEAR, 270; was 220).
+UNSAFE_TOP, UNSAFE_BOTTOM = cards.TOP_CLEAR, 1920 - 400
+#: The right-rail buttons (TikTok / Reels / Facebook) — news-v30: every video's (cards.RAIL, x ≥ 900 from y 900; was
+#: x ≥ 930 for y 900-1500).
+RAIL: Tuple[int, int, int, int] = cards.RAIL
 
 # palette — look.py's own (the cards' rect identification `tuple(fill) == CARD …` depends on them being equal)
 NAVY_BOT = look.NAVY_BOT
@@ -55,8 +58,10 @@ PHONE_YELLOW = (234, 179, 8)
 PHONE_GREEN = (34, 197, 94)
 PHONE_GRID = (44, 56, 86)
 PHONE_BASELINE = (110, 120, 140)
-#: The phone (x0, y0, x1, y1): above the caption band.
-PHONE_BOX: Tuple[int, int, int, int] = (236, 222, 844, 1100)
+#: The phone (x0, y0, x1, y1): above the caption band. news-v30: moved down 140 px with the brand row (look.VIDEO_FRAME:
+#: y 140 → 280, so the phone keeps its 26 px under the row's foot; was y 222-1100) — below the platforms' top icons,
+#: above the caption band (cards.CAPTION_BAND_Y, now from 1290) and left of the rail.
+PHONE_BOX: Tuple[int, int, int, int] = (236, 362, 844, 1240)
 #: Every app-scene string sits this far inside its panel (the pill's text: APP_PILL_PAD).
 APP_PAD = 12
 APP_PILL_PAD = 8
@@ -296,6 +301,58 @@ class Fonts:
 # ── the cast (Money Map only) ───────────────────────────────────────────────────────────────────────────────────────
 
 
+def clerk_geometry(cx: float, feet: float, t: float, mode: str = "walk", facing: int = 1,
+                   arm: float = 0.0) -> Tuple[List[List[Tuple[float, float]]], Tuple[float, float],
+                                              Tuple[float, float, float, float], Box, Box]:
+    """The faceless Clerk's shapes at full size (`Cast.clerk`; 2026-12-10 also the walker, walker.py, at half size):
+    (stroke polylines, head centre, folder box, the paint box, the tight box). Pure."""
+    F, s = feet, facing
+    head = (cx, F - 174)
+    neck, hip, sh = (cx, F - 147), (cx, F - 80), (cx, F - 132)
+    if mode == "walk":
+        pose = int(t / 0.25) % 2
+        feet_pts = [(cx - 30, F), (cx + 30, F)] if pose == 0 else [(cx - 6, F), (cx + 10, F)]
+        knees = [(cx - 14, F - 40), (cx + 16, F - 40)] if pose == 0 else [(cx + 4, F - 42), (cx - 2, F - 38)]
+        hands = ([(cx - 26 * s, F - 88), (cx + 26 * s, F - 92)] if pose == 0
+                 else [(cx + 22 * s, F - 90), (cx - 20 * s, F - 92)])
+    else:
+        feet_pts = [(cx - 18, F), (cx + 18, F)]
+        knees = [(cx - 10, F - 40), (cx + 10, F - 40)]
+        bob = 6 * math.sin(2 * math.pi * t / 0.9) if mode == "idle" else 0.0
+        hands = [(cx - 24 * s, F - 86), (cx + 30 * s, F - 96 + bob)]
+    if arm > 0:
+        tgt = (cx + 64 * s, F - 196)
+        hands = [hands[0], (lerp(hands[1][0], tgt[0], arm), lerp(hands[1][1], tgt[1], arm))]
+    lines = [[neck, hip], [hip, knees[0], feet_pts[0]], [hip, knees[1], feet_pts[1]],
+             [sh, ((sh[0] + hands[0][0]) / 2, (sh[1] + hands[0][1]) / 2 + 6), hands[0]],
+             [sh, ((sh[0] + hands[1][0]) / 2, (sh[1] + hands[1][1]) / 2 + (6 if arm < 0.5 else -4)), hands[1]]]
+    fh = hands[0] if arm > 0 else hands[1]
+    folder = (fh[0] - 22, fh[1] - 4, fh[0] + 22, fh[1] + 30)
+    box = (cx - 110, F - 214, cx + 110, F + 10)
+    pts_all = [q for seg in lines for q in seg]
+    tight = (min(min(q[0] for q in pts_all) - 5, head[0] - 30, folder[0] - 2),
+             min(min(q[1] for q in pts_all) - 5, head[1] - 30, folder[1] - 2),
+             max(max(q[0] for q in pts_all) + 5, head[0] + 30, folder[2] + 2),
+             max(max(q[1] for q in pts_all) + 5, head[1] + 30, folder[3] + 2))
+    return lines, head, folder, box, tight
+
+
+def paint_clerk(d: Any, f: Callable[[float, float], Tuple[float, float]], lines: Sequence[Sequence[Tuple[float, float]]],
+                head: Tuple[float, float], folder: Sequence[float], scale: float = 1.0) -> None:
+    """Paint `clerk_geometry`'s shapes through `f` (frame coords → supersampled patch coords), strokes × `scale`."""
+    w = max(1, int(round(8 * SS * scale)))
+    for seg in lines:
+        pts = [f(*q) for q in seg]
+        d.line(pts, fill=WHITE, width=w, joint="curve")
+        for (x, y) in pts:
+            d.ellipse([x - w / 2, y - w / 2, x + w / 2, y + w / 2], fill=WHITE)
+    hx, hy = f(*head)
+    r = 26 * SS * scale
+    d.ellipse([hx - r, hy - r, hx + r, hy + r], outline=WHITE, width=w)
+    d.rounded_rectangle([f(folder[0], folder[1]), f(folder[2], folder[3])], radius=4 * SS * scale, fill=TILE,
+                        outline=DIVIDER, width=max(1, int(round(2 * SS * scale))))
+
+
 class Cast:
     """The motion-only cast of the animated Money Map (owner decision (a), 2026-12-06): the faceless Clerk, the paper
     bills and the app scene's phone mock. Refuses any series but "money_map" (AnimRefused "series")."""
@@ -312,47 +369,10 @@ class Cast:
         """The faceless stick figure (shapes only: a ring for the head, round-capped strokes, a folder): head radius
         26 at feet − 174, stroke 8, a walk cycle of 0.25 s, an idle bob of 6 px over 0.9 s, a folder 44×34. Returns
         its tight box (for the overlap registry)."""
-        F, s = feet, facing
-        head = (cx, F - 174)
-        neck, hip, sh = (cx, F - 147), (cx, F - 80), (cx, F - 132)
-        if mode == "walk":
-            pose = int(t / 0.25) % 2
-            feet_pts = [(cx - 30, F), (cx + 30, F)] if pose == 0 else [(cx - 6, F), (cx + 10, F)]
-            knees = [(cx - 14, F - 40), (cx + 16, F - 40)] if pose == 0 else [(cx + 4, F - 42), (cx - 2, F - 38)]
-            hands = ([(cx - 26 * s, F - 88), (cx + 26 * s, F - 92)] if pose == 0
-                     else [(cx + 22 * s, F - 90), (cx - 20 * s, F - 92)])
-        else:
-            feet_pts = [(cx - 18, F), (cx + 18, F)]
-            knees = [(cx - 10, F - 40), (cx + 10, F - 40)]
-            bob = 6 * math.sin(2 * math.pi * t / 0.9) if mode == "idle" else 0.0
-            hands = [(cx - 24 * s, F - 86), (cx + 30 * s, F - 96 + bob)]
-        if arm > 0:
-            tgt = (cx + 64 * s, F - 196)
-            hands = [hands[0], (lerp(hands[1][0], tgt[0], arm), lerp(hands[1][1], tgt[1], arm))]
-        lines = [[neck, hip], [hip, knees[0], feet_pts[0]], [hip, knees[1], feet_pts[1]],
-                 [sh, ((sh[0] + hands[0][0]) / 2, (sh[1] + hands[0][1]) / 2 + 6), hands[0]],
-                 [sh, ((sh[0] + hands[1][0]) / 2, (sh[1] + hands[1][1]) / 2 + (6 if arm < 0.5 else -4)), hands[1]]]
-        fh = hands[0] if arm > 0 else hands[1]
-        folder = (fh[0] - 22, fh[1] - 4, fh[0] + 22, fh[1] + 30)
-        box = (cx - 110, F - 214, cx + 110, F + 10)
-        pts_all = [q for seg in lines for q in seg]
-        tight = (min(min(q[0] for q in pts_all) - 5, head[0] - 30, folder[0] - 2),
-                 min(min(q[1] for q in pts_all) - 5, head[1] - 30, folder[1] - 2),
-                 max(max(q[0] for q in pts_all) + 5, head[0] + 30, folder[2] + 2),
-                 max(max(q[1] for q in pts_all) + 5, head[1] + 30, folder[3] + 2))
+        lines, head, folder, box, tight = clerk_geometry(cx, feet, t, mode, facing, arm)
 
         def p(d: Any, f: Callable[[float, float], Tuple[float, float]]) -> None:
-            w = 8 * SS
-            for seg in lines:
-                pts = [f(*q) for q in seg]
-                d.line(pts, fill=WHITE, width=w, joint="curve")
-                for (x, y) in pts:
-                    d.ellipse([x - w / 2, y - w / 2, x + w / 2, y + w / 2], fill=WHITE)
-            hx, hy = f(*head)
-            r = 26 * SS
-            d.ellipse([hx - r, hy - r, hx + r, hy + r], outline=WHITE, width=w)
-            d.rounded_rectangle([f(folder[0], folder[1]), f(folder[2], folder[3])], radius=4 * SS, fill=TILE,
-                                outline=DIVIDER, width=2 * SS)
+            paint_clerk(d, f, lines, head, folder)
         aa(frame, box, p, opacity)
         return tight
 

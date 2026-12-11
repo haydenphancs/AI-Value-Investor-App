@@ -3357,15 +3357,17 @@ def test_thirteen_f_filer_key_is_one_key_per_filer_and_quarter_across_both_lanes
 
 
 def test_news_v23_the_post_bounds_are_two_to_three_and_two_to_four():
-    assert R.CONGRESS_MONTH_COMPANIES == (2, 3) and R.EARNINGS_DAY_COMPANIES == (2, 4)
+    # news-v30 (owner 2026-12-10): Congress 2-5 companies (was 2-3)
+    assert R.CONGRESS_MONTH_COMPANIES == (2, 5) and R.EARNINGS_DAY_COMPANIES == (2, 4)
     one = congress()
     with pytest.raises(ValueError):
         congress_month(one)                                                             # one company: no post
-    nv, ct, aa, bb = (one, congress(company=co("CTSO", "Contoso"), members=2),
-                      congress(company=co("AAPL", "Apple"), members=2), congress(company=co("BBBB", "Bbbb"), members=2))
-    assert len(congress_month(nv, ct, aa).counts) == 3
+    more = [congress(company=co(s, n), members=2) for s, n in (("CTSO", "Contoso"), ("AAPL", "Apple"),
+                                                               ("BBBB", "Bbbb"), ("CCCC", "Cccc"), ("DDDD", "Dddd"))]
+    assert len(congress_month(one, *more[:2]).counts) == 3
+    assert len(congress_month(one, *more[:4]).counts) == 5
     with pytest.raises(ValueError):
-        congress_month(nv, ct, aa, bb)                                                  # four: over the most
+        congress_month(one, *more)                                                      # six: over the most
     reps = [earnings(company=co(s, n)) for s, n in (("COST", "Costco"), ("CTSO", "Contoso"), ("AAPL", "Apple"),
                                                     ("MSFT", "Microsoft"), ("NVDA", "NVIDIA"))]
     with pytest.raises(ValueError):

@@ -63,7 +63,8 @@ class _FMP:
         return self.curr if (year, quarter) == (2026, 2) else (self.prev or [])
 
     async def get_institutional_industry_breakdown(self, cik, year=0, quarter=0):
-        return []
+        # The sector donut stopped reading this on 2026-12-10 (it counts option notional).
+        raise AssertionError("holder-industry-breakdown must not be called")
 
     async def get_institutional_performance(self, cik):
         return []
@@ -125,14 +126,19 @@ def _run(monkeypatch, curr, prev, actions):
         return original(self, current_raw, previous_raw, filing_date, total,
                         split_ratios, unclassified_tickers)
 
-    async def _enrich(self, holdings, need_sectors=False):
-        return holdings, []
+    async def _enrich(self, holdings):
+        return holdings, {}
+
+    async def _sectors(self, holdings, carried, profile_map):
+        # Sectors are not what this test pins (`tests/test_13f_share_sectors.py` does).
+        return {}, []
 
     async def _sync(self, *a, **k):
         return None
 
     monkeypatch.setattr(WhaleService, "_diff_quarters", _spy)
     monkeypatch.setattr(WhaleService, "_enrich_from_profiles", _enrich)
+    monkeypatch.setattr(WhaleService, "_resolve_live_sector_map", _sectors)
     monkeypatch.setattr(WhaleService, "_sync_to_whale_tables", _sync)
     monkeypatch.setattr(wsvc, "get_supabase", lambda: _SB())
     monkeypatch.setattr(wsvc, "sb_exec", _sb_exec)

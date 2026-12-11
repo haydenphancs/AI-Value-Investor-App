@@ -709,10 +709,6 @@ struct SectorExposureInfoSheet: View {
                                 text: "See how diversified or concentrated their portfolio is"
                             )
                             WhaleBulletPoint(
-                                icon: "chart.line.uptrend.xyaxis",
-                                text: "Track shifts in sector allocation over time"
-                            )
-                            WhaleBulletPoint(
                                 icon: "exclamationmark.triangle",
                                 text: "Identify potential risks from sector concentration"
                             )
@@ -734,7 +730,7 @@ struct SectorExposureInfoSheet: View {
                                 .foregroundColor(AppColors.textPrimary)
                         }
 
-                        Text("Sector weights come from the latest 13F filing and cover U.S.-listed stocks only. Comparing them across quarters shows how the reported mix has shifted. They describe past filings, not a recommendation.")
+                        Text("Sector weights come from the stock positions in the latest 13F filing, weighted by reported value. Options are left out; ETFs, funds and unclassified holdings show as Other. They describe a past filing, not a recommendation.")
                             .font(AppTypography.body)
                             .foregroundColor(AppColors.textSecondary)
                             .lineSpacing(4)

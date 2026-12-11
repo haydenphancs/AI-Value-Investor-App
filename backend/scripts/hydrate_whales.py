@@ -32,7 +32,7 @@ import re
 import sys
 import time
 from datetime import datetime, timedelta
-from typing import Set, Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Set, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Tuple
 
 # Ensure backend app package is importable
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -49,7 +49,6 @@ from app.integrations.fmp import (  # noqa: E402
 )
 from app.integrations.gemini import GeminiClient  # noqa: E402
 from app.services.whale_service import (  # noqa: E402
-    SIC_TO_SECTOR, SECTOR_COLORS, DEFAULT_SECTOR_COLOR, _map_sic_to_sector,
     _quarter_end_date,
     # Byte-identical clones lived here; the quarter selection is shared by BOTH 13F
     # writers (`_whale_common.select_13f_comparison`, imported below), and they upsert the
@@ -103,6 +102,15 @@ from app.services._whale_common import (  # noqa: E402
     uncompared_13f_behavior,
     uncompared_13f_sentiment,
     resolve_congress_action,
+    # The sector donut: the SHARE holdings' company-profile sectors (v5, 2026-12-10).
+    SECTOR_OTHER,
+    SECTOR_UNRESOLVED_MAX_PCT,
+    profile_sector,
+    sector_classify_prefix,
+    sectors_from_holdings,
+    top_named_sectors,
+    carried_sector_map,
+    stamp_holding_sectors,
     AnnualReturn,
     compute_13f_cagr,
     compute_ticker_cagr,
@@ -112,6 +120,7 @@ from app.services._whale_common import (  # noqa: E402
     RETURN_INSUFFICIENT,
 )
 from app.services.agents.persona_config import _IDENTITY_RULE  # noqa: E402
+from app.log_redaction import SecretRedactingFilter  # noqa: E402
 
 logger = logging.getLogger("hydrate_whales")
 
@@ -162,8 +171,14 @@ _QUARTER_PERIOD_RE = re.compile(r"^\d{4}-Q[1-4]$")
 GEMINI_SEMAPHORE = asyncio.Semaphore(3)
 FMP_BATCH_SIZE = 30
 
-# SECTOR_COLORS, DEFAULT_SECTOR_COLOR, SIC_TO_SECTOR, _map_sic_to_sector
-# are imported from app.services.whale_service (single source of truth).
+# SECTOR_COLORS / DEFAULT_SECTOR_COLOR come from app.services._whale_common (one source).
+
+# Profile lookups the 13F sector donut may spend in ONE run (`_resolve_13f_sector_map`).
+# A new quarter costs ~0 (the logo pass already profiled every holding); the cap matters
+# on the night a derivation-version bump re-derives every fund's same-period book, whose
+# logo cache is warm. A whale left short is degraded (no donut, no hash) and finishes on a
+# later night from the sectors carried on its holdings.
+SECTOR_PROFILE_RUN_BUDGET = 3000
 
 
 #
@@ -199,6 +214,8 @@ class WhaleHydrator:
         }
         # Cache profile data across whales to avoid duplicate FMP calls
         self._profile_cache: Dict[str, Dict] = {}
+        # FMP profile calls the 13F sector donut has spent this run (SECTOR_PROFILE_RUN_BUDGET).
+        self._sector_profile_calls = 0
 
     # ── Main Entry ───────────────────────────────────────────────────
 
@@ -375,17 +392,23 @@ class WhaleHydrator:
         filing_date = raw["filing_date"]
         prev_holdings = raw.get("prev_holdings", [])
 
-        # Step 2: Idempotency — skip if hash unchanged
+        # Step 2: Idempotency — skip if hash unchanged. The stored row is read under
+        # `--force` too: its trade-group date decides whether this derivation is a NEW
+        # group (alert) or a re-derivation of one already announced (no alert, step 8).
         existing_logo_cache: Dict[str, Any] = {}
-        if not self.force:
-            existing = (
-                self.sb.table("whale_filing_snapshots")
-                .select("raw_hash, logo_cache")
-                .eq("whale_id", whale_id)
-                .eq("filing_period", filing_period)
-                .execute()
-            )
-            if existing.data:
+        existing_group_date: Optional[str] = None
+        existing = (
+            self.sb.table("whale_filing_snapshots")
+            .select("raw_hash, logo_cache, trade_group")
+            .eq("whale_id", whale_id)
+            .eq("filing_period", filing_period)
+            .execute()
+        )
+        if existing.data:
+            stored_group = existing.data[0].get("trade_group")
+            if isinstance(stored_group, dict) and stored_group.get("date"):
+                existing_group_date = str(stored_group["date"])
+            if not self.force:
                 # A NULL hash on either side is never "unchanged": it marks a degraded
                 # derivation (a failed split lookup, or a failed denorm write below).
                 if raw_hash is not None and existing.data[0].get("raw_hash") == raw_hash:
@@ -408,8 +431,41 @@ class WhaleHydrator:
             holdings, existing_logo_cache
         )
 
-        # Step 5: Enrich sectors for politicians
-        if data_source in ("congressional_house", "congressional_senate"):
+        # Step 5: Sectors. 13F: the SHARE holdings' profile sectors — never FMP's
+        # holder-industry-breakdown, which weights put/call rows at their underlying's
+        # notional (Scion's PLTR / NVDA puts drew "Technology 79.5%" over a stock book of
+        # MOH / LULU / SLM). Politicians: their traded tickers' profile sectors.
+        if data_source == "13f":
+            carried: Dict[str, str] = {}
+            if existing.data and not self.force:
+                carried = self._carried_sectors(whale_id, filing_period)
+            sector_map, prefix, sources = await self._resolve_13f_sector_map(
+                holdings, carried
+            )
+            sectors, unresolved_pct = sectors_from_holdings(holdings, sector_map, prefix)
+            stamp_holding_sectors(holdings, sector_map)
+            other_pct = next(
+                (s["allocation"] for s in sectors if s.get("name") == SECTOR_OTHER), 0.0
+            )
+            logger.info(
+                "  %s sectors: %d classified (carried=%d memory=%d table=%d fmp=%d "
+                "failed=%d over_budget=%d), Other %.1f%%, unresolved %.1f%%",
+                name, len(prefix), sources["carried"], sources["memory"],
+                sources["table"], sources["fmp"], sources["failed"],
+                sources["over_budget"], other_pct, unresolved_pct,
+            )
+            if unresolved_pct > SECTOR_UNRESOLVED_MAX_PCT:
+                unresolved = [t for t in prefix if sector_map.get(t) is None]
+                logger.warning(
+                    "  %s (whale_id=%s period=%s): sector lookups unresolved for %.1f%% "
+                    "of the book (> %.1f%%; e.g. %s) — publishing NO sector donut and NO "
+                    "raw_hash so the next run re-derives",
+                    name, whale_id, filing_period, unresolved_pct,
+                    SECTOR_UNRESOLVED_MAX_PCT, ", ".join(unresolved[:10]),
+                )
+                sectors = []
+                raw_hash = None
+        elif data_source in ("congressional_house", "congressional_senate"):
             if not sectors:
                 sectors = await self._enrich_sectors(holdings)
 
@@ -457,6 +513,16 @@ class WhaleHydrator:
                 # PTRs disclosed on one date share a congressional group, so pruning
                 # after the second would delete the first's rows.
                 prune_stale_trades=not is_congress,
+                # 13F only: a re-derivation of a group ALREADY stored for this quarter (a
+                # derivation-version bump, a degraded retry, `--force`) is not news, so it
+                # must not post a fresh 7-day "Large whale move" banner. An uncompared
+                # quarter that later becomes compared has no stored group → it alerts.
+                suppress_alert=(
+                    not is_congress
+                    and primary_group is not None
+                    and existing_group_date is not None
+                    and existing_group_date == str(primary_group.get("date") or "")
+                ),
             )
 
         self.stats["processed"] += 1
@@ -528,19 +594,13 @@ class WhaleHydrator:
         results = await asyncio.gather(
             _throttled(self.fmp.get_institutional_holdings(cik, year, quarter)),
             _throttled(prev_coro),
-            _throttled(
-                self.fmp.get_institutional_industry_breakdown(
-                    cik, year=year, quarter=quarter
-                )
-            ),
             _throttled(self.fmp.get_institutional_performance(cik)),
             return_exceptions=True,
         )
 
         current_raw = results[0] if not isinstance(results[0], BaseException) else []
         prev_raw = results[1] if not isinstance(results[1], BaseException) else []
-        industry_data = results[2] if not isinstance(results[2], BaseException) else []
-        perf_data_list = results[3] if not isinstance(results[3], BaseException) else []
+        perf_data_list = results[2] if not isinstance(results[2], BaseException) else []
         perf_data = perf_data_list[0] if perf_data_list else {}
 
         for idx, r in enumerate(results):
@@ -573,8 +633,10 @@ class WhaleHydrator:
         prev_holdings = self._build_13f_holdings(prev_raw)
         total_value = sum(h.get("value", 0) for h in holdings)
 
-        # Build sectors from industry breakdown
-        sectors = self._build_sectors_from_industry(industry_data)
+        # Sectors are built in `_hydrate_one` step 5, from these SHARE holdings — no
+        # breakdown fetch here (it counted option notional, and ran before the hash skip,
+        # costing one FMP call per filer per night for nothing).
+        sectors: List[Dict[str, Any]] = []
 
         # Split restatement inputs — the shared 13F split block
         # (`thirteen_f_splits.resolve_13f_split_adjustments`, the same call
@@ -1148,53 +1210,128 @@ class WhaleHydrator:
 
     # ── Sector Builders ──────────────────────────────────────────────
 
-    def _build_sectors_from_industry(
-        self, industry_data: List[Dict]
-    ) -> List[Dict[str, Any]]:
-        """Build sectors from FMP institutional industry breakdown.
-
-        Maps granular SIC codes → 11 GICS sectors via _map_sic_to_sector.
-        Aggregates weights, sorts descending, "Other" always last.
-        """
-        if not industry_data:
-            return []
-
-        sector_accum: Dict[str, float] = {}
-        for item in industry_data:
-            raw_name = (
-                item.get("industryTitle")
-                or item.get("industry")
-                or item.get("sector")
-                or ""
+    def _carried_sectors(self, whale_id: str, filing_period: str) -> Dict[str, str]:
+        """``{ticker: sector}`` an earlier derivation of this quarter stamped on its stored
+        holdings (`stamp_holding_sectors`) — a re-derive of the same book then costs no
+        lookups. Read only once the run has decided to re-derive (a fund's holdings JSON
+        can be thousands of rows); a failed read just means looking them up again."""
+        try:
+            res = (
+                self.sb.table("whale_filing_snapshots")
+                .select("holdings_data")
+                .eq("whale_id", whale_id)
+                .eq("filing_period", filing_period)
+                .execute()
             )
-            sector = _map_sic_to_sector(raw_name)
-            weight = float(
-                item.get("weight") or item.get("weightPercentage") or 0
+        except Exception as e:
+            logger.warning(
+                "  carried-sector read failed for whale_id=%s period=%s — looking every "
+                "sector up again: %s: %s",
+                whale_id, filing_period, type(e).__name__, e,
             )
-            if weight > 0:
-                sector_accum[sector] = sector_accum.get(sector, 0) + weight
+            return {}
+        if not res.data:
+            return {}
+        return carried_sector_map(res.data[0].get("holdings_data"))
 
-        named = []
-        other_weight = 0.0
-        for name, weight in sector_accum.items():
-            if name == "Other":
-                other_weight += weight
+    async def _resolve_13f_sector_map(
+        self, holdings: List[Dict], carried: Mapping[str, str],
+    ) -> Tuple[Dict[str, Optional[str]], List[str], Dict[str, int]]:
+        """The donut sector of every PREFIX ticker (`sector_classify_prefix`), ``None`` when
+        its lookup FAILED. Sources, each only for tickers still missing: the sectors carried
+        on the stored holdings → this run's in-memory profiles (the logo pass fetched every
+        holding of a new quarter) → `company_profile_cache` (read only, any age: a sector
+        does not go stale in a week) → FMP `/profile`, charged to SECTOR_PROFILE_RUN_BUDGET.
+
+        An FMP batch with no failure that returns no profile for a ticker → "Other" (FMP
+        has none, e.g. a CUSIP-style symbol). A batch during which the client counted a
+        failed request, or one over the run budget → ``None`` for its missing tickers.
+        Returns ``(sector_map, prefix, source_counts)``."""
+        prefix = sector_classify_prefix(holdings)
+        out: Dict[str, Optional[str]] = {}
+        sources = {
+            "carried": 0, "memory": 0, "table": 0, "fmp": 0, "failed": 0, "over_budget": 0,
+        }
+        missing: List[str] = []
+        for t in prefix:
+            if t in carried:
+                out[t] = carried[t]
+                sources["carried"] += 1
+                continue
+            sector = profile_sector(
+                self._profile_cache.get(t) or self._profile_cache.get(t.upper())
+            )
+            if sector is not None:
+                out[t] = sector
+                sources["memory"] += 1
             else:
-                named.append({
-                    "name": name,
-                    "allocation": min(100.0, round(weight, 1)),
-                    "color_hex": SECTOR_COLORS.get(name, DEFAULT_SECTOR_COLOR),
-                })
-        named.sort(key=lambda x: x["allocation"], reverse=True)
+                missing.append(t)
 
-        if other_weight > 0:
-            named.append({
-                "name": "Other",
-                "allocation": min(100.0, round(other_weight, 1)),
-                "color_hex": DEFAULT_SECTOR_COLOR,
-            })
+        if missing:
+            for i in range(0, len(missing), 100):
+                chunk = missing[i: i + 100]
+                try:
+                    res = (
+                        self.sb.table("company_profile_cache")
+                        .select("ticker, profile_json")
+                        .in_("ticker", chunk)
+                        .execute()
+                    )
+                except Exception as e:
+                    logger.warning(
+                        "  company_profile_cache read failed for %d ticker(s) — trying FMP: "
+                        "%s: %s", len(chunk), type(e).__name__, e,
+                    )
+                    continue
+                for row in res.data or []:
+                    t = row.get("ticker")
+                    sector = profile_sector(row.get("profile_json"))
+                    if t in chunk and sector is not None and t not in out:
+                        out[t] = sector
+                        sources["table"] += 1
 
-        return named[:11]
+        still = [t for t in missing if t not in out]
+        for i in range(0, len(still), FMP_BATCH_SIZE):
+            batch = still[i: i + FMP_BATCH_SIZE]
+            if self._sector_profile_calls + len(batch) > SECTOR_PROFILE_RUN_BUDGET:
+                for t in batch:
+                    out[t] = None
+                sources["over_budget"] += len(batch)
+                continue
+            self._sector_profile_calls += len(batch)
+            before = getattr(self.fmp, "request_failures", 0)
+            profiles: List[Dict[str, Any]] = []
+            failed = False
+            try:
+                async with FMP_SEMAPHORE:
+                    profiles = await self.fmp.get_company_profiles_batch(batch)
+            except Exception as e:
+                failed = True
+                logger.warning(
+                    "  sector profile batch failed (%d ticker(s)): %s: %s",
+                    len(batch), type(e).__name__, e,
+                )
+            failed = failed or getattr(self.fmp, "request_failures", 0) != before
+            got: Dict[str, Dict[str, Any]] = {}
+            for p in profiles or []:
+                if not isinstance(p, dict):
+                    continue
+                sym = str(p.get("symbol") or "").upper()
+                if sym:
+                    got[sym] = p
+                    self._profile_cache[sym] = p
+            for t in batch:
+                profile = got.get(t.upper())
+                if profile is not None:
+                    out[t] = profile_sector(profile) or SECTOR_OTHER
+                    sources["fmp"] += 1
+                elif failed:
+                    out[t] = None
+                    sources["failed"] += 1
+                else:
+                    out[t] = SECTOR_OTHER
+                    sources["fmp"] += 1
+        return out, prefix, sources
 
     # ── Enrichment: change_percent ───────────────────────────────────
 
@@ -1265,7 +1402,6 @@ class WhaleHydrator:
         self, holdings: List[Dict]
     ) -> List[Dict[str, Any]]:
         """Look up sectors from company profiles for congressional holdings."""
-        sector_accum: Dict[str, float] = {}
 
         # Fetch profiles for tickers not yet cached
         uncached = [
@@ -1286,25 +1422,14 @@ class WhaleHydrator:
             except Exception as e:
                 logger.warning("  Sector profile batch failed: %s", e)
 
-        # Aggregate by sector
-        for h in holdings:
-            profile = self._profile_cache.get(h["ticker"], {})
-            sector = profile.get("sector") or "Other"
-            sector_accum[sector] = (
-                sector_accum.get(sector, 0) + h.get("allocation", 0)
-            )
-
-        total = sum(sector_accum.values()) or 1
-        sectors = []
-        for name, weight in sorted(
-            sector_accum.items(), key=lambda x: -x[1]
-        ):
-            sectors.append({
-                "name": name,
-                "allocation": round(weight / total * 100, 1),
-                "color_hex": SECTOR_COLORS.get(name, DEFAULT_SECTOR_COLOR),
-            })
-        return sectors[:8]
+        # The shared donut rules (`sectors_from_holdings`): a placeholder / ETF / unknown
+        # label is "Other", "Other" is the last slice, nothing is cut off.
+        sector_map: Dict[str, Optional[str]] = {
+            h["ticker"]: profile_sector(self._profile_cache.get(h["ticker"])) or SECTOR_OTHER
+            for h in holdings if h.get("ticker")
+        }
+        sectors, _ = sectors_from_holdings(holdings, sector_map, prefix=[])
+        return sectors
 
     # ── AI Summaries ─────────────────────────────────────────────────
 
@@ -1362,10 +1487,7 @@ class WhaleHydrator:
             f"{h['ticker']} ({h.get('allocation', 0):.1f}%)"
             for h in holdings[:10]
         )
-        top_sectors_str = ", ".join(
-            f"{s['name']} ({s.get('allocation', 0):.1f}%)"
-            for s in sectors[:5]
-        )
+        top_sectors_str = _sector_prompt_text(sectors)
 
         trade_info = "No recent trades recorded."
         if trade_group:
@@ -1398,7 +1520,8 @@ class WhaleHydrator:
             f"Analyze the recent investment behavior of {whale_name}.\n\n"
             f"Top Holdings: {top_holdings_str}\n"
             f"Sector Exposure: {top_sectors_str}\n"
-            f"Recent Trading: {trade_info}\n\n"
+            + ("" if is_congress else f"{_SECTOR_SCOPE_NOTE}\n")
+            + f"Recent Trading: {trade_info}\n\n"
             "Return a JSON object with exactly these 4 string fields:\n"
             '- "action": Present-tense verb phrase (e.g. "Accumulating", '
             '"Reducing", "Rebalancing")\n'
@@ -1443,10 +1566,7 @@ class WhaleHydrator:
             f"{h['ticker']} ({h.get('allocation', 0):.1f}%)"
             for h in holdings[:10]
         )
-        top_sectors_str = ", ".join(
-            f"{s['name']} ({s.get('allocation', 0):.1f}%)"
-            for s in sectors[:5]
-        )
+        top_sectors_str = _sector_prompt_text(sectors)
 
         trade_info = "No significant recent trading activity."
         if trade_group:
@@ -1503,6 +1623,7 @@ class WhaleHydrator:
                 f"Portfolio Data:\n"
                 f"- Top Holdings: {top_holdings_str}\n"
                 f"- Sector Exposure: {top_sectors_str}\n"
+                f"- {_SECTOR_SCOPE_NOTE}\n"
                 f"- {trade_info}\n\n"
                 "Requirements:\n"
                 "- Describe overall investment posture\n"
@@ -1663,8 +1784,12 @@ class WhaleHydrator:
         associated_ticker: Optional[str] = None,
         *,
         prune_stale_trades: bool = False,
+        suppress_alert: bool = False,
     ):
         """Write to snapshot cache + denormalized tables.
+
+        ``suppress_alert``: this derivation re-states a trade group already stored for the
+        quarter, so step 6 posts no "Large whale move" banner (`_hydrate_one` decides).
 
         ``prune_stale_trades`` (13F only): after a group's trades are upserted, the ones
         this derivation no longer contains are deleted (`_prune_stale_13f_trades`). A
@@ -2030,8 +2155,15 @@ class WhaleHydrator:
                     type(e).__name__, e, exc_info=True,
                 )
 
-        # 6. Generate alert if significant activity detected
-        self._maybe_generate_alert(whale_id, snapshot)
+        # 6. Generate alert if significant activity detected — never for a group that was
+        # already stored (and so already announced) for this quarter.
+        if suppress_alert:
+            logger.info(
+                "  whale_id=%s period=%s: trade group re-derived, not new — no alert",
+                whale_id, snapshot.get("filing_period"),
+            )
+        else:
+            self._maybe_generate_alert(whale_id, snapshot)
 
     @staticmethod
     def _upsert_trades(
@@ -2258,12 +2390,32 @@ def _generate_trade_insights(
     return insights[:4]
 
 
+# Told to the model on every 13F summary: the donut is the STOCK book only, so a fund whose
+# largest bets are options is never described as "concentrated in" its options' sector.
+_SECTOR_SCOPE_NOTE = (
+    "Sector exposure covers stock positions only; options are excluded."
+)
+
+
+def _sector_prompt_text(sectors: Any) -> str:
+    """The named sectors (never "Other") with their weights, for a summary prompt."""
+    names = top_named_sectors(sectors, 5)
+    if not names:
+        return "Not classified"
+    weights = {
+        s.get("name"): s.get("allocation", 0)
+        for s in sectors if isinstance(s, dict)
+    }
+    return ", ".join(f"{n} ({float(weights.get(n) or 0):.1f}%)" for n in names)
+
+
 def _fallback_behavior(
     trade_group: Optional[Dict], sectors: List[Dict]
 ) -> Dict[str, str]:
     """Rule-based fallback when Gemini fails."""
-    top_sector = sectors[0]["name"] if sectors else "various sectors"
-    second = sectors[1]["name"] if len(sectors) > 1 else "core positions"
+    named = top_named_sectors(sectors, 2)
+    top_sector = named[0] if named else "various sectors"
+    second = named[1] if len(named) > 1 else "core positions"
 
     if not trade_group:
         return {
@@ -2310,7 +2462,8 @@ def _fallback_sentiment(
     never state a precise net amount — describe direction + range instead.
     """
     top_tickers = ", ".join(h["ticker"] for h in holdings[:5])
-    top_sector = sectors[0]["name"] if sectors else "various sectors"
+    named = top_named_sectors(sectors, 1)
+    top_sector = named[0] if named else "various sectors"
 
     if trade_group:
         activity = trade_group.get("summary", "active rebalancing")
@@ -2392,4 +2545,9 @@ if __name__ == "__main__":
         format="%(asctime)s  %(name)s  %(levelname)s  %(message)s",
         datefmt="%H:%M:%S",
     )
+    # As app/main.py does: every console record, from ANY module (FMP puts `apikey=` in its
+    # query string and httpx logs each URL at INFO), is scrubbed of secrets.
+    for _handler in logging.getLogger().handlers:
+        _handler.addFilter(SecretRedactingFilter())
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     asyncio.run(main())

@@ -65,8 +65,13 @@ EXTRACTS = {
             _row("TSLA", 40_000_000, 100_000)],
     Q3_25: [_row("AAPL", 140_000_000, 600_000)],
 }
-INDUSTRY = [{"industryTitle": "ELECTRONIC COMPUTERS", "weight": 60.0},
-            {"industryTitle": "PHARMACEUTICAL PREPARATIONS", "weight": 40.0}]
+# Company profiles: the sector donut reads the SHARE holdings' profile sectors (v5).
+PROFILES = {
+    "AAPL": {"symbol": "AAPL", "sector": "Technology"},
+    "MSFT": {"symbol": "MSFT", "sector": "Technology"},
+    "NVDA": {"symbol": "NVDA", "sector": "Technology"},
+    "TSLA": {"symbol": "TSLA", "sector": "Consumer Cyclical"},
+}
 
 GAP_LIST = (Q2_26, Q4_25, Q3_25)            # no 2026-Q1
 ADJACENT_LIST = (Q2_26, Q1_26, Q4_25, Q3_25)
@@ -87,7 +92,10 @@ class _FMP:
         return copy.deepcopy(self.extracts.get((year, quarter), []))
 
     async def get_institutional_industry_breakdown(self, cik, year=0, quarter=0):
-        return copy.deepcopy(INDUSTRY)
+        raise AssertionError("holder-industry-breakdown must not be called (option notional)")
+
+    async def get_company_profiles_batch(self, tickers):
+        return [copy.deepcopy(PROFILES[t]) for t in tickers if t in PROFILES]
 
     async def get_institutional_performance(self, cik):
         return []
@@ -235,8 +243,8 @@ def _live(monkeypatch, listed, extracts=None):
     """Drive the live profile path. Returns (fmp, actions, snapshot, sync kwargs+args)."""
     synced: Dict[str, Any] = {}
 
-    async def _enrich(self, holdings, need_sectors=False):
-        return holdings, []
+    async def _enrich(self, holdings):
+        return holdings, {}
 
     async def _sync(self, whale_id, holdings, sectors, trade_groups, behavior, sentiment,
                     total_value, perf_data, whale=None, **kwargs):
@@ -278,6 +286,7 @@ def _hydrate(monkeypatch, listed, extracts=None):
     h.corporate_actions = _Actions()
     h.sb = _MemSB()
     h.force, h.dry_run = False, False
+    h._profile_cache, h._sector_profile_calls = {}, 0
     h.stats = {"processed": 0, "skipped": 0, "failed": 0, "errors": 0, "no_data": 0,
                "upstream_failed": 0}
     persisted: Dict[str, Any] = {}
@@ -289,7 +298,7 @@ def _hydrate(monkeypatch, listed, extracts=None):
         return AnnualReturn(value=1.0, window_years=1, source=SOURCE_STOCK, status=RETURN_OK)
 
     async def _persist(self, whale_id, snapshot, annual_return, risk_profile=None,
-                       associated_ticker=None, *, prune_stale_trades=False):
+                       associated_ticker=None, *, prune_stale_trades=False, **_):
         persisted.update(snapshot=snapshot, prune_stale_trades=prune_stale_trades)
 
     async def _ai(self, *a, **k):

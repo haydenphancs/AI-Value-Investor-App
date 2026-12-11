@@ -56,7 +56,8 @@ class _FMP:
         return self.curr if (year, quarter) == (2026, 2) else (self.prev or [])
 
     async def get_institutional_industry_breakdown(self, cik, year=0, quarter=0):
-        return []
+        # The sector donut stopped reading this on 2026-12-10 (it counts option notional).
+        raise AssertionError("holder-industry-breakdown must not be called")
 
     async def get_institutional_performance(self, cik):
         return []

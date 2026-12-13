@@ -25,7 +25,9 @@ def _output(**over):
         "cards": [{"title": "The myth", "body": "Tesla won just because it built a better car."},
                   {"title": "Software first", "body": "Its cars keep improving through updates sent over the air."},
                   {"title": "Sold direct", "body": "No dealer in the middle, so the company owns the customer."}],
-        "image_post": {"title": "Myth: Tesla won by building a better car", "paragraphs": ["One.", "Two."]},
+        "image_post": {"title": "Myth: Tesla won by building a better car",
+                       "paragraphs": ["The real edge was the business model.", "Rivals answered with scale.",
+                                      "Two different battlefields."]},
         "disclaimer_card": DISCLAIMER,
         "post_formats": {"bluesky": "image", "tiktok": "video"},
     }
@@ -77,43 +79,44 @@ def test_switches_default_off():
 # ── the split picture block ──────────────────────────────────────────────────────────────────────────────────────
 
 
-def test_split_block_from_the_myth_card():
+def test_split_block_facts_are_the_pictures_own_paragraphs():
+    """Owner 2026-12-12 ("why its only 2 points again?" → "Picture's 3 paragraphs (Recommended)"): the facts are the
+    picture's own paragraphs, verbatim and in order — three here although the first video card is the myth."""
     b = L.split_picture_block(_output())
     assert b["myth"] == "“Tesla won just because it built a better car.”"
-    assert [f["title"] for f in b["facts"]] == ["Software first", "Sold direct"]
-    assert L.split_picture_problem(b) is None
+    assert b["facts"] == ["The real edge was the business model.", "Rivals answered with scale.",
+                          "Two different battlefields."]
+    assert b["v"] == L.PICTURE_BLOCK_VERSION == 2 and L.split_picture_problem(b) is None
 
 
-def test_split_block_from_a_myth_labelled_title_when_the_first_card_is_not_the_myth():
+def test_split_block_myth_from_the_title_when_the_first_card_is_not_the_myth():
     out = _output()
     out["cards"][0]["title"] = "Why it matters"
     b = L.split_picture_block(out)
-    assert b["myth"] == "“Tesla won by building a better car”"
-    # owner 2026-12-12 ("why the Fact have only 2 now? i saw we have 3 points?"): a first card that is not the myth is
-    # a fact too — all three cards, in order
-    assert [f["title"] for f in b["facts"]] == ["Why it matters", "Software first", "Sold direct"]
+    assert b["myth"] == "“Tesla won by building a better car”" and len(b["facts"]) == 3
 
 
-def test_real_myth_scripts_get_three_facts_when_no_card_is_the_myth():
-    out = _output(cards=[{"title": "Profit Can Be Polished", "body": "Reported profit can be shaped."},
-                         {"title": "Cash Shows Reality", "body": "Cash flow tracks actual money."},
-                         {"title": "Cash Is The Fuel", "body": "Free cash flow pays for growth."}],
-                  image_post={"title": "Myth: Profit is King", "paragraphs": []})
+@pytest.mark.parametrize("n", [2, 4])
+def test_split_block_takes_two_to_four_paragraphs(n):
+    out = _output()
+    out["image_post"]["paragraphs"] = [f"Point number {i}." for i in range(n)]
     b = L.split_picture_block(out)
-    assert b["myth"] == "“Profit is King”" and len(b["facts"]) == 3
+    assert len(b["facts"]) == n
     img, drawn = A.draw_split_picture(b, FONT)
+    assert all(f in drawn for f in b["facts"])
     assert set(drawn) <= set(L.split_picture_strings(b)) | set(schemas.LESSON_BRAND_TEXT)
-    assert all(f["title"] in drawn and f["body"] in drawn for f in b["facts"])
 
 
 @pytest.mark.parametrize("mutate", [
     lambda o: o.update(template_id="three_takeaways"),
     lambda o: (o["cards"][0].update(title="Why"), o["image_post"].update(title="Tesla's secret")),
-    lambda o: o.update(cards=o["cards"][:2]),                     # the myth card + one fact
-    lambda o: (o["cards"][0].update(title="Why"), o.update(cards=o["cards"] + [{"title": "4th", "body": "x"}])),
-    lambda o: o["cards"][2].update(body="   "),
-    lambda o: o["cards"][1].update(body="x" * 400),
-    lambda o: o.update(cards="not a list"),
+    lambda o: o["image_post"].update(paragraphs=["Only one."]),
+    lambda o: o["image_post"].update(paragraphs=["a.", "b.", "c.", "d.", "e."]),
+    lambda o: o["image_post"].update(paragraphs=["a.", "   "]),
+    lambda o: o["image_post"].update(paragraphs=["a.", "x" * 221]),
+    lambda o: o["image_post"].update(paragraphs=["a.", 7]),
+    lambda o: o["image_post"].update(paragraphs="not a list"),
+    lambda o: o.update(image_post=None, cards=[{"title": "Why", "body": "b"}]),
     lambda o: (o["cards"][0].update(title="Why"), o["image_post"].update(title="Myth:   ")),
 ])
 def test_split_block_degrades_to_none(mutate):
@@ -124,7 +127,8 @@ def test_split_block_degrades_to_none(mutate):
 
 def test_split_problem_refuses_a_tampered_block():
     b = L.split_picture_block(_output())
-    for bad in ({**b, "extra": 1}, {**b, "myth": "unquoted"}, {**b, "facts": b["facts"][:1]}, {**b, "v": 2}, None):
+    for bad in ({**b, "extra": 1}, {**b, "myth": "unquoted"}, {**b, "facts": b["facts"][:1]}, {**b, "v": 1},
+                {**b, "facts": [{"title": "t", "body": "b"}] * 2}, {**b, "facts": [" padded", "b"]}, None):
         assert L.split_picture_problem(bad) is not None
 
 
@@ -164,14 +168,14 @@ def test_split_picture_draws_only_allowed_strings_and_the_footer():
     assert drawn == A.picture_strings(b)
 
 
-@pytest.mark.parametrize("myth_len,body_len", [(4, 1), (60, 60), (199, 220)])
-def test_split_picture_fits_or_refuses_cleanly_at_the_bounds(myth_len, body_len):
+@pytest.mark.parametrize("myth_len,body_len,n", [(4, 1, 2), (60, 60, 3), (199, 220, 2), (199, 220, 4), (120, 180, 4)])
+def test_split_picture_fits_or_refuses_cleanly_at_the_bounds(myth_len, body_len, n):
     """Outliers: the longest strings the block allows either draw or raise SplitNoFit (→ today's picture) — never
     another exception, never a clipped line."""
     words = "investors often believe".split()
     myth = "“" + (" ".join(words * 40))[: myth_len - 2].strip() + "”"
     body = (" ".join(["compounding"] * 40))[:body_len].strip() or "x"
-    b = {"v": 1, "myth": myth, "facts": [{"title": "A" * 30, "body": body}, {"title": "Short", "body": body}]}
+    b = {"v": 2, "myth": myth, "facts": [body] * n}
     try:
         A.draw_split_picture(b, FONT)
     except A.SplitNoFit:
@@ -179,14 +183,15 @@ def test_split_picture_fits_or_refuses_cleanly_at_the_bounds(myth_len, body_len)
 
 
 def test_split_picture_unbreakable_word_is_split_no_fit():
-    b = {"v": 1, "myth": "“" + "x" * 150 + "”", "facts": [{"title": "T", "body": "B"}] * 2}
+    b = {"v": 2, "myth": "“" + "x" * 150 + "”", "facts": ["B", "C"]}
     with pytest.raises(A.SplitNoFit):
         A.draw_split_picture(b, FONT)
 
 
 def test_worker_picture_reader_refuses_malformed():
     assert A.picture_block({}) is None
-    assert A.picture_block({"lesson_picture": {"v": 1, "myth": "x", "facts": []}}) is None
+    assert A.picture_block({"lesson_picture": {"v": 2, "myth": "x", "facts": []}}) is None
+    assert A.picture_block({"lesson_picture": {"v": 1, "myth": "x", "facts": ["a", "b"]}}) is None
     good = L.split_picture_block(_output())
     assert A.picture_block({"lesson_picture": good}) == good
 
@@ -194,7 +199,7 @@ def test_worker_picture_reader_refuses_malformed():
 def test_render_split_picture_falls_back_on_no_fit():
     from marketing import render
 
-    bad = {"v": 1, "myth": "“" + "x" * 150 + "”", "facts": [{"title": "T", "body": "B"}] * 2}
+    bad = {"v": 2, "myth": "“" + "x" * 150 + "”", "facts": ["B", "C"]}
     assert render._split_picture({"lesson_picture": bad}, run_id="t", font=FONT, logo=None) is None
     good = render._split_picture({"lesson_picture": L.split_picture_block(_output())}, run_id="t", font=FONT,
                                  logo=None)

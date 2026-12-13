@@ -1868,8 +1868,8 @@ class Settings(BaseSettings):
     # ── The Myth vs Fact lesson's viral-style visuals (owner 2026-12-12: "Two-lane animated", "Split MYTH vs FACT
     # panel", mocks round 7 approved: "Approve, build it"; app/services/marketing/lesson_visuals.py). Exact True only,
     # read at WRITE time (`script_service._frozen_output`) and frozen into the accepted lesson output as its block, for a
-    # holder declaring lesson_v2 only. SPLIT_IMAGE: the picture becomes the myth in a speech bubble + two or three fact
-    # cards (the video's own cards) + "For education only · Not investment advice". ANIM: the video becomes the reviewed two-lane
+    # holder declaring lesson_v2 only. SPLIT_IMAGE: the picture becomes the myth in a speech bubble + the picture's
+    # own 2-4 paragraphs as fact cards + "For education only · Not investment advice". ANIM: the video becomes the reviewed two-lane
     # animation of the lesson's scene (`lesson_visuals.SCENES`; a lesson without one keeps today's video), any render
     # failure = today's video. Off = every lesson byte for byte today's. Web only (the worker reads the block). Turn on
     # in the morning ET; rollback: off first — a built day keeps its frozen blocks.

@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set,
 logger = logging.getLogger(__name__)
 
 #: Bump with ANY change to what either surface draws (each is part of its render key).
-SPLIT_VERSION = "lesson-split/v2"   # v2 (12-12): 2-3 fact cards
+SPLIT_VERSION = "lesson-split/v3"   # v3 (12-12): the picture's own 2-4 paragraphs, text-only cards
 ANIM_LESSON_VERSION = "lesson-anim/v2"   # v2 (12-12): faster narration
 
 # ── mirrors of app.services.marketing.lesson_visuals / app.schemas.marketing (pinned equal by the tests) ──────────
@@ -88,10 +88,8 @@ def picture_block(script: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     b = script.get("lesson_picture") if isinstance(script, dict) else None
     if b is None:
         return None
-    ok = (isinstance(b, dict) and set(b) == {"v", "myth", "facts"} and b["v"] == 1 and _txt(b["myth"])
-          and isinstance(b["facts"], list) and 2 <= len(b["facts"]) <= 3
-          and all(isinstance(f, dict) and set(f) == {"title", "body"} and _txt(f["title"]) and _txt(f["body"])
-                  for f in b["facts"]))
+    ok = (isinstance(b, dict) and set(b) == {"v", "myth", "facts"} and b["v"] == 2 and _txt(b["myth"])
+          and isinstance(b["facts"], list) and 2 <= len(b["facts"]) <= 4 and all(_txt(f) for f in b["facts"]))
     if not ok:
         logger.warning("lesson picture: the read-back's lesson_picture block does not read — today's picture")
         return None
@@ -117,8 +115,7 @@ def picture_strings(block: Dict[str, Any]) -> List[str]:
     """Exactly what the split picture draws, in order (its `metadata.onscreen_text`)."""
     out = [BRAND_WORD, LESSON_KICKER, PICTURE_MYTH_TAG, block["myth"], PICTURE_HEAD_THE, PICTURE_HEAD_FACT,
            PICTURE_HEAD_NOTE]
-    for f in block["facts"]:
-        out += [f["title"], f["body"]]
+    out += list(block["facts"])
     out.append(LESSON_EDU_FOOTER)
     return list(dict.fromkeys(out))
 
@@ -903,25 +900,20 @@ def draw_split_picture(block: Dict[str, Any], font_path: str, logo_path: Optiona
     h = (bot - top - gap * (len(facts) - 1)) / len(facts)
     tx = 56 + 140
     width = PW - 56 - 40 - tx
-    for i, f in enumerate(facts):
+    # one size for every card (the largest at which each fits), so the points read as one list
+    for size in (34, 32, 30, 28, 26, 24):
+        wrapped = [wrap(cv, f, size, width) for f in facts]
+        if all(len(dl) * size * 1.24 <= h - 40 for dl in wrapped):
+            break
+    else:
+        raise SplitNoFit(f"a fact does not fit its {h:.0f}px card at the floor size")
+    for i, (f, dl) in enumerate(zip(facts, wrapped)):
         y0 = top + i * (h + gap)
-        for t_size, d_size in ((40, 31), (36, 28), (32, 26), (30, 24)):
-            tl = wrap(cv, f["title"], t_size, width)
-            dl = wrap(cv, f["body"], d_size, width)
-            block_h = len(tl) * t_size * 1.15 + 14 + len(dl) * d_size * 1.22
-            if len(tl) <= 2 and block_h <= h - 48:
-                break
-        else:
-            raise SplitNoFit(f"fact card {i} does not fit its {h:.0f}px card")
         cv.rrect((56, y0, PW - 56, y0 + h), r=26, fill=CARD)
         _check_icon(cv, 56 + 76, y0 + h / 2)
-        ty = y0 + (h - block_h) / 2
-        for ln in tl:
-            cv.text(tx, ty, ln, t_size, INK, decl=f["title"])
-            ty += t_size * 1.15
-        ty += 14
+        ty = y0 + (h - len(dl) * size * 1.24) / 2 + size * 0.12
         for ln in dl:
-            cv.text(tx, ty, ln, d_size, INK2, decl=f["body"])
-            ty += d_size * 1.22
+            cv.text(tx, ty, ln, size, INK, decl=f)
+            ty += size * 1.24
     cv.text(PW / 2, PH - 50, LESSON_EDU_FOOTER, 24, GREY, anchor="mm")
     return cv.image(), list(cv.drawn)

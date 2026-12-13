@@ -32,6 +32,8 @@ MYTH_TEMPLATE_ID = "myth_vs_fact"
 LESSON_PICTURE_KEY = "lesson_picture"
 LESSON_ANIM_KEY = "lesson_anim"
 BLOCK_VERSION = 1
+#: The split picture's block version: 2 (2026-12-12) = facts are the picture's own paragraphs (strings), v1 = cards.
+PICTURE_BLOCK_VERSION = 2
 
 # ── the split picture ────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -45,14 +47,14 @@ PICTURE_HEAD_NOTE = "— what really worked"
 LESSON_EDU_FOOTER = "For education only · Not investment advice"
 PICTURE_CONSTANTS: Tuple[str, ...] = (PICTURE_MYTH_TAG, PICTURE_HEAD_THE, PICTURE_HEAD_FACT, PICTURE_HEAD_NOTE,
                                       LESSON_EDU_FOOTER)
-#: Fact cards on the picture: the video cards after the myth card (owner: "Yes, reuse the cards").
-#: 2026-12-12 (owner: "why the Fact have only 2 now? i saw we have 3 points?"): every video card that is NOT the myth
-#: card is a fact — three when the first card is a fact too (most real myth scripts), two when it labels the myth.
-PICTURE_FACTS_MIN, PICTURE_FACTS_MAX = 2, 3
+#: Fact points on the picture (owner 2026-12-12, after "why its only 2 points again?": "Picture's 3 paragraphs
+#: (Recommended)"): the picture's OWN paragraphs (`image_post.paragraphs`, the writer's 2-4), verbatim and in order,
+#: one text-only card each. Supersedes "Yes, reuse the cards" (the video cards gave two points whenever the first
+#: card was the myth).
+PICTURE_FACTS_MIN, PICTURE_FACTS_MAX = 2, 4
 #: Bounds the worker's layout is sized for (the writer's own caps are inside them: card title ≤ 8 words, body ≤ 28).
 PICTURE_MYTH_MAX_CHARS = 200
-PICTURE_FACT_TITLE_MAX_CHARS = 70
-PICTURE_FACT_BODY_MAX_CHARS = 220
+PICTURE_FACT_MAX_CHARS = 220   # writer_prompts.IMAGE_PARAGRAPH_MAX_CHARS
 _OPEN_Q, _CLOSE_Q = "“", "”"
 
 #: A card title that labels its body as the myth (writer_service._MYTH_TITLE_RE's shape, kept local: this module is
@@ -97,24 +99,18 @@ def _first_card_is_myth(cards: Any) -> bool:
 
 
 def split_picture_block(output: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-    """The split picture's block for an accepted MYTH lesson output, or None (today's picture): {"v", "myth",
-    "facts": [{"title", "body"} ×2-3]} — the myth (`myth_claim`) and every video card that is not the myth card,
-    verbatim, in order (all three when the first card is a fact; the two after it when it labels the myth)."""
+    """The split picture's block for an accepted MYTH lesson output, or None (today's picture): {"v": 2, "myth",
+    "facts": [str ×2-4]} — the myth (`myth_claim`) and the picture's own paragraphs, verbatim, in order."""
     if output.get("template_id") != MYTH_TEMPLATE_ID:
         return None
     myth = myth_claim(output)
-    cards = output.get("cards")
-    if myth is None or not isinstance(cards, list):
+    image = output.get("image_post")
+    paragraphs = image.get("paragraphs") if isinstance(image, dict) else None
+    if myth is None or not isinstance(paragraphs, list):
         return None
-    fact_cards = cards[1:] if _first_card_is_myth(cards) else cards
-    if not PICTURE_FACTS_MIN <= len(fact_cards) <= PICTURE_FACTS_MAX:
+    if not all(_text(p) for p in paragraphs):
         return None
-    facts: List[Dict[str, str]] = []
-    for card in fact_cards:
-        if not isinstance(card, dict) or not _text(card.get("title")) or not _text(card.get("body")):
-            return None
-        facts.append({"title": card["title"], "body": card["body"]})
-    block = {"v": BLOCK_VERSION, "myth": myth, "facts": facts}
+    block = {"v": PICTURE_BLOCK_VERSION, "myth": myth, "facts": [p.strip() for p in paragraphs]}
     return block if split_picture_problem(block) is None else None
 
 
@@ -122,7 +118,7 @@ def split_picture_problem(block: Any) -> Optional[str]:
     """Why `block` is not a split-picture block this web composes, or None."""
     if not isinstance(block, dict) or set(block) != {"v", "myth", "facts"}:
         return "not a {v, myth, facts} object"
-    if block["v"] != BLOCK_VERSION:
+    if block["v"] != PICTURE_BLOCK_VERSION:
         return f"version {block['v']!r}"
     myth = block["myth"]
     if not isinstance(myth, str) or not myth.startswith(_OPEN_Q) or not myth.endswith(_CLOSE_Q) or len(myth) < 4:
@@ -131,23 +127,16 @@ def split_picture_problem(block: Any) -> Optional[str]:
         return f"myth is {len(myth)} characters"
     facts = block["facts"]
     if not isinstance(facts, list) or not PICTURE_FACTS_MIN <= len(facts) <= PICTURE_FACTS_MAX:
-        return "facts is not a list of two or three"
+        return "facts is not a list of two to four"
     for i, f in enumerate(facts):
-        if not isinstance(f, dict) or set(f) != {"title", "body"}:
-            return f"facts[{i}] is not a {{title, body}} object"
-        if not _text(f["title"]) or len(f["title"]) > PICTURE_FACT_TITLE_MAX_CHARS:
-            return f"facts[{i}].title is blank or too long"
-        if not _text(f["body"]) or len(f["body"]) > PICTURE_FACT_BODY_MAX_CHARS:
-            return f"facts[{i}].body is blank or too long"
+        if not isinstance(f, str) or not f.strip() or f != f.strip() or len(f) > PICTURE_FACT_MAX_CHARS:
+            return f"facts[{i}] is not a trimmed string of at most {PICTURE_FACT_MAX_CHARS} characters"
     return None
 
 
 def split_picture_strings(block: Mapping[str, Any]) -> Tuple[str, ...]:
     """Every string the split picture may draw (besides the brand row): the block's and the code-owned constants."""
-    out: List[str] = [block["myth"]]
-    for f in block["facts"]:
-        out += [f["title"], f["body"]]
-    return tuple(dict.fromkeys([*out, *PICTURE_CONSTANTS]))
+    return tuple(dict.fromkeys([block["myth"], *block["facts"], *PICTURE_CONSTANTS]))
 
 
 # ── the animated video: the reviewed scene sheet ─────────────────────────────────────────────────────────────────

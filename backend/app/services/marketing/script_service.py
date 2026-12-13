@@ -4554,7 +4554,7 @@ class MarketingScriptService:
                 block = lesson_visuals.split_picture_block(stored)
                 if block is None:
                     logger.warning("marketing script run_id=%s generation=%s: the lesson labels no myth card (or has "
-                                   "fewer than two fact cards) — today's picture", run_id, gen_id)
+                                   "not 2-4 picture paragraphs) — today's picture", run_id, gen_id)
                 else:
                     out[lesson_visuals.LESSON_PICTURE_KEY] = block
             if anim:

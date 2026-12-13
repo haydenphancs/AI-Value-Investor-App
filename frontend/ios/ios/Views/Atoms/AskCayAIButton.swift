@@ -24,10 +24,31 @@ struct AskCayAIButton: View {
     var onTap: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Tabs are opacity-mounted (`ContentView`), so all four headers that embed this button
+    /// are in the tree at once and a hidden one never disappears: this is the only signal that
+    /// THIS copy is the one on screen. Same gate as `CardAuraGlow` and `BlinkingDot`.
+    @Environment(\.isActiveTab) private var isActiveTab
+    @Environment(\.scenePhase) private var scenePhase
     /// Bumped on tap to fire the discrete bounce. Never bumped under Reduce Motion —
     /// `.symbolEffect(.bounce, value:)` only animates on a CHANGE, so a frozen counter is a
     /// still glyph with no second code path to keep in sync.
     @State private var bounceTrigger = 0
+    /// Bumped when this header ARRIVES on screen (its tab becomes the visible one, or the app
+    /// comes back to the foreground on it) to play a few breaths. Never bumped on a hidden tab
+    /// or under Reduce Motion, for the same reason as `bounceTrigger`.
+    @State private var breathTrigger = 0
+
+    /// Breaths played per arrival, then the glyph rests.
+    ///
+    /// ⚠️ FINITE ON PURPOSE (owner 2026-12-13, "Breathe on arrival"). The breath used to be an
+    /// INDEFINITE `.symbolEffect(.breathe.plain, isActive:)`. An indefinite effect keeps
+    /// SwiftUI's display link firing every frame for as long as the glyph is in the tree, and
+    /// with every tab opacity-mounted that was four sparkles breathing at once (one visible,
+    /// three hidden): measured on the simulator, ~15% CPU and ~75 display-link frames a second
+    /// on a screen where nothing moved, and 0% with the effect off. On a phone that is battery
+    /// drain for the whole time the app is open. A discrete effect with a repeat count ends by
+    /// itself, so an idle screen renders nothing.
+    private static let breathsPerArrival = 3
 
     /// Deliberately 40, where `LogoView` and `ProfileAvatarView` are 36 — an OPTICAL match, not
     /// a mathematical one.
@@ -68,7 +89,8 @@ struct AskCayAIButton: View {
                 // low-vision users who are not on VoiceOver.
                 .font(AppTypography.iconLarge).fontWeight(.medium)
                 .foregroundColor(AppColors.primaryBlue)
-                // Idle: a slow whole-symbol scale, so the app's one AI entry point reads as live.
+                // On arrival: a few slow whole-symbol scales, so the app's one AI entry point
+                // reads as live — then it rests (see `breathsPerArrival` for why it must end).
                 //
                 // `.breathe` rather than `.variableColor` deliberately — variable colour needs the
                 // symbol to ship layered variants, and if the glyph lacks them the effect is a
@@ -86,9 +108,15 @@ struct AskCayAIButton: View {
                 // `ThemeContrastAudit` cannot catch this: it measures static token pairs and has
                 // no way to see an animated opacity.
                 //
-                // Stopped with `isActive:`, never by dropping the modifier conditionally: removing
-                // a modifier re-identifies the view and cancels the animation mid-cycle.
-                .symbolEffect(.breathe.plain, isActive: !reduceMotion)
+                // Started by bumping `breathTrigger`, never by adding the modifier conditionally:
+                // adding or removing a modifier re-identifies the view and cuts the animation off
+                // mid-cycle. The repeat count is what ends it — never `.continuous`, never an
+                // `isActive:` indefinite form (both keep the display link running).
+                .symbolEffect(
+                    .breathe.plain,
+                    options: .repeat(.periodic(Self.breathsPerArrival)),
+                    value: breathTrigger
+                )
                 // Discrete: one bounce on tap. Largely occluded in practice — the chat cover slides
                 // up immediately — so it plays under the presentation transition.
                 .symbolEffect(.bounce, value: bounceTrigger)
@@ -104,6 +132,12 @@ struct AskCayAIButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(PlainButtonStyle())
+        // `initial: true` so the launch tab breathes on first appearance. A change to `false`
+        // (tab hidden, app backgrounded) does nothing: a breath already playing finishes its
+        // count and stops by itself.
+        .onChange(of: isActiveTab && !reduceMotion && scenePhase == .active, initial: true) { _, arrived in
+            if arrived { breathTrigger += 1 }
+        }
         // The glyph is the whole control, so without this VoiceOver announces "sparkles two"
         // and never says what it opens.
         .accessibilityLabel("Chat with Cay AI")

@@ -17,7 +17,7 @@ struct MarketPulseSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
-                BlinkingDot(color: isOpen ? AppColors.bullish : AppColors.textMuted)
+                BlinkingDot(color: isOpen ? AppColors.bullish : AppColors.textMuted, pulses: isOpen)
                 Text(statusText)
                     .font(AppTypography.labelEmphasis)
                     .foregroundColor(AppColors.textPrimary)
@@ -54,23 +54,38 @@ struct MarketPulseSection: View {
     }
 }
 
-/// Small pulsing "live" dot (green when the market is open).
+/// Small "live" dot: green and pulsing while the market is open, muted and still otherwise.
 ///
-/// The repeating animation is gated on `isActiveTab` so it stops when the Home
-/// tab is opacity-hidden (tabs are opacity-mounted, so the view never leaves the
-/// hierarchy and `onDisappear` never fires) — no CPU/battery drain in the
-/// background.
+/// The repeating animation runs only while there is something live to signal AND the dot can
+/// be SEEN. A repeating animation keeps SwiftUI's display link firing every frame for as long as
+/// it runs, visible or not: measured on the simulator (2026-12-13), this dot alone cost ~3% CPU
+/// over an idle screen.
+/// - `pulses`: the market is open. A pulse reads as "live", so "Markets Closed" — and the saved
+///   snapshot's "Updated <time>", which is not live either — hold still (owner 2026-12-13,
+///   "Yes, still when closed"); that also spares the evening and the whole weekend.
+/// - `isActiveTab`: tabs are opacity-mounted, so a hidden Home tab never leaves the hierarchy
+///   and `onDisappear` never fires.
+/// - `onScreen`: Home is a plain (non-lazy) stack, so the dot scrolled off the top stays in the
+///   tree and would keep pulsing for nobody. Same gate as `CardAuraGlow`.
+/// - Reduce Motion: the dot holds still at full strength.
 private struct BlinkingDot: View {
     let color: Color
+    let pulses: Bool
     @Environment(\.isActiveTab) private var isActiveTab
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dim = false
+    /// Starts true: outside a scroll view (previews) no visibility callback ever comes.
+    @State private var onScreen = true
 
     var body: some View {
         Circle()
             .fill(color)
             .frame(width: 7, height: 7)
             .opacity(dim ? 0.25 : 1)
-            .onChange(of: isActiveTab, initial: true) { _, active in
+            .onScrollVisibilityChange(threshold: 0.01) { visible in
+                onScreen = visible
+            }
+            .onChange(of: pulses && isActiveTab && !reduceMotion && onScreen, initial: true) { _, active in
                 if active {
                     withAnimation(.easeInOut(duration: 1).repeatForever(autoreverses: true)) {
                         dim = true

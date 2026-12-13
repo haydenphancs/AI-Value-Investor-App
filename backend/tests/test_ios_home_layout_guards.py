@@ -382,6 +382,58 @@ def test_the_signals_aura_breathes_in_isolation():
     assert ".accessibilityHidden(true)" in atom, "VoiceOver would land on a decorative layer"
 
 
+_MARKET_PULSE = _IOS / "Views/Organisms/MarketPulseSection.swift"
+
+
+def test_the_market_status_dot_pulses_only_while_it_can_be_seen():
+    """The "Markets Open / Closed" dot's `.repeatForever` pulse keeps SwiftUI's display link
+    firing every frame while it runs, visible or not — measured alone on the simulator
+    (2026-12-13) at ~3% CPU over an idle screen. It pulses only while all four hold:
+
+    * `pulses` = the market is open — a pulse reads as "live", so "Markets Closed" and the
+      snapshot's "Updated <time>" hold still (owner 2026-12-13, "Yes, still when closed");
+    * `isActiveTab` — tabs are opacity-mounted, so a hidden Home never fires `onDisappear`;
+    * `onScreen` from `.onScrollVisibilityChange` — Home is a non-lazy stack, so the dot
+      scrolled off the top stays in the tree;
+    * Reduce Motion — the dot holds still.
+
+    And a FINITE animation for the not-pulsing case: that is what ends the repeating one.
+    """
+    dot = _decl_block(_read(_MARKET_PULSE), "private struct BlinkingDot: View")
+
+    assert "repeatForever(autoreverses: true)" in dot, "scan drifted — the dot no longer pulses"
+    assert "@Environment(\\.isActiveTab)" in dot, "the dot is not gated on the tab being visible"
+    assert "@Environment(\\.accessibilityReduceMotion)" in dot, "the dot ignores Reduce Motion"
+    assert ".onScrollVisibilityChange(threshold:" in dot, "the dot pulses while scrolled off screen"
+    assert re.search(r"\.onScrollVisibilityChange\([^)]*\)\s*\{\s*(\w+)\s+in\s+onScreen\s*=\s*\1\s*\}", dot), (
+        "the scroll-visibility callback no longer drives `onScreen`")
+
+    gate = re.search(r"\.onChange\(\s*of:\s*([^\n]+?)\s*,\s*initial:\s*true\s*\)", dot)
+    assert gate, "the pulse is no longer started from one `.onChange(of:initial: true)` gate"
+    terms = {t.strip() for t in gate.group(1).split("&&")}
+    assert terms == {"pulses", "isActiveTab", "!reduceMotion", "onScreen"}, (
+        f"the pulse gate must be exactly market open, the visible tab, no Reduce Motion and on "
+        f"screen; it reads: {gate.group(1).strip()}")
+    assert re.search(r"^\s*let\s+pulses\s*:\s*Bool\s*$", dot, re.M), "the dot lost its `pulses` input"
+
+    # ...and the section feeds it the market state — a constant `true` would pulse when closed.
+    section = _decl_block(_read(_MARKET_PULSE), "struct MarketPulseSection: View")
+    call = re.search(r"BlinkingDot\(([^\n]*)\)", section)
+    assert call, "scan drifted — the section no longer draws the dot"
+    assert re.search(r"\bpulses:\s*isOpen\s*$", call.group(1)), (
+        f"the dot must pulse only while the market is open (`pulses: isOpen`); the call reads: "
+        f"BlinkingDot({call.group(1)})")
+
+    # The repeating animation starts in the gate's TRUE branch and a finite one ends it in the
+    # else branch — a lone `repeatForever` with no finite counterpart never stops.
+    tail = dot[gate.end():]
+    start, stop = tail.find("repeatForever("), tail.find("else")
+    assert -1 < start < stop, "the repeating pulse is not started only when the gate is true"
+    assert re.search(r"withAnimation\(\s*\.easeInOut\(duration:\s*[\d.]+\)\s*\)\s*\{\s*dim\s*=\s*false\s*\}",
+                     tail[stop:]), "no finite animation ends the pulse when the gate closes"
+    assert dot.count("repeatForever(") == 1, "a second repeating animation was added to the dot"
+
+
 def test_signal_rows_have_no_subtitle():
     """The tagline under each row title truncated on all four rows ("Most-bought on Ca…"),
     so it was removed — from the view, the model and the mapping, so it cannot quietly come

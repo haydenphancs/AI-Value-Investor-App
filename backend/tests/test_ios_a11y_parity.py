@@ -449,12 +449,15 @@ def test_dwc_renderer_list_is_not_vacuous():
     assert "differentiateWithoutColor" not in _src("Views/Atoms/IconTile.swift")
 
 
-# ── Reduce Motion: the header's idle animation ────────────────────────────────
+# ── Reduce Motion + energy: the header's arrival breath ──────────────────────
 #
 # `AskCayAIButton` is the app's one general Cay AI entry and it lives in the header of four
-# tabs, so its idle `.symbolEffect(.breathe)` is on screen for the whole session. An
-# unconditional indefinite animation in a persistent chrome element is precisely what Reduce
-# Motion exists to stop — and unlike a transition, nothing about it is self-limiting.
+# tabs. It breathes a few times when its tab ARRIVES on screen, then rests (owner 2026-12-13,
+# "Breathe on arrival"). It used to be an INDEFINITE `.symbolEffect(.breathe.plain, isActive:)`:
+# with every tab opacity-mounted that was four sparkles breathing at once (one visible, three
+# hidden), and it kept SwiftUI's display link firing every frame for the whole session — ~15%
+# CPU on the simulator on a screen where nothing moved, 0% with the effect off. Reduce Motion
+# must still stop it entirely.
 #
 # ⚠️ These scan STRIPPED source. The rationale comments in that file name `.breathe`,
 # `isActive`, `reduceMotion` and `symbolEffect` while explaining them, so an un-stripped scan
@@ -477,18 +480,129 @@ def _strip_swift_comments(src: str) -> str:
 def test_the_header_sparkle_reads_the_reduce_motion_trait():
     code = _strip_swift_comments(_src(_ASK_CAY_AI))
     assert "accessibilityReduceMotion" in code, (
-        "AskCayAIButton no longer reads Reduce Motion. Its idle `.breathe` runs for the whole "
-        "session in the header of four tabs — it must be switchable off."
+        "AskCayAIButton no longer reads Reduce Motion. Its arrival `.breathe` plays in the header "
+        "of four tabs — Reduce Motion must stop it entirely."
     )
 
 
-def test_the_idle_breathe_is_gated_on_reduce_motion():
-    code = _strip_swift_comments(_src(_ASK_CAY_AI))
-    # The indefinite effect must be bound to the trait, not merely present alongside it.
-    assert re.search(r"\.symbolEffect\(\s*\.breathe\.plain\s*,\s*isActive:\s*!reduceMotion\s*\)", code), (
-        "the header sparkle's idle animation is no longer gated on Reduce Motion. Note it must "
-        "be stopped via `isActive:` — conditionally REMOVING the modifier re-identifies the view "
-        "and cancels the animation mid-cycle instead of settling it."
+def _brace_block(code: str, header: str) -> str:
+    """The brace-balanced body of `header` in already-stripped `code` — so a `#Preview` (or any
+    other type) in the same file cannot satisfy a scan meant for the declaration itself."""
+    start = code.find(header)
+    assert start != -1, f"{header!r} not found — this scan has drifted"
+    open_brace = code.index("{", start)
+    depth = 0
+    for i in range(open_brace, len(code)):
+        if code[i] == "{":
+            depth += 1
+        elif code[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return code[open_brace : i + 1]
+    pytest.fail(f"unbalanced braces after {header!r}")
+
+
+def _sparkle_block() -> str:
+    return _brace_block(_strip_swift_comments(_src(_ASK_CAY_AI)), "struct AskCayAIButton: View")
+
+
+# An open-ended repeat: `.continuous`, the bare `.periodic` (no count = forever), or a nil count.
+_OPEN_ENDED_REPEAT = re.compile(
+    r"\.continuous\b|\.periodic\b(?!\s*\()|\.periodic\(\s*(?:nil\b|\)|delay:)|\.repeat\(\s*nil\b"
+)
+
+
+def test_the_arrival_breath_is_finite():
+    """The breath must END by itself, or the display link never idles.
+
+    A DISCRETE `.symbolEffect(_:options:value:)` with a repeat count plays that many times and
+    stops. The indefinite form (`isActive:`) and an open-ended repeat (`.continuous`, a bare
+    `.periodic`) both keep SwiftUI asking for a frame every vsync for as long as the glyph is in
+    the tree — and with opacity-mounted tabs, that is the whole session.
+    """
+    block = _sparkle_block()
+    assert re.search(
+        r"\.symbolEffect\(\s*\.breathe\.plain\s*,\s*options:\s*\.repeat\(\s*\.periodic\(\s*"
+        r"Self\.breathsPerArrival\s*\)\s*\)\s*,\s*value:\s*breathTrigger\s*\)",
+        block,
+    ), (
+        "the header sparkle's breath is no longer a DISCRETE, counted "
+        "`.symbolEffect(.breathe.plain, options: .repeat(.periodic(Self.breathsPerArrival)), "
+        "value: breathTrigger)`. An indefinite breath keeps the display link firing every frame "
+        "(~15% CPU on an idle screen, measured 2026-12-13)."
+    )
+    count = re.search(r"static\s+let\s+breathsPerArrival\s*=\s*(\d+)\s*$", block, re.M)
+    assert count, "`breathsPerArrival` is no longer a literal — the count must be a small number"
+    assert 1 <= int(count.group(1)) <= 5, (
+        f"breathsPerArrival = {count.group(1)}: a long breath is an idle animation again"
+    )
+    assert not re.search(r"\.symbolEffect\(\s*\.breathe[^\n]*isActive:", block), (
+        "the INDEFINITE `isActive:` breath is back — it never ends while the glyph is mounted"
+    )
+    assert not _OPEN_ENDED_REPEAT.search(block), "the breath repeats without end again"
+
+
+def test_the_arrival_breath_fires_only_on_the_visible_tab_and_never_under_reduce_motion():
+    """Tabs are opacity-mounted (`ContentView`), so all four header copies are in the tree at
+    once. Only the copy on the visible tab may breathe, and Reduce Motion stops it entirely.
+    The gate is on the BUMP: `.symbolEffect(_:value:)` animates only on a change."""
+    block = _sparkle_block()
+    assert "@Environment(\\.isActiveTab)" in block, "the sparkle no longer reads `isActiveTab`"
+    assert "@Environment(\\.scenePhase)" in block, "the sparkle no longer reads `scenePhase`"
+    gate = re.search(
+        r"\.onChange\(\s*of:\s*([^\n]+?)\s*,\s*initial:\s*true\s*\)\s*\{\s*_\s*,\s*(\w+)\s+in\s+"
+        r"if\s+\2\s*\{\s*breathTrigger\s*\+=\s*1\s*\}",
+        block,
+    )
+    assert gate, "the breath is no longer triggered from one `.onChange(of:initial: true)` gate"
+    terms = {t.strip() for t in gate.group(1).split("&&")}
+    assert terms == {"isActiveTab", "!reduceMotion", "scenePhase == .active"}, (
+        f"the arrival gate must be exactly the visible tab, no Reduce Motion and an active scene; "
+        f"it reads: {gate.group(1).strip()}"
+    )
+    assert block.count("breathTrigger +=") == 1, "the breath is bumped somewhere outside the gate"
+
+
+# ── App-wide: no indefinite SF Symbol effect ─────────────────────────────────
+#
+# Every tab is opacity-mounted, so an always-on symbol effect anywhere under a tab keeps the
+# display link running for the whole session, visible or not. A `.symbolEffect(` MODIFIER is
+# discrete only when it carries `value:`; without it the effect is indefinite (`isActive:`
+# defaults to true). A real need for one goes here, with the gate that stops it off screen.
+_INDEFINITE_SYMBOL_EFFECT_ALLOWED: dict[str, str] = {}
+
+
+def _balanced_call(code: str, open_paren: int) -> str:
+    depth = 0
+    for i in range(open_paren, len(code)):
+        if code[i] == "(":
+            depth += 1
+        elif code[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return code[open_paren : i + 1]
+    pytest.fail("unbalanced parentheses after `.symbolEffect(`")
+
+
+def test_no_indefinite_symbol_effect_anywhere_in_the_app():
+    offenders, seen = [], 0
+    for path in sorted(_IOS.rglob("*.swift")):
+        rel = str(path.relative_to(_IOS))
+        code = _strip_swift_comments(path.read_text(encoding="utf-8"))
+        for m in re.finditer(r"\.symbolEffect\(", code):
+            before = code[max(0, m.start() - 20) : m.start()]
+            if re.search(r"(contentTransition|transition)\(\s*$", before):
+                continue  # a transition, not the modifier: it plays once by construction
+            seen += 1
+            call = _balanced_call(code, m.end() - 1)
+            if ("value:" not in call or _OPEN_ENDED_REPEAT.search(call)) and rel not in _INDEFINITE_SYMBOL_EFFECT_ALLOWED:
+                offenders.append(f"{rel}: {' '.join(call.split())}")
+    assert seen >= 2, "scan drifted — it no longer finds the header sparkle's two symbol effects"
+    assert not offenders, (
+        "indefinite SF Symbol effect(s) — each keeps the display link firing every frame for as "
+        "long as the view is mounted (tabs are opacity-mounted, so: always). Make it discrete "
+        "(`value:` + a counted repeat) or allow-list it with its off-screen gate:\n  "
+        + "\n  ".join(offenders)
     )
 
 

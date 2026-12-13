@@ -136,7 +136,7 @@ import shutil
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 logger = logging.getLogger("marketing.render")
 
@@ -834,6 +834,9 @@ class VideoPlan:
         self.specs, self.features, self.rendered, self.opening = specs, features, rendered, opening
         self.push_in, self.build_up, self.build_up_fallback = push_in, build_up, build_up_fallback
         self.end_line, self.timeline = end_line, timeline
+        #: 2026-12-12: the animated lesson — None (no `lesson_anim` block read back), True (drawn), False + the reason
+        self.lesson_anim: Optional[bool] = None
+        self.lesson_anim_fallback: Optional[str] = None
         self.anim_variant, self.mm_anim, self.mm_anim_fallback = anim_variant, mm_anim, mm_anim_fallback
         self.mm_anim_teach: Optional[str] = None
         self.mm_anim_stats: Optional[Dict[str, Any]] = None
@@ -871,6 +874,13 @@ class VideoPlan:
         elif self.mm_anim is False:
             out["mm_anim"] = False
             out["mm_anim_fallback"] = self.mm_anim_fallback
+        if self.lesson_anim is True:
+            out["lesson_anim"] = True
+        elif self.lesson_anim is False:
+            out["lesson_anim"] = False
+            out["lesson_anim_fallback"] = self.lesson_anim_fallback
+        if self.mm_anim is not None:
+            pass
         elif self.anim_variant is not None:
             # never reached: `_render_media` decides every animated narration (drawn, or a declared fallback) before
             # registering — a video over an animated narration with no `mm_anim` is the server's 422
@@ -1250,6 +1260,95 @@ def stage_render(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *,
                              skip=skip, uploader=uploader, hasher=hasher, art_image=art_image)
 
 
+class SplitImage(NamedTuple):
+    """The lesson's split picture, drawn and encoded (`_split_picture`). A NamedTuple, not a dataclass: the tests load
+    this module from a bare file spec, where a dataclass's string annotations cannot be resolved."""
+
+    rendered: Any                   # cards.RenderedImage
+    drawn: Tuple[str, ...]
+    version: str
+
+
+def _split_picture(script: Dict[str, Any], *, run_id: Any, font: str, logo: Optional[str]) -> Optional[SplitImage]:
+    """2026-12-12: the Myth vs Fact lesson's SPLIT picture (anim_lesson.draw_split_picture) when the read-back carries
+    its block, encoded down the JPEG ladder; None — no block, or ANY failure (logged WARNING with the reason): the
+    caller draws today's picture."""
+    from marketing import anim_lesson, cards
+
+    block = anim_lesson.picture_block(script)
+    if block is None:
+        return None
+    try:
+        img, drawn = anim_lesson.draw_split_picture(block, font, logo)
+        cards.check_glyphs([], font, extra=list(drawn))
+        for quality in cards.JPEG_QUALITIES:
+            data = cards.encode_jpeg(img, quality)
+            if len(data) <= cards.POST_IMAGE_MAX_BYTES:
+                layout = cards.CardLayout(kind="post_image_split", step=0, engine="split")
+                logger.info("render run_id=%s: the lesson's SPLIT picture (%d strings, q%d, %d bytes)", run_id,
+                            len(drawn), quality, len(data))
+                return SplitImage(cards.RenderedImage(data=data, quality=quality, layout=layout), tuple(drawn),
+                                  anim_lesson.SPLIT_VERSION)
+        raise cards.ImageTooLarge("the split picture is over the byte cap at every JPEG step")
+    except Exception as e:  # noqa: BLE001 — logged; today's picture
+        logger.warning("render run_id=%s: the lesson's split picture could not be drawn (%s: %s) — today's picture",
+                       run_id, type(e).__name__, e, exc_info=not isinstance(e, anim_lesson.SplitNoFit))
+        return None
+
+
+def _try_lesson_animation(api: Any, run: Dict[str, Any], listing: Dict[str, Any], plan: "VideoPlan",
+                          script: Dict[str, Any], words: Sequence[Dict[str, Any]], *, voice_row: Dict[str, Any],
+                          font: str, workdir: Path, threads: int, heartbeat: Optional[Callable[[], None]],
+                          started: float, limit: float) -> Optional[Tuple[bytes, float, List[str]]]:
+    """2026-12-12: the Myth vs Fact lesson's two-lane animation (anim_lesson), or None — `plan.lesson_anim` decided
+    either way. As the animated Money Map (`_try_animation`): an earlier attempt's marker → "interrupted", never
+    animated again; else the marker is PATCHed, the animation runs inside `started` + LESSON_ANIM_BUDGET_SECONDS, and
+    ANY exception is logged ERROR and declared (today's video renders over the same narration)."""
+    from marketing import anim_lesson, video
+
+    run_id = run["id"]
+    marker = _anim_render_marker(run, listing, anim_lesson.RUN_META_LESSON_ANIM_RENDER_TRY)
+    if marker is not None:
+        logger.error("lesson_anim render run_id=%s: an earlier attempt (%s) started the animation and never registered "
+                     "its video — not animated again: today's video (lesson_anim_fallback=interrupted)", run_id, marker)
+        plan.lesson_anim, plan.lesson_anim_fallback = False, "interrupted"
+        return None
+    attempt = int(run.get("attempts") or 0)
+    try:
+        api.update_run(run_id, metadata={anim_lesson.RUN_META_LESSON_ANIM_RENDER_TRY: attempt})
+        left = anim_lesson.LESSON_ANIM_BUDGET_SECONDS - (_monotonic() - started)
+        deadline = time.monotonic() + max(0.0, left)
+        (workdir / "fonts").mkdir(exist_ok=True)
+        shutil.copyfile(font, workdir / "fonts" / "Inter-Bold.ttf")
+        end_line = plan.opening.get("end_line")
+        lp = anim_lesson.plan(script, words, float(voice_row["duration_seconds"]),
+                              end_line=end_line if isinstance(end_line, int) else None, font_path=font,
+                              max_seconds=limit, run_id=str(run_id))
+        data, probe, stats = anim_lesson.render(lp, workdir=str(workdir), narration_file="narration.m4a",
+                                                fonts_dir="fonts", threads=threads, deadline=deadline,
+                                                max_seconds=limit, heartbeat=heartbeat)
+    except Exception as e:  # noqa: BLE001 — ANY animation failure is today's video, never a lost day
+        reason = ("refused" if isinstance(e, anim_lesson.LessonAnimRefused) else
+                  "timeout" if isinstance(e, video.RenderTimeout) else
+                  "oom" if isinstance(e, video.RenderOOM) else
+                  "loudness" if type(e).__name__ == "LoudnessFailed" else "render_failed")
+        logger.error("lesson_anim render run_id=%s: the animation failed (%s: %s) — today's video over the same "
+                     "narration (lesson_anim_fallback=%s)", run_id, type(e).__name__, str(e)[:300], reason,
+                     exc_info=True)
+        plan.lesson_anim, plan.lesson_anim_fallback = False, reason
+        return None
+    try:
+        api.update_run(run_id, metadata={anim_lesson.RUN_META_LESSON_ANIM_RENDER_DRAWN: attempt})
+    except Exception as e:  # noqa: BLE001 — diagnostics only
+        logger.warning("lesson_anim render run_id=%s: the drawn marker was not written (%s: %s)", run_id,
+                       type(e).__name__, e)
+    plan.lesson_anim, plan.lesson_anim_fallback = True, None
+    drawn = anim_lesson.onscreen(lp)
+    logger.info("lesson_anim render run_id=%s: drawn %s (%s), %d strings, stats=%s", run_id, lp.block["key"],
+                lp.block["shape"], len(drawn), stats)
+    return data, float(probe.duration or 0.0), drawn
+
+
 def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing: Dict[str, Any],
                   table: Dict[str, Any], template: bool, need_video: bool, need_image: bool,
                   formats: Dict[str, str], skip: Callable[[str], BaseException],
@@ -1294,7 +1393,17 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
     # ── each medium's identity, and whether a ready asset already IS it ──────
     image_texts: List[str] = []
     image_key = image_reuse = None
-    if image_spec is not None:
+    # 2026-12-12 (owner: "Split MYTH vs FACT panel"): a lesson whose read-back carries the split picture's block draws
+    # it — any failure (its text does not fit, anything raised) draws today's picture instead, never a lost day
+    split_image: Any = None
+    if image_spec is not None and not template:
+        split_image = _split_picture(script, run_id=run_id, font=font, logo=brand_logo_path(fonts_dir))
+    if split_image is not None:
+        image_texts = list(split_image.drawn)
+        image_key = image_render_key(texts=image_texts, card_version=f"{cards.CARD_RENDER_VERSION}+{split_image.version}",
+                                     layout_engine=engine, max_bytes=cards.POST_IMAGE_MAX_BYTES, **extra_key)
+        image_reuse = _reusable_image(listing, image_key, cards.IMAGE_ROLE_POST)
+    elif image_spec is not None:
         image_texts = (list(image_spec.strings) if template else cards.image_onscreen_strings(image_spec))
         offered = image_spec.art.sha256 if template and image_spec.art is not None else None
         image_key = image_render_key(texts=image_texts, card_version=cards.CARD_RENDER_VERSION,
@@ -1307,6 +1416,9 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
     threads, limit = 0, 0.0
     video_key = video_reuse = fallback_key = None
     anim_key: Optional[str] = None
+    lesson_block: Optional[Dict[str, Any]] = None   # 2026-12-12: the animated lesson's scene, when read back
+    lesson_key: Optional[str] = None
+    lesson_drawn: Optional[List[str]] = None
     per_line = False
     features: Tuple[str, ...] = ()
     hook_card = push_in = False
@@ -1374,6 +1486,23 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
                                    "(its animation was not drawn then) — never animated again", run_id, video_reuse)
         else:
             video_reuse = _reusable(listing, video_key)
+        if not template and plan.anim_variant is None:
+            # 2026-12-12: the animated lesson — its own key (today's key + the scene + the animation's versions),
+            # looked up first; then today's (an earlier attempt's fallback), never animated again
+            from marketing import anim_lesson
+
+            lesson_block = anim_lesson.scene_block(script)
+            if lesson_block is not None:
+                lesson_key = hashlib.sha256(json.dumps(
+                    {"base": video_key, "lesson": anim_lesson.ANIM_LESSON_VERSION, "block": lesson_block,
+                     "video": video.ANIM_VIDEO_VERSION}, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+                hit = _reusable(listing, lesson_key)
+                if hit:
+                    logger.info("lesson_anim render run_id=%s: reusing the ANIMATED video %s", run_id, hit)
+                    video_reuse = hit
+                elif video_reuse:
+                    logger.warning("lesson_anim render run_id=%s: reusing an earlier attempt's STATIC video %s — never "
+                                   "animated again", run_id, video_reuse)
         # The effects a failed render may drop (the fallback below): the push-in, and (2026-12-05) the entrance and
         # the SFX — never the cards, the timeline or the end card.
         effects_on = [f for f in FALLBACK_FEATURES if f in plan.rendered]
@@ -1405,7 +1534,8 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
     # ── render what is missing: the image (cheap), then the video ─────────────
     image = None
     if image_spec is not None and not image_reuse:
-        image = _render_post_image(run_id, image_spec, font=font, engine=engine, skip=SkipRun, template=template)
+        image = (split_image.rendered if split_image is not None else
+                 _render_post_image(run_id, image_spec, font=font, engine=engine, skip=SkipRun, template=template))
     rendered_video: Optional[Tuple[bytes, float, List[int]]] = None
     anim_plan: Any = None                           # 2026-12-06: the animation drawn (anim_money_map.AnimPlan), or None
     push_in_fallback: Optional[str] = None
@@ -1472,6 +1602,19 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
                     logger.warning("mm_anim render run_id=%s: today's build-up video over the animated narration "
                                    "(mm_anim_fallback=%s; %.0fs of the ffmpeg budget left)", run_id,
                                    plan.mm_anim_fallback, left)
+            if lesson_block is not None:
+                got_l = _try_lesson_animation(api, run, listing, plan, script, words, voice_row=voice_row, font=font,
+                                              workdir=work, threads=threads, heartbeat=heartbeat, started=started,
+                                              limit=limit)
+                if got_l is not None:
+                    data_l, duration_l, lesson_drawn = got_l
+                    rendered_video = (data_l, duration_l, [])
+                    video_key = lesson_key
+                elif plan.lesson_anim_fallback != "interrupted":
+                    left = video.RENDER_TIMEOUT_SECONDS - (_monotonic() - started)
+                    if left <= 0:
+                        raise video.RenderTimeout(f"run {run_id}: the lesson animation left none of the ffmpeg budget")
+                    render_args["ffmpeg_timeout"] = left
             try:
                 if rendered_video is None:
                     rendered_video = _produce(render_args, opening, run_id=run_id, skip=SkipRun)
@@ -1558,6 +1701,10 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
                 # stills' strings, the app scene's, the cover's year line and big badge — the server's allow-list)
                 onscreen = list(anim_plan.onscreen)
                 kinds = list(ANIM_CARD_KINDS)
+            elif lesson_drawn is not None:
+                # 2026-12-12: the animated lesson declares every string its frames drew (the scene's + the disclaimer)
+                onscreen = list(lesson_drawn)
+                kinds = ["lesson_anim"]
             else:
                 for i in shown:
                     for text in cards.onscreen_strings(specs[i]):
@@ -1566,7 +1713,8 @@ def _render_media(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *, listing
                 kinds = [specs[i].kind for i in shown]
             metadata = {"onscreen_text": onscreen, "voice_asset_id": voice_row["id"], "render_key": video_key,
                         "render_version": RENDER_STAGE_VERSION, "card_version": cards.CARD_RENDER_VERSION,
-                        "video_version": video.ANIM_VIDEO_VERSION if drew_anim else video.VIDEO_RENDER_VERSION,
+                        "video_version": (video.ANIM_VIDEO_VERSION if drew_anim or lesson_drawn is not None
+                                          else video.VIDEO_RENDER_VERSION),
                         "threads": threads,
                         "layout_engine": engine,
                         "cards_shown": len(shown), "template_id": ctx.get("template_id"),

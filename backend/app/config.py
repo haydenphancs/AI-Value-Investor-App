@@ -1865,6 +1865,16 @@ class Settings(BaseSettings):
     # (`story_captions`): create_posts re-composes from the frozen value. False = every caption byte for byte news-v30.
     # Web only. Turn on in the morning ET, after reading `scripts/marketing_news_preview.py --caption-style story`.
     MARKETING_STORY_CAPTIONS: bool = False
+    # ── The Myth vs Fact lesson's viral-style visuals (owner 2026-12-12: "Two-lane animated", "Split MYTH vs FACT
+    # panel", mocks round 7 approved: "Approve, build it"; app/services/marketing/lesson_visuals.py). Exact True only,
+    # read at WRITE time (`script_service._frozen_output`) and frozen into the accepted lesson output as its block, for a
+    # holder declaring lesson_v2 only. SPLIT_IMAGE: the picture becomes the myth in a speech bubble + two or three fact
+    # cards (the video's own cards) + "For education only · Not investment advice". ANIM: the video becomes the reviewed two-lane
+    # animation of the lesson's scene (`lesson_visuals.SCENES`; a lesson without one keeps today's video), any render
+    # failure = today's video. Off = every lesson byte for byte today's. Web only (the worker reads the block). Turn on
+    # in the morning ET; rollback: off first — a built day keeps its frozen blocks.
+    MARKETING_LESSON_SPLIT_IMAGE: bool = False
+    MARKETING_LESSON_ANIM_ENABLED: bool = False
     # ── Per-post ART (owner decisions 2026-11-15: "Google draws, Claude checks"; "Picture and video cover";
     # main lane "Video cover now, pictures later"). A single-company template post may get ONE new 16:9 picture
     # in the Money Moves art style (app/services/money_moves_art_style.py, imported read-only — Money Moves itself

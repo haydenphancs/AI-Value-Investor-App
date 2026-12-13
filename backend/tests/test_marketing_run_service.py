@@ -5422,13 +5422,15 @@ def test_phase3_the_claim_bound_is_sixteen_and_the_worker_still_fits_every_older
     # series badge, §12.29), still inside it; 2026-12-06 the thirteenth, `video_v6` (the animated Money Map)
     # 2026-12-08 the fourteenth, `build_up_lists` (news-v29: the Congress / Form 4 build-up)
     # 2026-12-10 the fifteenth, `safe_zone_v1` (news-v30: the platform safe zone + the bigger covers)
-    assert len(schemas.WORKER_CAPABILITIES) == 15 <= 16 and schemas.WORKER_CAPABILITIES[-1] == "safe_zone_v1"
-    assert schemas.WORKER_CAPABILITIES[-2] == "build_up_lists"
-    assert schemas.WORKER_CAPABILITIES[-3] == "video_v6"
-    assert schemas.WORKER_CAPABILITIES[-4] == "video_v5"
-    assert schemas.WORKER_CAPABILITIES[-5] == "video_v4"
-    assert schemas.WORKER_CAPABILITIES[-6] == "build_up_bars"
-    assert schemas.WORKER_CAPABILITIES[-7] == "video_v3"
+    # 2026-12-12 the sixteenth and LAST slot, `lesson_v2` (the Myth vs Fact split picture + two-lane animation)
+    assert schemas.WORKER_CAPABILITIES[-1] == "lesson_v2"
+    assert len(schemas.WORKER_CAPABILITIES) == 16 <= 16 and schemas.WORKER_CAPABILITIES[-2] == "safe_zone_v1"
+    assert schemas.WORKER_CAPABILITIES[-3] == "build_up_lists"
+    assert schemas.WORKER_CAPABILITIES[-4] == "video_v6"
+    assert schemas.WORKER_CAPABILITIES[-5] == "video_v5"
+    assert schemas.WORKER_CAPABILITIES[-6] == "video_v4"
+    assert schemas.WORKER_CAPABILITIES[-7] == "build_up_bars"
+    assert schemas.WORKER_CAPABILITIES[-8] == "video_v3"
     import ast
     import pathlib
 
@@ -6561,7 +6563,8 @@ async def test_batch_2_adds_the_video_v2_capability_and_a_claim_records_it(svc):
     # `build_up_lists` (2026-12-08: the Congress / Form 4 build-up), then `safe_zone_v1` (2026-12-10, news-v30)
     assert schemas.WORKER_CAPABILITIES == ("post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature",
                                            "post_art", "look_v23", "theme_angles", "video_v3", "build_up_bars",
-                                           "video_v4", "video_v5", "video_v6", "build_up_lists", "safe_zone_v1")
+                                           "video_v4", "video_v5", "video_v6", "build_up_lists", "safe_zone_v1",
+                                           "lesson_v2")
     assert schemas.WORKER_CAPABILITY_BUILD_UP_BARS == "build_up_bars"
     assert schemas.WORKER_CAPABILITY_VIDEO_V3 == "video_v3"
     req = schemas.RunClaimRequest.model_validate({**_CLAIM_BASE, "capabilities": list(schemas.WORKER_CAPABILITIES)})

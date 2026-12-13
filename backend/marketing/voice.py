@@ -1019,6 +1019,13 @@ def stage_voice(api: Any, run: Dict[str, Any], ctx: Dict[str, Any], *,
     lines = list(plan.lines)
     voice = os.environ.get("MARKETING_TTS_VOICE", DEFAULT_VOICE).strip() or DEFAULT_VOICE
     speed = min(max(env_float("MARKETING_TTS_SPEED", 1.0), 0.8), MAX_SPEED)
+    from marketing import anim_lesson
+
+    if anim_lesson.scene_block(script) is not None:
+        # 2026-12-12 (owner: "the video looks slow. increase speed a bit. but not ... the final message"): the animated
+        # lesson's narration reads faster; its moral and comment question hold on fixed real seconds, never sped up
+        speed = round(min(MAX_SPEED, speed * anim_lesson.VOICE_SPEED_UP), 3)
+        logger.info("narration run_id=%s: the animated lesson reads at speed %.3f", run["id"], speed)
     sha = script_sha256(script, lines)
     from marketing import cards
 

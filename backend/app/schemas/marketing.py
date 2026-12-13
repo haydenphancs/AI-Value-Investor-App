@@ -314,6 +314,14 @@ WORKER_CAPABILITY_BUILD_UP_LISTS = "build_up_lists"
 #: companies only for a holder declaring this; any other holder gets today's covers. The FIFTEENTH, appended LAST
 #: (the claim takes 16); an older web drops it with a WARNING. NEVER required.
 WORKER_CAPABILITY_SAFE_ZONE = "safe_zone_v1"
+#: "lesson_v2" (2026-12-12 — owner: "Two-lane animated", "Split MYTH vs FACT panel", "Approve, build it"): this worker
+#: draws the Myth vs Fact lesson's SPLIT picture (the read-back's `lesson_picture` block) and its two-lane ANIMATED
+#: video (the read-back's `lesson_anim` block, a reviewed scene of `lesson_visuals.SCENES`), falling back to today's
+#: picture / video on any failure (the video declaring `lesson_anim` False + LESSON_ANIM_FALLBACK_REASONS). The web
+#: freezes either block only for a holder declaring this (`script_service._frozen_output`) and strips both from any
+#: other holder's read-back. The SIXTEENTH and LAST slot the claim takes (16): a later capability needs the claim's cap
+#: raised first. NEVER required.
+WORKER_CAPABILITY_LESSON_V2 = "lesson_v2"
 WORKER_CAPABILITIES: Tuple[str, ...] = (WORKER_CAPABILITY_POST_IMAGE, WORKER_CAPABILITY_NEWS_TEMPLATES,
                                         WORKER_CAPABILITY_LAYOUTS_2B, WORKER_CAPABILITY_VIDEO_V2,
                                         WORKER_CAPABILITY_LAYOUT_FEATURE, WORKER_CAPABILITY_POST_ART,
@@ -321,7 +329,7 @@ WORKER_CAPABILITIES: Tuple[str, ...] = (WORKER_CAPABILITY_POST_IMAGE, WORKER_CAP
                                         WORKER_CAPABILITY_VIDEO_V3, WORKER_CAPABILITY_BUILD_UP_BARS,
                                         WORKER_CAPABILITY_VIDEO_V4, WORKER_CAPABILITY_VIDEO_V5,
                                         WORKER_CAPABILITY_VIDEO_V6, WORKER_CAPABILITY_BUILD_UP_LISTS,
-                                        WORKER_CAPABILITY_SAFE_ZONE)
+                                        WORKER_CAPABILITY_SAFE_ZONE, WORKER_CAPABILITY_LESSON_V2)
 #: The template image layouts only a WORKER_CAPABILITY_LAYOUTS_2B worker draws (template_onscreen.LAYOUTS
 #: members; pinned ⊆ template_onscreen.SHIPPED_LAYOUTS and the worker's cards.SHIPPED_LAYOUTS by the tests).
 WORKER_LAYOUTS_2B: Tuple[str, ...] = ("pair", "grid")
@@ -829,6 +837,16 @@ RUN_META_MM_ANIM_RENDER_TRY = "mm_anim_render_try"
 #: attempt finished the work and lost it later (an upload, a registration refusal) — not a crash inside it.
 RUN_META_MM_ANIM_VOICE_DONE = "mm_anim_voice_done"
 RUN_META_MM_ANIM_RENDER_DRAWN = "mm_anim_render_drawn"
+#: 2026-12-12 (the animated lesson, WORKER_CAPABILITY_LESSON_V2): what a lesson VIDEO declares — `lesson_anim` (a bool:
+#: True the two-lane animation was drawn, False today's video was) and `lesson_anim_fallback` (present exactly when
+#: False: why). Absent on every video whose read-back carried no `lesson_anim` block. The worker's render markers
+#: (RUN_META_LESSON_ANIM_RENDER_TRY / _DRAWN) work as the Money Map's: a re-claim that finds one never animates again.
+ASSET_METADATA_LESSON_ANIM = "lesson_anim"
+ASSET_METADATA_LESSON_ANIM_FALLBACK = "lesson_anim_fallback"
+LESSON_ANIM_FALLBACK_REASONS: Tuple[str, ...] = ("refused", "render_failed", "timeout", "oom", "loudness",
+                                                 "interrupted")
+RUN_META_LESSON_ANIM_RENDER_TRY = "lesson_anim_render_try"
+RUN_META_LESSON_ANIM_RENDER_DRAWN = "lesson_anim_render_drawn"
 
 
 def validate_onscreen_text(entries: Any) -> None:
@@ -1190,7 +1208,29 @@ class AssetRegisterRequest(BaseModel):
             if reason is not None and self.metadata.get(ASSET_METADATA_BUILD_UP) is not True:
                 raise ValueError(f"metadata.{ASSET_METADATA_BUILD_UP_FALLBACK} explains a build-up video only")
         _validate_mm_anim_metadata(self.kind, self.metadata)
+        _validate_lesson_anim_metadata(self.kind, self.metadata)
         return self
+
+
+def _validate_lesson_anim_metadata(kind: str, metadata: Dict[str, Any]) -> None:
+    """2026-12-12: the animated lesson's declarations (ASSET_METADATA_LESSON_ANIM*) — SHAPE only: a video only;
+    `lesson_anim` a bool; `lesson_anim_fallback` one of LESSON_ANIM_FALLBACK_REASONS, present exactly when False."""
+    present = [k for k in (ASSET_METADATA_LESSON_ANIM, ASSET_METADATA_LESSON_ANIM_FALLBACK) if k in metadata]
+    if not present:
+        return
+    if kind != "video":
+        raise ValueError(f"only a video carries metadata.{present[0]}")
+    if ASSET_METADATA_LESSON_ANIM not in metadata:
+        raise ValueError(f"metadata.{present[0]} needs metadata.{ASSET_METADATA_LESSON_ANIM}")
+    drawn = metadata[ASSET_METADATA_LESSON_ANIM]
+    if not isinstance(drawn, bool):
+        raise ValueError(f"metadata.{ASSET_METADATA_LESSON_ANIM} must be a bool")
+    reason = metadata.get(ASSET_METADATA_LESSON_ANIM_FALLBACK)
+    if drawn and ASSET_METADATA_LESSON_ANIM_FALLBACK in metadata:
+        raise ValueError(f"metadata.{ASSET_METADATA_LESSON_ANIM_FALLBACK} explains an animation that was NOT drawn")
+    if not drawn and not (isinstance(reason, str) and reason in LESSON_ANIM_FALLBACK_REASONS):
+        raise ValueError(f"metadata.{ASSET_METADATA_LESSON_ANIM} false needs metadata."
+                         f"{ASSET_METADATA_LESSON_ANIM_FALLBACK}, one of {LESSON_ANIM_FALLBACK_REASONS}")
 
 
 def _validate_mm_anim_metadata(kind: str, metadata: Dict[str, Any]) -> None:
@@ -1421,6 +1461,11 @@ class WorkerScript(BaseModel):
     #: badge) — set exactly when `video_features` carries mm_animated (frozen, a holder declaring video_v6, with
     #: `build_up` and `end_card` also sent); None otherwise.
     mm_anim: Optional[Dict[str, Any]] = None
+    #: 2026-12-12 (add-only): the Myth vs Fact lesson's SPLIT picture block (`lesson_visuals.split_picture_block`) and
+    #: its two-lane ANIMATED video block (`lesson_visuals.scene_block`) — each set only when frozen into the accepted
+    #: output AND the holder declared lesson_v2; None otherwise and absent from an older web's read-back.
+    lesson_picture: Optional[Dict[str, Any]] = None
+    lesson_anim: Optional[Dict[str, Any]] = None
 
 
 class ScriptKickResponse(BaseModel):

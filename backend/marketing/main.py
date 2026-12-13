@@ -483,11 +483,13 @@ class BackendClient:
     #: "build_up_lists" (2026-12-08, news-v29 — owner: "it should show each card step by step"): this worker draws the
     #: ROSTER build-up (Congress Count and the Form 4 lists: the cover's rows revealed one per narration line —
     #: news_layouts.list_build_up_cover). The FOURTEENTH, appended LAST, never required.
+    #: "lesson_v2" (2026-12-12 — owner: "Two-lane animated", "Split MYTH vs FACT panel"): the Myth vs Fact lesson's split
+    #: picture and two-lane animation (marketing/anim_lesson.py). The 16th and last slot the claim takes.
     #: "safe_zone_v1" (2026-12-10, news-v30 — owner: "we should avoid these area"): every 9:16 card clear of the
     #: platforms' top icons and button rail, and the news-v30 covers' rows (theme 6, 13F 5, every stake, Congress 5).
     WORKER_CAPABILITIES = ("post_image", "news_templates", "layouts_2b", "video_v2", "layout_feature", "post_art",
                            "look_v23", "theme_angles", "video_v3", "build_up_bars", "video_v4", "video_v5",
-                           "video_v6", "build_up_lists", "safe_zone_v1")
+                           "video_v6", "build_up_lists", "safe_zone_v1", "lesson_v2")
 
     def claim_run(
         self, run_date: date, worker_version: str, dry_run: bool, *,

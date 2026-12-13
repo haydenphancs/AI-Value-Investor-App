@@ -116,6 +116,10 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 
 ### 2.1 Do now / verify once
 
+- [ ] **Myth vs Fact viral visuals (2026-12-12; PUSHED to `main` 2026-12-12, your "commit and push").** Your "Approve, build it". Two switches, both OFF: `MARKETING_LESSON_SPLIT_IMAGE` (the split picture) and `MARKETING_LESSON_ANIM_ENABLED` (the two-lane animation; only Tesla and Compound Interest have approved scenes, every other lesson keeps today's video). No migration.
+  1. Deploy the WORKER first (it declares `lesson_v2`), then the web.
+  2. In the morning ET, set either switch to `True` on the web; the next Myth vs Fact day uses it. Rollback: set it back to `False`.
+  3. Still yours to decide: the music library (Stable Audio 3, a rule change) and more scenes (each needs your approved mock).
 - [ ] **Whale Sector Exposure from stock holdings (2026-12-10; PUSHED to `main` 2026-12-10, your "commit and push"; Railway deploys it).** Your "Yes, fix it too". Burry's donut read "Technology 79.5%" from his PLTR / NVDA puts; his stocks are MOH / LULU / SLM. No migration, no switch.
   1. Deploy the backend. The next nightly whale sweep (≥ 02:00 UTC) re-derives all 45 13F filers once (version 5):
      - about 90 Gemini calls;

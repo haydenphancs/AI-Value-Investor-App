@@ -132,6 +132,7 @@ from app.schemas.marketing import (
     VIDEO_POSTS_KEY,
     WORKER_CAPABILITY_BUILD_UP_BARS,
     WORKER_CAPABILITY_BUILD_UP_LISTS,
+    WORKER_CAPABILITY_LESSON_V2,
     WORKER_CAPABILITY_SAFE_ZONE,
     WORKER_CAPABILITY_LAYOUT_FEATURE,
     WORKER_CAPABILITY_LAYOUTS_2B,
@@ -158,7 +159,7 @@ from app.schemas.marketing import (
     normalize_image_post,
     parse_content_classes,
 )
-from app.services.marketing import content_pool, post_copy, selection, smart_link
+from app.services.marketing import content_pool, lesson_visuals, post_copy, selection, smart_link
 # Company Weekly (drop 2): the pure halves of the template day — records + fact sheet, the templates,
 # the on-screen allow-list and the logo header check. FMP-free (PURE_MODULES). The ONE FMP door, the
 # adapter, is imported lazily inside `MarketingScriptService._news_source_fn` and nowhere else.
@@ -738,7 +739,36 @@ def worker_script(output: Dict[str, Any], *, run_id: Optional[str] = None,
         script["image_spec"], script["opening_card"] = _without_theme_angles(
             script.get("image_spec"), script.get("opening_card"), output.get("series"), run_id)
     script.update(worker_video_fields(output, script, run_id=run_id, capabilities=capabilities))
+    script.update(_worker_lesson_fields(output, script, run_id=run_id, capabilities=capabilities))
     return script
+
+
+def _worker_lesson_fields(output: Mapping[str, Any], script: Mapping[str, Any], *, run_id: Optional[str],
+                          capabilities: Optional[Collection[str]]) -> Dict[str, Any]:
+    """2026-12-12: the read-back's `lesson_picture` / `lesson_anim` — each the output's frozen block when it still reads
+    (`lesson_visuals`) and the holder declared WORKER_CAPABILITY_LESSON_V2 (None capabilities: unknown, sent as
+    stored); the picture block only beside the read-back's own image post. Absent otherwise (today's)."""
+    out: Dict[str, Any] = {}
+    if capabilities is not None and WORKER_CAPABILITY_LESSON_V2 not in capabilities:
+        if output.get(lesson_visuals.LESSON_PICTURE_KEY) or output.get(lesson_visuals.LESSON_ANIM_KEY):
+            logger.warning("marketing script run_id=%s: the run's holder did not declare %s — its lesson picture and "
+                           "video are sent as today's", run_id, WORKER_CAPABILITY_LESSON_V2)
+        return out
+    pic = output.get(lesson_visuals.LESSON_PICTURE_KEY)
+    if pic is not None:
+        if lesson_visuals.split_picture_problem(pic) is None and script.get("image_post"):
+            out["lesson_picture"] = pic
+        else:
+            logger.error("marketing script run_id=%s: the frozen lesson picture does not read back (%s) — today's "
+                         "picture", run_id, lesson_visuals.split_picture_problem(pic) or "no image post")
+    anim = output.get(lesson_visuals.LESSON_ANIM_KEY)
+    if anim is not None:
+        if lesson_visuals.scene_problem(anim) is None:
+            out["lesson_anim"] = anim
+        else:
+            logger.error("marketing script run_id=%s: the frozen lesson scene does not read back (%s) — today's video",
+                         run_id, lesson_visuals.scene_problem(anim))
+    return out
 
 
 def _rows30_unheld(output: Mapping[str, Any], capabilities: Optional[Collection[str]]) -> bool:
@@ -4302,7 +4332,7 @@ class MarketingScriptService:
                                "run_id=%s generation=%s — recording the one the package was grounded on",
                                source_ref, run_id, gen_id)
             output = await self._frozen_output(result.package, run_date, run_id=run_id, gen_id=gen_id,
-                                               image_posts=image_posts)
+                                               image_posts=image_posts, content_key=item.key)
             outcome = await self._finish(run_id, gen_id, {
                 "status": ACCEPTED, "output": output, "violations": result.violations,
                 "model": result.model, "prompt_version": result.prompt_version,
@@ -4344,7 +4374,8 @@ class MarketingScriptService:
                          "generation=%s (%s) codes=%s", run_id, gen_id, outcome, _codes(result.violations))
 
     async def _frozen_output(self, package: Dict[str, Any], run_date: date, *, run_id: str,
-                             gen_id: str, image_posts: bool, fact_sheet: Any = None,
+                             gen_id: str, image_posts: bool, content_key: Optional[str] = None,
+                             fact_sheet: Any = None,
                              art_holder: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """`freeze_post_formats` at write time, once. `image_posts` is MARKETING_IMAGE_POSTS as the
         caller read it ONCE when the generation started — the very value the writer was given
@@ -4401,7 +4432,11 @@ class MarketingScriptService:
         video_wanted = tuple(f for f in video_features_setting()
                              if f in (TEMPLATE_VIDEO_FEATURES if template else LESSON_VIDEO_FEATURES))
         art_wanted = template and isinstance(art_holder, dict)
-        holder = await self._read_holder(run_id) if (image_posts or video_wanted or art_wanted) else None
+        # 2026-12-12: the Myth vs Fact lesson's split picture / animated video, read NOW (exact True only)
+        lesson_split = not template and settings.MARKETING_LESSON_SPLIT_IMAGE is True
+        lesson_anim = not template and settings.MARKETING_LESSON_ANIM_ENABLED is True
+        holder = (await self._read_holder(run_id)
+                  if (image_posts or video_wanted or art_wanted or lesson_split or lesson_anim) else None)
         if art_wanted:
             art_holder["holder"] = holder
         spec = package.get("image_spec") if template else None
@@ -4489,7 +4524,54 @@ class MarketingScriptService:
                 logger.error("marketing script: could not freeze the extra video posts run_id=%s generation=%s "
                              "(%s: %s) — none this run (the day's other posts are unchanged)", run_id, gen_id,
                              type(e).__name__, e, exc_info=True)
+        stored.pop(lesson_visuals.LESSON_PICTURE_KEY, None)   # this freeze's own decision, never a copied one
+        stored.pop(lesson_visuals.LESSON_ANIM_KEY, None)
+        if lesson_split or lesson_anim:
+            stored.update(self._lesson_blocks(stored, holder, run_id=run_id, gen_id=gen_id, split=lesson_split,
+                                              anim=lesson_anim, content_key=content_key))
         return stored
+
+    @staticmethod
+    def _lesson_blocks(stored: Dict[str, Any], holder: Any, *, run_id: str, gen_id: str, split: bool, anim: bool,
+                       content_key: Optional[str]) -> Dict[str, Any]:
+        """2026-12-12: the Myth vs Fact lesson's frozen blocks (`lesson_visuals`) — the split picture only beside a
+        frozen image post, the animated video only for a lesson with a reviewed scene — each only for a holder that
+        declared WORKER_CAPABILITY_LESSON_V2. Anything missing or failing: {} (today's picture and video), logged.
+        Never raises: a visual must never cost a paid, accepted package."""
+        try:
+            if stored.get("template_id") != lesson_visuals.MYTH_TEMPLATE_ID:
+                return {}
+            run, error = holder if isinstance(holder, tuple) and len(holder) == 2 else (None, None)
+            if run is None or WORKER_CAPABILITY_LESSON_V2 not in run_worker_capabilities(run):
+                logger.warning("marketing script run_id=%s generation=%s: the lesson visuals are switched on, but the "
+                               "worker holding the run %s — today's picture and video (deploy the lesson_v2 worker)",
+                               run_id, gen_id, f"could not be read ({type(error).__name__}: {error})"
+                               if error is not None else f"did not declare {WORKER_CAPABILITY_LESSON_V2!r}")
+                return {}
+            out: Dict[str, Any] = {}
+            formats = stored.get("post_formats")
+            if split and isinstance(formats, dict) and "image" in formats.values():
+                block = lesson_visuals.split_picture_block(stored)
+                if block is None:
+                    logger.warning("marketing script run_id=%s generation=%s: the lesson labels no myth card (or has "
+                                   "fewer than two fact cards) — today's picture", run_id, gen_id)
+                else:
+                    out[lesson_visuals.LESSON_PICTURE_KEY] = block
+            if anim:
+                block = lesson_visuals.scene_block(stored, content_key)
+                if block is None:
+                    logger.info("marketing script run_id=%s generation=%s: no reviewed scene for %s — today's video",
+                                run_id, gen_id, content_key)
+                else:
+                    out[lesson_visuals.LESSON_ANIM_KEY] = block
+            if out:
+                logger.info("marketing script run_id=%s generation=%s: lesson visuals frozen: %s", run_id, gen_id,
+                            ",".join(sorted(out)))
+            return out
+        except Exception as e:  # noqa: BLE001 — logged with its stack; today's picture and video
+            logger.error("marketing script run_id=%s generation=%s: the lesson visuals could not be frozen (%s: %s) — "
+                         "today's picture and video", run_id, gen_id, type(e).__name__, e, exc_info=True)
+            return {}
 
     async def _read_holder(self, run_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[Exception]]:
         """(the run as its holder's claim left it, None) — or (None, the error) when the read raised; (None,

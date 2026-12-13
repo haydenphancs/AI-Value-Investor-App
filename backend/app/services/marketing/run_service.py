@@ -72,6 +72,7 @@ from app.schemas.marketing import (
     ASSET_METADATA_BUILD_UP,
     ASSET_METADATA_BUILD_UP_FALLBACK,
     ASSET_METADATA_END_LINE,
+    ASSET_METADATA_LESSON_ANIM,
     ASSET_METADATA_MM_ANIM,
     ASSET_METADATA_MM_ANIM_FALLBACK,
     ASSET_METADATA_MM_ANIM_STATS,
@@ -163,7 +164,7 @@ from app.schemas.marketing import (
 # the on-screen allow-lists of a template's video and post image, the per-post AI flag, the logo path;
 # Batch 2: the hook card's stand-alone compliance scan (`hook_card_problem`).
 # All pure and FMP-free (tests/test_marketing_import_boundary.py PURE_MODULES).
-from app.services.marketing import compliance, news_templates, post_copy, selection, template_onscreen
+from app.services.marketing import compliance, lesson_visuals, news_templates, post_copy, selection, template_onscreen
 from app.services.marketing import company_news_rules as news_rules
 # Per-post art (workstream C, 2026-11-16): the stored record's validation (`drawable_art`), its pricing
 # (`estimated_micros`) and the storage constants. FMP-free and model-free at import (its clients load lazily).
@@ -3270,6 +3271,18 @@ class MarketingRunService:
                         f"without their {money_map_anim.APP_SAMPLE_LABEL!r} label")
                 allowed.update(anim)
                 feature_sources.append("its animation")
+        if not template and metadata.get(ASSET_METADATA_LESSON_ANIM) is True:
+            # 2026-12-12 (owner: "Two-lane animated"): a lesson video that declares the animation drew may draw its
+            # frozen reviewed scene's strings (`lesson_visuals.scene_strings`) — only then, only a scene that reads
+            scene = output.get(lesson_visuals.LESSON_ANIM_KEY)
+            problem = lesson_visuals.scene_problem(scene) if scene is not None else "no lesson_anim block is frozen"
+            if problem is not None:
+                logger.error("marketing video REFUSED run_id=%s: it declares the lesson animation, but %s", run_id,
+                             problem)
+                raise MarketingRequestInvalid(f"run {run_id}: the video declares the lesson animation, but its "
+                                              f"scene does not read ({problem})")
+            allowed.update(lesson_visuals.scene_strings(scene))
+            feature_sources.append("its lesson animation")
         if template and VIDEO_FEATURE_DATA_CARD in features:
             data = data_card_strings(output)
             if data is None:
@@ -3527,6 +3540,17 @@ class MarketingRunService:
         # news-v23 (restyle 2026-11-19): the brand row ("Caydex") and the lesson's kicker pill may be drawn too —
         # exact strings, never required (LESSON_BRAND_TEXT)
         allowed = {image_post["title"], *image_post["paragraphs"], footer, *LESSON_BRAND_TEXT}
+        # 2026-12-12 (owner: "Split MYTH vs FACT panel"): a lesson that froze the SPLIT picture may draw it instead —
+        # its block's strings and the code-owned constants, with the education footer as the footer it must draw
+        split = output.get(lesson_visuals.LESSON_PICTURE_KEY)
+        split_ok = split is not None and lesson_visuals.split_picture_problem(split) is None
+        if split is not None and not split_ok:
+            logger.error("marketing post image run_id=%s: the frozen lesson picture does not read (%s) — only today's "
+                         "picture is allowed", run_id, lesson_visuals.split_picture_problem(split))
+        drew_split = split_ok and lesson_visuals.LESSON_EDU_FOOTER in drawn
+        if drew_split:
+            allowed = {*lesson_visuals.split_picture_strings(split), *LESSON_BRAND_TEXT}
+            footer = lesson_visuals.LESSON_EDU_FOOTER
         extra = [t for t in drawn if not isinstance(t, str) or t not in allowed]
         if extra:
             raise MarketingRequestInvalid(

@@ -13,13 +13,31 @@
 //  `schemas/portfolio_digest.py` says so, and a Retry would only fetch the same value again).
 //  A missing or empty status is a malformed answer and reads `.unavailable` (with a Retry).
 //
+//  Two sections since 2026-12-12 (owner: "only keep those two"): `movers` ("Top Movers" since
+//  2026-12-13: this week's top moves and why) and `snapshots` (the five Snapshot points against
+//  the last summary).
+//
 //  What the card may show, and where it comes from:
-//    * `rows` (label / value / detail) — rendered by the SERVER's code from deterministic facts.
-//    * `headline` and each section's `text` — written by Cay AI and checked server-side (no
-//      digits, no advice, only held tickers). Shown as written; nothing is derived from them.
+//    * `rows` (label / value / detail / trend) — the value rendered by the SERVER's code. A
+//      mover's `detail` is the reason line (owner 2026-12-13, "Cay AI writes it"): one short
+//      sentence Cay AI wrote from that week's news or the Updates move card, shown only after
+//      the server's checks (no number, source, day, blame word, advice or forecast); else the
+//      server's own sector line ("Technology stocks also fell this week."); else its fixed
+//      "No news found …" line.
+//    * the `movers` section's `text` — the Insight: two or three sentences (four at most) Cay AI
+//      wrote summing up the week's moves (a whole sector's move included), checked the same
+//      way. Drawn in full, never clipped.
+//    * the `snapshots` section's `text` — the Insight: sentences the SERVER's code wrote,
+//      picked and ordered by Cay AI (it returns ids only). Shown as sent.
+//    * a section's `ai_label` — the server's code-owned label over Cay AI's part of it,
+//      "Insight", drawn with the spark icon by `AIInsightLabel` (`shownAILabel`; an older body
+//      gets `insightLabel` over its text).
+//    * `headline` — "" since the two-part summary (an empty one is hidden); an older cached
+//      body may still carry one.
 //    * `title`, `note`, `disclaimer` — code-owned server text.
-//    * Mover colour — ONLY the sign of `change_pct` as rendered to one decimal, through the
-//      gain / loss TEXT tokens (`PortfolioDigestRowDTO.renderedSign`). Never from `value`.
+//    * Colour — a mover's ONLY from the sign of `change_pct` as rendered to one decimal
+//      (`PortfolioDigestRowDTO.renderedSign`); a Snapshot point's ONLY from its `trend`
+//      (`PortfolioDigestTrend`). Through the gain / loss TEXT tokens; never from `value`.
 //  Every other string on the card is the iOS copy in `PortfolioDigestCopy` (plain, descriptive,
 //  never advice — pinned by `tests/test_ios_portfolio_digest_guards.py`).
 //
@@ -60,22 +78,28 @@ nonisolated enum PortfolioDigestStaleReason: String, Sendable, Equatable {
     case formatChanged = "format_changed"
 }
 
-/// The section keys this build draws (`SECTION_KEYS`). A key it does not know is skipped.
+/// The section keys this build draws (`SECTION_KEYS`). A key it does not know is skipped —
+/// including the four of the first format (`concentration`, `events`, `quality`), which an
+/// outdated cached summary may still carry.
 nonisolated enum PortfolioDigestSectionKey: String, Sendable, Equatable {
-    case concentration
     case movers
-    case events
-    case quality
+    case snapshots
 
     /// Used only when the server sent no title (it always does today).
     var fallbackTitle: String {
         switch self {
-        case .concentration: return "Where the value sits"
-        case .movers: return "This week's moves"
-        case .events: return "Earnings in the next 7 days"
-        case .quality: return "Caydex quality ratings"
+        case .movers: return "Top Movers"
+        case .snapshots: return "Snapshot ratings"
         }
     }
+}
+
+/// A Snapshot point's direction since the last summary (`TRENDS`). Unknown or missing → nil
+/// (drawn without colour).
+nonisolated enum PortfolioDigestTrend: String, Sendable, Equatable {
+    case up
+    case down
+    case same
 }
 
 /// A section's own status (`SECTION_STATUSES`). Unknown → `.unavailable` (title + note only).
@@ -224,7 +248,8 @@ nonisolated struct PortfolioDigestWeekDTO: Decodable, Sendable, Equatable {
     }
 }
 
-/// `DigestRowResponse`: one code-rendered line of a section. Never model text.
+/// `DigestRowResponse`: one line of a section. A mover's reason line may be Cay AI's checked
+/// sentence (2026-12-13), the server's sector line or its "No news found …" line.
 nonisolated struct PortfolioDigestRowDTO: Decodable, Sendable, Equatable {
     let label: String
     let value: String
@@ -232,19 +257,22 @@ nonisolated struct PortfolioDigestRowDTO: Decodable, Sendable, Equatable {
     let ticker: String?
     /// Movers only: the signed weekly % change (3.2 = +3.2%). Non-finite → nil.
     let changePct: Double?
+    /// Snapshot rows only: the point's direction since the last summary. Unknown → nil.
+    let trend: PortfolioDigestTrend?
 
     enum CodingKeys: String, CodingKey {
-        case label, value, detail, ticker
+        case label, value, detail, ticker, trend
         case changePct = "change_pct"
     }
 
     init(label: String, value: String, detail: String? = nil, ticker: String? = nil,
-         changePct: Double? = nil) {
+         changePct: Double? = nil, trend: PortfolioDigestTrend? = nil) {
         self.label = label
         self.value = value
         self.detail = detail
         self.ticker = ticker
         self.changePct = changePct.flatMap { $0.isFinite ? $0 : nil }
+        self.trend = trend
     }
 
     init(from decoder: Decoder) throws {
@@ -256,6 +284,7 @@ nonisolated struct PortfolioDigestRowDTO: Decodable, Sendable, Equatable {
         detail = DigestDecoding.text(c, .detail)
         ticker = DigestDecoding.text(c, .ticker)
         changePct = DigestDecoding.lenient(c, Double.self, .changePct).flatMap { $0.isFinite ? $0 : nil }
+        trend = DigestDecoding.text(c, .trend).flatMap { PortfolioDigestTrend(rawValue: $0.lowercased()) }
     }
 
     /// +1 / −1 / 0: the sign of `changePct` as RENDERED to one decimal, half away from zero —
@@ -270,30 +299,38 @@ nonisolated struct PortfolioDigestRowDTO: Decodable, Sendable, Equatable {
     }
 }
 
-/// `DigestSectionResponse`: code-rendered `rows` plus Cay AI's number-free `text`.
+/// `DigestSectionResponse`: `rows` plus the section's `text` (its Insight: Cay AI's summary of
+/// the top movers, or the Snapshot sentences Cay AI picked) and `aiLabel`, the server's own
+/// label over the part that is Cay AI's ("Insight", on both sections).
 nonisolated struct PortfolioDigestSectionDTO: Decodable, Sendable, Equatable {
     /// The raw wire key. `sectionKey` is nil for a key this build does not know.
     let key: String
     let title: String
     let status: PortfolioDigestSectionStatus
-    /// Cay AI's text, validated server-side; "" when the section has no data.
+    /// The section's Insight (movers: Cay AI's checked summary; snapshots: code-written
+    /// sentences Cay AI picked); "" when the section has none.
     let text: String
     let rows: [PortfolioDigestRowDTO]
     /// Code-owned footnote (source, "as of", "Not known" …).
     let note: String?
+    /// The server's code-owned label over Cay AI's part of the section; nil = nothing to mark
+    /// (or an older body, which `shownAILabel` covers).
+    let aiLabel: String?
 
     enum CodingKeys: String, CodingKey {
         case key, title, status, text, rows, note
+        case aiLabel = "ai_label"
     }
 
     init(key: String, title: String, status: PortfolioDigestSectionStatus, text: String,
-         rows: [PortfolioDigestRowDTO], note: String?) {
+         rows: [PortfolioDigestRowDTO], note: String?, aiLabel: String? = nil) {
         self.key = key
         self.title = title
         self.status = status
         self.text = text
         self.rows = rows
         self.note = note
+        self.aiLabel = aiLabel
     }
 
     init(from decoder: Decoder) throws {
@@ -306,6 +343,7 @@ nonisolated struct PortfolioDigestSectionDTO: Decodable, Sendable, Equatable {
         text = DigestDecoding.text(c, .text) ?? ""
         rows = DigestDecoding.lossyArray(c, PortfolioDigestRowDTO.self, .rows)
         note = DigestDecoding.text(c, .note)
+        aiLabel = DigestDecoding.text(c, .aiLabel)
     }
 
     var sectionKey: PortfolioDigestSectionKey? { PortfolioDigestSectionKey(rawValue: key) }
@@ -313,13 +351,22 @@ nonisolated struct PortfolioDigestSectionDTO: Decodable, Sendable, Equatable {
     /// Rows are drawn only for an `ok` section (an empty / unavailable one has none to show).
     var shownRows: [PortfolioDigestRowDTO] { status == .ok ? rows : [] }
 
-    /// The AI text is drawn only for an `ok` section; the server sends "" otherwise.
+    /// The text is drawn only for an `ok` section; the server sends "" otherwise.
     var shownText: String? { status == .ok && !text.isEmpty ? text : nil }
+
+    /// The label drawn over Cay AI's part of an `ok` section: the server's `aiLabel`; for an
+    /// older body without one, `insightLabel` whenever there is text (what the card drew
+    /// before), never nothing over AI-chosen text.
+    var shownAILabel: String? {
+        guard status == .ok else { return nil }
+        if let label = aiLabel, !label.isEmpty { return label }
+        return shownText == nil ? nil : PortfolioDigestCopy.insightLabel
+    }
 }
 
 /// `DigestBodyResponse`: a generated digest.
 nonisolated struct PortfolioDigestBodyDTO: Decodable, Sendable, Equatable {
-    /// Cay AI's headline, validated server-side. "" when absent.
+    /// "" since the two-part summary (hidden when empty); an older cached body may have one.
     let headline: String
     let sections: [PortfolioDigestSectionDTO]
     let holdingsCount: Int?
@@ -486,7 +533,11 @@ nonisolated enum PortfolioDigestDisplay: Equatable, Sendable {
 nonisolated enum PortfolioDigestCopy {
     static let title = "Weekly Summary"
     static let byline = "Cay AI"
-    static let aiLabel = "Cay AI summary"
+    /// Beside the spark icon (owner 2026-12-13: "the spark icon and "Insight" only"): over an
+    /// older cached body's headline.
+    static let aiLabel = "Insight"
+    /// Above a section's text when the body carries no `ai_label` (an older cached body).
+    static let insightLabel = "Insight"
     static let disclaimerFallback = "Educational only, not a recommendation; may contain errors."
 
     static let checking = "Checking for this week's summary…"
@@ -560,36 +611,43 @@ extension PortfolioDigestResponseDTO {
     }
 
     /// Built statement by statement (never one large literal), so the type-checker stays cheap.
+    /// SAMPLE figures for previews only.
     private static func makeSampleBody() -> PortfolioDigestBodyDTO {
         var sections: [PortfolioDigestSectionDTO] = []
-        let concentrationRows: [PortfolioDigestRowDTO] = [
-            PortfolioDigestRowDTO(label: "Largest holding", value: "NVDA, 31.4%", ticker: "NVDA"),
-            PortfolioDigestRowDTO(label: "Largest sector", value: "Technology, 54.2%")
-        ]
+        var moverRows: [PortfolioDigestRowDTO] = []
+        moverRows.append(PortfolioDigestRowDTO(
+            label: "NVDA", value: "+6.3%", detail: "Rose as demand for data-center chips stayed strong.",
+            ticker: "NVDA", changePct: 6.3))
+        moverRows.append(PortfolioDigestRowDTO(
+            label: "AAPL", value: "-2.1%", detail: "Technology stocks also fell this week.",
+            ticker: "AAPL", changePct: -2.1))
+        moverRows.append(PortfolioDigestRowDTO(label: "MSFT", value: "0.0%", ticker: "MSFT", changePct: 0.02))
         sections.append(PortfolioDigestSectionDTO(
-            key: "concentration", title: "Where the value sits", status: .ok,
-            text: "NVDA is the largest holding, and Technology is the largest sector.",
-            rows: concentrationRows,
-            note: "Percentages are shares of the value entered for the counted holdings."
-        ))
-        let moverRows: [PortfolioDigestRowDTO] = [
-            PortfolioDigestRowDTO(label: "NVDA", value: "+6.3%", ticker: "NVDA", changePct: 6.3),
-            PortfolioDigestRowDTO(label: "AAPL", value: "-2.1%", ticker: "AAPL", changePct: -2.1),
-            PortfolioDigestRowDTO(label: "MSFT", value: "0.0%", ticker: "MSFT", changePct: 0.02)
-        ]
-        sections.append(PortfolioDigestSectionDTO(
-            key: "movers", title: "This week's moves", status: .ok,
-            text: "NVDA rose and AAPL fell over the week.",
+            key: "movers", title: "Top Movers", status: .ok,
+            text: "Chip stocks rose on data-center demand while the wider technology group slipped, pulling AAPL lower.",
             rows: moverRows,
-            note: "Change from the Fri, Nov 27 close to the Fri, Dec 4 close."
+            note: "Change from the Fri, Nov 27 close to the Fri, Dec 4 close.",
+            aiLabel: "Insight"
         ))
+        var snapshotRows: [PortfolioDigestRowDTO] = []
+        snapshotRows.append(PortfolioDigestRowDTO(
+            label: "Profitability", value: "Soft → Moderate", detail: "Up", trend: .up))
+        snapshotRows.append(PortfolioDigestRowDTO(
+            label: "Growth", value: "Solid → Solid", detail: "No change", trend: .same))
+        snapshotRows.append(PortfolioDigestRowDTO(
+            label: "Price", value: "Moderate → Soft", detail: "Down", trend: .down))
+        snapshotRows.append(PortfolioDigestRowDTO(
+            label: "Financial Health", value: "Solid → Solid", detail: "No change", trend: .same))
+        snapshotRows.append(PortfolioDigestRowDTO(label: "Insiders & Ownership", value: "Not known yet"))
         sections.append(PortfolioDigestSectionDTO(
-            key: "events", title: "Earnings in the next 7 days", status: .unavailable,
-            text: "", rows: [],
-            note: "Not known: the earnings calendar could not be read just now."
+            key: "snapshots", title: "Snapshot ratings", status: .ok,
+            text: "The Profitability rating moved up from Soft to Moderate. NVDA's Profitability rating moved from Moderate to Solid.",
+            rows: snapshotRows,
+            note: "Weighted by value. Compared with the summary for Nov 23 to Nov 27.",
+            aiLabel: "Insight"
         ))
         return PortfolioDigestBodyDTO(
-            headline: "Technology holds the largest share of this portfolio.",
+            headline: "",
             sections: sections, holdingsCount: 6,
             generatedAt: "2026-12-12T20:00:07+00:00",
             disclaimer: "Educational only, not a recommendation; may contain errors."

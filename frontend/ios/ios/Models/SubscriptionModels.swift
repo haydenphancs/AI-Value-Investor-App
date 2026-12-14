@@ -576,7 +576,7 @@ enum PaywallContext: String, Sendable, CaseIterable {
         case .caydexFairValue:
             return "The valuation meter, multiples and peer comparisons stay free on the Analysis tab. Pro and Max add the DCF model's range and estimate there."
         case .portfolioDigest:
-            return "The diversification score, upcoming earnings and the quality mix stay free on every portfolio. Pro and Max add a short AI write-up of a portfolio's week on request, up to a weekly limit per account."
+            return "The diversification score, upcoming earnings and the portfolio Snapshots stay free on every portfolio. Pro and Max add a short AI write-up of a portfolio's week on request, up to a weekly limit per account."
         }
     }
 

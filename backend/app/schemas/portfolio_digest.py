@@ -27,10 +27,24 @@ the decode of the whole response:
   ``unavailable``       a read failed (the cache, the attempts ledger, the holdings or the
                         prices) — never reported as ``none``. Retry later.
 
-Numbers: EVERY figure in a digest is rendered by code into ``rows`` (``value`` / ``detail``).
-The AI writes only ``headline`` and each section's ``text``, which a validator has checked to
-contain no digits, no number words, no advice and only held tickers
-(``portfolio_ai_compliance``). ``disclaimer`` is code-owned, never model text.
+Two sections (owner 2026-12-12, "only keep those two"): ``movers`` ("Top Movers" since
+2026-12-13: this week's largest moves, each row's ``detail`` the reason, ``text`` a short
+summary) and ``snapshots`` (the five Snapshot points against the previous summary, ``value``
+"Soft → Moderate", ``trend`` up / down / same).
+
+Words: CODE writes the snapshots section's sentences, and the AI only picks, by id, which make
+its ``text``; every one has passed the advice scan (``portfolio_ai_compliance``). Owner
+2026-12-13 ("Cay AI writes it", "Summary and rows"): the movers' ``text`` (two or three
+sentences on the week's moves, four at most; owner 2026-12-13 "2-3 sentences or even 4") and each mover's reason line are WRITTEN by Cay AI from that
+week's sources (the Updates move card, the week's news articles) and the market context, and
+shown only after code's checks (``portfolio_digest_writing``: no number, outlet, day, blame,
+advice, forecast, rating / insider / valuation talk, or name or fact the sources do not state).
+A row with no accepted reason shows code's sector line ("Technology stocks also fell this
+week.") when its sector fund moved the same way, else code's fixed "No news found …" line, else
+none. A section's ``ai_label`` is the code-owned label iOS draws, with the spark icon, over Cay
+AI's part of it: "Insight" (both sections; movers when the summary or any written reason is
+shown). ``headline`` is "" since v2 (the app hides an empty one). ``disclaimer`` is
+code-owned.
 
 Pinned by ``tests/test_portfolio_digest_schema_parity.py``.
 """
@@ -67,11 +81,15 @@ STALE_FORMAT_CHANGED = "format_changed"
 STALE_REASONS = frozenset({STALE_HOLDINGS_CHANGED, STALE_NEW_WEEK, STALE_FORMAT_CHANGED})
 
 # Section keys and section statuses. iOS skips a section key it does not know.
-SECTION_CONCENTRATION = "concentration"
 SECTION_MOVERS = "movers"
-SECTION_EVENTS = "events"
-SECTION_QUALITY = "quality"
-SECTION_KEYS = (SECTION_CONCENTRATION, SECTION_MOVERS, SECTION_EVENTS, SECTION_QUALITY)
+SECTION_SNAPSHOTS = "snapshots"
+SECTION_KEYS = (SECTION_MOVERS, SECTION_SNAPSHOTS)
+
+# A snapshots row's ``trend`` (a plain string; iOS decodes an unknown value as none).
+TREND_UP = "up"
+TREND_DOWN = "down"
+TREND_SAME = "same"
+TRENDS = frozenset({TREND_UP, TREND_DOWN, TREND_SAME})
 
 SECTION_OK = "ok"                    # rows carry data; ``text`` may describe them
 SECTION_EMPTY = "empty"              # read fine, nothing to show (e.g. no earnings listed)
@@ -89,33 +107,37 @@ class DigestWeekResponse(BaseModel):
 
 
 class DigestRowResponse(BaseModel):
-    """One code-rendered line of a section. Never model text."""
+    """One code-rendered line of a section. A mover's ``detail`` is Cay AI's checked reason
+    (2026-12-13), code's sector line or code's fixed "No news found …" line."""
 
-    label: str                          # left side: a ticker, "Largest holding", "Growth" ...
-    value: str                          # right side: "+3.2%", "Thu, Dec 17", "31.0%" ...
-    detail: Optional[str] = None        # secondary line: "After the close", "CoinGecko daily close"
+    label: str                          # left side: a ticker, or a Snapshot point ("Growth")
+    value: str                          # right side: "+3.2%", "Soft → Moderate", "Not known yet"
+    detail: Optional[str] = None        # secondary line: a mover's reason; "Up" / "No change"
     ticker: Optional[str] = None        # set when the row is about ONE holding (iOS may link it)
     change_pct: Optional[float] = None  # movers only: the signed weekly % change (for colour)
+    trend: Optional[str] = None         # snapshots only: one of TRENDS, when compared
 
 
 class DigestSectionResponse(BaseModel):
-    """One block of the digest: code-rendered ``rows`` plus the AI's number-free ``text``."""
+    """One block of the digest: code-rendered ``rows`` plus ``text`` (movers: Cay AI's checked
+    summary; snapshots: code's sentences, picked by the AI) and ``ai_label`` (what of it is Cay
+    AI's, to mark)."""
 
     key: str                            # one of SECTION_KEYS; iOS skips an unknown key
     title: str                          # code-owned heading
     status: str                         # "ok" | "empty" | "unavailable"
-    text: str = ""                      # AI-written, validated; "" when the section has no data
+    text: str = ""                      # the section's Insight; "" when there is none
     rows: List[DigestRowResponse] = []
     note: Optional[str] = None          # code-owned footnote (source, "as of", "Not known" ...)
+    ai_label: Optional[str] = None      # code-owned label over Cay AI's part; None = none to mark
 
 
 class DigestBodyResponse(BaseModel):
-    """A generated digest. ``headline`` and each ``text`` are AI-written and validated; every
-    other string is code-owned."""
+    """A generated digest. Every string is code-owned; the AI only chose among them."""
 
-    headline: str
+    headline: str                       # "" since v2 (owner 2026-12-12); iOS hides an empty one
     sections: List[DigestSectionResponse]
-    holdings_count: int                 # holdings the concentration figures count
+    holdings_count: int                 # holdings with a value when it was generated
     generated_at: str                   # ISO-8601 UTC
     disclaimer: str                     # PORTFOLIO_DIGEST_DISCLAIMER, always shown
 

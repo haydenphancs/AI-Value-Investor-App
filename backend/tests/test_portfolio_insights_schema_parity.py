@@ -177,13 +177,71 @@ def test_quality_response_shape():
         ])],
     ).model_dump()
     assert set(q.keys()) == {"computed_at", "considered", "scored", "considered_value_pct",
-                             "dimensions"}
+                             "dimensions", "axes", "radar_rated_value_pct"}
+    # The radar fields are additive and Optional: an answer built without them still
+    # validates, and says so with nulls.
+    assert q["axes"] is None and q["radar_rated_value_pct"] is None
     assert set(q["dimensions"][0].keys()) == {"key", "label", "buckets", "pending"}
     # Review round 3: ratings not read in time. Defaults to 0 (an older server's answer
     # decodes the same), and iOS decodes it as OPTIONAL (an older server omits it).
     assert q["dimensions"][0]["pending"] == 0
     assert set(q["dimensions"][0]["buckets"][0].keys()) == {
         "key", "label", "count", "weight_pct", "tickers"}
+
+
+_AXIS_KEYS = {"key", "label", "score", "level", "rated_value_pct", "pending", "holdings"}
+_AXIS_HOLDING_KEYS = {"ticker", "weight_pct", "rating", "pending"}
+
+
+def test_quality_axes_shape():
+    """The portfolio Snapshots radar (2026-12-11): five axes, each with the server's level
+    and every considered holding's own rating. Pins the key sets the app decodes."""
+    from app.schemas.tracking import (
+        PortfolioQualityResponse, QualityAxisHoldingResponse, QualityAxisResponse,
+    )
+    from app.services.portfolio_insights_service import RADAR_AXES
+
+    axis = QualityAxisResponse(
+        key="price", label="Price", score=3.46, level=3, rated_value_pct=58.2, pending=1,
+        holdings=[QualityAxisHoldingResponse(ticker="INTC", weight_pct=22.0, rating=2,
+                                             pending=False),
+                  QualityAxisHoldingResponse(ticker="AAPL", weight_pct=20.0, rating=0,
+                                             pending=True)],
+    )
+    q = PortfolioQualityResponse(
+        computed_at="2026-12-11T00:00:00+00:00", considered=2, scored=2,
+        considered_value_pct=100.0, dimensions=[], axes=[axis], radar_rated_value_pct=22.0,
+    ).model_dump()
+    assert set(q["axes"][0].keys()) == _AXIS_KEYS
+    assert set(q["axes"][0]["holdings"][0].keys()) == _AXIS_HOLDING_KEYS
+    assert isinstance(q["axes"][0]["level"], int) and isinstance(q["axes"][0]["score"], float)
+    assert isinstance(q["axes"][0]["holdings"][1]["pending"], bool)
+    assert [k for k, _ in RADAR_AXES] == ["profitability", "growth", "price", "health",
+                                          "ownership"]
+
+    # Nothing rated: `score` is null, the key still present (the app decodes it Optional).
+    empty = QualityAxisResponse(key="growth", label="Growth", score=None, level=0,
+                                rated_value_pct=0.0, holdings=[]).model_dump()
+    assert set(empty.keys()) == _AXIS_KEYS
+    assert empty["score"] is None and empty["level"] == 0 and empty["pending"] == 0
+
+
+def test_an_answer_without_the_radar_still_validates():
+    """The JSON a server from before the radar sends (no `axes`) — and one sending them as
+    null — still validates; the radar fields read None."""
+    from app.schemas.tracking import PortfolioQualityResponse
+
+    old = {"computed_at": "2026-12-10T00:00:00+00:00", "considered": 2, "scored": 3,
+           "considered_value_pct": 90.0, "dimensions": []}
+    parsed = PortfolioQualityResponse.model_validate(old)
+    assert parsed.axes is None and parsed.radar_rated_value_pct is None
+    nulls = PortfolioQualityResponse.model_validate(
+        {**old, "axes": None, "radar_rated_value_pct": None})
+    assert nulls.axes is None
+    with_axes = PortfolioQualityResponse.model_validate({**old, "axes": [
+        {"key": "health", "label": "Financial Health", "score": None, "level": 0,
+         "rated_value_pct": 0.0, "holdings": []}], "radar_rated_value_pct": 0.0})
+    assert with_axes.axes[0].pending == 0
 
 
 def test_ios_decodes_quality_pending_as_optional():

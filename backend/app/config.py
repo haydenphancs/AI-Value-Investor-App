@@ -510,6 +510,12 @@ class Settings(BaseSettings):
     # Weekly digest (owner 2026-12-10: "Pro/Max only"): the model, one overall deadline (kept
     # below the iOS request timeout, pinned by a test) and the weekly generation caps.
     PORTFOLIO_DIGEST_MODEL: str = "gemini-3.5-flash-lite"
+    # The digest's grounding judge (owner 2026-12-13: "yes. i think we should"; "Same model,
+    # Flash-Lite (Recommended)"): one more model call per digest reads every written line
+    # beside the sources it was written from; a line it does not confirm is not shown, and no
+    # readable verdict shows no written line. Off = the word checks alone (a rollback switch).
+    PORTFOLIO_DIGEST_JUDGE_ENABLED: bool = True
+    PORTFOLIO_DIGEST_JUDGE_MODEL: str = "gemini-3.5-flash-lite"
     PORTFOLIO_DIGEST_DEADLINE_SECONDS: float = Field(50.0, gt=0, le=55)
     PORTFOLIO_DIGEST_MAX_PER_PORTFOLIO_WEEK: int = Field(3, ge=1, le=50)
     PORTFOLIO_DIGEST_MAX_PER_USER_WEEK: int = Field(10, ge=1, le=200)

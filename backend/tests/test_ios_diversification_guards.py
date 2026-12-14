@@ -34,6 +34,9 @@ _REPO = Path(__file__).resolve().parents[2]
 _IOS = _REPO / "frontend/ios/ios"
 _CALC = _IOS / "Core/Utilities/DiversificationCalculator.swift"
 _CARD = _IOS / "Views/Molecules/DiversificationCard.swift"
+# Batch 3 (2026-12-11): the concentration rows moved from the card into its "How this score
+# works" sheet; the card keeps the one rounding rule (`shareText`) and the sheet calls it.
+_SHEET = _IOS / "Views/Molecules/DiversificationMethodologySheet.swift"
 _DONUT = _IOS / "Views/Atoms/DonutChartView.swift"
 _MODELS = _IOS / "Models/TrackingModels.swift"
 _VM = _IOS / "ViewModels/TrackingViewModel.swift"
@@ -238,6 +241,53 @@ def test_a_listed_bucket_never_reads_zero_percent():
     assert "pct > 0 && pct < 0.5" not in share, "a listed 0.0 reads 0% again"
 
 
+def _cut_trailing_comment(line: str) -> str:
+    """`line` up to the first `//` outside a string literal (an escaped quote stays inside)."""
+    in_string = False
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if in_string:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif line.startswith("//", i):
+            return line[:i]
+        i += 1
+    return line
+
+
+def _sheet_code(sheet_raw: str) -> str:
+    """The sheet with EVERY comment gone, trailing ones included: a revert that keeps the old
+    line as a trailing `// was: …` must not pass the moved guards below."""
+    src = re.sub(r"/\*.*?\*/", "", sheet_raw, flags=re.S)
+    return "\n".join(_cut_trailing_comment(line) for line in src.split("\n"))
+
+
+def test_the_sheet_comment_stripper_cuts_trailing_comments_but_keeps_strings():
+    src = 'let a = 1 // was: let a = 2\nlet url = "https://x//y" // tail\n    // whole line'
+    assert _sheet_code(src).split("\n") == ["let a = 1 ", 'let url = "https://x//y" ', "    "]
+
+
+def _check_sheet_percents(sheet_raw: str) -> None:
+    """Every share the concentration rows print (now in the sheet) goes through the card's
+    ONE rule, `DiversificationCard.shareText` — the sheet has no rounding of its own."""
+    sheet = _sheet_code(sheet_raw)
+    section = _decl_body(sheet, "private func concentrationSection(")
+    assert section.count("DiversificationCard.shareText(") == 5, "a concentration percent is formatted by hand"
+    assert not re.search(r"\\\(Int\(", section), "a percent printed with Int(...) bypasses the rule"
+    assert "String(format:" not in section
+    assert "func shareText(" not in sheet and "func percentTexts(" not in sheet, (
+        "the sheet grew a second rounding rule"
+    )
+    rollup = _decl_body(sheet, "static func smallerSectorsLine(")
+    assert "DiversificationCard.shareText(member.percentage, isWhole: false)" in rollup
+
+
 def test_every_percent_on_the_card_is_rounded_by_one_rule():
     """Review round 2: the legend used largest-remainder rounding while every other percent
     (and the server's reason line) rounded half up on its own — [40.4, 30.3, 29.3] read
@@ -249,14 +299,14 @@ def test_every_percent_on_the_card_is_rounded_by_one_rule():
     share = _decl_body(card, "static func shareText(")
     assert "let rounded = Int((pct + 0.5).rounded(.down))" in share, "half up, like _pct_text"
     assert 'if rounded >= 100 && !isWhole { return ">99%" }' in share
-    section = _decl_body(card, "private func concentrationSection(")
-    # Every share printed in the concentration block goes through `shareText`.
-    assert section.count("Self.shareText(") == 5, "a concentration percent is formatted by hand"
-    assert not re.search(r"\\\(Int\(", section), "a percent printed with Int(...) bypasses the rule"
-    assert "String(format:" not in section
-    quality = _code(_QUALITY)
-    assert quality.count("DiversificationCard.shareText(") == 1
-    assert quality.count("DiversificationCard.percentTexts(") == 1
+    _check_sheet_percents(_SHEET.read_text())
+    # The portfolio Snapshots card (batch 3: it replaced the quality mix) prints the capped
+    # scope and the radar's coverage through shareText, and every holding row through
+    # percentTexts — no rounding of its own.
+    snapshots = _snapshots_code()
+    assert snapshots.count("DiversificationCard.shareText(") == 2
+    assert snapshots.count("DiversificationCard.percentTexts(") == 1
+    assert not re.search(r"\\\(Int\(", snapshots) and "String(format:" not in snapshots
 
 
 def _hex_pair(theme: str, name: str, depth: int = 0):
@@ -312,15 +362,33 @@ def test_buckets_past_the_palette_never_wrap_onto_a_bigger_buckets_colour():
 
 # ── Review 2026-12-10 (round 2): shares of the WHOLE book, buckets that hold a holding ──
 
-_QUALITY = _IOS / "Views/Molecules/PortfolioQualityMixCard.swift"
-_EARNINGS = _IOS / "Views/Molecules/HoldingsUpcomingEarningsCard.swift"
+# Batch 3 (2026-12-11): the portfolio Snapshots radar replaced the quality mix card; its own
+# guards (with a self-run mutation list) are tests/test_ios_portfolio_snapshots_guards.py.
+_QUALITY = _IOS / "Views/Molecules/PortfolioSnapshotsCard.swift"
 
 
-def test_an_industry_is_the_whole_book_only_when_its_sector_is():
-    """`top_sector_industries[].percentage` is a share of the WHOLE book (schemas/tracking.py).
-    NVDA $99.6k + BTC $390 → "Inside Technology (>99% of value)" over "Semiconductors 100%"
-    was the bug: an industry claimed more of the book than its own sector."""
-    section = _decl_body(_code(_CARD), "private func concentrationSection(")
+def _snapshots_code() -> str:
+    """`_code(_QUALITY)` with TRAILING `//` comments cut too (outside string literals): a
+    revert kept as `return false // was: return quality?.isIncomplete == true` must fail."""
+    out = []
+    for line in _code(_QUALITY).split("\n"):
+        in_string, i = False, 0
+        while i < len(line):
+            if in_string and line[i] == "\\":
+                i += 2
+                continue
+            if line[i] == '"':
+                in_string = not in_string
+            elif not in_string and line.startswith("//", i):
+                line = line[:i]
+                break
+            i += 1
+        out.append(line)
+    return "\n".join(out)
+
+
+def _check_industry_whole(sheet_raw: str) -> None:
+    section = _decl_body(_sheet_code(sheet_raw), "private func concentrationSection(")
     # Score v2 (2026-12-10): "the whole" is the donut's SLICE count, never `sectorCount` —
     # on v2 that counts KNOWN groups only, so Technology 99.7% + a 0.3% "Other" slice has
     # sectorCount 1 and would read "100%" beside a two-slice donut.
@@ -333,27 +401,118 @@ def test_an_industry_is_the_whole_book_only_when_its_sector_is():
     )
 
 
-def test_a_quality_bucket_with_a_holding_never_disappears():
-    """The server rounds `weight_pct` to 1 decimal: $300 of a coin beside $1M of stock is a
-    "Not rated" bucket with count 1 and weight 0.0. Dropping it made the rest read "100%"
-    while the footnote still counted the coin."""
-    card = _code(_QUALITY)
-    shown = _decl_body(card, "static func shownBuckets(")
-    assert "bucket.count > 0 || bucket.weightPct > 0" in shown, "a 0.0-weight bucket with a holding is hidden"
-    assert "bucket.weightPct.isFinite && bucket.weightPct >= 0" in shown
-    row = _decl_body(card, "private func dimensionRow(")
-    assert "let shown = Self.shownBuckets(dimension.buckets)" in row
-    assert "weightPct > 0" not in row, "dimensionRow filters on weight again"
-    assert "DiversificationCard.percentTexts(shown.map(\\.weightPct))" in row, (
-        "the quality legend must share the sliver-aware percentTexts"
+def test_an_industry_is_the_whole_book_only_when_its_sector_is():
+    """`top_sector_industries[].percentage` is a share of the WHOLE book (schemas/tracking.py).
+    NVDA $99.6k + BTC $390 → "Inside Technology (>99% of value)" over "Semiconductors 100%"
+    was the bug: an industry claimed more of the book than its own sector. The rows moved to
+    the "How this score works" sheet in batch 3 (2026-12-11); the rule moved with them."""
+    _check_industry_whole(_SHEET.read_text())
+
+
+def _check_industry_rows(sheet_raw: str) -> None:
+    """Owner 2026-12-12: each industry under "Inside <sector>" on its own line, never one
+    " · "-joined line; past the row limit the rest are counted ("+N more"), never dropped."""
+    code = _sheet_code(sheet_raw)
+    section = re.sub(r"\s+", " ", _decl_body(code, "private func concentrationSection("))
+    assert "let shownIndustries = Array(c.topSectorIndustries.prefix(Self.industryRowLimit))" in section
+    assert "let hiddenIndustries = c.topSectorIndustries.count - shownIndustries.count" in section
+    assert ("ForEach(Array(shownIndustries.enumerated()), id: \\.offset) { _, industry in "
+            "industryRow(industry.name, DiversificationCard.shareText(industry.percentage, "
+            "isWhole: industryIsWhole)) }") in section, "the industries are not one row each"
+    assert 'if hiddenIndustries > 0 { Text("+\\(hiddenIndustries) more")' in section, (
+        "industries past the limit vanish without a count"
     )
+    assert "joined(separator:" not in section, "the industries went back to one joined line"
+    assert re.search(r"static let industryRowLimit = [3-9]\b", code), "the row limit is gone or out of range"
+    # The block stays one VoiceOver element and never clamps (Dynamic Type): no one-line limit
+    # anywhere in the concentration rows, the combine after the industries list.
+    assert ".lineLimit(" not in section, "a one-line clamp in the concentration rows"
+    tail = section[section.index("if hiddenIndustries > 0 {"):]
+    assert (".frame(maxWidth: .infinity, alignment: .leading) "
+            ".accessibilityElement(children: .combine)") in tail, (
+        "the industries block is no longer one VoiceOver element"
+    )
+    row = re.sub(r"\s+", " ", _decl_body(code, "private func industryRow("))
+    assert "Text(name)" in row and "Text(share)" in row
+    for clamp in (".lineLimit(1)", ".frame(width:", "minimumScaleFactor"):
+        assert clamp not in row, f"an industry row clamps its text ({clamp})"
 
 
-def test_more_earnings_points_at_the_tab_that_lists_them():
-    """Updates is the news feed; the earnings list is Tracking › Alerts › "Upcoming"."""
-    card = _code(_EARNINGS)
-    assert "more in Updates" not in card
-    assert 'more in Alerts › Upcoming")' in card
+def test_each_industry_has_its_own_line():
+    _check_industry_rows(_SHEET.read_text())
+
+
+# The industries block's closing modifiers (unique: it is the last block before `industryRowLimit`).
+_INDUSTRIES_TAIL = ("                .frame(maxWidth: .infinity, alignment: .leading)\n"
+                    "                .accessibilityElement(children: .combine)\n"
+                    "            }\n        }\n    }\n\n"
+                    "    /// The most industries listed under the top sector, one per line.")
+
+# Each moved guard must fail on its mutation (in memory; the Swift file is never edited).
+_SHEET_MUTATIONS = [
+    ("industries-joined-again", _check_industry_rows,
+     "                    ForEach(Array(shownIndustries.enumerated()), id: \\.offset) { _, industry in\n",
+     "                    Text(shownIndustries.map(\\.name).joined(separator: \" · \"))\n"
+     "                    ForEach(Array(shownIndustries.enumerated()), id: \\.offset) { _, industry in\n"),
+    ("industries-past-limit-dropped", _check_industry_rows,
+     "                    if hiddenIndustries > 0 {\n", "                    if false {\n"),
+    ("industries-block-clamped", _check_industry_rows,
+     _INDUSTRIES_TAIL, "                .lineLimit(1)\n" + _INDUSTRIES_TAIL),
+    ("industries-block-not-combined", _check_industry_rows,
+     _INDUSTRIES_TAIL, _INDUSTRIES_TAIL.replace("                .accessibilityElement(children: .combine)\n", "")),
+    ("industry-row-one-line", _check_industry_rows,
+     "            Text(name)\n                .font(AppTypography.bodySmall)\n",
+     "            Text(name)\n                .lineLimit(1)\n                .font(AppTypography.bodySmall)\n"),
+    ("industry-whole-ignores-sector", _check_industry_whole,
+     "let industryIsWhole = sectorIsWhole && c.topSectorIndustries.count == 1",
+     "let industryIsWhole = c.topSectorIndustries.count == 1"),
+    ("industry-whole-from-sectorcount", _check_industry_whole,
+     "let sectorIsWhole = score.sectorAllocations.count <= 1", "let sectorIsWhole = score.sectorCount <= 1"),
+    ("industry-whole-revert-kept-as-trailing-comment", _check_industry_whole,
+     "let industryIsWhole = sectorIsWhole && c.topSectorIndustries.count == 1",
+     "let industryIsWhole = c.topSectorIndustries.count == 1 // was: let industryIsWhole = sectorIsWhole && "
+     "c.topSectorIndustries.count == 1"),
+    ("percent-by-hand", _check_sheet_percents,
+     "concentrationRow(\"Top 3 holdings\", DiversificationCard.shareText(c.top3Pct, isWhole: false))",
+     "concentrationRow(\"Top 3 holdings\", \"\\(Int(c.top3Pct))%\")"),
+    ("sheet-own-rounding-rule", _check_sheet_percents,
+     "    private func concentrationRow(",
+     "    static func shareText(_ pct: Double) -> String { \"\\(pct)%\" }\n\n    private func concentrationRow("),
+    ("smaller-sectors-own-rounding", _check_sheet_percents,
+     "\\(DiversificationCard.shareText(member.percentage, isWhole: false))",
+     "\\(Int(member.percentage.rounded()))%"),
+]
+
+
+@pytest.mark.parametrize("label, check, old, new", _SHEET_MUTATIONS, ids=[m[0] for m in _SHEET_MUTATIONS])
+def test_the_moved_sheet_guards_fail_on_their_mutation(label, check, old, new):
+    raw = _SHEET.read_text()
+    assert old in raw, f"[{label}] the mutation anchor moved — update the mutation, not the guard"
+    check(raw)  # the real source passes
+    mutated = raw.replace(old, new, 1)
+    assert mutated != raw
+    with pytest.raises(AssertionError):
+        check(mutated)
+
+
+def test_a_snapshots_axis_row_with_holdings_never_disappears():
+    """The server rounds `weight_pct` to 1 decimal: $300 of a coin beside $1M of stock is a
+    "Not rated" row of weight 0.0. The quality mix once dropped such a bucket, so the rest read
+    "100%" while the footnote still counted the coin. The Snapshots card (batch 3) draws all
+    five axis rows whether rated or not, and each opens onto EVERY holding the server listed,
+    a 0.0 share reading "<1%" through the shared rule."""
+    card = _snapshots_code()
+    loaded = _decl_body(card, "private func loadedContent(")
+    assert re.search(
+        r"ForEach\(Self\.rowOrder, id: \\\.self\) \{\s*category in\s*axisRow\(category, axis: byCategory\[category\]\)\s*\}",
+        loaded,
+    ), "an axis row can be skipped"
+    holdings = _decl_body(card, "private func holdingsList(")
+    assert "ForEach(Array(axis.holdings.enumerated()), id: \\.element.id)" in holdings
+    assert ".filter" not in holdings and "weightPct > 0" not in holdings, "a holding row is filtered out"
+    assert "DiversificationCard.percentTexts(axis.holdings.map { $0.weightPct ?? .nan })" in holdings, (
+        "the holding shares must share the sliver-aware percentTexts"
+    )
 
 
 def test_the_insights_answer_decodes_new_fields_leniently():
@@ -384,8 +543,11 @@ def test_the_insights_answer_decodes_new_fields_leniently():
 
 # ── Review round 3: a rating not read in time is "still loading", and is asked again ────
 
-def test_a_quality_mix_with_ratings_still_loading_offers_refresh_and_is_asked_again():
-    card = _code(_QUALITY)
+def test_snapshots_with_ratings_still_loading_offer_refresh_and_are_asked_again():
+    """Ratings not read in time show the pending line + Refresh and are asked for again (on
+    open and on pull-to-refresh); a failed load — or an answer without the radar — shows
+    Retry and nothing else. Batch 3: the Snapshots card replaced the quality mix."""
+    card = _snapshots_code()
     on_open = _decl_body(card, "static func shouldLoadOnOpen(")
     assert re.search(r"case \.loaded:\s*return quality\?\.isIncomplete == true", on_open), (
         "opening the card never re-asks an answer that still had ratings loading"
@@ -400,12 +562,19 @@ def test_a_quality_mix_with_ratings_still_loading_offers_refresh_and_is_asked_ag
     pending_block = _decl_body(loaded, "if quality.isIncomplete")
     assert "Self.pendingText(quality.pendingCount)" in pending_block
     assert 'retryButton(title: "Refresh")' in pending_block, "no Refresh for ratings still loading"
+    failed = _decl_body(card, "private var failedContent: some View")
+    assert 'retryButton(title: "Retry")' in failed, "a failed load offers no Retry"
+    expanded = _decl_body(card, "private var expandedContent: some View")
+    assert re.search(r"case \.failed:\s*failedContent\s*case \.idle:", expanded)
+    assert re.search(r"if let axes = quality\.snapshotAxes \{\s*loadedContent\(quality, axes: axes\)\s*\}"
+                     r"\s*else \{\s*failedContent\s*\}", expanded), "an answer without the radar is not the failed state"
 
     models = _code(_MODELS)
     dto = _decl_body(models, "struct PortfolioQualityDTO")
     count = _decl_body(dto, "var pendingCount: Int")
     assert "max(0, $1.pending ?? 0)" in count, "a missing or negative count must read as 0"
-    assert re.search(r"var isIncomplete: Bool \{ pendingCount > 0 \}", dto)
+    assert "if let radar = snapshotAxes {" in count, "the pending count ignores the radar's axes"
+    assert re.search(r"var isIncomplete: Bool \{ pendingCount > 0 \|\| snapshotAxes == nil \}", dto)
 
     vm = _code(_VM)
     refresh = _decl_body(vm, "func refresh() async")

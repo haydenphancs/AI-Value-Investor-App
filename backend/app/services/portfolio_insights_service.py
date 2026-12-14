@@ -52,6 +52,8 @@ from app.schemas.tracking import (
     PortfolioHoldingStatusResponse,
     PortfolioInsightsResponse,
     PortfolioQualityResponse,
+    QualityAxisHoldingResponse,
+    QualityAxisResponse,
     QualityBucketResponse,
     QualityDimensionResponse,
 )
@@ -183,12 +185,30 @@ def _is_crypto(h: PortfolioHoldingResponse) -> bool:
     a "Crypto" slice). Never `include_bare_coins`: a bare ``BTC`` / ``LTC`` / ``SOL`` is
     the LISTED security of that name after migration 160.
     """
+    return _is_crypto_symbol(h.ticker, h.asset_type)
+
+
+def _is_crypto_symbol(ticker: Any, asset_type: Optional[str]) -> bool:
+    """`_is_crypto` for a bare (ticker, stored asset_type) pair."""
     from app.integrations.fmp_entitlements import _is_fx_pair
 
-    ticker = str(h.ticker or "").strip().upper()
-    if resolve_asset_class(ticker, h.asset_type) != "crypto":
+    t = str(ticker or "").strip().upper()
+    if resolve_asset_class(t, asset_type) != "crypto":
         return False
-    return not _is_fx_pair(ticker)
+    return not _is_fx_pair(t)
+
+
+def snapshot_rateable(ticker: Any, asset_type: Optional[str]) -> bool:
+    """True when the stock screen's Snapshot ratings exist for this holding: a company —
+    never an ETF, fund, coin, index or commodity. The ONE rule the Snapshots card
+    (`compute_quality_for_portfolio`) and the weekly digest's ratings section
+    (`portfolio_digest_service._quality_mix`) share, so the two never count different
+    holdings. ``asset_type`` is the stored ``watchlist_items.asset_type`` (its "Stock" column
+    default is not trusted: `resolve_asset_class` falls back to the symbol's form)."""
+    t = str(ticker or "").strip().upper()
+    if not t:
+        return False
+    return resolve_asset_class(t, asset_type).lower() == "stock" and not _is_crypto_symbol(t, asset_type)
 
 
 def _sector_bucket(h: PortfolioHoldingResponse) -> str:
@@ -815,19 +835,42 @@ QUALITY_TICKER_TIMEOUT_SECONDS = 5.0
 # every such build keeps calling FMP, so starting more would multiply the load. Two
 # stalled taps' worth. Cache reads are never held back by it.
 QUALITY_MAX_ORPHAN_BUILDS = 6
-# The WHOLE rating fan-out's budget, from its first job. Up to 30 jobs (3 dimensions x 10
-# holdings) behind `QUALITY_CONCURRENCY` slots would otherwise queue for ~10 x 20 s on a
-# slow FMP, far past the app's request timeout — and the user would get "Couldn't load"
-# instead of the promised "Not rated" rows. A job that has not finished (or not started)
-# by the deadline is "Not rated". Kept well under the app's `.getPortfolioQuality`
-# timeout (45 s in APIEndpoint.swift), which also covers the portfolio read and the
-# price read before the fan-out; `test_portfolio_insights_scoring` pins the two together.
+# The WHOLE rating fan-out's budget, from its first job. Up to 50 jobs (the 5 radar axes x
+# 10 holdings; 30 before the radar, 2026-12-11) behind `QUALITY_CONCURRENCY` slots would
+# otherwise queue for ~17 x 20 s on a slow FMP, far past the app's request timeout — and the
+# user would get "Couldn't load" instead of the promised "Not rated" rows. A job that has not
+# finished (or not started) by the deadline is "Not rated". Kept well under the app's
+# `.getPortfolioQuality` timeout (45 s in APIEndpoint.swift), which also covers the portfolio
+# read and the price read before the fan-out; `test_portfolio_insights_scoring` pins the two
+# together. With 50 jobs a cold portfolio reads "still loading" more often: the builds keep
+# running and fill the caches the next tap reads.
 QUALITY_TOTAL_BUDGET_SECONDS = 20.0
+# The three bands portfolio Cay AI chat describes (`portfolio_chat_context._quality_mix`).
+# NEVER add Price or Insiders & Ownership here: a portfolio-level valuation band or
+# insider-trading blend must not reach a model's own words (owner 2026-12-11). The ONE
+# exception, owner 2026-12-12 ("All 5, fixed wording"): the weekly digest shows all five
+# `RADAR_AXES` below, but only as code-rendered rows and code-written sentences
+# (`portfolio_digest_sentences`) the model picks by id — never words the model writes.
 QUALITY_DIMENSIONS: List[Tuple[str, str]] = [
     ("health", "Financial Health"),
     ("growth", "Growth"),
     ("profitability", "Profitability"),
 ]
+# The portfolio Snapshots radar (owner 2026-12-11: "Keep all 5 axes", "Weighted by value"):
+# the stock screen's five Snapshot ratings, labels exactly as that screen prints them. A
+# superset of `QUALITY_DIMENSIONS`, rated in ONE job set (`compute_quality_for_portfolio`);
+# the card, and the weekly digest's fixed sentences (above) — never chat.
+RADAR_AXES: List[Tuple[str, str]] = [
+    ("profitability", "Profitability"),
+    ("growth", "Growth"),
+    ("price", "Price"),
+    ("health", "Financial Health"),
+    ("ownership", "Insiders & Ownership"),
+]
+# How far below an exact half a float mean may sit and still round up: a mean that is 2.5
+# on paper can land at 2.4999999999999996 after the value-share division. Far below any
+# real difference between two holdings' weighted ratings.
+_LEVEL_HALF_EPSILON = 1e-9
 # The stock detail screen's 1-5 names: 5 High, 4 Solid, 3 Moderate, 2 Soft, 1 Low.
 QUALITY_BUCKETS: List[Tuple[str, str]] = [
     ("strong", "Solid or High"),
@@ -910,6 +953,176 @@ def _growth_rated(snap: Any, degraded: Optional[List[str]]) -> Any:
     if _GROWTH_NO_VALUES in (degraded or []):
         return snap.model_copy(update={"rating": 0})
     return snap
+
+
+def _unrated(snap: Any) -> Any:
+    """``snap`` with rating 0 ("no rating"), whatever it is."""
+    copy = getattr(snap, "model_copy", None)
+    if callable(copy):
+        return copy(update={"rating": 0})
+    return _NoRating()
+
+
+class _NoRating:
+    """A rating-0 stand-in for a value that is not a snapshot model."""
+
+    rating = 0
+
+
+# A build's status markers that describe the COMPANY, not an outage: "no_values" is a company
+# with no metric value to score (a recent listing with no prior year), and
+# "health_check:no_metrics" a Health Check that had no metric to measure — both the same on
+# every rebuild. This is the report collector's own rule
+# (`ticker_report_data_collector._SNAPSHOT_COMPANY_STATE_REASONS`, pinned equal by
+# `tests/test_portfolio_insights_scoring.py`): a real outage always adds its own leg marker
+# beside them. Any other marker — a failed statement / profile / benchmark leg — or an unknown
+# status (None, "status_unknown") is an outage.
+_STABLE_STATUS_MARKS = frozenset({_GROWTH_NO_VALUES, "health_check:no_metrics"})
+
+
+class _DegradedRead:
+    """A rating read from a DEGRADED or unknown-status build: ``rating`` exactly as the card
+    shows it (0 when the build was zeroed, as `_price_rated` / `_ownership_rated` /
+    `_growth_rated` do, else the build's own). `compute_quality_for_portfolio` adds it to
+    ``unread_out``, so the weekly digest never compares that point (2026-12-12 review: a
+    degraded build read "Not rated" like a stock with none, and faked a rating change)."""
+
+    __slots__ = ("rating",)
+
+    def __init__(self, rating: int) -> None:
+        self.rating = rating
+
+
+def _status_marked(snap: Any, status: Optional[List[str]]) -> Any:
+    """``snap`` as read, or a `_DegradedRead` of it when its build's ``status`` is unknown or
+    names an outage (`_STABLE_STATUS_MARKS`)."""
+    if status is None or any(m not in _STABLE_STATUS_MARKS for m in status):
+        return _DegradedRead(_rating_of(snap))
+    return snap
+
+
+def _price_rated(snap: Any, degraded: Optional[List[str]], ticker: str = "?") -> Any:
+    """The Price card counts on the radar only when it is CLEAN and JUDGED at least
+    `MIN_JUDGED_FOR_PORTFOLIO_RATING` multiples: a degraded or unknown build is unrated
+    (`["status_unknown"]` and ``None`` included — fail closed), and so is a card whose
+    composite is mostly the neutral 3 an unjudged multiple votes (a loss-maker with no P/E,
+    thin peers): a missing number is not a rating, as `_growth_rated`."""
+    from app.services.valuation_snapshot_service import (
+        MIN_JUDGED_FOR_PORTFOLIO_RATING,
+        judged_multiple_count,
+    )
+
+    if _rating_of(snap) == 0:
+        return snap
+    if degraded is None or degraded:
+        logger.info(
+            "[portfolio_insights] radar Price not rated — build status %s — ticker=%s",
+            degraded, ticker,
+        )
+        return _unrated(snap)
+    judged = judged_multiple_count(snap)
+    if judged < MIN_JUDGED_FOR_PORTFOLIO_RATING:
+        logger.info(
+            "[portfolio_insights] radar Price not rated — %d of 5 multiples judged (< %d; the "
+            "card's rating %s is mostly neutral votes) — ticker=%s",
+            judged, MIN_JUDGED_FOR_PORTFOLIO_RATING, _rating_of(snap), ticker,
+        )
+        return _unrated(snap)
+    return snap
+
+
+# The ownership card's insider-flow row and the "—" it prints when the insider fetch failed
+# (`ownership_snapshot_service._compute_from_holders`).
+_OWNERSHIP_INSIDER_ROW = "Insider Activity (12M)"
+_OWNERSHIP_NO_VALUE = "—"
+
+
+def _ownership_rated(snap: Any, status: Optional[List[str]], ticker: str = "?") -> Any:
+    """The Insiders & Ownership card counts on the radar only when its status is ``[]``
+    (a complete holders build, or a Supabase row — only complete builds are stored). Any
+    degraded holders source — an insider-fetch outage among them, which the card scores as
+    "no activity" (a neutral 3 on its heaviest factor) — or an unknown status is unrated. As
+    a second, independent check, an insider-flow row printing "—" (no value) is unrated too."""
+    if _rating_of(snap) == 0:
+        return snap
+    if status is None or status:
+        logger.info(
+            "[portfolio_insights] radar Insiders & Ownership not rated — build status %s — "
+            "ticker=%s", status, ticker,
+        )
+        return _unrated(snap)
+    for metric in getattr(snap, "metrics", None) or []:
+        if (getattr(metric, "name", None) == _OWNERSHIP_INSIDER_ROW
+                and getattr(metric, "value", None) == _OWNERSHIP_NO_VALUE):
+            logger.warning(
+                "[portfolio_insights] radar Insiders & Ownership not rated — a CLEAN status "
+                "but the insider-flow row reads %r — ticker=%s",
+                _OWNERSHIP_NO_VALUE, ticker,
+            )
+            return _unrated(snap)
+    return snap
+
+
+def _axis_level(mean: float) -> int:
+    """The server's 1-5 band of an UNROUNDED weighted mean, rounded half UP (2.5 → 3,
+    3.5 → 4, 4.5 → 5) — never Python's `round`, which sends halves to the even number."""
+    return max(1, min(5, math.floor(mean + 0.5 + _LEVEL_HALF_EPSILON)))
+
+
+def _radar_axes(
+    holdings: List[Tuple[str, float]], ratings: Mapping[Tuple[str, str], int],
+) -> Tuple[List[QualityAxisResponse], float]:
+    """(one `QualityAxisResponse` per `RADAR_AXES` entry, the share of the considered value
+    rated on at least one axis). Pure.
+
+    ``holdings`` = every considered holding as (UPPERCASE ticker, value share of the
+    considered total — the dimension buckets' weights); ``ratings`` = (axis key, ticker) →
+    1-5, 0 (no rating) or `_QUALITY_PENDING`; a missing entry (a fund, a coin) is 0.
+
+    Per axis: ``score`` = the value-weighted mean over RATED holdings only (pending and
+    unrated left out of both sums; a weight that is not a finite positive number is skipped),
+    2 dp; ``level`` = `_axis_level` of the unrounded mean; both None / 0 when nothing is
+    rated. ``rated_value_pct`` = the rated weights' sum (1 dp)."""
+    def _usable(w: float) -> bool:
+        return isinstance(w, (int, float)) and math.isfinite(w) and w > 0
+
+    def _pct(w: float) -> float:
+        return round(w * 100.0, 1) if _usable(w) else 0.0
+
+    order = sorted(holdings, key=lambda tw: (-(tw[1] if _usable(tw[1]) else 0.0), tw[0]))
+    axes: List[QualityAxisResponse] = []
+    rated_anywhere: Set[int] = set()
+    for key, label in RADAR_AXES:
+        rows: List[QualityAxisHoldingResponse] = []
+        weights: List[float] = []
+        products: List[float] = []
+        pending = 0
+        for idx, (ticker, w) in enumerate(order):
+            raw = ratings.get((key, ticker), 0)
+            is_pending = raw == _QUALITY_PENDING
+            rating = raw if isinstance(raw, int) and 1 <= raw <= 5 else 0
+            pending += 1 if is_pending else 0
+            rows.append(QualityAxisHoldingResponse(
+                ticker=ticker, weight_pct=_pct(w), rating=rating, pending=is_pending,
+            ))
+            if rating and _usable(w):
+                weights.append(w)
+                products.append(w * rating)
+                rated_anywhere.add(idx)
+        total_w = math.fsum(weights)
+        if weights and total_w > 0:
+            mean = math.fsum(products) / total_w
+            score: Optional[float] = round(mean, 2)
+            level = _axis_level(mean)
+        else:
+            score, level = None, 0
+        axes.append(QualityAxisResponse(
+            key=key, label=label, score=score, level=level,
+            rated_value_pct=round(total_w * 100.0, 1) if weights else 0.0,
+            pending=pending, holdings=rows,
+        ))
+    radar_rated = math.fsum(order[i][1] for i in rated_anywhere)
+    return axes, round(radar_rated * 100.0, 1)
 
 
 def _orphan_quality_build(task: "asyncio.Task[Any]") -> None:
@@ -1417,11 +1630,23 @@ class PortfolioInsightsService:
     # ── Quality mix (on demand: GET /portfolios/{id}/insights/quality) ──
 
     async def compute_quality_for_portfolio(
-        self, user_id: str, portfolio_id: str
+        self, user_id: str, portfolio_id: str,
+        *, unread_out: Optional[Set[Tuple[str, str]]] = None,
     ) -> Optional[PortfolioQualityResponse]:
-        """The portfolio's value-weighted mix of the per-company snapshot ratings
-        (Financial Health / Growth / Profitability — the same 1-5 ratings the stock detail
-        screen shows). ``None`` when fewer than ``MIN_HOLDINGS`` holdings are scored.
+        """The portfolio's value-weighted mix of the per-company snapshot ratings — the
+        same 1-5 ratings the stock detail screen shows. ``dimensions``: the Financial Health
+        / Growth / Profitability bands (`QUALITY_DIMENSIONS`); ``axes``: the five-axis
+        Snapshots radar (`RADAR_AXES`, adding Price and Insiders & Ownership — the card, and
+        the weekly digest through code-written sentences only; never chat), each a
+        value-weighted mean over the RATED holdings (`_radar_axes`). Both come from ONE set of
+        ratings. ``None`` when fewer than ``MIN_HOLDINGS`` holdings are scored.
+
+        ``unread_out``: when given, every (axis key, ticker) whose build FAILED, or whose
+        rating came from a DEGRADED or unknown-status build (`_status_marked`), is added to
+        it. The answer reads a failed rating 0 ("Not rated"), exactly like a stock that has
+        none, and a degraded build's as that build rated it, so only this set tells them
+        apart (the weekly digest never compares an axis with one: a failed or degraded read
+        would fake a change).
 
         Bounded on purpose (the owner weighs FMP volume as a cost): only the
         ``QUALITY_MAX_HOLDINGS`` largest scored holdings are rated, only companies (an
@@ -1467,6 +1692,20 @@ class PortfolioInsightsService:
         sem = asyncio.Semaphore(QUALITY_CONCURRENCY)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + QUALITY_TOTAL_BUDGET_SECONDS
+        # A failed cache read is logged by the snapshot service itself, and since the round-5
+        # review a peek RAISES it (the digest must tell "could not read" from "not computed"),
+        # so one outage reaches this card's peek once per (holding, axis) — up to 50 per call.
+        # Only the FIRST such failure carries its traceback; the rest are one line each
+        # (round-6 review: 50 tracebacks per request for one Supabase outage).
+        traced: List[bool] = [False]
+
+        def _noted(key: str, ticker: str, snap: Any) -> int:
+            """``snap``'s rating; a `_DegradedRead` (a degraded or unknown-status build) is
+            also added to ``unread_out``: the card shows its rating as before, the digest
+            never compares it (2026-12-12 review)."""
+            if isinstance(snap, _DegradedRead) and unread_out is not None:
+                unread_out.add((key, ticker))
+            return _rating_of(snap)
 
         async def _peek(key: str, ticker: str) -> Optional[int]:
             """Phase 1: the rating a cache already holds, else ``None`` (a miss)."""
@@ -1482,15 +1721,17 @@ class PortfolioInsightsService:
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:  # noqa: BLE001 — a miss: phase 2 builds it, logged
-                    timed_out = isinstance(e, asyncio.TimeoutError)
+                    trace = not isinstance(e, asyncio.TimeoutError) and not traced[0]
+                    if trace:
+                        traced[0] = True
                     logger.warning(
                         "[portfolio_insights] quality cache read failed — building instead "
                         "— dimension=%s ticker=%s portfolio=%s: %s: %s",
                         key, ticker, portfolio_id, type(e).__name__, e,
-                        exc_info=None if timed_out else e,
+                        exc_info=e if trace else None,
                     )
                     return None
-            return None if snap is None else _rating_of(snap)
+            return None if snap is None else _noted(key, ticker, snap)
 
         async def _build(key: str, ticker: str) -> int:
             """Phase 2: build one missing rating, within the bounds."""
@@ -1552,24 +1793,23 @@ class PortfolioInsightsService:
                         # the one logged (not the TimeoutError).
                         own = build.exception()
                         if own is None:
-                            return _rating_of(build.result())
+                            return _noted(key, ticker, build.result())
                         e = own
                     logger.warning(
                         "[portfolio_insights] quality rating unavailable — dimension=%s "
                         "ticker=%s portfolio=%s: %s: %s",
                         key, ticker, portfolio_id, type(e).__name__, e, exc_info=e,
                     )
+                    if unread_out is not None:
+                        unread_out.add((key, ticker))
                     return 0
-            return _rating_of(snap)
+            return _noted(key, ticker, snap)
 
-        rateable = [
-            h for h in considered
-            if resolve_asset_class(str(h.ticker), h.asset_type).lower() == "stock"
-            and not _is_crypto(h)
-        ]
-        # Largest holding first, all of its dimensions together: when the budget ends
-        # part-way, what was rated is the value that matters most.
-        jobs = [(key, str(h.ticker).upper()) for h in rateable for key, _ in QUALITY_DIMENSIONS]
+        rateable = [h for h in considered if snapshot_rateable(h.ticker, h.asset_type)]
+        # Largest holding first, all of its axes together: when the budget ends part-way,
+        # what was rated is the value that matters most. ONE job set for the radar's five
+        # axes; the three dimensions read the same ratings.
+        jobs = [(key, str(h.ticker).upper()) for h in rateable for key, _ in RADAR_AXES]
         peeked = await asyncio.gather(*[_peek(k, t) for k, t in jobs])
         ratings: Dict[Tuple[str, str], int] = {
             job: r for job, r in zip(jobs, peeked) if r is not None
@@ -1601,65 +1841,120 @@ class PortfolioInsightsService:
                 key=key, label=label, buckets=buckets, pending=pending,
             ))
 
+        axes, radar_rated_value_pct = _radar_axes(
+            [(str(h.ticker).upper(), h.market_value / considered_total) for h in considered],
+            ratings,
+        )
         return PortfolioQualityResponse(
             computed_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
             considered=len(considered),
             scored=len(scored),
             considered_value_pct=round(considered_total / total * 100.0, 1),
             dimensions=dimensions,
+            axes=axes,
+            radar_rated_value_pct=radar_rated_value_pct,
         )
 
     @staticmethod
     def _quality_raters():
-        """dimension key → ``async (ticker) -> SnapshotItemResponse``. Imported lazily (the
-        snapshot services build FMP + Supabase clients on first use); one seam for tests."""
+        """axis key (every `RADAR_AXES` key) → ``async (ticker) -> SnapshotItemResponse``.
+        Imported lazily (the snapshot services build FMP + Supabase clients on first use);
+        one seam for tests.
+
+        Price reads the RATING-ONLY multiples snapshot (`get_price_snapshot_with_status`),
+        never `get_valuation_snapshot*`, which attach the Pro/Max Caydex estimate.
+        Ownership is STRICT (never ``allow_stale``)."""
         from app.services.growth_snapshot_service import get_growth_snapshot_service
         from app.services.health_snapshot_service import get_health_snapshot_service
+        from app.services.ownership_snapshot_service import get_ownership_snapshot_service
         from app.services.profitability_snapshot_service import (
             get_profitability_snapshot_service,
         )
+        from app.services.valuation_snapshot_service import get_valuation_snapshot_service
+
+        async def health(ticker: str):
+            snap, degraded = await (
+                get_health_snapshot_service().get_health_snapshot_with_status(ticker)
+            )
+            return _status_marked(snap, degraded)
 
         async def growth(ticker: str):
             snap, degraded = await (
                 get_growth_snapshot_service().get_growth_snapshot_with_status(ticker)
             )
-            return _growth_rated(snap, degraded)
+            return _status_marked(_growth_rated(snap, degraded), degraded)
+
+        async def profitability(ticker: str):
+            snap, degraded = await (
+                get_profitability_snapshot_service().get_profitability_snapshot_with_status(ticker)
+            )
+            return _status_marked(snap, degraded)
+
+        async def price(ticker: str):
+            snap, degraded = await (
+                get_valuation_snapshot_service().get_price_snapshot_with_status(ticker)
+            )
+            return _status_marked(_price_rated(snap, degraded, ticker), degraded)
+
+        async def ownership(ticker: str):
+            snap, status = await (
+                get_ownership_snapshot_service().get_ownership_snapshot_with_status(ticker)
+            )
+            return _status_marked(_ownership_rated(snap, status, ticker), status)
 
         return {
-            "health": lambda t: get_health_snapshot_service().get_health_snapshot(t),
+            "health": health,
             "growth": growth,
-            "profitability": lambda t: (
-                get_profitability_snapshot_service().get_profitability_snapshot(t)
-            ),
+            "profitability": profitability,
+            "price": price,
+            "ownership": ownership,
         }
 
     @staticmethod
     def _quality_peekers():
-        """dimension key → ``async (ticker) -> SnapshotItemResponse | None``: the CACHE-ONLY
+        """axis key → ``async (ticker) -> SnapshotItemResponse | None``: the CACHE-ONLY
         reads behind `_quality_raters` (never a build, never an FMP call); ``None`` = miss.
-        One seam for tests, like `_quality_raters`."""
+        One seam for tests, like `_quality_raters`.
+
+        The digest and portfolio chat call this too, but read only the `QUALITY_DIMENSIONS`
+        keys: Price and Insiders & Ownership never reach an AI surface."""
         from app.services.growth_snapshot_service import get_growth_snapshot_service
         from app.services.health_snapshot_service import get_health_snapshot_service
+        from app.services.ownership_snapshot_service import get_ownership_snapshot_service
         from app.services.profitability_snapshot_service import (
             get_profitability_snapshot_service,
         )
+        from app.services.valuation_snapshot_service import get_valuation_snapshot_service
 
         async def health(ticker: str):
             got = await get_health_snapshot_service().peek_health_snapshot_with_status(ticker)
-            return None if got is None else got[0]
+            return None if got is None else _status_marked(got[0], got[1])
 
         async def growth(ticker: str):
             got = await get_growth_snapshot_service().peek_growth_snapshot_with_status(ticker)
-            return None if got is None else _growth_rated(*got)
+            return None if got is None else _status_marked(_growth_rated(*got), got[1])
 
         async def profitability(ticker: str):
             got = await (
                 get_profitability_snapshot_service()
                 .peek_profitability_snapshot_with_status(ticker)
             )
-            return None if got is None else got[0]
+            return None if got is None else _status_marked(got[0], got[1])
 
-        return {"health": health, "growth": growth, "profitability": profitability}
+        async def price(ticker: str):
+            got = await get_valuation_snapshot_service().peek_price_snapshot_with_status(ticker)
+            return None if got is None else _status_marked(
+                _price_rated(got[0], got[1], ticker), got[1])
+
+        async def ownership(ticker: str):
+            got = await (
+                get_ownership_snapshot_service().peek_ownership_snapshot_with_status(ticker)
+            )
+            return None if got is None else _status_marked(
+                _ownership_rated(got[0], got[1], ticker), got[1])
+
+        return {"health": health, "growth": growth, "profitability": profitability,
+                "price": price, "ownership": ownership}
 
     # ── Internals ──────────────────────────────────────────────────
 

@@ -519,3 +519,43 @@ def test_the_digest_header_guard_is_not_vacuous(old, new):
     code = _read(_MODELS)
     assert old in code, f"the guard's anchor {old!r} moved — update the mutation"
     assert _digest_header_problems(code.replace(old, new, 1)) != []
+
+
+# ── 8. The free portfolio card is named as the app names it (batch 3, 2026-12-11) ─────────
+#
+# The "Quality mix" card became the portfolio Snapshots radar (`PortfolioSnapshotsCard`,
+# titled "Snapshots"). Both places that list what Free keeps on a portfolio — the served plan
+# row and the bundled paywall subheadline — must name the card the user can actually find.
+
+
+def _free_portfolio_copy_problems(backend: str, swift: str) -> list[str]:
+    problems = []
+    for where, text in (("plan_features", backend), ("SubscriptionModels", swift)):
+        low = text.lower()
+        if "quality mix" in low:
+            problems.append(f"{where} still names the retired quality mix")
+        if "portfolio snapshots" not in low:
+            problems.append(f"{where} does not name the portfolio Snapshots card")
+    return problems
+
+
+def _free_digest_detail() -> str:
+    row = pf._portfolio_digest_row(entitlements.TIER_FREE)
+    assert row["included"] is False, "the Free digest row is the one that lists what Free keeps"
+    return row["detail"]
+
+
+def test_the_free_portfolio_copy_names_the_snapshots_card():
+    assert _free_portfolio_copy_problems(_free_digest_detail(), _paywall_context_copy("subheadline")) == []
+
+
+@pytest.mark.parametrize("side", ["backend", "swift"])
+def test_the_snapshots_naming_guard_is_not_vacuous(side):
+    backend, swift = _free_digest_detail(), _paywall_context_copy("subheadline")
+    assert "portfolio Snapshots" in backend and "portfolio Snapshots" in swift, "the anchors moved"
+    if side == "backend":
+        backend = backend.replace("portfolio Snapshots", "quality mix", 1)
+    else:
+        swift = swift.replace("portfolio Snapshots", "quality mix", 1)
+    found = _free_portfolio_copy_problems(backend, swift)
+    assert any("retired quality mix" in p for p in found) and any("does not name" in p for p in found)

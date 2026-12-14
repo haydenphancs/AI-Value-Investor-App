@@ -11,18 +11,18 @@
     "flips_at": "2026-12-12T05:00:00+00:00"
    },
    "digest": {
-    "headline": "Technology holds the largest share.",
+    "headline": "",
     "sections": [
      {
       "key": "movers",
-      "title": "This week's moves",
+      "title": "Top Movers",
       "status": "ok",
-      "text": "NVDA rose.",
+      "text": "Chip stocks rose on data-center demand while the wider technology group was mixed.",
       "rows": [
        {
         "label": "NVDA",
         "value": "+6.3%",
-        "detail": null,
+        "detail": "Rose as demand for data-center chips stayed strong.",
         "ticker": "NVDA",
         "change_pct": 6.3
        },
@@ -36,20 +36,68 @@
        {
         "label": "AAPL",
         "value": "-0.1%",
-        "detail": null,
+        "detail": "Technology stocks also fell this week.",
         "ticker": "AAPL",
         "change_pct": -0.05
        }
       ],
-      "note": "Change from close to close."
+      "note": "Change from close to close.",
+      "ai_label": "Insight"
      },
      {
-      "key": "events",
-      "title": "Earnings in the next 7 days",
-      "status": "unavailable",
-      "text": "",
-      "rows": [],
-      "note": "Not known: could not be read just now."
+      "key": "snapshots",
+      "title": "Snapshot ratings",
+      "status": "ok",
+      "text": "The Profitability rating moved up from Soft to Moderate.",
+      "rows": [
+       {
+        "label": "Profitability",
+        "value": "Soft → Moderate",
+        "detail": "Up",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "up"
+       },
+       {
+        "label": "Growth",
+        "value": "Solid → Soft",
+        "detail": "Down",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "DOWN"
+       },
+       {
+        "label": "Price",
+        "value": "Soft → Soft",
+        "detail": "No change",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "same"
+       },
+       {
+        "label": "Financial Health",
+        "value": "Solid",
+        "detail": "No earlier rating to compare",
+        "ticker": null,
+        "change_pct": null,
+        "trend": null
+       },
+       {
+        "label": "Insiders & Ownership",
+        "value": "Not known yet",
+        "detail": null,
+        "ticker": null,
+        "change_pct": null,
+        "trend": "sideways"
+       },
+       {
+        "label": "Extra",
+        "value": "Moderate",
+        "trend": 7
+       }
+      ],
+      "note": "Weighted by value.",
+      "ai_label": "Insight"
      }
     ],
     "holdings_count": 6,
@@ -61,7 +109,7 @@
    "required_tier": null,
    "min_consent_version": null
   },
-  "expect": "status=.ready, 2 visible sections, movers signs [+1, 0, -1] (0.04 renders 0.0%; -0.05 renders -0.1%)"
+  "expect": "status=.ready, 2 visible sections, movers signs [+1, 0, -1] (0.04 renders 0.0%; -0.05 renders -0.1%); snapshot trends up/down/same, then nil for null, an unknown word and a wrong type"
  },
  {
   "name": "unknown_status",
@@ -79,9 +127,9 @@
     "sections": [
      {
       "key": "movers",
-      "title": "This week's moves",
+      "title": "Top Movers",
       "status": "ok",
-      "text": "NVDA rose.",
+      "text": "",
       "rows": [
        {
         "label": "NVDA",
@@ -108,12 +156,58 @@
       "note": "Change from close to close."
      },
      {
-      "key": "events",
-      "title": "Earnings in the next 7 days",
-      "status": "unavailable",
-      "text": "",
-      "rows": [],
-      "note": "Not known: could not be read just now."
+      "key": "snapshots",
+      "title": "Snapshot ratings",
+      "status": "ok",
+      "text": "The Profitability rating moved up from Soft to Moderate.",
+      "rows": [
+       {
+        "label": "Profitability",
+        "value": "Soft → Moderate",
+        "detail": "Up",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "up"
+       },
+       {
+        "label": "Growth",
+        "value": "Solid → Soft",
+        "detail": "Down",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "DOWN"
+       },
+       {
+        "label": "Price",
+        "value": "Soft → Soft",
+        "detail": "No change",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "same"
+       },
+       {
+        "label": "Financial Health",
+        "value": "Solid",
+        "detail": "No earlier rating to compare",
+        "ticker": null,
+        "change_pct": null,
+        "trend": null
+       },
+       {
+        "label": "Insiders & Ownership",
+        "value": "Not known yet",
+        "detail": null,
+        "ticker": null,
+        "change_pct": null,
+        "trend": "sideways"
+       },
+       {
+        "label": "Extra",
+        "value": "Moderate",
+        "trend": 7
+       }
+      ],
+      "note": "Weighted by value."
      }
     ],
     "holdings_count": 6,
@@ -142,9 +236,9 @@
     "sections": [
      {
       "key": "movers",
-      "title": "This week's moves",
+      "title": "Top Movers",
       "status": "ok",
-      "text": "NVDA rose.",
+      "text": "",
       "rows": [
        {
         "label": "NVDA",
@@ -171,12 +265,58 @@
       "note": "Change from close to close."
      },
      {
-      "key": "events",
-      "title": "Earnings in the next 7 days",
-      "status": "unavailable",
-      "text": "",
-      "rows": [],
-      "note": "Not known: could not be read just now."
+      "key": "snapshots",
+      "title": "Snapshot ratings",
+      "status": "ok",
+      "text": "The Profitability rating moved up from Soft to Moderate.",
+      "rows": [
+       {
+        "label": "Profitability",
+        "value": "Soft → Moderate",
+        "detail": "Up",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "up"
+       },
+       {
+        "label": "Growth",
+        "value": "Solid → Soft",
+        "detail": "Down",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "DOWN"
+       },
+       {
+        "label": "Price",
+        "value": "Soft → Soft",
+        "detail": "No change",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "same"
+       },
+       {
+        "label": "Financial Health",
+        "value": "Solid",
+        "detail": "No earlier rating to compare",
+        "ticker": null,
+        "change_pct": null,
+        "trend": null
+       },
+       {
+        "label": "Insiders & Ownership",
+        "value": "Not known yet",
+        "detail": null,
+        "ticker": null,
+        "change_pct": null,
+        "trend": "sideways"
+       },
+       {
+        "label": "Extra",
+        "value": "Moderate",
+        "trend": 7
+       }
+      ],
+      "note": "Weighted by value."
      }
     ],
     "holdings_count": 6,
@@ -206,9 +346,9 @@
     "sections": [
      {
       "key": "movers",
-      "title": "This week's moves",
+      "title": "Top Movers",
       "status": "ok",
-      "text": "NVDA rose.",
+      "text": "",
       "rows": [
        {
         "label": "NVDA",
@@ -235,12 +375,58 @@
       "note": "Change from close to close."
      },
      {
-      "key": "events",
-      "title": "Earnings in the next 7 days",
-      "status": "unavailable",
-      "text": "",
-      "rows": [],
-      "note": "Not known: could not be read just now."
+      "key": "snapshots",
+      "title": "Snapshot ratings",
+      "status": "ok",
+      "text": "The Profitability rating moved up from Soft to Moderate.",
+      "rows": [
+       {
+        "label": "Profitability",
+        "value": "Soft → Moderate",
+        "detail": "Up",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "up"
+       },
+       {
+        "label": "Growth",
+        "value": "Solid → Soft",
+        "detail": "Down",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "DOWN"
+       },
+       {
+        "label": "Price",
+        "value": "Soft → Soft",
+        "detail": "No change",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "same"
+       },
+       {
+        "label": "Financial Health",
+        "value": "Solid",
+        "detail": "No earlier rating to compare",
+        "ticker": null,
+        "change_pct": null,
+        "trend": null
+       },
+       {
+        "label": "Insiders & Ownership",
+        "value": "Not known yet",
+        "detail": null,
+        "ticker": null,
+        "change_pct": null,
+        "trend": "sideways"
+       },
+       {
+        "label": "Extra",
+        "value": "Moderate",
+        "trend": 7
+       }
+      ],
+      "note": "Weighted by value."
      },
      {
       "key": "future_key",
@@ -276,9 +462,9 @@
     "sections": [
      {
       "key": "movers",
-      "title": "This week's moves",
+      "title": "Top Movers",
       "status": "ok",
-      "text": "NVDA rose.",
+      "text": "",
       "rows": [
        {
         "label": "NVDA",
@@ -308,12 +494,58 @@
       "note": "Change from close to close."
      },
      {
-      "key": "events",
-      "title": "Earnings in the next 7 days",
-      "status": "unavailable",
-      "text": "",
-      "rows": [],
-      "note": "Not known: could not be read just now."
+      "key": "snapshots",
+      "title": "Snapshot ratings",
+      "status": "ok",
+      "text": "The Profitability rating moved up from Soft to Moderate.",
+      "rows": [
+       {
+        "label": "Profitability",
+        "value": "Soft → Moderate",
+        "detail": "Up",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "up"
+       },
+       {
+        "label": "Growth",
+        "value": "Solid → Soft",
+        "detail": "Down",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "DOWN"
+       },
+       {
+        "label": "Price",
+        "value": "Soft → Soft",
+        "detail": "No change",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "same"
+       },
+       {
+        "label": "Financial Health",
+        "value": "Solid",
+        "detail": "No earlier rating to compare",
+        "ticker": null,
+        "change_pct": null,
+        "trend": null
+       },
+       {
+        "label": "Insiders & Ownership",
+        "value": "Not known yet",
+        "detail": null,
+        "ticker": null,
+        "change_pct": null,
+        "trend": "sideways"
+       },
+       {
+        "label": "Extra",
+        "value": "Moderate",
+        "trend": 7
+       }
+      ],
+      "note": "Weighted by value."
      }
     ],
     "holdings_count": 6,
@@ -343,9 +575,9 @@
     "sections": [
      {
       "key": "movers",
-      "title": "This week's moves",
+      "title": "Top Movers",
       "status": "ok",
-      "text": "NVDA rose.",
+      "text": "",
       "rows": [
        {
         "label": "NVDA",
@@ -372,12 +604,58 @@
       "note": "Change from close to close."
      },
      {
-      "key": "events",
-      "title": "Earnings in the next 7 days",
-      "status": "unavailable",
-      "text": "",
-      "rows": [],
-      "note": "Not known: could not be read just now."
+      "key": "snapshots",
+      "title": "Snapshot ratings",
+      "status": "ok",
+      "text": "The Profitability rating moved up from Soft to Moderate.",
+      "rows": [
+       {
+        "label": "Profitability",
+        "value": "Soft → Moderate",
+        "detail": "Up",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "up"
+       },
+       {
+        "label": "Growth",
+        "value": "Solid → Soft",
+        "detail": "Down",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "DOWN"
+       },
+       {
+        "label": "Price",
+        "value": "Soft → Soft",
+        "detail": "No change",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "same"
+       },
+       {
+        "label": "Financial Health",
+        "value": "Solid",
+        "detail": "No earlier rating to compare",
+        "ticker": null,
+        "change_pct": null,
+        "trend": null
+       },
+       {
+        "label": "Insiders & Ownership",
+        "value": "Not known yet",
+        "detail": null,
+        "ticker": null,
+        "change_pct": null,
+        "trend": "sideways"
+       },
+       {
+        "label": "Extra",
+        "value": "Moderate",
+        "trend": 7
+       }
+      ],
+      "note": "Weighted by value."
      }
     ],
     "holdings_count": 6,
@@ -407,9 +685,9 @@
     "sections": [
      {
       "key": "movers",
-      "title": "This week's moves",
+      "title": "Top Movers",
       "status": "ok",
-      "text": "NVDA rose.",
+      "text": "",
       "rows": [
        {
         "label": "NVDA",
@@ -436,12 +714,58 @@
       "note": "Change from close to close."
      },
      {
-      "key": "events",
-      "title": "Earnings in the next 7 days",
-      "status": "unavailable",
-      "text": "",
-      "rows": [],
-      "note": "Not known: could not be read just now."
+      "key": "snapshots",
+      "title": "Snapshot ratings",
+      "status": "ok",
+      "text": "The Profitability rating moved up from Soft to Moderate.",
+      "rows": [
+       {
+        "label": "Profitability",
+        "value": "Soft → Moderate",
+        "detail": "Up",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "up"
+       },
+       {
+        "label": "Growth",
+        "value": "Solid → Soft",
+        "detail": "Down",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "DOWN"
+       },
+       {
+        "label": "Price",
+        "value": "Soft → Soft",
+        "detail": "No change",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "same"
+       },
+       {
+        "label": "Financial Health",
+        "value": "Solid",
+        "detail": "No earlier rating to compare",
+        "ticker": null,
+        "change_pct": null,
+        "trend": null
+       },
+       {
+        "label": "Insiders & Ownership",
+        "value": "Not known yet",
+        "detail": null,
+        "ticker": null,
+        "change_pct": null,
+        "trend": "sideways"
+       },
+       {
+        "label": "Extra",
+        "value": "Moderate",
+        "trend": 7
+       }
+      ],
+      "note": "Weighted by value."
      }
     ],
     "holdings_count": 6,
@@ -471,9 +795,9 @@
     "sections": [
      {
       "key": "movers",
-      "title": "This week's moves",
+      "title": "Top Movers",
       "status": "ok",
-      "text": "NVDA rose.",
+      "text": "",
       "rows": [
        {
         "label": "NVDA",
@@ -497,15 +821,63 @@
         "change_pct": -0.05
        }
       ],
-      "note": "Change from close to close."
+      "note": "Change from close to close.",
+      "ai_label": null
      },
      {
-      "key": "events",
-      "title": "Earnings in the next 7 days",
-      "status": "unavailable",
-      "text": "",
-      "rows": [],
-      "note": "Not known: could not be read just now."
+      "key": "snapshots",
+      "title": "Snapshot ratings",
+      "status": "ok",
+      "text": "The Profitability rating moved up from Soft to Moderate.",
+      "rows": [
+       {
+        "label": "Profitability",
+        "value": "Soft → Moderate",
+        "detail": "Up",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "up"
+       },
+       {
+        "label": "Growth",
+        "value": "Solid → Soft",
+        "detail": "Down",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "DOWN"
+       },
+       {
+        "label": "Price",
+        "value": "Soft → Soft",
+        "detail": "No change",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "same"
+       },
+       {
+        "label": "Financial Health",
+        "value": "Solid",
+        "detail": "No earlier rating to compare",
+        "ticker": null,
+        "change_pct": null,
+        "trend": null
+       },
+       {
+        "label": "Insiders & Ownership",
+        "value": "Not known yet",
+        "detail": null,
+        "ticker": null,
+        "change_pct": null,
+        "trend": "sideways"
+       },
+       {
+        "label": "Extra",
+        "value": "Moderate",
+        "trend": 7
+       }
+      ],
+      "note": "Weighted by value.",
+      "ai_label": ""
      }
     ],
     "holdings_count": 6,
@@ -535,9 +907,9 @@
     "sections": [
      {
       "key": "movers",
-      "title": "This week's moves",
+      "title": "Top Movers",
       "status": "ok",
-      "text": "NVDA rose.",
+      "text": "",
       "rows": [
        {
         "label": "NVDA",
@@ -561,15 +933,65 @@
         "change_pct": -0.05
        }
       ],
-      "note": "Change from close to close."
+      "note": "Change from close to close.",
+      "ai_label": 7
      },
      {
-      "key": "events",
-      "title": "Earnings in the next 7 days",
-      "status": "unavailable",
-      "text": "",
-      "rows": [],
-      "note": "Not known: could not be read just now."
+      "key": "snapshots",
+      "title": "Snapshot ratings",
+      "status": "ok",
+      "text": "The Profitability rating moved up from Soft to Moderate.",
+      "rows": [
+       {
+        "label": "Profitability",
+        "value": "Soft → Moderate",
+        "detail": "Up",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "up"
+       },
+       {
+        "label": "Growth",
+        "value": "Solid → Soft",
+        "detail": "Down",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "DOWN"
+       },
+       {
+        "label": "Price",
+        "value": "Soft → Soft",
+        "detail": "No change",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "same"
+       },
+       {
+        "label": "Financial Health",
+        "value": "Solid",
+        "detail": "No earlier rating to compare",
+        "ticker": null,
+        "change_pct": null,
+        "trend": null
+       },
+       {
+        "label": "Insiders & Ownership",
+        "value": "Not known yet",
+        "detail": null,
+        "ticker": null,
+        "change_pct": null,
+        "trend": "sideways"
+       },
+       {
+        "label": "Extra",
+        "value": "Moderate",
+        "trend": 7
+       }
+      ],
+      "note": "Weighted by value.",
+      "ai_label": [
+       "Insight"
+      ]
      }
     ],
     "holdings_count": "six",
@@ -651,9 +1073,126 @@
     "sections": [
      {
       "key": "movers",
+      "title": "Top Movers",
+      "status": "ok",
+      "text": "",
+      "rows": [
+       {
+        "label": "NVDA",
+        "value": "+6.3%",
+        "detail": null,
+        "ticker": "NVDA",
+        "change_pct": 6.3
+       },
+       {
+        "label": "MSFT",
+        "value": "0.0%",
+        "detail": null,
+        "ticker": "MSFT",
+        "change_pct": 0.04
+       },
+       {
+        "label": "AAPL",
+        "value": "-0.1%",
+        "detail": null,
+        "ticker": "AAPL",
+        "change_pct": -0.05
+       }
+      ],
+      "note": "Change from close to close."
+     },
+     {
+      "key": "snapshots",
+      "title": "Snapshot ratings",
+      "status": "ok",
+      "text": "The Profitability rating moved up from Soft to Moderate.",
+      "rows": [
+       {
+        "label": "Profitability",
+        "value": "Soft → Moderate",
+        "detail": "Up",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "up"
+       },
+       {
+        "label": "Growth",
+        "value": "Solid → Soft",
+        "detail": "Down",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "DOWN"
+       },
+       {
+        "label": "Price",
+        "value": "Soft → Soft",
+        "detail": "No change",
+        "ticker": null,
+        "change_pct": null,
+        "trend": "same"
+       },
+       {
+        "label": "Financial Health",
+        "value": "Solid",
+        "detail": "No earlier rating to compare",
+        "ticker": null,
+        "change_pct": null,
+        "trend": null
+       },
+       {
+        "label": "Insiders & Ownership",
+        "value": "Not known yet",
+        "detail": null,
+        "ticker": null,
+        "change_pct": null,
+        "trend": "sideways"
+       },
+       {
+        "label": "Extra",
+        "value": "Moderate",
+        "trend": 7
+       }
+      ],
+      "note": "Weighted by value."
+     }
+    ],
+    "holdings_count": 6,
+    "generated_at": "2026-12-12T20:00:07+00:00",
+    "disclaimer": "Educational only, not a recommendation; may contain errors."
+   },
+   "stale_reason": "something_new",
+   "message": null,
+   "required_tier": null,
+   "min_consent_version": null
+  },
+  "expect": "outdated, staleReason nil -> generic stale copy"
+ },
+ {
+  "name": "first_format_sections",
+  "json": {
+   "status": "outdated",
+   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+   "week": {
+    "label": "2026-W49",
+    "start_date": "2026-11-30",
+    "end_date": "2026-12-04",
+    "flips_at": "2026-12-12T05:00:00+00:00"
+   },
+   "digest": {
+    "headline": "Technology holds the largest share.",
+    "sections": [
+     {
+      "key": "concentration",
+      "title": "Where the value sits",
+      "status": "ok",
+      "text": "x",
+      "rows": []
+     },
+     {
+      "key": "movers",
       "title": "This week's moves",
       "status": "ok",
-      "text": "NVDA rose.",
+      "text": "",
       "rows": [
        {
         "label": "NVDA",
@@ -684,19 +1223,25 @@
       "title": "Earnings in the next 7 days",
       "status": "unavailable",
       "text": "",
-      "rows": [],
-      "note": "Not known: could not be read just now."
+      "rows": []
+     },
+     {
+      "key": "quality",
+      "title": "Caydex quality ratings",
+      "status": "ok",
+      "text": "y",
+      "rows": []
      }
     ],
     "holdings_count": 6,
     "generated_at": "2026-12-12T20:00:07+00:00",
     "disclaimer": "Educational only, not a recommendation; may contain errors."
    },
-   "stale_reason": "something_new",
+   "stale_reason": "format_changed",
    "message": null,
    "required_tier": null,
    "min_consent_version": null
   },
-  "expect": "outdated, staleReason nil -> generic stale copy"
+  "expect": "an outdated first-format body: only movers is drawn; the old keys are skipped"
  }
 ]

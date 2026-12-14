@@ -773,7 +773,10 @@ def _check_quality_group_scoped(s):
     assert "qualityIsForActiveGroup" in shown, "the quality mix is shown for another group or stale holdings"
     load = _vm(s, _QUALITY_LOAD)
     assert load.count("guard token == qualityRequestToken else { return }") >= 2, "a superseded quality answer lands"
-    _in_order(load, "guard portfolioId == portfolioStore.activePortfolioId else {", "portfolioQuality = answer")
+    # The LATE-answer check sits between the request and the write (2026-12-12: the load also
+    # checks the group once before the request, after waiting for queued writes).
+    after_get = load[_idx(load, "endpoint: .getPortfolioQuality(id: portfolioId)"):]
+    _in_order(after_get, "guard portfolioId == portfolioStore.activePortfolioId else {", "portfolioQuality = answer")
     assert "invalidatePortfolioQuality()" in _vm(s, _IDENTITY), "the quality mix survives an identity change"
     # What the scope check compares: the signature must move with every holdings edit.
     signature = _vm(s, "private func qualitySignature(for portfolioId: String?) -> String?")
@@ -1682,7 +1685,8 @@ MUTATIONS: list[tuple] = [
      _W(_QUALITY_FOR_ACTIVE, _rep("return portfolioQualitySignature == qualitySignature(for: id)", "return true")),
      "stale holdings"),
     ("quality-late-answer", "quality_group_scoped", "vm",
-     _W(_QUALITY_LOAD, _sub(r"guard portfolioId == portfolioStore\.activePortfolioId else \{.*?return\s*\}\s*", "")),
+     _W(_QUALITY_LOAD, _sub(r"(endpoint: \.getPortfolioQuality\(id: portfolioId\).*?)"
+                            r"guard portfolioId == portfolioStore\.activePortfolioId else \{.*?return\s*\}\s*", r"\1")),
      "not found"),
     ("quality-survives-identity", "quality_group_scoped", "vm",
      _W(_IDENTITY, _rm("invalidatePortfolioQuality()")), "identity change"),

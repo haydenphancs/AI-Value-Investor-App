@@ -1,4 +1,4 @@
-"""The iOS weekly-digest decoder replays 13 server answers, EXECUTED (2026-12-10).
+"""The iOS weekly-digest decoder replays 14 server answers, EXECUTED (2026-12-10; two-part 2026-12-12).
 
 The digest card (`frontend/ios/ios/Models/PortfolioDigestModels.swift`) must never fail a decode
 on a malformed or newer answer: a failed decode is a blank card with no log. This file pipes the
@@ -6,7 +6,8 @@ WHOLE models file, plus the ViewModel's pure `static func display(for:appConsent
 out of `PortfolioDigestViewModel.swift`, into `xcrun swift -` with a harness that decodes every
 vector in `tests/data/portfolio_digest_decode_vectors_v1.json` and prints one JSON line per case:
 the decoded status, the card state, the visible sections, every mover row's `changePct` and
-`renderedSign`, and the lenient fields. Python compares each line with the structured `_WANT`
+`renderedSign`, every Snapshot row's decoded `trend`, each visible section's drawn AI label
+(`shownAILabel`, 2026-12-12 review), and the lenient fields. Python compares each line with the structured `_WANT`
 table below.
 
 Pinned decisions:
@@ -14,7 +15,10 @@ Pinned decisions:
     `schemas/portfolio_digest.py`; a Retry would fetch the same value again) — main-session
     decision 2026-12-10; a missing status reads `.unavailable` (Retry);
   * a mover's colour is `rendered_sign(change_pct)`: +6.3 → +1, 0.04 ("0.0%") → 0, −0.05 → −1;
-  * a bad row is dropped, never the section; a wrong-typed field is nil, never the response.
+  * a bad row is dropped, never the section; a wrong-typed field is nil, never the response;
+  * a Snapshot row's `trend` is up / down / same (case-insensitive); null, an unknown word or a
+    wrong type is nil (no colour), never a dropped row;
+  * an outdated FIRST-format body (concentration / events / quality) draws only its movers.
 
 ⚠️ The EXECUTED tests compile Swift: on the owner's Mac they need a build slot (CLAUDE.md
 "Machine safety"). Each has "executed" in its name, so a subagent runs `-k "not executed"`,
@@ -44,9 +48,20 @@ _DISPLAY_OPENER = "static func display(for response: PortfolioDigestResponseDTO,
 # FIRST visible section's drawn rows; `display` uses appConsentVersion 4 unless noted.
 _WANT: Dict[str, Dict[str, Any]] = {
     "ready_full": {
-        "status": "ready", "display": "ready", "visible": ["movers", "events"],
+        "status": "ready", "display": "ready", "visible": ["movers", "snapshots"],
         "rows": [["NVDA", 6.3, 1], ["MSFT", 0.04, 0], ["AAPL", -0.05, -1]],
+        "trends": ["up", "down", "same", None, None, None],
         "holdings_count": 6, "has_instant": True, "digest": True,
+        "ai_labels": ["Insight", "Insight"],
+        # Top Movers (2026-12-13): the section's Insight is Cay AI's summary, drawn as sent.
+        "texts": ["Chip stocks rose on data-center demand while the wider technology group was mixed.",
+                  "The Profitability rating moved up from Soft to Moderate."],
+        "details": ["Rose as demand for data-center chips stayed strong.", None,
+                    "Technology stocks also fell this week."],
+    },
+    "first_format_sections": {
+        "status": "outdated", "display": "outdated", "visible": ["movers"],
+        "stale_reason": "format_changed", "trends": None,
     },
     "unknown_status": {
         "status": "unavailable", "raw_status": "brand_new_status", "display": "hidden",
@@ -55,15 +70,21 @@ _WANT: Dict[str, Dict[str, Any]] = {
     "missing_status": {
         "status": "unavailable", "raw_status": None, "display": "unavailable", "digest": True,
     },
-    "unknown_section_key": {"status": "ready", "display": "ready", "visible": ["movers", "events"]},
+    "unknown_section_key": {"status": "ready", "display": "ready", "visible": ["movers", "snapshots"]},
     "row_missing_value": {
         "status": "ready", "display": "ready",
         "rows": [["NVDA", 6.3, 1], ["MSFT", 0.04, 0], ["AAPL", -0.05, -1]],
+        # An older body with no `ai_label`: its AI text keeps the "Insight" label.
+        "ai_labels": [None, "Insight"],
     },
     "null_change_pct": {"status": "ready", "first_row": ["NVDA", None, 0]},
     "string_change_pct": {"status": "ready", "first_row": ["NVDA", None, 0]},
-    "fractional_generated_at": {"status": "ready", "has_instant": True},
-    "bad_holdings_count": {"status": "ready", "display": "ready", "holdings_count": None},
+    # A null / empty label: the movers (no text) carry none; the AI text keeps its label.
+    "fractional_generated_at": {"status": "ready", "has_instant": True,
+                                "ai_labels": [None, "Insight"]},
+    # A wrong-typed label decodes to nil, never a thrown decode.
+    "bad_holdings_count": {"status": "ready", "display": "ready", "holdings_count": None,
+                           "ai_labels": [None, "Insight"]},
     "digest_wrong_type": {"status": "ready", "digest": False, "display": "unavailable"},
     "disabled": {"status": "disabled", "display": "hidden"},
     "consent_required": {
@@ -142,6 +163,14 @@ for c in cases {
             out["has_instant"] = PortfolioDigestDates.instant(d.generatedAt) != nil
             let rows = d.visibleSections.first?.shownRows ?? []
             out["rows"] = rows.map { [$0.ticker ?? "", opt($0.changePct), $0.renderedSign] as [Any] }
+            out["ai_labels"] = d.visibleSections.map { opt($0.shownAILabel) }
+            out["texts"] = d.visibleSections.map { opt($0.shownText) }
+            out["details"] = rows.map { opt($0.detail) }
+            if let snap = d.visibleSections.first(where: { $0.sectionKey == .snapshots }) {
+                out["trends"] = snap.shownRows.map { opt($0.trend?.rawValue) }
+            } else {
+                out["trends"] = NSNull()
+            }
         }
     } catch {
         out["decoded"] = false
@@ -203,7 +232,7 @@ def _problems(got: Dict[str, Dict[str, Any]]) -> List[str]:
 
 def test_every_vector_has_a_structured_expectation():
     names = [v["name"] for v in _vectors()]
-    assert len(names) == len(set(names)) == 13
+    assert len(names) == len(set(names)) == 14
     assert set(names) == set(_WANT), sorted(set(names) ^ set(_WANT))
 
 
@@ -230,7 +259,9 @@ def test_the_comparator_flags_a_wrong_card_state_and_a_wrong_sign():
     bad["unknown_status"]["display"] = "unavailable"
     bad["ready_full"]["rows"][1][2] = 1
     bad["missing_status"]["decoded"] = False
+    bad["ready_full"]["trends"][4] = "same"          # an unknown word must read nil
     found = _problems(bad)
+    assert any(p.startswith("ready_full.trends") for p in found)
     assert any(p.startswith("unknown_status.display") for p in found)
     assert any(p.startswith("ready_full.rows") for p in found)
     assert any(p.startswith("missing_status: the decode THREW") for p in found)

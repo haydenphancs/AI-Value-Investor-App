@@ -781,6 +781,21 @@ final class PortfolioStore: ObservableObject {
         }
     }
 
+    /// Waits until every write queued for `portfolioId` (membership and holdings) has finished,
+    /// so a read sent afterwards sees what the user did — never the rows a queued PUT is about
+    /// to replace (the Snapshots card asks on its own when a removal changes the holdings, and
+    /// its GET could overtake the DELETE still queued). Returns at once when nothing is queued
+    /// or the session ended; each tail is awaited once, like `settledOutcome`.
+    func waitForQueuedWrites(in portfolioId: String) async {
+        let epoch = identityEpoch
+        var lastAwaited: Task<Void, Never>?
+        while epoch == identityEpoch, writeSequencer.hasPending(portfolioId),
+              let tail = writeTails[portfolioId], tail != lastAwaited {
+            lastAwaited = tail
+            await tail.value
+        }
+    }
+
     /// A superseded write's real outcome: once every write queued for the group has finished,
     /// the confirmed list either holds this edit (success — the list is returned) or not (the
     /// write's own error is thrown). nil when the session ended or the group is gone.

@@ -1678,6 +1678,49 @@ session end) still say v2, so the kept number paints and then jumps to the live 
 that live answer on, no kept v2 number paints and the offline estimate starts on v1. No new table,
 migration or error code.
 
+**Portfolio Insights: the card shape and the portfolio Snapshots radar (2026-12-11).**
+The Diversification card is back to 1.04's shape (iOS only, no backend change): the score block,
+the Sector / Size donut (only the Size tab's "not scored" line under it) and the two point bars,
+with no reason lines. The detail the server still sends (each bar's reason line, `concentration`,
+the look-through summary and the donut's slice notes) is drawn in the "How this score works" sheet
+(`DiversificationMethodologySheet(score:)`), above the fixed method paragraphs; the sheet reads the
+card's live score and keeps no copy. A v1 answer draws the same shape with no sheet link. The
+sheet lists the top sector's industries one per line (at most five, then "+N more"; owner
+2026-12-12). The section no longer shows the 7-day upcoming-earnings card (owner 2026-12-12: "we
+already have Alerts tab"): Tracking › Alerts › Upcoming lists them. The weekly Cay AI summary
+(switched off, `PORTFOLIO_DIGEST_ENABLED`) keeps its own "Earnings in the next 7 days" section.
+
+`GET /portfolios/{id}/insights/quality` now also sends `axes` and `radar_rated_value_pct` (both
+optional; `dimensions` byte for byte as before) for the portfolio Snapshots card that replaced the
+"Quality mix" bars: the stock screen's five Snapshot ratings (`RADAR_AXES`: Profitability, Growth,
+Price, Financial Health, Insiders & Ownership) over the same considered holdings.
+- **One job set.** The five axes are rated in the existing fan-out (top 10 holdings by value,
+  stocks only, cache peeks first, 3 builds at once, orphan cap 6, the 20 s budget): up to 50 jobs,
+  so a cold portfolio says "still loading · Refresh" more often while its builds fill the shared
+  24 h snapshot caches. A never-seen stock costs about 40 FMP calls over the five axes (ownership
+  about 13), shared with every stock screen.
+- **Math.** Per axis, `score` is the value-weighted mean of the RATED holdings' 1-5 ratings
+  (pending and unrated left out of both sums), 2 dp; `level` rounds the unrounded mean half UP
+  (never Python's `round`); nothing rated is `level` 0 and `score` null. `rated_value_pct` is the
+  rated share of the considered value; each axis lists every considered holding with its rating.
+- **What counts as a rating.** Growth's "no values" sentinel, a Price card that judged fewer than
+  two multiples (`judged_multiple_count`, read from the cached card with no payload bump) or whose
+  build is degraded, and an Insiders & Ownership card with any non-clean status (an insider-fetch
+  outage scores neutral on the card) are unrated on the radar, though the stock screen shows them.
+- **Isolation.** Price reads `get_price_snapshot_with_status` (rating only), never
+  `get_valuation_snapshot*`, which attach the Pro/Max Caydex estimate. The two new peeks are cache
+  only (ownership on its strict key). `QUALITY_DIMENSIONS` stays the three AI-facing bands: the
+  digest and portfolio chat (§9c.1) never read a portfolio Price or Insiders band.
+- **Loading (2026-12-12).** The card is open by default and asks ONCE when it appears with
+  nothing asked yet, and again when the group or its holdings change under it (its phase falls
+  back to idle). A failed or incomplete answer waits for Retry, Refresh or pull-to-refresh, so a
+  failing server is never asked in a loop. Every load first waits for the group's queued writes
+  (`PortfolioStore.waitForQueuedWrites`): a removal shows at once, and a GET sent ahead of its
+  PUT would rate the removed holding under the new holdings' signature. A holdings save keeps a
+  load the card already started for the saved holdings. Its subtitle says "All your stocks'"
+  only for a complete, rated answer that read every holding while the Diversification answer
+  left no ticker "Not counted"; a capped answer names the N largest holdings it read.
+
 **iOS: the on-disk account snapshots. Home's came first (2026-10-01).**
 `Core/Repositories/HomeDashboardSnapshotStore.swift` keeps the last good `GET /home/dashboard`
 response of the signed-in account, so a cold launch paints it at once. (TestFlight 1.0 (9),
@@ -6258,7 +6301,8 @@ for the weekly summary, each holding's weekly move. Dollar amounts, share counts
 name and any other text from the phone never do, and a portfolio chat runs no tools and no web
 search. `ADVICE_BOUNDARY` stays byte-identical: the portfolio prompts add
 `PORTFOLIO_DESCRIPTIVE_BOUNDARY`; a deterministic validator (`portfolio_ai_compliance`, with a
-must-reject and must-pass corpus) gates every weekly summary (one re-ask, then no summary), which
+must-reject and must-pass corpus) gates every line Cay AI writes in a weekly summary (one re-ask,
+then that line is not shown; §9c.1c adds its own checks for the Top Movers lines), which
 also carries a code-owned "not a recommendation" line; and, because a streamed chat answer cannot
 be rewritten, a portfolio chat relies on that boundary, the standard legal disclaimer on every
 answer and a log-only scan. The mechanics are §9c.1a (the compliance core), §9c.1b (the chat) and
@@ -6355,7 +6399,8 @@ before either switch goes on.
   (`CHAT_PORTFOLIO_ADVICE_SCAN`: a streamed answer cannot be rewritten), so the legal pages,
   Support, Disclaimers and the consent sheet say a portfolio chat is INSTRUCTED to describe and not
   to recommend, and that AI output can be wrong; the flat "never recommends" stays only on the
-  weekly digest, whose text is checked before it is shown (§9c.1c). Pinned by
+  weekly digest, whose every line is code's own or, for its Top Movers (2026-12-13), a line Cay AI
+  wrote that code's checks passed before it is shown (§9c.1c). Pinned by
   `tests/test_legal_pages.py`.
 
 ### 9c.1c The weekly portfolio digest (2026-12-10, migration 219, switched off)
@@ -6374,31 +6419,295 @@ content outcome is a 200 whose `status` string says what happened: `ready`,
 
 - **The week** is the last completed Mon–Fri week in ET, flipping Saturday 00:00 ET, with
   session anchors from `app/utils/market_hours.py` (a holiday Friday ends on Thursday).
-- **The facts** are deterministic (`services/portfolio_digest_facts.py`): the insights answer;
-  each holding's weekly move from FMP end-of-day bars that sit EXACTLY on both anchor sessions
-  (else "No weekly figure"), or CoinGecko daily closes for crypto, labelled so; the earnings days
-  of the next 7 days from the shared per-day calendar; and the Caydex quality ratings already
-  computed, by cache peek only (never computed → "Not rated"). A read that FAILED is "Not known",
-  never "No weekly figure", "none listed" or "Not rated", and a digest built on one is cached
-  briefly. No cause lines in v1 (no move cards, no "No news yet"), no whole-portfolio % change, no
-  push. Dollar amounts, share counts, the portfolio's name and text from the phone are never sent.
+- **Two parts only** (owner 2026-12-12, "only keep those two"; the first format's concentration,
+  earnings-calendar and quality-band sections and its free headline are gone): `movers` — "Top
+  Movers" (2026-12-13): this week's largest moves and why, under an Insight that sums them up —
+  and `snapshots` — the five Snapshot points against the last summary, with an AI Insight. The
+  headline is "" (the app hides an empty one).
+- **The moves** are deterministic (`services/portfolio_digest_facts.py`): each holding's weekly
+  move from FMP end-of-day bars that sit EXACTLY on both anchor sessions (else "No weekly
+  figure"), or CoinGecko daily closes for crypto, read by the coin's base symbol
+  (`crypto_base_symbol`: ETHUSD → ETH) and labelled so; the 5 largest absolute moves are shown.
+  **Why each moved** ("Updates card, then news"): the holding's current Updates MOVE card when
+  `card_reason` accepts it (kind company or market, the same direction as the rendered move,
+  generated inside the move's window — equities 16:00 ET of the "from" close to the last close,
+  coins their UTC days — never a web-fed card, a headline of at most 200 characters, never cut);
+  else that week's headlines from ONE dated FMP page (`stock_news` / `crypto_news` with
+  `from`/`to` = the window's ET dates, rows of another symbol dropped), at most 6 per mover,
+  newest copy of a repeat kept — the headlines that report a move the SAME way as the mover's
+  first (`reports_move`: the cause is usually stated beside the move), the rest SPREAD over the
+  week's days (each day's newest first, so a Monday cause is not crowded out by Friday's
+  commentary). Since 2026-12-13 these are SOURCES, never shown: the card ("U1": its headline and
+  up to 4 bullets, `card_points`) or the articles ("A1"…: headline and a snippet of at most 400
+  characters, `snippet`), from which Cay AI WRITES the reason (below). The row's line is that
+  written reason, else code's sector line, else "No news found that explains this move.", else
+  none (`ShownMover.detail`). Card cause, its bullets and each headline pass
+  `headline_refused` first: a law firm's solicitation (`_AD_RE`; "LLP", "law firm" and "lost
+  money" only beside an ad's own words), a question or advice (`_ASKS_RE`), a list of stocks that
+  states no caused move (`_LIST_RE` unless `_CAUSED_MOVE_RE`: "Top AI stocks slide after …" is a
+  cause), a call on a stock — a rating changed, kept, started or named, a quant rank, "Strong /
+  Screaming Buy", "Says Buy", "time / reasons to sell", a price target or a price to be reached,
+  a cheap / dear verdict, a first-person trade, a pundit's "bullish / bearish on", a labelled
+  "Prediction:", a beat-the-market forecast, a publisher's "(Rating Upgrade)", "has gone too
+  far" / "overdone", an analyst's "sees N% upside / gains" (never a company's own "sees 3% drop
+  in revenue": a forecast is a cause), a valuation word, a price prediction, a
+  trading verb opening a clause (`_STOCK_CALL_RE`) — or the advice scan's directive / valuation /
+  forecast rules is never a reason. "No news found" is said only when nothing that may be the
+  cause was left unsaid: the read reached the window's start, no refused in-window headline
+  reports an EVENT — an analyst action or a price move (`news_withheld`, `_EVENT_RE`; an ad or an
+  opinion such as "Is Apple a buy now?" does not count) — every usable in-window headline was
+  offered (`news_left_out`: more than 6, or one too long to quote whole), and the holding's own
+  move card was not held back for its wording (`card_withheld`); otherwise the row shows NO line.
+  A flat 0.0% week has nothing to explain (no
+  line, no read, no source). No headline, outlet name or date is shown (owner 2026-12-13: "no
+  need to show sources … no need to show date or time"). The Updates cards are read STRICTLY (`get_cards(strict=True)` raises
+  `InsightCardsUnavailable` on a failed read instead of answering "no card"), so a failed read
+  keeps the digest 1 h, never a week of news picks where a card should have stood.
+- **The Snapshot points** ("All 5, fixed wording"): the portfolio Snapshots radar
+  (`portfolio_insights_service.compute_quality_for_portfolio`, value-weighted over the top 10
+  holdings; its `unread_out` names the builds that FAILED, which the radar itself reads as "not
+  rated", and the builds that answered DEGRADED — a status that is unknown or carries any mark
+  but the company states "no_values" and "health_check:no_metrics" (`_STABLE_STATUS_MARKS`, equal to
+  the report collector's `_SNAPSHOT_COMPANY_STATE_REASONS`; `_status_marked` → `_DegradedRead`) —
+  whose number the card and chat still
+  show but the digest never compares) is compared with
+  the points saved in this portfolio's latest summary of an EARLIER week (`facts.snapshots` in
+  its cache row, an expired row included: "Your last summary"). A point is compared only when it
+  was fully read both times; the trend is the LEVEL's (High / Solid / Moderate / Soft / Low, the
+  stock screen's names), never the unrounded score's. Rows read "Soft → Moderate · Up", "No
+  change", the level alone on a first summary, "Not rated · Was X", "Not known yet" (still
+  loading or unread: never compared, cached briefly) or "Not compared just now" (the last summary
+  could not be read: never told as a first summary) or "No earlier rating to compare" (earlier
+  summaries exist but kept no points: never told as a first summary either). Price and Insiders & Ownership reach the
+  digest ONLY through these code-written rows and sentences; portfolio chat still reads only the
+  three `QUALITY_DIMENSIONS`.
+- **The AI Insight** ("Code writes, AI picks"): `services/portfolio_digest_sentences.py` writes
+  every sentence from the same comparison — each moved point ("The Profitability rating moved up
+  from Soft to Moderate."), the points that stayed, at most two drivers per moved point (a
+  holding's own rating move, one added, one no longer held, one that now counts or no longer
+  counts, or the LARGEST weight shift only when nothing else explains it; only drivers pushing the
+  SAME way), one fixed meaning per point and direction (the ten lines counsel reads; Price adds
+  "not a fair-value estimate"), and the first-summary / no-points / unknown / unread lines. The
+  first-summary, no-points and not-compared lines always lead the insight (`with_required`,
+  still at most 3), and code's own choice leads with a point that MOVED. Each passes the advice scan
+  (`portfolio_ai_compliance.scan_digest_fields`) or is dropped and logged `SENTENCE_REFUSED`. For
+  this insight the model returns ids only (1–3 sentence ids), validated against what was offered,
+  so Price and Insiders & Ownership never reach the card in model words. The claim checker of the
+  first format (`portfolio_digest_claims`, a word scan over free English that seven review rounds
+  never made converge) is gone; the Top Movers lines are short, one-subject and checked by
+  `portfolio_digest_writing` instead (below).
+- **Top Movers: Cay AI writes, code checks** (owner 2026-12-13: "Cay AI writes it", "Summary and
+  rows"; it reverses "Code writes, AI picks" for the movers only). The model writes each
+  mover's reason (one sentence of at most 160 characters, starting with the move: "Fell as …")
+  from the ONE source it names, and a summary (two or three sentences, four at most, at most 500 characters; owner 2026-12-13 "we can have 2-3 sentences or even 4 if need"; one stays allowed for a week where one thing happened) of the week's
+  moves, a sector or the broad market included. `services/portfolio_digest_writing.py` refuses a
+  line (`check_reason` / `check_summary`, codes `written:<code>`) for: its shape (empty, too long,
+  too many sentences, "?" or "!", a line break); a blame or dramatic word or a person made the
+  cause (`_TONE_RE`: "Blame Musk", culprit, responsible, tanked, soared, crash, fled, spooked,
+  "struck gold" …; a tone word in a LITERAL frame its own sources use passes, as does one inside
+  the mover's own company name: insurers' "catastrophe losses", a jet "crash", a fire that
+  "destroyed" a plant, "bleeding" in a trial, an army's "tanks", "Rocket Lab" for RKLB, the
+  mover's own ticker as written — the price frame, "shares crashed", "the crash in its shares", stays refused; a NAME as the cause,
+  `_blames_a_name`: a PERSON (a title before the name, or a surname its sources write after a
+  first name: "SEC Chair Gensler", "Elon Reeve Musk") who harms the stock "as Musk sank the
+  shares" or set off the selling "Musk triggered worries", any name "behind the drop", "because
+  of Musk." — a place, storm or company before a harm or cause verb is no blame: "China hurt
+  chip stocks", "Hurricane Milton hit insurance stocks", "Oracle sparked fears"); the move restated as its own cause (`_PRICE_ACTION_RE`: a level, milestone or round
+  number crossed, intraday, a streak, gains erased, "still up this year", "remains up sharply
+  this year" — live 2026-12-13, "Fell as intraday losses crossed below the milestone level.";
+  `_HIGH_LOW_RE`: a new, fresh, record or "weakest since" high or low, or "bottomed out", unless
+  its clause names another subject: "gold prices hit a record high" passes); the company's long record given as the
+  week's cause (`_HISTORY_RE`, "decades of losses", "historical losses", "long-standing", "never
+  turned a profit"); in the summary, the whole portfolio's move or its effect on the portfolio
+  (`_PORTFOLIO_TOTAL_RE` / `_PORTFOLIO_EFFECT_RE` / `_PORTFOLIO_STATE_RE`, "The portfolio fell as
+  …", "dragging down the whole portfolio", "finished in the red", "a down week overall": the model
+  is never given the total, and five falling movers do not make a falling portfolio; "chip stocks
+  in the portfolio" passes); a day, month, weekday abbreviation ("on Thu") or time of day
+  ("overnight", "after-hours", "at the open", "late in the week", "midweek", "into the close"); a
+  news outlet or "according to" (a fixed list; a credit-only name such as "Dow Jones" only as the
+  one who reported, so "the Dow Jones index" passes; every offered article's outlet unless the
+  line's own sources name it — but never as the one who reported: "Acme Wire reported …" is
+  refused whatever the sources say; the mover's own names are never an outlet: "Morningstar
+  reported higher fees" for MORN passes); ratings, the Snapshot, insiders, an executive's share
+  trade in any words ("increased his stake", "picked up more stock"), an analyst's call, price
+  target or favourite pick ("turned positive on the stock", "reiterated its buy"; "reiterated its
+  full-year outlook" passes), or a valuation word (cheap, lofty, frothy, multiples); a forecast or
+  reassurance (`_OUTLOOK_RE`: "likely to continue", "more pressure ahead", "the story is intact",
+  "a buying opportunity", "an opportunity after the pullback", "overdone", "momentum building",
+  "not over yet"; "the go-ahead", "pressed ahead", "cited tariff headwinds" and "began to pay off"
+  pass); a comparison with the market, peers or other holdings (`_RELATIVE_RE`: underperformed,
+  lagged, "worst performers", "more than the market"; "revenue trailed forecasts" passes); a
+  multiple (`_FIGURE_RE`: doubled, tenfold, twice); an EVENT its source does not report
+  (`_EVENT_FAMILIES`, 21 families — resignation, probe, lawsuit, recall, layoffs, a deal, a share
+  sale, guidance raised or cut, a beat or a miss … — each with the words its source must carry;
+  grounding counts words, so "resigned" used to pass on a source about a weak quarter); the advice
+  scan in digest mode (digits, %, number words, directive, valuation, benchmark, second person …;
+  `MOVE_CAUSE` is the point here, and an identity-rule name such as "OpenAI" passes only when its
+  sources name it; the scan reports one match per rule, so a match excused as the company's own
+  week — "added more stores" (never with a position word on the way: "added more shares of …"),
+  "its first profit" the sources state, a sourced "said the deal would boost earnings" — is
+  blanked and its rule scanned again: "the first of two plants" and "added more stores and added
+  more shares" are refused, and a text the scan's normaliser would change again gets no
+  exemption); a reason whose first move word is the other way; any named holding or group
+  that moves against the week's figure (`_direction_problems` over `DigestFacts.directions`):
+  names joined by list words are one list, and a list takes the first move word after it up to
+  the next name in its clause, else the move word bound right before it ("pulling down CRWV, INTC
+  and CRM" is refused when CRM rose; "Rate worries weighed on CRWV, INTC and ORCL" passes); a
+  business verb (boosted, lifted, hurt) is a move only with a stock as its object or a checked
+  name right after it ("boosted spending on AI chips" is no move); a group under
+  `SECTOR_CONTEXT_MIN_PCT` is flat: it may not be said to move, a moving group may not be called
+  flat, and a flat market beside a moving group passes; a holding named by its company or coin
+  name is checked like its ticker (`holding_aliases`: the holding's own `company_name` without
+  its legal suffix, "Oracle Corporation" → "Oracle", plus a distinctive first word, "Exxon";
+  a coin's names, "Ether"; never a held ticker or a group's name; a name two movers claim is kept
+  only when they moved the same way, GOOG and GOOGL; round 3 of the review: names guessed from
+  headlines had made "Supply", "Nevada" and "OpenAI" holdings' names), and an echo reads the move
+  before it ("Chip stocks fell, and CRM followed suit" says CRM fell; "…, and CRM did the
+  opposite" that it rose), as a clause or sentence opening on "its shares" / "it" reads the
+  nearest name before it — both reach back to the sentence before when their own has none
+  ("Tech stocks fell. CRM did too.", "CRM rose. But its shares fell."); a clause holding a name
+  is that name's ("…, but it was CRM that rose"); a
+  held ticker that is a common word (`_ACRONYM_TICKERS`: AI, IT, US …) counts only as a subject
+  ("AI fell", "AI shares"), never in "AI chip demand"; a group with no figure must be named by
+  the sources in a reason and is always refused in the summary (the model is given only the
+  groups with one); and
+  grounding (`news_insight_service.ungrounded_flags`: names and fact words must stand in its OWN
+  source, or be the mover's ticker, its sector group's name when that group moved the SAME way, a
+  held ticker its own source names, or a move verb; the summary may name only the holdings and
+  groups with a figure this week; wording coverage 0.5 for a reason, 0.4 for the summary against
+  every source and the context lines). Snippets reach the model without their wire credit,
+  dateline ("NEW YORK, Dec. 9, 2025 /PRNewswire/ --", "(GLOBE NEWSWIRE) --"), byline or reporting
+  note, and without any sentence a headline could not carry or that asks a question
+  (`portfolio_digest_facts.snippet`, memoised per article); a dropped sentence that reported an
+  event ("Morgan Stanley downgraded …") makes the row's news "cut", so it never says "No news
+  found" (`news_withheld`). The facts are built off the event loop (`asyncio.to_thread`). A
+  refused line is re-asked once with code's own hints (never the model's words, `repair_text`;
+  an unknown code gets a general hint, never none); the re-ask need only rewrite the refused
+  lines (a line the first answer settled is kept and never replaced; a structural mistake in one
+  part of the first answer keeps the other movers' lines that passed). Refused on BOTH attempts,
+  it is DROPPED (`WRITTEN_REFUSED`, never `PICK_FALLBACK`), never degraded, kept for the week,
+  and the row falls to code's sector line or no line ("" from a re-ask after a refusal is no
+  "No news found"). A line refused only by the re-ask, or one the re-ask left out, returned
+  unreadable or never got to rewrite (it failed or had no time), is left out too, but the digest
+  is partial, kept 1 h (`REASK_UNFINISHED`, logged whether the re-ask returned, failed or was
+  skipped). A stated `effect` against the move still drops the line
+  (`REASON_DIRECTION_CLASH`). These checks are word lists, a word-grounding count and a
+  direction reading: a cause or a call worded another way can still pass, so human review (the
+  owner's lawyer item, OWNER_TASKS item 6) is still the gate. Every alternative, at every depth,
+  of every pattern those checks use (`_*_RE`, `_GROUP_PATTERNS`, `_GROUP_SOURCE`,
+  `_EVENT_FAMILIES`) has a FIXED case whose verdict changes when that alternative alone is
+  removed (`tests/data/portfolio_digest_writing_cases_v1.json`, replayed in memory by
+  `tests/test_portfolio_digest_writing.py`; regenerated offline by
+  `tests/_digest_writing_guard.py --write` after a pattern changes, and a pattern edited without
+  it fails the build). The guard proves each word list is used, not that it is complete. The
+  code around the patterns had a one-off sweep (2026-12-13): every condition of the writing,
+  facts and service functions set True and False, every `and` / `or` operand dropped and every
+  comparison flipped at its boundary, in memory, against the digest test files, each run under a
+  time limit set from a timed normal run. A survivor was then replayed on every call the suite
+  makes, and on one-value variants of those inputs (None, empty, a wrong type, a boundary, a
+  repeated or extra row); each one that answered differently got a test, and each test was
+  checked to fail on its mutant. What is left changes only a log line or an exception's type,
+  sits behind a check that already ran (a weight outside 0..100 is refused when read, spans
+  that never touch, a set's sorted cuts), or was told apart by no input tried. The older service
+  code (shutdown, the in-memory caches, the background-task bookkeeping) got the same pass the
+  same day: of its 150 survivors, 68 got tests (each checked to fail on its mutant); the other
+  82 change only a log line or are equivalent (an expired entry purged early, a flag read only
+  when its value is missing, a mover that is never offered flat).
+- **The grounding judge** (owner 2026-12-13: "yes. i think we should"; "Same model, Flash-Lite
+  (Recommended)"; `portfolio_digest_judge.py`). The word checks above cannot prove meaning: an
+  event the source does not report, told in words the source happens to share; a cause or a
+  link the source never draws. After them, ONE more model call (`_call_judge`:
+  `PORTFOLIO_DIGEST_JUDGE_MODEL`, default gemini-3.5-flash-lite, temperature 0, no thinking,
+  never cached, usage tag `portfolio_digest_judge`, `neutral_system_instruction`) reads every
+  line that would be shown, inside a per-call nonce fence: each written reason beside ITS OWN
+  sources (headline + snippet, or the Updates card) and what it is about (ticker, names and the
+  week's direction — a price fact its evidence need not state); the summary beside every mover's
+  sources, each labelled with its holding ("NVDA (NVIDIA): …", so a cause cannot move from one
+  holding to another), the context lines and code-written price facts ("NVDA fell this week.",
+  "Technology stocks fell this week."; no number). A reason on a row with code's sector line is
+  judged with that line too (code lets a reason name its same-direction group). It answers supported or not per line, by a rubric like the
+  news card's (§9b.10a): every fact stated in its evidence or following directly from it; the
+  move "as / after / on" its source's event is the line's purpose; any other cause, link, event,
+  view or reaction is refused; "When unsure, answer not supported". The verdict is strict
+  (`parse_verdicts`: every line's id exactly once with a real boolean, else no verdict). A
+  REFUSED line is a verdict about the week (`JUDGE_REFUSED`, ids and tickers only): the reason
+  falls to code's sector line or no line (never "No news found"), a refused summary is not
+  shown, and the digest is kept for the week. It FAILS CLOSED: an error, a timeout, less than
+  `LLM_MIN_SECONDS` left or no readable verdict shows NO written line, and the digest is
+  partial, kept 1 h; a tap after that hour builds it again, using one of the week's attempts
+  (`JUDGE_UNAVAILABLE`). The writer leaves the judge its time (`_judge_reserve`: `LLM_MIN_SECONDS`
+  plus `JUDGE_MARGIN_SECONDS`, 1 s, so a re-ask cut off at its own timeout still leaves the judge
+  its minimum): a digest starts only with one writer call and that hold left; a writer call starts
+  only if the hold is still left after its minimum; the RE-ASK is cut off at the hold, while the
+  FIRST call may run into it (cutting it short lost the whole digest; an answer that comes back
+  late only leaves the judge no time, and the judge fails closed). The facts' deadline leaves the
+  writer's two calls and the hold. No repair call: at most one extra call per digest (measured on the 2026-12-13 dry run: 3,400–4,500 tokens in, ~50
+  out, ≈ $0.0013 at Flash-Lite's $0.30 / $2.50 per 1M tokens; the writer ≈ $0.002 a call, both
+  summaries that day needed its re-ask). A one-call probe the same day, real evidence with lines
+  planted against it, refused all 8 unsupported lines (an event no source reports, a
+  contradiction, source words told as another event, a link, a wrong actor, a feeling, an added
+  detail, an unsourced cause in the summary) and kept the 3 supported ones. A second one-call probe after the review fixes (`JUDGE_VERSION` 2, labelled summary evidence) got 13/13: the same 10 reason lines, a reason "along with technology stocks" beside code's sector line kept, one "along with energy stocks" (no such group in its evidence) refused, and a summary giving ORCL's news as CRWV's cause refused (≈ $0.0019; 3,797 tokens in, 288 out). A second dry run on `JUDGE_VERSION` 2 (both test weeks, nothing saved; 4 writer + 2 judge calls, ≈ $0.012) passed all 7 written lines, each checked by hand against its sources: both summaries, on the labelled evidence, and two reasons judged beside code's sector line. Nothing written (no source, no summary input),
+  no call. `PORTFOLIO_DIGEST_JUDGE_ENABLED` (True) is the rollback switch (off = the word checks
+  alone; read once per build; a digest built while it is off is saved as `.j0`,
+  `UNJUDGED_DIGEST_VERSION`, served only while the switch stays off, so it is never served as
+  judged); `DIGEST_VERSION` carries `.j<JUDGE_VERSION>`, so a summary saved before the judge
+  reads "outdated". A model reading a model is not proof either: human review stays the gate.
+- **Sector context** ("Summary and rows"): `_read_context` reads SPY, each shown mover's sector
+  fund (`SECTOR_FUNDS`, pinned equal to `FMPClient._SECTOR_ETFS`) and Bitcoin when another coin is
+  shown, through the same memoised `_weekly_move` (one read per symbol per week for every user),
+  beside the reasons under the facts budget. The model gets each group's {name, direction,
+  weekly change; "flat" under `SECTOR_CONTEXT_MIN_PCT`, written "moved little"} and every
+  checked holding with a weekly figure as {ticker, sector, direction} (up to `MOVES_MAX_SYMBOLS`,
+  not only the five shown). A context proxy that is itself a holding (BTCUSD held beside another
+  coin, a held sector fund) takes the holding's shown direction, and a held proxy the context did
+  not read is still checked ("Bitcoin slipped" over a green BTCUSD row is refused); a row with no written
+  reason gets code's line ("Technology stocks also fell this week."; a coin "Bitcoin also …",
+  never for Bitcoin itself or a fund that is its own proxy) when that group moved the SAME way by
+  at least `SECTOR_CONTEXT_MIN_PCT` (1.0%). Any failed context read drops ALL context (no group
+  in the prompt, no sector line) and keeps the digest 1 h.
+- **The AI labels are the server's** (`DigestSectionResponse.ai_label`): owner 2026-12-13, "the
+  spark icon and "Insight" only … for both": `AI_LABEL` "Insight" on the movers when the summary
+  or a written reason is SHOWN (`ShownMover.reason_is_ai`, decided in `_assemble`), and on the
+  snapshots when the insight has text; code-only lines (the sector line, "No news found…") and a
+  reasons fallback carry none. The app draws the server's label beside the spark icon
+  (`AIInsightLabel`) and falls back to "Insight" over an older body's text. The insight's
+  sentences are offered only while the Snapshots section has rows to show (`section_has_data`):
+  an empty or unread section costs no model call.
 - **The model** (`PORTFOLIO_DIGEST_MODEL`, `cache=False`, usage tag `portfolio_digest`, thinking
-  off) writes only a headline and number-free text for four sections (concentration, movers,
-  events, quality). Code renders every figure into rows and adds the code-owned disclaimer. The
-  text must pass `portfolio_ai_compliance.scan_digest_fields` (the advice rules, §9c.1a),
-  `portfolio_digest_claims.check_claims` (every direction, rank word, rating band, weekday and
-  timing must agree with the rows; quantifier, comparison and size words are refused; so are a
-  movement word other than rose / fell / unchanged, a ticker in the movers text with no direction
-  of its own (including one tacked on after an earlier direction with no link: "BTCUSD rose, and
-  AAPL struggled"), a rank word bound to nothing, and "concentrated in / leans toward X" when X is
-  not listed first) and word caps. One re-ask carries the repair hints; then `degraded`: not cached, but counted. At most two
-  model calls per counted attempt.
+  off; its system instruction carries `PORTFOLIO_DIGEST_VOICE`: ids for the Snapshot, the writing
+  rules for the movers; the task says a report that only a person or a fund bought or sold shares
+  is not a cause) gets the sentences, the movers' sources and the market context inside a nonce
+  fence and answers `{"summary": "…", "insight": ["S1", "S3"], "reasons": [{"mover": "M1",
+  "source": "A2", "effect": "up", "reason": "Rose as …"}]}` (`PROMPT_VERSION` 14; the task says
+  to name holdings by ticker only and only the context's groups, and never the whole portfolio's
+  move or state) — `effect` is
+  the way that source's news pushes the price; code drops a line whose effect is not the move's
+  own direction (no line, `REASON_DIRECTION_CLASH`, never a re-ask), and re-asks a missing or
+  unknown one (`bad_effect`); `source` "" (and no reason) says nothing offered explains the move;
+  an empty insight is complete when a required line (the first summary, …) exists (no enum,
+  maxItems or maxLength in the schema). Each part, and each mover's line, keeps its first
+  accepted value across attempts; one re-ask carries the repair lines (they never echo the
+  answer); then a structurally refused part falls to code's own choice (`default_pick`, logged
+  `PICK_FALLBACK`: no summary, no written reason). A failed or timed-out FIRST call is `degraded`:
+  not cached, but counted — unless the summary was all there was to write (no mover source, no
+  Snapshot choice), when it is `ready` with no summary, kept 1 h. A re-ask that fails, times out,
+  has no time left or comes back unreadable keeps the first answer's accepted parts and code's
+  choice for the rest, kept 1 h (it used to lose the whole digest). No model call at all when there is nothing to write from
+  (`has_summary_input`: a shown mover and a source or a context figure) and nothing to choose (a
+  first summary, nothing changed). At most three model calls per counted attempt (the answer,
+  one re-ask, the grounding judge). Dollar
+  amounts, share counts, the portfolio's name and text from the phone are never sent.
 - **The cache** has two tiers: memory 5 min, then the portfolio_digest_cache table, keyed by
   (portfolio, ISO week, sha256 of the ENTERED rows: ticker, shares and amount to the cent, plus
   their count; never price-derived), with the digest version (another version reads `outdated`).
-  A row outlives its week (about 35 days) so `GET` can show the last digest as outdated; a digest
-  built while any read failed, or while a looked-through fund's read was pending or failed
-  (`portfolio_lookthrough.is_transient_reason`), is kept 1 h only. Every cached body is served
+  A row outlives its week (about 35 days) so `GET` can show the last digest as outdated, and it
+  keeps the week's five points (`facts.snapshots`) for the next summary to compare against; a
+  digest built while any read failed — a weekly close, a news read, the Updates cards, a market
+  context read, the radar,
+  a point still loading, unread or degraded, the last summary — or whose reasons pick fell back to
+  code's choice is kept 1 h only. With no move, no point and no sentence to show, the attempt is
+  `degraded` with no model call (rows with no sentence, such as every point "No earlier rating to
+  compare", still make a digest). Every cached body is served
   with the CURRENT code-owned disclaimer, never the one stored with it. One generation per key: a detached task held by a
   strong reference that later callers join; a caller out of time answers `generating` while the
   task fills the cache, and shutdown cancels the leaders (`shutdown_digest_generations`).
@@ -6409,7 +6718,10 @@ content outcome is a 200 whose `status` string says what happened: `ready`,
   the account. A ledger error fails CLOSED (`unavailable`); a degraded attempt counts; an attempt
   stopped before any model call is void and does not.
 - **The deadline** is one overall `PORTFOLIO_DIGEST_DEADLINE_SECONDS` (50 s): the facts get at
-  most 20 s, and each model call only the time left.
+  most 30 s (the radar is cut just before; the Updates cards 4 s, each news read 6 s, the last
+  summary 4 s) and end in time for the writer's two calls and the judge's hold; the first writer
+  call gets the time left, the re-ask the time left minus the judge's hold, and the judge the
+  rest.
 - **The Plans row** (`plan_features.KEY_PORTFOLIO_DIGEST`, Pro and Max) says the digest is made
   on request, up to `PORTFOLIO_DIGEST_MAX_PER_USER_WEEK` a week per account (the number passed in
   by `get_plan_catalog`; the app's bundled copy states no number), and is emitted only while
@@ -10638,6 +10950,19 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-10 | Moat card market row audit (§7.3, "Coverage is one NAICS argument per industry"; owner: "Yes, start them"): Software - Services, Marine Shipping and Renewable Utilities unmapped (their stored rows hidden at read until the dossier refresh), REIT - Office measured only by owner exception, Regulated Water under "US private water revenue". Shown industries 85 → 82; tiers BLS 55 / CMS 2 / GDP 11 / measured-only 16. |
 | 2026-12-10 | Ask Cay AI answers first (§9b.11a): the ANSWER FIRST rule + recap (labelled estimates from Caydex data and a named method or study; the missing input after the answer; no remembered company figures; never on a deep dive), every changed prompt text twinned behind `CHAT_ANSWER_FIRST_ENABLED` (byte-identical rollback, golden-pinned) and the issuer % behind `CHAT_ISSUER_ESTIMATES_ENABLED`; the automatic web search on any gap (caps unchanged; bond yields, credit spreads and CDS refused as market data); a synthesis keeps its one search on the lead lens; a cash runway and an Altman Z reading in the financials tool from the cached bundle; `status` live-step frames; counts-only `CHAT_ANSWER_SHAPE` / `AUTO_WEB_GATE` / `AUTO_WEB_UNUSED` lines | JOBY report chat, "What is the % chance it will go bankrupt?" → "Caydex's data does not provide…". The owner, 2026-12-10: "i lean to the option 1 … it's up to you to decide how to improve Cay Ai", "No memory figures (Recommended)", "Any gap, keep caps (Recommended)", "Live steps in thinking card (Recommended)" | Per-question rules (thousands of questions); remembered company figures with a hedge; lifting the web caps; a bare "forecast" ban on chips (blocked every "how likely" chip); dropping the search on a synthesis (the lens that needs it loses it); a quarterly balance sheet for a current runway (+1 FMP call per bundle miss — left to the owner); changing the deep dive (cached and shared) |
 | 2026-12-10 | Portfolio batch 2. The diversification score measures BREADTH on a fixed scale (§7.1 "Portfolio Insights: the fixed-scale score and ETF look-through"): Holdings Spread 60 = ln N / ln 20, Sector Spread 40 = ln S / ln 6, unknown sectors folded into the largest known group, size display-only, `scoring_version` 2; `PORTFOLIO_SCORING_V2_ENABLED=false` restores the v1 score (the legacy route byte for byte; the per-portfolio route still sends `ask_cay_ai`). Held ETFs are looked through (sector weightings + the top-20 holdings, the unseen rest one position; a fund not read stays whole and the answer says `partial`). Ask Cay AI about one portfolio (§9c.1b) and a weekly AI digest for Pro/Max (§9c.1c, migration 219) are BUILT and switched OFF (`PORTFOLIO_CHAT_ENABLED`, `PORTFOLIO_DIGEST_ENABLED`): describe, never assess (§9c.1, §9c.1a), `ADVICE_BOUNDARY` byte-identical, AI consent v4 required (`PORTFOLIO_AI_MIN_CONSENT_VERSION`), no dollar amounts, share counts or portfolio name sent. Known limits, pinned by tests: the score is not strictly monotone (a small holding in a sector already held, or one with an unknown sector, can cost a point; 70 → 69 at a band edge) | The owner, 2026-12-10: "Fixed-scale breadth (Recommended)", "20 holdings / 6 sectors, 60/40 (Recommended)", "Yes, look through (Recommended)", "Chat + weekly AI digest", "Build it, switched off until a lawyer OKs (Recommended)", "Re-ask the AI consent once, v4 (Recommended)", "Pro/Max only". The v1 evenness score read two equal holdings (AAPL + JPM) as 100 "Excellent", and a held fund counted as one position sized "Mega Cap" by its own market cap. The shipped Privacy Policy and AI consent sheet promised holdings never reach the AI, so the portfolio AI needed consent v4 and new legal text before it may run | 20 / 8 sectors or 20 / 6 with 50/50 points; linear or 1 − 1/N curves (5 equal holdings "Poor"; 3 stocks "Well diversified"); scoring size (adding a small cap could drop 84 to 75); serving v1 to older builds by app version; look-through for the donut only, full holdings lists (+1 FMP call per fund) or 12 h freshness only; editing `ADVICE_BOUNDARY` itself (400 hashed chat prompts, the news-enrichment golden, every persona); a separate just-in-time portfolio consent; sending dollar amounts or share counts; tools or web search in a portfolio chat; a digest free on every plan or 1 credit each; automatic or Saturday pre-warm generation; cause lines, a whole-portfolio % change or a push in the digest; either AI switch on before counsel approves |
+| 2026-12-11 | Portfolio batch 3 (§7.1 "Portfolio Insights: the card shape and the portfolio Snapshots radar"). The Diversification card is back to 1.04's shape (score, donut, two bars, no reason lines); concentration, the reason lines, the look-through summary and the slice notes move into the "How this score works" sheet. The "Quality mix" bars become the five-axis portfolio Snapshots radar: `GET /portfolios/{id}/insights/quality` adds optional `axes` + `radar_rated_value_pct`, each axis the value-weighted mean of the rated holdings' own Snapshot ratings, level rounded half up, in the same bounded job set (up to 50 jobs). Price is rating-only (never the Pro estimate) and unrated below two judged multiples; Insiders & Ownership is unrated on any degraded status; `QUALITY_DIMENSIONS` (the AI digest/chat bands) unchanged | The owner, 2026-12-11: "i don't think we need to make the concentration too details like that ... put all the detail ... inside the how this score works"; "apply the 5 points snapshots to the whole portfolio"; "Like 1.04 (Recommended)", "Keep all 5 axes (Recommended)", "Weighted by value (Recommended)" | Keeping the concentration block or reason lines on the card; moving the donut into the sheet; 4 axes without Price; renaming Price; a simple or median average; averaging a neutral-vote Price card or an outage-scored ownership card in; a cache payload bump to count judged multiples; Price or Insiders in the AI digest or chat |
+| 2026-12-12 | Portfolio batch 3 follow-ups (§7.1). The Snapshots card is open by default and loads once when it appears (and again when the group or its holdings change), never re-asking a failed or incomplete answer on its own; its subtitle says "All your stocks'" only for a complete, rated answer that read every holding (a capped one names the N largest holdings). The sheet lists the top sector's industries one per line (five, then "+N more"). The 7-day upcoming-earnings card leaves Portfolio Insights (`HoldingsUpcomingEarningsCard` deleted) | The owner, 2026-12-12: "For inside technology. make a new line for each"; "keep it default open"; "should we add like 'All your stocks's Snapshot...'"; "remove 'earning in the next 7 days', we aleady have Alerts tab to take care that" | "All" on every answer (the radar reads only the 10 largest holdings); auto-retrying a failed load (a loop against a failing server); keeping the earnings card behind a switch |
+| 2026-12-12 | Weekly digest fixes found on its first live run (§9c.1c, `FACTS_VERSION` 4, so a summary saved before reads "outdated"): a coin's weekly close is read by its BASE symbol (`crypto_base_symbol`, ETHUSD → ETH; the id resolved `strict`, so a failed lookup or a chart answer without prices reads "Not known" and is cached briefly), and the ratings count STOCKS only through the Snapshots card's `snapshot_rateable`, with the stored types read from `watchlist_items` (an unread read caches the digest briefly). The claim check counts the left-out holdings, so an unhedged "Solid or High" about the largest holdings is refused while one of them has no rating ("Not rated for the largest holdings" still passes), as is "no Not rated"; its bands are checked per dimension, "not rated <band>" is a negation, and a hedge word about the holdings ("among the largest holdings") no longer skips the check; a fourth review's pass reads each rating clause in parts (a hedge covers its own part, an interleaved part is read strictly). A fifth review found false negations and contrasts still passing ("No Financial Health rating sits below Moderate", "…, and Growth ratings do not"), so a rating clause is now read against a closed vocabulary: any word outside it is refused (true negations become documented over-blocks), a negated rank or move is refused, and the prompt asks for one plain form. A sixth review found words inside the vocabulary that ranked, dated or negated the bands ("appear", "top", "were", "from", "its", a symbol) and negations the rank and move checks did not reach (set off by commas, after the move noun, "failed to", "lost its lead", a bare "AAPL did not"), so those are refused too, the radar logs one traceback per card open instead of one per failed peek, and the prompt says "sit in" (never "fall in") each band (`PROMPT_VERSION` 5: a summary saved before reads "outdated"). A seventh review found round-6 regressions (a hedge after a band whose later part had no band, a soft "not" after "isn't", a comma read as a pro-form, "the lead holding" read as a lost lead, "The largest holding is NVDA and the largest sector is Technology" refused) and more false passes of the same kinds (pro-forms before the name, a negated tail, a fronted negation, a rating word alone, a band word said of a holding in any field, a variation word as a hedge, the last row of a set), so those are fixed too (`PROMPT_VERSION` 6). Two checks of those fixes then confirmed regressions the fixes had made themselves (twenty, then eleven, then thirteen: "led by" binding the wrong name, "lost the largest share" read as a move, "took the lead", a rank word inside a "With no …," opening, a sector move beside a linked ticker, a fronted "It is not the case, …, that", a rating word beside the score label hiding "highly rated", a band word beside a size noun anywhere in the clause, and over-blocks of "The portfolio is rated Somewhat concentrated", "holds a high proportion" and the prompt's own rating lead-in; then "JNJ leads by weight ahead of NVDA" read as NVDA's lead, "Healthcare is led by NVDA" left unchecked, a rating lead-in whose names follow a dash, and "NVDA looks solid while exposure leans toward …"), fixed in the same `PROMPT_VERSION` 6. Every review round, including the checks of its own fixes, still confirmed new false passes: a word scan over free English does not converge, and the remaining holes are listed in the module docstring. The ratings read ends at its own deadline with what it has read, so a stall keeps the left-out holdings' note; a failed Supabase read in a cache-only Snapshots peek now raises, so the digest counts it "Not known" and caches briefly instead of "Not rated" for the week. | Every coin read "No weekly figure" (the pair "ETHUSD" went to CoinGecko, whose coin search knows "ETH") and was counted "Not known" in every rating row (a stock-rating peek of a coin raised "Invalid ticker symbol"), so the section disagreed with the Snapshots card. | Counting coins and funds as "Not rated" (rejected: they CANNOT be rated, and the note would read "not computed yet"); a separate stock rule for the digest (rejected: the two surfaces must count the same holdings); a further layer of polarity rules for rating negations (rejected: each round found new false passes; the closed vocabulary over-blocks instead). |
+| 2026-12-12 | The weekly digest becomes two parts (§9c.1c, `PROMPT_VERSION` 8, `FACTS_VERSION` 5, so a summary saved before reads "outdated"): this week's 5 largest moves with WHY each moved (the Updates move card when it agrees with the move, else a headline from that week's news the model picks by id, else "No news found that explains this move."), and the five Snapshot points against the last summary ("Soft → Moderate · Up") with an AI Insight made of sentences code writes and the model only picks. Removed: the concentration, earnings-calendar and quality-band sections, the free headline, the claim checker and the asset-type read. The cache row keeps the week's points for the next comparison. | The owner, after the first live look: "the weekly summary is too much and a lot of them i don't need … only keep those two"; answers "Updates card, then news (Recommended)", "Code writes, AI picks (Recommended)", "All 5, fixed wording (Recommended)" (Price and Insiders reach the digest only as fixed wording; chat still reads three dimensions), "Your last summary (Recommended)". The free-text claim checker never converged over seven review rounds. | Web search for the cause (Brave terms keep web-fed cards on the Updates tab only); model-written cause lines; comparing with a fixed calendar week instead of the last summary; a new table for the saved points (the cache row already outlives its week); keeping the first format's sections beside the new ones. |
+| 2026-12-12 | Weekly digest review fixes (§9c.1c, `PROMPT_VERSION` 9, `FACTS_VERSION` 6, so a summary saved before reads "outdated"): the movers' news is ONE dated FMP page per mover (`from`/`to` = the move's ET dates) instead of the cache-first latest page, which could miss the week; card causes and headlines pass `headline_refused` (a rating, price target, valuation word, price prediction or trading-verb clause is never a reason), and "No news found" is never said when such a headline was withheld; the Updates cards are read strictly (a failed read keeps the digest 1 h); a degraded Snapshot build (unknown status or a failed leg) is never compared; earlier summaries without points read "No earlier rating to compare", never a first summary; the first-summary line always leads the insight; the weight driver is the largest shift; the AI labels come from the server (`ai_label`: "Reasons by Cay AI" on AI-chosen reasons, "Cay AI Insight" on the insight); a reasons pick that fell back to code's choice keeps the digest 1 h; the digest voice is picking rules only. | A ten-agent adversarial review of the two-part digest: a Thursday news burst pushed the week off the cached page ("No news found" on a move with news), "Analyst upgrades NVDA to Buy" was offered as a cause, a failed card read looked like "no card" for a week, and a reason line Cay AI chose drew unlabelled. | A second news page per mover (one dated page reaches the week); a model check of each headline (code refuses; the model only picks); a client-side label rule (the server knows which lines are AI-chosen). |
+| 2026-12-12 | Weekly digest re-review fixes (§9c.1c, `PROMPT_VERSION` 10, `FACTS_VERSION` 7, so a summary saved before reads "outdated"): "No news found" now also needs every usable in-window headline offered (`news_left_out`), no refused headline that reports an event (`news_withheld` reads `_EVENT_RE`, whatever refusal it hit first, so "Intel Downgraded to Sell at Citi: Time to Exit?" counts) and the holding's own move card not held back for its wording (`card_withheld`); the 6 offered headlines are spread over the week's days; `_STOCK_CALL_RE` refuses ratings kept, started or named without "to"/"at", quant ranks, "Strong/Screaming Buy", "Says Buy", "time/reasons to sell", price targets and prices to be reached, cheap/dear verdicts and first-person trades; the ad and list rules no longer refuse real causes ("Ernst & Young LLP resigns as auditor", "Rivian lost money on every vehicle", "Top AI stocks slide after …"); the moves' AI label follows the lines shown; the insight's sentences are offered only while the Snapshots section has rows; a Health Check with no metric ("health_check:no_metrics") is the company, not an outage; the task says a person's or fund's trade is not a cause. | A second adversarial review (4 lenses, every finding confirmed by a verifier): a refused card or headline, or a seventh headline, could leave "No news found" cached for a week where the cause existed; 20 rating / target / verdict wordings passed the filter; real causes were refused as ads or lists; a stable no-metrics company read "Not known yet" every week; the label drew over code-only lines; the live run picked a co-founder's share sale as CRM's reason. | Offering every headline (the prompt and the pick grow with the page); a model check of each headline (code refuses, the model only picks); keeping "loading up on" as a call (it refused "Funds loading up on Nvidia ahead of earnings"). |
+| 2026-12-12 | Weekly digest live-check fixes (§9c.1c, `PROMPT_VERSION` 11, `FACTS_VERSION` 8): each reason states the picked headline's `effect` and code drops a pick whose effect is not the move's; headlines that report the mover's own move are offered first; a pundit's "bullish / bearish on", "Prediction:", "will crush the S&P 500", "(Rating Upgrade)", "has gone too far" / "overdone", an analyst's "sees N% upside / gains" and the law-firm wordings "secure counsel" / "investors have opportunity to join" are refused; an empty insight is complete beside a required line. | The owner's live W50 run after the re-review fixes: ACHR's −5.9% week showed a regulator's approval (good news) as its reason, a "Bearish on Archer" pundit line and a "Prediction:" headline were offered, a law-firm ad reached INTC's list, spreading the offer by day pushed CRWV's "shares tumble after …" headline out, and every run spent a re-ask on an empty insight beside the first-summary line. | A sentiment word list to judge each headline's direction in code (the model states the effect, code only compares it); re-asking on a direction clash (a judgement, not a malformed answer: no line instead). |
+| 2026-12-13 | The weekly digest's moves become "Top Movers" (§9c.1c, `PROMPT_VERSION` 12, `FACTS_VERSION` 9, so a summary saved before reads "outdated"): Cay AI WRITES each mover's reason (one short sentence from the one source it names: the Updates move card with its bullets, or one of that week's articles with its snippet) and an Insight summing up the week's moves (a sector or the broad market included); code checks every written line first (`portfolio_digest_writing`: shape, tone, days and dates, outlets, ratings / insiders / valuation, forecasts, the advice scan, the move's direction, grounding in its own source), re-asks once and drops a line still refused. A row with no written reason gets code's sector line when its sector fund (or Bitcoin) moved the same way by at least 1% (SPY, the shown movers' sector funds and Bitcoin read once per week for everyone); no headline, outlet or date is shown; the "Reasons come from …" note is gone; both sections' label is the spark icon and "Insight". | The owner, looking at the W50 summary: headlines quoted with figures ("Intel Slides 5% … Down 10% for the Week") and a "Blame Musk" headline, their outlets and days, a meaningless note, and no line summing up a sector-wide move; answers "Cay AI writes it (Recommended)", "Top Movers (Recommended)", "Summary and rows (Recommended)". | Code-written reason templates from the headline (cannot say WHY in plain words); rewriting only the headline's figures and outlet away (keeps the tone and the clickbait); a summary without the sector context; writing the Snapshot insight too (Price and Insiders stay in fixed wording). |
+| 2026-12-13 | Top Movers review fixes (§9c.1c, `PROMPT_VERSION` 13, `FACTS_VERSION` 10, so a summary saved before reads "outdated"): every holding and group a written line names must move the way its figure did (`DigestFacts.directions`; a group under 1% is flat, "moved little"; a group with no figure only when the sources name it), the summary may name only holdings and groups with a figure, a reason a held ticker only when its own source names it and its sector only when the sector moved the same way; new refusals: an event its source does not report (21 families), an analyst's call or price target, an executive's share trade, valuation words, reassurance and outlook, comparisons with the market or peers, multiples, a time of day, a person made the cause, an outlet credited as the reporter, the summary's effect on the portfolio; snippets lose wire credits, bylines and any sentence a headline could not carry; a re-ask that fails or is unreadable keeps the first answer's parts (1 h), a failed summary-only call is no longer `degraded`, a re-ask need only rewrite the refused lines, and a summary refused twice is `WRITTEN_REFUSED`, not `PICK_FALLBACK`. | An eight-agent adversarial review of the Top Movers diff (find, then verify): "Technology stocks fell, pulling down CRWV, INTC and CRM" passed with CRM up; "Fell after its CEO resigned" passed on a source about a weak quarter (grounding counts words); a 0.2% market dip was sent as "fell"; any held ticker or any sector name passed grounding in any reason; an analyst's "top pick", "likely to continue" and "lagged its peers" passed; a re-ask that rewrote only the refused line was read as missing every mover; a failed re-ask cost the whole digest. | A semantic grounding judge (one more model call per digest; offered to the owner as a decision); refusing every capitalised name not in the sources (the grounding check already does, and it over-blocked company names); a stricter event list (each word added refused honest lines in the live corpus). |
+| 2026-12-13 | Top Movers review fixes, round 2 (§9c.1c, `PROMPT_VERSION` 14, `FACTS_VERSION` 11, so a summary saved before reads "outdated"): a list of names shares its move word, a business verb is a move only with a stock as its object, flat groups are compared too (a flat market beside a moving group passes), a holding named by its company or coin name is checked like its ticker (`holding_aliases`), a ticker that is a common word ("AI") counts only as a subject, the summary may name only the groups with a figure, a held context proxy takes the holding's direction; the blame rule reads a name's position and refuses a person only for a cause verb, never a place, storm or company before "hurt" / "damaged"; new refusals: the portfolio's state ("in the red", "a down week overall"), a year-to-date run in other words, a new or weakest high/low, more times of day, "on Thu", "Semafor", "Dow Jones" as a credit, an executive's stake bought in other words, an analyst "turned positive", reassurance ("overdone", "an opportunity after the pullback"), a leader who "left" or "stepped aside", "looking into", a profit warning, customers who left; honest lines no longer refused ("the go-ahead", "cited tariff headwinds", "began to pay off", "reiterated its outlook", "revenue trailed forecasts", "gold prices hit a record high", "anti-dumping duties", "the Nikkei index", "Morningstar reported" for MORN); snippets lose press-release datelines and are screened once per article, a withheld snippet event keeps "No news found" off the row, and the facts are built off the event loop; a line the re-ask left out or never rewrote is `REASK_UNFINISHED` (partial, 1 h), only one the re-ask got wrong again is `WRITTEN_REFUSED` (kept for the week). | A re-review of the first fixes (find, then verify; 19 confirmed): the fixes over-blocked honest lines (a flat market beside a falling sector, "weaker demand in China hurt sales", "boosted spending on AI chips", every "AI chip" line for a C3.ai holder) and left holes ("Nvidia rose" over a red NVDA row, "finished in the red", "remains up sharply this year", "an opportunity after the pullback" word for word, a CEO who "left"); a re-ask that omitted a line was logged as refused and kept 35 days; ~500 snippet screens per digest ran on the event loop. | A semantic grounding judge (one more model call per digest; still offered to the owner as a decision); a name list for every company (holding names come from the movers' own sources instead); refusing "upside" only as a forecast (the shared advice scan refuses it in any sense, kept). |
+| 2026-12-13 | Top Movers review fixes, round 3 (§9c.1c, `FACTS_VERSION` 12, so a summary saved before reads "outdated"): a holding's names come from its own `company_name` ("Oracle Corporation" → "Oracle", "Exxon"), never guessed from headlines; a source's headline ends its sentence before the snippet, a dateline is cut and a product lead kept, a standing rank is no news; a structural mistake keeps the other movers' lines that passed, a line is dropped for the week only when refused on BOTH attempts (refused only by the re-ask = partial, 1 h), and `REASK_UNFINISHED` is logged when the re-ask failed or was skipped too; blame: a person behind a title or a middle name is still a person ("SEC Chair Gensler", "Elon Reeve Musk"), a place, storm or company before "hurt" / "hit" is no blame; a tone word in a literal frame its own sources use, or inside the mover's own name, passes ("catastrophe losses", a jet "crash", "Rocket Lab"); an echo reads the move before it ("…, and CRM did the opposite"); dead alternatives removed; a FIXED case for every alternative, at every depth, of every pattern the checks use (`tests/data/portfolio_digest_writing_cases_v1.json`, 3,915 alternatives, generated offline by `tests/_digest_writing_guard.py`), replacing the hand-picked top-level lists. Then a sweep of the code around the patterns (every condition, operand and boundary mutated in memory) closed four more holes: an excused advice match hid a later one of the same rule ("the first of two plants", "added more stores and added more shares"), "added more shares of stores" read as a business object, an echo or pronoun opening its own sentence ("Tech stocks fell. CRM did too.", "CRM rose. But its shares fell.") claimed nothing, and the mover's own ticker written as itself was tone. The same sweep over the facts and service code, with each survivor replayed on the suite's own calls and on one-value variants of them, found no wrong answer, only missing tests, and added one for every answer a survivor could change: the notes say only what happened (no "largest holdings" line when every holding was checked, no coin-price line with no coin shown), a duplicate ticker in a radar answer marks it incomplete, a full news page that stops mid-week is never "no news", a line refused for its writing and then for its shape is partial (1 h), never dropped, the attempts ledger fails closed on any odd answer (the AI cost cap), and every reader skips odd rows; an unused `SnapshotRead.axis` was removed. | A third review (find, then verify; 64 confirmed): the round-2 fixes left regressions (a line refused only by the re-ask dropped for the week, a structural mistake losing every line), holding names guessed from headlines ("Supply", "Nevada"), honest literal lines refused (every RKLB reason naming its company) and the per-alternative guard covering only 14 hand-picked patterns' top-level lists (most nested words, the group patterns and the event families' source side could be deleted with the suite green). The new guard then found a real hole the review had not: a three-word name read as "no person". | A semantic grounding judge (one more model call per digest; still offered to the owner as a decision); a round-4 review workflow (the owner, 2026-12-13: "watch out the cost while you are checking for me" — local tests and in-memory mutants only); deriving the guard's cases from the patterns at test time (a case built from the pattern vanishes with the alternative it pins). |
+| 2026-12-13 | The weekly digest's grounding judge (§9c.1c, `portfolio_digest_judge.py`, `DIGEST_VERSION` gains `.j1`, `.j2` after the review fixes below, so a summary saved before reads "outdated"): after the word checks, one more model call reads every written line beside the sources it was written from (a reason beside its own mover's sources; the summary beside all of them, the context lines and code-written price facts) and answers supported or not per line. A refused line is dropped for the week (the row falls to code's sector line or no line; a refused summary is not shown). No readable verdict, an error, a timeout or no time shows no written line and keeps the digest 1 h. The writer reserves the judge's minimum time. `PORTFOLIO_DIGEST_JUDGE_ENABLED` (True) and `PORTFOLIO_DIGEST_JUDGE_MODEL` (gemini-3.5-flash-lite). Review fixes the same day (`JUDGE_VERSION` 2): a 1 s margin so the judge is not starved after a re-ask that timed out; the first writer call is no longer cut short for the judge; the summary's evidence is labelled per holding; a reason is judged with its row's sector line; a digest built with the judge off is saved as `.j0` and never served as judged. Same day: tests for the older service code (memory tiers, joins, background tasks, shutdown) | The owner, 2026-12-13: "yes. i think we should. what is the cost here?" and "Same model, Flash-Lite (Recommended)" (estimated then ≈ $0.002 a summary; measured the same day ≈ $0.0013, about $5 a month for 1,000 weekly users). The word checks count words and cannot tell whether a source reports an event or draws a link | 3.8 Flash as the judge (≈ $0.007 a summary, more from 2027-01-01); a repair call after a refusal (a second extra call); judging the code-written sentences (never the model's words); failing open when the judge is down (an unchecked line would be shown) |
+| 2026-12-13 | The Top Movers summary may run to two or three sentences, four at most (`portfolio_digest_writing.SUMMARY_MAX_SENTENCES` 2 → 4, `SUMMARY_MAX_CHARS` 280 → 500; the task asks for two or three and for the biggest movers' own causes when they differ; `PROMPT_VERSION` 15, so a summary saved before reads "outdated"). One sentence stays allowed; a reason stays one sentence. The app draws the text in full (no line limit). Dry run the same day (both test weeks, nothing saved; 4 writer + 2 judge calls, ≈ $0.013): last week's summary was 2 sentences / 322 characters (refused under the old 280 cap), this week's 3 sentences / 198; the judge passed both summaries and 4 reasons and refused 1 reason (PLUG: "earlier stock sales and ongoing cash burn" against an article on its cash burn being CUT), all checked by hand | The owner, 2026-12-13: "for the this week summary. we can have 2-3 sentences or even 4 if need." | Requiring at least two sentences (it would make the model pad a week where one thing happened); a per-sentence fact-check verdict (the judge keeps one verdict for the whole summary: one unsupported sentence drops it, failing closed) |
 
 ---
 

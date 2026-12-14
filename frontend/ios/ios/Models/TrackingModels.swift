@@ -1424,6 +1424,13 @@ struct LookThroughOverlapDTO: Codable {
 }
 
 // MARK: - Portfolio quality mix (GET /portfolios/{id}/insights/quality)
+//
+// Since 2026-12-11 the card is the portfolio Snapshots radar (`PortfolioSnapshotsCard`): it
+// draws `axes` — the stock screen's five Snapshot ratings, each averaged over the holdings
+// by value on the server — and never the three `dimensions` bands, which stay on the wire for
+// a build that predates the radar. Everything from this MARK to the closing one below is
+// Foundation-only (plus `LenientElement`, `LenientInt` and the decode log):
+// `tests/test_ios_portfolio_snapshots_decode_vectors.py` cuts it out and runs it.
 
 /// Where the on-demand quality mix stands for the active group.
 enum PortfolioQualityPhase: Equatable { case idle, loading, loaded, failed }
@@ -1433,22 +1440,234 @@ struct PortfolioQualityDTO: Codable {
     let considered: Int
     let scored: Int
     let consideredValuePct: Double
+    /// The three bands from before the radar. Read leniently (a bad row is dropped, never the
+    /// answer): the card does not draw them.
     let dimensions: [QualityDimensionDTO]
+    /// The five-axis Snapshots radar (`QualityAxisResponse`). nil = a server that predates it,
+    /// or a field that was not an array (dropped and logged): the card then shows its failed
+    /// state with Retry — never the old bars, never made-up axes.
+    var axes: [QualityAxisDTO]? = nil
+    /// 0…100: the share of the considered value rated on at least one axis.
+    var radarRatedValuePct: Double? = nil
 
     enum CodingKeys: String, CodingKey {
-        case considered, scored, dimensions
+        case considered, scored, dimensions, axes
         case computedAt = "computed_at"
         case consideredValuePct = "considered_value_pct"
+        case radarRatedValuePct = "radar_rated_value_pct"
     }
 
     /// Ratings the server could not read in time (the budget ran out, the build is still
     /// running). They show as "Not rated" until asked again — the next answer reads the
-    /// cache those builds fill.
+    /// cache those builds fill. The radar's axes when the answer has them (what the card
+    /// draws), else the older bands.
     var pendingCount: Int {
-        dimensions.reduce(0) { $0 + max(0, $1.pending ?? 0) }
+        if let radar = snapshotAxes {
+            return radar.reduce(0) { $0 + $1.pending }
+        }
+        return dimensions.reduce(0) { $0 + max(0, $1.pending ?? 0) }
     }
 
-    var isIncomplete: Bool { pendingCount > 0 }
+    /// Ratings still loading — or no radar at all (a server from before it, or nothing the app
+    /// can draw): the card shows that as its failed state, and opening the card or pulling
+    /// to refresh asks again (`shouldLoadOnOpen`, `TrackingViewModel.qualityNeedsReask`).
+    var isIncomplete: Bool { pendingCount > 0 || snapshotAxes == nil }
+}
+
+extension PortfolioQualityDTO {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        // Required — strict, as before the radar.
+        computedAt = try c.decode(String.self, forKey: .computedAt)
+        considered = try c.decode(Int.self, forKey: .considered)
+        scored = try c.decode(Int.self, forKey: .scored)
+        consideredValuePct = try c.decode(Double.self, forKey: .consideredValuePct)
+        // Lenient — field by field and row by row: one bad row never fails the answer.
+        dimensions = lenientQualityField(c, [LenientElement<QualityDimensionDTO>].self, .dimensions)?
+            .compactMap(\.value) ?? []
+        let radar = lenientQualityField(c, [LenientElement<QualityAxisDTO>].self, .axes)?
+            .compactMap(\.value)
+        axes = radar
+        radarRatedValuePct = lenientQualityField(c, Double.self, .radarRatedValuePct)
+        if let radar {
+            let unknown = radar.map { Self.canonicalAxisKey($0.key) }
+                .filter { !Self.snapshotAxisKeys.contains($0) }
+            if !unknown.isEmpty {
+                insightsDecodeLog.warning("portfolio quality: \(unknown.count, privacy: .public) radar axis key(s) this build does not draw: \(unknown.joined(separator: ","), privacy: .public)")
+            }
+        }
+    }
+
+    /// The radar's axis keys, as the server's `RADAR_AXES` sends them
+    /// (backend/app/services/portfolio_insights_service.py).
+    static let snapshotAxisKeys = ["profitability", "growth", "price", "health", "ownership"]
+
+    static func canonicalAxisKey(_ raw: String?) -> String {
+        (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// The axes the card can draw, in `snapshotAxisKeys` order: an unknown key is left out, a
+    /// repeated one keeps its first. nil = no radar (`axes` missing, or none of its axes
+    /// known) — the card's failed state.
+    var snapshotAxes: [PortfolioSnapshotAxis]? {
+        guard let axes else { return nil }
+        var byKey: [String: PortfolioSnapshotAxis] = [:]
+        for axis in axes {
+            let key = Self.canonicalAxisKey(axis.key)
+            guard Self.snapshotAxisKeys.contains(key), byKey[key] == nil else { continue }
+            byKey[key] = Self.snapshotAxis(axis, key: key)
+        }
+        guard !byKey.isEmpty else { return nil }
+        return Self.snapshotAxisKeys.compactMap { byKey[$0] }
+    }
+
+    /// True when at least one holding is rated on at least one axis.
+    var radarHasAnyRating: Bool {
+        (snapshotAxes ?? []).contains { axis in axis.holdings.contains { $0.rating > 0 } }
+    }
+
+    /// True when EVERY holding the radar lists is rated on at least one axis: only then can
+    /// its share read "100%" (a fund worth 0.0% of the value still keeps it at ">99%").
+    var radarCoversEveryHolding: Bool {
+        let axes = snapshotAxes ?? []
+        let listed = Set(axes.flatMap { $0.holdings.map(\.ticker) })
+        let rated = Set(axes.flatMap { $0.holdings.filter { $0.rating > 0 }.map(\.ticker) })
+        return !listed.isEmpty && listed.isSubset(of: rated)
+    }
+
+    /// One wire axis as the card draws it. Rated only with a 1-5 `level` AND a finite
+    /// `score` — the server sends the two together; one without the other is drift, drawn as
+    /// not rated rather than guessed.
+    private static func snapshotAxis(_ axis: QualityAxisDTO, key: String) -> PortfolioSnapshotAxis {
+        var holdings: [PortfolioSnapshotHolding] = []
+        for (position, row) in axis.holdings.enumerated() {
+            let ticker = (row.ticker ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            guard !ticker.isEmpty else { continue }
+            let rating = row.rating ?? 0
+            let weight = row.weightPct ?? -1
+            holdings.append(PortfolioSnapshotHolding(
+                id: position,
+                ticker: ticker,
+                weightPct: weight.isFinite && weight >= 0 ? weight : nil,
+                rating: (1...5).contains(rating) ? rating : 0,
+                isPending: row.pending == true
+            ))
+        }
+        let level = axis.level ?? 0
+        let score = axis.score ?? .nan
+        let isRated = (1...5).contains(level) && score.isFinite
+        let ratedShare = axis.ratedValuePct ?? -1
+        return PortfolioSnapshotAxis(
+            key: key,
+            level: isRated ? level : 0,
+            score: isRated ? score : nil,
+            ratedValuePct: ratedShare.isFinite && ratedShare >= 0 ? ratedShare : nil,
+            // A missing count falls back to the rows that say so.
+            pending: max(0, axis.pending ?? holdings.filter(\.isPending).count),
+            holdings: holdings
+        )
+    }
+}
+
+/// One axis of the portfolio Snapshots radar (`QualityAxisResponse`). Every field is optional
+/// and read leniently: a wrong-typed field is nil, a bad holding row is dropped — never the
+/// axis, never the answer.
+struct QualityAxisDTO: Codable {
+    var key: String? = nil
+    var label: String? = nil
+    /// The value-weighted mean of the rated holdings' 1-5 ratings; null when none is rated.
+    var score: Double? = nil
+    /// The server's 1-5 band of that mean (rounded half up); 0 = none rated.
+    var level: Int? = nil
+    var ratedValuePct: Double? = nil
+    var pending: Int? = nil
+    var holdings: [QualityAxisHoldingDTO] = []
+
+    enum CodingKeys: String, CodingKey {
+        case key, label, score, level, pending, holdings
+        case ratedValuePct = "rated_value_pct"
+    }
+}
+
+extension QualityAxisDTO {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = lenientQualityField(c, String.self, .key)
+        label = lenientQualityField(c, String.self, .label)
+        score = lenientQualityField(c, Double.self, .score)
+        level = lenientQualityField(c, LenientInt.self, .level)?.value
+        ratedValuePct = lenientQualityField(c, Double.self, .ratedValuePct)
+        pending = lenientQualityField(c, LenientInt.self, .pending)?.value
+        holdings = lenientQualityField(c, [LenientElement<QualityAxisHoldingDTO>].self, .holdings)?
+            .compactMap(\.value) ?? []
+    }
+}
+
+/// One considered holding's own Snapshot rating on one axis (`QualityAxisHoldingResponse`).
+struct QualityAxisHoldingDTO: Codable {
+    var ticker: String? = nil
+    /// 0…100 of the considered value.
+    var weightPct: Double? = nil
+    /// 1-5, or 0 = no rating (a fund, a coin, a failed build, or not read in time).
+    var rating: Int? = nil
+    /// Not read in time: "Loading", not "Not rated".
+    var pending: Bool? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case ticker, rating, pending
+        case weightPct = "weight_pct"
+    }
+}
+
+extension QualityAxisHoldingDTO {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ticker = lenientQualityField(c, String.self, .ticker)
+        weightPct = lenientQualityField(c, Double.self, .weightPct)
+        rating = lenientQualityField(c, LenientInt.self, .rating)?.value
+        pending = lenientQualityField(c, Bool.self, .pending)
+    }
+}
+
+/// One radar axis as the card draws it (`PortfolioQualityDTO.snapshotAxes`).
+struct PortfolioSnapshotAxis: Equatable {
+    /// One of `PortfolioQualityDTO.snapshotAxisKeys`.
+    let key: String
+    /// The server's 1-5 band; 0 = no holding rated on this axis.
+    let level: Int
+    /// The value-weighted mean (1-5); nil exactly when `level` is 0.
+    let score: Double?
+    /// 0…100: the share of the considered value rated on this axis; nil when not sent.
+    let ratedValuePct: Double?
+    /// Ratings on this axis not read in time.
+    let pending: Int
+    /// Every considered holding, largest first, as the server lists them.
+    let holdings: [PortfolioSnapshotHolding]
+}
+
+/// One holding's rating on one axis.
+struct PortfolioSnapshotHolding: Equatable, Identifiable {
+    /// The row's position in the server's list: a ticker can repeat, a position cannot.
+    let id: Int
+    let ticker: String
+    /// 0…100 of the considered value; nil when missing or malformed (shown as "—").
+    let weightPct: Double?
+    /// 1-5, or 0 = no rating.
+    let rating: Int
+    let isPending: Bool
+}
+
+/// One optional radar field read leniently: missing or null → nil; malformed → nil and a
+/// warning. Never a failed decode — that would blank the whole card.
+private func lenientQualityField<K: CodingKey, T: Decodable>(
+    _ c: KeyedDecodingContainer<K>, _ type: T.Type, _ key: K
+) -> T? {
+    do {
+        return try c.decodeIfPresent(type, forKey: key)
+    } catch {
+        insightsDecodeLog.warning("portfolio quality: dropped `\(key.stringValue, privacy: .public)` — \(String(describing: error), privacy: .public)")
+        return nil
+    }
 }
 
 struct QualityDimensionDTO: Codable, Identifiable {
@@ -1474,6 +1693,8 @@ struct QualityBucketDTO: Codable, Identifiable {
         case weightPct = "weight_pct"
     }
 }
+
+// MARK: - End of the portfolio quality mix
 
 struct SectorAllocationDTO: Codable {
     let name: String

@@ -379,8 +379,9 @@ enum APIEndpoint: Sendable {
     case activatePortfolio(id: String)
     /// Server-computed diversification health score for one portfolio.
     case getPortfolioInsightsForPortfolio(id: String)
-    /// The holdings' quality mix (balance sheet / growth / profitability ratings by value),
-    /// asked for only when the user opens it.
+    /// The portfolio Snapshots (`PortfolioQualityDTO`): the holdings' five Snapshot ratings —
+    /// profitability, growth, price, financial health, insiders & ownership — averaged by
+    /// value for the radar, plus the older three-band mix. Asked for only when the user opens it.
     case getPortfolioQuality(id: String)
     /// The weekly Cay AI summary of one portfolio (`PortfolioDigestResponseDTO`). READS the
     /// cache only — the server never generates on this route, so a screen open may send it.
@@ -1655,7 +1656,8 @@ enum APIEndpoint: Sendable {
             // A backend↔iOS test keeps this above the slowest server guard.
             return 15
         case .getPortfolioQuality:
-            // The quality mix rates up to 10 holdings on demand; the server caps the whole
+            // The portfolio Snapshots rate up to 10 holdings on five axes on demand (50 reads,
+            // cache first); the server caps the whole
             // fan-out at QUALITY_TOTAL_BUDGET_SECONDS (20 s) and answers the rest "Not
             // rated", plus the portfolio and price reads before it. The default 30 s would
             // cut a slow-but-bounded answer into "Couldn't load". Pinned with the server

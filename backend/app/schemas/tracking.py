@@ -617,6 +617,39 @@ class QualityDimensionResponse(BaseModel):
     pending: int = 0
 
 
+class QualityAxisHoldingResponse(BaseModel):
+    """One considered holding's own Snapshot rating on one radar axis — the same 1-5 the
+    stock detail screen shows for that company."""
+
+    ticker: str
+    weight_pct: float  # 0..100 of the considered value (the dimension buckets' base)
+    # 1-5, or 0 = no rating: a fund, a coin, a failed or unjudged build, or not read in time.
+    rating: int
+    # Not read in time (the budget ran out or the build still runs): the app says "still
+    # loading" and offers Refresh. Its rating is 0 meanwhile.
+    pending: bool = False
+
+
+class QualityAxisResponse(BaseModel):
+    """One axis of the portfolio Snapshots radar: the value-weighted average of the RATED
+    holdings' own 1-5 ratings on that axis. Describes the holdings' ratings — no verdict on
+    the portfolio, no suggestion."""
+
+    key: str     # "profitability" | "growth" | "price" | "health" | "ownership"
+    label: str   # the stock screen's: "Profitability" / "Growth" / "Price" /
+                 # "Financial Health" / "Insiders & Ownership"
+    # 1.00-5.00, the weighted mean over rated holdings (2 dp); None when none is rated.
+    score: Optional[float]
+    # The server's 1-5 band of the UNROUNDED mean, rounded half up (2.5 → 3); 0 = none rated.
+    level: int
+    # 0..100: the share of the considered value rated on this axis.
+    rated_value_pct: float
+    # How many of this axis's ratings were not read in time (as the dimensions' `pending`).
+    pending: int = 0
+    # Every considered holding, largest first (then by ticker).
+    holdings: List[QualityAxisHoldingResponse]
+
+
 class PortfolioQualityResponse(BaseModel):
     """The portfolio's mix of the per-company snapshot ratings (the same 1-5 ratings the
     stock detail screen shows), weighted by value. Descriptive only — no verdict on the
@@ -624,6 +657,11 @@ class PortfolioQualityResponse(BaseModel):
 
     ``considered`` = the largest scored holdings rated (capped to bound upstream calls);
     ``scored`` = all scored holdings. Their difference is said on the card.
+
+    ``dimensions`` (Financial Health / Growth / Profitability bands) stay as they were for
+    a build that predates the radar; ``axes`` is the five-axis Snapshots radar (2026-12-11),
+    Optional so an older server's answer still decodes. ``radar_rated_value_pct`` = the
+    share of the considered value rated on at least one axis.
     """
 
     computed_at: str
@@ -632,3 +670,5 @@ class PortfolioQualityResponse(BaseModel):
     # 0..100: the share of the scored value the considered holdings make up.
     considered_value_pct: float
     dimensions: List[QualityDimensionResponse]
+    axes: Optional[List[QualityAxisResponse]] = None
+    radar_rated_value_pct: Optional[float] = None

@@ -5,17 +5,21 @@
 //  Molecule: Portfolio diversification card.
 //  One overall "Diversification" bar with its score → an optional one-line hint →
 //  breakdown donut (Sector / Size; ranked bars when one bucket holds almost everything) →
-//  where the value sits (concentration) → what could be seen inside the funds (score v2) →
-//  additive point-bars whose points add up to the score, each with a factual line on why it
-//  sits there.
+//  additive point-bars whose points add up to the score → "How this score works" (score v2).
+//
+//  The 1.04 shape (owner 2026-12-11: "just 2 or 3 about the holdings spread and sector spread
+//  ... we can put all the detail like largest holding and inside technology 46%... inside the
+//  how this score works"; "Like 1.04"). The detail the card used to draw — each bar's reason
+//  line, where the value sits (concentration), what could be seen inside the funds, and the
+//  donut's "Smaller sectors" / "Other" / "Funds" notes — lives in
+//  `DiversificationMethodologySheet`, which is handed this card's own `score`.
 //
 //  Score v2 (`scoringVersion` 2, 2026-12-10): two bars, "Holdings Spread" (/60, or /100 when no
 //  sector is known) and "Sector Spread" (/40); company size is a display-only donut tab. The
 //  bars are drawn as the server sends them, so they always add up to the total. A v1 answer
-//  (`scoringVersion` nil, three bars) renders exactly as before: every v2 line below is gated
-//  on `usesBreadthScale`. v2 also brings the "Smaller sectors" slice (its members listed under
-//  the donut — never "Other", which means a sector that is NOT KNOWN), the ETF look-through
-//  lines and a short "How this score works" sheet.
+//  (`scoringVersion` nil, three bars — the score-v1 rollback) draws the same 1.04 shape with no
+//  "How this score works" link: the sheet's method text is v2's, so its detail is not shown
+//  for v1. Every v2 line below is gated on `usesBreadthScale`.
 //
 //  Every line here DESCRIBES the holdings entered. None says what to buy, sell or change.
 //
@@ -35,7 +39,8 @@ struct DiversificationCard: View {
     var uncountedLine: String? = nil
 
     @State private var breakdown: Breakdown = .sector
-    /// The "How this score works" sheet (score v2 only).
+    /// The "How this score works" sheet (score v2 only). It is built from `score` itself, never
+    /// from a copy kept in state: while it is up it describes exactly the answer on this card.
     @State private var showsMethodology = false
 
     /// Category colours for the breakdown. Deliberately NO gain/loss green or red: a sector is
@@ -83,16 +88,6 @@ struct DiversificationCard: View {
             divider
             breakdownSection
 
-            if let concentration = score.concentration {
-                divider
-                concentrationSection(concentration)
-            }
-
-            if let lookThrough = shownLookThrough {
-                divider
-                LookThroughSummaryView(lookThrough: lookThrough, holdingsCount: score.holdingsCount)
-            }
-
             if !score.subScores.isEmpty {
                 divider
                 pointBars
@@ -100,21 +95,16 @@ struct DiversificationCard: View {
         }
         .padding(AppSpacing.lg)
         .cardSurface(cornerRadius: AppCornerRadius.large)
+        // The card's CURRENT score: a newer answer redraws the open sheet with it, and a book
+        // with no answer unmounts this card and the sheet with it. The portfolio switcher sits
+        // behind the sheet, so no switch can happen under it.
         .sheet(isPresented: $showsMethodology) {
-            DiversificationMethodologySheet()
+            DiversificationMethodologySheet(score: score)
         }
         // A widget or push tap tears down what this card presented (PresentationReset).
         .onPresentationReset {
             showsMethodology = false
         }
-    }
-
-    /// The look-through block: a v2 answer about a book that holds a fund. Never offline (the
-    /// estimate cannot see inside a fund) and never from a v1 answer.
-    private var shownLookThrough: PortfolioLookThrough? {
-        guard score.usesBreadthScale, !score.isOfflineEstimate,
-              let lookThrough = score.lookThrough, !lookThrough.funds.isEmpty else { return nil }
-        return lookThrough
     }
 
     // MARK: - Overall (bar + score + coverage + hint)
@@ -183,10 +173,13 @@ struct DiversificationCard: View {
         }
     }
 
+    /// The on-device stand-in's label, here and at the top of the sheet's "Your portfolio".
+    static let offlineEstimateText = "Estimate · offline — from the last prices on this device"
+
     /// "Estimate · offline" for the on-device stand-in; "As of 2:03 PM" for a server answer.
     private var freshnessText: String? {
         if score.isOfflineEstimate {
-            return "Estimate · offline — from the last prices on this device"
+            return Self.offlineEstimateText
         }
         guard let computedAt = score.computedAt else { return nil }
         let calendar = Calendar.current
@@ -226,20 +219,8 @@ struct DiversificationCard: View {
                 )
                 .frame(maxWidth: .infinity)
             }
-            let notes: [String] = Self.breakdownNotes(
-                activeBreakdown, shown: shown, rollup: score.sectorRollup,
-                breadthScale: score.usesBreadthScale
-            )
-            if !notes.isEmpty {
-                breakdownNotesList(notes)
-            }
-        }
-    }
-
-    /// The breakdown's plain-word footnotes (`breakdownNotes`), one caption line each.
-    private func breakdownNotesList(_ notes: [String]) -> some View {
-        VStack(alignment: .leading, spacing: AppSpacing.xxs) {
-            ForEach(notes, id: \.self) { note in
+            // The ONE footnote the card keeps; the slice notes are in the sheet.
+            if let note = Self.breakdownNote(activeBreakdown, breadthScale: score.usesBreadthScale) {
                 Text(note)
                     .font(AppTypography.caption)
                     .foregroundColor(AppColors.textMuted)
@@ -318,77 +299,11 @@ struct DiversificationCard: View {
         }
     }
 
-    // MARK: - Concentration (where the value sits)
-
-    private func concentrationSection(_ c: PortfolioConcentration) -> some View {
-        let count = score.holdingsCount ?? 0
-        // "The whole" is decided by the donut's SLICE count, never `sectorCount`: on score v2
-        // that counts KNOWN groups only, so Technology 99.7% beside a 0.3% "Other" slice has
-        // sectorCount 1 and would read "100%" next to a donut showing two slices. (On v1 the
-        // two counts were equal, so v1 reads exactly as before.)
-        let sectorIsWhole = score.sectorAllocations.count <= 1
-        return VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            Text("Concentration")
-                .font(AppTypography.captionEmphasis)
-                .foregroundColor(AppColors.textSecondary)
-            concentrationRow("Largest holding", "\(c.largestTicker) · \(Self.shareText(c.largestPct, isWhole: count <= 1))")
-            // A top-3 / top-5 line only says something when the book is bigger than that.
-            if count > 3 {
-                concentrationRow("Top 3 holdings", Self.shareText(c.top3Pct, isWhole: false))
-            }
-            if count > 5 {
-                concentrationRow("Top 5 holdings", Self.shareText(c.top5Pct, isWhole: false))
-            }
-            if !c.topSectorIndustries.isEmpty {
-                // An industry's share is of the WHOLE book (schemas/tracking.py), like the
-                // sector's: it is "the whole" only when the sector is the whole book AND it is
-                // the sector's one industry. Otherwise 99.7 would read "100%" under a sector
-                // that reads ">99%".
-                let industryIsWhole = sectorIsWhole && c.topSectorIndustries.count == 1
-                let parts = c.topSectorIndustries.prefix(3).map {
-                    "\($0.name) \(Self.shareText($0.percentage, isWhole: industryIsWhole))"
-                }
-                let more = c.topSectorIndustries.count > 3 ? " +\(c.topSectorIndustries.count - 3)" : ""
-                VStack(alignment: .leading, spacing: AppSpacing.xxs) {
-                    Text("Inside \(c.topSector) (\(Self.shareText(c.topSectorPct, isWhole: sectorIsWhole)) of value)")
-                        .font(AppTypography.caption)
-                        .foregroundColor(AppColors.textMuted)
-                    Text(parts.joined(separator: " · ") + more)
-                        .font(AppTypography.bodySmall)
-                        .foregroundColor(AppColors.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let scope = Self.industriesScopeNote(topSector: c.topSector,
-                                                            lookThrough: shownLookThrough,
-                                                            breadthScale: score.usesBreadthScale) {
-                        Text(scope)
-                            .font(AppTypography.caption)
-                            .foregroundColor(AppColors.textMuted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .accessibilityElement(children: .combine)
-            }
-        }
-    }
-
-    private func concentrationRow(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: AppSpacing.sm) {
-            Text(label)
-                .font(AppTypography.bodySmall)
-                .foregroundColor(AppColors.textSecondary)
-            Spacer(minLength: AppSpacing.sm)
-            Text(value)
-                .font(AppTypography.bodySmallEmphasis)
-                .foregroundColor(AppColors.textPrimary)
-                .multilineTextAlignment(.trailing)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
     // MARK: - Point bars (each contributes points to the whole)
 
     /// The server's bars, as sent (v2: Holdings Spread and, when a sector is known, Sector
-    /// Spread; v1: three), so they always add up to the total above.
+    /// Spread; v1: three), so they always add up to the total above. Label, bar and points
+    /// only, like 1.04: each bar's reason line (`sub.detail`) is in the sheet.
     private var pointBars: some View {
         VStack(spacing: AppSpacing.md) {
             ForEach(score.subScores) { sub in
@@ -397,7 +312,6 @@ struct DiversificationCard: View {
                     progress: sub.progressValue,
                     pointsText: sub.pointsText,
                     color: zoneColor(sub.zone),
-                    detail: sub.detail,
                     accessibilityPoints: "\(sub.points) of \(sub.maxPoints) points"
                 )
             }
@@ -474,9 +388,10 @@ struct DiversificationCard: View {
     }
 
     /// Whole-percent labels for a set of shares that belong together. Each value is rounded
-    /// ON ITS OWN by `shareText` — the same half-up rule as every other percent on the card
-    /// and the server's reason lines — so a bucket never reads "41%" in the legend and "40%"
-    /// in the line above it (largest-remainder rounding did exactly that; review round 2).
+    /// ON ITS OWN by `shareText` — the same half-up rule as every other percent on the card,
+    /// in its sheet and in the server's reason lines — so a bucket never reads "41%" in the
+    /// legend and "40%" in a line about it (largest-remainder rounding did exactly that;
+    /// review round 2).
     /// The labels may add to 99 or 101; that is the honest cost of one rule everywhere.
     ///
     /// Every LISTED bucket holds value — the server lists a bucket only when its weight is
@@ -492,7 +407,9 @@ struct DiversificationCard: View {
 
     /// One LISTED share (0…100) as text, half up like the server's `_pct_text`, which rounds
     /// the same 1-decimal number this receives: "<1%" for a sliver (0.0 included: a listed
-    /// share holds value), ">99%" for anything short of the whole, "—" when malformed.
+    /// share holds value), ">99%" for anything short of the whole, "—" when malformed. The ONE
+    /// rounding rule: the donut legend, `DiversificationMethodologySheet`, the look-through
+    /// lines and the other Portfolio Insights cards all format a share through it.
     ///
     /// 99.5 and up is decided BEFORE the `Int` conversion: it rounds to 100 either way, and a
     /// malformed huge value (1e300 from a bad row) must read ">99%", never trap in `Int(_:)`.
@@ -505,70 +422,17 @@ struct DiversificationCard: View {
         return "\(min(rounded, 100))%"
     }
 
-    /// The plain-word footnotes under the breakdown (score v2 only; a v1 answer gets none, so
-    /// it renders exactly as before):
-    ///   * Sector tab — what the "Smaller sectors" slice holds (`sector_rollup`), that "Other"
-    ///     is value whose sector is NOT KNOWN (never the small sectors), and that a "Funds"
-    ///     slice is funds shown whole.
-    ///   * Size tab — that size is shown but not scored, and that the "Funds" slice is every
-    ///     fund together (`_v2_size_bucket`: a fund's own cap is not an equity size).
-    static func breakdownNotes(
-        _ breakdown: Breakdown, shown: [SectorAllocation], rollup: [SectorAllocation],
-        breadthScale: Bool
-    ) -> [String] {
-        guard breadthScale else { return [] }
-        let names: Set<String> = Set(shown.map(\.name))
-        var notes: [String] = []
-        switch breakdown {
-        case .sector:
-            if names.contains(DiversificationBreadth.smallerSectors),
-               let line = smallerSectorsLine(rollup) {
-                notes.append(line)
-            }
-            if names.contains(DiversificationBreadth.otherLabel) {
-                notes.append("Other: value whose sector is not known.")
-            }
-            if names.contains(DiversificationBreadth.fundBucket) {
-                notes.append("Funds: funds shown whole, not split by sector.")
-            }
-        case .size:
-            notes.append("Company size is shown for reference and is not scored.")
-            if names.contains(DiversificationBreadth.fundBucket) {
-                notes.append("Funds: all funds together, not sorted by company size.")
-            }
-        }
-        return notes
+    /// The one footnote the card keeps under the breakdown: on the Size tab of a score v2
+    /// answer, that size is drawn but not scored. Nil on the Sector tab and on a v1 answer.
+    /// The slice notes — what "Smaller sectors" holds, that
+    /// "Other" is value whose sector is NOT KNOWN, what a "Funds" slice is — are in
+    /// `DiversificationMethodologySheet.chartNotes`.
+    static func breakdownNote(_ breakdown: Breakdown, breadthScale: Bool) -> String? {
+        guard breadthScale, breakdown == .size else { return nil }
+        return sizeNotScoredText
     }
 
-    /// Score v2: the top sector's share counts value seen inside funds (look-through), but the
-    /// industries listed under it come from directly held stocks only — a fund's holdings carry
-    /// no industry here (`_concentration_v2`). Without this line, "Inside Technology (44% of
-    /// value)" over "Consumer Electronics 20%" leaves the other 24 points unexplained. Said
-    /// only when some of the TOP sector's share really came through a fund; nil on a v1
-    /// answer, offline (no look-through) and when no fund was split by sector.
-    static let industriesScopeText = "Industries cover directly held stocks only, not holdings inside funds."
-
-    static func industriesScopeNote(
-        topSector: String, lookThrough: PortfolioLookThrough?, breadthScale: Bool
-    ) -> String? {
-        guard breadthScale, let lookThrough, lookThrough.sectorsSplit else { return nil }
-        let viaFunds: Bool = lookThrough.sectorViaFunds.contains { share in
-            share.name == topSector && share.percentage.isFinite && share.percentage > 0
-        }
-        return viaFunds ? industriesScopeText : nil
-    }
-
-    /// "Smaller sectors: Utilities 2% · Materials <1%" — the members of the rolled-up slice,
-    /// each a share of the whole book (0…100), in the server's order. Nil when none is named.
-    static func smallerSectorsLine(_ rollup: [SectorAllocation]) -> String? {
-        let parts: [String] = rollup.compactMap { member in
-            let name = member.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty else { return nil }
-            return "\(name) \(shareText(member.percentage, isWhole: false))"
-        }
-        guard !parts.isEmpty else { return nil }
-        return "\(DiversificationBreadth.smallerSectors): " + parts.joined(separator: " · ")
-    }
+    static let sizeNotScoredText = "Company size is shown for reference and is not scored."
 
     private func zoneColor(_ zone: String) -> Color {
         switch zone {
@@ -582,12 +446,13 @@ struct DiversificationCard: View {
 
 // MARK: - Point Bar
 
+/// Label, bar and points — nothing else (the 1.04 bar). VoiceOver reads the label and the
+/// points; the bar's reason line is in the sheet.
 private struct PointBar: View {
     let label: String
     let progress: Double
     let pointsText: String
     let color: Color
-    var detail: String? = nil
     var accessibilityPoints: String = ""
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -615,17 +480,10 @@ private struct PointBar: View {
                         .frame(minWidth: 44, alignment: .trailing)
                 }
             }
-            if let detail {
-                Text(detail)
-                    .font(AppTypography.caption)
-                    .foregroundColor(AppColors.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
-        .accessibilityValue([accessibilityPoints, detail ?? ""].filter { !$0.isEmpty }.joined(separator: ". "))
+        .accessibilityValue(accessibilityPoints)
     }
 
     private var labelText: some View {
@@ -670,7 +528,7 @@ private struct PointBar: View {
     .background(AppColors.background)
 }
 
-#Preview("Score v2: look-through, smaller sectors, unknown sector") {
+#Preview("Score v2: smaller sectors, unknown sector, funds") {
     let subScores: [DiversificationSubScore] = [
         DiversificationSubScore(key: "position", label: "Holdings Spread", points: 49, maxPoints: 60,
                                 zone: "green", detail: "Largest: MSFT 12% · weighted like 11.8 equal-size holdings"),
@@ -700,18 +558,12 @@ private struct PointBar: View {
         ],
         holdingsCount: 14, computedAt: Date(), scoringVersion: 2, sectorRollup: rollup
     )
-    // AAPL 20 / VOO 60 / BND 20: Technology's 44% is 20 direct + 24 through VOO, while its
-    // industries list AAPL alone — the card says industries cover direct stocks only.
-    var withFunds: DiversificationScore = DiversificationScore.sampleLookThrough
-    withFunds.concentration = PortfolioConcentration(
-        largestTicker: "VOO", largestPct: 60, top3Pct: 100, top5Pct: 100,
-        topSector: "Technology", topSectorPct: 44,
-        topSectorIndustries: [NamedShare(name: "Consumer Electronics", percentage: 20)]
-    )
+    // AAPL 20 / VOO 60 / BND 20: the card draws the bars only; what is inside VOO is in the
+    // "How this score works" sheet.
     return ScrollView {
         VStack(spacing: AppSpacing.lg) {
             DiversificationCard(score: score)
-            DiversificationCard(score: withFunds)
+            DiversificationCard(score: DiversificationScore.sampleLookThrough)
         }
         .padding()
     }

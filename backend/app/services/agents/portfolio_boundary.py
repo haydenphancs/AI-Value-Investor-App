@@ -88,23 +88,26 @@ PORTFOLIO_DESCRIPTIVE_BOUNDARY = (
     + ", then describe what the figures show."
 )
 
-# The digest's own voice rules: exactly what `portfolio_ai_compliance` ENFORCES in digest mode
-# (second_person / first_person, digits / number_word, not_held, move_cause, benchmark), so the
-# prompt and the validator can never disagree about what a rejected answer did wrong.
+# The digest's own voice rules, matching what code ENFORCES on the answer
+# (`portfolio_ai_compliance` in digest mode and `portfolio_digest_writing`), so the prompt and
+# the validators never disagree about what a refused answer did wrong.
+# Owner 2026-12-12, "Code writes, AI picks": the Snapshot Insight is ids only. Owner 2026-12-13,
+# "Cay AI writes it": the Top Movers summary and each mover's reason are WRITTEN, from the
+# sources PORTFOLIO DATA lists — these are their writing rules.
 PORTFOLIO_DIGEST_VOICE = (
     "\n\nDIGEST VOICE (never violate):\n"
-    "Write about 'this portfolio' in the third person. Never write 'you', 'your', 'I', 'we' or "
-    "'our'.\n"
-    "Write no numbers at all: no digits, no number words such as two, first, half, both, second "
-    "or a couple, no percent signs and no currency. Caydex prints every figure beside your text, "
-    "so connect and explain the figures without repeating them.\n"
-    "Never use the words buy, sell, hold, should, ought or must, and never call anything risky, "
-    "safe or healthy.\n"
-    "Name only tickers and companies that appear in PORTFOLIO DATA, written exactly as it writes "
-    "them.\n"
-    "Never say why a price moved or what moved it (no reason after 'on', 'as' or 'after', and "
-    "nothing 'lifted', 'pushed' or 'helped' a holding), and never compare the portfolio with an "
-    "index, a benchmark or other investors."
+    "Snapshot sentences: return ids only; Caydex shows each chosen sentence exactly as listed.\n"
+    "Top movers: write each reason only from that mover's own chosen source, and only when it "
+    "reports a cause of the move; when none does, or when unsure, write none. A source about "
+    "another company, an opinion or a call on a stock is never a reason. Write the summary only "
+    "from the movers' sources and the market context listed.\n"
+    "Every word you write is plain, calm and neutral: rose, fell, gained, slipped. No numbers, "
+    "percentages, amounts or number words. No news outlet, writer or report named, and no day, "
+    "date or time. Never blame or praise a person, and no dramatic words. Only names and facts "
+    "the sources state. Nothing about ratings, insiders or valuation. Never a prediction, an "
+    "opinion on whether a stock is good or bad, or a comparison with an index, a benchmark or "
+    "other investors. Write about the holdings, never to or about the reader, and never as I.\n"
+    "Never choose or write anything to suggest buying, selling or holding anything."
 )
 
 # Code-owned and never model text. Owner 2026-12-10 wording: "Educational only, not a

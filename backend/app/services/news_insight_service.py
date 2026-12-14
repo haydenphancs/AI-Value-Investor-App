@@ -404,6 +404,16 @@ _JUDGE_SYSTEM_INSTRUCTION = neutral_system_instruction(
 )
 
 
+class InsightCardsUnavailable(RuntimeError):
+    """`get_cards(strict=True)`: the card read failed (an outage, never "no card")."""
+
+
+class _FailedCardRead(dict):
+    """The EMPTY answer of a failed card read — every scope reads as no card, exactly like `{}`
+    — that remembers it is a failure, so a strict caller (and a joiner of the same in-flight
+    read) can tell the two apart."""
+
+
 class NewsInsightService:
     """Builds, caches and serves the Updates-screen AI Insights card."""
 
@@ -423,12 +433,20 @@ class NewsInsightService:
 
     # ── Public: read path (never touches Gemini) ──────────────────────
 
-    async def get_cards(self, scopes: Sequence[str]) -> Dict[str, Optional[Dict[str, Any]]]:
+    async def get_cards(
+        self, scopes: Sequence[str], *, strict: bool = False,
+    ) -> Dict[str, Optional[Dict[str, Any]]]:
         """Return ``{scope: card|None}`` for the requested scopes.
 
         Pure cache read: Tier 1, then one batched Supabase select for the
         misses. A scope with no stored card (or an expired one) yields ``None``
         and the caller decides whether to render a deterministic fallback.
+
+        A FAILED select answers every missed scope ``None`` too (logged) — the Updates tab
+        renders its fallback card. ``strict=True`` raises `InsightCardsUnavailable` instead,
+        for a caller that must not read an outage as "no card" (the weekly portfolio digest:
+        2026-12-12 review). A joiner of a failed in-flight read sees the failure the same way
+        (`_FailedCardRead`), so strictness never depends on who led the read.
         """
         wanted = [s for s in dict.fromkeys(scopes) if s]
         if not wanted:
@@ -453,7 +471,7 @@ class NewsInsightService:
             try:
                 fetched = await asyncio.shield(inflight)
             except Exception:
-                fetched = {}
+                fetched = _FailedCardRead()
         else:
             fut: asyncio.Future = asyncio.get_running_loop().create_future()
             self._inflight[key] = fut
@@ -466,7 +484,7 @@ class NewsInsightService:
                     "Insight cache read failed for %s: %s: %s",
                     missing, type(e).__name__, e,
                 )
-                fetched = {}
+                fetched = _FailedCardRead()
                 if not fut.done():
                     fut.set_result(fetched)
             finally:
@@ -478,9 +496,11 @@ class NewsInsightService:
                 # degraded value (the `except` branch above sets exactly that), so joiners fall
                 # through to `build_fallback_card` instead of failing.
                 if not fut.done():
-                    fut.set_result({})
+                    fut.set_result(_FailedCardRead())
                 self._inflight.pop(key, None)
 
+        if strict and isinstance(fetched, _FailedCardRead):
+            raise InsightCardsUnavailable(f"insight card read failed for {len(missing)} scope(s)")
         now_mono = time.monotonic()
         for scope in missing:
             card = fetched.get(scope)
@@ -3343,6 +3363,27 @@ def _ground_subject_words(terms: Sequence[Any]) -> frozenset:
     return frozenset(
         w.lower() for t in terms if isinstance(t, str)
         for w in re.findall(r"[A-Za-z0-9]+", t)
+    )
+
+
+def ungrounded_flags(
+    text: Any,
+    sources: Sequence[str],
+    *,
+    allowed_names: Sequence[Any] = (),
+    symbols: Sequence[str] = (),
+    coverage: Any = False,
+) -> List[str]:
+    """Public door to `_web_only_flags` for a caller outside this module (the weekly portfolio
+    digest's written Top Movers lines, `portfolio_digest_writing`): what ``text`` states that
+    none of ``sources`` does — a figure, number, capitalised name or acronym no source carries,
+    and (with ``coverage``) too few of its content words in the sources. ``allowed_names`` are
+    names the text may use beyond the sources (a ticker, a sector's plain name); ``symbols``
+    tickers it may name. Pure; never raises on a non-str (clean)."""
+    return _web_only_flags(
+        text, [s for s in sources if isinstance(s, str)],
+        subject_words=_ground_subject_words(list(allowed_names)),
+        symbols=[s for s in symbols if isinstance(s, str)], coverage=coverage,
     )
 
 

@@ -102,7 +102,9 @@ def test_the_ttl_expires():
     calls = []
     svc = _svc(_PLAN_ROWS, calls)
     svc.get_plan_catalog()
-    key, (stamp, rows) = "plans", ss._catalog_cache["plans"]
+    # The slot is named by the digest switch (`_plans_memo_key`): "plans" while it is off, a
+    # digest-qualified key while a local backend/.env turns it on. Age whichever ONE was written.
+    [(key, (stamp, rows))] = list(ss._catalog_cache.items())
     ss._catalog_cache[key] = (stamp - ss._CATALOG_TTL_SECONDS - 1, rows)
     svc.get_plan_catalog()
     assert len(calls) == 2, "the memo never expires — a pricing edit would never surface"

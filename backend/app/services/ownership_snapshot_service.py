@@ -343,6 +343,37 @@ class OwnershipSnapshotService:
         finally:
             _inflight.pop(cache_key, None)
 
+    async def peek_ownership_snapshot_with_status(
+        self, ticker: str,
+    ) -> Optional[Tuple[SnapshotItemResponse, List[str]]]:
+        """CACHE-ONLY read on the STRICT key: the in-memory tier, then the Supabase tier —
+        never a build, never an FMP call, never an in-flight join, and never the one-minute
+        stale-served key (`_stale_key`, the overview's opt-in only). ``None`` on a miss. Same
+        keys, TTLs and status notes as `get_ownership_snapshot_with_status` without
+        ``allow_stale`` (a Supabase hit is promoted to the memory tier and noted clean,
+        exactly as there); a memory value with no recorded status reports
+        ``["status_unknown"]``. For a caller that must rate what is already known without
+        starting work — the portfolio Snapshots radar
+        (`portfolio_insights_service.compute_quality_for_portfolio`). Mirrors
+        `growth_snapshot_service.peek_growth_snapshot_with_status`.
+        A failed Supabase read RAISES (logged), never reads as a miss: a caller that never
+        builds (the weekly digest) counts it Not known, never Not rated."""
+        ticker = _validate_ticker(ticker)
+        cache_key = f"ownership_snapshot:{ticker}"
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            status = _status_of(cache_key, cached)
+            return cached, (status if status is not None else [_STATUS_UNKNOWN])
+        db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker,
+                                            raise_errors=True)
+        if db_cached is None:
+            return None
+        logger.info(f"Ownership snapshot Supabase HIT (peek) for {ticker}")
+        _cache_set(cache_key, db_cached)
+        # Only complete builds are persisted, so a Tier-2 row is clean by construction.
+        _note_status(cache_key, db_cached, [])
+        return db_cached, []
+
     @staticmethod
     def _recorded_status(key: str, value: Any, ticker: str) -> List[str]:
         status = _status_of(key, value)
@@ -356,7 +387,13 @@ class OwnershipSnapshotService:
 
     # ── Supabase helpers ──────────────────────────────────────────
 
-    def _check_supabase_cache(self, ticker: str) -> Optional[SnapshotItemResponse]:
+    def _check_supabase_cache(
+        self, ticker: str, raise_errors: bool = False,
+    ) -> Optional[SnapshotItemResponse]:
+        """The Tier-2 row, or None (a miss, a stale or old-format row). A FAILED read is logged
+        and is None too — unless `raise_errors`: a cache-only peek re-raises it, so a caller that
+        never builds tells "could not read" from "not computed" (round-5 review: a failed read
+        counted "Not rated" in the weekly digest and was kept for the week)."""
         try:
             row = (
                 self.supabase.table("snapshot_cache")
@@ -395,6 +432,8 @@ class OwnershipSnapshotService:
 
         except Exception as e:
             logger.warning(f"Ownership snapshot cache check failed for {ticker}: {e}")
+            if raise_errors:
+                raise
             return None
 
     def _upsert_supabase_cache(self, ticker: str, result: SnapshotItemResponse) -> None:

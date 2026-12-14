@@ -388,8 +388,8 @@ def _portfolio_digest_row(tier: str, max_per_week: Any = None) -> Dict[str, Any]
         f"biggest moves, upcoming earnings and Caydex ratings. {limit} "
         "Descriptive, never advice."
         if unlocked else
-        "Free keeps the diversification score, upcoming earnings and the quality mix on "
-        "every portfolio. The weekly AI digest is paid."
+        "Free keeps the diversification score, upcoming earnings and the portfolio Snapshots "
+        "on every portfolio. The weekly AI digest is paid."
     )
     return _row(
         KEY_PORTFOLIO_DIGEST,

@@ -18,6 +18,12 @@ Swift source:
   * METHOD: the "How this score works" sheet quotes the backend's own numbers (20 holdings,
     6 sectors, 60 / 40 / 100 points) and holds no advice word; it is torn down by a
     presentation reset like every other sheet.
+  * THE 1.04 CARD (batch 3, 2026-12-11, owner: "just 2 or 3 about the holdings spread and
+    sector spread ... put all the detail ... inside the how this score works"; "Like 1.04"):
+    the card draws the overall block, the Sector / Size chart with only the Size tab's "not
+    scored" line, and the bars as label + bar + points. The reason lines, the concentration
+    rows, "Inside your funds" and the slice notes live in the sheet, which is built from the
+    card's own `score` — so the wording and gating rules above are pinned in the SHEET now.
   * v1 UNCHANGED: every v2 line is gated on `usesBreadthScale`.
 
 Per `.claude/rules/testing.md` §3: comments stripped (and previews cut) before asserting,
@@ -255,38 +261,76 @@ def test_the_summary_card_mounts_for_the_active_portfolio_only():
 # ── 3. Wording ──────────────────────────────────────────────────────────────────────────
 
 
-def _check_whole_wording(card_raw: str) -> None:
-    section = _decl_body(_code_of(card_raw), "private func concentrationSection(")
+def _check_whole_wording(sheet_raw: str) -> None:
+    """The concentration rows moved to the sheet (batch 3): "the whole" is still the donut's
+    SLICE count there, never `sectorCount`."""
+    section = _decl_body(_code_of(sheet_raw), "private func concentrationSection(")
     assert "let sectorIsWhole = score.sectorAllocations.count <= 1" in section
     assert "score.sectorCount" not in section, "whole-book wording reads sectorCount (known groups only on v2)"
     assert "isWhole: sectorIsWhole" in section
 
 
 def test_whole_wording_comes_from_the_slice_count():
-    _check_whole_wording(_raw(_CARD))
+    _check_whole_wording(_raw(_SHEET))
 
 
-def _check_breakdown_notes(card_raw: str) -> None:
+_SIZE_NOT_SCORED = "Company size is shown for reference and is not scored."
+_OTHER_NOTE = "Other: value whose sector is not known."
+_SLICE_NOTES = (
+    _OTHER_NOTE,
+    "Funds: funds shown whole, not split by sector.",
+    "Funds: all funds together, not sorted by company size.",
+)
+
+
+def _check_card_size_note(card_raw: str) -> None:
+    """The ONE footnote the card keeps: the Size tab of a v2 answer says size is not scored.
+    Never on the Sector tab, never on a v1 answer, and no slice note left on the card."""
     code = _code_of(card_raw)
-    notes = _flat(_decl_body(code, "static func breakdownNotes("))
+    assert f'static let sizeNotScoredText = "{_SIZE_NOT_SCORED}"' in code
+    note = _flat(_decl_body(code, "static func breakdownNote("))
+    assert note == "{ guard breadthScale, breakdown == .size else { return nil } return sizeNotScoredText }", (
+        "the size line can appear on the Sector tab or a v1 answer, or says something else"
+    )
+    section = _flat(_decl_body(code, "private var breakdownSection: some View {"))
+    assert "if let note = Self.breakdownNote(activeBreakdown, breadthScale: score.usesBreadthScale) {" in section
+    for gone in _SLICE_NOTES:
+        assert gone not in code, f"a slice note is back on the card (it lives in the sheet): {gone!r}"
+    for gone in ("DiversificationBreadth.smallerSectors", "sectorRollup", "breakdownNotes("):
+        assert gone not in code, f"the card builds the slice notes again ({gone})"
+
+
+def test_the_card_keeps_only_the_size_tab_line():
+    _check_card_size_note(_raw(_CARD))
+
+
+def _check_chart_notes(sheet_raw: str) -> None:
+    code = _code_of(sheet_raw)
+    notes = _flat(_decl_body(code, "static func chartNotes("))
     assert notes.startswith("{ guard breadthScale else { return [] }"), "v1 answers grow v2 notes"
     for token in (
-        "names.contains(DiversificationBreadth.smallerSectors)",
-        "names.contains(DiversificationBreadth.otherLabel)",
-        "names.contains(DiversificationBreadth.fundBucket)",
+        "sectorNames.contains(DiversificationBreadth.smallerSectors)",
+        "sectorNames.contains(DiversificationBreadth.otherLabel)",
+        "sectorNames.contains(DiversificationBreadth.fundBucket)",
+        "sizeNames.contains(DiversificationBreadth.fundBucket)",
     ):
-        assert token in notes, f"breakdown note keyed on a literal, not the shared label ({token})"
-    assert '"Other: value whose sector is not known."' in notes, "'Other' must say UNKNOWN"
-    assert '"Company size is shown for reference and is not scored."' in notes
+        assert token in notes, f"slice note keyed on a literal, not the shared label ({token})"
+    assert "let sectorNames: Set<String> = Set(sectors.map(\\.name))" in notes
+    assert "let sizeNames: Set<String> = Set(sizes.map(\\.name))" in notes
+    for literal in _SLICE_NOTES:
+        assert f'"{literal}"' in notes, f"slice note missing or reworded: {literal!r}"
+    assert _SIZE_NOT_SCORED not in code, "the size line is the card's, not the sheet's"
     rollup = _flat(_decl_body(code, "static func smallerSectorsLine("))
-    assert "shareText(member.percentage, isWhole: false)" in rollup
-    section = _flat(_decl_body(code, "private var breakdownSection: some View {"))
-    assert "breadthScale: score.usesBreadthScale" in section
-    assert "rollup: score.sectorRollup" in section
+    assert "DiversificationCard.shareText(member.percentage, isWhole: false)" in rollup
+    shown = _flat(_decl_body(code, "private var shownChartNotes: [String] {"))
+    assert (
+        "Self.chartNotes(sectors: score.sectorAllocations, sizes: score.marketcapAllocations, "
+        "rollup: score.sectorRollup, breadthScale: score.usesBreadthScale)"
+    ) in shown, "the sheet's slice notes are not built from the card's own answer"
 
 
-def test_the_breakdown_notes_are_v2_only_and_use_the_shared_labels():
-    _check_breakdown_notes(_raw(_CARD))
+def test_the_slice_notes_are_v2_only_and_use_the_shared_labels():
+    _check_chart_notes(_raw(_SHEET))
 
 
 def test_the_swift_labels_equal_the_backend_labels():
@@ -365,32 +409,55 @@ def test_the_as_of_day_is_read_in_utc_from_looked_through_funds():
 
 
 def _check_card_gates(card_raw: str) -> None:
+    """The sheet opens from a v2 card only, is handed the card's CURRENT score (never a copy
+    kept in state, which could outlive the answer on the card), and a presentation reset
+    tears it down."""
     code = _code_of(card_raw)
-    shown = _flat(_decl_body(code, "private var shownLookThrough: PortfolioLookThrough? {"))
-    assert "guard score.usesBreadthScale, !score.isOfflineEstimate," in shown, (
-        "the look-through block can render on a v1 answer or the offline estimate"
-    )
     body = _flat(_decl_body(code, "var body: some View {"))
-    assert ".sheet(isPresented: $showsMethodology) { DiversificationMethodologySheet() }" in body
+    assert ".sheet(isPresented: $showsMethodology) { DiversificationMethodologySheet(score: score) }" in body
     assert ".onPresentationReset { showsMethodology = false }" in body, (
         "a widget or push tap would land under the methodology sheet"
+    )
+    assert code.count("DiversificationMethodologySheet(") == 1, "a second sheet presentation"
+    assert not re.search(r"@State[^\n]*DiversificationScore", code), (
+        "the card keeps a copy of a score in state: the sheet could describe an answer the card no longer shows"
     )
     bars = _flat(_decl_body(code, "private var pointBars: some View {"))
     assert "if score.usesBreadthScale { methodologyButton" in bars, "the v2 sheet opens from a v1 card"
     assert code.count("showsMethodology = true") == 1
 
 
+def _check_sheet_look_through_gate(sheet_raw: str) -> None:
+    """"Inside your funds" moved into the sheet with the SAME gate: a v2 server answer about a
+    book that holds a fund — never the offline estimate, never a v1 answer."""
+    code = _code_of(sheet_raw)
+    shown = _flat(_decl_body(code, "private var shownLookThrough: PortfolioLookThrough? {"))
+    assert (
+        "{ guard score.usesBreadthScale, !score.isOfflineEstimate, "
+        "let lookThrough = score.lookThrough, !lookThrough.funds.isEmpty else { return nil } "
+        "return lookThrough }"
+    ) == shown, "the look-through block can render on a v1 answer, the offline estimate or no fund"
+    part = _flat(_decl_body(code, "private var portfolioPart: some View {"))
+    assert (
+        "if let lookThrough = shownLookThrough { partCard { "
+        "LookThroughSummaryView(lookThrough: lookThrough, holdingsCount: score.holdingsCount) } }"
+    ) in part, "the look-through block is not drawn from the gated value"
+    assert code.count("LookThroughSummaryView(") == 1, "a second, ungated look-through block"
+
+
 def test_the_look_through_block_and_method_sheet_are_v2_only():
     _check_card_gates(_raw(_CARD))
+    _check_sheet_look_through_gate(_raw(_SHEET))
 
 
 _INDUSTRIES_SCOPE = "Industries cover directly held stocks only, not holdings inside funds."
 
 
-def _check_industries_scope(card_raw: str) -> None:
+def _check_industries_scope(sheet_raw: str) -> None:
     """The top sector's share counts value seen inside funds, but its industries list direct
-    stocks only: the card says so exactly when some of the TOP sector came through a fund."""
-    code = _code_of(card_raw)
+    stocks only: the sheet (where the concentration rows moved, batch 3) says so exactly when
+    some of the TOP sector came through a fund."""
+    code = _code_of(sheet_raw)
     assert f'static let industriesScopeText = "{_INDUSTRIES_SCOPE}"' in code
     note = _flat(_decl_body(code, "static func industriesScopeNote("))
     assert "guard breadthScale, let lookThrough, lookThrough.sectorsSplit else { return nil }" in note, (
@@ -411,7 +478,7 @@ def _check_industries_scope(card_raw: str) -> None:
 
 
 def test_the_industries_line_says_it_covers_direct_stocks_only():
-    _check_industries_scope(_raw(_CARD))
+    _check_industries_scope(_raw(_SHEET))
 
 
 def test_the_backend_still_lists_industries_from_direct_stocks_only():
@@ -464,17 +531,20 @@ def _advice_hits(text: str) -> list[str]:
 
 
 def test_the_new_copy_holds_no_advice_word():
+    """Every literal of the sheet (its method paragraphs AND the moved "Your portfolio"
+    labels: concentration rows, slice notes, the industries note), of the look-through block
+    and of the whole card."""
+    sheet = _sheet_copy(_raw(_SHEET))
+    # Anti-vacuity: the moved labels really are in the scanned text.
+    for moved in ("Your portfolio", "Largest holding", "Top 3 holdings", _OTHER_NOTE, _INDUSTRIES_SCOPE):
+        assert moved in sheet, f"{moved!r} left the sheet — update this scan"
+    card = " ".join(_literals(_code_of(_raw(_CARD))))
+    assert "How this score works" in card and _SIZE_NOT_SCORED in card, "the card scan drifted"
     sources = {
-        "sheet": _sheet_copy(_raw(_SHEET)),
+        "sheet": sheet,
         "look-through": " ".join(_literals(_code_of(_raw(_LOOK)))),
+        "card": card,
     }
-    card = _code_of(_raw(_CARD))
-    for decl in ("static func breakdownNotes(", "private var methodologyButton: some View {",
-                 "static func smallerSectorsLine("):
-        sources[decl] = " ".join(_literals(_decl_body(card, decl)))
-    scope = re.search(r'static let industriesScopeText = "([^"]*)"', card)
-    assert scope, "the industries note moved — update this scan"
-    sources["industriesScopeText"] = scope.group(1)
     hits = {name: _advice_hits(text) for name, text in sources.items() if _advice_hits(text)}
     assert not hits, f"advice wording in the score v2 copy: {hits}"
 
@@ -509,7 +579,9 @@ def _check_points_column_fits_its_text(card_raw: str) -> None:
     for shrink in ("minimumScaleFactor", "truncationMode"):
         assert shrink not in points, f"the points text is shrunk or truncated ({shrink})"
     body = _decl_body(bar_view, "var body: some View {")
-    regular = _flat(body[body.index("} else {"):body.index("if let detail")])
+    # The regular (non-accessibility) layout: the `else` branch, brace-bound (batch 3: the bar
+    # has no reason line any more, so the branch is bounded by its own braces).
+    regular = _flat(_decl_body(body, "} else {"))
     assert re.search(r"pointsLabel \.frame\(minWidth: 44, alignment: \.trailing\)", regular), (
         "the points column is no longer a minimum-width column"
     )
@@ -523,6 +595,76 @@ def _check_points_column_fits_its_text(card_raw: str) -> None:
 
 def test_the_points_column_fits_score_v2_points():
     _check_points_column_fits_its_text(_raw(_CARD))
+
+
+# ── 4b. Batch 3: the card back to the 1.04 shape, the detail in the sheet ──────────────
+
+
+def _check_card_is_the_104_shape(card_raw: str) -> None:
+    """The card draws no concentration rows, no "Inside your funds" block and no reason line
+    (owner 2026-12-11: "Like 1.04"); a bar is label + bar + points, read by VoiceOver as the
+    label and the points."""
+    code = _code_of(card_raw)
+    body = _flat(_decl_body(code, "var body: some View {"))
+    assert body.startswith("{ VStack(alignment: .leading, spacing: AppSpacing.lg) { overallSection divider "
+                           "breakdownSection if !score.subScores.isEmpty { divider pointBars } }"), (
+        "the card's sections are no longer overall → breakdown → bars"
+    )
+    for gone in ("concentrationSection", "concentrationRow", "score.concentration", "LookThroughSummaryView",
+                 "shownLookThrough", "lookThrough", "industriesScope", '"Largest holding"', '"Concentration"'):
+        assert gone not in code, f"the card draws moved detail again ({gone})"
+    assert not re.search(r"\bdetail\b", code), "the card reads a bar's reason line again"
+    bar_view = _decl_body(code, "private struct PointBar: View {")
+    assert re.search(r"\.accessibilityValue\(accessibilityPoints\)", bar_view), (
+        "VoiceOver no longer reads the bar's points (or reads more than label + points)"
+    )
+    assert _flat(bar_view).count("Text(") == 2, "the bar draws text beyond its label and points"
+
+
+def _check_sheet_holds_the_detail(sheet_raw: str) -> None:
+    """Everything the card dropped is in the sheet's "Your portfolio" part, drawn only when
+    the answer carries it."""
+    code = _code_of(sheet_raw)
+    assert "let score: DiversificationScore" in code, "the sheet no longer takes the card's score"
+    part = _flat(_decl_body(code, "private var portfolioPart: some View {"))
+    for token in (
+        "let reasons = Self.reasonRows(score.subScores) if !reasons.isEmpty { partCard { reasonsSection(reasons) } }",
+        "if let concentration = score.concentration { partCard { concentrationSection(concentration) } }",
+        "let notes = shownChartNotes if !notes.isEmpty { partCard { chartNotesSection(notes) } }",
+        "if score.isOfflineEstimate { caption(DiversificationCard.offlineEstimateText) }",
+    ):
+        assert token in part, f"'Your portfolio' lost a part or its gate: {token}"
+    has = _flat(_decl_body(code, "private var hasPortfolioPart: Bool {"))
+    assert has == (
+        "{ if !Self.reasonRows(score.subScores).isEmpty { return true } "
+        "if score.concentration != nil { return true } "
+        "if shownLookThrough != nil { return true } "
+        "return !shownChartNotes.isEmpty }"
+    ), "'Your portfolio' is hidden when only one of its parts exists"
+    rows = _flat(_decl_body(code, "static func reasonRows("))
+    assert "guard let detail = sub.detail else { return false }" in rows
+    assert "return !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty" in rows, (
+        "a bar with a blank reason line is drawn as an empty row"
+    )
+    reasons = _flat(_decl_body(code, "private func reasonsSection("))
+    assert "Text(sub.label)" in reasons and 'Text(sub.detail ?? "")' in reasons, (
+        "a reason line is no longer drawn under its bar's name"
+    )
+    concentration = _flat(_decl_body(code, "private func concentrationSection("))
+    for label in ('"Largest holding"', '"Top 3 holdings"', '"Top 5 holdings"', '"Inside \\(c.topSector) ('):
+        assert label in concentration, f"a concentration row is missing ({label})"
+    assert "if count > 3 { concentrationRow(\"Top 3 holdings\"" in concentration
+    assert "if count > 5 { concentrationRow(\"Top 5 holdings\"" in concentration
+    body = _flat(_decl_body(code, "var body: some View {"))
+    method = body.find("sectionTitle(Self.methodTitle)")
+    assert -1 < body.find("if hasPortfolioPart { portfolioPart }") < method < body.find("ForEach(Self.points)"), (
+        "'Your portfolio' no longer sits above the fixed method paragraphs"
+    )
+
+
+def test_the_card_is_the_104_shape_and_the_sheet_holds_the_detail():
+    _check_card_is_the_104_shape(_raw(_CARD))
+    _check_sheet_holds_the_detail(_raw(_SHEET))
 
 
 # ── 5. Mutation tests (in memory; the Swift files are never edited) ─────────────────────
@@ -563,11 +705,27 @@ _MUTATIONS: list[tuple[str, Path, Callable[[str], None], str, str]] = [
     ("screen-digest-over-snapshot", _SCREEN, _check_screen_passes_active_live_id,
      "viewModel.canEditHoldings\n            ? viewModel.portfolioStore.activePortfolioId : nil",
      "viewModel.portfolioStore.activePortfolioId"),
-    ("whole-from-sectorcount", _CARD, _check_whole_wording,
+    ("whole-from-sectorcount", _SHEET, _check_whole_wording,
      "let sectorIsWhole = score.sectorAllocations.count <= 1", "let sectorIsWhole = score.sectorCount <= 1"),
-    ("notes-on-v1", _CARD, _check_breakdown_notes, "guard breadthScale else { return [] }\n", ""),
-    ("other-means-small", _CARD, _check_breakdown_notes,
+    ("notes-on-v1", _SHEET, _check_chart_notes, "guard breadthScale else { return [] }\n", ""),
+    ("other-means-small", _SHEET, _check_chart_notes,
      '"Other: value whose sector is not known."', '"Other: smaller sectors."'),
+    ("size-funds-note-dropped", _SHEET, _check_chart_notes,
+     "if sizeNames.contains(DiversificationBreadth.fundBucket) {",
+     "if sizeNames.contains(\"Funds\") {"),
+    ("chart-notes-from-another-answer", _SHEET, _check_chart_notes,
+     "rollup: score.sectorRollup, breadthScale: score.usesBreadthScale)",
+     "rollup: [], breadthScale: score.usesBreadthScale)"),
+    ("smaller-sectors-own-rounding", _SHEET, _check_chart_notes,
+     "\\(DiversificationCard.shareText(member.percentage, isWhole: false))",
+     "\\(Int(member.percentage.rounded()))%"),
+    ("size-note-on-sector-tab", _CARD, _check_card_size_note,
+     "guard breadthScale, breakdown == .size else { return nil }", "guard breadthScale else { return nil }"),
+    ("size-note-on-v1", _CARD, _check_card_size_note,
+     "guard breadthScale, breakdown == .size else { return nil }", "guard breakdown == .size else { return nil }"),
+    ("slice-note-back-on-card", _CARD, _check_card_size_note,
+     "    static let sizeNotScoredText",
+     "    static let otherNote = \"Other: value whose sector is not known.\"\n    static let sizeNotScoredText"),
     ("unknown-status-split", _LOOK, _check_fund_status,
      "let sectors = fund.sectorsStatus == .split", "let sectors = fund.sectorsStatus != .whole"),
     ("unknown-reason-labelled", _LOOK, _check_fund_status,
@@ -578,25 +736,74 @@ _MUTATIONS: list[tuple[str, Path, Callable[[str], None], str, str]] = [
      'row.lowerBound ? "at least \\(total) in total" : "\\(total) in total"',
      '"at least \\(total) in total"'),
     ("as-of-local-zone", _LOOK, _check_as_of_in_utc, "formatter.timeZone = TimeZone(secondsFromGMT: 0)\n", ""),
-    ("look-through-on-estimate", _CARD, _check_card_gates,
+    ("look-through-on-estimate", _SHEET, _check_sheet_look_through_gate,
      "guard score.usesBreadthScale, !score.isOfflineEstimate,", "guard score.usesBreadthScale,"),
-    ("look-through-revert-kept-as-trailing-comment", _CARD, _check_card_gates,
+    ("look-through-on-v1", _SHEET, _check_sheet_look_through_gate,
+     "guard score.usesBreadthScale, !score.isOfflineEstimate,", "guard !score.isOfflineEstimate,"),
+    ("look-through-revert-kept-as-trailing-comment", _SHEET, _check_sheet_look_through_gate,
      "guard score.usesBreadthScale, !score.isOfflineEstimate,",
      "guard score.usesBreadthScale, // was: guard score.usesBreadthScale, !score.isOfflineEstimate,"),
-    ("industries-note-on-v1", _CARD, _check_industries_scope,
+    ("look-through-drawn-ungated", _SHEET, _check_sheet_look_through_gate,
+     "if let lookThrough = shownLookThrough {", "if let lookThrough = score.lookThrough {"),
+    ("industries-note-on-v1", _SHEET, _check_industries_scope,
      "guard breadthScale, let lookThrough, lookThrough.sectorsSplit else",
      "guard let lookThrough, lookThrough.sectorsSplit else"),
-    ("industries-note-without-fund-share", _CARD, _check_industries_scope,
+    ("industries-note-without-fund-share", _SHEET, _check_industries_scope,
      "share.name == topSector && share.percentage.isFinite && share.percentage > 0",
      "share.name == topSector"),
-    ("industries-note-ungated-look-through", _CARD, _check_industries_scope,
+    ("industries-note-ungated-look-through", _SHEET, _check_industries_scope,
      "lookThrough: shownLookThrough,", "lookThrough: score.lookThrough,"),
-    ("industries-note-wrong-claim", _CARD, _check_industries_scope,
+    ("industries-note-wrong-claim", _SHEET, _check_industries_scope,
      "directly held stocks only, not holdings inside funds", "every holding, funds included"),
     ("sheet-not-reset", _CARD, _check_card_gates,
      ".onPresentationReset {\n            showsMethodology = false\n        }", ".onPresentationReset {\n        }"),
     ("button-on-v1", _CARD, _check_card_gates,
      "if score.usesBreadthScale {\n                methodologyButton", "if true {\n                methodologyButton"),
+    ("sheet-from-a-kept-copy", _CARD, _check_card_gates,
+     "DiversificationMethodologySheet(score: score)", "DiversificationMethodologySheet(score: sheetScore ?? score)"),
+    ("sheet-score-kept-in-state", _CARD, _check_card_gates,
+     "    @State private var showsMethodology = false",
+     "    @State private var shownScore: DiversificationScore? = nil\n    @State private var showsMethodology = false"),
+    # Batch 3: the card is the 1.04 shape; the detail is in the sheet.
+    ("card-draws-concentration", _CARD, _check_card_is_the_104_shape,
+     "            divider\n            breakdownSection\n",
+     "            divider\n            breakdownSection\n"
+     "            if let c = score.concentration { Text(c.largestTicker) }\n"),
+    ("card-draws-look-through", _CARD, _check_card_is_the_104_shape,
+     "            divider\n            breakdownSection\n",
+     "            divider\n            breakdownSection\n"
+     "            if let lt = score.lookThrough { LookThroughSummaryView(lookThrough: lt) }\n"),
+    ("bar-draws-reason", _CARD, _check_card_is_the_104_shape,
+     "                    pointsLabel\n                        .frame(minWidth: 44, alignment: .trailing)\n"
+     "                }\n            }\n",
+     "                    pointsLabel\n                        .frame(minWidth: 44, alignment: .trailing)\n"
+     "                }\n            }\n            Text(note)\n"),
+    ("bar-reads-reason-to-voiceover", _CARD, _check_card_is_the_104_shape,
+     ".accessibilityValue(accessibilityPoints)", ".accessibilityValue(accessibilityPoints + reason)"),
+    ("bar-keeps-detail", _CARD, _check_card_is_the_104_shape,
+     "                    color: zoneColor(sub.zone),\n",
+     "                    color: zoneColor(sub.zone),\n                    detail: sub.detail,\n"),
+    ("sheet-drops-concentration", _SHEET, _check_sheet_holds_the_detail,
+     "if let concentration = score.concentration {", "if false, let concentration = score.concentration {"),
+    ("sheet-drops-reasons", _SHEET, _check_sheet_holds_the_detail,
+     'Text(sub.detail ?? "")', "Text(sub.label)"),
+    ("sheet-keeps-blank-reasons", _SHEET, _check_sheet_holds_the_detail,
+     "return !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty", "return true"),
+    ("sheet-hides-part-with-concentration-only", _SHEET, _check_sheet_holds_the_detail,
+     "        if score.concentration != nil { return true }\n", ""),
+    ("sheet-hides-part-with-funds-only", _SHEET, _check_sheet_holds_the_detail,
+     "if shownLookThrough != nil { return true }", "if shownLookThrough != nil { return false }"),
+    ("sheet-drops-slice-notes", _SHEET, _check_sheet_holds_the_detail,
+     "if !notes.isEmpty {", "if notes.isEmpty {"),
+    ("sheet-hides-estimate-label", _SHEET, _check_sheet_holds_the_detail,
+     "            if score.isOfflineEstimate {\n                caption(DiversificationCard.offlineEstimateText)\n",
+     "            if false {\n                caption(DiversificationCard.offlineEstimateText)\n"),
+    ("sheet-top-5-on-small-book", _SHEET, _check_sheet_holds_the_detail, "if count > 5 {", "if count > 3 {"),
+    ("sheet-detail-under-the-method", _SHEET, _check_sheet_holds_the_detail,
+     "                    if hasPortfolioPart {\n                        portfolioPart\n                    }\n"
+     "                    sectionTitle(Self.methodTitle)\n",
+     "                    sectionTitle(Self.methodTitle)\n"
+     "                    if hasPortfolioPart {\n                        portfolioPart\n                    }\n"),
     ("method-wrong-target", _SHEET, _check_method_numbers,
      "about 20 holdings of equal size", "about 15 holdings of equal size"),
     ("method-wrong-budget", _SHEET, _check_method_numbers, "up to 40 points", "up to 35 points"),

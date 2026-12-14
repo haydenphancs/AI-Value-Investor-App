@@ -500,6 +500,21 @@ class ValuationSnapshotService:
         this serve); the report reads its fair value separately, so a missing estimate is
         not reported here.
         """
+        snapshot, degraded = await self.get_price_snapshot_with_status(ticker)
+        return await self._attach_serve_time_estimate(ticker, snapshot), degraded
+
+    async def get_price_snapshot_with_status(
+        self, ticker: str,
+    ) -> Tuple[SnapshotItemResponse, List[str]]:
+        """The cached multiples snapshot and the status of the build served — RATING ONLY:
+        never the serve-time Caydex Fair Value Estimate (`_attach_serve_time_estimate`).
+
+        The estimate is Pro/Max on the stock screen (`gate_caydex_estimate`), and every
+        `get_valuation_snapshot*` serve attaches it unredacted, so a caller that only needs
+        the card's 1-5 rating — the portfolio Snapshots radar
+        (`portfolio_insights_service.compute_quality_for_portfolio`) — reads this one and
+        never holds the estimate at all. Same caches, in-flight dedup and status as
+        `get_valuation_snapshot_with_status` (which is this plus the estimate)."""
         snapshot = await self._get_snapshot_cached(ticker)
         # Read before any further await: the memo describes exactly this object.
         cache_key = f"val_snapshot:{_validate_ticker(ticker)}"
@@ -510,7 +525,35 @@ class ValuationSnapshotService:
                 "not frozen into a long-lived cache", ticker,
             )
             degraded = [_STATUS_UNKNOWN]
-        return await self._attach_serve_time_estimate(ticker, snapshot), degraded
+        return snapshot, degraded
+
+    async def peek_price_snapshot_with_status(
+        self, ticker: str,
+    ) -> Optional[Tuple[SnapshotItemResponse, List[str]]]:
+        """CACHE-ONLY read: the in-memory tier, then the Supabase tier — never a build,
+        never an FMP call, never an in-flight join, never the Caydex estimate. ``None`` on a
+        miss. Same keys, TTLs and status notes as `get_price_snapshot_with_status` (a
+        Supabase hit is promoted to the memory tier and noted clean, exactly as there). For
+        a caller that must rate what is already known without starting work — the portfolio
+        Snapshots radar (`portfolio_insights_service.compute_quality_for_portfolio`).
+        Mirrors `growth_snapshot_service.peek_growth_snapshot_with_status`.
+        A failed Supabase read RAISES (logged), never reads as a miss: a caller that never
+        builds (the weekly digest) counts it Not known, never Not rated."""
+        ticker = _validate_ticker(ticker)
+        cache_key = f"val_snapshot:{ticker}"
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            degraded = _degraded_of(cache_key, cached)
+            return cached, (degraded if degraded is not None else [_STATUS_UNKNOWN])
+        db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker,
+                                            raise_errors=True)
+        if db_cached is None:
+            return None
+        logger.info(f"Valuation snapshot Supabase HIT (peek) for {ticker}")
+        _cache_set(cache_key, db_cached)
+        # Only clean builds are persisted, so a Tier-2 row is clean by construction.
+        _note_degraded(cache_key, db_cached, [])
+        return db_cached, []
 
     async def _attach_serve_time_estimate(
         self, ticker: str, snapshot: SnapshotItemResponse,
@@ -611,7 +654,13 @@ class ValuationSnapshotService:
 
     # ── Supabase helpers ──────────────────────────────────────────
 
-    def _check_supabase_cache(self, ticker: str) -> Optional[SnapshotItemResponse]:
+    def _check_supabase_cache(
+        self, ticker: str, raise_errors: bool = False,
+    ) -> Optional[SnapshotItemResponse]:
+        """The Tier-2 row, or None (a miss, a stale or old-format row). A FAILED read is logged
+        and is None too — unless `raise_errors`: a cache-only peek re-raises it, so a caller that
+        never builds tells "could not read" from "not computed" (round-5 review: a failed read
+        counted "Not rated" in the weekly digest and was kept for the week)."""
         try:
             row = (
                 self.supabase.table("snapshot_cache")
@@ -656,6 +705,8 @@ class ValuationSnapshotService:
 
         except Exception as e:
             logger.warning(f"Valuation snapshot cache check failed for {ticker}: {e}")
+            if raise_errors:
+                raise
             return None
 
     def _upsert_supabase_cache(self, ticker: str, result: SnapshotItemResponse) -> None:
@@ -1480,6 +1531,63 @@ def build_price_snapshot(
         weighted_score=weighted_score,
         computed_at=snapshot_build_time(),
     )
+
+
+# ── How many multiples a cached Price card actually JUDGED (portfolio radar, 2026-12-11) ──
+#
+# `build_price_snapshot` lets a multiple it could not judge — absent, zero or negative, or a
+# P/B / P/S / P/FCF / EV/EBITDA with no usable peer median — vote the neutral 3 in the
+# composite, so a loss-maker with thin peers reads "Moderate" from almost nothing. The CARD
+# keeps that rule (owner decisions above); the portfolio Snapshots radar does not average such
+# a rating in: a missing number is not a rating (as `portfolio_insights_service._growth_rated`).
+#
+# Read back from the CACHED object, Supabase rows included, with NO payload-version bump (a
+# bump rebuilds every stored Price row — FMP cost): a weighed multiple was judged exactly when
+# its row carries a score AND prints a number. `_fmt_ratio` / `_fmt_pfcf` print a number only
+# for a POSITIVE multiple ("—" absent or zero, "Neg." negative; "N/M" for a row
+# `score_excluded_rows` leaves out, which has no score either), and a positive multiple is
+# scored exactly when it was judged (P/E on its bands or its median; the other four only
+# beside a usable median, else `score` None). Pinned against cards built by
+# `build_price_snapshot` itself (tests/test_snapshot_peeks_price_ownership.py), so a change
+# to either rule fails there rather than silently unrating every card.
+
+#: The five multiples the composite weighs (Earnings Yield is informational, never scored).
+PRICE_WEIGHED_KEYS: Tuple[str, ...] = ("pe", "pb", "ps", "pfcf", "ev_ebitda")
+#: Fewer judged multiples than this and the radar reads the card as unrated — the card's own
+#: floor for a withheld / excluded-row card (`_MIN_JUDGED_FOR_RATING`).
+MIN_JUDGED_FOR_PORTFOLIO_RATING = _MIN_JUDGED_FOR_RATING
+
+
+def _prints_a_multiple(display: Any) -> bool:
+    """True when a row's displayed value is a number — which `_fmt_ratio` / `_fmt_pfcf`
+    print only for a positive multiple (a tiny positive one prints "0.00")."""
+    if not isinstance(display, str):
+        return False
+    try:
+        value = float(display.strip())
+    except ValueError:
+        return False
+    return math.isfinite(value) and value >= 0
+
+
+def judged_multiple_count(snap: Any) -> int:
+    """How many of the five weighed multiples ``snap`` (a Price card, fresh or cached)
+    actually judged: a row with a 1-5 `score` that prints a number. Pure; 0 for anything
+    that is not a card."""
+    metrics = getattr(snap, "metrics", None)
+    if not isinstance(metrics, (list, tuple)):
+        return 0
+    judged: set = set()
+    for metric in metrics:
+        key = getattr(metric, "metric_key", None)
+        if key not in PRICE_WEIGHED_KEYS or key in judged:
+            continue
+        score = getattr(metric, "score", None)
+        if isinstance(score, bool) or not isinstance(score, int) or not 1 <= score <= 5:
+            continue
+        if _prints_a_multiple(getattr(metric, "value", None)):
+            judged.add(key)
+    return len(judged)
 
 # ── Plan gate: the Caydex Fair Value Estimate is Pro/Max (2026-10-25) ─────────────
 #

@@ -1,0 +1,4261 @@
+[
+ {
+  "name": "full",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": 3.88,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": 3.62,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": 2.75,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": 4.25,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": 3.0,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 80.0
+  }
+ },
+ {
+  "name": "null_answer",
+  "json": null
+ },
+ {
+  "name": "no_axes_older_server",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "axes_null",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": null,
+   "radar_rated_value_pct": null
+  }
+ },
+ {
+  "name": "axes_not_an_array",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": "five axes",
+   "radar_rated_value_pct": 80.0
+  }
+ },
+ {
+  "name": "axes_empty",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [],
+   "radar_rated_value_pct": 80.0
+  }
+ },
+ {
+  "name": "unknown_axis_key_ignored",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": 3.88,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": 3.62,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": 2.75,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": 4.25,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": 3.0,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "momentum",
+     "label": "Momentum",
+     "score": 4.0,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 4,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 80.0
+  }
+ },
+ {
+  "name": "only_unknown_keys",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": "momentum",
+     "label": "Momentum",
+     "score": 4.0,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 4,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 80.0
+  }
+ },
+ {
+  "name": "duplicate_key_first_wins",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": 3.88,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": 3.62,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": 1.0,
+     "level": 1,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": 2.75,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": 4.25,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": 3.0,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 80.0
+  }
+ },
+ {
+  "name": "key_case_and_space",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": 3.88,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "  Growth ",
+     "label": "Growth",
+     "score": 3.62,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": 2.75,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": 4.25,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": 3.0,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 80.0
+  }
+ },
+ {
+  "name": "bad_axis_row_dropped",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": 3.88,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": 3.62,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    7,
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": 4.25,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": 3.0,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 80.0
+  }
+ },
+ {
+  "name": "axis_key_wrong_type",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": 5,
+     "label": "Profitability",
+     "score": 3.88,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": 3.62,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": 2.75,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": 4.25,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": 3.0,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 80.0
+  }
+ },
+ {
+  "name": "axis_fields_wrong_type",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": "3.8",
+     "level": "4",
+     "rated_value_pct": "80",
+     "pending": "2",
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": 3.62,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": 2.75,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": 4.25,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": 3.0,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 80.0
+  }
+ },
+ {
+  "name": "level_without_score_not_rated",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": 3.88,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": 3.62,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": 2.75,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": null,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": 3.0,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 80.0
+  }
+ },
+ {
+  "name": "score_without_level_not_rated",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": 3.88,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": 3.62,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": 2.75,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": 3.2,
+     "level": 0,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": 3.0,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 80.0
+  }
+ },
+ {
+  "name": "level_out_of_range_not_rated",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": 3.88,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": 3.62,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": 2.75,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": 4.0,
+     "level": 7,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": 3.0,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 80.0
+  }
+ },
+ {
+  "name": "level_as_whole_float",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": 3.88,
+     "level": 4.0,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": 3.62,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": 2.75,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": 4.25,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": 3.0,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 80.0
+  }
+ },
+ {
+  "name": "score_past_five_kept_for_the_atom_to_clamp",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": 9.5,
+     "level": 5,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": 3.62,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": 2.75,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": 4.25,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": 3.0,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 80.0
+  }
+ },
+ {
+  "name": "holding_rows_lenient",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": 3.88,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "nvda",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      "not a row",
+      {
+       "weight_pct": 10.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "   ",
+       "weight_pct": 1.0,
+       "rating": 4
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": -3.0,
+       "rating": 9,
+       "pending": false
+      },
+      {
+       "ticker": "AMD",
+       "weight_pct": "12",
+       "rating": "4",
+       "pending": "yes"
+      },
+      {
+       "ticker": "NVDA",
+       "weight_pct": 5.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "SMCI",
+       "weight_pct": 2.0,
+       "rating": 3.0,
+       "pending": true
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": 3.62,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": 2.75,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": 4.25,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": 3.0,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 80.0
+  }
+ },
+ {
+  "name": "pending_count_fallbacks",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": 3.88,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": null,
+     "level": 0,
+     "rated_value_pct": 80.0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 0,
+       "pending": true
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 0,
+       "pending": true
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": 2.75,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": -3,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": 4.25,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": 3.0,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 80.0
+  }
+ },
+ {
+  "name": "all_unrated",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": null,
+     "level": 0,
+     "rated_value_pct": 0.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "SPY",
+       "weight_pct": 60.0,
+       "rating": 0,
+       "pending": false
+      },
+      {
+       "ticker": "BTC",
+       "weight_pct": 40.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": null,
+     "level": 0,
+     "rated_value_pct": 0.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "SPY",
+       "weight_pct": 60.0,
+       "rating": 0,
+       "pending": false
+      },
+      {
+       "ticker": "BTC",
+       "weight_pct": 40.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": null,
+     "level": 0,
+     "rated_value_pct": 0.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "SPY",
+       "weight_pct": 60.0,
+       "rating": 0,
+       "pending": false
+      },
+      {
+       "ticker": "BTC",
+       "weight_pct": 40.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": null,
+     "level": 0,
+     "rated_value_pct": 0.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "SPY",
+       "weight_pct": 60.0,
+       "rating": 0,
+       "pending": false
+      },
+      {
+       "ticker": "BTC",
+       "weight_pct": 40.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": null,
+     "level": 0,
+     "rated_value_pct": 0.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "SPY",
+       "weight_pct": 60.0,
+       "rating": 0,
+       "pending": false
+      },
+      {
+       "ticker": "BTC",
+       "weight_pct": 40.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 0.0
+  }
+ },
+ {
+  "name": "all_pending",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": null,
+     "level": 0,
+     "rated_value_pct": 0.0,
+     "pending": 2,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 60.0,
+       "rating": 0,
+       "pending": true
+      },
+      {
+       "ticker": "AAPL",
+       "weight_pct": 40.0,
+       "rating": 0,
+       "pending": true
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": null,
+     "level": 0,
+     "rated_value_pct": 0.0,
+     "pending": 2,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 60.0,
+       "rating": 0,
+       "pending": true
+      },
+      {
+       "ticker": "AAPL",
+       "weight_pct": 40.0,
+       "rating": 0,
+       "pending": true
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": null,
+     "level": 0,
+     "rated_value_pct": 0.0,
+     "pending": 2,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 60.0,
+       "rating": 0,
+       "pending": true
+      },
+      {
+       "ticker": "AAPL",
+       "weight_pct": 40.0,
+       "rating": 0,
+       "pending": true
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": null,
+     "level": 0,
+     "rated_value_pct": 0.0,
+     "pending": 2,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 60.0,
+       "rating": 0,
+       "pending": true
+      },
+      {
+       "ticker": "AAPL",
+       "weight_pct": 40.0,
+       "rating": 0,
+       "pending": true
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": null,
+     "level": 0,
+     "rated_value_pct": 0.0,
+     "pending": 2,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 60.0,
+       "rating": 0,
+       "pending": true
+      },
+      {
+       "ticker": "AAPL",
+       "weight_pct": 40.0,
+       "rating": 0,
+       "pending": true
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 0.0
+  }
+ },
+ {
+  "name": "radar_misses_a_sliver",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": 3.88,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 99.6,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 0.4,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": 3.62,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 99.6,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 0.4,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": 2.75,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 99.6,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 0.4,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": 4.25,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 99.6,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 0.4,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": 3.0,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 99.6,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 0.4,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 99.6
+  }
+ },
+ {
+  "name": "every_holding_rated_somewhere",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": 3.88,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 70.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "AAPL",
+       "weight_pct": 30.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": 3.62,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 70.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "AAPL",
+       "weight_pct": 30.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": 2.75,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 70.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "AAPL",
+       "weight_pct": 30.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": 4.25,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 70.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "AAPL",
+       "weight_pct": 30.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": 3.0,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 70.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "AAPL",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 100.0
+  }
+ },
+ {
+  "name": "dimension_bad_row_dropped",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": 3,
+     "buckets": []
+    },
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "buckets": [],
+     "pending": 2
+    }
+   ],
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": 3.88,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": 3.62,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": 2.75,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": 4.25,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": 3.0,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 80.0
+  }
+ },
+ {
+  "name": "dimensions_not_an_array",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": "nope",
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": 3.88,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": 3.62,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": 2.75,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": 4.25,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": 3.0,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 80.0
+  }
+ },
+ {
+  "name": "missing_required_field_throws",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": 3.88,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": 3.62,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": 2.75,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": 4.25,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": 3.0,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 80.0
+  }
+ },
+ {
+  "name": "radar_share_wrong_type",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 3,
+   "scored": 3,
+   "considered_value_pct": 100.0,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": 3.88,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": 3.62,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": 2.75,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": 4.25,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": 3.0,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": "80"
+  }
+ },
+ {
+  "name": "capped_answer_with_a_future_field",
+  "json": {
+   "computed_at": "2026-12-11T15:00:00+00:00",
+   "considered": 10,
+   "scored": 13,
+   "considered_value_pct": 92.4,
+   "dimensions": [
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "pending": 0,
+     "buckets": [
+      {
+       "key": "strong",
+       "label": "Solid or High",
+       "count": 2,
+       "weight_pct": 80.0,
+       "tickers": [
+        "NVDA",
+        "INTC"
+       ]
+      },
+      {
+       "key": "not_rated",
+       "label": "Not rated",
+       "count": 1,
+       "weight_pct": 20.0,
+       "tickers": [
+        "SPY"
+       ]
+      }
+     ]
+    }
+   ],
+   "axes": [
+    {
+     "key": "profitability",
+     "label": "Profitability",
+     "score": 3.88,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "growth",
+     "label": "Growth",
+     "score": 3.62,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "price",
+     "label": "Price",
+     "score": 2.75,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 2,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 4,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "health",
+     "label": "Financial Health",
+     "score": 4.25,
+     "level": 4,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 5,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    },
+    {
+     "key": "ownership",
+     "label": "Insiders & Ownership",
+     "score": 3.0,
+     "level": 3,
+     "rated_value_pct": 80.0,
+     "pending": 0,
+     "holdings": [
+      {
+       "ticker": "NVDA",
+       "weight_pct": 50.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "INTC",
+       "weight_pct": 30.0,
+       "rating": 3,
+       "pending": false
+      },
+      {
+       "ticker": "SPY",
+       "weight_pct": 20.0,
+       "rating": 0,
+       "pending": false
+      }
+     ]
+    }
+   ],
+   "radar_rated_value_pct": 80.0,
+   "extra_future_field": {
+    "a": 1
+   }
+  }
+ }
+]

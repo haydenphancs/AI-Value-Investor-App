@@ -24,7 +24,8 @@ What is pinned, and why each one matters:
 * **No unattended spinner**: every path that ends with no read scheduled rests through
   `restingPhase`, so a `generating` answer whose follow-up read failed offers "Check again".
 * **Colour**: a mover's ink comes only from `renderedSign` (the sign of `change_pct` at one
-  decimal) — never from the value text or the model's words.
+  decimal), a Snapshot point's only from its decoded `trend` (up = gain, down = loss) — never
+  from the value text, the detail line or the model's picks.
 * **Failures are loud**: the user-initiated POST reports through `reportMutationFailure`; no
   `try?`, no `print(`.
 * **Copy**: no advice wording in any string this feature owns; the server's `message` is never
@@ -183,6 +184,7 @@ def check_every_backend_value_has_a_swift_case(models: str) -> list[str]:
         ("PortfolioDigestStaleReason", schema.STALE_REASONS),
         ("PortfolioDigestSectionKey", set(schema.SECTION_KEYS)),
         ("PortfolioDigestSectionStatus", schema.SECTION_STATUSES),
+        ("PortfolioDigestTrend", schema.TRENDS),
     ):
         swift = _swift_enum_raw_values(models, enum_name)
         if swift != set(backend):
@@ -341,8 +343,19 @@ def check_mover_colour_comes_only_from_the_sign(content: str, models: str,
                                                 section: str) -> list[str]:
     problems = []
     color = _block(content, "private var valueColor: Color")
-    if "row.renderedSign" not in color:
+    by_sign = color[color.find("case .bySign:"):color.find("case .byTrend:")]
+    by_trend = color[color.find("case .byTrend:"):]
+    if "case .bySign:" not in color or "row.renderedSign" not in by_sign:
         problems.append("the mover ink must come from row.renderedSign")
+    if "case .byTrend:" not in color or "switch row.trend" not in by_trend:
+        problems.append("the Snapshot point ink must come from row.trend")
+    if not re.search(r"case \.up: return AppColors\.gain\b", by_trend) or \
+            not re.search(r"case \.down: return AppColors\.loss\b", by_trend):
+        problems.append("a Snapshot point that moved up is gain ink, down is loss ink")
+    ink = _block(content, "init(_ key: PortfolioDigestSectionKey?)")
+    if not re.search(r"case \.movers: self = \.bySign", ink) or \
+            not re.search(r"case \.snapshots: self = \.byTrend", ink):
+        problems.append("movers are inked by sign, snapshots by trend")
     for banned in (r"row\.(value|label|detail|changePct)\b", r"\.text\b", r"\bheadline\b",
                    r"hasPrefix", r"contains\(", r"\bsection\b"):
         if re.search(banned, color):
@@ -352,6 +365,9 @@ def check_mover_colour_comes_only_from_the_sign(content: str, models: str,
         problems.append("gain / loss ink appears outside valueColor")
     if re.search(r"AppColors\.(gain|loss)\b", section):
         problems.append("the section colours something gain / loss itself")
+    row = _block(models, "struct PortfolioDigestRowDTO")
+    if not re.search(r"trend = DigestDecoding\.text\(c, \.trend\)", row):
+        problems.append("the trend is decoded from the wire `trend` only")
     sign = _block(models, "var renderedSign: Int")
     if "changePct" not in sign or re.search(r"\bvalue\b|label", sign):
         problems.append("renderedSign must read change_pct only")
@@ -661,6 +677,61 @@ def test_a_refresh_re_reads_the_digest():
         _code(_VM), _code(_SECTION), _code(_HOST), _code(_SCREEN), _code(_TRACKING_VM)) == []
 
 
+def check_ai_labels_are_drawn(content: str, models: str) -> list[str]:
+    """2026-12-12 review: a mover's reason line may be Cay AI's (an Updates card's cause, a
+    headline Cay AI picked) and drew unmarked. The server owns the label (`ai_label`); the card
+    draws it over each section, and an older body without one keeps "Insight" over its text —
+    never AI-chosen text with no label."""
+    problems = []
+    block = _block(content, "private struct PortfolioDigestSectionBlock: View")
+    drawn = re.search(r"if let label = section\.shownAILabel \{\s*AIInsightLabel\(\s*text: label,",
+                      block)
+    if not drawn:
+        problems.append("the section block must draw AIInsightLabel(text: label) from section.shownAILabel")
+    if "PortfolioDigestCopy.insightLabel" in block:
+        problems.append("the section block must not draw a fixed label over the server's own")
+    if drawn and "section.shownText" in block and block.index("section.shownText") < drawn.start():
+        problems.append("the label must sit above the AI text")
+    dto = _block(models, "struct PortfolioDigestSectionDTO")
+    decoder = _block(dto, "init(from decoder: Decoder)")
+    if "aiLabel = DigestDecoding.text(c, .aiLabel)" not in decoder:
+        problems.append("ai_label must be decoded leniently (DigestDecoding.text)")
+    shown = _block(dto, "var shownAILabel: String?")
+    if "guard status == .ok else { return nil }" not in shown:
+        problems.append("only an ok section carries a label")
+    if not re.search(r"if let label = aiLabel, !label\.isEmpty \{ return label \}", shown):
+        problems.append("the server's label wins")
+    if "return shownText == nil ? nil : PortfolioDigestCopy.insightLabel" not in shown:
+        problems.append("an older body's AI text keeps the Insight label")
+    return problems
+
+
+def check_the_insight_copy(models: str) -> list[str]:
+    """Owner 2026-12-13: "let's use the spark icon and "Insight" only ... for both", and "Change
+    "this week's moves" to Top Movers". The app's own fallbacks (an older body without
+    `ai_label`, its headline label, a body without a title) say the same as the server."""
+    problems = []
+    copy = _block(models, "enum PortfolioDigestCopy")
+    for name in ("aiLabel", "insightLabel"):
+        if f'static let {name} = "Insight"' not in copy:
+            problems.append(f'PortfolioDigestCopy.{name} must be "Insight"')
+    title = _block(models, "var fallbackTitle: String")
+    if 'case .movers: return "Top Movers"' not in title:
+        problems.append('the movers fallback title must be "Top Movers"')
+    for old in ("Cay AI Insight", "Reasons by Cay AI", "Cay AI summary", "This week's moves"):
+        if f'"{old}"' in models:
+            problems.append(f"retired copy {old!r} is still in the models")
+    return problems
+
+
+def test_the_insight_copy():
+    assert check_the_insight_copy(_code(_MODELS)) == []
+
+
+def test_ai_labels_are_drawn():
+    assert check_ai_labels_are_drawn(_code(_CONTENT), _code(_MODELS)) == []
+
+
 def test_the_comment_stripper_keeps_strings_and_drops_comments():
     src = 'let a = "x // y" // gone\n/* gone */ let b = 1'
     out = _strip_comments(src)
@@ -726,6 +797,10 @@ def _run(check: str, models: str, vm: str, content: str, section: str, endpoint:
         return check_an_unrecognised_status_hides_the_card(models, vm)
     if check == "refresh":
         return check_a_refresh_re_reads_the_digest(vm, section, host, screen, tvm)
+    if check == "ailabel":
+        return check_ai_labels_are_drawn(content, models)
+    if check == "insight":
+        return check_the_insight_copy(models)
     raise AssertionError(check)
 
 
@@ -735,6 +810,8 @@ _MUTATIONS = [
     ("keys", "models", _sub('case generatedAt = "generated_at"', 'case generatedAt = "generatedAt"')),
     ("cases", "models", _sub('case consentRequired = "consent_required"\n', "")),
     ("cases", "models", _sub('case notGenerated = "none"', "case none")),
+    ("cases", "models", _sub("    case down\n    case same\n", "    case down\n")),
+    ("keys", "models", _sub("case label, value, detail, ticker, trend", "case label, value, detail, ticker")),
     ("status", "models", _sub("?? .unavailable", "?? .disabled")),
     ("status", "models", _resub(r"let wire: String\? = DigestDecoding\.text\(c, \.status\)\n\s*let decodedStatus = PortfolioDigestStatus\(wire: wire\)",
                                 "let wire: String? = nil\n        let decodedStatus = try c.decode(PortfolioDigestStatus.self, forKey: .status)")),
@@ -762,6 +839,10 @@ _MUTATIONS = [
     ("colour", "content", _sub(".foregroundColor(AppColors.textPrimary)\n                    .fixedSize(horizontal: false, vertical: true)\n                if let detail",
                                ".foregroundColor(AppColors.gain)\n                    .fixedSize(horizontal: false, vertical: true)\n                if let detail")),
     ("colour", "models", _sub("let tenths = (pct * 10).rounded(.toNearestOrAwayFromZero)", "let tenths = pct")),
+    ("colour", "content", _sub("case .up: return AppColors.gain", "case .up: return AppColors.loss")),
+    ("colour", "content", _sub("switch row.trend {", "switch PortfolioDigestTrend(rawValue: (row.detail ?? \"\").lowercased()) {")),
+    ("colour", "content", _sub("case .snapshots: self = .byTrend", "case .snapshots: self = .plain")),
+    ("colour", "models", _sub("trend = DigestDecoding.text(c, .trend)", "trend = DigestDecoding.text(c, .detail)")),
     ("silent", "vm", _sub("let answer = try await apiClient.request(\n                endpoint: .getPortfolioDigest",
                           "let answer = try? await apiClient.request(\n                endpoint: .getPortfolioDigest")),
     ("copy", "models", _sub('static let notGenerated = "No summary for this week yet."',
@@ -811,6 +892,17 @@ _MUTATIONS = [
     ("refresh", "tvm", lambda src: _sub("        isRefreshing = true\n        await loadData()\n",
                                         "        isRefreshing = true\n        refreshGeneration &+= 1\n        await loadData()\n")(
                                             _sub("        refreshGeneration &+= 1\n", "")(src))),
+    ("ailabel", "content", _sub("if let label = section.shownAILabel {", "if let label = section.aiLabel {")),
+    ("ailabel", "content", _sub("text: label,", "text: PortfolioDigestCopy.insightLabel,")),
+    ("ailabel", "content", _resub(r"if let label = section\.shownAILabel \{.*?\n            \}\n", "")),
+    ("ailabel", "models", _sub("aiLabel = DigestDecoding.text(c, .aiLabel)", "aiLabel = nil")),
+    ("ailabel", "models", _sub("return shownText == nil ? nil : PortfolioDigestCopy.insightLabel", "return nil")),
+    ("ailabel", "models", _sub("guard status == .ok else { return nil }\n        if let label",
+                               "if let label")),
+    ("insight", "models", _sub('static let aiLabel = "Insight"', 'static let aiLabel = "Cay AI summary"')),
+    ("insight", "models", _sub('static let insightLabel = "Insight"', 'static let insightLabel = "Cay AI Insight"')),
+    ("insight", "models", _sub('case .movers: return "Top Movers"', 'case .movers: return "This week\'s moves"')),
+    ("insight", "models", _sub('aiLabel: "Insight"\n        ))', 'aiLabel: "Reasons by Cay AI"\n        ))')),
     ("refresh", "tvm", _sub("@Published private(set) var refreshGeneration: Int = 0",
                             "@Published var refreshGeneration: Int = 0")),
     ("refresh", "tvm", _sub("    func refresh() async {",

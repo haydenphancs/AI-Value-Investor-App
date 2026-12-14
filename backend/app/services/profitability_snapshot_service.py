@@ -468,14 +468,17 @@ class ProfitabilitySnapshotService:
         status notes as `get_profitability_snapshot` (a Supabase hit is promoted to the memory
         tier and noted clean, exactly as there). For a caller that must rate what is
         already known without starting work — the portfolio quality mix
-        (`portfolio_insights_service.compute_quality_for_portfolio`)."""
+        (`portfolio_insights_service.compute_quality_for_portfolio`).
+        A failed Supabase read RAISES (logged), never reads as a miss: a caller that never
+        builds (the weekly digest) counts it Not known, never Not rated."""
         ticker = _validate_ticker(ticker)
         cache_key = f"prof_snapshot:{ticker}"
         cached = _cache_get(cache_key)
         if cached is not None:
             degraded = _degraded_of(cache_key, cached)
             return cached, (degraded if degraded is not None else [_STATUS_UNKNOWN])
-        db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker)
+        db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker,
+                                            raise_errors=True)
         if db_cached is None:
             return None
         logger.info(f"Profitability snapshot Supabase HIT (peek) for {ticker}")
@@ -608,8 +611,14 @@ class ProfitabilitySnapshotService:
 
     # ── Supabase helpers ──────────────────────────────────────────
 
-    def _check_supabase_cache(self, ticker: str) -> Optional[SnapshotItemResponse]:
-        """Return cached response if fresh (< 24h). Synchronous — call via to_thread."""
+    def _check_supabase_cache(
+        self, ticker: str, raise_errors: bool = False,
+    ) -> Optional[SnapshotItemResponse]:
+        """The Tier-2 row, or None (a miss, a stale or old-format row). A FAILED read is logged
+        and is None too — unless `raise_errors`: a cache-only peek re-raises it, so a caller that
+        never builds tells "could not read" from "not computed" (round-5 review: a failed read
+        counted "Not rated" in the weekly digest and was kept for the week). Synchronous — call
+        via to_thread."""
         try:
             row = (
                 self.supabase.table("snapshot_cache")
@@ -656,6 +665,8 @@ class ProfitabilitySnapshotService:
                 "Profitability snapshot cache check failed for %s: %s: %s",
                 ticker, type(e).__name__, e,
             )
+            if raise_errors:
+                raise
             return None
 
     def _upsert_supabase_cache(self, ticker: str, result: SnapshotItemResponse) -> None:

@@ -909,6 +909,15 @@ class TrackingViewModel: ObservableObject {
         return "Not counted: \(shown)\(more)"
     }
 
+    /// True only when the shown score's statuses are known for the presented group and EVERY
+    /// ticker counted. False when any was left out (no quote, zero value, unknown) or when the
+    /// statuses are missing — "unknown" never reads as "all". The Snapshots card says "All your
+    /// stocks'" only on true.
+    var portfolioInsightsEveryHoldingCounted: Bool {
+        guard let statuses = statusesForPresentedGroup, !statuses.isEmpty else { return false }
+        return statuses.allSatisfy { $0.status == .scored }
+    }
+
     /// The one-line hint under the Diversification verdict, or nil. Keyed on the SCORED
     /// count (server online, calculator offline) so it can never disagree with the
     /// coverage note above it; a score that carries no count says nothing.
@@ -942,33 +951,7 @@ class TrackingViewModel: ObservableObject {
         return Set(score.holdingStatuses.filter { $0.status == .unpriced }.map(\.ticker))
     }
 
-    /// Earnings reports of the presented group's holdings due in the next 7 days (today
-    /// included, New York calendar), soonest first. From the feed already on screen: no request.
-    var upcomingHoldingEarnings: [AppAlert] {
-        guard presentedPortfolio != nil else { return [] }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "America/New_York") ?? .current
-        let today = calendar.startOfDay(for: Date())
-        guard let horizon = calendar.date(byAdding: .day, value: 6, to: today) else { return [] }
-        let fmt = DateFormatter()
-        fmt.calendar = calendar
-        fmt.timeZone = calendar.timeZone
-        fmt.locale = Locale(identifier: "en_US_POSIX")
-        fmt.dateFormat = "yyyy-MM-dd"
-        let first = fmt.string(from: today), last = fmt.string(from: horizon)
-        var seen = Set<String>()
-        let due: [(String, AppAlert)] = filteredAlerts.compactMap { alert in
-            guard case .earnings(let data) = alert,
-                  data.status == .upcoming || data.status == .live,
-                  let date = data.reportDate, date.count == 10,
-                  date >= first, date <= last,
-                  seen.insert(data.ticker.uppercased()).inserted else { return nil }
-            return (date, alert)
-        }
-        return due.sorted { $0.0 == $1.0 ? $0.1.id < $1.1.id : $0.0 < $1.0 }.map(\.1)
-    }
-
-    // MARK: Quality mix (on demand — GET /portfolios/{id}/insights/quality)
+    // MARK: Portfolio Snapshots (GET /portfolios/{id}/insights/quality)
 
     @Published private(set) var portfolioQuality: PortfolioQualityDTO?
     @Published private(set) var portfolioQualityPhase: PortfolioQualityPhase = .idle
@@ -1005,8 +988,10 @@ class TrackingViewModel: ObservableObject {
         qualityIsForActiveGroup ? portfolioQualityPhase : .idle
     }
 
-    /// Loads the quality mix for the active group. Called when the user opens it — up to 10
-    /// holdings' snapshot reads on the server, so never on screen load.
+    /// Loads the portfolio Snapshots for the active group — up to 10 holdings' snapshot reads on
+    /// the server (cache first). Called by the card only: it is open by default and asks once
+    /// when it appears with nothing asked yet (`PortfolioSnapshotsCard.shouldAutoLoad`), and on
+    /// Retry / Refresh / re-open. The screen's own load never calls it.
     func loadPortfolioQuality() async {
         guard !portfolioInsightsIsGated, presentedSnapshot == nil,
               let portfolioId = portfolioStore.activePortfolioId else { return }
@@ -1016,6 +1001,18 @@ class TrackingViewModel: ObservableObject {
         portfolioQualityPortfolioId = portfolioId
         portfolioQualitySignature = qualitySignature(for: portfolioId)
         portfolioQualityPhase = .loading
+        // Never read ahead of the group's queued writes: a removal shows at once but its PUT
+        // may still wait in the chain, and a GET sent now would rate the removed holding under
+        // the new holdings' signature — a complete answer nothing re-asks. An edit made while
+        // this waits moves the signature, the card asks again, and this load is superseded.
+        await portfolioStore.waitForQueuedWrites(in: portfolioId)
+        guard token == qualityRequestToken else { return }
+        guard portfolioId == portfolioStore.activePortfolioId else {
+            portfolioQualityPhase = .idle
+            return
+        }
+        // The holdings the server now holds (a failed write rolled back while this waited).
+        portfolioQualitySignature = qualitySignature(for: portfolioId)
         do {
             let answer = try await apiClient.request(
                 endpoint: .getPortfolioQuality(id: portfolioId),
@@ -2772,8 +2769,15 @@ class TrackingViewModel: ObservableObject {
         // The score shown is the ACTIVE portfolio's; refresh it (a no-op change when the
         // saved portfolio is another one, which the request token handles).
         await loadPortfolioInsights()
-        // The quality mix was computed from the old holdings.
-        invalidatePortfolioQuality(for: portfolioId)
+        // The Snapshots were computed from the old holdings. A load the open card already
+        // started for the holdings just saved stays: it waited for this write and reads the saved
+        // rows (dropping it only sent a second fan-out). Anything older goes.
+        let loadIsForSavedHoldings = portfolioQualityPortfolioId == portfolioId
+            && portfolioQualityPhase != .idle
+            && portfolioQualitySignature == qualitySignature(for: portfolioId)
+        if !loadIsForSavedHoldings {
+            invalidatePortfolioQuality(for: portfolioId)
+        }
     }
 
     // MARK: - Navigation

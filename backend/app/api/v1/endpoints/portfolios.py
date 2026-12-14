@@ -1378,12 +1378,15 @@ async def get_portfolio_quality(
     user: dict = Depends(get_watchlist_identity),
     supabase: Client = Depends(get_supabase),
 ):
-    """The portfolio's value-weighted mix of the per-company Financial Health / Growth /
-    Profitability ratings — the same 1-5 ratings the stock detail screen shows. Asked for
-    ON DEMAND (the card's "Show quality mix"), never on every Tracking load: a cold ticker
-    costs upstream calls. Rates at most the 10 largest scored holdings, companies only.
-    ``null`` when fewer than the minimum holdings are scored. Descriptive only: no verdict
-    on the portfolio, no suggestion.
+    """The portfolio's value-weighted mix of the per-company Snapshot ratings — the same
+    1-5 ratings the stock detail screen shows. ``dimensions``: the Financial Health / Growth
+    / Profitability bands; ``axes`` (2026-12-11): the portfolio Snapshots radar over the
+    stock screen's five axes — Profitability, Growth, Price, Financial Health, Insiders &
+    Ownership — each the value-weighted average of the rated holdings' own ratings. Asked
+    for ON DEMAND (when the card opens), never on every Tracking load: a cold ticker costs
+    upstream calls. Rates at most the 10 largest scored holdings, companies only. ``null``
+    when fewer than the minimum holdings are scored. Descriptive only: no verdict on the
+    portfolio, no suggestion.
     """
     (await asyncio.to_thread(_get_portfolio_or_404, supabase, user["id"], portfolio_id))
     service = PortfolioInsightsService()

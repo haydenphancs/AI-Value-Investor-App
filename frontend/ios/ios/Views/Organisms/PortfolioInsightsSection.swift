@@ -46,13 +46,14 @@ struct PortfolioInsightsSection: View {
     var onRetry: (() -> Void)? = nil
     /// "Not counted: AMD, SMCI +4" (see `DiversificationCard.uncountedLine`).
     var uncountedLine: String? = nil
-    /// The group's earnings reports due in the next 7 days (`.earnings` alerts).
-    var upcomingEarnings: [AppAlert] = []
-    var onEarningsTapped: ((AppAlert) -> Void)? = nil
-    /// The on-demand quality mix. `onLoadQuality` nil hides the quality card.
+    /// The on-demand portfolio Snapshots (`PortfolioSnapshotsCard`: the five-axis radar that
+    /// replaced the quality mix on 2026-12-11). `onLoadQuality` nil hides the card.
     var quality: PortfolioQualityDTO? = nil
     var qualityPhase: PortfolioQualityPhase = .idle
     var onLoadQuality: (() -> Void)? = nil
+    /// `TrackingViewModel.portfolioInsightsEveryHoldingCounted`: lets the Snapshots card say
+    /// "All your stocks'" (false = it never does).
+    var everyHoldingCounted: Bool = false
     /// The ACTIVE portfolio's server id while the screen shows its LIVE rows (nil over a
     /// snapshot or with no live list): mounts the weekly Cay AI summary card for it
     /// (`PortfolioDigestSection`, Pro / Max; it draws nothing while the feature is off).
@@ -108,14 +109,11 @@ struct PortfolioInsightsSection: View {
                 DiversificationCard(score: score, coverageNote: coverageNote, hint: hint,
                                     uncountedLine: uncountedLine)
 
-                if !upcomingEarnings.isEmpty {
-                    HoldingsUpcomingEarningsCard(alerts: upcomingEarnings, onTap: onEarningsTapped)
-                        .padding(.top, AppSpacing.xs)
-                }
-
-                // Never over the offline estimate: the mix is a server read.
+                // Never over the offline estimate: the ratings are a server read.
                 if let onLoadQuality, !score.isOfflineEstimate {
-                    PortfolioQualityMixCard(quality: quality, phase: qualityPhase, onLoad: onLoadQuality)
+                    PortfolioSnapshotsCard(quality: quality, phase: qualityPhase, onLoad: onLoadQuality,
+                                           everyHoldingCounted: everyHoldingCounted,
+                                           startsExpanded: true)
                         .padding(.top, AppSpacing.xs)
                 }
 
@@ -384,13 +382,6 @@ struct PortfolioInsightsSection: View {
             isEnabled: .constant(true),
             onConfigureTapped: {},
             uncountedLine: "Not counted: SMCI, AMD",
-            upcomingEarnings: [
-                .earnings(AppAlert.EarningsData(
-                    ticker: "NVDA", companyName: "NVIDIA Corporation", reportTime: .afterClose,
-                    consensus: "", day: 11, month: "DEC", reportDate: "2026-12-11"
-                )),
-            ],
-            onEarningsTapped: { _ in },
             onLoadQuality: {},
             askCayAIPortfolioId: "sample-portfolio"
         )

@@ -603,11 +603,10 @@ struct AssetsTabContent: View {
             onConfigureTapped: { viewModel.openPortfolioConfigSheet() },
             onRetry: { viewModel.retryPortfolioInsights() },
             uncountedLine: viewModel.portfolioInsightsUncountedLine,
-            upcomingEarnings: viewModel.upcomingHoldingEarnings,
-            onEarningsTapped: { alert in viewModel.viewAlertDetail(alert) },
             quality: viewModel.displayedPortfolioQuality,
             qualityPhase: viewModel.activePortfolioQualityPhase,
             onLoadQuality: loadQuality,
+            everyHoldingCounted: viewModel.portfolioInsightsEveryHoldingCounted,
             digestPortfolioId: digestPortfolioId,
             // Pull-to-refresh re-reads the summary too (a GET; a failed read comes back).
             digestRefreshToken: viewModel.refreshGeneration,

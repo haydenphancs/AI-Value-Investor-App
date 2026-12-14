@@ -92,24 +92,31 @@ def test_the_refusal_clause_is_inside_the_boundary_and_the_disclaimer_is_the_own
     assert pb.PORTFOLIO_DIGEST_DISCLAIMER == "Educational only, not a recommendation; may contain errors."
 
 
-def test_the_digest_voice_matches_what_the_validator_enforces():
+def test_the_digest_voice_is_the_writing_and_picking_rules():
+    """Snapshot sentences are picked by id (owner 2026-12-12, "Code writes, AI picks"); the Top
+    Movers summary and reasons are WRITTEN (owner 2026-12-13, "Cay AI writes it"), so the voice
+    is both: ids for the Snapshot, and the writing rules code enforces on every written line."""
     voice = pb.PORTFOLIO_DIGEST_VOICE
-    for rule in ("third person", "'you'", "'your'", "'I'", "'we'", "'our'", "no digits",
-                 "no number words", "no percent signs", "no currency", "PORTFOLIO DATA",
-                 "why a price moved", "what moved it", "'on', 'as' or 'after'", "'lifted'",
-                 "a benchmark", "first", "a couple"):
+    for rule in ("Snapshot sentences: return ids only", "exactly as listed",
+                 "only from that mover's own chosen source", "reports a cause of the move",
+                 "write none", "a call on a stock is never a reason",
+                 "only from the movers' sources and the market context",
+                 "rose, fell, gained, slipped", "No numbers, percentages, amounts or number words",
+                 "No news outlet, writer or report named", "no day, date or time",
+                 "Never blame or praise a person", "no dramatic words",
+                 "Only names and facts the sources state",
+                 "Nothing about ratings, insiders or valuation", "Never a prediction",
+                 "a benchmark", "never to or about the reader", "never as I",
+                 "buying, selling or holding"):
         assert rule in voice, rule
 
 
-@pytest.mark.parametrize("word", ["two", "first", "half", "both", "second", "a couple"])
-def test_every_number_word_the_voice_names_is_one_the_validator_rejects(word):
-    """The prompt's examples must be words the digest validator actually rejects, or the model is
-    told one thing and re-asked for another."""
-    from app.services.portfolio_ai_compliance import find_portfolio_advice
-
-    assert word in pb.PORTFOLIO_DIGEST_VOICE
-    found = find_portfolio_advice(f"The holdings show {word} of note.", mode="digest")
-    assert "number_word" in {v.code for v in found}, word
+@pytest.mark.parametrize("gone", ["why a price moved", "what moved it", "Return ids only.",
+                                  "Never write, reword or add", "Write about 'this portfolio'"])
+def test_the_digest_voice_no_longer_carries_retired_rules(gone):
+    """2026-12-12 review: the prose voice told the model "never say why a price moved" while its
+    task was to pick each mover's reason; 2026-12-13: "never write" while it writes the reasons."""
+    assert gone not in pb.PORTFOLIO_DIGEST_VOICE
 
 
 def test_the_digest_builder_order():

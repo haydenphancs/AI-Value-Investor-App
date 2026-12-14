@@ -2450,15 +2450,15 @@ grounding, §2 "No Google Search grounding"; a stored `tam_scope='global'` row r
 
 ### 7.4 Scheduled background jobs (the lifespan loops)
 
-Everything scheduled runs INSIDE the one web process: 29 tasks started by
-`app/main.py::_spawn` — 27 loops and two one-shots (the whale profile pre-warm and the Home
+Everything scheduled runs INSIDE the one web process: 30 tasks started by
+`app/main.py::_spawn` — 28 loops and two one-shots (the whale profile pre-warm and the Home
 boot warm), plus the Telegram webhook registration when the review bot is configured — and two
 Railway cron services (the marketing worker, §12.2; the Learn narrator, §12.18). There is
 no pg_cron, no edge function, no Celery, and no iOS `BGTaskScheduler`. Two facts decide
 whether any of it runs:
 
 - **`ENVIRONMENT` gates every loop.** Unless it is `"development"` (the Settings default —
-  a laptop), all 29 start; in development only the notification loops (the trio and live
+  a laptop), all 30 start; in development only the notification loops (the trio and live
   earnings, §11.8) can run, and only behind `RUN_NOTIFICATION_JOBS_LOCALLY`. Railway must
   therefore set `ENVIRONMENT`, or refunds, subscription expiry and every push silently stop.
 - **Exactly ONE uvicorn worker** (`test_deploy_command_parity.py`). Most loops are unclaimed
@@ -2486,6 +2486,7 @@ whether any of it runs:
 | theme rotation / theme insights | 1st trading day 18:30 ET / trading days 18:15 ET | `THEME_ROTATION_ENABLED`, `THEME_INSIGHTS_ENABLED` (**off**) |
 | Trillion Club daily / weekly / stake finder (§3 item 5: reconcile first, then the members' own 13D/13Gs, then full-text search; the Monday run also re-checks published machine rows) | 07:00 ET every day / Monday 08:00 ET / 18:30 ET every day (boot +480 s; claim stale after 3,600 s; each attempt cancelled after 3,000 s; 3 attempts a day, hourly) | `TRILLION_CLUB_JOBS_ENABLED` (**off**); the finder also needs `TRILLION_CLUB_STAKE_FINDER_ENABLED` (**off**), `SEC_EDGAR_USER_AGENT` and the review bot; kill switch row `trillion_club_stake_finder` |
 | Wiser weekly engine (§12.18): cache sync, Thursday topic card (`learn_weekly_topic`, day claim), Friday 07:00 ET auto-pick, build (lease per piece, every tick), narration sweep, Telegram review, publish / expiry, Friday 15:00 ET deadman (`learn_weekly_deadman`, day claim) | a tick every 5 min | `LEARN_WEEKLY_ENABLED`, `LEARN_DEEP_DIVE_ENABLED` (**off**); every piece dry-run while `LEARN_WEEKLY_DRY_RUN` (**on**); build kill switch `learn_weekly_build` |
+| Weekly portfolio summary (§9c.1c, migration 220): every account with a `portfolio_digest_schedule` record (Portfolio Insights on + AI consent ≥ `PORTFOLIO_DIGEST_MIN_CONSENT_VERSION` 5, re-checked at run time) on Pro/Max, each of its portfolios through `PortfolioDigestService.build_scheduled` (the tap path: fewer than 2 holdings skipped, a saved summary free, the weekly caps kept), `PORTFOLIO_DIGEST_SCHEDULE_CONCURRENCY` (2) at a time, at most `PORTFOLIO_DIGEST_SCHEDULE_MAX_BUILDS` (500) a run (the rest logged by id) | Saturday 07:00 ET; an infrastructure failure (`unavailable`, `generating`, a raise) retries at the fixed 09:00 / 11:00 ET slots, only inside 07:00–12:00 ET (`RUN_WINDOW_END_ET`: a restart or deploy starts no attempt from noon), 3 attempts a day (day claim `portfolio_digest_weekly`, stale 7000 s: backstop < stale < slot spacing); a portfolio with a non-void ledger attempt since that day's 07:00 ET is skipped (`already_tried`, never paid for twice), and a failed cache or ledger read is retried, never claimed blind; a refused or degraded write is not retried — `degraded` includes a failed model call (an AI outage, a quota refusal, the deadline), so an AI outage at 07:00 ET costs those portfolios that Saturday's summary (the app writes it on open), and an app POST's attempt that morning counts as tried too; the kill switch is re-read at most every 60 s during a run; past the ceiling the account order is reshuffled each Saturday (`plan_builds(shuffle=<the Saturday>)`) so the cut never falls on the same accounts | `PORTFOLIO_DIGEST_ENABLED` AND `PORTFOLIO_DIGEST_SCHEDULE_ENABLED` (**off**); kill switch `portfolio_digest_weekly` |
 | marketing publisher (+ the Telegram review sweep and publish feed, §12.9-§12.10, then four day-keyed jobs, §12.11: measure `marketing_metrics_daily` 06:00 ET; run health `marketing_run_health` on a posting day at the run hour + `MARKETING_MAX_RUN_ATTEMPTS`, capped at 23:00 (22:00 ET by default), and `marketing_run_health_final` the day after at the run hour (16:00 ET by default; the run hour is `MARKETING_RUN_HOUR_ET`, the web's mirror of the worker's; since 2026-11-15 both judge every lane of the day in one message, timed from the latest enabled lane's hour, §12.19); the weekly digest `marketing_digest_weekly` Monday 09:00 ET, Tuesday catch-up) / link-hit flush | 10 min, woken at once by an Approve or a confirmed Retract / 60 s | expiry, auto-approved posts back to review, and confirmed retracts: always; reconcile: `MARKETING_ENABLED` (**off**), any queued post with an adapter (billed X reads; it never resends under dry run); publishing: `MARKETING_ENABLED` and a platform listed in `MARKETING_PUBLISH_PLATFORMS` with its credentials (none by default); the review sweep, feed and both run-health checks: the `MARKETING_TELEGRAM_*` settings (unset = off); measure: `MARKETING_ENABLED` and `MARKETING_METRICS_ENABLED` (**off**); digest: the review bot and `MARKETING_DIGEST_ENABLED` (**off**) / — |
 | push dispatch, scheduled senders, price alerts | 60 s, but 1 s after a flush that claimed a full `NOTIFICATION_DISPATCH_BATCH` (100) and settled at least one row of it, since more are due now (a night hold's 07:00 wakes a whole time zone at once); always 60 s after a failed flush / hourly wake (earnings 16:00, smart money 18:00, profile match 19:00 ET) / 60 s | the notification trio (§11.4) |
 | live earnings (§11.8): two forever-loops under one task (`run_earnings_live_loop`), the first tick of either in a new process taking back `earnings_filing_cache` (migration 209). The FMP tick, for everyone's watched tickers: folds the Tracking memo, paying it a round only at 06:00 and 15:30 ET on a trading day, after a restart, for a held row too old to open its record, or for a report its own fetches ended (§7.1); asks FMP about a report day only while a watched report on it still wants FMP — every 3 min inside a release window (06:00–09:35 or 15:55–18:30 ET) that one of that day's waiting watched companies uses, every 15 min otherwise, 06:00–22:00 ET, nothing after on that day; the previous trading day's reports the same way from 06:00 ET on the next trading day, with only the morning window counted (the owner's design, 2026-11-11); any other day before today (a report dated on a closed day, or every day while today is closed) every 30 min, or every 2 h while today is closed, at any hour, while a watched report on it still wants FMP; and a first look at a live day before today it has not read, whatever is watched (§11.8 Costs); then the `earnings_live` / live-timed `earnings_result` pushes. The filing tick reads each watched company reporting today on SEC every minute inside its own release windows and in EDGAR's last minute (21:59 ET), every 15 min otherwise, 06:00–22:00 ET, never on a weekend, 25 tickers at a time, most-watched first, and at most 25 submissions reads a minute, each read counted at its round's start (§11.8 Costs); from 06:00 ET on the next weekday, one catch-up read a calm round of a previous live day's report no read reached on its day, for its outlook and link (§11.8 Catch-up reads) | 60 s each (`EARNINGS_LIVE_INTERVAL_SECONDS`, 15–300) | `EARNINGS_LIVE_ENABLED` (on), `EARNINGS_LIVE_FILINGS_ENABLED` (on; inert without `SEC_EDGAR_USER_AGENT`), `EARNINGS_LIVE_PUSH_ENABLED` (**off**), `EARNINGS_LIVE_RESULT_PUSH_ENABLED` (**off**), `EARNINGS_LIVE_CATCH_UP_READS_ENABLED` (on) |
@@ -6307,11 +6308,18 @@ also carries a code-owned "not a recommendation" line; and, because a streamed c
 be rewritten, a portfolio chat relies on that boundary, the standard legal disclaimer on every
 answer and a log-only scan. The mechanics are §9c.1a (the compliance core), §9c.1b (the chat) and
 §9c.1c (the weekly summary). Both features run only for an accepted AI consent of
-at least `PORTFOLIO_AI_MIN_CONSENT_VERSION` (4, `ge=4`), the consent text that discloses them. Both
-switches, `PORTFOLIO_CHAT_ENABLED` and `PORTFOLIO_DIGEST_ENABLED`, ship False until counsel has
-reviewed the features and the Terms §2/§3, Privacy §3 and Support wording; that copy is
-conditional ("if you ask Cay AI about one of your portfolios"), so it is true with the switches off
-or on, and `tests/test_legal_pages.py` pins it, the switches' defaults, and the in-app mirrors.
+at least `PORTFOLIO_AI_MIN_CONSENT_VERSION` (4, `ge=4`), the consent text that discloses them; since
+2026-12-13 the weekly summary needs `PORTFOLIO_DIGEST_MIN_CONSENT_VERSION` (5, `ge=5`, never below the
+chat minimum), the consent text that says it is written each Saturday morning while Portfolio
+Insights is on. Privacy §3 was reworded for it on 2026-12-13/14 (no button; the Saturday and
+first-view writes; the server record; per-device permission; what a summary sends — less than a
+chat), with only its "Last updated" date changing (Privacy has no acceptance version); counsel
+reads it before the switches go on (OWNER_TASKS item 6). Both switches, `PORTFOLIO_CHAT_ENABLED`
+and `PORTFOLIO_DIGEST_ENABLED`, ship False until counsel has reviewed the features and the Terms
+§2/§3, Privacy §3 and Support wording. The chat copy is conditional ("if you ask Cay AI about one
+of your portfolios"); the Saturday wording is published ahead of `PORTFOLIO_DIGEST_SCHEDULE_ENABLED`
+on purpose — it says more is done than is while the switch is off, never less — and
+`tests/test_legal_pages.py` pins it, the switches' defaults, and the in-app mirrors.
 Terms §2's "general and impersonal" paragraph names the carve-out itself, so it stays true with the
 features on.
 
@@ -6354,7 +6362,12 @@ hashed into the 400-shape chat golden and the news-enrichment golden and ends ev
 
 The disclaimers are code-owned: the digest's "Educational only, not a recommendation; may contain
 errors." (`PORTFOLIO_DIGEST_DISCLAIMER`) and chat's `LEGAL_DISCLAIMER` on every portfolio answer
-(`forces_portfolio_disclaimer`). Counsel reviews `PORTFOLIO_DESCRIPTIVE_BOUNDARY` and the corpus
+(`forces_portfolio_disclaimer`). Since 2026-12-13 (owner: "we already have it below it") the app does
+not draw the digest's line on the summary card: the Insights section's Data Disclaimer (with Details)
+sits right under the card in the same branch, pinned by `test_ios_portfolio_digest_guards.py`; while
+the card shows anything Cay AI wrote or chose it adds "AI-written parts may contain errors."
+(owner "yes. add it"; `PortfolioDigestAIShownKey`, never shown without a summary on screen). The
+server still sends and re-stamps `disclaimer` (older builds draw it). Counsel reviews `PORTFOLIO_DESCRIPTIVE_BOUNDARY` and the corpus
 before either switch goes on.
 
 ### 9c.1b Ask Cay AI about one portfolio (2026-12-10, switched off)
@@ -6405,20 +6418,59 @@ before either switch goes on.
 
 ### 9c.1c The weekly portfolio digest (2026-12-10, migration 219, switched off)
 
-`GET /portfolios/{id}/digest` only reads. `POST` generates, on an explicit tap only: never from a
+`GET /portfolios/{id}/digest` only reads. `POST` writes. There is no Generate button (owner
+2026-12-13: "Saturday morning, no button"): the server writes every summary on Saturday morning
+(below), and the app sends `POST` only for a week with no summary of its own (`none`, or `outdated`
+for an earlier week) — once per portfolio-week per app run, with the current consent ("Write their
+first one right away") — and right after the user allows Cay AI on the card; never from a
 pre-warm, a snapshot, a widget or a boot warm. `POST` is limited to 6 taps per 10 minutes per
 account (`PortfolioDigestRateLimit`, a route dependency, so it is counted FIRST, before the
 switch: a 7th tap inside the window answers 429 even while the switch is off). Both routes then
 check, in order: the switch (`PORTFOLIO_DIGEST_ENABLED`; off → `disabled`), ownership (404), and
 the plan, Pro or Max only (`entitlements.portfolio_digest_unlocked`; any other plan gets `locked`,
 naming "pro"; no credits on any tier). `POST` then needs `X-AI-Consent-Version` ≥
-`PORTFOLIO_AI_MIN_CONSENT_VERSION` (`consent_required`; a `GET` sends holdings nowhere). Every
+`PORTFOLIO_DIGEST_MIN_CONSENT_VERSION` (5; `consent_required`; a `GET` sends holdings nowhere). Every
 content outcome is a 200 whose `status` string says what happened: `ready`,
 `outdated` (with a `stale_reason`), `none`, `generating`, `degraded`, `capped`, `not_enough_data`,
 `locked`, `consent_required`, `disabled` or `unavailable` (a failed read is never `none`).
 
 - **The week** is the last completed Mon–Fri week in ET, flipping Saturday 00:00 ET, with
   session anchors from `app/utils/market_hours.py` (a holiday Friday ends on Thursday).
+- **Saturday morning** (2026-12-13, migration 220, `services/portfolio_digest_schedule.py`; owner:
+  "Saturday morning, no button", "this will apply for the users who turn on the portfolio
+  insights", "Every portfolio with 2+ holdings", "Yes, keep it on the server"). The Insights
+  switch and the consent live on the phone, so the app reports them:
+  `PUT /portfolios/digest/schedule {enabled}` (strict sign-in, 30 per 10 min per account) upserts
+  `(user_id, consent_version)` for ON — refused `AI_CONSENT_REQUIRED` below 5 — and deletes the row
+  for OFF; a failed write is 503 `PORTFOLIO_DIGEST_SCHEDULE_UNAVAILABLE` (its own copy: the app
+  retries the save itself). The Insights switch is PER ACCOUNT on a phone
+  (`TrackingView.isInsightsEnabled.<accountId>`; 2026-12-14 review: a device-wide switch let a
+  second person signing in inherit it); the first version's device-wide value goes only to the
+  account this update's launch found signed in (`AppActions.launchAccountId`), anyone else reads
+  off. Reloading the stored value never reports — only the person's own toggle does. The app
+  (`PortfolioDigestScheduleSync`) sends ON when Insights is turned on, when the consent is granted
+  while Insights is on, and as a heal on a session becoming ready (at most every 6 h per
+  account); OFF when Insights is turned off or the consent is withdrawn. An event's account is the
+  profile, else — in a cold launch's `.restoring` window — the launch credential's account
+  (`restoringAccountId`, void once another sign-in installs a credential). A failed or unsent OFF
+  is kept PER ACCOUNT (persisted before it is queued; the newest intent wins) and resent on a
+  session becoming ready, on every foreground and when the network comes back, only while that
+  account is the one signed in. It never sends OFF because a phone's switch is simply off (a
+  second phone must not stop the account's summaries), and sign-out sends nothing; account
+  deletion cascades. The consent and the switch are per phone, the record per account: the
+  Privacy Policy says so (withdrawing on one phone does not stop the summaries while another has
+  Insights on with the permission). The job (§7.4) writes Saturday 07:00 ET
+  through `build_scheduled` (the `POST` path, waiting up to `SCHEDULED_WAIT_SECONDS` 180 s
+  instead of answering `generating`). The app never draws a refusal over a summary: a `capped`,
+  `degraded` or `unavailable` answer keeps the one on screen (`keepsShownSummary`, against the
+  last summary drawn for that portfolio, `lastShownSummary`, which a `generating` answer never
+  replaces; the week line names the drawn summary's week), and with none the card says "Your
+  weekly summary arrives Saturday morning." — except a `capped` portfolio (past the account's
+  weekly limit, which the job meets in the same order every week): "No summary for this
+  portfolio this week.", never "limit reached", also on later reads of that week in the same app
+  run (`cappedWeeks`). A summary written before a
+  holdings change stays until Saturday ("Written before your latest holdings change."); one in
+  an earlier format is shown as it is.
 - **Two parts only** (owner 2026-12-12, "only keep those two"; the first format's concentration,
   earnings-calendar and quality-band sections and its free headline are gone): `movers` — "Top
   Movers" (2026-12-13): this week's largest moves and why, under an Insight that sums them up —
@@ -10963,6 +11015,8 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-13 | Top Movers review fixes, round 3 (§9c.1c, `FACTS_VERSION` 12, so a summary saved before reads "outdated"): a holding's names come from its own `company_name` ("Oracle Corporation" → "Oracle", "Exxon"), never guessed from headlines; a source's headline ends its sentence before the snippet, a dateline is cut and a product lead kept, a standing rank is no news; a structural mistake keeps the other movers' lines that passed, a line is dropped for the week only when refused on BOTH attempts (refused only by the re-ask = partial, 1 h), and `REASK_UNFINISHED` is logged when the re-ask failed or was skipped too; blame: a person behind a title or a middle name is still a person ("SEC Chair Gensler", "Elon Reeve Musk"), a place, storm or company before "hurt" / "hit" is no blame; a tone word in a literal frame its own sources use, or inside the mover's own name, passes ("catastrophe losses", a jet "crash", "Rocket Lab"); an echo reads the move before it ("…, and CRM did the opposite"); dead alternatives removed; a FIXED case for every alternative, at every depth, of every pattern the checks use (`tests/data/portfolio_digest_writing_cases_v1.json`, 3,915 alternatives, generated offline by `tests/_digest_writing_guard.py`), replacing the hand-picked top-level lists. Then a sweep of the code around the patterns (every condition, operand and boundary mutated in memory) closed four more holes: an excused advice match hid a later one of the same rule ("the first of two plants", "added more stores and added more shares"), "added more shares of stores" read as a business object, an echo or pronoun opening its own sentence ("Tech stocks fell. CRM did too.", "CRM rose. But its shares fell.") claimed nothing, and the mover's own ticker written as itself was tone. The same sweep over the facts and service code, with each survivor replayed on the suite's own calls and on one-value variants of them, found no wrong answer, only missing tests, and added one for every answer a survivor could change: the notes say only what happened (no "largest holdings" line when every holding was checked, no coin-price line with no coin shown), a duplicate ticker in a radar answer marks it incomplete, a full news page that stops mid-week is never "no news", a line refused for its writing and then for its shape is partial (1 h), never dropped, the attempts ledger fails closed on any odd answer (the AI cost cap), and every reader skips odd rows; an unused `SnapshotRead.axis` was removed. | A third review (find, then verify; 64 confirmed): the round-2 fixes left regressions (a line refused only by the re-ask dropped for the week, a structural mistake losing every line), holding names guessed from headlines ("Supply", "Nevada"), honest literal lines refused (every RKLB reason naming its company) and the per-alternative guard covering only 14 hand-picked patterns' top-level lists (most nested words, the group patterns and the event families' source side could be deleted with the suite green). The new guard then found a real hole the review had not: a three-word name read as "no person". | A semantic grounding judge (one more model call per digest; still offered to the owner as a decision); a round-4 review workflow (the owner, 2026-12-13: "watch out the cost while you are checking for me" — local tests and in-memory mutants only); deriving the guard's cases from the patterns at test time (a case built from the pattern vanishes with the alternative it pins). |
 | 2026-12-13 | The weekly digest's grounding judge (§9c.1c, `portfolio_digest_judge.py`, `DIGEST_VERSION` gains `.j1`, `.j2` after the review fixes below, so a summary saved before reads "outdated"): after the word checks, one more model call reads every written line beside the sources it was written from (a reason beside its own mover's sources; the summary beside all of them, the context lines and code-written price facts) and answers supported or not per line. A refused line is dropped for the week (the row falls to code's sector line or no line; a refused summary is not shown). No readable verdict, an error, a timeout or no time shows no written line and keeps the digest 1 h. The writer reserves the judge's minimum time. `PORTFOLIO_DIGEST_JUDGE_ENABLED` (True) and `PORTFOLIO_DIGEST_JUDGE_MODEL` (gemini-3.5-flash-lite). Review fixes the same day (`JUDGE_VERSION` 2): a 1 s margin so the judge is not starved after a re-ask that timed out; the first writer call is no longer cut short for the judge; the summary's evidence is labelled per holding; a reason is judged with its row's sector line; a digest built with the judge off is saved as `.j0` and never served as judged. Same day: tests for the older service code (memory tiers, joins, background tasks, shutdown) | The owner, 2026-12-13: "yes. i think we should. what is the cost here?" and "Same model, Flash-Lite (Recommended)" (estimated then ≈ $0.002 a summary; measured the same day ≈ $0.0013, about $5 a month for 1,000 weekly users). The word checks count words and cannot tell whether a source reports an event or draws a link | 3.8 Flash as the judge (≈ $0.007 a summary, more from 2027-01-01); a repair call after a refusal (a second extra call); judging the code-written sentences (never the model's words); failing open when the judge is down (an unchecked line would be shown) |
 | 2026-12-13 | The Top Movers summary may run to two or three sentences, four at most (`portfolio_digest_writing.SUMMARY_MAX_SENTENCES` 2 → 4, `SUMMARY_MAX_CHARS` 280 → 500; the task asks for two or three and for the biggest movers' own causes when they differ; `PROMPT_VERSION` 15, so a summary saved before reads "outdated"). One sentence stays allowed; a reason stays one sentence. The app draws the text in full (no line limit). Dry run the same day (both test weeks, nothing saved; 4 writer + 2 judge calls, ≈ $0.013): last week's summary was 2 sentences / 322 characters (refused under the old 280 cap), this week's 3 sentences / 198; the judge passed both summaries and 4 reasons and refused 1 reason (PLUG: "earlier stock sales and ongoing cash burn" against an article on its cash burn being CUT), all checked by hand | The owner, 2026-12-13: "for the this week summary. we can have 2-3 sentences or even 4 if need." | Requiring at least two sentences (it would make the model pad a week where one thing happened); a per-sentence fact-check verdict (the judge keeps one verdict for the whole summary: one unsupported sentence drops it, failing closed) |
+| 2026-12-13 | Weekly digest Snapshot ratings tidy-up (owner: "remove "each point is the value...". we already have it above", "remove "educational only,... Details" we already have it below it", "only the icon and "Insight""). The Snapshot note no longer repeats the method or the coverage (the Snapshots card above draws both); it keeps the week compared with and the not-known lines, and is None when there is nothing to note (`FACTS_VERSION` 13, `DIGEST_VERSION` p15.f13.r3.j2: saved rows read outdated). The app no longer draws the digest's own disclaimer line; the Insights section's Data Disclaimer under the card covers it (the guard pins the card drawing none, the host drawing the Data Disclaimer after the summary in the same branch, and the summary mounted nowhere else). Every read-back now re-stamps a section's AI label to "Insight" (`_with_current_copy`, was `_with_current_disclaimer`), so a body saved with "Cay AI Insight" shows "Insight"; a section saved with no label stays unlabelled. Tests: digest set 1,029, related 4,638; 9 in-memory mutants killed; canonical build slot A; simulator checked on the owner's saved summary. Same day, after the owner still saw the old note ("i still see …?"): every read-back also drops the retired method and coverage sentences from a SAVED Snapshot note (`facts.current_snapshot_note`, exact code wordings only, Snapshot section only; the rest kept as written; None when nothing is left). And (owner "yes. add it") while the summary card shows anything Cay AI wrote or chose (`showsAIWriting`: a headline or a shown AI label), the Insights section's Data Disclaimer adds "AI-written parts may contain errors." through `PortfolioDigestAIShownKey` (default false: a Free user, a locked card or the switched-off feature never sees it). Guards: 18 hand mutations, each red for its own reason; 13 in-memory server mutants killed; related 4,679; second build slot A; simulator shows the short note and the AI line |
+| 2026-12-13 | The weekly summary is written every Saturday morning, with no Generate button (§9c.1c, §7.4, migration 220): a `portfolio_digest_schedule` record per account (Insights on + AI consent ≥ 5) kept by `PUT /portfolios/digest/schedule` from the app; a Saturday 07:00 ET job (`PORTFOLIO_DIGEST_SCHEDULE_ENABLED`, off) writes every portfolio with 2+ holdings through the tap path under the same caps; the app writes a week's first summary on its own (once per portfolio-week per run) and never replaces a shown summary with a refusal; AI consent v5 (`PORTFOLIO_DIGEST_MIN_CONSENT_VERSION`; portfolio chat keeps 4) says the summary is written each Saturday while Insights is on. | The owner's screenshot: "why i click on the generate summary then i have this. we don't need the button right? ... like sat morning?" — three test writes had used the 3-a-week cap and the capped answer replaced his saved summary. Answers: "Saturday morning, no button (Recommended)", "this will apply for the users who turn on the portfolio insights", "Every portfolio with 2+ holdings (Recommended)", "Write their first one right away (Recommended)", "Yes, keep it on the server (Recommended)", "New wording, ask once more (Recommended)". | An activity filter ("used the app in the last 30 days"; the owner: not a good idea); keeping the button; reading the Insights switch from a request (the job runs with nobody tapping); sending OFF from a phone whose switch is merely off; rewriting a summary after a holdings change mid-week; the v4 consent for a summary nobody asks for |
 
 ---
 

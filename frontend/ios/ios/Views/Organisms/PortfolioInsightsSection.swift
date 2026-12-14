@@ -64,6 +64,29 @@ struct PortfolioInsightsSection: View {
     /// answer said `ask_cay_ai: true` about, while it is still the active one — never from a
     /// snapshot, a carried answer or the offline estimate. Nil hides the Ask Cay AI entry.
     var askCayAIPortfolioId: String? = nil
+    /// True while the weekly summary card shows something Cay AI wrote or chose
+    /// (`PortfolioDigestAIShownKey`): the Data Disclaimer then also says
+    /// `PortfolioDigestCopy.aiMayContainErrors`. Written by the scored branch's
+    /// `.onPreferenceChange`, and reset to false when that branch goes away
+    /// (`showsScoredBranch`): a listener that is no longer on screen never reports false.
+    @State private var aiSummaryShown: Bool = false
+
+    /// True while `content` draws the scored branch — the only place the summary card, and so
+    /// `PortfolioDigestAIShownKey`, lives. Mirrors `content`'s first three conditions.
+    private var showsScoredBranch: Bool {
+        isEnabled && !isGated && score != nil
+    }
+
+    /// The Data Disclaimer under the section. The weekly summary card draws no disclaimer of
+    /// its own (owner 2026-12-13: "we already have it below it"), so while it shows AI-written
+    /// parts this line also says they may contain errors (owner 2026-12-13: "yes. add it").
+    static func dataDisclaimerText(aiSummaryShown: Bool) -> String {
+        let base: String = "Data Disclaimer: A diversification measure of the holdings you entered — "
+            + "not personalized investment advice or a recommendation to buy or sell. "
+            + "For educational purposes only."
+        guard aiSummaryShown else { return base }
+        return base + " " + PortfolioDigestCopy.aiMayContainErrors
+    }
 
     /// The id the Ask Cay AI entry is mounted for, or nil. Both halves must agree: the
     /// ViewModel's live-answer id AND the score on screen saying `askCayAI == true` (a kept
@@ -96,6 +119,13 @@ struct PortfolioInsightsSection: View {
         }
         .padding(.top, AppSpacing.lg)
         .padding(.bottom, AppSpacing.sm)
+        // The flag outlives the branch that writes it (Insights off, the account gate, no
+        // score): drop it then, so the Data Disclaimer never keeps the AI line with no summary.
+        // Not `.onDisappear`: that also fires on a tab switch or a push, while the summary is
+        // still the one on screen.
+        .onChange(of: showsScoredBranch) { _, visible in
+            if !visible { aiSummaryShown = false }
+        }
     }
 
     @ViewBuilder
@@ -139,14 +169,11 @@ struct PortfolioInsightsSection: View {
                 // Disclaimer — this is the one score computed from the user's OWN
                 // holdings, so it is the surface most likely to read as personal
                 // advice. It must say plainly that it isn't.
-                AnalysisDisclaimerText(
-                    text: "Data Disclaimer: A diversification measure of the holdings you entered — "
-                        + "not personalized investment advice or a recommendation to buy or sell. "
-                        + "For educational purposes only."
-                )
-                .frame(maxWidth: .infinity, alignment: .leading)
+                AnalysisDisclaimerText(text: Self.dataDisclaimerText(aiSummaryShown: aiSummaryShown))
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, AppSpacing.lg)
+            .onPreferenceChange(PortfolioDigestAIShownKey.self) { aiSummaryShown = $0 }
         } else if isResolving {
             resolvingState
         } else if didFail {

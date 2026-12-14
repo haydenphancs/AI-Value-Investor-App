@@ -341,6 +341,9 @@ def test_backend_strict_routes_are_discoverable():
         # `get_current_user` route; the holdings-mover / revoke routes have NO APIEndpoint case
         # (the extension calls them with its grant key, outside APIClient).
         "registerWidgetPushToken",
+        # The Saturday summary's record (PUT /portfolios/digest/schedule, migration 220): the
+        # account's own setting on the strict `get_watchlist_identity` route (2026-12-13).
+        "setPortfolioDigestSchedule",
     ],
 )
 def test_strict_endpoints_are_signInRequired(case_name):

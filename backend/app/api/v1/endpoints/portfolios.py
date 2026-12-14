@@ -33,7 +33,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from supabase import Client
 
@@ -41,9 +41,9 @@ from app.utils.supabase_errors import retry_idempotent_async
 from app.database import get_supabase
 from app.config import settings
 from app.core.ai_consent import (
-    portfolio_ai_consent_ok,
-    portfolio_ai_consent_refusal,
-    portfolio_ai_min_consent_version,
+    portfolio_digest_consent_ok,
+    portfolio_digest_consent_refusal,
+    portfolio_digest_min_consent_version,
     read_client_ai_consent_version,
 )
 from app.dependencies import UserIdRateLimitChecker, get_watchlist_identity
@@ -52,6 +52,12 @@ from app.schemas.portfolio_digest import (
     STATUS_DISABLED,
     STATUS_LOCKED,
     PortfolioDigestResponse,
+    PortfolioDigestScheduleRequest,
+)
+from app.services.portfolio_digest_schedule import (
+    PortfolioDigestScheduleError,
+    record_off as digest_schedule_off,
+    record_on as digest_schedule_on,
 )
 from app.schemas.tracking import PortfolioInsightsResponse, PortfolioQualityResponse
 from app.services.entitlements import (
@@ -63,7 +69,7 @@ from app.services.portfolio_digest_service import (
     get_portfolio_digest_service,
     status_response as digest_status_response,
 )
-from app.api.error_response import error_response_from_exception
+from app.api.error_response import ErrorCode, error_response_from_exception, make_error_response
 from app.services.asset_class import canonical_stored_symbol
 from app.services.portfolio_insights_service import (
     PortfolioInsightsService,
@@ -1465,13 +1471,68 @@ async def generate_portfolio_digest(
     locked = _digest_gate(user, portfolio_id)
     if locked is not None:
         return locked
-    if not portfolio_ai_consent_ok(consent_version):
+    if not portfolio_digest_consent_ok(consent_version):
         logger.info(
             "portfolios: digest refused before any read — consent %s user=%s portfolio=%s",
-            portfolio_ai_consent_refusal(), user["id"], portfolio_id,
+            portfolio_digest_consent_refusal(), user["id"], portfolio_id,
         )
         return digest_status_response(
             STATUS_CONSENT_REQUIRED, portfolio_id, week=digest_current_week(),
-            min_consent_version=portfolio_ai_min_consent_version(),
+            min_consent_version=portfolio_digest_min_consent_version(),
         )
     return await get_portfolio_digest_service().generate_digest(user["id"], portfolio_id)
+
+
+#: One account's schedule reports (Insights on/off, permission granted/withdrawn, once per
+#: foreground). Generous: each is one small upsert or delete.
+PortfolioDigestScheduleRateLimit = Depends(UserIdRateLimitChecker("portfolio_digest_schedule", 30, 600))
+
+
+@router.put("/digest/schedule", status_code=204, dependencies=[PortfolioDigestScheduleRateLimit])
+async def set_portfolio_digest_schedule(
+    body: PortfolioDigestScheduleRequest,
+    user: dict = Depends(get_watchlist_identity),
+    consent_version: Optional[int] = Depends(read_client_ai_consent_version),
+):
+    """Record whether this account gets the Saturday summary (owner 2026-12-13: "Saturday
+    morning, no button"; "Yes, keep it on the server"; migration 220).
+
+    ``enabled: true`` — Portfolio Insights is on and the request's ``X-AI-Consent-Version`` is at
+    least ``PORTFOLIO_DIGEST_MIN_CONSENT_VERSION`` (the screen that says the summary is written
+    each Saturday): the record is written with that version. Below it → 403
+    ``AI_CONSENT_REQUIRED`` and nothing is written. ``enabled: false`` — Insights off or the
+    permission withdrawn: the record is deleted (always allowed; deleting nothing is fine).
+    204 on success; 503 ``PORTFOLIO_DIGEST_SCHEDULE_UNAVAILABLE`` when the write failed (the app
+    keeps a failed OFF and resends it, and re-sends ON on its next heal). Works while the digest
+    is switched off: only the record is kept, and nothing runs until both switches are on."""
+    if body.enabled:
+        if not portfolio_digest_consent_ok(consent_version):
+            logger.info(
+                "portfolios: digest schedule ON refused — consent %s user=%s",
+                portfolio_digest_consent_refusal(), user["id"],
+            )
+            return make_error_response(
+                ErrorCode.AI_CONSENT_REQUIRED,
+                message="the weekly summary schedule needs the Cay AI permission version "
+                        f"{portfolio_digest_min_consent_version()} or later",
+                details={"min_consent_version": portfolio_digest_min_consent_version()},
+            )
+        writer = digest_schedule_on(user["id"], int(consent_version))
+    else:
+        writer = digest_schedule_off(user["id"])
+    direction = "ON" if body.enabled else "OFF"
+    try:
+        await writer
+    except PortfolioDigestScheduleError as e:
+        # The service logged the upstream error at ERROR; this marks the answer the app got.
+        # The client body carries no upstream text (a PostgREST / transport message).
+        logger.warning(
+            "portfolios: digest schedule %s not recorded user=%s — 503 %s (%s)",
+            direction, user["id"], ErrorCode.PORTFOLIO_DIGEST_SCHEDULE_UNAVAILABLE.value,
+            type(e).__name__,
+        )
+        return make_error_response(
+            ErrorCode.PORTFOLIO_DIGEST_SCHEDULE_UNAVAILABLE,
+            message=f"the weekly summary schedule {direction} could not be recorded; retry later",
+        )
+    return Response(status_code=204)

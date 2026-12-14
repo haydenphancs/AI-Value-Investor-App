@@ -990,8 +990,81 @@ def test_the_rows_read_from_and_to_with_a_trend():
         ("Financial Health", "Solid → Solid", "No change", "same"),
         ("Insiders & Ownership", "Moderate → Moderate", "No change", "same"),
     ]
-    assert "Compared with the summary for Nov 30 to Dec 4." in s.note
-    assert "Ratings cover 60.0% of the portfolio's value." in s.note
+    assert s.note == "Compared with the summary for Nov 30 to Dec 4."
+
+
+def test_the_note_never_repeats_the_method_or_the_coverage_the_card_above_draws():
+    """Owner 2026-12-13 (remove "each point is the value...", "we already have it above"): the
+    Snapshots card above the summary draws the coverage and explains the averaging, so the
+    note keeps only the week compared with and the not-known states."""
+    cases = [
+        _facts(snapshot=_snap(profitability=(4, 4)), baseline=_base(profitability=(3, 3))),
+        _facts(snapshot=_snap(profitability=(4, 4)), baseline=None),
+        _facts(baseline=None, baseline_failed=True),
+    ]
+    for facts in cases:
+        note = facts.sections["snapshots"].note or ""
+        for gone in ("Each point", "value-weighted", "Ratings cover", "ETFs, funds and coins",
+                     "of the portfolio's value"):
+            assert gone not in note, (gone, note)
+
+
+# ── a SAVED note loses the retired sentences on read-back (owner 2026-12-13: "i still see "Each
+# point is the value-weighted average…"?") ─────────────────────────────────────────────────────
+
+_OLD_METHOD = ("Each point is the value-weighted average of the stocks' own Snapshot ratings among the "
+               "largest holdings. ETFs, funds and coins have no Snapshot rating.")
+
+
+def test_the_owners_saved_note_keeps_only_the_week_compared_with():
+    old = (_OLD_METHOD + " Ratings cover 58.4% of the portfolio's value. Compared with the summary "
+           "for Nov 30 to Dec 4.")
+    assert f.current_snapshot_note(old) == "Compared with the summary for Nov 30 to Dec 4."
+
+
+@pytest.mark.parametrize("cover", ["58.4%", "100.0%", "0.0%", "7.5%", "100%"])
+def test_every_coverage_figure_the_old_code_could_print_is_dropped(cover):
+    old = f"{_OLD_METHOD} Ratings cover {cover} of the portfolio's value."
+    assert f.current_snapshot_note(old) is None
+
+
+def test_the_not_known_lines_are_kept_as_written():
+    tail = ("Compared with the summary for Nov 30 to Dec 4. Not known yet: a rating was still loading "
+            "or could not be read just now. Try again later.")
+    assert f.current_snapshot_note(f"{_OLD_METHOD} Ratings cover 60.0% of the portfolio's value. {tail}") == tail
+    only_method = f"{_OLD_METHOD} The last summary could not be read just now, so nothing is compared. Try again later."
+    assert f.current_snapshot_note(only_method) == (
+        "The last summary could not be read just now, so nothing is compared. Try again later.")
+
+
+def test_a_note_without_retired_text_is_returned_as_is():
+    for note in ("Compared with the summary for Nov 30 to Dec 4.",
+                 "None of the largest holdings has a Snapshot rating to show. ETFs, funds and coins "
+                 "have no Snapshot rating.",
+                 "Snapshot ratings need at least two holdings with a value.",
+                 "Ratings cover most of the portfolio's value.",          # not the code's wording
+                 ""):
+        assert f.current_snapshot_note(note) is note
+    assert f.current_snapshot_note(None) is None
+    assert f.current_snapshot_note(7) == 7
+
+
+def test_every_note_todays_code_writes_passes_through_unchanged():
+    q = _quality(growth=(0, 0))
+    q["axes"][0]["pending"] = 1
+    cases = [_facts(), _facts(baseline=None), _facts(baseline=None, baseline_failed=True),
+             _facts(snapshot=f.read_snapshot(q, _HELD)), _facts(snapshot=None, snapshot_failed=True),
+             _facts(snapshot=None)]
+    for facts in cases:
+        note = facts.sections["snapshots"].note
+        assert f.current_snapshot_note(note) == note
+
+
+def test_with_nothing_to_note_the_section_carries_no_note():
+    """The first summary (nothing to compare with) and every rating known: no note at all
+    (None, never "", so the app draws no empty line)."""
+    s = _facts(snapshot=_snap(profitability=(4, 4)), baseline=None).sections["snapshots"]
+    assert s.status == SECTION_OK and s.note is None
 
 
 def test_the_other_row_states():
@@ -1004,7 +1077,7 @@ def test_the_other_row_states():
     assert "Not known yet" in s.note
     first = _facts(baseline=None).sections["snapshots"]
     assert [(r.value, r.detail) for r in first.rows][0] == ("Solid", None)
-    assert "Compared with" not in first.note
+    assert first.note is None                        # nothing compared, nothing to note
     failed = _facts(baseline=None, baseline_failed=True)
     rows = {r.label: (r.value, r.detail) for r in failed.sections["snapshots"].rows}
     assert rows["Profitability"] == ("Solid", "Not compared just now")

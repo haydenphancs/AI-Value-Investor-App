@@ -96,9 +96,13 @@ struct AppSettingsView: View {
             }
             .alert("Withdraw AI Chat Permission", isPresented: $showWithdrawAIConsentConfirmation) {
                 Button("Cancel", role: .cancel) {}
-                Button("Withdraw", role: .destructive) { aiConsent.withdraw() }
+                Button("Withdraw", role: .destructive) {
+                    aiConsent.withdraw()
+                    // No Saturday summary without the permission (migration 220's record).
+                    PortfolioDigestScheduleSync.shared.permissionWithdrawn()
+                }
             } message: {
-                Text("Cay AI chat, portfolio questions and weekly summaries will stop working until you allow it again. Everything else in Caydex keeps working. Conversations you've already saved are not deleted — you can remove those individually from chat history.")
+                Text("Cay AI chat, portfolio questions and weekly summaries will stop working until you allow it again, and no new weekly summary is written unless Portfolio Insights is on with this permission on another of your devices. Everything else in Caydex keeps working. Conversations you've already saved are not deleted — you can remove those individually from chat history.")
             }
             .alert("Restore Purchases", isPresented: restoreFinished) {
                 Button("OK", role: .cancel) { restoreMessage = nil }

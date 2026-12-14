@@ -37,13 +37,16 @@ class TrackingViewModel: ObservableObject {
     // Alerts & Events
     @Published var alerts: [AppAlert] = []
 
-    /// Local UI preference for showing the Portfolio Insights section.
-    /// Persisted in UserDefaults so it survives app restarts on this device.
-    @Published var isInsightsEnabled: Bool {
-        didSet {
-            UserDefaults.standard.set(isInsightsEnabled, forKey: Self.insightsEnabledKey)
-        }
-    }
+    /// The Portfolio Insights switch, for the CURRENT account (`insightsAccountId()`).
+    ///
+    /// Per account since 2026-12-13: it also decides whether the server writes this account's
+    /// Saturday summary (`PortfolioDigestScheduleSync`), so a device-wide value let account B,
+    /// signing in on A's phone, inherit A's switch — and one chat "Allow" enrolled B in weekly AI
+    /// processing (auth.md §7). Read-only here: the USER's toggle goes through
+    /// `setInsightsEnabled(_:byUser: true)` (saves, may open the config sheet, reports ON/OFF);
+    /// an account change goes through `reloadInsightsSetting()` (display only — never a report,
+    /// never the sheet).
+    @Published private(set) var isInsightsEnabled: Bool
     /// Percent vs dollars for the Holdings rows' change column. One value for the whole
     /// list: tapping any row's price block switches every row, which is what makes the column
     /// comparable at a glance.
@@ -58,7 +61,87 @@ class TrackingViewModel: ObservableObject {
         }
     }
 
-    private static let insightsEnabledKey = "TrackingView.isInsightsEnabled"
+    /// The first version's ONE device-wide switch. Read only to migrate it (below), never written.
+    private static let legacyInsightsEnabledKey = "TrackingView.isInsightsEnabled"
+
+    /// One account's switch: `TrackingView.isInsightsEnabled.<accountId>`.
+    private static func insightsEnabledKey(for accountId: String) -> String {
+        "\(legacyInsightsEnabledKey).\(accountId)"
+    }
+
+    /// WHOSE switch: the signed-in profile, else the stored credential's account while it
+    /// reconnects (`AppActions.restoringAccountId`). nil = nobody — nothing is saved.
+    static func insightsAccountId() -> String? {
+        AppActions.shared.currentAccountId ?? AppActions.shared.restoringAccountId
+    }
+
+    /// `accountId`'s stored Portfolio Insights switch (off for nil), for this screen and for
+    /// `PortfolioDigestScheduleSync` (which runs where no TrackingViewModel exists, e.g. at
+    /// sign-in). The old device-wide value belonged to whoever was signed in when this update
+    /// first launched: only THAT account (`launchAccountId`, the credential the launch found)
+    /// adopts it, and only with no key of its own yet. Any other first reader — someone signing
+    /// in after the update on a phone that launched signed out, or as another account — gets
+    /// off, and the old key is removed either way, so no later account on this phone inherits
+    /// it (2026-12-14 check: an inherited ON plus a chat "Allow" would enrol them in Saturday's
+    /// AI summaries).
+    static func isInsightsEnabledStored(accountId: String?, defaults: UserDefaults = .standard) -> Bool {
+        guard let accountId else { return false }
+        let key = insightsEnabledKey(for: accountId)
+        if defaults.object(forKey: key) == nil, defaults.object(forKey: legacyInsightsEnabledKey) != nil {
+            guard accountId == AppActions.shared.launchAccountId else {
+                defaults.removeObject(forKey: legacyInsightsEnabledKey)
+                log.info("Portfolio Insights switch: the device-wide value was not this launch's account's — removed, not adopted")
+                return false
+            }
+            let adopted = defaults.bool(forKey: legacyInsightsEnabledKey)
+            defaults.set(adopted, forKey: key)
+            defaults.removeObject(forKey: legacyInsightsEnabledKey)
+            log.info("Portfolio Insights switch: the device-wide value moved to the current account (on: \(adopted, privacy: .public))")
+            return adopted
+        }
+        return defaults.bool(forKey: key)
+    }
+
+    /// Saves `accountId`'s switch. Retires the old device-wide key too: once an account owns a
+    /// switch of its own, no later account may adopt the old value.
+    private static func storeInsightsEnabled(_ isOn: Bool, accountId: String, defaults: UserDefaults = .standard) {
+        defaults.set(isOn, forKey: insightsEnabledKey(for: accountId))
+        defaults.removeObject(forKey: legacyInsightsEnabledKey)
+    }
+
+    /// Re-read the switch for the account this screen now belongs to (a sign-in, sign-out,
+    /// account switch or reconnect). DISPLAY ONLY: a stored value is not a user change, so it
+    /// never reports to the server and never opens the config sheet.
+    func reloadInsightsSetting() {
+        setInsightsEnabled(Self.isInsightsEnabledStored(accountId: Self.insightsAccountId()), byUser: false)
+    }
+
+    /// The one writer of `isInsightsEnabled`. `byUser` is true ONLY for the person's own toggle:
+    /// that change is saved for the current account, opens the config sheet over a known empty
+    /// answer, and tells the server whether to write the Saturday summary (owner 2026-12-13:
+    /// "this will apply for the users who turn on the portfolio insights").
+    func setInsightsEnabled(_ isOn: Bool, byUser: Bool) {
+        guard isOn != isInsightsEnabled else { return }
+        isInsightsEnabled = isOn
+        guard byUser else { return }
+        if let account = Self.insightsAccountId() {
+            Self.storeInsightsEnabled(isOn, accountId: account)
+        } else {
+            Self.log.warning("Portfolio Insights switch turned \(isOn ? "on" : "off", privacy: .public) with no account to keep it for — shown, not saved")
+        }
+        // Auto-open the config sheet the first time the user enables the section without any
+        // holding data — saves them a tap. Only over a KNOWN empty answer: an unknown, failed or
+        // gated one would open a sheet about nothing.
+        if isOn && shouldAutoOpenPortfolioConfig {
+            openPortfolioConfigSheet()
+        }
+        if isOn {
+            PortfolioDigestScheduleSync.shared.insightsTurnedOn()
+        } else {
+            PortfolioDigestScheduleSync.shared.insightsTurnedOff()
+        }
+    }
+
     private static let changeDisplayModeKey = "TrackingView.changeDisplayMode"
 
     /// Server-computed diversification score (the source of truth). Nil until
@@ -306,7 +389,8 @@ class TrackingViewModel: ObservableObject {
         // The one reference to the shared snapshot store. Nothing is read here: the file is
         // read lazily by `prepareSnapshot()` from the tab's `.task`, after Home has painted.
         self.snapshotStore = TrackingSnapshotStore.shared
-        self.isInsightsEnabled = UserDefaults.standard.bool(forKey: Self.insightsEnabledKey)
+        // This account's switch (the screen re-reads it when the account changes).
+        self.isInsightsEnabled = Self.isInsightsEnabledStored(accountId: Self.insightsAccountId())
 
         // Restore the persisted sort. It applies to whichever portfolio is active, and the
         // Updates chip strip orders by the same stored value (`HoldingsSort`).

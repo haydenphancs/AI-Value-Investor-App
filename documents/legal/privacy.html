@@ -45,7 +45,7 @@
 <body>
   <div class="wrap">
     <h1>Privacy Policy</h1>
-    <p class="updated">Last updated: December 10, 2026</p>
+    <p class="updated">Last updated: December 13, 2026</p>
 
     <p>This Privacy Policy explains how Caydex (&ldquo;we,&rdquo; &ldquo;us,&rdquo; or &ldquo;our&rdquo;)
       collects, uses, and shares information when you use the Caydex mobile application and related services
@@ -66,9 +66,10 @@
         <li><strong>Your identity is not sent to the AI or to our web search provider.</strong> When you use
           Cay AI, your name, email, account identifier and watchlist are not transmitted with your message or
           with a web search. Your portfolios and holdings are not sent either, unless you ask Cay AI about one
-          of your portfolios or ask for its weekly summary &mdash; and even then we send only its tickers and
-          their percentage weights, figures Caydex computes from them (such as how concentrated the portfolio
-          is), and market data and Caydex ratings about them, never the dollar amounts or share counts you
+          of your portfolios or Caydex writes its weekly summary (only while Portfolio Insights is on and you
+          have allowed AI chat) &mdash; and even then we send only its tickers and their percentage weights,
+          figures Caydex computes from them (such as how concentrated the portfolio is), and market data, news
+          and Caydex ratings about them, never the dollar amounts or share counts you
           entered or the portfolio&rsquo;s name.</li>
         <li><strong>You can delete your account and its data, from inside the app.</strong>
           Profile &rarr; Settings &rarr; Delete Account permanently removes your account and its data.
@@ -101,7 +102,12 @@
     <p><strong>Holdings you enter:</strong> if you use Portfolio Insights, the share counts or position
       values you type in. These are self-reported by you &mdash; we never connect to a brokerage and never see
       your actual account. The share counts and values themselves are never sent to our AI provider; section 3
-      describes what is sent if you ask Cay AI about one of your portfolios.</p>
+      describes what is sent if you ask Cay AI about one of your portfolios or when its weekly summary is
+      written.</p>
+    <p><strong>Portfolio Insights setting:</strong> if you turn on Portfolio Insights and allow AI chat, we
+      store on our servers that Portfolio Insights is on for your account, which version of the AI permission
+      you accepted, and when it was turned on and last updated, so that weekly summaries can be written
+      while you are not using the App (section 3).</p>
     <p><strong>Support reports you send us:</strong> if you use Help Us Improve, what you type, your
       app version, device model and iOS version, your plan, a short report code, and &mdash; only if you
       choose to attach one &mdash; a screenshot you pick yourself. If you are signed in, the report also
@@ -136,23 +142,37 @@
     <p>Cay AI chat sends what you type to a third-party AI provider for processing. We ask for your explicit
       permission before this happens for the first time, and chat does not work until you give it. You can
       withdraw that permission at any time in Settings &rarr; General &bull; AI Chat Data Permission; chat then
-      stops working until you allow it again, portfolio weekly summaries can no longer be requested, and the
-      rest of the App is unaffected.</p>
+      stops working until you allow it again, portfolio weekly summaries are no longer written, and the
+      rest of the App is unaffected. The permission is kept on each device: withdrawing it on one device does
+      not withdraw it on your others, and weekly summaries keep being written while Portfolio Insights is on
+      with the permission on another of your devices.</p>
     <p><strong>What is sent for chat:</strong> your message, the recent messages in that conversation, and
       market data for whatever you are viewing so the answer is relevant. <strong>What is NOT sent:</strong>
       your name, email, account identifier, or watchlist. Your portfolios and holdings are not sent either,
       except as described in the next paragraph when you ask about one of your portfolios.</p>
     <p><strong>Portfolio questions and weekly summaries:</strong> if you ask Cay AI about one of your
-      portfolios, or ask for that portfolio&rsquo;s weekly summary (Pro and Max plans), we send our AI provider
-      a description of that one portfolio, built from the figures you entered: its tickers; each
-      holding&rsquo;s weight as a percentage of the portfolio; the holdings&rsquo; sectors, industries, and
-      company sizes; how concentrated the portfolio is and its diversification score; Caydex&rsquo;s quality
-      ratings for its holdings; dated events such as upcoming earnings; and how each holding has moved
-      recently. We never send the dollar amounts or share counts you entered, or the
+      portfolios, we send our AI provider a description of that one portfolio, built from the figures you
+      entered: its tickers; each holding&rsquo;s weight as a percentage of the portfolio; the holdings&rsquo;
+      sectors, industries, and company sizes; how concentrated the portfolio is and its diversification score;
+      Caydex&rsquo;s quality ratings for its holdings; dated events such as upcoming earnings; and how each
+      holding has moved recently. When Caydex writes that portfolio&rsquo;s weekly summary (Pro and Max plans),
+      it sends less: the portfolio&rsquo;s tickers and their sectors; how its holdings and the wider market
+      moved that week; recent news headlines and short news summaries about the holdings that moved most; and
+      short sentences Caydex writes about how the portfolio&rsquo;s Snapshot ratings changed. We never send the dollar amounts or share counts you entered, or the
       portfolio&rsquo;s name. A chat about a portfolio never runs a web search. In such a chat, Cay AI is
       instructed to describe only the portfolio you entered, not to recommend trades or assess whether the
-      portfolio suits you; AI output can still be wrong. A weekly summary only describes the portfolio you
-      entered &mdash; it does not recommend trades or assess whether the portfolio suits you. Portfolio
+      portfolio suits you; AI output can still be wrong. A weekly summary describes only the portfolio you
+      entered and the week&rsquo;s market data and news about its holdings &mdash; it does not recommend trades or assess whether the portfolio suits you. Weekly summaries are written
+      automatically, without you asking, while Portfolio Insights is on and you have allowed AI chat: for your
+      portfolios with at least two holdings (up to a weekly limit per account), every Saturday morning, and
+      when you view a portfolio that has no summary for the current week yet. To stop them, turn Portfolio
+      Insights off or withdraw the AI permission on each device where you turned them on. After you reinstall
+      the App or sign in on a new device, Portfolio Insights starts off there while the record below stays;
+      turning it on and then off there removes the record. So that they can be
+      written while you are not using the App, we keep a record on our servers that Portfolio Insights is on
+      for your account and which version of the AI permission you accepted; it is deleted when you turn
+      Portfolio Insights off, withdraw the permission, or delete your account, and signing out does not remove
+      it. Portfolio
       questions and weekly summaries are available only after you have allowed AI chat on a
       permission screen that describes them, and withdrawing that permission stops them too. A chat about a
       portfolio is saved like any other conversation. A weekly summary is stored with the portfolio it
@@ -222,7 +242,8 @@
       learning progress, and bookmarks &mdash; is kept until you delete it or delete your account. We do not
       expire it on a timer, so that your saved research stays available. You can delete individual
       conversations and reports at any time. A portfolio&rsquo;s weekly summary is stored with that portfolio
-      and is deleted with it.</p>
+      and is deleted with it. The record that Portfolio Insights is on for your account (section 3) is kept
+      until you turn Portfolio Insights off, withdraw the AI permission, or delete your account.</p>
     <p>Short-lived operational records are cleared automatically: fair-usage counters are deleted after 7 days,
       anonymous search counts after 14 days, and cached market data expires on its own schedule.</p>
     <p>Deleting your account removes your account record and everything linked to it: chat conversations and

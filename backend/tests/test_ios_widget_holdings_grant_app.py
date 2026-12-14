@@ -608,7 +608,8 @@ _MUTATIONS = [
     ("flag-not-optional", "refresh_flag_wire",
      _sub("ep", r"var widgetHoldingsGrant: Bool\? = nil", "var widgetHoldingsGrant: Bool = false")),
     ("push-token-get", "push_token_endpoint",
-     _sub("ep", r"\.setMoneyMoveBookmark,\s*\.registerWidgetPushToken:", ".setMoneyMoveBookmark:")),
+     # The PUT arm also holds `.setPortfolioDigestSchedule` since 2026-12-13 (migration 220).
+     _sub("ep", r"\.setMoneyMoveBookmark,\s*\.registerWidgetPushToken,", ".setMoneyMoveBookmark,")),
     ("push-token-null-omitted", "push_token_endpoint",
      _sub("ep", r"try container\.encode\(token, forKey: \.token\)", "try container.encodeIfPresent(token, forKey: .token)")),
     # MOVED, not added: the count stays one, so only the order check can catch it.

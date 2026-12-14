@@ -9,8 +9,20 @@ Two entry points:
 
 * `read_digest` (GET) — reads the cache and NEVER generates: no FMP, no model call. It is
   also safe to call from a screen open.
-* `generate_digest` (POST) — on an explicit tap only. Never call it from a pre-warm, a
-  snapshot, a widget or a boot warm.
+* `generate_digest` (POST) — sent by the app only for a week with no summary of its own
+  (once per portfolio-week per app run) or right after the user allows Cay AI; there is no
+  Generate button (2026-12-13). Never call it from a pre-warm, a snapshot, a widget or a boot
+  warm.
+* `build_scheduled` — the Saturday 07:00 ET job (`portfolio_digest_schedule`): the same path,
+  caps included, waiting for the write to end instead of answering `generating`, with two
+  job-only checks BEFORE any claim (review 2026-12-14: a retry must never pay again for a
+  portfolio already tried that morning): a cache it cannot read answers `unavailable` (retried
+  at the next slot) instead of claiming blind, and the attempts ledger is read — a non-void
+  attempt for this portfolio and week since the run's start (07:00 ET) means it was already
+  tried: no claim, no write (`ScheduledSkipResponse`, counted by the job as `already_tried`);
+  a ledger it cannot read answers `unavailable`. The app's POST never takes either check, but
+  its attempts COUNT for it: the ledger has no source column, so a card opened that morning
+  whose write failed (degraded) is `already_tried` too — the next app run's first view writes it.
 
 Generation, under ONE overall deadline (`PORTFOLIO_DIGEST_DEADLINE_SECONDS`, every step gets
 only the time that is left):
@@ -73,11 +85,11 @@ only the time that is left):
      the last summary), whose REASONS fell back to code's choice (no written line), or whose
      re-ask did not finish (failed, skipped, unreadable, or left a line or the summary
      unwritten), or whose grounding judge gave no verdict, is cached for
-     `PARTIAL_CACHE_SECONDS` only, so a tap after that hour builds it again (one of the week's
+     `PARTIAL_CACHE_SECONDS` only, so a write after that hour builds it again (one of the week's
      attempts). An insight-only fallback is kept for the week: its sentences are code's and true.
 
-Every cached body is served with TODAY's `PORTFOLIO_DIGEST_DISCLAIMER` (`_with_current_disclaimer`
-on both read-back paths): code-owned legal text is never frozen into a stored row.
+Every cached body is served with TODAY's `PORTFOLIO_DIGEST_DISCLAIMER` and TODAY's AI label
+(`_with_current_copy` on both read-back paths): code-owned text is never frozen into a stored row.
 
 Never sent to the model: a dollar amount, a share count, the portfolio name or any free text
 the phone supplied (see `portfolio_digest_facts`). Sent: tickers, each holding's sector and
@@ -99,7 +111,7 @@ import secrets
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, ClassVar, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from app.config import settings
 from app.database import get_supabase
@@ -232,6 +244,11 @@ OUTCOME_PENDING = "pending"
 OUTCOME_READY = "ready"
 OUTCOME_DEGRADED = "degraded"
 OUTCOME_VOID = "void"           # never reached the model: does not count toward a cap
+LEDGER_OUTCOMES = frozenset({OUTCOME_PENDING, OUTCOME_READY, OUTCOME_DEGRADED, OUTCOME_VOID})
+
+#: How the Saturday job counts a portfolio `build_scheduled` found already tried since the run's
+#: start (`ScheduledSkipResponse`). Mirrored by `portfolio_digest_schedule.ALREADY_TRIED`.
+JOB_OUTCOME_ALREADY_TRIED = "already_tried"
 
 # ── Tier 1 + in-flight ───────────────────────────────────────────────────────────────────
 MEMORY_TTL_SECONDS = 300.0
@@ -254,6 +271,10 @@ WRITE_TIMEOUT_SECONDS = 4.0
 # A caller waits this long past its own deadline for the generation's answer, then answers
 # `generating` (the generation goes on and fills the cache).
 JOIN_GRACE_SECONDS = 2.0
+#: How long the Saturday job (`build_scheduled`) waits for one portfolio's write. The write runs
+#: under the same overall deadline as a tap; this only bounds the WAIT (a write still going is
+#: counted as a retry by the job and keeps going, so the retry finds it saved).
+SCHEDULED_WAIT_SECONDS = 180.0
 # The timeout iOS's `APIEndpoint.timeout` arm for the generate call must carry. The server's
 # worst case (the deadline + the join grace + a network margin) stays under it, for any
 # deadline the setting allows (le=55); pinned by `tests/test_portfolio_digest_service.py`.
@@ -439,19 +460,54 @@ def status_response(
     )
 
 
+class ScheduledSkipResponse(PortfolioDigestResponse):
+    """`build_scheduled`'s answer for a portfolio the attempts ledger shows was already tried
+    since the job's run start: nothing claimed, nothing written. A plain `PortfolioDigestResponse`
+    with a PUBLIC status (`none`; no new status value iOS would have to decode) — only the job
+    reads it, and it counts it apart through `job_outcome`, a class attribute that is never
+    serialised."""
+
+    job_outcome: ClassVar[str] = JOB_OUTCOME_ALREADY_TRIED
+
+
 def current_week() -> facts_mod.CoveredWeek:
     return facts_mod.covered_week(_now())
 
 
-def _with_current_disclaimer(body: DigestBodyResponse) -> DigestBodyResponse:
-    """The body with TODAY's code-owned disclaimer (2026-12-10 review). A stored digest keeps
-    the line it was generated with, and `DIGEST_VERSION` cannot fix that (an `outdated` answer
-    still serves the old body), so EVERY read-back — the memory tier and each cache row, on
-    GET (ready and outdated) and on the POST cache hit — is re-stamped here."""
-    current = PORTFOLIO_DIGEST_DISCLAIMER
-    if body.disclaimer == current:
-        return body
-    return body.model_copy(update={"disclaimer": current})
+def _with_current_copy(body: DigestBodyResponse) -> DigestBodyResponse:
+    """The body with TODAY's code-owned text: the disclaimer (2026-12-10 review), the AI label and
+    the Snapshot note. A stored digest keeps the text it was generated with, and `DIGEST_VERSION`
+    cannot fix that (an `outdated` answer still serves the old body), so EVERY read-back — the
+    memory tier and each cache row, on GET (ready and outdated) and on the POST cache hit — is
+    re-stamped here.
+
+    The label (owner 2026-12-13: "we don't have the "Cay AI" any more right? only the icon and
+    "Insight"") — a section that carried one gets `facts_mod.AI_LABEL`; a section with none keeps
+    none, so a label never appears over code's own text. A body saved before the change (its
+    label "Cay AI Insight") is served as "Insight".
+    The Snapshot note (owner 2026-12-13: "i still see "Each point is the value-weighted
+    average…"?") — the retired method and coverage sentences are dropped from a saved note
+    (`facts_mod.current_snapshot_note`); the rest of it is kept as written."""
+    update: Dict[str, Any] = {}
+    if body.disclaimer != PORTFOLIO_DIGEST_DISCLAIMER:
+        update["disclaimer"] = PORTFOLIO_DIGEST_DISCLAIMER
+    sections = [_section_with_current_copy(sec) for sec in body.sections]
+    if any(new is not old for new, old in zip(sections, body.sections)):
+        update["sections"] = sections
+    return body.model_copy(update=update) if update else body
+
+
+def _section_with_current_copy(sec: DigestSectionResponse) -> DigestSectionResponse:
+    """One section with today's AI label and (Snapshot ratings only) today's note; the same
+    object when nothing changes."""
+    update: Dict[str, Any] = {}
+    if sec.ai_label and sec.ai_label != facts_mod.AI_LABEL:
+        update["ai_label"] = facts_mod.AI_LABEL
+    if sec.key == facts_mod.SECTION_SNAPSHOTS:
+        note = facts_mod.current_snapshot_note(sec.note)
+        if note != sec.note:
+            update["note"] = note
+    return sec.model_copy(update=update) if update else sec
 
 
 def _memory_get(key: _Key) -> Optional[DigestBodyResponse]:
@@ -463,7 +519,7 @@ def _memory_get(key: _Key) -> Optional[DigestBodyResponse]:
         _MEMORY.pop(key, None)
         return None
     try:
-        return _with_current_disclaimer(DigestBodyResponse.model_validate(data))
+        return _with_current_copy(DigestBodyResponse.model_validate(data))
     except Exception as e:  # noqa: BLE001 — a bad entry is dropped, never served
         logger.warning("[portfolio_digest] dropping unreadable memory entry: %s: %s",
                        type(e).__name__, e)
@@ -828,6 +884,34 @@ async def _finish_attempt(user_id: str, attempt_id: int, outcome: str) -> None:
     )
 
 
+async def _tried_since(user_id: str, portfolio_id: str, week_label: str, since: datetime) -> bool:
+    """True when this portfolio has an attempt of the week that COUNTS (pending, ready or
+    degraded — not void) claimed at or after `since`: the Saturday job's "already tried this
+    morning" check (`build_scheduled`). Raises `DigestLedgerError` on an answer it cannot read
+    (not a list, a row that is not an object, an unknown outcome): the job then retries, never
+    claims blind."""
+    sb = get_supabase()
+    res = await sb_exec(
+        sb.table(ATTEMPTS_TABLE)
+        .select("id,outcome,created_at")
+        .eq("user_id", user_id)
+        .eq("portfolio_id", portfolio_id)
+        .eq("week_label", week_label)
+        .neq("outcome", OUTCOME_VOID)
+        .gte("created_at", since.astimezone(timezone.utc).isoformat())
+        .limit(1)
+    )
+    rows = res.data
+    if not isinstance(rows, list):
+        raise DigestLedgerError(f"attempts read answered {type(rows).__name__}, not a list")
+    for row in rows:
+        outcome = row.get("outcome") if isinstance(row, dict) else None
+        if outcome not in LEDGER_OUTCOMES:
+            raise DigestLedgerError(
+                f"attempts read answered an unreadable row ({type(row).__name__}, outcome={outcome!r})")
+    return any(row["outcome"] != OUTCOME_VOID for row in rows)
+
+
 async def _read_cache_rows(user_id: str, portfolio_id: str) -> List[Dict[str, Any]]:
     sb = get_supabase()
     res = await sb_exec(
@@ -860,7 +944,7 @@ def _body_of(row: Dict[str, Any]) -> Optional[DigestBodyResponse]:
                            "(week=%s): %s: %s", row.get("week_label"), type(e).__name__, e)
             return None
     try:
-        return _with_current_disclaimer(DigestBodyResponse.model_validate(digest))
+        return _with_current_copy(DigestBodyResponse.model_validate(digest))
     except Exception as e:  # noqa: BLE001 — an unreadable row is skipped, never served
         logger.warning("[portfolio_digest] skipping an unreadable cache row: %s: %s",
                        type(e).__name__, e)
@@ -943,7 +1027,31 @@ class PortfolioDigestService:
         )
 
     # ── POST ──────────────────────────────────────────────────────────────────────────
-    async def generate_digest(self, user_id: str, portfolio_id: str) -> PortfolioDigestResponse:
+    async def build_scheduled(self, user_id: str, portfolio_id: str, *,
+                              tried_since: datetime) -> PortfolioDigestResponse:
+        """The Saturday job's write (`portfolio_digest_schedule`): the POST path — fewer than two
+        holdings → `not_enough_data`, this week's summary for these holdings already saved →
+        free, otherwise one attempt claimed against the weekly caps — awaited to its end (at most
+        `SCHEDULED_WAIT_SECONDS`) instead of answering `generating` at the request deadline, and
+        with two checks before any claim (`tried_since` = the run's start, 07:00 ET that day):
+        a failed cache read → `unavailable` (never a blind claim: the summary may be saved), and
+        a non-void attempt for this portfolio and week claimed since `tried_since` →
+        `ScheduledSkipResponse` (already tried this morning — by this job or by the app's own
+        POST: a degraded write, a failed model call included, or a partial one whose hour-long
+        row expired, is never paid for again by a retry); an unreadable ledger →
+        `unavailable`. The caller has already checked the switches, the plan and the
+        permission."""
+        if (not isinstance(tried_since, datetime) or tried_since.tzinfo is None
+                or tried_since.utcoffset() is None):
+            raise ValueError(f"build_scheduled: tried_since must be a timezone-aware datetime, "
+                             f"got {tried_since!r}")
+        return await self.generate_digest(user_id, portfolio_id, tried_since=tried_since)
+
+    async def generate_digest(self, user_id: str, portfolio_id: str, *,
+                              tried_since: Optional[datetime] = None) -> PortfolioDigestResponse:
+        """POST (`tried_since` None: the app's path, unchanged) or the Saturday job's write
+        (`tried_since` set, through `build_scheduled` only)."""
+        scheduled = tried_since is not None
         deadline = time.monotonic() + float(settings.PORTFOLIO_DIGEST_DEADLINE_SECONDS)
         now = _now()
         week = facts_mod.covered_week(now)
@@ -969,6 +1077,15 @@ class PortfolioDigestService:
                 rows = await asyncio.wait_for(_read_cache_rows(user_id, portfolio_id),
                                               _remaining(deadline))
             except Exception as e:  # noqa: BLE001 — the ledger claim decides (it fails closed)
+                if scheduled:
+                    # The job never claims past a cache it could not read: the summary may be
+                    # saved, and a claim would pay for it again. Retried at the next slot.
+                    logger.warning(
+                        "[portfolio_digest] scheduled cache read failed portfolio=%s user=%s "
+                        "week=%s: %s: %s — no claim (retried at the next slot)",
+                        portfolio_id, user_id, week.label, type(e).__name__, e,
+                    )
+                    return status_response(STATUS_UNAVAILABLE, portfolio_id, week=week)
                 logger.warning(
                     "[portfolio_digest] POST cache read failed portfolio=%s user=%s: %s: %s — "
                     "going on to the claim", portfolio_id, user_id, type(e).__name__, e,
@@ -985,11 +1102,44 @@ class PortfolioDigestService:
                             week=week_response(week), digest=cached,
                         )
             task = _INFLIGHT.get(key)   # another caller may have started while we read
+            if task is None and scheduled:
+                skip = await self._scheduled_skip(user_id, portfolio_id, week, tried_since, deadline)
+                if skip is not None:
+                    return skip
+                task = _INFLIGHT.get(key)   # another caller may have started during the read
         if task is None:
             task = _spawn_generation(
                 key, self._lead(key, user_id, portfolio_id, week, now, hhash, deadline),
             )
+        if scheduled:
+            return await _await_generation(task, portfolio_id, week,
+                                           time.monotonic() + SCHEDULED_WAIT_SECONDS)
         return await _await_generation(task, portfolio_id, week, deadline)
+
+    async def _scheduled_skip(self, user_id: str, portfolio_id: str, week: facts_mod.CoveredWeek,
+                              tried_since: datetime, deadline: float,
+                              ) -> Optional[PortfolioDigestResponse]:
+        """The job's "already tried this morning" check (`build_scheduled`), read BEFORE any
+        claim: None = go on to the claim; `ScheduledSkipResponse` = a non-void attempt since
+        `tried_since` (no claim, no write); `unavailable` = the ledger could not be read (never a
+        blind claim — the job retries at the next slot)."""
+        ctx = f"portfolio={portfolio_id} user={user_id} week={week.label}"
+        try:
+            tried = await asyncio.wait_for(
+                _tried_since(user_id, portfolio_id, week.label, tried_since), _remaining(deadline),
+            )
+        except Exception as e:  # noqa: BLE001 — never claim blind
+            logger.warning("[portfolio_digest] scheduled: attempts ledger unreadable — no claim "
+                           "(retried at the next slot) %s: %s: %s", ctx, type(e).__name__, e)
+            return status_response(STATUS_UNAVAILABLE, portfolio_id, week=week)
+        if tried:
+            logger.info("[portfolio_digest] scheduled: already tried since %s — no claim, no "
+                        "write %s", tried_since.isoformat(), ctx)
+            return ScheduledSkipResponse(
+                status=STATUS_NONE, portfolio_id=str(portfolio_id), week=week_response(week),
+                message=STATUS_MESSAGES.get(STATUS_NONE),
+            )
+        return None
 
     async def _lead(self, key: _Key, user_id: str, portfolio_id: str,
                     week: facts_mod.CoveredWeek, now: datetime, hhash: str,

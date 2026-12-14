@@ -90,7 +90,10 @@ from app.utils.market_hours import ET, is_trading_day, previous_trading_day
 # 12 (2026-12-13 review, round 3): holding names come from each holding's company name, never
 # a headline guess (`holding_names`, `DigestFacts.names`); a source's headline ends its sentence
 # before the snippet; a dateline is cut and a product lead kept; a standing rank is no news.
-FACTS_VERSION = 12
+# 13 (2026-12-13, owner: remove "each point is the value...", "we already have it above"): the
+# Snapshot ratings note no longer repeats the method or the coverage, which the Snapshots card
+# just above draws; it keeps the week it compares with and the not-known notes.
+FACTS_VERSION = 13
 
 # Mirrors `portfolio_insights_service.MIN_HOLDINGS` (a test pins the two equal): below it
 # the insights answer is None and there is nothing to describe.
@@ -1896,6 +1899,32 @@ def _snapshot_row(c: AxisChange) -> DigestRowResponse:
     return DigestRowResponse(label=c.label, value="Not known yet")
 
 
+# The Snapshot note's sentences retired on 2026-12-13 (FACTS_VERSION 13; owner: "we already have
+# it above"). A summary SAVED before then still carries them, and an `outdated` answer serves the
+# saved body, so every read-back drops them (`current_snapshot_note`, called by the service's
+# `_with_current_copy`). Exact code-owned wordings only — never a guess at free text.
+_RETIRED_SNAPSHOT_NOTE_RES: Tuple[re.Pattern, ...] = (
+    re.compile(r"Each point is the value-weighted average of the stocks' own Snapshot ratings "
+               r"among the largest holdings\. ETFs, funds and coins have no Snapshot rating\."),
+    re.compile(r"Ratings cover \d+(?:\.\d+)?% of the portfolio's value\."),
+)
+
+
+def current_snapshot_note(note: Optional[str]) -> Optional[str]:
+    """A saved Snapshot ratings note without the retired method and coverage sentences; None when
+    nothing is left. Any other text (the week compared with, the not-known lines) is kept as
+    written. Pure; a non-str is returned unchanged."""
+    if not isinstance(note, str):
+        return note
+    out = note
+    for pattern in _RETIRED_SNAPSHOT_NOTE_RES:
+        out = pattern.sub("", out)
+    if out == note:
+        return note
+    out = re.sub(r"\s+", " ", out).strip()
+    return out or None
+
+
 def _snapshots(read: Optional[SnapshotRead], read_failed: bool, baseline: Optional[Baseline],
                changes: Sequence[AxisChange]) -> DigestSectionResponse:
     title = SECTION_TITLES[SECTION_SNAPSHOTS]
@@ -1912,10 +1941,11 @@ def _snapshots(read: Optional[SnapshotRead], read_failed: bool, baseline: Option
             key=SECTION_SNAPSHOTS, title=title, status=SECTION_EMPTY,
             note="None of the largest holdings has a Snapshot rating to show. ETFs, funds and "
                  "coins have no Snapshot rating.")
-    notes = ["Each point is the value-weighted average of the stocks' own Snapshot ratings "
-             "among the largest holdings. ETFs, funds and coins have no Snapshot rating."]
-    if read.covered_pct is not None:
-        notes.append(f"Ratings cover {fmt_pct(read.covered_pct)} of the portfolio's value.")
+    # The method and the coverage are NOT repeated here (owner 2026-12-13: "we already have it
+    # above"): the Snapshots card just above the summary draws both, and its "What's this?" sheet
+    # explains the averaging. Only what that card cannot say stays: the week compared with and
+    # the not-known states.
+    notes: List[str] = []
     if baseline is not None and baseline.monday is not None:
         notes.append("Compared with the summary for "
                      f"{fmt_week(baseline.monday, baseline.monday + timedelta(days=4))}.")
@@ -1926,7 +1956,8 @@ def _snapshots(read: Optional[SnapshotRead], read_failed: bool, baseline: Option
         notes.append("The last summary could not be read just now, so nothing is compared. "
                      "Try again later.")
     return DigestSectionResponse(key=SECTION_SNAPSHOTS, title=title, status=SECTION_OK,
-                                 rows=[_snapshot_row(c) for c in changes], note=" ".join(notes))
+                                 rows=[_snapshot_row(c) for c in changes],
+                                 note=" ".join(notes) or None)
 
 
 # ── The facts ────────────────────────────────────────────────────────────────────────────

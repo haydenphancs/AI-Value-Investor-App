@@ -570,6 +570,13 @@ CURATION: dict[str, TableDoc] = {
         note="Migration 219. Claimed only through claim_portfolio_digest_attempt (per-account "
              "advisory lock); void attempts do not count. portfolio_id has no FK on purpose, so "
              "deleting a portfolio never resets its cap. Service-role-only."),
+    "public.portfolio_digest_schedule": T("portfolio",
+        purpose="Accounts whose app reported Portfolio Insights on with the Cay AI permission that "
+                "says the weekly summary is written each Saturday.",
+        key=("user_id", "consent_version", "enabled_at", "updated_at"),
+        note="Migration 220. Written by PUT /portfolios/digest/schedule (ON upserts, OFF deletes); "
+             "read by the Saturday summary job, which re-checks the permission version and the "
+             "plan on every run. Cascades with the account. Service-role-only."),
 
     # ----------------------------------------------------------- notifications
     "public.notification_events": T("notifications",

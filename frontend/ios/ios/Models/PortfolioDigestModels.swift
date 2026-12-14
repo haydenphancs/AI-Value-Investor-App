@@ -4,8 +4,11 @@
 //
 //  The weekly AI portfolio summary (owner 2026-12-10: Pro/Max only, built switched OFF until
 //  counsel approves — `PORTFOLIO_DIGEST_ENABLED`):
-//  `GET /api/v1/portfolios/{id}/digest` reads it (never generates), `POST` writes it on an
-//  explicit tap. Backend contract: `backend/app/schemas/portfolio_digest.py`.
+//  `GET /api/v1/portfolios/{id}/digest` reads it (never generates), `POST` writes it. There is
+//  no button since 2026-12-13 (owner: "Saturday morning, no button"): the server writes every
+//  summary on Saturday morning, and the app POSTs only a portfolio's FIRST summary of the week,
+//  on its own (`PortfolioDigestViewModel.autoWriteIfDue`, or after Allow Cay AI on the card).
+//  Backend contract: `backend/app/schemas/portfolio_digest.py`.
 //
 //  Every content outcome is a 200 body whose `status` says what happened. The status is decoded
 //  as a STRING and mapped here, never a failed decode. A NON-EMPTY value this build does not
@@ -34,7 +37,9 @@
 //      gets `insightLabel` over its text).
 //    * `headline` — "" since the two-part summary (an empty one is hidden); an older cached
 //      body may still carry one.
-//    * `title`, `note`, `disclaimer` — code-owned server text.
+//    * `title`, `note`, `disclaimer` — code-owned server text. The `disclaimer` is decoded but
+//      not drawn by the summary card: the Insights section's Data Disclaimer sits right under
+//      it (owner 2026-12-13, "we already have it below it").
 //    * Colour — a mover's ONLY from the sign of `change_pct` as rendered to one decimal
 //      (`PortfolioDigestRowDTO.renderedSign`); a Snapshot point's ONLY from its `trend`
 //      (`PortfolioDigestTrend`). Through the gain / loss TEXT tokens; never from `value`.
@@ -372,7 +377,8 @@ nonisolated struct PortfolioDigestBodyDTO: Decodable, Sendable, Equatable {
     let holdingsCount: Int?
     /// ISO-8601 UTC, decoded as a String (whole seconds today).
     let generatedAt: String?
-    /// Code-owned server disclaimer (`PORTFOLIO_DIGEST_DISCLAIMER`).
+    /// Code-owned server disclaimer (`PORTFOLIO_DIGEST_DISCLAIMER`); decoded, not drawn (the
+    /// host's Data Disclaimer covers the card).
     let disclaimer: String?
 
     enum CodingKeys: String, CodingKey {
@@ -404,9 +410,6 @@ nonisolated struct PortfolioDigestBodyDTO: Decodable, Sendable, Equatable {
         sections.filter { $0.sectionKey != nil }
     }
 
-    /// The server's disclaimer, else the iOS copy of the same line. Always shown.
-    var disclaimerText: String { disclaimer ?? PortfolioDigestCopy.disclaimerFallback }
-
     /// "12 holdings · Written Dec 12", or whichever half is known; nil when neither is.
     var footerText: String? {
         var parts: [String] = []
@@ -419,7 +422,13 @@ nonisolated struct PortfolioDigestBodyDTO: Decodable, Sendable, Equatable {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    /// True when there is anything to draw besides the disclaimer.
+    /// True when the card draws anything Cay AI wrote or chose: an older body's headline, or a
+    /// section whose AI label is shown (`shownAILabel`). Drives the Data Disclaimer's AI line.
+    var showsAIWriting: Bool {
+        !headline.isEmpty || visibleSections.contains { $0.shownAILabel != nil }
+    }
+
+    /// True when there is anything to draw besides the footer.
     var hasContent: Bool { !headline.isEmpty || !visibleSections.isEmpty }
 }
 
@@ -495,6 +504,14 @@ nonisolated struct PortfolioDigestResponseDTO: Decodable, Sendable, Equatable {
     }
 }
 
+// MARK: - The Saturday schedule's record
+
+/// `PUT /portfolios/digest/schedule` (`PortfolioDigestScheduleSync`). The server takes a strict
+/// bool: true = Insights on with the current Cay AI permission (sent as `X-AI-Consent-Version`).
+nonisolated struct PortfolioDigestScheduleRequestBody: Encodable, Sendable {
+    let enabled: Bool
+}
+
 // MARK: - What the card shows
 
 /// The card's state, derived by `PortfolioDigestViewModel.display` from the active
@@ -505,24 +522,29 @@ nonisolated enum PortfolioDigestDisplay: Equatable, Sendable {
     /// The first read is on the wire. `showsCard` false = nothing has proven the feature is on
     /// yet, so nothing is drawn (no card that vanishes again while the switch is off).
     case loading(showsCard: Bool)
-    /// A generation is running (this app's tap, or the server said `generating`).
+    /// A generation is running (this app's own first write, or the server said `generating`).
     case working
-    /// `generating` outlasted the app's polls: offer "Check again".
+    /// `generating` outlasted the app's polls: offer "Check again" — unless this portfolio
+    /// already showed a summary, which the ViewModel draws instead (`lastShownSummary`).
     case stillWorking
     /// Not Pro / Max.
     case locked
     /// The AI consent this install accepted is older than the server needs. `canGrantHere`
     /// false = this build's consent text is itself too old to satisfy it (an update is needed).
     case consentRequired(canGrantHere: Bool)
-    /// Nothing generated for this week yet.
+    /// No summary to show for this week (none yet, or the write failed): the next one is
+    /// Saturday's. No button (owner 2026-12-13).
     case notGenerated
+    /// The account's weekly limit refused this portfolio's summary (`capped`). A portfolio past
+    /// the Saturday job's per-account number is capped every week, so this says only that there
+    /// is none this week: no Saturday promise, never "limit reached" (owner 2026-12-13).
+    case noSummaryThisWeek
     case ready(PortfolioDigestBodyDTO)
     case outdated(PortfolioDigestBodyDTO, PortfolioDigestStaleReason?)
-    case degraded
-    case capped
     case notEnoughData
     /// A read failed, or the answer had no status at all. Retry re-reads. (A NON-EMPTY status
     /// this build does not know is `.hidden`: `PortfolioDigestResponseDTO.statusIsUnrecognised`.)
+    /// Never over a summary this portfolio already showed: the ViewModel draws that instead.
     case unavailable
 }
 
@@ -538,7 +560,11 @@ nonisolated enum PortfolioDigestCopy {
     static let aiLabel = "Insight"
     /// Above a section's text when the body carries no `ai_label` (an older cached body).
     static let insightLabel = "Insight"
-    static let disclaimerFallback = "Educational only, not a recommendation; may contain errors."
+    /// Appended to the Insights section's Data Disclaimer while a summary with AI-written parts
+    /// is on screen (owner 2026-12-13: "yes. add it"), since the card draws no disclaimer of its
+    /// own. Never shown without one: a Free user, a locked card or the switched-off feature
+    /// sees the Data Disclaimer as before.
+    static let aiMayContainErrors = "AI-written parts may contain errors."
 
     static let checking = "Checking for this week's summary…"
     static let working = "Writing this week's summary…"
@@ -546,18 +572,17 @@ nonisolated enum PortfolioDigestCopy {
     static let stillWorking = "This week's summary is still being written."
     static let checkAgain = "Check again"
 
-    static let notGenerated = "No summary for this week yet."
-    static let generate = "Generate this week's summary"
-    static let regenerate = "Generate new summary"
+    /// No summary to show this week (none yet, or a write failed). There is no button: the
+    /// server writes every summary on Saturday morning (owner 2026-12-13).
+    static let notGenerated = "Your weekly summary arrives Saturday morning."
+    /// A `capped` answer: neutral, it promises nothing (a portfolio past the account's weekly
+    /// number is capped every week) and never says "limit reached" (owner 2026-12-13).
+    static let noSummaryThisWeek = "No summary for this portfolio this week."
 
-    static let staleHoldingsChanged = "Holdings changed since this summary was written."
+    static let staleHoldingsChanged = "Written before your latest holdings change."
     static let staleNewWeek = "This summary covers an earlier week."
-    static let staleFormatChanged = "This summary was written in an earlier format."
     static let staleUnknown = "This summary was written for an earlier version of this portfolio."
 
-    static let degraded = "This week's summary couldn't be written just now."
-    static let tryAgain = "Try again"
-    static let capped = "This week's summary limit is reached. A new week starts Saturday."
     static let notEnoughData = "Enter shares or an amount for at least two holdings to get a weekly summary."
     static let unavailable = "The summary couldn't be loaded just now."
     static let retry = "Retry"
@@ -569,11 +594,13 @@ nonisolated enum PortfolioDigestCopy {
     static let allowCayAI = "Allow Cay AI"
     static let consentNeedsUpdate = "The weekly summary needs a newer version of Caydex."
 
-    static func staleNote(_ reason: PortfolioDigestStaleReason?) -> String {
+    /// The quiet line over an older summary, or nil when there is nothing worth saying: a summary
+    /// in an earlier FORMAT is still this week's, about these holdings.
+    static func staleNote(_ reason: PortfolioDigestStaleReason?) -> String? {
         switch reason {
         case .holdingsChanged: return staleHoldingsChanged
         case .newWeek: return staleNewWeek
-        case .formatChanged: return staleFormatChanged
+        case .formatChanged: return nil
         case nil: return staleUnknown
         }
     }

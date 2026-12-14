@@ -190,6 +190,16 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
     /// request, so `.goBack`, never `.retry`. Not an auth error.
     case portfolioChatUnavailable(message: String)
 
+    /// The account's Saturday-summary record could not be WRITTEN
+    /// (`PORTFOLIO_DIGEST_SCHEDULE_UNAVAILABLE`, HTTP 503, `PUT /portfolios/digest/schedule`).
+    /// Its own case, not `SETTINGS_UNAVAILABLE`'s `.apiError`: that copy says the settings could
+    /// not be LOADED, and this one is read after "Couldn't turn off the weekly summary."
+    /// Transient: `PortfolioDigestScheduleSync` keeps a failed OFF and resends it on every
+    /// session heal, and re-sends ON on the next one — so the user is told it will be retried and
+    /// is offered no button that would resend it. Carries the backend's `user_message`. Not an
+    /// auth error: the session is fine.
+    case portfolioDigestScheduleUnavailable(message: String)
+
     // API errors (from backend)
     case apiError(code: String, message: String)
 
@@ -224,6 +234,7 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
         case .tickerDelisted: return "ticker_delisted"
         case .aiConsentRequired: return "ai_consent_required"
         case .portfolioChatUnavailable: return "portfolio_chat_unavailable"
+        case .portfolioDigestScheduleUnavailable: return "portfolio_digest_schedule_unavailable"
         case .apiError(let code, _): return "api_\(code)"
         case .unknown: return "unknown"
         }
@@ -281,6 +292,8 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
             return "Permission Needed"
         case .portfolioChatUnavailable:
             return "Not Available"
+        case .portfolioDigestScheduleUnavailable:
+            return "Couldn't Save Setting"
         case .apiError:
             return "Error"
         case .unknown:
@@ -369,6 +382,12 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
         case .portfolioChatUnavailable(let message):
             return message.isEmpty
                 ? "Chatting with Cay AI about a portfolio isn't available right now. You can still ask Cay AI general questions in a new chat."
+                : message
+        // The fallback (an empty `user_message`) matches the backend's copy: the sync service
+        // does resend it, so the promise holds either way.
+        case .portfolioDigestScheduleUnavailable(let message):
+            return message.isEmpty
+                ? "We couldn't save your weekly summary setting just now. Caydex will try again automatically."
                 : message
         case .rateLimited(let seconds):
             // Human units (IOS-AUTH-04): the credential routes refuse for 15 minutes to an
@@ -466,6 +485,11 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
         // NOT .retry: the feature is switched off, so a second tap meets the same refusal.
         case .portfolioChatUnavailable:
             return .goBack
+        // `.waitAndRetry`, NOT `.retry`: the app resends the record by itself
+        // (`PortfolioDigestScheduleSync`), so there is nothing for the user to try again — the
+        // honest affordance is to wait, as for a rate limit.
+        case .portfolioDigestScheduleUnavailable:
+            return .waitAndRetry
         case .apiError, .unknown:
             return .retry
         // Never rendered — nothing surfaces a cancellation, so no action is ever offered.
@@ -485,6 +509,9 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
     var isRetryable: Bool {
         switch self {
         case .timeout, .serverError, .rateLimited, .authUnavailable:
+            return true
+        // Transient (a 503 write failure); `PortfolioDigestScheduleSync` resends it itself.
+        case .portfolioDigestScheduleUnavailable:
             return true
         default:
             return false
@@ -847,6 +874,12 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
             // so the recorder (and the log) can tell them apart.
             if code == "TERMS_ACCEPTANCE_UNAVAILABLE" || code == "TERMS_VERSION_UNKNOWN" {
                 return .apiError(code: code, message: message)
+            }
+            // 503 PORTFOLIO_DIGEST_SCHEDULE_UNAVAILABLE: the Saturday-summary ON/OFF record could
+            // not be WRITTEN. A typed case, never SETTINGS_UNAVAILABLE's `.apiError`: its copy is
+            // about a save the app retries by itself, and it offers no Try Again.
+            if code == "PORTFOLIO_DIGEST_SCHEDULE_UNAVAILABLE" {
+                return .portfolioDigestScheduleUnavailable(message: message)
             }
             // 500 ACCOUNT_DELETE_INCOMPLETE: the deletion got part way and STOPPED, and the
             // auth row was deliberately kept so a retry can reach the rest — which means the
@@ -1212,6 +1245,7 @@ extension AppError {
         case .tickerDelisted:      return "ticker_delisted"
         case .aiConsentRequired:   return "ai_consent_required"
         case .portfolioChatUnavailable: return "portfolio_chat_unavailable"
+        case .portfolioDigestScheduleUnavailable: return "portfolio_digest_schedule_unavailable"
         // The backend's ErrorCode enum is already a stable machine-readable
         // vocabulary, so it is safe as a dimension. The message is not.
         case .apiError(let code, _): return code

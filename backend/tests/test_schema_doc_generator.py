@@ -677,6 +677,8 @@ _PENDING_MIGRATION_TABLES: set[str] = {
     # 2026-12-10: 219 (the weekly AI portfolio digest) — not applied yet.
     "public.portfolio_digest_cache",
     "public.portfolio_digest_attempts",
+    # 2026-12-13: 220 (the Saturday summary's record) — not applied yet.
+    "public.portfolio_digest_schedule",
 }
 # 2026-12-08: 218's terms_acceptances (the Terms of Use acceptance record) was applied and
 # re-dumped, so it left the list.

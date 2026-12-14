@@ -41,14 +41,17 @@ struct AIDataConsentView: View {
                 + "can't answer your question, a short search query (such as the company, its "
                 + "ticker and the topic) goes to a web search provider. Amounts, percentages and "
                 + "email addresses are removed from it."),
-        // Portfolio AI (consent v4, 2026-12-10): asking Cay AI about a portfolio, or for its
-        // weekly summary, sends a description of that one portfolio. The server opens both only
-        // for an accepted consent of 4 or more (PORTFOLIO_AI_MIN_CONSENT_VERSION), which is why
-        // this row bumped `AIConsentStore.currentVersion` to 4. Weights, never amounts or share
-        // counts or the portfolio name. No vendor name and no price promise here.
-        Row(text: "If you ask Cay AI about one of your portfolios, or ask for its weekly summary, "
-                + "a description of that portfolio: its tickers, each holding's weight as a "
-                + "percentage, and data and Caydex ratings about those holdings.")
+        // Portfolio AI (consent v4, 2026-12-10): asking Cay AI about a portfolio sends a
+        // description of that one portfolio (PORTFOLIO_AI_MIN_CONSENT_VERSION 4). Consent v5
+        // (2026-12-13, "New wording, ask once more"): the weekly summary is written each Saturday
+        // morning while Portfolio Insights is on, with nobody tapping, so this row says so; the
+        // server writes it only for 5 or more (PORTFOLIO_DIGEST_MIN_CONSENT_VERSION). Weights,
+        // never amounts or share counts or the portfolio name. No vendor name, no price promise.
+        Row(text: "If you ask Cay AI about one of your portfolios, or turn on Portfolio Insights "
+                + "(its weekly summary is written each Saturday morning while Insights is on, "
+                + "and when you open a portfolio that has none for the week yet), a description "
+                + "of that portfolio: its tickers, each holding's weight as a percentage, and "
+                + "data, news and Caydex ratings about those holdings.")
     ]
 
     private let whatWeDont: [Row] = [
@@ -97,8 +100,9 @@ struct AIDataConsentView: View {
 
                             Text("To answer your questions, Cay AI sends what you type to a "
                                  + "third-party AI provider for processing, and, if you ask "
-                                 + "about one of your portfolios, a description of it. We "
-                                 + "need your permission first.")
+                                 + "about one of your portfolios or turn on Portfolio "
+                                 + "Insights, a description of that portfolio. We need your "
+                                 + "permission first.")
                                 .font(AppTypography.body)
                                 .foregroundColor(AppColors.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -124,8 +128,10 @@ struct AIDataConsentView: View {
                         Text("Your conversations are saved to your account so you can come "
                              + "back to them, and you can delete any conversation at any "
                              + "time. You can withdraw this permission in Settings — chat, "
-                             + "portfolio questions and weekly summaries stop working until "
-                             + "you grant it again. Everything else in Caydex works either way.")
+                             + "portfolio questions and weekly summaries stop until you grant "
+                             + "it again, and no new weekly summary is written unless "
+                             + "Portfolio Insights is on with this permission on another of "
+                             + "your devices. Everything else in Caydex works either way.")
                             .font(AppTypography.caption)
                             .foregroundColor(AppColors.textMuted)
                             .fixedSize(horizontal: false, vertical: true)

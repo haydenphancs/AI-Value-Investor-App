@@ -600,6 +600,13 @@ async def lifespan(app: FastAPI):
         from app.services.learn_weekly.scheduler import run_learn_weekly_loop
         _spawn(run_learn_weekly_loop(), "learn_weekly")
 
+        # Weekly portfolio summary, written every Saturday at 07:00 ET (retried 09:00 / 11:00)
+        # for the accounts whose app reported Portfolio Insights on with the Cay AI permission
+        # (migration 220). Idles, logging once, until PORTFOLIO_DIGEST_ENABLED and
+        # PORTFOLIO_DIGEST_SCHEDULE_ENABLED are both on. See services/portfolio_digest_schedule.py.
+        from app.services.portfolio_digest_schedule import run_portfolio_digest_schedule_loop
+        _spawn(run_portfolio_digest_schedule_loop(), "portfolio_digest_schedule")
+
         # Marketing-engine publisher (design doc §12). The web process is the ONLY holder of
         # the social-posting secrets; the media worker is a separate cron service that never
         # gets them. Interval loop, gated per cycle on MARKETING_ENABLED (default False), so

@@ -856,9 +856,11 @@ def _check_insights_carry_across_swap(s):
 
 
 def _check_auto_open_needs_known_state(s):
-    assets = _block(s["view"], _ASSETS)
-    change = _block_at(assets, _idx(assets, ".onChange(of: viewModel.isInsightsEnabled)"))
-    assert "if isOn && viewModel.shouldAutoOpenPortfolioConfig {" in change, (
+    # The auto-open follows the USER's toggle only (2026-12-13: the switch is per account, and a
+    # reload of the stored value must never open the sheet) — `setInsightsEnabled(_:byUser:)`,
+    # past its `guard byUser` (pinned in test_ios_portfolio_digest_schedule_sync_guards.py).
+    user = _vm(s, "func setInsightsEnabled(_ isOn: Bool, byUser: Bool)")
+    assert "if isOn && shouldAutoOpenPortfolioConfig {" in user, (
         "turning Insights on opens the config sheet over an unknown or failed answer again"
     )
     auto = _vm(s, "var shouldAutoOpenPortfolioConfig: Bool")
@@ -1487,8 +1489,8 @@ MUTATIONS: list[tuple] = [
     ("screen-drops-resolving", "insights_tristate", "view",
      _rm("isResolving: viewModel.portfolioInsightsIsResolving,"), "isResolving"),
     ("screen-drops-gate", "insights_tristate", "view", _rm("isGated: viewModel.portfolioInsightsIsGated,"), "isGated"),
-    ("auto-open-on-nil", "auto_open_needs_known_state", "view",
-     _rep("if isOn && viewModel.shouldAutoOpenPortfolioConfig {", "if isOn && viewModel.displayedDiversificationScore == nil {"),
+    ("auto-open-on-nil", "auto_open_needs_known_state", "vm",
+     _rep("if isOn && shouldAutoOpenPortfolioConfig {", "if isOn && displayedDiversificationScore == nil {"),
      "unknown or failed"),
     ("auto-open-unknown", "auto_open_needs_known_state", "vm",
      _rep("presentedInsightsAnswer.known && displayedDiversificationScore == nil", "displayedDiversificationScore == nil"),

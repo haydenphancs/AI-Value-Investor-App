@@ -464,12 +464,15 @@ def test_theme_company_copy_matches_between_backend_and_swift_fallback():
     assert 'accentKey: "updates"' in row and paid["accent"] == pf.ACCENT_UPDATES
 
 
-# ── 7. The portfolio digest paywall header (2026-12-10 review) ────────────────────────
+# ── 7. The portfolio digest paywall header (2026-12-10 review; no button 2026-12-13) ──────
 #
-# The summary is written only on a tap and an account gets at most
-# `PORTFOLIO_DIGEST_MAX_PER_USER_WEEK` a week, so the bundled header must not sell "each
-# portfolio every week". It states NO number: the cap is a server setting, and a figure baked
-# into the app would drift from it with no failing test — the served plan row states it.
+# Since 2026-12-13 there is no button (owner: "Saturday morning, no button"): the summary is
+# written AUTOMATICALLY while Portfolio Insights is on (the Saturday job, and the app's own first
+# write of a week), so the bundled header must say "automatically" and never "on request" — the
+# served plan row says the same (`plan_features._portfolio_digest_row`). An account still gets
+# at most `PORTFOLIO_DIGEST_MAX_PER_USER_WEEK` a week, so it must not sell "each portfolio every
+# week". It states NO number: the cap is a server setting, and a figure baked into the app would
+# drift from it with no failing test — the served plan row states it.
 
 _DIGEST_ARM = re.compile(r'case \.portfolioDigest:\s*return "((?:[^"\\\n]|\\.)*)"')
 
@@ -490,8 +493,11 @@ def _digest_header_problems(code: str | None = None) -> list[str]:
     problems = []
     copy = {v: _paywall_context_copy(v, code) for v in ("headline", "subheadline")}
     blob = " ".join(copy.values()).lower()
-    if "on request" not in blob:
-        problems.append("does not say the summary is written on request")
+    if "automatically" not in blob:
+        problems.append("does not say the summary is written automatically (there is no button)")
+    for stale in ("on request", "on demand", "tap ", "button"):
+        if stale in blob:
+            problems.append(f"says {stale.strip()!r}: there is no button since 2026-12-13")
     for stale in ("each portfolio", "every week", "each one", "every portfolio every"):
         if stale in blob:
             problems.append(f"promises {stale!r}")
@@ -502,18 +508,23 @@ def _digest_header_problems(code: str | None = None) -> list[str]:
     return problems
 
 
-def test_the_digest_paywall_header_says_on_request_and_names_no_cap():
+def test_the_digest_paywall_header_says_automatically_and_names_no_cap():
     assert _digest_header_problems() == []
 
 
 @pytest.mark.parametrize("old, new", [
+    # The button-era header and subheadline (2026-12-10 .. 12-13): each caught.
+    ("Your portfolio's week, written for you", "A portfolio's week, summed up on request"),
+    ("written automatically while Portfolio Insights is on, up to a weekly limit per account.",
+     "on request, up to a weekly limit per account."),
     # The first shipped header and subheadline: each caught.
-    ("A portfolio's week, summed up on request", "A weekly summary of each portfolio"),
-    ("a short AI write-up of a portfolio's week on request, up to a weekly limit per account.",
+    ("Your portfolio's week, written for you", "A weekly summary of each portfolio"),
+    ("a short AI write-up of a portfolio's week — its top movers and how its Snapshot ratings "
+     "changed — written automatically while Portfolio Insights is on, up to a weekly limit per account.",
      "a short weekly AI write-up of each one."),
     # A baked-in number, and a dropped limit.
     ("up to a weekly limit per account.", "up to 10 a week per account."),
-    ("on request, up to a weekly limit per account.", "on request."),
+    (", up to a weekly limit per account.", "."),
 ])
 def test_the_digest_header_guard_is_not_vacuous(old, new):
     code = _read(_MODELS)

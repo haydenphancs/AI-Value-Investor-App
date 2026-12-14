@@ -160,6 +160,7 @@ class _Env:
         self.answers: list = [_GOOD]      # one per model call; an Exception is raised
         self.model_delay = 0.0
         self.claim = {"allowed": True, "attempt_id": 7}
+        self.tried = False                # the job's "already tried this morning" ledger read
         self.cache_rows: list = []
         self.cache_read_error = None
         self.fmp = {
@@ -280,6 +281,12 @@ def env(monkeypatch):
     async def finish(uid, attempt_id, outcome):
         e.hit("finish", uid, attempt_id, outcome)
 
+    async def tried(uid, pid, week, since):
+        e.hit("tried", uid, pid, week, since)
+        if isinstance(e.tried, Exception):
+            raise e.tried
+        return e.tried
+
     async def judge(prompt):
         e.hit("judge", prompt)
         j = e.judge
@@ -313,6 +320,7 @@ def env(monkeypatch):
     monkeypatch.setattr(svc, "_call_judge", judge)
     monkeypatch.setattr(svc, "_claim_attempt", claim)
     monkeypatch.setattr(svc, "_finish_attempt", finish)
+    monkeypatch.setattr(svc, "_tried_since", tried)
     monkeypatch.setattr(svc, "_read_cache_rows", read_cache)
     monkeypatch.setattr(svc, "_write_cache_row", write_cache)
     yield e
@@ -591,11 +599,135 @@ async def test_a_changed_disclaimer_reaches_every_read_back_path(env, monkeypatc
 def test_the_disclaimer_restamp_keeps_everything_else_and_never_mutates_the_input():
     body = sch.DigestBodyResponse(headline="h", sections=[], holdings_count=2,
                                   generated_at="2026-12-12T15:00:00+00:00", disclaimer=_OLD_LINE)
-    out = svc._with_current_disclaimer(body)
+    out = svc._with_current_copy(body)
     assert out.disclaimer == PORTFOLIO_DIGEST_DISCLAIMER and body.disclaimer == _OLD_LINE
     assert out.model_dump(exclude={"disclaimer"}) == body.model_dump(exclude={"disclaimer"})
     same = body.model_copy(update={"disclaimer": PORTFOLIO_DIGEST_DISCLAIMER})
-    assert svc._with_current_disclaimer(same) is same
+    assert svc._with_current_copy(same) is same
+
+
+# ── the AI label is re-stamped on read-back too (owner 2026-12-13: "only the icon and
+# "Insight"") ───────────────────────────────────────────────────────────────────────────────
+
+_OLD_LABEL = "Cay AI Insight"
+
+
+def _old_section(key: str, label):
+    return sch.DigestSectionResponse(key=key, title=key, status="ok", text="t" if label else "",
+                                     note="n", ai_label=label)
+
+
+def test_the_restamp_gives_an_old_label_todays_and_leaves_no_label_alone():
+    body = sch.DigestBodyResponse(
+        headline="", holdings_count=2, generated_at="2026-12-12T15:00:00+00:00",
+        disclaimer=PORTFOLIO_DIGEST_DISCLAIMER,
+        sections=[_old_section("movers", _OLD_LABEL), _old_section("snapshots", None)])
+    out = svc._with_current_copy(body)
+    assert [x.ai_label for x in out.sections] == [f.AI_LABEL, None]
+    assert [x.ai_label for x in body.sections] == [_OLD_LABEL, None]       # input untouched
+    assert out.model_dump(exclude={"sections"}) == body.model_dump(exclude={"sections"})
+    for got, was in zip(out.sections, body.sections):
+        assert got.model_dump(exclude={"ai_label"}) == was.model_dump(exclude={"ai_label"})
+
+
+def test_the_restamp_never_adds_a_label_and_keeps_a_current_body_as_is():
+    body = sch.DigestBodyResponse(
+        headline="", holdings_count=2, generated_at="2026-12-12T15:00:00+00:00",
+        disclaimer=PORTFOLIO_DIGEST_DISCLAIMER,
+        sections=[_old_section("movers", f.AI_LABEL), _old_section("snapshots", None),
+                  _old_section("movers", "")])
+    assert svc._with_current_copy(body) is body
+
+
+def test_the_restamp_fixes_the_label_and_the_disclaimer_together():
+    body = sch.DigestBodyResponse(
+        headline="", holdings_count=2, generated_at="2026-12-12T15:00:00+00:00",
+        disclaimer=_OLD_LINE,
+        sections=[_old_section("snapshots", _OLD_LABEL)])
+    out = svc._with_current_copy(body)
+    assert out.disclaimer == PORTFOLIO_DIGEST_DISCLAIMER and out.sections[0].ai_label == f.AI_LABEL
+
+
+_OLD_SNAPSHOT_NOTE = ("Each point is the value-weighted average of the stocks' own Snapshot ratings "
+                      "among the largest holdings. ETFs, funds and coins have no Snapshot rating. "
+                      "Ratings cover 58.4% of the portfolio's value. Compared with the summary for "
+                      "Nov 30 to Dec 4.")
+
+
+def test_the_restamp_drops_the_retired_snapshot_sentences_and_only_there():
+    movers = _old_section("movers", f.AI_LABEL).model_copy(update={"note": _OLD_SNAPSHOT_NOTE})
+    snaps = _old_section("snapshots", f.AI_LABEL).model_copy(update={"note": _OLD_SNAPSHOT_NOTE})
+    body = sch.DigestBodyResponse(headline="", holdings_count=2, generated_at="2026-12-12T15:00:00+00:00",
+                                  disclaimer=PORTFOLIO_DIGEST_DISCLAIMER, sections=[movers, snaps])
+    out = svc._with_current_copy(body)
+    assert out.sections[1].note == "Compared with the summary for Nov 30 to Dec 4."
+    assert out.sections[0] is movers                 # never touches another section's note
+    assert body.sections[1].note == _OLD_SNAPSHOT_NOTE   # input untouched
+    assert out.sections[1].model_dump(exclude={"note"}) == snaps.model_dump(exclude={"note"})
+
+
+def test_a_saved_note_with_only_retired_sentences_becomes_none():
+    snaps = _old_section("snapshots", f.AI_LABEL).model_copy(update={
+        "note": "Each point is the value-weighted average of the stocks' own Snapshot ratings among "
+                "the largest holdings. ETFs, funds and coins have no Snapshot rating. Ratings cover "
+                "100.0% of the portfolio's value."})
+    body = sch.DigestBodyResponse(headline="", holdings_count=2, generated_at="2026-12-12T15:00:00+00:00",
+                                  disclaimer=PORTFOLIO_DIGEST_DISCLAIMER, sections=[snaps])
+    assert svc._with_current_copy(body).sections[0].note is None
+
+
+def _age_the_snapshot_note(env):
+    for row in env.cache_rows:
+        row["digest"] = dict(row["digest"], sections=[
+            dict(sec, note=_OLD_SNAPSHOT_NOTE) if sec.get("key") == "snapshots" else sec
+            for sec in row["digest"]["sections"]])
+
+
+@pytest.mark.asyncio
+async def test_a_saved_old_note_is_served_without_the_retired_sentences_on_every_path(env):
+    await _generate()
+    svc._MEMORY.clear()
+    _age_the_snapshot_note(env)
+    reads = [await svc.PortfolioDigestService().read_digest(_USER, _PID)]
+    reads.append(await svc.PortfolioDigestService().read_digest(_USER, _PID))   # memory tier refilled
+    svc._MEMORY.clear()
+    reads.append(await svc.PortfolioDigestService().generate_digest(_USER, _PID))
+    svc._MEMORY.clear()
+    env.rows[0]["shares"] = 11
+    reads.append(await svc.PortfolioDigestService().read_digest(_USER, _PID))
+    assert [r.status for r in reads][-1] == sch.STATUS_OUTDATED
+    for r in reads:
+        note = _section(r, "snapshots").note
+        assert note == "Compared with the summary for Nov 30 to Dec 4.", note
+    assert env.n("model") == 1
+
+
+def _age_the_labels(env):
+    for row in env.cache_rows:
+        row["digest"] = dict(row["digest"], sections=[
+            dict(sec, ai_label=_OLD_LABEL) if sec.get("ai_label") else sec
+            for sec in row["digest"]["sections"]])
+
+
+@pytest.mark.asyncio
+async def test_an_old_label_is_served_as_insight_on_every_read_back_path(env):
+    """A row saved before the label change reads "Insight" on GET (ready and outdated) and on
+    the POST cache hit; a section saved with no label stays unlabelled."""
+    await _generate()
+    svc._MEMORY.clear()
+    _age_the_labels(env)
+    assert any(sec.get("ai_label") == _OLD_LABEL for sec in env.cache_rows[0]["digest"]["sections"])
+    reads = [await svc.PortfolioDigestService().read_digest(_USER, _PID)]
+    svc._MEMORY.clear()
+    reads.append(await svc.PortfolioDigestService().generate_digest(_USER, _PID))
+    svc._MEMORY.clear()
+    env.rows[0]["shares"] = 11
+    reads.append(await svc.PortfolioDigestService().read_digest(_USER, _PID))
+    assert [r.status for r in reads] == [sch.STATUS_READY, sch.STATUS_READY, sch.STATUS_OUTDATED]
+    for r in reads:
+        labels = {sec.key: sec.ai_label for sec in r.digest.sections}
+        assert labels == {"movers": f.AI_LABEL, "snapshots": f.AI_LABEL}
+    assert env.n("model") == 1
 
 
 # ── statuses before the model ────────────────────────────────────────────────────────────
@@ -802,7 +934,7 @@ async def test_the_first_summary_shows_levels_and_says_changes_show_next_week(en
         ("Price", "Soft", None, None), ("Financial Health", "Solid", None, None),
         ("Insiders & Ownership", "Moderate", None, None),
     ]
-    assert "Compared with" not in snaps.note
+    assert snaps.note is None                        # nothing compared yet: no note
 
 
 @pytest.mark.asyncio
@@ -852,7 +984,7 @@ async def test_a_failed_baseline_read_compares_nothing_and_keeps_the_row_briefly
     assert snaps.text == sent.NO_BASELINE_TEXT                 # never "no earlier summary"
     assert sent.FIRST_SUMMARY_TEXT not in r.model_dump_json()
     assert all(x.trend is None and x.detail == "Not compared just now" for x in snaps.rows)
-    assert "Compared with" not in snaps.note
+    assert "Compared with" not in snaps.note and "could not be read just now" in snaps.note
     assert _row_life(env) == svc.PARTIAL_CACHE_SECONDS
 
 
@@ -1226,8 +1358,8 @@ def test_the_prompt_version_moved_for_the_two_part_digest():
     # 14 / 12 (2026-12-13 review, round 3): holding names from company names, sentence-ended
     # headlines, datelines cut — a p14.f11 row reads `outdated`.
     # 15 / 12 (2026-12-13, owner "2-3 sentences or even 4"): the summary's length in the task.
-    assert svc.PROMPT_VERSION == 15 and f.FACTS_VERSION == 12
-    assert svc.DIGEST_VERSION.startswith("p15.f12.")
+    assert svc.PROMPT_VERSION == 15 and f.FACTS_VERSION == 13
+    assert svc.DIGEST_VERSION.startswith("p15.f13.")
 
 
 def test_the_digest_reads_the_radar_with_its_failed_builds():
@@ -3862,3 +3994,358 @@ async def test_a_five_sentence_summary_is_re_asked_with_the_four_sentence_hint(e
     assert env.n("model") == 2
     assert "at most four for the summary" in env.calls["model"][1][0]
     assert _section(r, "movers").text == _SUMMARY
+
+
+# ── build_scheduled: the Saturday job's write (owner 2026-12-13: "Saturday morning, no button") ──
+
+_SINCE = datetime(2026, 12, 12, 7, 0, tzinfo=ET)      # the run's start (the env's clock is 10:00)
+
+
+def _slow_lead(monkeypatch, seconds, status=sch.STATUS_READY):
+    async def lead(self, key, user_id, portfolio_id, week, now, hhash, deadline):
+        await asyncio.sleep(seconds)
+        return svc.status_response(status, portfolio_id, week=week)
+
+    monkeypatch.setattr(svc.PortfolioDigestService, "_lead", lead)
+
+
+@pytest.mark.asyncio
+async def test_the_scheduled_build_waits_past_the_request_deadline_where_a_tap_does_not(env, monkeypatch):
+    monkeypatch.setattr(settings, "PORTFOLIO_DIGEST_DEADLINE_SECONDS", 0.05)
+    monkeypatch.setattr(svc, "JOIN_GRACE_SECONDS", 0.05)
+    _slow_lead(monkeypatch, 0.4)
+    tap = await svc.PortfolioDigestService().generate_digest(_USER, _PID)
+    assert tap.status == sch.STATUS_GENERATING
+    await _drain()
+    svc._reset_for_tests()
+    scheduled = await svc.PortfolioDigestService().build_scheduled(_USER, _PID, tried_since=_SINCE)
+    assert scheduled.status == sch.STATUS_READY
+    await _drain()
+
+
+@pytest.mark.asyncio
+async def test_the_scheduled_wait_is_bounded_and_the_write_keeps_going(env, monkeypatch):
+    monkeypatch.setattr(svc, "SCHEDULED_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(svc, "JOIN_GRACE_SECONDS", 0.05)
+    _slow_lead(monkeypatch, 0.4)
+    r = await svc.PortfolioDigestService().build_scheduled(_USER, _PID, tried_since=_SINCE)
+    assert r.status == sch.STATUS_GENERATING
+    assert svc._INFLIGHT, "the write must keep going after the job stops waiting"
+    await _drain()
+
+
+@pytest.mark.asyncio
+async def test_the_scheduled_build_takes_the_taps_path_caps_and_cache_included(env):
+    first = await svc.PortfolioDigestService().build_scheduled(_USER, _PID, tried_since=_SINCE)
+    await _drain()
+    assert first.status == sch.STATUS_READY
+    assert env.n("claim") == 1 and env.n("model") == 1
+    again = await svc.PortfolioDigestService().build_scheduled(_USER, _PID, tried_since=_SINCE)
+    assert again.status == sch.STATUS_READY
+    assert env.n("claim") == 1 and env.n("model") == 1, "a saved summary is free: no claim, no model"
+
+
+@pytest.mark.asyncio
+async def test_the_scheduled_build_skips_a_portfolio_with_too_few_holdings(env):
+    env.rows = env.rows[:1]
+    r = await svc.PortfolioDigestService().build_scheduled(_USER, _PID, tried_since=_SINCE)
+    assert r.status == sch.STATUS_NOT_ENOUGH_DATA
+    assert env.n("claim") == 0 and env.n("model") == 0
+
+
+# ── the job's checks before any claim (review 2026-12-14: a Saturday retry never pays again) ──
+
+
+@pytest.mark.asyncio
+async def test_a_scheduled_build_never_claims_past_a_cache_it_could_not_read(env, caplog):
+    env.cache_read_error = RuntimeError("supabase down")
+    r = await svc.PortfolioDigestService().build_scheduled(_USER, _PID, tried_since=_SINCE)
+    assert r.status == sch.STATUS_UNAVAILABLE, "a retry outcome: the summary may already be saved"
+    assert env.n("claim") == 0 and env.n("tried") == 0 and env.n("insights") == 0
+    assert env.n("model") == 0
+    assert "scheduled cache read failed" in caplog.text and _PID in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_scheduled_build_already_tried_this_morning_claims_and_writes_nothing(env, caplog):
+    caplog.set_level(logging.INFO, logger=svc.__name__)
+    env.tried = True
+    r = await svc.PortfolioDigestService().build_scheduled(_USER, _PID, tried_since=_SINCE)
+    await _drain()
+    assert isinstance(r, svc.ScheduledSkipResponse) and r.job_outcome == "already_tried"
+    assert env.n("claim") == 0 and env.n("insights") == 0 and env.n("model") == 0
+    assert env.n("write_cache") == 0 and env.n("finish") == 0
+    assert env.calls["tried"] == [(_USER, _PID, _WEEK.label, _SINCE)]
+    assert "already tried since" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_skip_is_a_plain_public_body_ios_could_decode(env):
+    env.tried = True
+    r = await svc.PortfolioDigestService().build_scheduled(_USER, _PID, tried_since=_SINCE)
+    assert r.status in sch.DIGEST_STATUSES and r.status == sch.STATUS_NONE
+    dumped = r.model_dump()
+    assert "job_outcome" not in dumped and "job_outcome" not in r.model_dump_json()
+    assert sch.PortfolioDigestResponse.model_validate(dumped).model_dump() == dumped
+    assert r.week is not None and r.week.label == _WEEK.label and r.digest is None
+
+
+@pytest.mark.parametrize("failure", [
+    RuntimeError("ledger down"), svc.DigestLedgerError("not a list"), TimeoutError(),
+])
+@pytest.mark.asyncio
+async def test_an_unreadable_ledger_is_a_retry_never_a_blind_claim(env, caplog, failure):
+    env.tried = failure
+    r = await svc.PortfolioDigestService().build_scheduled(_USER, _PID, tried_since=_SINCE)
+    assert r.status == sch.STATUS_UNAVAILABLE and not isinstance(r, svc.ScheduledSkipResponse)
+    assert env.n("claim") == 0 and env.n("model") == 0 and env.n("insights") == 0
+    assert "attempts ledger unreadable" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_nothing_tried_this_morning_goes_on_to_the_claim(env):
+    r = await svc.PortfolioDigestService().build_scheduled(_USER, _PID, tried_since=_SINCE)
+    await _drain()
+    assert r.status == sch.STATUS_READY
+    assert env.n("tried") == 1 and env.n("claim") == 1 and env.n("model") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_saved_summary_is_served_before_the_ledger_is_read(env):
+    await _generate()
+    svc._MEMORY.clear()
+    env.tried = True
+    r = await svc.PortfolioDigestService().build_scheduled(_USER, _PID, tried_since=_SINCE)
+    assert r.status == sch.STATUS_READY and not isinstance(r, svc.ScheduledSkipResponse)
+    assert env.n("tried") == 0 and env.n("claim") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_write_in_flight_is_joined_never_skipped_or_claimed_again(env):
+    env.model_delay = 0.2
+    env.tried = True
+    tap = asyncio.ensure_future(svc.PortfolioDigestService().generate_digest(_USER, _PID))
+    await asyncio.sleep(0.02)
+    r = await svc.PortfolioDigestService().build_scheduled(_USER, _PID, tried_since=_SINCE)
+    assert (await tap).status == sch.STATUS_READY and r.status == sch.STATUS_READY
+    await _drain()
+    assert env.n("tried") == 0 and env.n("claim") == 1 and env.n("model") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_write_started_during_the_ledger_read_is_joined_not_doubled(env, monkeypatch):
+    env.model_delay = 0.1
+    taps: list = []
+
+    async def tried(uid, pid, week, since):
+        env.hit("tried", uid, pid, week, since)
+        taps.append(asyncio.ensure_future(svc.PortfolioDigestService().generate_digest(_USER, _PID)))
+        await asyncio.sleep(0.02)      # the app's POST reads the cache and leads the write
+        return False
+
+    monkeypatch.setattr(svc, "_tried_since", tried)
+    r = await svc.PortfolioDigestService().build_scheduled(_USER, _PID, tried_since=_SINCE)
+    assert r.status == sch.STATUS_READY and (await taps[0]).status == sch.STATUS_READY
+    await _drain()
+    assert env.n("claim") == 1 and env.n("model") == 1, "one write, one claim"
+
+
+@pytest.mark.asyncio
+async def test_the_apps_post_never_reads_the_ledger_and_keeps_its_old_path(env):
+    env.tried = True
+    env.cache_read_error = RuntimeError("supabase down")
+    r = await _generate()
+    assert r.status == sch.STATUS_READY and type(r) is sch.PortfolioDigestResponse
+    assert env.n("tried") == 0 and env.n("claim") == 1, "the app's POST still claims past a failed read"
+
+
+@pytest.mark.parametrize("since", [datetime(2026, 12, 12, 7, 0), None, "2026-12-12T12:00:00Z"])
+@pytest.mark.asyncio
+async def test_a_scheduled_build_refuses_a_run_start_without_a_zone(env, since):
+    with pytest.raises(ValueError):
+        await svc.PortfolioDigestService().build_scheduled(_USER, _PID, tried_since=since)
+    assert env.n("read_rows") == 0
+
+
+@pytest.mark.asyncio
+async def test_a_scheduled_build_needs_the_run_start():
+    with pytest.raises(TypeError):
+        await svc.PortfolioDigestService().build_scheduled(_USER, _PID)
+
+
+class _Rec:
+    """A PostgREST builder that records every call and answers `data`."""
+
+    def __init__(self, seen, data):
+        self.seen, self.data = seen, data
+
+    def __getattr__(self, name):
+        def call(*a, **k):
+            self.seen.append((name, a, k))
+            return self
+        return call
+
+    def execute(self):
+        return SimpleNamespace(data=self.data)
+
+
+def _ledger_read(monkeypatch, data):
+    seen: list = []
+    monkeypatch.setattr(svc, "get_supabase",
+                        lambda: SimpleNamespace(table=lambda n: (seen.append(("table", (n,), {})),
+                                                                 _Rec(seen, data))[1]))
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_the_ledger_read_is_this_portfolios_counted_attempts_since_the_run_start(monkeypatch):
+    seen = _ledger_read(monkeypatch, [{"id": 3, "outcome": "degraded", "created_at": "x"}])
+    since = datetime(2026, 12, 12, 7, 0, tzinfo=ET)
+    assert await svc._tried_since(_USER, _PID, "2026-W50", since) is True
+    assert ("table", (svc.ATTEMPTS_TABLE,), {}) in seen
+    assert ("eq", ("user_id", _USER), {}) in seen and ("eq", ("portfolio_id", _PID), {}) in seen
+    assert ("eq", ("week_label", "2026-W50"), {}) in seen
+    assert ("neq", ("outcome", "void"), {}) in seen
+    assert ("gte", ("created_at", "2026-12-12T12:00:00+00:00"), {}) in seen
+    assert ("limit", (1,), {}) in seen
+
+
+@pytest.mark.parametrize("data,tried", [
+    ([], False),
+    ([{"outcome": "pending"}], True),
+    ([{"outcome": "ready"}], True),
+    ([{"outcome": "degraded"}], True),
+    ([{"outcome": "void"}], False),          # the query excludes it; a stray one never counts
+])
+@pytest.mark.asyncio
+async def test_the_ledger_read_counts_pending_ready_and_degraded_only(monkeypatch, data, tried):
+    _ledger_read(monkeypatch, data)
+    assert await svc._tried_since(_USER, _PID, "2026-W50", _SINCE) is tried
+
+
+@pytest.mark.parametrize("data", [None, {"outcome": "ready"}, ["junk"], [{"outcome": "weird"}],
+                                  [{"id": 1}], [{"outcome": "ready"}, "junk"]])
+@pytest.mark.asyncio
+async def test_an_unreadable_ledger_answer_raises_never_reads_as_untried(monkeypatch, data):
+    _ledger_read(monkeypatch, data)
+    with pytest.raises(svc.DigestLedgerError):
+        await svc._tried_since(_USER, _PID, "2026-W50", _SINCE)
+
+
+class _Ledger:
+    """Migration 219's attempts ledger in memory: the claim (both caps, void not counted), the
+    outcome write and the job's read — keyed by the clock the test moves."""
+
+    def __init__(self, clock):
+        self.rows: list = []
+        self.clock = clock
+
+    def _counted(self, uid, week, pid=None):
+        return sum(1 for r in self.rows if r["user_id"] == uid and r["week_label"] == week
+                   and (pid is None or r["portfolio_id"] == pid) and r["outcome"] != "void")
+
+    async def claim(self, uid, pid, week):
+        if (self._counted(uid, week, pid) >= settings.PORTFOLIO_DIGEST_MAX_PER_PORTFOLIO_WEEK
+                or self._counted(uid, week) >= settings.PORTFOLIO_DIGEST_MAX_PER_USER_WEEK):
+            return svc.AttemptClaim(False)
+        row = {"id": len(self.rows) + 1, "user_id": uid, "portfolio_id": pid, "week_label": week,
+               "outcome": "pending", "created_at": self.clock()}
+        self.rows.append(row)
+        return svc.AttemptClaim(True, row["id"])
+
+    async def finish(self, uid, attempt_id, outcome):
+        for r in self.rows:
+            if r["id"] == attempt_id and r["user_id"] == uid:
+                r["outcome"] = outcome
+
+    async def tried(self, uid, pid, week, since):
+        return any(r["user_id"] == uid and r["portfolio_id"] == pid and r["week_label"] == week
+                   and r["outcome"] != "void" and r["created_at"] >= since for r in self.rows)
+
+
+@pytest.mark.asyncio
+async def test_a_saturday_retry_claims_only_where_nothing_counted_that_morning(env, monkeypatch):
+    """Run 1 (07:00): one write degraded, one ready but partial (its row kept an hour), one
+    unavailable (a price outage: void). Run 2 (09:00): only the unavailable one is built and
+    claimed again — the other two are `already_tried`, never paid for twice."""
+    from app.services import portfolio_digest_schedule as job
+    from app.services.portfolio_insights_service import PortfolioPricingUnavailableError
+
+    p_deg, p_part, p_down = (f"a1a1a1a1-0000-4000-8000-00000000000{i}" for i in (2, 3, 4))
+    clock = {"now": datetime(2026, 12, 12, 7, 0, tzinfo=ET)}
+    monkeypatch.setattr(svc, "_now", lambda: clock["now"])
+    ledger = _Ledger(lambda: clock["now"])
+    monkeypatch.setattr(svc, "_claim_attempt", ledger.claim)
+    monkeypatch.setattr(svc, "_finish_attempt", ledger.finish)
+    monkeypatch.setattr(svc, "_tried_since", ledger.tried)
+
+    async def read_cache(uid, pid):          # as the real query: this portfolio, unexpired rows
+        env.hit("read_cache", uid, pid)
+        return [r for r in env.cache_rows if r["portfolio_id"] == pid
+                and datetime.fromisoformat(r["expires_at"]) > clock["now"]]
+
+    monkeypatch.setattr(svc, "_read_cache_rows", read_cache)
+    built: list = []
+    outage = {"on": True}
+    env_insights, env_quality, real_write = svc._compute_insights, svc._read_quality, svc._write_answer
+
+    async def insights(uid, pid):
+        built.append(pid)
+        if pid == p_down and outage["on"]:
+            raise PortfolioPricingUnavailableError(pid, ["NVDA"])
+        return await env_insights(uid, pid)
+
+    async def quality(uid, pid, unread):
+        if pid == p_part:
+            raise RuntimeError("radar down")   # → the Snapshot part unavailable, kept an hour
+        return await env_quality(uid, pid, unread)
+
+    async def write_answer(facts, catalogue, deadline, ctx):
+        if f"portfolio={p_deg}" in ctx:
+            return None                        # the model step failed: degraded, it counts
+        return await real_write(facts, catalogue, deadline, ctx)
+
+    monkeypatch.setattr(svc, "_compute_insights", insights)
+    monkeypatch.setattr(svc, "_read_quality", quality)
+    monkeypatch.setattr(svc, "_write_answer", write_answer)
+
+    async def records():
+        return [{"user_id": _USER, "consent_version": 5}]
+
+    async def tiers(ids):
+        return {_USER: "pro"}
+
+    async def portfolios(ids):
+        return [{"id": p, "user_id": _USER, "sort_order": i}
+                for i, p in enumerate((p_deg, p_part, p_down))]
+
+    monkeypatch.setattr(job, "_read_records", records)
+    monkeypatch.setattr(job, "_read_tiers", tiers)
+    monkeypatch.setattr(job, "_read_portfolios", portfolios)
+    for name, value in (("PORTFOLIO_DIGEST_ENABLED", True), ("PORTFOLIO_DIGEST_SCHEDULE_ENABLED", True),
+                        ("PORTFOLIO_DIGEST_MIN_CONSENT_VERSION", 5),
+                        ("PORTFOLIO_DIGEST_SCHEDULE_CONCURRENCY", 1),
+                        ("PORTFOLIO_DIGEST_SCHEDULE_MAX_BUILDS", 500)):
+        monkeypatch.setattr(settings, name, value)
+    service = svc.PortfolioDigestService()
+
+    run1 = await job.run_scheduled_digests(clock["now"], service=service)
+    await _drain()
+    assert run1["counts"] == {"degraded": 1, "ready": 1, "unavailable": 1}
+    assert run1["ok"] is False and run1["failures"] == [f"{p_down}: unavailable"]
+    assert sorted((r["portfolio_id"], r["outcome"]) for r in ledger.rows) == sorted(
+        [(p_deg, "degraded"), (p_part, "ready"), (p_down, "void")])
+    assert _row_life(env) == svc.PARTIAL_CACHE_SECONDS
+    models_after_run1 = env.n("model")
+
+    # 09:00: the partial row expired at 08:00, the memory tier long before; the outage is over.
+    clock["now"] = datetime(2026, 12, 12, 9, 0, tzinfo=ET)
+    svc._MEMORY.clear()
+    outage["on"] = False
+    built.clear()
+    run2 = await job.run_scheduled_digests(clock["now"], service=service)
+    await _drain()
+    assert run2["counts"] == {"already_tried": 2, "ready": 1} and run2["ok"] is True
+    assert built == [p_down], "only the unavailable portfolio is built again"
+    assert [r["portfolio_id"] for r in ledger.rows if r["created_at"] == clock["now"]] == [p_down]
+    assert env.n("model") - models_after_run1 == 1, "one paid write in the retry, not three"

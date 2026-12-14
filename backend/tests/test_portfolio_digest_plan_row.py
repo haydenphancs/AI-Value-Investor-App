@@ -17,6 +17,8 @@ import pytest
 from app.services import entitlements
 from app.services import plan_features as pf
 
+# 2026-12-13 (owner: "Saturday morning, no button"): written automatically, never "on request".
+_AUTO_LEAD = "A short AI write-up of a portfolio's week, written automatically while Portfolio Insights is on: "
 _CREDITS = {entitlements.TIER_FREE: 50, entitlements.TIER_PRO: 1200, entitlements.TIER_MAX: 4000}
 _FORBIDDEN = re.compile(r"priorit|faster|advanced analytics|personaliz|queue|unlimited reports",
                         re.IGNORECASE)
@@ -77,17 +79,18 @@ def test_switched_on_every_tier_gets_one_well_formed_row(tier):
 
 @pytest.mark.parametrize("cap", [1, 3, 10, 200])
 @pytest.mark.parametrize("tier", entitlements.TIER_ORDER)
-def test_the_unlocked_row_says_on_request_and_states_only_the_cap_it_was_given(tier, cap):
-    """2026-12-10 review: the summary is written only on a tap and an account gets at most
-    `PORTFOLIO_DIGEST_MAX_PER_USER_WEEK` a week, so the paid row says "on request" and states
-    that cap — never "each portfolio every week". The cap is the ONLY figure on the row, and it
+def test_the_unlocked_row_says_written_automatically_and_states_only_the_cap_it_was_given(tier, cap):
+    """2026-12-10 review: an account gets at most `PORTFOLIO_DIGEST_MAX_PER_USER_WEEK` a week, so
+    the paid row states that cap; since 2026-12-13 the summary is written automatically (no
+    button), so the row says so and never "on request". It states that cap — never "each portfolio every week". The cap is the ONLY figure on the row, and it
     is the argument, never a number of this module's own."""
     (row,) = _digest_rows(tier, portfolio_digest_enabled=True, portfolio_digest_max_per_week=cap)
     blob = f"{row['title']} {row['detail']}"
     assert not _FORBIDDEN.search(blob) and not _ADVICE.search(blob), blob
     assert "every week" not in blob and "each portfolio" not in blob, blob
     if entitlements.portfolio_digest_unlocked(tier):
-        assert row["detail"].startswith("On request, "), blob
+        assert row["detail"].startswith(_AUTO_LEAD), blob
+        assert "on request" not in row["detail"].lower(), blob
         assert f"Up to {cap} a week per account." in row["detail"], blob
         assert re.findall(r"\d+", blob) == [str(cap)], blob
     else:
@@ -98,7 +101,7 @@ def test_the_unlocked_row_says_on_request_and_states_only_the_cap_it_was_given(t
 def test_an_unusable_cap_is_never_stated_as_a_number(bad):
     (row,) = _digest_rows(entitlements.TIER_PRO, portfolio_digest_enabled=True,
                           portfolio_digest_max_per_week=bad)
-    assert row["detail"].startswith("On request, "), row["detail"]
+    assert row["detail"].startswith(_AUTO_LEAD), row["detail"]
     assert "A weekly limit per account applies." in row["detail"]
     assert not re.search(r"\d", row["detail"]), row["detail"]
     assert pf.portfolio_digest_cap(bad) is None
@@ -139,3 +142,22 @@ def test_the_module_reads_no_settings():
     assert "def features_for_tier" in code     # the strip left the code
     for banned in ("PORTFOLIO_DIGEST_ENABLED", "from app.config", "import settings", "settings."):
         assert banned not in code, banned
+
+
+@pytest.mark.parametrize("tier", entitlements.TIER_ORDER)
+def test_the_unlocked_row_names_only_the_sections_the_summary_has(tier):
+    """2026-12-14 review: the row sold "where the value sits … upcoming earnings", but since
+    2026-12-12 ("only keep those two") the summary has two parts: Top Movers and Snapshot
+    ratings. The row names exactly those while `SECTION_KEYS` is that pair."""
+    from app.schemas import portfolio_digest as schema
+
+    (row,) = _digest_rows(tier, portfolio_digest_enabled=True, portfolio_digest_max_per_week=10)
+    if not entitlements.portfolio_digest_unlocked(tier):
+        return
+    assert tuple(schema.SECTION_KEYS) == (schema.SECTION_MOVERS, schema.SECTION_SNAPSHOTS), (
+        "the summary's sections changed: reword the paid row to name them"
+    )
+    detail = row["detail"].lower()
+    assert "top movers" in detail and "snapshot ratings" in detail, row["detail"]
+    for gone in ("where the value sits", "upcoming earnings", "allocation", "concentrat"):
+        assert gone not in detail, (gone, row["detail"])

@@ -370,13 +370,15 @@ def _portfolio_digest_row(tier: str, max_per_week: Any = None) -> Dict[str, Any]
     KEEPS on the same screen. Emitted only while the feature switch is on (see
     `features_for_tier`).
 
-    The summary is written only when the user asks for it (`POST /portfolios/{id}/digest`,
-    an explicit tap; nothing is sent on a schedule), and an account gets at most
-    `max_per_week` attempts a week (`claim_portfolio_digest_attempt`; a degraded attempt
-    counts). So the copy says "on request" and states that cap — never "each portfolio every
-    week", which an account with more portfolios than the cap could never get (2026-12-10
-    review). The caller passes the cap (`PORTFOLIO_DIGEST_MAX_PER_USER_WEEK`); this module
-    reads no settings."""
+    Since 2026-12-13 there is no button (owner: "Saturday morning, no button"): the summary is
+    written automatically while Portfolio Insights is on — by the Saturday job
+    (`portfolio_digest_schedule`) and by the app when a portfolio has none for the week — so
+    the copy says "written automatically while Portfolio Insights is on", never "on request".
+    It is true whether or not the Saturday switch is on, which this row does not know. An
+    account still gets at most `max_per_week` attempts a week (`claim_portfolio_digest_attempt`;
+    a degraded attempt counts), so the copy states that cap — never "each portfolio every week",
+    which an account with more portfolios than the cap could never get (2026-12-10 review). The
+    caller passes the cap (`PORTFOLIO_DIGEST_MAX_PER_USER_WEEK`); this module reads no settings."""
     unlocked = entitlements.portfolio_digest_unlocked(tier)
     cap = portfolio_digest_cap(max_per_week)
     limit = (
@@ -384,8 +386,9 @@ def _portfolio_digest_row(tier: str, max_per_week: Any = None) -> Dict[str, Any]
         else "A weekly limit per account applies."
     )
     detail = (
-        "On request, a short AI write-up of a portfolio's week: where the value sits, its "
-        f"biggest moves, upcoming earnings and Caydex ratings. {limit} "
+        "A short AI write-up of a portfolio's week, written automatically while Portfolio "
+        "Insights is on: its top movers and why they moved, and how its Snapshot ratings "
+        f"changed. {limit} "
         "Descriptive, never advice."
         if unlocked else
         "Free keeps the diversification score, upcoming earnings and the portfolio Snapshots "

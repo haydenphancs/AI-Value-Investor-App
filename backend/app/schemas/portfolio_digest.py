@@ -12,8 +12,11 @@ enum) and HIDES the card for a value it does not know, so a status added later n
 the decode of the whole response:
 
   ``ready``             ``digest`` is this week's, for the holdings as entered now.
-  ``outdated``          ``digest`` is an earlier one (``stale_reason`` says why); offer Refresh.
-  ``none``              nothing generated for this week yet (GET only); offer Generate.
+  ``outdated``          ``digest`` is an earlier one (``stale_reason`` says why). No button since
+                        2026-12-13: the app shows it as is; a ``new_week`` one is rewritten
+                        automatically once, the rest wait for Saturday's.
+  ``none``              nothing generated for this week yet (GET only); the app writes the first
+                        one automatically (once per portfolio-week per app run, consent v5).
   ``generating``        a generation for these holdings is running; GET again shortly.
   ``degraded``          the write-up failed its checks twice or the AI step failed; nothing
                         was cached (``digest`` is null). It still counts toward the weekly cap.
@@ -53,7 +56,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 
 # ── Statuses (the wire vocabulary; see the module docstring) ──────────────────────────────
 STATUS_READY = "ready"
@@ -139,7 +142,9 @@ class DigestBodyResponse(BaseModel):
     sections: List[DigestSectionResponse]
     holdings_count: int                 # holdings with a value when it was generated
     generated_at: str                   # ISO-8601 UTC
-    disclaimer: str                     # PORTFOLIO_DIGEST_DISCLAIMER, always shown
+    disclaimer: str                     # PORTFOLIO_DIGEST_DISCLAIMER; since 2026-12-13 the card
+                                        # draws no line of its own: the Data Disclaimer under it
+                                        # covers it (+ the AI line while AI-written parts show)
 
 
 class PortfolioDigestResponse(BaseModel):
@@ -153,3 +158,14 @@ class PortfolioDigestResponse(BaseModel):
     message: Optional[str] = None                 # code-owned one-liner for the status
     required_tier: Optional[str] = None           # ``locked`` only: "pro"
     min_consent_version: Optional[int] = None     # ``consent_required`` only
+
+
+class PortfolioDigestScheduleRequest(BaseModel):
+    """PUT /portfolios/digest/schedule (owner 2026-12-13: "Yes, keep it on the server"). `enabled`
+    true = this account has Portfolio Insights on and gave the Cay AI permission in the request's
+    `X-AI-Consent-Version` (at least the digest minimum, 5): the Saturday job writes its
+    summaries. false = Insights turned off or the permission withdrawn: the record is deleted.
+    A strict bool, so a string or a number is a 422, never read as a choice."""
+
+    enabled: StrictBool
+

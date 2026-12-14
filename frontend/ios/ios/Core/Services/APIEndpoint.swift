@@ -386,9 +386,15 @@ enum APIEndpoint: Sendable {
     /// The weekly Cay AI summary of one portfolio (`PortfolioDigestResponseDTO`). READS the
     /// cache only — the server never generates on this route, so a screen open may send it.
     case getPortfolioDigest(id: String)
-    /// Writes this week's summary of one portfolio. Sent ONLY on the user's explicit tap
-    /// (`PortfolioDigestViewModel.generate`), never from a load, pre-warm or widget path.
+    /// Writes this week's summary of one portfolio. Sent ONLY by the summary card
+    /// (`PortfolioDigestViewModel.generate`) — once per portfolio-week when no summary exists for
+    /// the week (owner 2026-12-13: "Write their first one right away"), or right after the user
+    /// allows Cay AI for it — never from a pre-warm, snapshot or widget path. The weekly ones are
+    /// written by the server every Saturday morning.
     case generatePortfolioDigest(id: String)
+    /// Whether this account gets the Saturday summary (`PortfolioDigestScheduleSync`): ON while
+    /// Portfolio Insights is on with the current Cay AI permission, OFF when either goes away.
+    case setPortfolioDigestSchedule(enabled: Bool)
 
     // MARK: - Research
     case generateResearch(stockId: String, persona: String)
@@ -755,6 +761,8 @@ enum APIEndpoint: Sendable {
             return "/api/v1/portfolios/\(id)/insights/quality"
         case .getPortfolioDigest(let id), .generatePortfolioDigest(let id):
             return "/api/v1/portfolios/\(id)/digest"
+        case .setPortfolioDigestSchedule:
+            return "/api/v1/portfolios/digest/schedule"
 
         // Research
         case .generateResearch:
@@ -927,7 +935,9 @@ enum APIEndpoint: Sendable {
              // PUT, not POST: the saved topic is a single-valued resource and this REPLACES it.
              .setMoneyMoveBookmark,
              // PUT: the grant row holds ONE push token, and this replaces (or clears) it.
-             .registerWidgetPushToken:
+             .registerWidgetPushToken,
+             // PUT: one record per account, replaced (ON) or deleted (OFF); safe to resend.
+             .setPortfolioDigestSchedule:
             return .PUT
 
         case .registerDevice, .markNotificationsRead, .createPriceAlert, .recordTermsAcceptance:
@@ -1277,6 +1287,9 @@ enum APIEndpoint: Sendable {
         case .reorderPortfolios(let ids):
             return ReorderPortfoliosRequestBody(portfolioIds: ids)
 
+        case .setPortfolioDigestSchedule(let enabled):
+            return PortfolioDigestScheduleRequestBody(enabled: enabled)
+
         case .recordSearchPick(let symbol, let type):
             return SearchPickRequest(symbol: symbol, type: type)
 
@@ -1488,7 +1501,10 @@ enum APIEndpoint: Sendable {
              // The weekly AI summary (2026-12-10): FMP-derived weekly moves of the caller's own
              // holdings, written by Cay AI. Both routes are strict on the backend
              // (`get_watchlist_identity`, which requires an account), and Pro/Max-gated there.
-             .getPortfolioDigest, .generatePortfolioDigest:
+             .getPortfolioDigest, .generatePortfolioDigest,
+             // The Saturday summary's record (migration 220): the account's own setting, strict
+             // on the backend (`get_watchlist_identity`).
+             .setPortfolioDigestSchedule:
             return .signInRequired
 
         // Chat. The transcript is the caller's own, but the answers are built from FMP data

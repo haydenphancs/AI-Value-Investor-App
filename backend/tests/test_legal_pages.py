@@ -1663,14 +1663,33 @@ _PORTFOLIO_AI_SECTION3 = [
     # screen feature, not chat, so "chat then stops working … and the rest of the App is
     # unaffected" alone became false once withdrawal also stops it (skeptic 2026-12-10). The two
     # older pinned halves (`_AI_CONSENT_CLAUSES`) stay intact around the inserted clause.
-    "chat then stops working until you allow it again, portfolio weekly summaries can no longer "
-    "be requested, and the rest of the app is unaffected",
+    "chat then stops working until you allow it again, portfolio weekly summaries are no longer "
+    "written, and the rest of the app is unaffected",
     "what is not sent: your name, email, account identifier, or watchlist. your portfolios and "
     "holdings are not sent either, except as described in the next paragraph when you ask about "
     "one of your portfolios",
-    "portfolio questions and weekly summaries: if you ask cay ai about one of your portfolios",
-    "weekly summary (pro and max plans), we send our ai provider a description of that one "
-    "portfolio, built from the figures you entered: its tickers;",
+    "portfolio questions and weekly summaries: if you ask cay ai about one of your portfolios, "
+    "we send our ai provider a description of that one portfolio, built from the figures you "
+    "entered: its tickers;",
+    # 2026-12-14 check: since the two-part summary (2026-12-12) its prompt carries the movers with
+    # their news (`portfolio_digest_facts`: headline + snippet per source), every holding's ticker,
+    # sector and direction, the market context and code's Snapshot sentences — no weights, no
+    # concentration, no earnings dates (`test_the_saturday_privacy_claims_match_the_code`).
+    "when caydex writes that portfolio\u2019s weekly summary (pro and max plans), it sends less: "
+    "the portfolio\u2019s tickers and their sectors; how its holdings and the wider market moved "
+    "that week; recent news headlines and short news summaries about the holdings that moved most; "
+    "and short sentences caydex writes about how the portfolio\u2019s snapshot ratings changed",
+    # 2026-12-13 (owner: "Saturday morning, no button"; "Every portfolio with 2+ holdings";
+    # "Write their first one right away"; "Yes, keep it on the server").
+    "weekly summaries are written automatically, without you asking, while portfolio insights is "
+    "on and you have allowed ai chat: for your portfolios with at least two holdings (up to a "
+    "weekly limit per account), every saturday morning, and when you view a portfolio that has "
+    "no summary for the current week yet",
+    "to stop them, turn portfolio insights off or withdraw the ai permission on each device where "
+    "you turned them on",
+    "we keep a record on our servers that portfolio insights is on for your account and which "
+    "version of the ai permission you accepted; it is deleted when you turn portfolio insights "
+    "off, withdraw the permission, or delete your account, and signing out does not remove it",
     "weight as a percentage of the portfolio",
     "sectors, industries, and company sizes; how concentrated the portfolio is and its "
     "diversification score;",
@@ -1688,7 +1707,16 @@ _PORTFOLIO_AI_SECTION3 = [
     # checked before it is shown) keeps the flat "does not".
     "in such a chat, cay ai is instructed to describe only the portfolio you entered, not to "
     "recommend trades or assess whether the portfolio suits you; ai output can still be wrong",
-    "a weekly summary only describes the portfolio you entered",
+    # Beside the news it now names (2026-12-14 review), "only the portfolio you entered" alone
+    # would be narrower than what a summary describes.
+    "a weekly summary describes only the portfolio you entered and the week\u2019s market data and "
+    "news about its holdings",
+    # The permission is per device; the summary record is per account (2026-12-14 review).
+    "the permission is kept on each device: withdrawing it on one device does not withdraw it on "
+    "your others, and weekly summaries keep being written while portfolio insights is on with the "
+    "permission on another of your devices",
+    "after you reinstall the app or sign in on a new device, portfolio insights starts off there "
+    "while the record below stays; turning it on and then off there removes the record",
     "it does not recommend trades or assess whether the portfolio suits you",
     "portfolio questions and weekly summaries are available only after you have allowed ai chat on "
     "a permission screen that describes them, and withdrawing that permission stops them too",
@@ -1704,9 +1732,16 @@ _PORTFOLIO_AI_CLAUSES = {
         [
             # §1: the entered figures themselves never go.
             "the share counts and values themselves are never sent to our ai provider; section 3 "
-            "describes what is sent if you ask cay ai about one of your portfolios",
+            "describes what is sent if you ask cay ai about one of your portfolios or when its "
+            "weekly summary is written",
+            # §1 names the server record the Saturday summary needs (migration 220, 2026-12-13).
+            "portfolio insights setting: if you turn on portfolio insights and allow ai chat, we "
+            "store on our servers that portfolio insights is on for your account, which version of "
+            "the ai permission you accepted, and when it was turned on and last updated",
             # §6: where the weekly summary lives and when it goes.
             "weekly summary is stored with that portfolio and is deleted with it",
+            "the record that portfolio insights is on for your account (section 3) is kept until you "
+            "turn portfolio insights off, withdraw the ai permission, or delete your account",
             "portfolios and holdings (with their weekly summaries)",
         ],
     ),
@@ -1747,9 +1782,10 @@ _PORTFOLIO_AI_CLAUSES = {
             "recommends trades and never judges whether a portfolio or a security suits you",
             "your name, email, account identifier and watchlist are not sent with them",
             "your portfolios and holdings are not sent either, unless you ask about one of your "
-            "portfolios or ask for its weekly summary",
+            "portfolios or caydex writes its weekly summary (only while portfolio insights is on)",
             "tickers and their percentage weights, figures caydex computes from them (such as how "
-            "concentrated the portfolio is), and market data and caydex ratings about them are sent",
+            "concentrated the portfolio is), and market data, news and caydex ratings about them are "
+            "sent",
             "never the dollar amounts or share counts you entered or the portfolio",
             "a chat about a portfolio never runs a web search",
             # The "general and impersonal" paragraph is SCOPED, as in the Terms: an answer about
@@ -1769,12 +1805,13 @@ _PORTFOLIO_AI_SUMMARY = [
     "your name, email, account identifier and watchlist are not transmitted with your message or "
     "with a web search",
     "your portfolios and holdings are not sent either, unless you ask cay ai about one of your "
-    "portfolios or ask for its weekly summary",
+    "portfolios or caydex writes its weekly summary (only while portfolio insights is on and you "
+    "have allowed ai chat)",
     # The "only" list names everything §3 names in kind: the portfolio-level figures (concentration,
     # the diversification score) are computed from the entered weights, not market data.
     "even then we send only its tickers and their percentage weights, figures caydex computes "
-    "from them (such as how concentrated the portfolio is), and market data and caydex ratings "
-    "about them, never the dollar amounts or share counts you entered or the portfolio",
+    "from them (such as how concentrated the portfolio is), and market data, news and caydex "
+    "ratings about them, never the dollar amounts or share counts you entered or the portfolio",
 ]
 
 # The one in-app disclaimer card with no web twin (`DisclaimersView`, Financial Disclaimer).
@@ -1802,6 +1839,17 @@ _STALE_PORTFOLIO_CLAIMS = (
     "for the weekly summary, how each holding moved",
     "even then we send only its tickers, their percentage weights, and market data",
     "tickers, their percentage weights, and market data and caydex ratings about them are sent",
+    # Before 2026-12-13 the summary was written on a tap; now it is written automatically while
+    # Portfolio Insights is on (Saturday job + first view), so "ask for" understates it.
+    "or ask for its weekly summary",
+    "ask for that portfolio\u2019s weekly summary",
+    "ask for that portfolio's weekly summary",
+    "weekly summaries can no longer be requested",
+    # The summary no longer shares chat's list (2026-12-14): it sends less.
+    "or when caydex writes that portfolio\u2019s weekly summary (pro and max plans), we send",
+    "for a weekly summary we also send recent news headlines",
+    # Narrower than what a summary describes once the news it sends is named (2026-12-14).
+    "a weekly summary only describes the portfolio you entered",
 )
 _STALE_PORTFOLIO_COPIES = [
     _SERVED / "privacy.html",
@@ -1820,9 +1868,15 @@ _CONSENT_SHEET = _IOS_SCREENS_DIR / "AIDataConsentView.swift"
 _CONSENT_STORE = _IOS_SCREENS_DIR.parent.parent / "Core" / "Services" / "AIConsentStore.swift"
 # What consent text 4 must disclose (the sheet's rows), and the v3 row it retires.
 _CONSENT_V4_CLAUSES = [
-    "if you ask cay ai about one of your portfolios, or ask for its weekly summary, a description "
-    "of that portfolio: its tickers",
-    "weight as a percentage, and data and caydex ratings about those holdings",
+    # Consent text 5 (2026-12-13) words the opening clause for the Saturday summary; the
+    # description of what is sent is unchanged from text 4.
+    "if you ask cay ai about one of your portfolios, or turn on portfolio insights (its weekly "
+    "summary is written each saturday morning while insights is on, and when you open a portfolio "
+    "that has none for the week yet), a description of that portfolio: its tickers",
+    "weight as a percentage, and data, news and caydex ratings about those holdings",
+    # The opening sentence names the automatic part too (2026-12-14 review).
+    "if you ask about one of your portfolios or turn on portfolio insights, a description of that "
+    "portfolio. we need your permission first.",
     "your watchlist.",
     "the dollar amounts or share counts in your portfolios, or their names.",
 ]
@@ -2063,6 +2117,25 @@ def test_the_consent_sheet_discloses_portfolio_ai_once_the_app_can_open_it():
         assert _CONSENT_V3_PORTFOLIO_ROW in sheet
 
 
+def test_the_saturday_summary_needs_the_consent_text_that_describes_it():
+    """2026-12-13 (owner: "Saturday morning, no button"; "New wording, ask once more"): the weekly
+    summary is written by the server each Saturday morning while Portfolio Insights is on. The
+    server writes it (and records the schedule) only for an accepted consent of at least
+    PORTFOLIO_DIGEST_MIN_CONSENT_VERSION (5, never lower: `ge=5`), and the sheet a build shows at
+    that version says so — a v4 consent described a summary written on request."""
+    from app.config import Settings
+
+    field = Settings.model_fields["PORTFOLIO_DIGEST_MIN_CONSENT_VERSION"]
+    floor = [m.ge for m in field.metadata if getattr(m, "ge", None) is not None]
+    assert field.default >= 5 and floor and floor[0] >= 5
+    sheet = _copy_prose(_CONSENT_SHEET)
+    if _app_consent_version() >= field.default:
+        assert "its weekly summary is written each saturday morning while insights is on" in sheet
+        assert "no new weekly summary is written" in sheet, (
+            "the sheet must say withdrawing stops the Saturday summaries"
+        )
+
+
 def test_the_portfolio_ai_features_ship_off_and_every_published_copy_already_discloses_them():
     """Both switches ship OFF until counsel approves (owner 2026-12-10), and the copy they need is
     already published — so turning one on never sends a recipient data the Policy does not name."""
@@ -2142,7 +2215,8 @@ _WITHDRAW_ALERT = (
 )
 _WITHDRAW_ALERT_V4 = (
     "cay ai chat, portfolio questions and weekly summaries will stop working until you allow it "
-    "again. everything else in caydex keeps working."
+    "again, and no new weekly summary is written unless portfolio insights is on with this "
+    "permission on another of your devices. everything else in caydex keeps working."
 )
 
 
@@ -2208,3 +2282,61 @@ def test_the_withdraw_alert_scan_is_not_vacuous(tmp_path):
 def _write(path: Path, text: str) -> Path:
     path.write_text(text, encoding="utf-8")
     return path
+
+
+def test_the_saturday_privacy_claims_match_the_code():
+    """Privacy §3 (2026-12-13) states WHEN a summary is written, for WHICH portfolios, WHAT it adds
+    (news) and WHEN the server record goes. Each claim is held to the code that makes it true, so
+    a change to the schedule, the holdings floor, the payload or the table fails here and names
+    the sentence to update."""
+    import inspect
+    from datetime import datetime, time
+    from zoneinfo import ZoneInfo
+
+    from app.services import portfolio_chat_context as chat_ctx
+    from app.services import portfolio_digest_facts as facts
+    from app.services import portfolio_digest_schedule as sched
+
+    for path in _PRIVACY_COPIES:
+        if not path.is_file():
+            continue
+        section3 = _privacy_ai_section(path)
+        assert "every saturday morning" in section3 and "at least two holdings" in section3, path
+        assert "news headlines and short news summaries" in section3, path
+    # "every Saturday morning": the job's first attempt AND its last retry are Saturday, before noon ET.
+    et = ZoneInfo(sched.TIMEZONE_NAME)
+    first = sched.next_run(datetime(2026, 12, 7, 12, 0, tzinfo=et))
+    assert first.astimezone(et).weekday() == 5 and first.astimezone(et).hour < 12
+    last_hour = sched.RUN_TIME_ET.hour + (sched.MAX_ATTEMPTS_PER_DAY - 1) * sched.RETRY_SECONDS / 3600
+    assert last_hour < 12, "a retry after noon is no longer 'Saturday morning'"
+    # …and no attempt STARTS at noon or later (a restart or deploy late on a failed Saturday).
+    assert sched.RUN_WINDOW_END_ET <= time(12, 0), "the job may start a run after noon"
+    assert sched.is_due(datetime(2026, 12, 12, 16, 59, tzinfo=ZoneInfo("UTC")))      # Sat 11:59 EST
+    assert not sched.is_due(datetime(2026, 12, 12, 17, 0, tzinfo=ZoneInfo("UTC")))   # Sat 12:00 EST
+    # "at least two holdings".
+    assert facts.MIN_HOLDINGS == 2
+    # "news headlines and short news summaries" go with a summary's movers; a chat sends none.
+    movers_src = inspect.getsource(facts)
+    assert '"headline": item.headline, "snippet": item.summary' in movers_src
+    assert "headline" not in inspect.getsource(chat_ctx)
+    # "it sends less: tickers and sectors, the week's moves, news, Snapshot sentences": the prompt
+    # data is exactly movers + context + code's sentences, and none of them carries a weight, a
+    # concentration figure or an earnings date (2026-12-14 check).
+    from app.services import portfolio_digest_service as digest_svc
+    prompt_src = inspect.getsource(digest_svc.build_prompt)
+    data_keys = re.findall(r'"(\w+)":', prompt_src[prompt_src.index("json.dumps({"):prompt_src.index("ensure_ascii")])
+    assert data_keys == ["movers", "context", "sentences"], data_keys
+    mover_rows = re.search(r"payload\.append\(\{(.*?)\}\)", inspect.getsource(facts._movers), flags=re.S)
+    assert mover_rows and set(re.findall(r'"(\w+)":', mover_rows.group(1))) == {
+        "id", "ticker", "sector", "weekly_change_pct", "direction", "sources"}, mover_rows
+    ctx_src = inspect.getsource(facts.context_payload)
+    ctx_code = ctx_src.split('"""', 2)[2]          # the body, past the docstring
+    for leak in ("weight", "earnings", "concentrat", "diversif"):
+        assert leak not in ctx_code.lower(), leak
+    assert '{"ticker": m.ticker, "sector": sectors.get(m.ticker) or "Other",' in ctx_src
+    # "deleted when you turn Portfolio Insights off, withdraw the permission, or delete your account".
+    off_src = inspect.getsource(sched.record_off)
+    assert ".delete()" in off_src and '.eq("user_id", user_id)' in off_src
+    ddl = (_BACKEND / "database" / "migrations" / "220_portfolio_digest_schedule.sql").read_text(
+        encoding="utf-8")
+    assert re.search(r"user_id\s+UUID PRIMARY KEY REFERENCES public\.users\(id\) ON DELETE CASCADE", ddl)

@@ -183,6 +183,10 @@ _SERVICE_ROLE_ONLY: dict[str, tuple[str, ...]] = {
     # would let a user read another account's holdings summary, or reset their own cap by
     # deleting ledger rows. Only the backend (service_role) and its claim RPC touch them.
     "219": ("portfolio_digest_cache", "portfolio_digest_attempts"),
+    # 220: which accounts get the Saturday portfolio summary, with the Cay AI permission version
+    # their app reported. A client grant would let a user turn the AI summary on for another
+    # account, or forge a permission they never gave. Only the backend (service_role) touches it.
+    "220": ("portfolio_digest_schedule",),
 }
 
 # Tables that DO grant anon or authenticated on purpose. Each needs the reason; an entry

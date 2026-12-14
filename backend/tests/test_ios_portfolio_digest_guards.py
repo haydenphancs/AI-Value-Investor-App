@@ -12,8 +12,22 @@ What is pinned, and why each one matters:
   request token, the target portfolio, still the ACTIVE one, and the body naming it; the card
   draws only through `display(for:)`, which shows nothing of another portfolio; the preview pin
   is set only by `mock`.
-* **Reads never write**: the POST case is sent from ONE place, `generate(portfolioId:)`, reached
-  only from a tap handler; no load path names it.
+* **Reads never write** — except the week's FIRST summary (owner 2026-12-13: "Saturday morning,
+  no button"; "Write their first one right away"): the POST case is sent from ONE place,
+  `generate(portfolioId:userInitiated:)`, reached only through `startGenerate(`, which only
+  `autoWriteIfDue(` (after a load's read, once per portfolio-week per app run, with the current
+  consent, only for a week with no summary of its own) and the Allow Cay AI path call. No other
+  read path (fetch, Retry, the polls) writes; no other file names the POST.
+* **No write button and no refusal over a summary**: the card has no Generate / Regenerate / Try
+  again; a `capped`, `degraded` or `unavailable` answer never replaces a summary on screen
+  (`keepsShownSummary` — the "limit is reached" card that hid the owner's summary). "On screen"
+  is `lastShownSummary`, which a `generating` answer does not overwrite and a portfolio switch
+  clears, and the card falls back to it over "couldn't be loaded" / "still being written".
+* **A capped portfolio is promised nothing**: `capped` has its own neutral line ("No summary for
+  this portfolio this week."); "arrives Saturday morning" stays for `none` / `degraded` only — a
+  portfolio past the Saturday job's per-account number is capped every week.
+* **The AI line leaves with the summary**: the host's `aiSummaryShown` is reset when the scored
+  branch (its only writer) goes away, never on `.onDisappear` (a tab switch).
 * **Reads follow the server, not the optimistic store**: the server-confirmed write counter is in
   the load key, and a load skipped during the POST runs once the POST's answer lands — else a
   `ready` read on the optimistic edit stays up where the server now answers `outdated`.
@@ -44,7 +58,6 @@ from typing import Callable
 import pytest
 
 from app.schemas import portfolio_digest as schema
-from app.services.agents.portfolio_boundary import PORTFOLIO_DIGEST_DISCLAIMER
 from app.services.portfolio_digest_service import IOS_GENERATE_TIMEOUT_SECONDS
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -158,6 +171,9 @@ def _swift_enum_raw_values(src: str, enum_name: str) -> set[str]:
 
 # ── the checks (each returns a list of problems; empty = pass) ─────────────────────────────
 
+# The phase → card switch, behind `display(for:)`'s gate (which adds the kept-summary fallback).
+_PHASE_DISPLAY = "private func phaseDisplay() -> PortfolioDigestDisplay"
+
 _DTO_PAIRS = (
     ("struct PortfolioDigestWeekDTO", schema.DigestWeekResponse),
     ("struct PortfolioDigestRowDTO", schema.DigestRowResponse),
@@ -211,15 +227,75 @@ def check_status_decodes_as_a_string_with_an_unavailable_fallback(models: str) -
     return problems
 
 
-def check_the_disclaimer_fallback_matches_the_server(models: str) -> list[str]:
+def check_the_card_draws_no_disclaimer_and_the_host_covers_it(
+        content: str, host: str, app_sources: "dict[str, str] | None" = None) -> list[str]:
+    """Owner 2026-12-13 (remove "educational only, ... Details", "we already have it below it"):
+    the summary card draws NO disclaimer of its own; the Insights section's Data Disclaimer
+    (with its Details link) covers it. Both halves are pinned: the card draws none, and the
+    host mounts the summary and draws the Data Disclaimer after it in the SAME branch, so a
+    summary is never on screen without one. With `app_sources`, also: the summary is mounted
+    nowhere else (outside previews)."""
+    problems = []
+    if re.search(r"AnalysisDisclaimerText|InlineDisclaimerNotice|\.disclaimer\b", content):
+        problems.append("the summary card must not draw a disclaimer of its own (owner 2026-12-13)")
+    branch = _block(host, "} else if let score = score {")
+    mount = branch.find("cayAIEntries(for: score)")
+    if mount < 0:
+        problems.append("the summary must be mounted in the host's scored branch")
+    data = re.search(r"AnalysisDisclaimerText\(text: Self\.dataDisclaimerText\(aiSummaryShown: "
+                     r"aiSummaryShown\)\)", branch)
+    if not data:
+        problems.append("the host's scored branch must draw the Data Disclaimer")
+    elif mount >= 0 and data.start() < mount:
+        problems.append("the Data Disclaimer must come after the summary")
+    text_fn = _block(host, "static func dataDisclaimerText(aiSummaryShown: Bool) -> String")
+    if not re.search(r'"Data Disclaimer: [^"]*"\s*\+\s*"not personalized investment advice', text_fn):
+        problems.append("the Data Disclaimer must say it is not personalized investment advice")
+    if "PortfolioDigestSection(" not in _block(host, "private func cayAIEntries(for score: "):
+        problems.append("cayAIEntries must mount PortfolioDigestSection")
+    for name, src in (app_sources or {}).items():
+        code = _without_previews(src)
+        if ("PortfolioDigestSection(" in code
+                and not name.endswith(("PortfolioInsightsSection.swift", "PortfolioDigestSection.swift"))):
+            problems.append(f"{name} mounts the summary away from the Data Disclaimer")
+        if ("PortfolioDigestContentView(" in code
+                and not name.endswith(("PortfolioDigestSection.swift", "PortfolioDigestContentView.swift"))):
+            problems.append(f"{name} draws a summary away from the Data Disclaimer")
+    return problems
+
+
+def check_the_ai_line_follows_the_card(content: str, host: str, models: str) -> list[str]:
+    """Owner 2026-12-13 ("yes. add it"): while the summary card shows anything Cay AI wrote or
+    chose, the Data Disclaimer under it also says "AI-written parts may contain errors." — and
+    only then (a Free user, a locked card or the switched-off feature never sees it). Pinned link
+    by link: the card publishes `showsAIWriting`, the key ORs and defaults to false, the host
+    listens, and the text adds the line only when told."""
+    problems = []
     copy = _block(models, "enum PortfolioDigestCopy")
-    m = re.search(r'static let disclaimerFallback = "([^"]*)"', copy)
-    if not m or m.group(1) != PORTFOLIO_DIGEST_DISCLAIMER:
-        return [f"disclaimerFallback must equal the server's {PORTFOLIO_DIGEST_DISCLAIMER!r}"]
-    body = _block(models, "struct PortfolioDigestBodyDTO")
-    if "disclaimer ?? PortfolioDigestCopy.disclaimerFallback" not in body:
-        return ["the server's disclaimer wins; the fallback is only for a missing one"]
-    return []
+    if 'static let aiMayContainErrors = "AI-written parts may contain errors."' not in copy:
+        problems.append('PortfolioDigestCopy.aiMayContainErrors must read "AI-written parts may contain errors."')
+    shows = _block(models, "var showsAIWriting: Bool")
+    if "!headline.isEmpty || visibleSections.contains { $0.shownAILabel != nil }" not in shows:
+        problems.append("showsAIWriting = a headline or any section whose AI label is shown")
+    body = _block(content, "struct PortfolioDigestContentView: View")
+    if ".preference(key: PortfolioDigestAIShownKey.self, value: digest.showsAIWriting)" not in body:
+        problems.append("the card must publish digest.showsAIWriting")
+    key = _block(content, "struct PortfolioDigestAIShownKey: PreferenceKey")
+    if "static let defaultValue: Bool = false" not in key:
+        problems.append("no card drawn must mean no AI line (defaultValue false)")
+    if "value = value || nextValue()" not in key:
+        problems.append("the key must OR every card's answer")
+    branch = _block(host, "} else if let score = score {")
+    if ".onPreferenceChange(PortfolioDigestAIShownKey.self) { aiSummaryShown = $0 }" not in branch:
+        problems.append("the host must listen for PortfolioDigestAIShownKey on the scored branch")
+    if "@State private var aiSummaryShown: Bool = false" not in host:
+        problems.append("aiSummaryShown starts false")
+    text_fn = _block(host, "static func dataDisclaimerText(aiSummaryShown: Bool) -> String")
+    if "guard aiSummaryShown else { return base }" not in text_fn:
+        problems.append("without AI writing on screen the Data Disclaimer is unchanged")
+    if 'return base + " " + PortfolioDigestCopy.aiMayContainErrors' not in text_fn:
+        problems.append("with AI writing on screen the Data Disclaimer adds the AI line")
+    return problems
 
 
 def check_the_endpoint_arms(endpoint: str) -> list[str]:
@@ -264,7 +340,7 @@ def check_answers_pass_the_isolation_gate(vm: str) -> list[str]:
     ):
         if needle not in admit:
             problems.append(f"admit( no longer checks `{needle}` ({why})")
-    for opener in ("private func fetch()", "private func generate(portfolioId: String)"):
+    for opener in ("private func fetch()", "private func generate(portfolioId: String, userInitiated: Bool)"):
         body = _block(vm, opener)
         at_admit = body.find("admit(token:")
         at_apply = body.find("apply(answer)")
@@ -304,7 +380,7 @@ def check_reads_never_generate(vm: str, app_sources: dict[str, str]) -> list[str
     problems = []
     if vm.count(".generatePortfolioDigest(") != 1:
         problems.append("the POST must be sent from exactly one place")
-    gen = _block(vm, "private func generate(portfolioId: String)")
+    gen = _block(vm, "private func generate(portfolioId: String, userInitiated: Bool)")
     if ".generatePortfolioDigest(" not in gen:
         problems.append("the POST must live in generate(portfolioId:)")
     for opener in ("func load(portfolioId: String) async", "private func fetch()",
@@ -312,10 +388,20 @@ def check_reads_never_generate(vm: str, app_sources: dict[str, str]) -> list[str
         body = _block(vm, opener)
         if re.search(r"generate|startGenerate", body, flags=re.I):
             problems.append(f"{opener} reaches the generate path: a read must never write")
+    for opener in ("private func fetch()", "func retryTapped()", "private func schedulePoll()",
+                   "init(apiClient:", "private func runDeferredRead("):
+        if "autoWriteIfDue(" in _block(vm, opener):
+            problems.append(f"{opener} calls autoWriteIfDue(: only a load's read may")
+    starts = [m.start() for m in re.finditer(r"(?<!func )\bstartGenerate\(userInitiated:", vm)]
+    allowed = [_block(vm, "private func autoWriteIfDue(portfolioId: String)"),
+               _block(vm, "func consentAllowed()")]
+    spans = [(vm.index(b), vm.index(b) + len(b)) for b in allowed]
+    if len(starts) != 2 or any(not any(a <= c < z for a, z in spans) for c in starts):
+        problems.append("startGenerate( may be called only by autoWriteIfDue( and consentAllowed()")
     callers = [m.start() for m in re.finditer(r"\bgenerate\(portfolioId:", vm)]
-    start = _block(vm, "private func startGenerate()")
+    start = _block(vm, "private func startGenerate(userInitiated: Bool)")
     start_at = vm.index(start)
-    gen_decl = vm.index("private func generate(portfolioId: String)")
+    gen_decl = vm.index("private func generate(portfolioId: String, userInitiated: Bool)")
     outside = [c for c in callers if not (start_at <= c < start_at + len(start)) and c != gen_decl + len("private func ")]
     if outside:
         problems.append("generate(portfolioId:) may be called only from startGenerate()")
@@ -328,11 +414,13 @@ def check_reads_never_generate(vm: str, app_sources: dict[str, str]) -> list[str
 
 
 def check_generate_failure_is_reported(vm: str) -> list[str]:
-    gen = _block(vm, "private func generate(portfolioId: String)")
+    gen = _block(vm, "private func generate(portfolioId: String, userInitiated: Bool)")
     catch = gen[gen.index("} catch {"):]
     problems = []
     if "AppActions.shared.reportMutationFailure(" not in catch:
         problems.append("a failed tap-initiated POST must report through reportMutationFailure")
+    elif not re.search(r"if userInitiated \{\s*AppActions\.shared\.reportMutationFailure\(", catch):
+        problems.append("only the user's Allow Cay AI write toasts: the automatic first write must not")
     fetch = _block(vm, "private func fetch()")
     if "reportMutationFailure" in fetch:
         problems.append("a background READ must not toast: it shows its own Retry state")
@@ -420,7 +508,7 @@ def check_disabled_draws_nothing(vm: str, section: str) -> list[str]:
         problems.append("the hidden state must draw EmptyView()")
     if not re.search(r"case \.loading\(let showsCard\):\s*if showsCard\s*\{", state):
         problems.append("a first read before the feature is known live must draw nothing")
-    failed = re.search(r"case \.failed:\s*return ([^\n]+)", _block(vm, "func display(for portfolioId: String)"))
+    failed = re.search(r"case \.failed:\s*return ([^\n]+)", _block(vm, _PHASE_DISPLAY))
     if not failed or "featureKnownLive ?" not in failed.group(1):
         problems.append("a failed first read must not draw a Retry card for a feature that may be off")
     return problems
@@ -465,7 +553,7 @@ def check_reads_follow_server_confirmed_writes(vm: str) -> list[str]:
     skip = re.search(r"else if phase == \.generating \{(.*?)return\s*\}", load, flags=re.S)
     if not skip or not re.search(r"\bdeferredRead = true\b", skip.group(1)):
         problems.append("a load skipped during the POST must set deferredRead = true")
-    gen = _block(vm, "private func generate(portfolioId: String)")
+    gen = _block(vm, "private func generate(portfolioId: String, userInitiated: Bool)")
     catch_at = gen.index("} catch {")
     catch = _block(gen[catch_at:], "} catch {")
     after_catch = gen[gen.index(catch, catch_at) + len(catch):]
@@ -492,7 +580,7 @@ def check_a_generating_answer_never_spins_unattended(vm: str) -> list[str]:
     resting = _block(vm, "private var restingPhase: Phase")
     if not re.search(r"response\.status == \.generating \? \.pollExhausted : \.settled", resting):
         problems.append("restingPhase must rest a `generating` answer on .pollExhausted")
-    for opener in ("private func fetch()", "private func generate(portfolioId: String)"):
+    for opener in ("private func fetch()", "private func generate(portfolioId: String, userInitiated: Bool)"):
         body = _block(vm, opener)
         catch = _block(body[body.index("} catch {"):], "} catch {")
         if re.search(r"phase\s*=\s*[^\n]*:\s*\.settled\b", catch):
@@ -502,8 +590,8 @@ def check_a_generating_answer_never_spins_unattended(vm: str) -> list[str]:
     cancel = _block(vm, "private func cancelPoll()")
     if not re.search(r"if phase == \.polling \{ phase = restingPhase \}", cancel):
         problems.append("cancelPoll must rest through restingPhase")
-    display = _block(vm, "func display(for portfolioId: String) -> PortfolioDigestDisplay")
-    settled = display[display.index("case .settled:"):]
+    display = _block(vm, _PHASE_DISPLAY)
+    settled = display[display.index("case .settled:"):] if "case .settled:" in display else ""
     if not re.search(r"if response\.status == \.generating \{ return \.stillWorking \}", settled):
         problems.append("a settled `generating` answer must draw .stillWorking, never .working")
     return problems
@@ -619,8 +707,24 @@ def test_status_decodes_as_a_string_with_an_unavailable_fallback():
     assert check_status_decodes_as_a_string_with_an_unavailable_fallback(_code(_MODELS)) == []
 
 
-def test_the_disclaimer_fallback_matches_the_server():
-    assert check_the_disclaimer_fallback_matches_the_server(_code(_MODELS)) == []
+def test_the_card_draws_no_disclaimer_and_the_host_covers_it():
+    assert check_the_card_draws_no_disclaimer_and_the_host_covers_it(
+        _code(_CONTENT), _code(_HOST), _app_sources()) == []
+
+
+def test_the_ai_line_follows_the_card():
+    assert check_the_ai_line_follows_the_card(_code(_CONTENT), _code(_HOST), _code(_MODELS)) == []
+
+
+def test_the_app_wide_mount_scan_is_not_vacuous():
+    """The app-wide half must see the real mounts (a scan that read nothing passes on anything)
+    and must flag a summary mounted on another screen."""
+    app = _app_sources()
+    assert any("PortfolioDigestSection(" in _without_previews(src) for src in app.values())
+    moved = dict(app)
+    moved["Views/Screens/SomeOtherScreen.swift"] = "struct X { var body: some View { PortfolioDigestSection(portfolioId: id, refreshToken: 0) } }"
+    assert check_the_card_draws_no_disclaimer_and_the_host_covers_it(
+        _code(_CONTENT), _code(_HOST), moved)
 
 
 def test_the_endpoint_arms():
@@ -724,6 +828,318 @@ def check_the_insight_copy(models: str) -> list[str]:
     return problems
 
 
+def check_no_write_button(vm: str, section: str, models: str) -> list[str]:
+    """Owner 2026-12-13: "we don't need the button right?" — "Saturday morning, no button". The
+    card has no Generate / Regenerate / Try again; a failed write (`degraded`) reads as the quiet
+    "arrives Saturday morning" line, never "limit is reached" (a `capped` answer has its own
+    neutral line: `check_a_capped_portfolio_is_promised_nothing`)."""
+    problems = []
+    for name, src in (("ViewModel", vm), ("section", section)):
+        if "generateTapped" in src:
+            problems.append(f"the {name} still has generateTapped: there is no write button")
+    buttons = [m.start() for m in re.finditer(r"\bprimaryButton\(", section)]
+    consent = _block(section, "private func consentContent(canGrantHere: Bool) -> some View")
+    c_at = section.index(consent)
+    decl = section.find("private func primaryButton(")
+    stray = [b for b in buttons if not (c_at <= b < c_at + len(consent)) and b != decl + len("private func ")]
+    if stray:
+        problems.append("a primary button outside the Allow Cay AI card: only the consent card has one")
+    copy = _block(models, "enum PortfolioDigestCopy")
+    for gone in ("generate", "regenerate", "tryAgain", "capped", "degraded"):
+        if re.search(rf"static let {gone}\b", copy):
+            problems.append(f"PortfolioDigestCopy.{gone} is back")
+    for lit in _string_literals(copy):
+        if re.search(r"generate|limit is reached|try again", lit, flags=re.I):
+            problems.append(f"button-era copy {lit!r}")
+    if 'static let notGenerated = "Your weekly summary arrives Saturday morning."' not in copy:
+        problems.append("no summary to show must say it arrives Saturday morning")
+    display = _block(models, "enum PortfolioDigestDisplay")
+    if re.search(r"case (capped|degraded)\b", display):
+        problems.append("the card has a capped / degraded state again")
+    mapping = _block(vm, "static func display(for response: PortfolioDigestResponseDTO")
+    if not re.search(r"case \.degraded:\s*return \.notGenerated\b", mapping):
+        problems.append("a failed write (degraded) must map to the quiet .notGenerated line")
+    note = _block(models, "static func staleNote(")
+    if not re.search(r"case \.formatChanged: return nil", note):
+        problems.append("a summary in an earlier format is shown with no line")
+    if 'static let staleHoldingsChanged = "Written before your latest holdings change."' not in copy:
+        problems.append("the holdings-change line is the quiet one the owner approved")
+    return problems
+
+
+_CAPPED_LINE = "No summary for this portfolio this week."
+# A capped portfolio's line promises nothing and names no limit (owner 2026-12-13).
+_CAPPED_PROMISES = re.compile(r"saturday|limit|reached|next|soon|later|tomorrow|arrive|\d", flags=re.I)
+
+
+def check_a_capped_portfolio_is_promised_nothing(vm: str, section: str, models: str) -> list[str]:
+    """2026-12-13 review: the Saturday job writes at most a set number of portfolios per
+    account-week, so a portfolio past it is `capped` EVERY week — and "Your weekly summary
+    arrives Saturday morning." promised it a summary every week. `capped` gets its own neutral
+    card ("No summary for this portfolio this week.": no promise, never "limit reached"); `none`
+    and `degraded` keep the Saturday line."""
+    problems = []
+    mapping = _block(vm, "static func display(for response: PortfolioDigestResponseDTO")
+    if not re.search(r"case \.capped:\s*return \.noSummaryThisWeek\b", mapping):
+        problems.append("a capped answer must map to .noSummaryThisWeek")
+    if len(re.findall(r"\.noSummaryThisWeek\b", mapping)) != 1:
+        problems.append(".noSummaryThisWeek is returned for something other than capped")
+    if re.search(r"case [^:\n]*\.capped\b[^:\n]*:\s*return \.notGenerated\b", mapping) or \
+            re.search(r"case [^:\n]*\.notGenerated\b[^:\n]*\.capped\b", mapping):
+        problems.append("capped shares the Saturday line again")
+    display = _block(models, "enum PortfolioDigestDisplay")
+    if not re.search(r"^\s*case noSummaryThisWeek\s*$", display, flags=re.M):
+        problems.append("PortfolioDigestDisplay needs its own noSummaryThisWeek case")
+    copy = _block(models, "enum PortfolioDigestCopy")
+    m = re.search(r'static let noSummaryThisWeek = "((?:[^"\\\n]|\\.)*)"', copy)
+    if not m:
+        problems.append("PortfolioDigestCopy.noSummaryThisWeek is missing")
+    else:
+        if m.group(1) != _CAPPED_LINE:
+            problems.append(f"the capped line must read {_CAPPED_LINE!r}")
+        if _CAPPED_PROMISES.search(m.group(1)):
+            problems.append(f"the capped line promises or names a limit: {m.group(1)!r}")
+    # 2026-12-14 check: only the POST answers `capped`; a later read of that week answers `none`.
+    # The app run remembers the refused portfolio-week and keeps the quiet line for it.
+    if not re.search(r"^\s*private static var cappedWeeks = Set<String>\(\)\s*$", vm, flags=re.M):
+        problems.append("the app run must remember capped portfolio-weeks (static cappedWeeks)")
+    # Recorded in `generate`, BEFORE the isolation gate: a portfolio switch or holdings edit
+    # during the POST drops the answer, and this app run never POSTs that week again.
+    gen = _block(vm, "private func generate(portfolioId: String, userInitiated: Bool) async")
+    rec = re.search(r"if answer\.status == \.capped \{\s*"
+                    r"Self\.cappedWeeks\.insert\(Self\.autoWriteKey\(portfolioId: portfolioId, now: Date\(\)\)\)\s*\}",
+                    gen)
+    gate = gen.find("guard admit(token: token, portfolioId: portfolioId, answer: answer)")
+    if not rec or gate < 0 or rec.start() > gate:
+        problems.append("generate must record a capped week BEFORE admit( (a dropped answer still counts)")
+    phase = _block(vm, "private func phaseDisplay()")
+    if not re.search(r"if case \.notGenerated = drawn, isCappedThisWeek\(\) \{ return \.noSummaryThisWeek \}",
+                     phase):
+        problems.append("a `none` read of a capped week must draw the quiet line")
+    capped_q = _block(vm, "private func isCappedThisWeek()")
+    if "Self.cappedWeeks.contains(Self.autoWriteKey(portfolioId: portfolioId, now: Date()))" not in capped_q:
+        problems.append("isCappedThisWeek must read this portfolio-week's key")
+    if len(re.findall(r"cappedWeeks\.insert\(", vm)) != 1:
+        problems.append("only a capped answer records a capped week")
+    # The capped state is read ONLY on the `none` arm: it must never hide a summary.
+    if vm.count("isCappedThisWeek()") != 2:
+        problems.append("isCappedThisWeek() is read only by phaseDisplay's `none` arm (a capped week "
+                        "never hides a ready or outdated summary)")
+    state = _block(section, "private var stateView: some View")
+    if not re.search(r"case \.noSummaryThisWeek:\s*card \{ noticeText\(PortfolioDigestCopy\.noSummaryThisWeek\) \}",
+                     state):
+        problems.append("the section must draw the capped line as a plain notice card")
+    if re.search(r"case \.noSummaryThisWeek:[^\n]*(primaryButton|secondaryButton|retryNotice)", state):
+        problems.append("the capped card has a button")
+    return problems
+
+
+def check_a_shown_summary_is_kept(vm: str) -> list[str]:
+    """The owner's screenshot (2026-12-13): a capped answer replaced his saved summary with
+    "This week's summary limit is reached". `apply(` must keep a shown summary over a refusal —
+    the LAST SHOWN one (`lastShownSummary`), since the automatic first write's `generating`
+    answer replaces `response` before a follow-up read can answer `unavailable`."""
+    problems = []
+    apply_body = _block(vm, "private func apply(")
+    opener = "if Self.keepsShownSummary(shown: lastShownSummary, answer: answer) {"
+    keep = apply_body.find(opener)
+    write = apply_body.find("response = answer")
+    if keep < 0 or write < 0 or keep > write:
+        problems.append("apply( must check keepsShownSummary(shown: lastShownSummary, …) BEFORE writing the answer")
+    else:
+        kept = _block(apply_body[keep:], opener)
+        if not re.search(r"\breturn\b", kept) or re.search(r"\bresponse\s*=\s*answer\b", kept):
+            problems.append("a kept summary must return without writing the answer")
+        if not re.search(r"(?<![\w.])response = lastShownSummary\b", kept):
+            problems.append("a kept summary must be the answer on screen again (`response = lastShownSummary`)")
+    if re.search(r"keepsShownSummary\(shown: (?:self\.)?response\b", vm):
+        problems.append("keepsShownSummary compares against `response`, which a generating answer replaces")
+    pred = _block(vm, "static func keepsShownSummary(")
+    if "guard let shown, drawsSummary(shown) else { return false }" not in pred:
+        problems.append("only a drawn summary (drawsSummary) is kept")
+    if not re.search(r"case \.capped, \.degraded, \.unavailable: return true", pred):
+        problems.append("capped, degraded and unavailable must each keep the shown summary")
+    if not re.search(r"default: return false", pred):
+        problems.append("any other answer replaces the summary")
+    draws = _block(vm, "static func drawsSummary(")
+    if "response.status == .ready || response.status == .outdated" not in draws or \
+            "response.digest?.hasContent == true" not in draws:
+        problems.append("drawsSummary = ready / outdated WITH content")
+    return problems
+
+
+def check_the_kept_summary_is_this_portfolios(vm: str) -> list[str]:
+    """2026-12-13 review (finding 1): `lastShownSummary` is the last summary drawn for the
+    CURRENT portfolio. A `generating` answer never overwrites it; any other answer that replaces
+    it (locked, Allow Cay AI, none …) clears it; every path that clears `response` (a portfolio
+    switch, a dropped answer) clears it too, so portfolio A's summary is never drawn on B. The
+    card falls back to it where it would say "couldn't be loaded" or "still being written"."""
+    problems = []
+    if not re.search(r"^\s*private var lastShownSummary: PortfolioDigestResponseDTO\?\s*$", vm, flags=re.M):
+        problems.append("lastShownSummary must be a private optional answer")
+    apply_body = _block(vm, "private func apply(")
+    after = apply_body[apply_body.find("response = answer"):] if "response = answer" in apply_body else ""
+    if not re.search(r"if Self\.drawsSummary\(answer\) \{\s*lastShownSummary = answer\s*\}"
+                     r"\s*else if answer\.status != \.generating \{\s*lastShownSummary = nil\s*\}", after):
+        problems.append("after the answer is written: keep a drawn summary, leave it over `generating`, "
+                        "clear it for anything else")
+    if len(re.findall(r"(?<![\w.])lastShownSummary = answer\b", vm)) != 1:
+        problems.append("lastShownSummary takes an answer in exactly one place (apply's drawsSummary branch)")
+    # Every writer lives in apply / reset / admit / load.
+    allowed = [_block(vm, opener) for opener in (
+        "private func apply(", "private func reset(", "private func admit(",
+        "func load(portfolioId: String) async")]
+    spans = [(vm.index(b), vm.index(b) + len(b)) for b in allowed]
+    for m in re.finditer(r"(?<![\w.])(?:self\.)?lastShownSummary\s*=(?!=)", vm):
+        if not any(a <= m.start() < z for a, z in spans):
+            problems.append("lastShownSummary is written outside apply / reset / admit / load")
+            break
+    # Every path that clears `response` clears it too — and no other path clears `response`.
+    clears = 0
+    for opener in ("private func reset(", "private func admit(", "func load(portfolioId: String) async"):
+        body = _block(vm, opener)
+        n_resp = len(re.findall(r"(?<![\w.])response = nil\b", body))
+        n_kept = len(re.findall(r"(?<![\w.])lastShownSummary = nil\b", body))
+        clears += n_resp
+        if n_resp == 0 or n_resp != n_kept:
+            problems.append(f"{opener}: every `response = nil` needs a `lastShownSummary = nil` beside it")
+    if len(re.findall(r"(?<![\w.])(?:self\.)?response = nil\b", vm)) != clears:
+        problems.append("`response` is cleared somewhere that does not clear lastShownSummary")
+    display = _block(vm, "func display(for portfolioId: String) -> PortfolioDigestDisplay")
+    if not re.search(r"return onScreen\(\)\.display\b", display):
+        problems.append("display(for:) must draw onScreen().display")
+    screen = _block(vm, "private func onScreen()")
+    if "let state: PortfolioDigestDisplay = phaseDisplay()" not in screen:
+        problems.append("onScreen() must read the phase's card through phaseDisplay()")
+    if not re.search(r"case \.unavailable, \.stillWorking:\s*if let kept = keptSummaryDisplay\(\) "
+                     r"\{ return \(kept, lastShownSummary\) \}\s*return \(state, response\)", screen):
+        problems.append("over \"couldn't be loaded\" / \"still being written\" the kept summary is drawn, "
+                        "and it is the answer on screen")
+    if vm.count("keptSummaryDisplay()") != 2 or vm.count("phaseDisplay()") != 2 or \
+            vm.count("onScreen()") != 3:
+        problems.append("phaseDisplay() / keptSummaryDisplay() are reached only through onScreen(), "
+                        "and onScreen() only behind display(for:) / weekLine(for:)'s gate")
+    if not re.search(r"case \.working:\s*return \(state, response\?\.status == \.generating \? response : nil\)",
+                     screen):
+        problems.append("the write's spinner shows a week line only for its own generating answer "
+                        "(never the earlier week's answer it started from)")
+    # 2026-12-14 check: the week line names the week of the answer DRAWN, never `response`'s (a
+    # `generating` answer's week is this week while the kept summary is an earlier week's).
+    week = _block(vm, "func weekLine(for portfolioId: String) -> String?")
+    if "guard isShowing(portfolioId) else { return nil }" not in week or \
+            "PortfolioDigestCopy.weekLine(onScreen().answer?.week)" not in week:
+        problems.append("the week line must read the drawn answer's week (onScreen().answer)")
+    kept = _block(vm, "private func keptSummaryDisplay() -> PortfolioDigestDisplay?")
+    if "guard let lastShownSummary else { return nil }" not in kept:
+        problems.append("keptSummaryDisplay must draw lastShownSummary only")
+    if not re.search(r"case \.ready, \.outdated: return kept\s*default: return nil", kept):
+        problems.append("keptSummaryDisplay draws a summary card or nothing")
+    reset = _block(vm, "private func reset(")
+    if "lastShownSummary = nil" not in reset:
+        problems.append("a portfolio switch must clear lastShownSummary")
+    return problems
+
+
+def check_the_ai_line_resets_off_the_scored_branch(host: str) -> list[str]:
+    """2026-12-13 review (finding 3): `aiSummaryShown` is written only by the scored branch's
+    `.onPreferenceChange`, so when that branch goes away (Insights off, the account gate, no
+    score) nothing reports false and the Data Disclaimer elsewhere kept "AI-written parts may
+    contain errors." The body resets it when the branch is no longer visible — never on
+    `.onDisappear`, which also fires on a tab switch or a push while the summary is on screen."""
+    problems = []
+    if not re.search(r"private var showsScoredBranch: Bool \{\s*isEnabled && !isGated && score != nil\s*\}", host):
+        problems.append("showsScoredBranch must be exactly `isEnabled && !isGated && score != nil`")
+    content = _block(host, "private var content: some View")
+    if not re.match(r"\{\s*if !isEnabled \{.*?\} else if isGated \{.*?\} else if let score = score \{",
+                    content, flags=re.S):
+        problems.append("content's first branches no longer match showsScoredBranch")
+    body = _block(host, "var body: some View")
+    if not re.search(r"\.onChange\(of: showsScoredBranch\) \{ _, visible in\s*"
+                     r"if !visible \{ aiSummaryShown = false \}\s*\}", body):
+        problems.append("the body must reset aiSummaryShown when the scored branch goes away")
+    branch = _block(host, "} else if let score = score {")
+    if "showsScoredBranch" in branch:
+        problems.append("the reset must sit on the persistent body, not inside the branch it watches")
+    if re.search(r"\.onDisappear\b", host):
+        problems.append(".onDisappear fires on a tab switch: it would drop the AI line under a shown summary")
+    writes = re.findall(r"(?<![\w.])aiSummaryShown\s*=(?!=)\s*([^\n]*)", host)
+    if sorted(w.strip() for w in writes) != ["$0 }", "false }"]:
+        problems.append(f"aiSummaryShown is written outside the listener and the reset: {writes!r}")
+    return problems
+
+
+def check_the_first_write_is_gated(vm: str) -> list[str]:
+    """"Write their first one right away" (owner 2026-12-13) — and only that: once per
+    portfolio-week per app run, after a load's read, with the current consent, for a week with no
+    summary of its own (never a holdings or format change: next Saturday's covers those)."""
+    problems = []
+    load = _block(vm, "func load(portfolioId: String) async")
+    if not re.search(r"await fetch\(\)\s*\n\s*autoWriteIfDue\(portfolioId: portfolioId\)", load):
+        problems.append("load( must call autoWriteIfDue( right after its read")
+    if vm.count("autoWriteIfDue(") != 2:
+        problems.append("autoWriteIfDue( is declared once and called only from load(")
+    auto = _block(vm, "private func autoWriteIfDue(portfolioId: String)")
+    for needle, why in (
+        ("portfolioId == targetPortfolioId", "the portfolio this card shows"),
+        ("portfolioId == portfolioStore.activePortfolioId", "the ACTIVE portfolio"),
+        ("phase == .settled", "only once the read settled (never over a running write)"),
+        ("Self.wantsFirstWrite(response)", "only a week with no summary of its own"),
+        ("consentStore.hasConsented", "only with the current Cay AI permission"),
+        ("guard !Self.autoWritesTried.contains(key) else { return }", "once per portfolio-week per run"),
+        ("startGenerate(userInitiated: false)", "an automatic write is not the user's action"),
+    ):
+        if needle not in auto:
+            problems.append(f"autoWriteIfDue( no longer checks `{needle}` ({why})")
+    wants = _block(vm, "static func wantsFirstWrite(")
+    for arm in (r"case \.notGenerated: return true",
+                r"case \.outdated: return response\.staleReason == \.newWeek",
+                r"default: return false"):
+        if not re.search(arm, wants):
+            problems.append(f"wantsFirstWrite lost `{arm}`")
+    start = _block(vm, "private func startGenerate(userInitiated: Bool)")
+    ins = start.find("Self.autoWritesTried.insert(")
+    task = start.find("Task {")
+    if ins < 0 or task < 0 or ins > task:
+        problems.append("startGenerate( must count the portfolio-week before the write goes out")
+    key = _block(vm, "static func autoWriteKey(")
+    if 'TimeZone(identifier: "America/New_York")' not in key or "weekday % 7" not in key:
+        problems.append("the key's week flips Saturday 00:00 New York time, like the server's")
+    allowed = _block(vm, "func consentAllowed()")
+    if "startGenerate(userInitiated: true)" not in allowed:
+        problems.append("Allow Cay AI writes the summary as the user's own action")
+    if "PortfolioDigestScheduleSync.shared.permissionGranted()" not in allowed:
+        problems.append("Allow Cay AI on the card must start the account's Saturday summaries")
+    mapping = _block(vm, "static func display(for response: PortfolioDigestResponseDTO")
+    if not re.search(r"case \.notGenerated:\s*return hasCurrentConsent \? \.notGenerated : "
+                     r"\.consentRequired\(canGrantHere: true\)", mapping):
+        problems.append("a week with no summary and no current consent must offer Allow Cay AI")
+    return problems
+
+
+def test_no_write_button():
+    assert check_no_write_button(_code(_VM), _code(_SECTION), _code(_MODELS)) == []
+
+
+def test_a_shown_summary_is_kept():
+    assert check_a_shown_summary_is_kept(_code(_VM)) == []
+
+
+def test_the_kept_summary_is_this_portfolios():
+    assert check_the_kept_summary_is_this_portfolios(_code(_VM)) == []
+
+
+def test_a_capped_portfolio_is_promised_nothing():
+    assert check_a_capped_portfolio_is_promised_nothing(_code(_VM), _code(_SECTION), _code(_MODELS)) == []
+
+
+def test_the_ai_line_resets_off_the_scored_branch():
+    assert check_the_ai_line_resets_off_the_scored_branch(_code(_HOST)) == []
+
+
+def test_the_first_write_is_gated():
+    assert check_the_first_write_is_gated(_code(_VM)) == []
+
+
 def test_the_insight_copy():
     assert check_the_insight_copy(_code(_MODELS)) == []
 
@@ -766,7 +1182,9 @@ def _run(check: str, models: str, vm: str, content: str, section: str, endpoint:
     if check == "status":
         return check_status_decodes_as_a_string_with_an_unavailable_fallback(models)
     if check == "disclaimer":
-        return check_the_disclaimer_fallback_matches_the_server(models)
+        return check_the_card_draws_no_disclaimer_and_the_host_covers_it(content, host)
+    if check == "ailine":
+        return check_the_ai_line_follows_the_card(content, host, models)
     if check == "endpoint":
         return check_the_endpoint_arms(endpoint)
     if check == "gate":
@@ -801,11 +1219,43 @@ def _run(check: str, models: str, vm: str, content: str, section: str, endpoint:
         return check_ai_labels_are_drawn(content, models)
     if check == "insight":
         return check_the_insight_copy(models)
+    if check == "button":
+        return check_no_write_button(vm, section, models)
+    if check == "kept":
+        return check_a_shown_summary_is_kept(vm)
+    if check == "first":
+        return check_the_first_write_is_gated(vm)
+    if check == "keptsum":
+        return check_the_kept_summary_is_this_portfolios(vm)
+    if check == "capped":
+        return check_a_capped_portfolio_is_promised_nothing(vm, section, models)
+    if check == "aireset":
+        return check_the_ai_line_resets_off_the_scored_branch(host)
     raise AssertionError(check)
 
 
 _MUTATIONS = [
     # (check, file, mutation)
+    # 2026-12-14 checks: a capped week stays quiet on a later read; the week line follows the drawn answer.
+    ("capped", "vm", _sub("if case .notGenerated = drawn, isCappedThisWeek() { return .noSummaryThisWeek }\n", "")),
+    ("capped", "vm", _sub("            if answer.status == .capped {\n                Self.cappedWeeks",
+                          "            if answer.status == .degraded {\n                Self.cappedWeeks")),
+    ("capped", "vm", _resub(r"(\s*if answer\.status == \.capped \{\s*Self\.cappedWeeks\.insert\([^\n]*\n\s*\}\n)"
+                            r"(            guard admit\(token: token, portfolioId: portfolioId, answer: answer\) else \{ return \}\n)",
+                            r"\2\1")),
+    ("capped", "vm", _sub("        guard isShowing(portfolioId) else { return .loading(showsCard: featureKnownLive) }\n"
+                          "        return onScreen().display",
+                          "        guard isShowing(portfolioId) else { return .loading(showsCard: featureKnownLive) }\n"
+                          "        if isCappedThisWeek() { return .noSummaryThisWeek }\n"
+                          "        return onScreen().display")),
+    ("keptsum", "vm", _sub("return (state, response?.status == .generating ? response : nil)",
+                           "return (state, response)")),
+    ("capped", "vm", _sub("Self.cappedWeeks.contains(Self.autoWriteKey(portfolioId: portfolioId, now: Date()))",
+                          "Self.cappedWeeks.contains(portfolioId)")),
+    ("keptsum", "vm", _sub("PortfolioDigestCopy.weekLine(onScreen().answer?.week)",
+                           "PortfolioDigestCopy.weekLine(response?.week)")),
+    ("keptsum", "vm", _sub("if let kept = keptSummaryDisplay() { return (kept, lastShownSummary) }",
+                           "if let kept = keptSummaryDisplay() { return (kept, response) }")),
     ("keys", "models", _sub('case changePct = "change_pct"', 'case changePct = "changePct"')),
     ("keys", "models", _sub('case generatedAt = "generated_at"', 'case generatedAt = "generatedAt"')),
     ("cases", "models", _sub('case consentRequired = "consent_required"\n', "")),
@@ -816,7 +1266,39 @@ _MUTATIONS = [
     ("status", "models", _resub(r"let wire: String\? = DigestDecoding\.text\(c, \.status\)\n\s*let decodedStatus = PortfolioDigestStatus\(wire: wire\)",
                                 "let wire: String? = nil\n        let decodedStatus = try c.decode(PortfolioDigestStatus.self, forKey: .status)")),
     ("status", "models", _sub("let generatedAt: String?", "let generatedAt: Date?")),
-    ("disclaimer", "models", _sub("may contain errors.\"", "may contain mistakes.\"")),
+    ("disclaimer", "content", _sub("            if let footerText = digest.footerText {",
+                                   "            AnalysisDisclaimerText.aiGenerated\n"
+                                   "            if let footerText = digest.footerText {")),
+    ("disclaimer", "host", _sub(
+        "                AnalysisDisclaimerText(text: Self.dataDisclaimerText(aiSummaryShown: aiSummaryShown))\n"
+        "                    .frame(maxWidth: .infinity, alignment: .leading)\n", "")),
+    ("disclaimer", "host", _sub("                cayAIEntries(for: score)\n", "")),
+    # the summary moved BELOW the Data Disclaimer
+    ("disclaimer", "host", lambda src: _sub(
+        "                    .frame(maxWidth: .infinity, alignment: .leading)\n            }\n"
+        "            .padding(.horizontal, AppSpacing.lg)\n",
+        "                    .frame(maxWidth: .infinity, alignment: .leading)\n"
+        "                cayAIEntries(for: score)\n            }\n"
+        "            .padding(.horizontal, AppSpacing.lg)\n")(
+            _sub("                cayAIEntries(for: score)\n\n", "")(src))),
+    ("disclaimer", "host", _sub('+ "not personalized investment advice or a recommendation to buy or sell. "',
+                                '+ "a measure of your holdings. "')),
+    ("disclaimer", "host", _sub("PortfolioDigestSection(portfolioId: digestId, refreshToken: digestRefreshToken)",
+                                "EmptyView()")),
+    ("ailine", "models", _sub('"AI-written parts may contain errors."', '"AI content may differ."')),
+    ("ailine", "models", _sub("!headline.isEmpty || visibleSections.contains { $0.shownAILabel != nil }",
+                              "!headline.isEmpty")),
+    ("ailine", "models", _sub("!headline.isEmpty || visibleSections.contains { $0.shownAILabel != nil }",
+                              "!headline.isEmpty || visibleSections.contains { $0.aiLabel != nil }")),
+    ("ailine", "content", _sub("        .preference(key: PortfolioDigestAIShownKey.self, value: digest.showsAIWriting)\n", "")),
+    ("ailine", "content", _sub("value: digest.showsAIWriting)", "value: true)")),
+    ("ailine", "content", _sub("static let defaultValue: Bool = false", "static let defaultValue: Bool = true")),
+    ("ailine", "content", _sub("value = value || nextValue()", "value = nextValue()")),
+    ("ailine", "host", _sub("            .onPreferenceChange(PortfolioDigestAIShownKey.self) { aiSummaryShown = $0 }\n", "")),
+    ("ailine", "host", _sub("@State private var aiSummaryShown: Bool = false", "@State private var aiSummaryShown: Bool = true")),
+    ("ailine", "host", _sub("guard aiSummaryShown else { return base }", "guard true else { return base }")),
+    ("ailine", "host", _sub('return base + " " + PortfolioDigestCopy.aiMayContainErrors', "return base")),
+    ("disclaimer", "host", _sub("dataDisclaimerText(aiSummaryShown: aiSummaryShown))", "dataDisclaimerText(aiSummaryShown: true))")),
     ("endpoint", "endpoint", _sub("             .generatePortfolioDigest:\n            return .POST",
                                   "             .claimGuestData:\n            return .POST")),
     ("endpoint", "endpoint", _resub(r"case \.generatePortfolioDigest:(\s*)return 75", r"case .generatePortfolioDigest:\1return 45")),
@@ -827,14 +1309,21 @@ _MUTATIONS = [
     ("gate", "vm", _resub(r"(private func admit\(.*?)guard portfolioId == portfolioStore\.activePortfolioId else \{.*?return false\n        \}",
                           r"\1")),
     ("gate", "vm", _sub("guard isShowing(portfolioId) else { return .loading(showsCard: featureKnownLive) }", "")),
-    ("gate", "vm", _sub("        response = nil\n        phase = .idle\n        pollsUsed = 0", "        phase = .idle\n        pollsUsed = 0")),
+    ("gate", "vm", _sub("        response = nil\n        lastShownSummary = nil\n        phase = .idle\n        pollsUsed = 0",
+                        "        lastShownSummary = nil\n        phase = .idle\n        pollsUsed = 0")),
     ("gate", "vm", _sub("            guard admit(token: token, portfolioId: portfolioId, answer: answer) else { return }\n", "")),
     ("gate", "vm", _sub("        vm.pinnedForPreview = true\n", "")),
     ("gate", "vm", _sub("if pinnedForPreview { return true }", "if pinnedForPreview || targetPortfolioId != nil { return true }\n        pinnedForPreview = true")),
-    ("reads", "vm", _sub("        await fetch()\n    }", "        startGenerate()\n    }")),
+    ("reads", "vm", _sub("        await fetch()\n        autoWriteIfDue(portfolioId: portfolioId)\n    }",
+                         "        await fetch()\n        startGenerate(userInitiated: false)\n    }")),
+    ("reads", "vm", _resub(r"(func retryTapped\(\) \{.*?)await self\?\.fetch\(\)",
+                           r"\1await self?.fetch()\n            self?.autoWriteIfDue(portfolioId: id)")),
+    ("reads", "vm", _sub("    func allowCayAITapped() {\n        guard canStartGenerate else { return }\n",
+                         "    func allowCayAITapped() {\n        guard canStartGenerate else { return }\n        startGenerate(userInitiated: true)\n")),
     ("reads", "vm", _sub("endpoint: .getPortfolioDigest(id: portfolioId)", "endpoint: .generatePortfolioDigest(id: portfolioId)")),
     ("reads", "section", _sub("var body: some View {", "var body: some View {\n        let _: APIEndpoint = .generatePortfolioDigest(id: portfolioId)")),
     ("report", "vm", _sub("            AppActions.shared.reportMutationFailure(\n", "            AppActions.shared.reportMutationFailureLater(\n")),
+    ("report", "vm", _sub("            if userInitiated {\n                AppActions", "            if true {\n                AppActions")),
     ("colour", "content", _sub("let sign: Int = row.renderedSign", "let sign: Int = row.value.hasPrefix(\"-\") ? -1 : 1")),
     ("colour", "content", _sub(".foregroundColor(AppColors.textPrimary)\n                    .fixedSize(horizontal: false, vertical: true)\n                if let detail",
                                ".foregroundColor(AppColors.gain)\n                    .fixedSize(horizontal: false, vertical: true)\n                if let detail")),
@@ -845,10 +1334,92 @@ _MUTATIONS = [
     ("colour", "models", _sub("trend = DigestDecoding.text(c, .trend)", "trend = DigestDecoding.text(c, .detail)")),
     ("silent", "vm", _sub("let answer = try await apiClient.request(\n                endpoint: .getPortfolioDigest",
                           "let answer = try? await apiClient.request(\n                endpoint: .getPortfolioDigest")),
-    ("copy", "models", _sub('static let notGenerated = "No summary for this week yet."',
-                            'static let notGenerated = "You should generate a summary to rebalance."')),
-    ("copy", "models", _sub('static let regenerate = "Generate new summary"', 'static let regenerate = "Consider a new summary"')),
-    ("message", "section", _sub("noticeText(PortfolioDigestCopy.capped)", "noticeText(viewModel.response?.message ?? \"\")")),
+    ("copy", "models", _sub('static let notGenerated = "Your weekly summary arrives Saturday morning."',
+                            'static let notGenerated = "You should rebalance before Saturday."')),
+    ("copy", "models", _sub('static let staleHoldingsChanged = "Written before your latest holdings change."',
+                            'static let staleHoldingsChanged = "Consider a new summary after your holdings change."')),
+    ("message", "section", _sub("noticeText(PortfolioDigestCopy.notGenerated)", "noticeText(viewModel.response?.message ?? \"\")")),
+    # No button (owner 2026-12-13).
+    ("button", "section", _sub("            card { noticeText(PortfolioDigestCopy.notGenerated) }",
+                               "            card { primaryButton(\"Write it now\") { viewModel.retryTapped() } }")),
+    ("button", "section", _sub("            PortfolioDigestContentView(digest: digest)\n        }\n    }",
+                               "            primaryButton(\"New\") { viewModel.generateTapped() }\n            PortfolioDigestContentView(digest: digest)\n        }\n    }")),
+    ("button", "models", _sub('    static let notEnoughData', '    static let capped = "This week\'s summary limit is reached."\n    static let notEnoughData')),
+    ("button", "models", _sub('static let notGenerated = "Your weekly summary arrives Saturday morning."',
+                              'static let notGenerated = "No summary for this week yet."')),
+    ("button", "models", _sub("    case outdated(PortfolioDigestBodyDTO, PortfolioDigestStaleReason?)\n",
+                              "    case outdated(PortfolioDigestBodyDTO, PortfolioDigestStaleReason?)\n    case capped\n")),
+    ("button", "vm", _resub(r"case \.degraded:(\s*)return \.notGenerated", r"case .degraded:\1return .unavailable")),
+    ("button", "models", _sub("case .formatChanged: return nil", 'case .formatChanged: return "Written in an earlier format."')),
+    # A refusal must never replace a summary on screen.
+    ("kept", "vm", _sub("        if Self.keepsShownSummary(shown: lastShownSummary, answer: answer) {",
+                        "        if false && Self.keepsShownSummary(shown: lastShownSummary, answer: answer) {")),
+    # Finding 1: compared against `response`, which the first write's `generating` replaces.
+    ("kept", "vm", _sub("Self.keepsShownSummary(shown: lastShownSummary, answer: answer)",
+                        "Self.keepsShownSummary(shown: response, answer: answer)")),
+    ("kept", "vm", _sub("            response = lastShownSummary\n", "")),
+    ("kept", "vm", _sub("            response = lastShownSummary\n", "            response = answer\n")),
+    ("kept", "vm", _sub("guard let shown, drawsSummary(shown) else { return false }",
+                        "guard let shown else { return false }")),
+    ("kept", "vm", _sub("case .capped, .degraded, .unavailable: return true", "case .degraded, .unavailable: return true")),
+    ("kept", "vm", _sub("            pollsUsed = 0\n            phase = .settled\n            return\n",
+                        "            pollsUsed = 0\n            phase = .settled\n")),
+    ("kept", "vm", _sub("response.status == .ready || response.status == .outdated", "response.status == .ready")),
+    ("kept", "vm", _sub("&& response.digest?.hasContent == true", "")),
+    # Finding 1: the kept summary is the CURRENT portfolio's, and outlives only `generating`.
+    ("keptsum", "vm", _resub(r"\} else if answer\.status != \.generating \{", "} else {")),
+    ("keptsum", "vm", _resub(r"if Self\.drawsSummary\(answer\) \{(\s*)lastShownSummary = answer",
+                             r"if answer.status != .disabled {\1lastShownSummary = answer")),
+    ("keptsum", "vm", _sub("        response = answer\n", "        response = answer\n        lastShownSummary = answer\n")),
+    ("keptsum", "vm", _resub(r"(private func reset\(.*?)        lastShownSummary = nil\n", r"\1")),
+    ("keptsum", "vm", _resub(r"(private func admit\(.*?)            lastShownSummary = nil\n", r"\1")),
+    ("keptsum", "vm", _resub(r"(func load\(portfolioId: String\) async \{.*?)            lastShownSummary = nil\n", r"\1")),
+    ("keptsum", "vm", _sub("            if let kept = keptSummaryDisplay() { return (kept, lastShownSummary) }\n", "")),
+    ("keptsum", "vm", _sub("        case .unavailable, .stillWorking:", "        case .unavailable:")),
+    ("keptsum", "vm", _resub(r"case \.ready, \.outdated: return kept(\s*)default: return nil",
+                             r"default: return kept")),
+    ("keptsum", "vm", _sub("        guard isShowing(portfolioId) else { return .loading(showsCard: featureKnownLive) }\n",
+                           "        if let kept = keptSummaryDisplay() { return kept }\n"
+                           "        guard isShowing(portfolioId) else { return .loading(showsCard: featureKnownLive) }\n")),
+    ("keptsum", "vm", _sub("    func stop() {\n        cancelPoll()\n",
+                           "    func stop() {\n        cancelPoll()\n        lastShownSummary = response\n")),
+    ("keptsum", "vm", _sub("            pollsUsed = 0\n            phase = .settled\n            return\n",
+                           "            pollsUsed = 0\n            phase = .settled\n            response = nil\n            return\n")),
+    # The first write: gated, once per portfolio-week per run.
+    ("first", "vm", _sub("        autoWriteIfDue(portfolioId: portfolioId)\n", "")),
+    # Finding 2: a capped portfolio (past the account's weekly number EVERY week) is promised nothing.
+    ("capped", "vm", _resub(r"case \.capped:(\s*)return \.noSummaryThisWeek", r"case .capped:\1return .notGenerated")),
+    ("capped", "vm", _resub(r"case \.notEnoughData:(\s*)return \.notEnoughData", r"case .notEnoughData:\1return .noSummaryThisWeek")),
+    ("capped", "models", _sub('static let noSummaryThisWeek = "No summary for this portfolio this week."',
+                              'static let noSummaryThisWeek = "Your summary limit is reached for this week."')),
+    ("capped", "models", _sub('static let noSummaryThisWeek = "No summary for this portfolio this week."',
+                              'static let noSummaryThisWeek = "No summary for this portfolio until Saturday."')),
+    ("capped", "models", _sub("    case noSummaryThisWeek\n", "")),
+    ("capped", "section", _sub("card { noticeText(PortfolioDigestCopy.noSummaryThisWeek) }",
+                               "card { noticeText(PortfolioDigestCopy.notGenerated) }")),
+    ("capped", "section", _sub("card { noticeText(PortfolioDigestCopy.noSummaryThisWeek) }",
+                               "card { retryNotice(PortfolioDigestCopy.noSummaryThisWeek, title: PortfolioDigestCopy.retry) }")),
+    # Finding 3: the AI line must leave with the branch that wrote it — never on a tab switch.
+    ("aireset", "host", _resub(r"\.onChange\(of: showsScoredBranch\) \{ _, visible in\s*if !visible \{ aiSummaryShown = false \}\s*\}\n",
+                               "")),
+    ("aireset", "host", _resub(r"\.onChange\(of: showsScoredBranch\) \{ _, visible in\s*if !visible \{ aiSummaryShown = false \}\s*\}",
+                               ".onDisappear { aiSummaryShown = false }")),
+    ("aireset", "host", _sub("isEnabled && !isGated && score != nil", "isEnabled && score != nil")),
+    ("aireset", "host", _sub("if !visible { aiSummaryShown = false }", "if visible { aiSummaryShown = false }")),
+    ("aireset", "host", _sub("            .onPreferenceChange(PortfolioDigestAIShownKey.self) { aiSummaryShown = $0 }\n",
+                             "            .onPreferenceChange(PortfolioDigestAIShownKey.self) { aiSummaryShown = $0 }\n"
+                             "            .onChange(of: showsScoredBranch) { _, visible in if !visible { aiSummaryShown = false } }\n")),
+    ("first", "vm", _sub("              consentStore.hasConsented else { return }\n        let key",
+                         "              true else { return }\n        let key")),
+    ("first", "vm", _sub("        guard !Self.autoWritesTried.contains(key) else { return }\n", "")),
+    ("first", "vm", _sub("case .outdated: return response.staleReason == .newWeek", "case .outdated: return true")),
+    ("first", "vm", _resub(r"(static func wantsFirstWrite\(.*?)default: return false", r"\1default: return true")),
+    ("first", "vm", _sub("phase == .settled, let response", "let response")),
+    ("first", "vm", _resub(r"(private func startGenerate\(userInitiated: Bool\) \{.*?)        Self\.autoWritesTried\.insert\([^\n]*\n", r"\1")),
+    ("first", "vm", _sub("let sinceSaturday: Int = weekday % 7", "let sinceSaturday: Int = weekday - 1")),
+    ("first", "vm", _sub("        PortfolioDigestScheduleSync.shared.permissionGranted()\n", "")),
+    ("first", "vm", _sub("return hasCurrentConsent ? .notGenerated : .consentRequired(canGrantHere: true)\n        case .generating",
+                         "return .notGenerated\n        case .generating")),
     ("disabled", "vm", _sub("case .disabled:\n            return .hidden", "case .disabled:\n            return .unavailable")),
     ("disabled", "section", _sub("case .hidden:\n            EmptyView()", "case .hidden:\n            card { EmptyView() }")),
     ("disabled", "vm", _sub("return featureKnownLive ? .unavailable : .loading(showsCard: false)\n        case .settled",
@@ -869,7 +1440,7 @@ _MUTATIONS = [
     ("resting", "vm", _sub("? .pollExhausted : .settled", "? .settled : .settled")),
     ("resting", "vm", _sub("phase = response == nil ? .failed : restingPhase",
                            "phase = response == nil ? .failed : .settled")),
-    ("resting", "vm", _resub(r"(private func generate\(portfolioId: String\).*?)phase = restingPhase",
+    ("resting", "vm", _resub(r"(private func generate\(portfolioId: String, userInitiated: Bool\).*?)phase = restingPhase",
                              r"\1phase = response == nil ? .idle : .settled")),
     ("resting", "vm", _sub("if phase == .polling { phase = restingPhase }",
                            "if phase == .polling { phase = response == nil ? .idle : .settled }")),
@@ -881,8 +1452,8 @@ _MUTATIONS = [
     ("unknown", "models", _sub("var statusIsUnrecognised: Bool { Self.isUnrecognised(rawStatus) }", "var statusIsUnrecognised: Bool { Self.isUnrecognised(status.rawValue) }")),
     # Review b2 #9: a pull-to-refresh must re-read the summary (a hidden failed card comes back).
     ("refresh", "vm", _sub("|\\(isSignedIn)|\\(refreshToken)\"", "|\\(isSignedIn)\"")),
-    ("refresh", "vm", _sub("pollsUsed = 0\n        await fetch()\n    }",
-                           "pollsUsed = 0\n        if phase == .failed { return }\n        await fetch()\n    }")),
+    ("refresh", "vm", _sub("pollsUsed = 0\n        await fetch()\n",
+                           "pollsUsed = 0\n        if phase == .failed { return }\n        await fetch()\n")),
     ("refresh", "section", _sub("        self.refreshToken = refreshToken\n", "        self.refreshToken = 0\n")),
     ("refresh", "section", _sub("            refreshToken: refreshToken\n", "            refreshToken: 0\n")),
     ("refresh", "host", _sub("PortfolioDigestSection(portfolioId: digestId, refreshToken: digestRefreshToken)",

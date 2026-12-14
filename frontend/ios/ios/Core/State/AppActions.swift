@@ -67,6 +67,25 @@ final class AppActions {
     /// that is `isSignedIn`, which is false while restoring.
     var currentAccountId: String? { appState?.user.profile?.id }
 
+    /// WHOSE stored credential is reconnecting: the launch read's account (the token's `sub`,
+    /// `AppState.launchCredentialSubject`), and ONLY while `isRestoringSession` — nil otherwise.
+    ///
+    /// On a cold launch `currentAccountId` is nil until `/users/me` answers, and the restore
+    /// backoff can keep it nil for minutes. A per-account choice made in that window (the
+    /// Portfolio Insights switch, the Saturday summary's OFF) is recorded for this account
+    /// rather than dropped. Ask `currentAccountId` FIRST. Never to decide whether a write may
+    /// proceed (that is `isSignedIn`); it authenticates nothing (auth.md §8).
+    var restoringAccountId: String? {
+        guard isRestoringSession else { return nil }
+        return appState?.launchCredentialSubject
+    }
+
+    /// The account whose credential this launch found (`AppState.launchCredentialSubject`), at
+    /// any auth status, until that session ends or another sign-in replaces it. Only for
+    /// deciding which account owned a device-wide setting from before per-account settings
+    /// (`TrackingViewModel.isInsightsEnabledStored`). Authenticates nothing (auth.md §8).
+    var launchAccountId: String? { appState?.launchCredentialSubject }
+
     /// The plan a plan-shaped answer is fetched under, for stamping it in the on-device ticker
     /// snapshot (`TickerDetailSnapshotStore`): the hydrated profile's tier, or nil while no
     /// profile is loaded — `user.tier` sits on its `.free` default until then, and a guess

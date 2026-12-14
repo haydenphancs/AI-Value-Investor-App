@@ -1,8 +1,8 @@
-"""The iOS weekly-digest decoder replays 14 server answers, EXECUTED (2026-12-10; two-part 2026-12-12).
+"""The iOS weekly-digest decoder replays 18 server answers, EXECUTED (2026-12-10; two-part 2026-12-12).
 
 The digest card (`frontend/ios/ios/Models/PortfolioDigestModels.swift`) must never fail a decode
 on a malformed or newer answer: a failed decode is a blank card with no log. This file pipes the
-WHOLE models file, plus the ViewModel's pure `static func display(for:appConsentVersion:)` cut
+WHOLE models file, plus the ViewModel's pure `static func display(for:appConsentVersion:hasCurrentConsent:)` cut
 out of `PortfolioDigestViewModel.swift`, into `xcrun swift -` with a harness that decodes every
 vector in `tests/data/portfolio_digest_decode_vectors_v1.json` and prints one JSON line per case:
 the decoded status, the card state, the visible sections, every mover row's `changePct` and
@@ -45,7 +45,12 @@ _VECTORS = Path(__file__).resolve().parent / "data/portfolio_digest_decode_vecto
 _DISPLAY_OPENER = "static func display(for response: PortfolioDigestResponseDTO,"
 
 # name → what the decoded answer must say. `rows` = (ticker, changePct, renderedSign) of the
-# FIRST visible section's drawn rows; `display` uses appConsentVersion 4 unless noted.
+# FIRST visible section's drawn rows. `display` = this build (consent v5) with the consent given;
+# `display_no_consent` = this build before the user gave v5; `display_v3` = a build whose consent
+# text (v3) is older than the server asks. Saturday schedule (2026-12-13): there is no button, so
+# a degraded answer reads as "arrives Saturday", never "limit reached"; a capped one reads as the
+# neutral "No summary for this portfolio this week." (`noSummaryThisWeek`) — a portfolio past the
+# Saturday job's per-account number is capped every week, so it is promised nothing.
 _WANT: Dict[str, Dict[str, Any]] = {
     "ready_full": {
         "status": "ready", "display": "ready", "visible": ["movers", "snapshots"],
@@ -92,6 +97,14 @@ _WANT: Dict[str, Dict[str, Any]] = {
         "display_v3": "consentRequired(canGrantHere: false)", "min_consent_version": 4,
     },
     "outdated_unknown_reason": {"status": "outdated", "display": "outdated", "stale_reason": None},
+    "none": {"status": "none", "display": "notGenerated",
+             "display_no_consent": "consentRequired(canGrantHere: true)", "digest": False},
+    "capped": {"status": "capped", "display": "noSummaryThisWeek", "display_no_consent": "noSummaryThisWeek"},
+    "degraded": {"status": "degraded", "display": "notGenerated", "display_no_consent": "notGenerated"},
+    # Last week's summary: shown as is with the consent; without v5, the card asks for it first
+    # (the app then writes this week's on the user's Allow).
+    "outdated_new_week": {"status": "outdated", "display": "outdated", "stale_reason": "new_week",
+                          "display_no_consent": "consentRequired(canGrantHere: true)"},
 }
 
 
@@ -128,10 +141,9 @@ func caseName(_ d: PortfolioDigestDisplay) -> String {
     case .locked: return "locked"
     case .consentRequired(let g): return "consentRequired(canGrantHere: \(g))"
     case .notGenerated: return "notGenerated"
+    case .noSummaryThisWeek: return "noSummaryThisWeek"
     case .ready: return "ready"
     case .outdated: return "outdated"
-    case .degraded: return "degraded"
-    case .capped: return "capped"
     case .notEnoughData: return "notEnoughData"
     case .unavailable: return "unavailable"
     }
@@ -152,8 +164,12 @@ for c in cases {
         out["decoded"] = true
         out["status"] = r.status.rawValue
         out["raw_status"] = opt(r.rawStatus)
-        out["display"] = caseName(PortfolioDigestViewModel.display(for: r, appConsentVersion: 4))
-        out["display_v3"] = caseName(PortfolioDigestViewModel.display(for: r, appConsentVersion: 3))
+        out["display"] = caseName(PortfolioDigestViewModel.display(for: r, appConsentVersion: 5,
+                                                                   hasCurrentConsent: true))
+        out["display_no_consent"] = caseName(PortfolioDigestViewModel.display(for: r, appConsentVersion: 5,
+                                                                              hasCurrentConsent: false))
+        out["display_v3"] = caseName(PortfolioDigestViewModel.display(for: r, appConsentVersion: 3,
+                                                                      hasCurrentConsent: false))
         out["digest"] = r.digest != nil
         out["stale_reason"] = opt(r.staleReason?.rawValue)
         out["min_consent_version"] = opt(r.minConsentVersion)
@@ -232,7 +248,7 @@ def _problems(got: Dict[str, Dict[str, Any]]) -> List[str]:
 
 def test_every_vector_has_a_structured_expectation():
     names = [v["name"] for v in _vectors()]
-    assert len(names) == len(set(names)) == 14
+    assert len(names) == len(set(names)) == 18
     assert set(names) == set(_WANT), sorted(set(names) ^ set(_WANT))
 
 

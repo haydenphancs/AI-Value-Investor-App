@@ -9,9 +9,14 @@
 //    * GET  `.getPortfolioDigest`      — on appear, on a portfolio switch, on a holdings edit,
 //                                        on a plan / sign-in change, on pull-to-refresh, on
 //                                        Retry. It only READS.
-//    * POST `.generatePortfolioDigest` — ONLY from the user's tap (Generate / Generate new
-//                                        summary / Try again / Allow Cay AI), never from a
-//                                        load path.
+//    * POST `.generatePortfolioDigest` — the summary is written by the server every Saturday
+//                                        morning (owner 2026-12-13: "Saturday morning, no
+//                                        button"), so the card has no Generate button. The app
+//                                        writes only the FIRST one ("Write their first one right
+//                                        away"): `autoWriteIfDue` after a read that found no
+//                                        summary for this week, once per portfolio-week per app
+//                                        run, with the current Cay AI permission — and right
+//                                        after the user taps Allow Cay AI on the card.
 //
 //  ISOLATION (the owner's first concern): everything here is about ONE portfolio, the active
 //  one. An answer lands only when it is the newest request's (`requestToken`), for the
@@ -21,9 +26,16 @@
 //  for a portfolio id it was not loaded for (`display(for:)`), so one portfolio's summary is
 //  never painted under another's name — the same gate as `TrackingViewModel`'s insights path.
 //
-//  Consent: `APIClient` already sends `X-AI-Consent-Version` on every request. A tap with no
-//  current consent opens `AIDataConsentView` first; a `consent_required` answer offers
-//  "Allow Cay AI", which opens the same cover and then writes the summary.
+//  Consent: `APIClient` already sends `X-AI-Consent-Version` on every request. With no current
+//  consent (v5) nothing is written: a week with no summary, and a `consent_required` answer,
+//  offer "Allow Cay AI", which opens `AIDataConsentView` and then writes the summary.
+//
+//  A shown summary is never replaced by a refusal: a `capped`, `degraded` or `unavailable`
+//  answer keeps it on screen (`keepsShownSummary`) — the "limit is reached" card that replaced
+//  the owner's summary on 2026-12-13 cannot come back. "Shown" is `lastShownSummary`, the last
+//  summary drawn for THIS portfolio, which a `generating` answer does not overwrite: the
+//  automatic first write answers `generating` over last week's summary, and a follow-up read
+//  answering `unavailable` (or polls that run out) brings that summary back, never an error card.
 //
 
 import Foundation
@@ -56,6 +68,13 @@ final class PortfolioDigestViewModel: ObservableObject {
     /// The target portfolio's last answer (nil until one lands for it).
     @Published private(set) var response: PortfolioDigestResponseDTO?
     @Published private(set) var phase: Phase = .idle
+    /// The last answer that drew a summary (`drawsSummary`: ready / outdated with content) for
+    /// the portfolio this card shows. A `generating` answer leaves it as it is (the summary it
+    /// replaced comes back if the write ends in a refusal, a failed read or run-out polls); any
+    /// other answer that replaces it clears it, and so does every path that clears `response`
+    /// (a portfolio switch, a dropped answer), so one portfolio's summary is never kept for
+    /// another. Written only alongside `response`, which publishes the change.
+    private var lastShownSummary: PortfolioDigestResponseDTO?
     /// The AI-consent cover (`AIDataConsentView`). Settable: the section's presentation reset
     /// takes it down.
     @Published var isConsentPresented = false
@@ -68,8 +87,16 @@ final class PortfolioDigestViewModel: ObservableObject {
     private(set) var targetPortfolioId: String?
     private var targetSignature: String?
     private var requestToken = 0
-    /// A Generate tap waiting on the consent cover.
+    /// An Allow Cay AI tap waiting on the consent cover: the summary is written once it is allowed.
     private var pendingGenerate = false
+    /// The portfolio-weeks this app run already tried to write automatically
+    /// (`autoWriteKey`). Static: the card's model is rebuilt on every remount, the app run is not.
+    private static var autoWritesTried = Set<String>()
+    /// The portfolio-weeks a write answered `capped` in this app run (`autoWriteKey`), recorded
+    /// in `generate` before the isolation gate. Only the POST answers `capped`; a later read of
+    /// the same week answers `none`, and the card must not promise that portfolio a Saturday
+    /// summary again (2026-12-14 review).
+    private static var cappedWeeks = Set<String>()
     /// A read the load key asked for while this card's POST was on the wire (`load` skips it
     /// then). It runs once the POST's answer has landed, so a holdings write the server
     /// confirmed meanwhile is still read (`runDeferredRead`). Any read clears it.
@@ -101,6 +128,10 @@ final class PortfolioDigestViewModel: ObservableObject {
         self.portfolioStore.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        // The card's state reads the permission (`display(for:)`): re-render when it changes.
+        self.consentStore.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
     }
 
     // MARK: - What the card shows
@@ -114,8 +145,36 @@ final class PortfolioDigestViewModel: ObservableObject {
 
     /// The card's state for `portfolioId`. Before this model was loaded for it (the frame
     /// between a switch and the next read), it is a placeholder, never the previous one's.
+    /// Where the card would say "couldn't be loaded" or "still being written", a summary this
+    /// portfolio already showed (`lastShownSummary`) is drawn instead (`keptSummaryDisplay`).
     func display(for portfolioId: String) -> PortfolioDigestDisplay {
         guard isShowing(portfolioId) else { return .loading(showsCard: featureKnownLive) }
+        return onScreen().display
+    }
+
+    /// The card `display(for:)` draws and the answer it comes from: the kept summary where the
+    /// phase would say "couldn't be loaded" / "still being written", else the last admitted
+    /// answer. The week line reads the same answer, so a kept (earlier) summary never sits
+    /// under this week's date. Called only behind the `isShowing` gate.
+    private func onScreen() -> (display: PortfolioDigestDisplay, answer: PortfolioDigestResponseDTO?) {
+        let state: PortfolioDigestDisplay = phaseDisplay()
+        switch state {
+        case .unavailable, .stillWorking:
+            if let kept = keptSummaryDisplay() { return (kept, lastShownSummary) }
+            return (state, response)
+        case .working:
+            // The spinner for a write has a week line only when the answer on hand is that
+            // write's own (`generating`, this week); before it lands `response` is still the
+            // earlier week's answer the write was started from.
+            return (state, response?.status == .generating ? response : nil)
+        default:
+            return (state, response)
+        }
+    }
+
+    /// The card's state from the phase and the last admitted answer alone (`display(for:)`
+    /// applies the kept summary over it). Called only behind `display(for:)`'s gate.
+    private func phaseDisplay() -> PortfolioDigestDisplay {
         switch phase {
         case .idle, .loading:
             return .loading(showsCard: featureKnownLive)
@@ -132,13 +191,42 @@ final class PortfolioDigestViewModel: ObservableObject {
             // No follow-up read is scheduled in this phase, so a `generating` answer offers
             // "Check again" — never a spinner that nothing will end.
             if response.status == .generating { return .stillWorking }
-            return Self.display(for: response, appConsentVersion: AIConsentStore.currentVersion)
+            let drawn: PortfolioDigestDisplay = Self.display(
+                for: response, appConsentVersion: AIConsentStore.currentVersion,
+                hasCurrentConsent: consentStore.hasConsented
+            )
+            // A week a write was refused for (`capped`) reads back as `none`: still no promise.
+            if case .notGenerated = drawn, isCappedThisWeek() { return .noSummaryThisWeek }
+            return drawn
+        }
+    }
+
+    /// This card's portfolio-week answered `capped` earlier in this app run (`cappedWeeks`).
+    private func isCappedThisWeek() -> Bool {
+        guard let portfolioId = targetPortfolioId else { return false }
+        return Self.cappedWeeks.contains(Self.autoWriteKey(portfolioId: portfolioId, now: Date()))
+    }
+
+    /// `lastShownSummary` as the card drew it (`.ready` / `.outdated`), or nil when this
+    /// portfolio has no summary to keep (or the current permission would not draw it).
+    private func keptSummaryDisplay() -> PortfolioDigestDisplay? {
+        guard let lastShownSummary else { return nil }
+        let kept: PortfolioDigestDisplay = Self.display(
+            for: lastShownSummary, appConsentVersion: AIConsentStore.currentVersion,
+            hasCurrentConsent: consentStore.hasConsented
+        )
+        switch kept {
+        case .ready, .outdated: return kept
+        default: return nil
         }
     }
 
     /// One answer → one card state. Pure, so the mapping is pinned without a network.
+    /// `hasCurrentConsent` false: a week with no summary of its own offers "Allow Cay AI" (the
+    /// app writes nothing without it, and neither does the Saturday job).
     static func display(for response: PortfolioDigestResponseDTO,
-                        appConsentVersion: Int) -> PortfolioDigestDisplay {
+                        appConsentVersion: Int,
+                        hasCurrentConsent: Bool) -> PortfolioDigestDisplay {
         // A newer server's status this build cannot draw: nothing, never a Retry loop.
         if response.statusIsUnrecognised { return .hidden }
         switch response.status {
@@ -148,16 +236,25 @@ final class PortfolioDigestViewModel: ObservableObject {
             guard let body = response.digest, body.hasContent else { return .unavailable }
             return .ready(body)
         case .outdated:
-            guard let body = response.digest, body.hasContent else { return .notGenerated }
+            let earlierWeek: Bool = response.staleReason == .newWeek
+            guard let body = response.digest, body.hasContent else {
+                return hasCurrentConsent ? .notGenerated : .consentRequired(canGrantHere: true)
+            }
+            if earlierWeek && !hasCurrentConsent { return .consentRequired(canGrantHere: true) }
             return .outdated(body, response.staleReason)
         case .notGenerated:
-            return .notGenerated
+            return hasCurrentConsent ? .notGenerated : .consentRequired(canGrantHere: true)
         case .generating:
             return .working
         case .degraded:
-            return .degraded
+            // A write that failed: no button (owner 2026-12-13), the next summary is
+            // Saturday's. A summary already on screen never gets here (`keepsShownSummary`).
+            return .notGenerated
         case .capped:
-            return .capped
+            // The account's weekly limit. The Saturday job writes at most a set number of
+            // portfolios an account-week, so a portfolio past it is capped EVERY week: a line
+            // that promises nothing (never "Saturday", never "limit reached" — owner 2026-12-13).
+            return .noSummaryThisWeek
         case .notEnoughData:
             return .notEnoughData
         case .locked:
@@ -175,7 +272,7 @@ final class PortfolioDigestViewModel: ObservableObject {
     /// The week line under the title, only for the portfolio this model holds.
     func weekLine(for portfolioId: String) -> String? {
         guard isShowing(portfolioId) else { return nil }
-        return PortfolioDigestCopy.weekLine(response?.week)
+        return PortfolioDigestCopy.weekLine(onScreen().answer?.week)
     }
 
     /// The section's `.task(id:)` key: a change in any part re-reads. The active portfolio and
@@ -230,6 +327,7 @@ final class PortfolioDigestViewModel: ObservableObject {
             // Not the active portfolio (the list is still landing, or it just switched): send
             // nothing. The key changes again when it becomes active.
             response = nil
+            lastShownSummary = nil
             phase = .idle
             return
         }
@@ -238,6 +336,7 @@ final class PortfolioDigestViewModel: ObservableObject {
         cancelPoll()
         pollsUsed = 0
         await fetch()
+        autoWriteIfDue(portfolioId: portfolioId)
     }
 
     /// Retry / Check again: re-read this portfolio's summary. Never generates.
@@ -304,17 +403,63 @@ final class PortfolioDigestViewModel: ObservableObject {
         return response.status == .generating ? .pollExhausted : .settled
     }
 
-    // MARK: - Generating (explicit tap only)
+    // MARK: - Writing (the first one only; Saturday's are the server's)
 
-    /// Generate this week's summary / Generate new summary / Try again.
-    func generateTapped() {
-        guard canStartGenerate else { return }
-        guard consentStore.hasConsented else {
-            pendingGenerate = true
-            isConsentPresented = true
-            return
+    /// "Write their first one right away" (owner 2026-12-13): after a load's read, a week with no
+    /// summary of its own (`wantsFirstWrite`) is written once per portfolio-week per app run, and
+    /// only with the current Cay AI permission (otherwise the card offers Allow Cay AI). A pull
+    /// to refresh, a remount or a Retry never writes it twice; a failed or refused write waits for
+    /// Saturday's (or the next app run). A summary written before a holdings change is NOT
+    /// rewritten: next Saturday's uses the new holdings.
+    private func autoWriteIfDue(portfolioId: String) {
+        guard portfolioId == targetPortfolioId, portfolioId == portfolioStore.activePortfolioId,
+              phase == .settled, let response, Self.wantsFirstWrite(response),
+              consentStore.hasConsented else { return }
+        let key: String = Self.autoWriteKey(portfolioId: portfolioId, now: Date())
+        guard !Self.autoWritesTried.contains(key) else { return }
+        startGenerate(userInitiated: false)
+    }
+
+    /// No summary for this week: none at all, or only an earlier week's. Pure.
+    nonisolated static func wantsFirstWrite(_ response: PortfolioDigestResponseDTO) -> Bool {
+        switch response.status {
+        case .notGenerated: return true
+        case .outdated: return response.staleReason == .newWeek
+        default: return false
         }
-        startGenerate()
+    }
+
+    /// One key per portfolio per summary week. The week flips Saturday 00:00 New York time (the
+    /// server's `covered_week`), so the key is the date of the latest Saturday there. Pure.
+    nonisolated static func autoWriteKey(portfolioId: String, now: Date) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York") ?? TimeZone.current
+        let weekday: Int = calendar.component(.weekday, from: now)   // Sunday 1 … Saturday 7
+        let sinceSaturday: Int = weekday % 7                          // Saturday 0 … Friday 6
+        let dayStart: Date = calendar.startOfDay(for: now)
+        let saturday: Date = calendar.date(byAdding: .day, value: -sinceSaturday, to: dayStart) ?? dayStart
+        let parts = calendar.dateComponents([.year, .month, .day], from: saturday)
+        let stamp = String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+        return "\(portfolioId.lowercased())|\(stamp)"
+    }
+
+    /// A shown summary stays on screen when the next answer has nothing better: a refused
+    /// (`capped`), failed (`degraded`) or unreachable (`unavailable`) answer never replaces it.
+    /// `shown` is `lastShownSummary` (never `response`, which a `generating` answer replaces).
+    /// Pure.
+    nonisolated static func keepsShownSummary(shown: PortfolioDigestResponseDTO?,
+                                              answer: PortfolioDigestResponseDTO) -> Bool {
+        guard let shown, drawsSummary(shown) else { return false }
+        switch answer.status {
+        case .capped, .degraded, .unavailable: return true
+        default: return false
+        }
+    }
+
+    /// An answer that draws a summary: `ready` or `outdated`, with content. Pure.
+    nonisolated static func drawsSummary(_ response: PortfolioDigestResponseDTO) -> Bool {
+        (response.status == .ready || response.status == .outdated)
+            && response.digest?.hasContent == true
     }
 
     /// "Allow Cay AI" on a `consent_required` card.
@@ -328,10 +473,12 @@ final class PortfolioDigestViewModel: ObservableObject {
     /// opened for.
     func consentAllowed() {
         consentStore.grant()
+        // Insights is on (this card shows only then): Saturday's summaries start for the account.
+        PortfolioDigestScheduleSync.shared.permissionGranted()
         isConsentPresented = false
         guard pendingGenerate else { return }
         pendingGenerate = false
-        startGenerate()
+        startGenerate(userInitiated: true)
     }
 
     /// `AIDataConsentView` → Not now, and the cover's dismissal by any other path (the
@@ -346,14 +493,17 @@ final class PortfolioDigestViewModel: ObservableObject {
         return phase != .generating && phase != .polling
     }
 
-    private func startGenerate() {
-        guard let portfolioId = targetPortfolioId else { return }
+    private func startGenerate(userInitiated: Bool) {
+        guard let portfolioId = targetPortfolioId, canStartGenerate else { return }
+        // Counted before the request goes out: whatever it answers, this app run does not
+        // write this portfolio-week again on its own.
+        Self.autoWritesTried.insert(Self.autoWriteKey(portfolioId: portfolioId, now: Date()))
         Task { [weak self] in
-            await self?.generate(portfolioId: portfolioId)
+            await self?.generate(portfolioId: portfolioId, userInitiated: userInitiated)
         }
     }
 
-    private func generate(portfolioId: String) async {
+    private func generate(portfolioId: String, userInitiated: Bool) async {
         guard portfolioId == targetPortfolioId, canStartGenerate else { return }
         cancelPoll()
         pollsUsed = 0
@@ -365,6 +515,12 @@ final class PortfolioDigestViewModel: ObservableObject {
                 endpoint: .generatePortfolioDigest(id: portfolioId),
                 responseType: PortfolioDigestResponseDTO.self
             )
+            // A refusal counts for this portfolio-week even when the card moved on meanwhile (a
+            // portfolio switch or holdings edit drops the answer below): this app run never
+            // POSTs that week again, so the record must not depend on the answer being drawn.
+            if answer.status == .capped {
+                Self.cappedWeeks.insert(Self.autoWriteKey(portfolioId: portfolioId, now: Date()))
+            }
             guard admit(token: token, portfolioId: portfolioId, answer: answer) else { return }
             apply(answer)
         } catch {
@@ -374,13 +530,16 @@ final class PortfolioDigestViewModel: ObservableObject {
                 phase = restingPhase
                 return
             }
-            Self.log.error("portfolio digest: generate failed portfolio=\(portfolioId, privacy: .public) — \(String(describing: type(of: error)), privacy: .public): \(String(describing: error), privacy: .public)")
+            Self.log.error("portfolio digest: generate failed portfolio=\(portfolioId, privacy: .public) userInitiated=\(userInitiated, privacy: .public) — \(String(describing: type(of: error)), privacy: .public): \(String(describing: error), privacy: .public)")
             phase = response == nil ? .failed : restingPhase
-            // A user-initiated action: never silent (auth.md §6).
-            AppActions.shared.reportMutationFailure(
-                error, action: "write this week's portfolio summary",
-                signInFeature: "get a weekly portfolio summary"
-            )
+            // After the user's Allow Cay AI tap: never silent (auth.md §6). The automatic first
+            // write is not the user's action: logged above, and the card keeps what it shows.
+            if userInitiated {
+                AppActions.shared.reportMutationFailure(
+                    error, action: "write this week's portfolio summary",
+                    signInFeature: "get a weekly portfolio summary"
+                )
+            }
         }
         await runDeferredRead(portfolioId: portfolioId)
     }
@@ -406,12 +565,14 @@ final class PortfolioDigestViewModel: ObservableObject {
         guard portfolioId == portfolioStore.activePortfolioId else {
             Self.log.info("portfolio digest: dropped an answer for portfolio=\(portfolioId, privacy: .public) — no longer the active portfolio")
             response = nil
+            lastShownSummary = nil
             phase = .idle
             return false
         }
         if let named = answer.portfolioId, named.lowercased() != portfolioId.lowercased() {
             Self.log.error("portfolio digest: answer names portfolio=\(named, privacy: .public) for a request about portfolio=\(portfolioId, privacy: .public) — dropped")
             response = nil
+            lastShownSummary = nil
             phase = .failed
             return false
         }
@@ -419,8 +580,24 @@ final class PortfolioDigestViewModel: ObservableObject {
     }
 
     private func apply(_ answer: PortfolioDigestResponseDTO) {
-        response = answer
         featureKnownLive = answer.status != .disabled
+        if Self.keepsShownSummary(shown: lastShownSummary, answer: answer) {
+            Self.log.info("portfolio digest: kept the shown summary over a \(answer.status.rawValue, privacy: .public) answer portfolio=\(self.targetPortfolioId ?? "-", privacy: .public)")
+            // The summary is the answer on screen again (a `generating` answer may have
+            // replaced it while the write ran); the refusal itself is never kept.
+            response = lastShownSummary
+            pollsUsed = 0
+            phase = .settled
+            return
+        }
+        response = answer
+        if Self.drawsSummary(answer) {
+            lastShownSummary = answer
+        } else if answer.status != .generating {
+            // What the card says now (locked, Allow Cay AI, no summary yet, …) replaces the
+            // summary: nothing is kept for it. A `generating` answer keeps it.
+            lastShownSummary = nil
+        }
         if answer.status == .generating {
             phase = .polling
             schedulePoll()
@@ -464,6 +641,7 @@ final class PortfolioDigestViewModel: ObservableObject {
         targetPortfolioId = portfolioId
         targetSignature = holdingsSignature
         response = nil
+        lastShownSummary = nil
         phase = .idle
         pollsUsed = 0
         pendingGenerate = false
@@ -495,6 +673,10 @@ final class PortfolioDigestViewModel: ObservableObject {
     }
     static var mockNotGenerated: PortfolioDigestViewModel {
         mock(PortfolioDigestResponseDTO(status: .notGenerated, portfolioId: "sample-portfolio",
+                                        week: PortfolioDigestResponseDTO.sampleWeek))
+    }
+    static var mockCapped: PortfolioDigestViewModel {
+        mock(PortfolioDigestResponseDTO(status: .capped, portfolioId: "sample-portfolio",
                                         week: PortfolioDigestResponseDTO.sampleWeek))
     }
 }

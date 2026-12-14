@@ -1,1247 +1,1412 @@
 [
- {
-  "name": "ready_full",
-  "json": {
-   "status": "ready",
-   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
-   "week": {
-    "label": "2026-W49",
-    "start_date": "2026-11-30",
-    "end_date": "2026-12-04",
-    "flips_at": "2026-12-12T05:00:00+00:00"
-   },
-   "digest": {
-    "headline": "",
-    "sections": [
-     {
-      "key": "movers",
-      "title": "Top Movers",
-      "status": "ok",
-      "text": "Chip stocks rose on data-center demand while the wider technology group was mixed.",
-      "rows": [
-       {
-        "label": "NVDA",
-        "value": "+6.3%",
-        "detail": "Rose as demand for data-center chips stayed strong.",
-        "ticker": "NVDA",
-        "change_pct": 6.3
-       },
-       {
-        "label": "MSFT",
-        "value": "0.0%",
-        "detail": null,
-        "ticker": "MSFT",
-        "change_pct": 0.04
-       },
-       {
-        "label": "AAPL",
-        "value": "-0.1%",
-        "detail": "Technology stocks also fell this week.",
-        "ticker": "AAPL",
-        "change_pct": -0.05
-       }
-      ],
-      "note": "Change from close to close.",
-      "ai_label": "Insight"
-     },
-     {
-      "key": "snapshots",
-      "title": "Snapshot ratings",
-      "status": "ok",
-      "text": "The Profitability rating moved up from Soft to Moderate.",
-      "rows": [
-       {
-        "label": "Profitability",
-        "value": "Soft → Moderate",
-        "detail": "Up",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "up"
-       },
-       {
-        "label": "Growth",
-        "value": "Solid → Soft",
-        "detail": "Down",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "DOWN"
-       },
-       {
-        "label": "Price",
-        "value": "Soft → Soft",
-        "detail": "No change",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "same"
-       },
-       {
-        "label": "Financial Health",
-        "value": "Solid",
-        "detail": "No earlier rating to compare",
-        "ticker": null,
-        "change_pct": null,
-        "trend": null
-       },
-       {
-        "label": "Insiders & Ownership",
-        "value": "Not known yet",
-        "detail": null,
-        "ticker": null,
-        "change_pct": null,
-        "trend": "sideways"
-       },
-       {
-        "label": "Extra",
-        "value": "Moderate",
-        "trend": 7
-       }
-      ],
-      "note": "Weighted by value.",
-      "ai_label": "Insight"
-     }
-    ],
-    "holdings_count": 6,
-    "generated_at": "2026-12-12T20:00:07+00:00",
-    "disclaimer": "Educational only, not a recommendation; may contain errors."
-   },
-   "stale_reason": null,
-   "message": null,
-   "required_tier": null,
-   "min_consent_version": null
+  {
+    "name": "ready_full",
+    "json": {
+      "status": "ready",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "",
+        "sections": [
+          {
+            "key": "movers",
+            "title": "Top Movers",
+            "status": "ok",
+            "text": "Chip stocks rose on data-center demand while the wider technology group was mixed.",
+            "rows": [
+              {
+                "label": "NVDA",
+                "value": "+6.3%",
+                "detail": "Rose as demand for data-center chips stayed strong.",
+                "ticker": "NVDA",
+                "change_pct": 6.3
+              },
+              {
+                "label": "MSFT",
+                "value": "0.0%",
+                "detail": null,
+                "ticker": "MSFT",
+                "change_pct": 0.04
+              },
+              {
+                "label": "AAPL",
+                "value": "-0.1%",
+                "detail": "Technology stocks also fell this week.",
+                "ticker": "AAPL",
+                "change_pct": -0.05
+              }
+            ],
+            "note": "Change from close to close.",
+            "ai_label": "Insight"
+          },
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "status": "ok",
+            "text": "The Profitability rating moved up from Soft to Moderate.",
+            "rows": [
+              {
+                "label": "Profitability",
+                "value": "Soft → Moderate",
+                "detail": "Up",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "up"
+              },
+              {
+                "label": "Growth",
+                "value": "Solid → Soft",
+                "detail": "Down",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "DOWN"
+              },
+              {
+                "label": "Price",
+                "value": "Soft → Soft",
+                "detail": "No change",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "same"
+              },
+              {
+                "label": "Financial Health",
+                "value": "Solid",
+                "detail": "No earlier rating to compare",
+                "ticker": null,
+                "change_pct": null,
+                "trend": null
+              },
+              {
+                "label": "Insiders & Ownership",
+                "value": "Not known yet",
+                "detail": null,
+                "ticker": null,
+                "change_pct": null,
+                "trend": "sideways"
+              },
+              {
+                "label": "Extra",
+                "value": "Moderate",
+                "trend": 7
+              }
+            ],
+            "note": "Weighted by value.",
+            "ai_label": "Insight"
+          }
+        ],
+        "holdings_count": 6,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": "Educational only, not a recommendation; may contain errors."
+      },
+      "stale_reason": null,
+      "message": null,
+      "required_tier": null,
+      "min_consent_version": null
+    },
+    "expect": "status=.ready, 2 visible sections, movers signs [+1, 0, -1] (0.04 renders 0.0%; -0.05 renders -0.1%); snapshot trends up/down/same, then nil for null, an unknown word and a wrong type"
   },
-  "expect": "status=.ready, 2 visible sections, movers signs [+1, 0, -1] (0.04 renders 0.0%; -0.05 renders -0.1%); snapshot trends up/down/same, then nil for null, an unknown word and a wrong type"
- },
- {
-  "name": "unknown_status",
-  "json": {
-   "status": "brand_new_status",
-   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
-   "week": {
-    "label": "2026-W49",
-    "start_date": "2026-11-30",
-    "end_date": "2026-12-04",
-    "flips_at": "2026-12-12T05:00:00+00:00"
-   },
-   "digest": {
-    "headline": "Technology holds the largest share.",
-    "sections": [
-     {
-      "key": "movers",
-      "title": "Top Movers",
-      "status": "ok",
-      "text": "",
-      "rows": [
-       {
-        "label": "NVDA",
-        "value": "+6.3%",
-        "detail": null,
-        "ticker": "NVDA",
-        "change_pct": 6.3
-       },
-       {
-        "label": "MSFT",
-        "value": "0.0%",
-        "detail": null,
-        "ticker": "MSFT",
-        "change_pct": 0.04
-       },
-       {
-        "label": "AAPL",
-        "value": "-0.1%",
-        "detail": null,
-        "ticker": "AAPL",
-        "change_pct": -0.05
-       }
-      ],
-      "note": "Change from close to close."
-     },
-     {
-      "key": "snapshots",
-      "title": "Snapshot ratings",
-      "status": "ok",
-      "text": "The Profitability rating moved up from Soft to Moderate.",
-      "rows": [
-       {
-        "label": "Profitability",
-        "value": "Soft → Moderate",
-        "detail": "Up",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "up"
-       },
-       {
-        "label": "Growth",
-        "value": "Solid → Soft",
-        "detail": "Down",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "DOWN"
-       },
-       {
-        "label": "Price",
-        "value": "Soft → Soft",
-        "detail": "No change",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "same"
-       },
-       {
-        "label": "Financial Health",
-        "value": "Solid",
-        "detail": "No earlier rating to compare",
-        "ticker": null,
-        "change_pct": null,
-        "trend": null
-       },
-       {
-        "label": "Insiders & Ownership",
-        "value": "Not known yet",
-        "detail": null,
-        "ticker": null,
-        "change_pct": null,
-        "trend": "sideways"
-       },
-       {
-        "label": "Extra",
-        "value": "Moderate",
-        "trend": 7
-       }
-      ],
-      "note": "Weighted by value."
-     }
-    ],
-    "holdings_count": 6,
-    "generated_at": "2026-12-12T20:00:07+00:00",
-    "disclaimer": "Educational only, not a recommendation; may contain errors."
-   },
-   "stale_reason": null,
-   "message": null,
-   "required_tier": null,
-   "min_consent_version": null
+  {
+    "name": "unknown_status",
+    "json": {
+      "status": "brand_new_status",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "Technology holds the largest share.",
+        "sections": [
+          {
+            "key": "movers",
+            "title": "Top Movers",
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "NVDA",
+                "value": "+6.3%",
+                "detail": null,
+                "ticker": "NVDA",
+                "change_pct": 6.3
+              },
+              {
+                "label": "MSFT",
+                "value": "0.0%",
+                "detail": null,
+                "ticker": "MSFT",
+                "change_pct": 0.04
+              },
+              {
+                "label": "AAPL",
+                "value": "-0.1%",
+                "detail": null,
+                "ticker": "AAPL",
+                "change_pct": -0.05
+              }
+            ],
+            "note": "Change from close to close."
+          },
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "status": "ok",
+            "text": "The Profitability rating moved up from Soft to Moderate.",
+            "rows": [
+              {
+                "label": "Profitability",
+                "value": "Soft → Moderate",
+                "detail": "Up",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "up"
+              },
+              {
+                "label": "Growth",
+                "value": "Solid → Soft",
+                "detail": "Down",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "DOWN"
+              },
+              {
+                "label": "Price",
+                "value": "Soft → Soft",
+                "detail": "No change",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "same"
+              },
+              {
+                "label": "Financial Health",
+                "value": "Solid",
+                "detail": "No earlier rating to compare",
+                "ticker": null,
+                "change_pct": null,
+                "trend": null
+              },
+              {
+                "label": "Insiders & Ownership",
+                "value": "Not known yet",
+                "detail": null,
+                "ticker": null,
+                "change_pct": null,
+                "trend": "sideways"
+              },
+              {
+                "label": "Extra",
+                "value": "Moderate",
+                "trend": 7
+              }
+            ],
+            "note": "Weighted by value."
+          }
+        ],
+        "holdings_count": 6,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": "Educational only, not a recommendation; may contain errors."
+      },
+      "stale_reason": null,
+      "message": null,
+      "required_tier": null,
+      "min_consent_version": null
+    },
+    "expect": "status=.unavailable, rawStatus logged, no throw; a NON-EMPTY unknown status HIDES the card (main-session decision 2026-12-10)"
   },
-  "expect": "status=.unavailable, rawStatus logged, no throw; a NON-EMPTY unknown status HIDES the card (main-session decision 2026-12-10)"
- },
- {
-  "name": "missing_status",
-  "json": {
-   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
-   "week": {
-    "label": "2026-W49",
-    "start_date": "2026-11-30",
-    "end_date": "2026-12-04",
-    "flips_at": "2026-12-12T05:00:00+00:00"
-   },
-   "digest": {
-    "headline": "Technology holds the largest share.",
-    "sections": [
-     {
-      "key": "movers",
-      "title": "Top Movers",
-      "status": "ok",
-      "text": "",
-      "rows": [
-       {
-        "label": "NVDA",
-        "value": "+6.3%",
-        "detail": null,
-        "ticker": "NVDA",
-        "change_pct": 6.3
-       },
-       {
-        "label": "MSFT",
-        "value": "0.0%",
-        "detail": null,
-        "ticker": "MSFT",
-        "change_pct": 0.04
-       },
-       {
-        "label": "AAPL",
-        "value": "-0.1%",
-        "detail": null,
-        "ticker": "AAPL",
-        "change_pct": -0.05
-       }
-      ],
-      "note": "Change from close to close."
-     },
-     {
-      "key": "snapshots",
-      "title": "Snapshot ratings",
-      "status": "ok",
-      "text": "The Profitability rating moved up from Soft to Moderate.",
-      "rows": [
-       {
-        "label": "Profitability",
-        "value": "Soft → Moderate",
-        "detail": "Up",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "up"
-       },
-       {
-        "label": "Growth",
-        "value": "Solid → Soft",
-        "detail": "Down",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "DOWN"
-       },
-       {
-        "label": "Price",
-        "value": "Soft → Soft",
-        "detail": "No change",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "same"
-       },
-       {
-        "label": "Financial Health",
-        "value": "Solid",
-        "detail": "No earlier rating to compare",
-        "ticker": null,
-        "change_pct": null,
-        "trend": null
-       },
-       {
-        "label": "Insiders & Ownership",
-        "value": "Not known yet",
-        "detail": null,
-        "ticker": null,
-        "change_pct": null,
-        "trend": "sideways"
-       },
-       {
-        "label": "Extra",
-        "value": "Moderate",
-        "trend": 7
-       }
-      ],
-      "note": "Weighted by value."
-     }
-    ],
-    "holdings_count": 6,
-    "generated_at": "2026-12-12T20:00:07+00:00",
-    "disclaimer": "Educational only, not a recommendation; may contain errors."
-   },
-   "stale_reason": null,
-   "message": null,
-   "required_tier": null,
-   "min_consent_version": null
+  {
+    "name": "missing_status",
+    "json": {
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "Technology holds the largest share.",
+        "sections": [
+          {
+            "key": "movers",
+            "title": "Top Movers",
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "NVDA",
+                "value": "+6.3%",
+                "detail": null,
+                "ticker": "NVDA",
+                "change_pct": 6.3
+              },
+              {
+                "label": "MSFT",
+                "value": "0.0%",
+                "detail": null,
+                "ticker": "MSFT",
+                "change_pct": 0.04
+              },
+              {
+                "label": "AAPL",
+                "value": "-0.1%",
+                "detail": null,
+                "ticker": "AAPL",
+                "change_pct": -0.05
+              }
+            ],
+            "note": "Change from close to close."
+          },
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "status": "ok",
+            "text": "The Profitability rating moved up from Soft to Moderate.",
+            "rows": [
+              {
+                "label": "Profitability",
+                "value": "Soft → Moderate",
+                "detail": "Up",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "up"
+              },
+              {
+                "label": "Growth",
+                "value": "Solid → Soft",
+                "detail": "Down",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "DOWN"
+              },
+              {
+                "label": "Price",
+                "value": "Soft → Soft",
+                "detail": "No change",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "same"
+              },
+              {
+                "label": "Financial Health",
+                "value": "Solid",
+                "detail": "No earlier rating to compare",
+                "ticker": null,
+                "change_pct": null,
+                "trend": null
+              },
+              {
+                "label": "Insiders & Ownership",
+                "value": "Not known yet",
+                "detail": null,
+                "ticker": null,
+                "change_pct": null,
+                "trend": "sideways"
+              },
+              {
+                "label": "Extra",
+                "value": "Moderate",
+                "trend": 7
+              }
+            ],
+            "note": "Weighted by value."
+          }
+        ],
+        "holdings_count": 6,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": "Educational only, not a recommendation; may contain errors."
+      },
+      "stale_reason": null,
+      "message": null,
+      "required_tier": null,
+      "min_consent_version": null
+    },
+    "expect": "status=.unavailable, no throw"
   },
-  "expect": "status=.unavailable, no throw"
- },
- {
-  "name": "unknown_section_key",
-  "json": {
-   "status": "ready",
-   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
-   "week": {
-    "label": "2026-W49",
-    "start_date": "2026-11-30",
-    "end_date": "2026-12-04",
-    "flips_at": "2026-12-12T05:00:00+00:00"
-   },
-   "digest": {
-    "headline": "Technology holds the largest share.",
-    "sections": [
-     {
-      "key": "movers",
-      "title": "Top Movers",
-      "status": "ok",
-      "text": "",
-      "rows": [
-       {
-        "label": "NVDA",
-        "value": "+6.3%",
-        "detail": null,
-        "ticker": "NVDA",
-        "change_pct": 6.3
-       },
-       {
-        "label": "MSFT",
-        "value": "0.0%",
-        "detail": null,
-        "ticker": "MSFT",
-        "change_pct": 0.04
-       },
-       {
-        "label": "AAPL",
-        "value": "-0.1%",
-        "detail": null,
-        "ticker": "AAPL",
-        "change_pct": -0.05
-       }
-      ],
-      "note": "Change from close to close."
-     },
-     {
-      "key": "snapshots",
-      "title": "Snapshot ratings",
-      "status": "ok",
-      "text": "The Profitability rating moved up from Soft to Moderate.",
-      "rows": [
-       {
-        "label": "Profitability",
-        "value": "Soft → Moderate",
-        "detail": "Up",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "up"
-       },
-       {
-        "label": "Growth",
-        "value": "Solid → Soft",
-        "detail": "Down",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "DOWN"
-       },
-       {
-        "label": "Price",
-        "value": "Soft → Soft",
-        "detail": "No change",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "same"
-       },
-       {
-        "label": "Financial Health",
-        "value": "Solid",
-        "detail": "No earlier rating to compare",
-        "ticker": null,
-        "change_pct": null,
-        "trend": null
-       },
-       {
-        "label": "Insiders & Ownership",
-        "value": "Not known yet",
-        "detail": null,
-        "ticker": null,
-        "change_pct": null,
-        "trend": "sideways"
-       },
-       {
-        "label": "Extra",
-        "value": "Moderate",
-        "trend": 7
-       }
-      ],
-      "note": "Weighted by value."
-     },
-     {
-      "key": "future_key",
-      "title": "X",
-      "status": "ok",
-      "rows": []
-     }
-    ],
-    "holdings_count": 6,
-    "generated_at": "2026-12-12T20:00:07+00:00",
-    "disclaimer": "Educational only, not a recommendation; may contain errors."
-   },
-   "stale_reason": null,
-   "message": null,
-   "required_tier": null,
-   "min_consent_version": null
+  {
+    "name": "unknown_section_key",
+    "json": {
+      "status": "ready",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "Technology holds the largest share.",
+        "sections": [
+          {
+            "key": "movers",
+            "title": "Top Movers",
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "NVDA",
+                "value": "+6.3%",
+                "detail": null,
+                "ticker": "NVDA",
+                "change_pct": 6.3
+              },
+              {
+                "label": "MSFT",
+                "value": "0.0%",
+                "detail": null,
+                "ticker": "MSFT",
+                "change_pct": 0.04
+              },
+              {
+                "label": "AAPL",
+                "value": "-0.1%",
+                "detail": null,
+                "ticker": "AAPL",
+                "change_pct": -0.05
+              }
+            ],
+            "note": "Change from close to close."
+          },
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "status": "ok",
+            "text": "The Profitability rating moved up from Soft to Moderate.",
+            "rows": [
+              {
+                "label": "Profitability",
+                "value": "Soft → Moderate",
+                "detail": "Up",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "up"
+              },
+              {
+                "label": "Growth",
+                "value": "Solid → Soft",
+                "detail": "Down",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "DOWN"
+              },
+              {
+                "label": "Price",
+                "value": "Soft → Soft",
+                "detail": "No change",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "same"
+              },
+              {
+                "label": "Financial Health",
+                "value": "Solid",
+                "detail": "No earlier rating to compare",
+                "ticker": null,
+                "change_pct": null,
+                "trend": null
+              },
+              {
+                "label": "Insiders & Ownership",
+                "value": "Not known yet",
+                "detail": null,
+                "ticker": null,
+                "change_pct": null,
+                "trend": "sideways"
+              },
+              {
+                "label": "Extra",
+                "value": "Moderate",
+                "trend": 7
+              }
+            ],
+            "note": "Weighted by value."
+          },
+          {
+            "key": "future_key",
+            "title": "X",
+            "status": "ok",
+            "rows": []
+          }
+        ],
+        "holdings_count": 6,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": "Educational only, not a recommendation; may contain errors."
+      },
+      "stale_reason": null,
+      "message": null,
+      "required_tier": null,
+      "min_consent_version": null
+    },
+    "expect": "decodes; visibleSections excludes future_key"
   },
-  "expect": "decodes; visibleSections excludes future_key"
- },
- {
-  "name": "row_missing_value",
-  "json": {
-   "status": "ready",
-   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
-   "week": {
-    "label": "2026-W49",
-    "start_date": "2026-11-30",
-    "end_date": "2026-12-04",
-    "flips_at": "2026-12-12T05:00:00+00:00"
-   },
-   "digest": {
-    "headline": "Technology holds the largest share.",
-    "sections": [
-     {
-      "key": "movers",
-      "title": "Top Movers",
-      "status": "ok",
-      "text": "",
-      "rows": [
-       {
-        "label": "NVDA",
-        "value": "+6.3%",
-        "detail": null,
-        "ticker": "NVDA",
-        "change_pct": 6.3
-       },
-       {
-        "label": "MSFT",
-        "value": "0.0%",
-        "detail": null,
-        "ticker": "MSFT",
-        "change_pct": 0.04
-       },
-       {
-        "label": "AAPL",
-        "value": "-0.1%",
-        "detail": null,
-        "ticker": "AAPL",
-        "change_pct": -0.05
-       },
-       {
-        "label": "BAD"
-       }
-      ],
-      "note": "Change from close to close."
-     },
-     {
-      "key": "snapshots",
-      "title": "Snapshot ratings",
-      "status": "ok",
-      "text": "The Profitability rating moved up from Soft to Moderate.",
-      "rows": [
-       {
-        "label": "Profitability",
-        "value": "Soft → Moderate",
-        "detail": "Up",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "up"
-       },
-       {
-        "label": "Growth",
-        "value": "Solid → Soft",
-        "detail": "Down",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "DOWN"
-       },
-       {
-        "label": "Price",
-        "value": "Soft → Soft",
-        "detail": "No change",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "same"
-       },
-       {
-        "label": "Financial Health",
-        "value": "Solid",
-        "detail": "No earlier rating to compare",
-        "ticker": null,
-        "change_pct": null,
-        "trend": null
-       },
-       {
-        "label": "Insiders & Ownership",
-        "value": "Not known yet",
-        "detail": null,
-        "ticker": null,
-        "change_pct": null,
-        "trend": "sideways"
-       },
-       {
-        "label": "Extra",
-        "value": "Moderate",
-        "trend": 7
-       }
-      ],
-      "note": "Weighted by value."
-     }
-    ],
-    "holdings_count": 6,
-    "generated_at": "2026-12-12T20:00:07+00:00",
-    "disclaimer": "Educational only, not a recommendation; may contain errors."
-   },
-   "stale_reason": null,
-   "message": null,
-   "required_tier": null,
-   "min_consent_version": null
+  {
+    "name": "row_missing_value",
+    "json": {
+      "status": "ready",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "Technology holds the largest share.",
+        "sections": [
+          {
+            "key": "movers",
+            "title": "Top Movers",
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "NVDA",
+                "value": "+6.3%",
+                "detail": null,
+                "ticker": "NVDA",
+                "change_pct": 6.3
+              },
+              {
+                "label": "MSFT",
+                "value": "0.0%",
+                "detail": null,
+                "ticker": "MSFT",
+                "change_pct": 0.04
+              },
+              {
+                "label": "AAPL",
+                "value": "-0.1%",
+                "detail": null,
+                "ticker": "AAPL",
+                "change_pct": -0.05
+              },
+              {
+                "label": "BAD"
+              }
+            ],
+            "note": "Change from close to close."
+          },
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "status": "ok",
+            "text": "The Profitability rating moved up from Soft to Moderate.",
+            "rows": [
+              {
+                "label": "Profitability",
+                "value": "Soft → Moderate",
+                "detail": "Up",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "up"
+              },
+              {
+                "label": "Growth",
+                "value": "Solid → Soft",
+                "detail": "Down",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "DOWN"
+              },
+              {
+                "label": "Price",
+                "value": "Soft → Soft",
+                "detail": "No change",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "same"
+              },
+              {
+                "label": "Financial Health",
+                "value": "Solid",
+                "detail": "No earlier rating to compare",
+                "ticker": null,
+                "change_pct": null,
+                "trend": null
+              },
+              {
+                "label": "Insiders & Ownership",
+                "value": "Not known yet",
+                "detail": null,
+                "ticker": null,
+                "change_pct": null,
+                "trend": "sideways"
+              },
+              {
+                "label": "Extra",
+                "value": "Moderate",
+                "trend": 7
+              }
+            ],
+            "note": "Weighted by value."
+          }
+        ],
+        "holdings_count": 6,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": "Educational only, not a recommendation; may contain errors."
+      },
+      "stale_reason": null,
+      "message": null,
+      "required_tier": null,
+      "min_consent_version": null
+    },
+    "expect": "the bad row is dropped (logged); others kept"
   },
-  "expect": "the bad row is dropped (logged); others kept"
- },
- {
-  "name": "null_change_pct",
-  "json": {
-   "status": "ready",
-   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
-   "week": {
-    "label": "2026-W49",
-    "start_date": "2026-11-30",
-    "end_date": "2026-12-04",
-    "flips_at": "2026-12-12T05:00:00+00:00"
-   },
-   "digest": {
-    "headline": "Technology holds the largest share.",
-    "sections": [
-     {
-      "key": "movers",
-      "title": "Top Movers",
-      "status": "ok",
-      "text": "",
-      "rows": [
-       {
-        "label": "NVDA",
-        "value": "+6.3%",
-        "detail": null,
-        "ticker": "NVDA",
-        "change_pct": null
-       },
-       {
-        "label": "MSFT",
-        "value": "0.0%",
-        "detail": null,
-        "ticker": "MSFT",
-        "change_pct": 0.04
-       },
-       {
-        "label": "AAPL",
-        "value": "-0.1%",
-        "detail": null,
-        "ticker": "AAPL",
-        "change_pct": -0.05
-       }
-      ],
-      "note": "Change from close to close."
-     },
-     {
-      "key": "snapshots",
-      "title": "Snapshot ratings",
-      "status": "ok",
-      "text": "The Profitability rating moved up from Soft to Moderate.",
-      "rows": [
-       {
-        "label": "Profitability",
-        "value": "Soft → Moderate",
-        "detail": "Up",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "up"
-       },
-       {
-        "label": "Growth",
-        "value": "Solid → Soft",
-        "detail": "Down",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "DOWN"
-       },
-       {
-        "label": "Price",
-        "value": "Soft → Soft",
-        "detail": "No change",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "same"
-       },
-       {
-        "label": "Financial Health",
-        "value": "Solid",
-        "detail": "No earlier rating to compare",
-        "ticker": null,
-        "change_pct": null,
-        "trend": null
-       },
-       {
-        "label": "Insiders & Ownership",
-        "value": "Not known yet",
-        "detail": null,
-        "ticker": null,
-        "change_pct": null,
-        "trend": "sideways"
-       },
-       {
-        "label": "Extra",
-        "value": "Moderate",
-        "trend": 7
-       }
-      ],
-      "note": "Weighted by value."
-     }
-    ],
-    "holdings_count": 6,
-    "generated_at": "2026-12-12T20:00:07+00:00",
-    "disclaimer": "Educational only, not a recommendation; may contain errors."
-   },
-   "stale_reason": null,
-   "message": null,
-   "required_tier": null,
-   "min_consent_version": null
+  {
+    "name": "null_change_pct",
+    "json": {
+      "status": "ready",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "Technology holds the largest share.",
+        "sections": [
+          {
+            "key": "movers",
+            "title": "Top Movers",
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "NVDA",
+                "value": "+6.3%",
+                "detail": null,
+                "ticker": "NVDA",
+                "change_pct": null
+              },
+              {
+                "label": "MSFT",
+                "value": "0.0%",
+                "detail": null,
+                "ticker": "MSFT",
+                "change_pct": 0.04
+              },
+              {
+                "label": "AAPL",
+                "value": "-0.1%",
+                "detail": null,
+                "ticker": "AAPL",
+                "change_pct": -0.05
+              }
+            ],
+            "note": "Change from close to close."
+          },
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "status": "ok",
+            "text": "The Profitability rating moved up from Soft to Moderate.",
+            "rows": [
+              {
+                "label": "Profitability",
+                "value": "Soft → Moderate",
+                "detail": "Up",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "up"
+              },
+              {
+                "label": "Growth",
+                "value": "Solid → Soft",
+                "detail": "Down",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "DOWN"
+              },
+              {
+                "label": "Price",
+                "value": "Soft → Soft",
+                "detail": "No change",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "same"
+              },
+              {
+                "label": "Financial Health",
+                "value": "Solid",
+                "detail": "No earlier rating to compare",
+                "ticker": null,
+                "change_pct": null,
+                "trend": null
+              },
+              {
+                "label": "Insiders & Ownership",
+                "value": "Not known yet",
+                "detail": null,
+                "ticker": null,
+                "change_pct": null,
+                "trend": "sideways"
+              },
+              {
+                "label": "Extra",
+                "value": "Moderate",
+                "trend": 7
+              }
+            ],
+            "note": "Weighted by value."
+          }
+        ],
+        "holdings_count": 6,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": "Educational only, not a recommendation; may contain errors."
+      },
+      "stale_reason": null,
+      "message": null,
+      "required_tier": null,
+      "min_consent_version": null
+    },
+    "expect": "row kept, renderedSign 0 (textPrimary)"
   },
-  "expect": "row kept, renderedSign 0 (textPrimary)"
- },
- {
-  "name": "string_change_pct",
-  "json": {
-   "status": "ready",
-   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
-   "week": {
-    "label": "2026-W49",
-    "start_date": "2026-11-30",
-    "end_date": "2026-12-04",
-    "flips_at": "2026-12-12T05:00:00+00:00"
-   },
-   "digest": {
-    "headline": "Technology holds the largest share.",
-    "sections": [
-     {
-      "key": "movers",
-      "title": "Top Movers",
-      "status": "ok",
-      "text": "",
-      "rows": [
-       {
-        "label": "NVDA",
-        "value": "+6.3%",
-        "detail": null,
-        "ticker": "NVDA",
-        "change_pct": "6.3"
-       },
-       {
-        "label": "MSFT",
-        "value": "0.0%",
-        "detail": null,
-        "ticker": "MSFT",
-        "change_pct": 0.04
-       },
-       {
-        "label": "AAPL",
-        "value": "-0.1%",
-        "detail": null,
-        "ticker": "AAPL",
-        "change_pct": -0.05
-       }
-      ],
-      "note": "Change from close to close."
-     },
-     {
-      "key": "snapshots",
-      "title": "Snapshot ratings",
-      "status": "ok",
-      "text": "The Profitability rating moved up from Soft to Moderate.",
-      "rows": [
-       {
-        "label": "Profitability",
-        "value": "Soft → Moderate",
-        "detail": "Up",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "up"
-       },
-       {
-        "label": "Growth",
-        "value": "Solid → Soft",
-        "detail": "Down",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "DOWN"
-       },
-       {
-        "label": "Price",
-        "value": "Soft → Soft",
-        "detail": "No change",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "same"
-       },
-       {
-        "label": "Financial Health",
-        "value": "Solid",
-        "detail": "No earlier rating to compare",
-        "ticker": null,
-        "change_pct": null,
-        "trend": null
-       },
-       {
-        "label": "Insiders & Ownership",
-        "value": "Not known yet",
-        "detail": null,
-        "ticker": null,
-        "change_pct": null,
-        "trend": "sideways"
-       },
-       {
-        "label": "Extra",
-        "value": "Moderate",
-        "trend": 7
-       }
-      ],
-      "note": "Weighted by value."
-     }
-    ],
-    "holdings_count": 6,
-    "generated_at": "2026-12-12T20:00:07+00:00",
-    "disclaimer": "Educational only, not a recommendation; may contain errors."
-   },
-   "stale_reason": null,
-   "message": null,
-   "required_tier": null,
-   "min_consent_version": null
+  {
+    "name": "string_change_pct",
+    "json": {
+      "status": "ready",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "Technology holds the largest share.",
+        "sections": [
+          {
+            "key": "movers",
+            "title": "Top Movers",
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "NVDA",
+                "value": "+6.3%",
+                "detail": null,
+                "ticker": "NVDA",
+                "change_pct": "6.3"
+              },
+              {
+                "label": "MSFT",
+                "value": "0.0%",
+                "detail": null,
+                "ticker": "MSFT",
+                "change_pct": 0.04
+              },
+              {
+                "label": "AAPL",
+                "value": "-0.1%",
+                "detail": null,
+                "ticker": "AAPL",
+                "change_pct": -0.05
+              }
+            ],
+            "note": "Change from close to close."
+          },
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "status": "ok",
+            "text": "The Profitability rating moved up from Soft to Moderate.",
+            "rows": [
+              {
+                "label": "Profitability",
+                "value": "Soft → Moderate",
+                "detail": "Up",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "up"
+              },
+              {
+                "label": "Growth",
+                "value": "Solid → Soft",
+                "detail": "Down",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "DOWN"
+              },
+              {
+                "label": "Price",
+                "value": "Soft → Soft",
+                "detail": "No change",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "same"
+              },
+              {
+                "label": "Financial Health",
+                "value": "Solid",
+                "detail": "No earlier rating to compare",
+                "ticker": null,
+                "change_pct": null,
+                "trend": null
+              },
+              {
+                "label": "Insiders & Ownership",
+                "value": "Not known yet",
+                "detail": null,
+                "ticker": null,
+                "change_pct": null,
+                "trend": "sideways"
+              },
+              {
+                "label": "Extra",
+                "value": "Moderate",
+                "trend": 7
+              }
+            ],
+            "note": "Weighted by value."
+          }
+        ],
+        "holdings_count": 6,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": "Educational only, not a recommendation; may contain errors."
+      },
+      "stale_reason": null,
+      "message": null,
+      "required_tier": null,
+      "min_consent_version": null
+    },
+    "expect": "row kept, changePct nil (field dropped, logged)"
   },
-  "expect": "row kept, changePct nil (field dropped, logged)"
- },
- {
-  "name": "fractional_generated_at",
-  "json": {
-   "status": "ready",
-   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
-   "week": {
-    "label": "2026-W49",
-    "start_date": "2026-11-30",
-    "end_date": "2026-12-04",
-    "flips_at": "2026-12-12T05:00:00+00:00"
-   },
-   "digest": {
-    "headline": "Technology holds the largest share.",
-    "sections": [
-     {
-      "key": "movers",
-      "title": "Top Movers",
-      "status": "ok",
-      "text": "",
-      "rows": [
-       {
-        "label": "NVDA",
-        "value": "+6.3%",
-        "detail": null,
-        "ticker": "NVDA",
-        "change_pct": 6.3
-       },
-       {
-        "label": "MSFT",
-        "value": "0.0%",
-        "detail": null,
-        "ticker": "MSFT",
-        "change_pct": 0.04
-       },
-       {
-        "label": "AAPL",
-        "value": "-0.1%",
-        "detail": null,
-        "ticker": "AAPL",
-        "change_pct": -0.05
-       }
-      ],
-      "note": "Change from close to close.",
-      "ai_label": null
-     },
-     {
-      "key": "snapshots",
-      "title": "Snapshot ratings",
-      "status": "ok",
-      "text": "The Profitability rating moved up from Soft to Moderate.",
-      "rows": [
-       {
-        "label": "Profitability",
-        "value": "Soft → Moderate",
-        "detail": "Up",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "up"
-       },
-       {
-        "label": "Growth",
-        "value": "Solid → Soft",
-        "detail": "Down",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "DOWN"
-       },
-       {
-        "label": "Price",
-        "value": "Soft → Soft",
-        "detail": "No change",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "same"
-       },
-       {
-        "label": "Financial Health",
-        "value": "Solid",
-        "detail": "No earlier rating to compare",
-        "ticker": null,
-        "change_pct": null,
-        "trend": null
-       },
-       {
-        "label": "Insiders & Ownership",
-        "value": "Not known yet",
-        "detail": null,
-        "ticker": null,
-        "change_pct": null,
-        "trend": "sideways"
-       },
-       {
-        "label": "Extra",
-        "value": "Moderate",
-        "trend": 7
-       }
-      ],
-      "note": "Weighted by value.",
-      "ai_label": ""
-     }
-    ],
-    "holdings_count": 6,
-    "generated_at": "2026-12-12T20:00:07.123456+00:00",
-    "disclaimer": "Educational only, not a recommendation; may contain errors."
-   },
-   "stale_reason": null,
-   "message": null,
-   "required_tier": null,
-   "min_consent_version": null
+  {
+    "name": "fractional_generated_at",
+    "json": {
+      "status": "ready",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "Technology holds the largest share.",
+        "sections": [
+          {
+            "key": "movers",
+            "title": "Top Movers",
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "NVDA",
+                "value": "+6.3%",
+                "detail": null,
+                "ticker": "NVDA",
+                "change_pct": 6.3
+              },
+              {
+                "label": "MSFT",
+                "value": "0.0%",
+                "detail": null,
+                "ticker": "MSFT",
+                "change_pct": 0.04
+              },
+              {
+                "label": "AAPL",
+                "value": "-0.1%",
+                "detail": null,
+                "ticker": "AAPL",
+                "change_pct": -0.05
+              }
+            ],
+            "note": "Change from close to close.",
+            "ai_label": null
+          },
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "status": "ok",
+            "text": "The Profitability rating moved up from Soft to Moderate.",
+            "rows": [
+              {
+                "label": "Profitability",
+                "value": "Soft → Moderate",
+                "detail": "Up",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "up"
+              },
+              {
+                "label": "Growth",
+                "value": "Solid → Soft",
+                "detail": "Down",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "DOWN"
+              },
+              {
+                "label": "Price",
+                "value": "Soft → Soft",
+                "detail": "No change",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "same"
+              },
+              {
+                "label": "Financial Health",
+                "value": "Solid",
+                "detail": "No earlier rating to compare",
+                "ticker": null,
+                "change_pct": null,
+                "trend": null
+              },
+              {
+                "label": "Insiders & Ownership",
+                "value": "Not known yet",
+                "detail": null,
+                "ticker": null,
+                "change_pct": null,
+                "trend": "sideways"
+              },
+              {
+                "label": "Extra",
+                "value": "Moderate",
+                "trend": 7
+              }
+            ],
+            "note": "Weighted by value.",
+            "ai_label": ""
+          }
+        ],
+        "holdings_count": 6,
+        "generated_at": "2026-12-12T20:00:07.123456+00:00",
+        "disclaimer": "Educational only, not a recommendation; may contain errors."
+      },
+      "stale_reason": null,
+      "message": null,
+      "required_tier": null,
+      "min_consent_version": null
+    },
+    "expect": "decodes; footer date parsed via fractional fallback"
   },
-  "expect": "decodes; footer date parsed via fractional fallback"
- },
- {
-  "name": "bad_holdings_count",
-  "json": {
-   "status": "ready",
-   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
-   "week": {
-    "label": "2026-W49",
-    "start_date": "2026-11-30",
-    "end_date": "2026-12-04",
-    "flips_at": "2026-12-12T05:00:00+00:00"
-   },
-   "digest": {
-    "headline": "Technology holds the largest share.",
-    "sections": [
-     {
-      "key": "movers",
-      "title": "Top Movers",
-      "status": "ok",
-      "text": "",
-      "rows": [
-       {
-        "label": "NVDA",
-        "value": "+6.3%",
-        "detail": null,
-        "ticker": "NVDA",
-        "change_pct": 6.3
-       },
-       {
-        "label": "MSFT",
-        "value": "0.0%",
-        "detail": null,
-        "ticker": "MSFT",
-        "change_pct": 0.04
-       },
-       {
-        "label": "AAPL",
-        "value": "-0.1%",
-        "detail": null,
-        "ticker": "AAPL",
-        "change_pct": -0.05
-       }
-      ],
-      "note": "Change from close to close.",
-      "ai_label": 7
-     },
-     {
-      "key": "snapshots",
-      "title": "Snapshot ratings",
-      "status": "ok",
-      "text": "The Profitability rating moved up from Soft to Moderate.",
-      "rows": [
-       {
-        "label": "Profitability",
-        "value": "Soft → Moderate",
-        "detail": "Up",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "up"
-       },
-       {
-        "label": "Growth",
-        "value": "Solid → Soft",
-        "detail": "Down",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "DOWN"
-       },
-       {
-        "label": "Price",
-        "value": "Soft → Soft",
-        "detail": "No change",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "same"
-       },
-       {
-        "label": "Financial Health",
-        "value": "Solid",
-        "detail": "No earlier rating to compare",
-        "ticker": null,
-        "change_pct": null,
-        "trend": null
-       },
-       {
-        "label": "Insiders & Ownership",
-        "value": "Not known yet",
-        "detail": null,
-        "ticker": null,
-        "change_pct": null,
-        "trend": "sideways"
-       },
-       {
-        "label": "Extra",
-        "value": "Moderate",
-        "trend": 7
-       }
-      ],
-      "note": "Weighted by value.",
-      "ai_label": [
-       "Insight"
-      ]
-     }
-    ],
-    "holdings_count": "six",
-    "generated_at": "2026-12-12T20:00:07+00:00",
-    "disclaimer": "Educational only, not a recommendation; may contain errors."
-   },
-   "stale_reason": null,
-   "message": null,
-   "required_tier": null,
-   "min_consent_version": null
+  {
+    "name": "bad_holdings_count",
+    "json": {
+      "status": "ready",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "Technology holds the largest share.",
+        "sections": [
+          {
+            "key": "movers",
+            "title": "Top Movers",
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "NVDA",
+                "value": "+6.3%",
+                "detail": null,
+                "ticker": "NVDA",
+                "change_pct": 6.3
+              },
+              {
+                "label": "MSFT",
+                "value": "0.0%",
+                "detail": null,
+                "ticker": "MSFT",
+                "change_pct": 0.04
+              },
+              {
+                "label": "AAPL",
+                "value": "-0.1%",
+                "detail": null,
+                "ticker": "AAPL",
+                "change_pct": -0.05
+              }
+            ],
+            "note": "Change from close to close.",
+            "ai_label": 7
+          },
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "status": "ok",
+            "text": "The Profitability rating moved up from Soft to Moderate.",
+            "rows": [
+              {
+                "label": "Profitability",
+                "value": "Soft → Moderate",
+                "detail": "Up",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "up"
+              },
+              {
+                "label": "Growth",
+                "value": "Solid → Soft",
+                "detail": "Down",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "DOWN"
+              },
+              {
+                "label": "Price",
+                "value": "Soft → Soft",
+                "detail": "No change",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "same"
+              },
+              {
+                "label": "Financial Health",
+                "value": "Solid",
+                "detail": "No earlier rating to compare",
+                "ticker": null,
+                "change_pct": null,
+                "trend": null
+              },
+              {
+                "label": "Insiders & Ownership",
+                "value": "Not known yet",
+                "detail": null,
+                "ticker": null,
+                "change_pct": null,
+                "trend": "sideways"
+              },
+              {
+                "label": "Extra",
+                "value": "Moderate",
+                "trend": 7
+              }
+            ],
+            "note": "Weighted by value.",
+            "ai_label": [
+              "Insight"
+            ]
+          }
+        ],
+        "holdings_count": "six",
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": "Educational only, not a recommendation; may contain errors."
+      },
+      "stale_reason": null,
+      "message": null,
+      "required_tier": null,
+      "min_consent_version": null
+    },
+    "expect": "decodes; holdingsCount nil"
   },
-  "expect": "decodes; holdingsCount nil"
- },
- {
-  "name": "digest_wrong_type",
-  "json": {
-   "status": "ready",
-   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
-   "week": {
-    "label": "2026-W49",
-    "start_date": "2026-11-30",
-    "end_date": "2026-12-04",
-    "flips_at": "2026-12-12T05:00:00+00:00"
-   },
-   "digest": "oops",
-   "stale_reason": null,
-   "message": null,
-   "required_tier": null,
-   "min_consent_version": null
+  {
+    "name": "digest_wrong_type",
+    "json": {
+      "status": "ready",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": "oops",
+      "stale_reason": null,
+      "message": null,
+      "required_tier": null,
+      "min_consent_version": null
+    },
+    "expect": "decodes; digest nil -> display .unavailable for ready"
   },
-  "expect": "decodes; digest nil -> display .unavailable for ready"
- },
- {
-  "name": "disabled",
-  "json": {
-   "status": "disabled",
-   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
-   "week": null,
-   "digest": null,
-   "stale_reason": null,
-   "message": "The weekly AI digest is not available yet.",
-   "required_tier": null,
-   "min_consent_version": null
+  {
+    "name": "disabled",
+    "json": {
+      "status": "disabled",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": null,
+      "digest": null,
+      "stale_reason": null,
+      "message": "The weekly AI digest is not available yet.",
+      "required_tier": null,
+      "min_consent_version": null
+    },
+    "expect": "status=.disabled -> .hidden"
   },
-  "expect": "status=.disabled -> .hidden"
- },
- {
-  "name": "consent_required",
-  "json": {
-   "status": "consent_required",
-   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
-   "week": {
-    "label": "2026-W49",
-    "start_date": "2026-11-30",
-    "end_date": "2026-12-04",
-    "flips_at": "2026-12-12T05:00:00+00:00"
-   },
-   "digest": null,
-   "stale_reason": null,
-   "message": "Review the updated AI data consent to get a digest.",
-   "required_tier": null,
-   "min_consent_version": 4
+  {
+    "name": "consent_required",
+    "json": {
+      "status": "consent_required",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": null,
+      "stale_reason": null,
+      "message": "Review the updated AI data consent to get a digest.",
+      "required_tier": null,
+      "min_consent_version": 4
+    },
+    "expect": "consentRequired(canGrantHere: currentVersion >= 4)"
   },
-  "expect": "consentRequired(canGrantHere: currentVersion >= 4)"
- },
- {
-  "name": "outdated_unknown_reason",
-  "json": {
-   "status": "outdated",
-   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
-   "week": {
-    "label": "2026-W49",
-    "start_date": "2026-11-30",
-    "end_date": "2026-12-04",
-    "flips_at": "2026-12-12T05:00:00+00:00"
-   },
-   "digest": {
-    "headline": "Technology holds the largest share.",
-    "sections": [
-     {
-      "key": "movers",
-      "title": "Top Movers",
-      "status": "ok",
-      "text": "",
-      "rows": [
-       {
-        "label": "NVDA",
-        "value": "+6.3%",
-        "detail": null,
-        "ticker": "NVDA",
-        "change_pct": 6.3
-       },
-       {
-        "label": "MSFT",
-        "value": "0.0%",
-        "detail": null,
-        "ticker": "MSFT",
-        "change_pct": 0.04
-       },
-       {
-        "label": "AAPL",
-        "value": "-0.1%",
-        "detail": null,
-        "ticker": "AAPL",
-        "change_pct": -0.05
-       }
-      ],
-      "note": "Change from close to close."
-     },
-     {
-      "key": "snapshots",
-      "title": "Snapshot ratings",
-      "status": "ok",
-      "text": "The Profitability rating moved up from Soft to Moderate.",
-      "rows": [
-       {
-        "label": "Profitability",
-        "value": "Soft → Moderate",
-        "detail": "Up",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "up"
-       },
-       {
-        "label": "Growth",
-        "value": "Solid → Soft",
-        "detail": "Down",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "DOWN"
-       },
-       {
-        "label": "Price",
-        "value": "Soft → Soft",
-        "detail": "No change",
-        "ticker": null,
-        "change_pct": null,
-        "trend": "same"
-       },
-       {
-        "label": "Financial Health",
-        "value": "Solid",
-        "detail": "No earlier rating to compare",
-        "ticker": null,
-        "change_pct": null,
-        "trend": null
-       },
-       {
-        "label": "Insiders & Ownership",
-        "value": "Not known yet",
-        "detail": null,
-        "ticker": null,
-        "change_pct": null,
-        "trend": "sideways"
-       },
-       {
-        "label": "Extra",
-        "value": "Moderate",
-        "trend": 7
-       }
-      ],
-      "note": "Weighted by value."
-     }
-    ],
-    "holdings_count": 6,
-    "generated_at": "2026-12-12T20:00:07+00:00",
-    "disclaimer": "Educational only, not a recommendation; may contain errors."
-   },
-   "stale_reason": "something_new",
-   "message": null,
-   "required_tier": null,
-   "min_consent_version": null
+  {
+    "name": "outdated_unknown_reason",
+    "json": {
+      "status": "outdated",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "Technology holds the largest share.",
+        "sections": [
+          {
+            "key": "movers",
+            "title": "Top Movers",
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "NVDA",
+                "value": "+6.3%",
+                "detail": null,
+                "ticker": "NVDA",
+                "change_pct": 6.3
+              },
+              {
+                "label": "MSFT",
+                "value": "0.0%",
+                "detail": null,
+                "ticker": "MSFT",
+                "change_pct": 0.04
+              },
+              {
+                "label": "AAPL",
+                "value": "-0.1%",
+                "detail": null,
+                "ticker": "AAPL",
+                "change_pct": -0.05
+              }
+            ],
+            "note": "Change from close to close."
+          },
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "status": "ok",
+            "text": "The Profitability rating moved up from Soft to Moderate.",
+            "rows": [
+              {
+                "label": "Profitability",
+                "value": "Soft → Moderate",
+                "detail": "Up",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "up"
+              },
+              {
+                "label": "Growth",
+                "value": "Solid → Soft",
+                "detail": "Down",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "DOWN"
+              },
+              {
+                "label": "Price",
+                "value": "Soft → Soft",
+                "detail": "No change",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "same"
+              },
+              {
+                "label": "Financial Health",
+                "value": "Solid",
+                "detail": "No earlier rating to compare",
+                "ticker": null,
+                "change_pct": null,
+                "trend": null
+              },
+              {
+                "label": "Insiders & Ownership",
+                "value": "Not known yet",
+                "detail": null,
+                "ticker": null,
+                "change_pct": null,
+                "trend": "sideways"
+              },
+              {
+                "label": "Extra",
+                "value": "Moderate",
+                "trend": 7
+              }
+            ],
+            "note": "Weighted by value."
+          }
+        ],
+        "holdings_count": 6,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": "Educational only, not a recommendation; may contain errors."
+      },
+      "stale_reason": "something_new",
+      "message": null,
+      "required_tier": null,
+      "min_consent_version": null
+    },
+    "expect": "outdated, staleReason nil -> generic stale copy"
   },
-  "expect": "outdated, staleReason nil -> generic stale copy"
- },
- {
-  "name": "first_format_sections",
-  "json": {
-   "status": "outdated",
-   "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
-   "week": {
-    "label": "2026-W49",
-    "start_date": "2026-11-30",
-    "end_date": "2026-12-04",
-    "flips_at": "2026-12-12T05:00:00+00:00"
-   },
-   "digest": {
-    "headline": "Technology holds the largest share.",
-    "sections": [
-     {
-      "key": "concentration",
-      "title": "Where the value sits",
-      "status": "ok",
-      "text": "x",
-      "rows": []
-     },
-     {
-      "key": "movers",
-      "title": "This week's moves",
-      "status": "ok",
-      "text": "",
-      "rows": [
-       {
-        "label": "NVDA",
-        "value": "+6.3%",
-        "detail": null,
-        "ticker": "NVDA",
-        "change_pct": 6.3
-       },
-       {
-        "label": "MSFT",
-        "value": "0.0%",
-        "detail": null,
-        "ticker": "MSFT",
-        "change_pct": 0.04
-       },
-       {
-        "label": "AAPL",
-        "value": "-0.1%",
-        "detail": null,
-        "ticker": "AAPL",
-        "change_pct": -0.05
-       }
-      ],
-      "note": "Change from close to close."
-     },
-     {
-      "key": "events",
-      "title": "Earnings in the next 7 days",
-      "status": "unavailable",
-      "text": "",
-      "rows": []
-     },
-     {
-      "key": "quality",
-      "title": "Caydex quality ratings",
-      "status": "ok",
-      "text": "y",
-      "rows": []
-     }
-    ],
-    "holdings_count": 6,
-    "generated_at": "2026-12-12T20:00:07+00:00",
-    "disclaimer": "Educational only, not a recommendation; may contain errors."
-   },
-   "stale_reason": "format_changed",
-   "message": null,
-   "required_tier": null,
-   "min_consent_version": null
+  {
+    "name": "first_format_sections",
+    "json": {
+      "status": "outdated",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "Technology holds the largest share.",
+        "sections": [
+          {
+            "key": "concentration",
+            "title": "Where the value sits",
+            "status": "ok",
+            "text": "x",
+            "rows": []
+          },
+          {
+            "key": "movers",
+            "title": "This week's moves",
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "NVDA",
+                "value": "+6.3%",
+                "detail": null,
+                "ticker": "NVDA",
+                "change_pct": 6.3
+              },
+              {
+                "label": "MSFT",
+                "value": "0.0%",
+                "detail": null,
+                "ticker": "MSFT",
+                "change_pct": 0.04
+              },
+              {
+                "label": "AAPL",
+                "value": "-0.1%",
+                "detail": null,
+                "ticker": "AAPL",
+                "change_pct": -0.05
+              }
+            ],
+            "note": "Change from close to close."
+          },
+          {
+            "key": "events",
+            "title": "Earnings in the next 7 days",
+            "status": "unavailable",
+            "text": "",
+            "rows": []
+          },
+          {
+            "key": "quality",
+            "title": "Caydex quality ratings",
+            "status": "ok",
+            "text": "y",
+            "rows": []
+          }
+        ],
+        "holdings_count": 6,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": "Educational only, not a recommendation; may contain errors."
+      },
+      "stale_reason": "format_changed",
+      "message": null,
+      "required_tier": null,
+      "min_consent_version": null
+    },
+    "expect": "an outdated first-format body: only movers is drawn; the old keys are skipped"
   },
-  "expect": "an outdated first-format body: only movers is drawn; the old keys are skipped"
- }
+  {
+    "name": "none",
+    "json": {
+      "status": "none",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": null,
+      "stale_reason": null,
+      "message": "No summary for this week yet.",
+      "required_tier": null,
+      "min_consent_version": null
+    }
+  },
+  {
+    "name": "capped",
+    "json": {
+      "status": "capped",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": null,
+      "stale_reason": null,
+      "message": "This week's summary limit is reached.",
+      "required_tier": null,
+      "min_consent_version": null
+    }
+  },
+  {
+    "name": "degraded",
+    "json": {
+      "status": "degraded",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": null,
+      "stale_reason": null,
+      "message": "The summary could not be written.",
+      "required_tier": null,
+      "min_consent_version": null
+    }
+  },
+  {
+    "name": "outdated_new_week",
+    "json": {
+      "status": "outdated",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "",
+        "sections": [
+          {
+            "key": "movers",
+            "title": "Top Movers",
+            "status": "ok",
+            "text": "Chip stocks rose on data-center demand while the wider technology group was mixed.",
+            "rows": [
+              {
+                "label": "NVDA",
+                "value": "+6.3%",
+                "detail": "Rose as demand for data-center chips stayed strong.",
+                "ticker": "NVDA",
+                "change_pct": 6.3
+              },
+              {
+                "label": "MSFT",
+                "value": "0.0%",
+                "detail": null,
+                "ticker": "MSFT",
+                "change_pct": 0.04
+              },
+              {
+                "label": "AAPL",
+                "value": "-0.1%",
+                "detail": "Technology stocks also fell this week.",
+                "ticker": "AAPL",
+                "change_pct": -0.05
+              }
+            ],
+            "note": "Change from close to close.",
+            "ai_label": "Insight"
+          },
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "status": "ok",
+            "text": "The Profitability rating moved up from Soft to Moderate.",
+            "rows": [
+              {
+                "label": "Profitability",
+                "value": "Soft → Moderate",
+                "detail": "Up",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "up"
+              },
+              {
+                "label": "Growth",
+                "value": "Solid → Soft",
+                "detail": "Down",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "DOWN"
+              },
+              {
+                "label": "Price",
+                "value": "Soft → Soft",
+                "detail": "No change",
+                "ticker": null,
+                "change_pct": null,
+                "trend": "same"
+              },
+              {
+                "label": "Financial Health",
+                "value": "Solid",
+                "detail": "No earlier rating to compare",
+                "ticker": null,
+                "change_pct": null,
+                "trend": null
+              },
+              {
+                "label": "Insiders & Ownership",
+                "value": "Not known yet",
+                "detail": null,
+                "ticker": null,
+                "change_pct": null,
+                "trend": "sideways"
+              },
+              {
+                "label": "Extra",
+                "value": "Moderate",
+                "trend": 7
+              }
+            ],
+            "note": "Weighted by value.",
+            "ai_label": "Insight"
+          }
+        ],
+        "holdings_count": 6,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": "Educational only, not a recommendation; may contain errors."
+      },
+      "stale_reason": "new_week",
+      "message": null,
+      "required_tier": null,
+      "min_consent_version": null
+    }
+  }
 ]

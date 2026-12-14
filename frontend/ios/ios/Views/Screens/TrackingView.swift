@@ -418,9 +418,19 @@ struct TrackingContentViewWithBinding: View {
 }
 
 // MARK: - Assets Tab Content
+
+/// The inputs that decide WHOSE Portfolio Insights switch `AssetsTabContent` shows; a change
+/// re-reads the stored value (display only).
+private struct InsightsAccountTrigger: Equatable {
+    let profileId: String?
+    let launchCredentialSubject: String?
+    let status: AuthStatus
+}
+
 struct AssetsTabContent: View {
     @ObservedObject var viewModel: TrackingViewModel
-    /// Read for one thing: raising the sign-in prompt from the account-gate state below.
+    /// Read for two things: raising the sign-in prompt from the account-gate state below, and
+    /// WHOSE Portfolio Insights switch to show (`insightsAccountTrigger`).
     @Environment(\.appState) private var appState
     /// The saved snapshot's rows are drawn only while this tab is on screen. `ContentView`
     /// flips this in the same update as the tab's opacity, so the first visible frame after
@@ -547,14 +557,35 @@ struct AssetsTabContent: View {
                 )
             }
         }
-        // Auto-open the config sheet the first time the user enables the
-        // section without any holding data — saves them a tap. Only over a KNOWN empty
-        // answer: an unknown, failed or gated one would open a sheet about nothing.
-        .onChange(of: viewModel.isInsightsEnabled) { _, isOn in
-            if isOn && viewModel.shouldAutoOpenPortfolioConfig {
-                viewModel.openPortfolioConfigSheet()
-            }
+        // The Portfolio Insights switch is per ACCOUNT: a sign-in, sign-out, account switch or
+        // reconnect shows that account's stored value. Display only — the config sheet and the
+        // Saturday summary's ON / OFF follow the user's own toggle (`insightsToggle`), never a
+        // reload. `initial: true` for a tab first mounted after the account changed.
+        .onChange(of: insightsAccountTrigger, initial: true) { _, _ in
+            viewModel.reloadInsightsSetting()
         }
+    }
+
+    /// What decides WHOSE Portfolio Insights switch this tab shows (`TrackingViewModel
+    /// .insightsAccountId()`: the profile, else the reconnecting launch credential's account).
+    /// Read from the environment's `AppState` so a change re-renders this view.
+    private var insightsAccountTrigger: InsightsAccountTrigger {
+        InsightsAccountTrigger(
+            profileId: appState.user.profile?.id,
+            launchCredentialSubject: appState.launchCredentialSubject,
+            status: appState.auth.status
+        )
+    }
+
+    /// The Insights switch's binding. Its setter is the ONE user path: it saves the value for
+    /// this account, opens the config sheet over a known empty answer, and reports ON / OFF for
+    /// the Saturday summary (owner 2026-12-13: "this will apply for the users who turn on the
+    /// portfolio insights").
+    private var insightsToggle: Binding<Bool> {
+        Binding(
+            get: { viewModel.isInsightsEnabled },
+            set: { viewModel.setInsightsEnabled($0, byUser: true) }
+        )
     }
 
     /// The Holdings rows — live, or the labelled snapshot's. Swipe-remove only on live rows.
@@ -599,7 +630,7 @@ struct AssetsTabContent: View {
             didFail: viewModel.portfolioInsightsDidFail,
             isGated: viewModel.portfolioInsightsIsGated,
             configureEnabled: viewModel.canEditPortfolio,
-            isEnabled: $viewModel.isInsightsEnabled,
+            isEnabled: insightsToggle,
             onConfigureTapped: { viewModel.openPortfolioConfigSheet() },
             onRetry: { viewModel.retryPortfolioInsights() },
             uncountedLine: viewModel.portfolioInsightsUncountedLine,

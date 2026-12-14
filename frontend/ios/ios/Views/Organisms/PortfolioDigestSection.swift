@@ -15,7 +15,9 @@
 //
 //  Every state the server can answer has a card here (`PortfolioDigestDisplay`); `disabled`
 //  draws nothing, and nothing is drawn before an answer proves the feature is on. The GET runs
-//  on appear and whenever the load key changes; the POST runs only from a button below
+//  on appear and whenever the load key changes. There is NO write button (owner 2026-12-13:
+//  "Saturday morning, no button"): the server writes each summary on Saturday morning, and the
+//  ViewModel writes only a week's first one on its own, or after Allow Cay AI
 //  (`PortfolioDigestViewModel` — reads and writes, isolation gate, consent, polling).
 //
 
@@ -110,15 +112,13 @@ struct PortfolioDigestSection: View {
         case .consentRequired(let canGrantHere):
             card { consentContent(canGrantHere: canGrantHere) }
         case .notGenerated:
-            card { generateNotice(PortfolioDigestCopy.notGenerated, title: PortfolioDigestCopy.generate) }
+            card { noticeText(PortfolioDigestCopy.notGenerated) }
+        case .noSummaryThisWeek:
+            card { noticeText(PortfolioDigestCopy.noSummaryThisWeek) }
         case .ready(let digest):
             card { PortfolioDigestContentView(digest: digest) }
         case .outdated(let digest, let reason):
             card { outdatedContent(digest, reason: reason) }
-        case .degraded:
-            card { generateNotice(PortfolioDigestCopy.degraded, title: PortfolioDigestCopy.tryAgain) }
-        case .capped:
-            card { noticeText(PortfolioDigestCopy.capped) }
         case .notEnoughData:
             card { noticeText(PortfolioDigestCopy.notEnoughData) }
         case .unavailable:
@@ -145,25 +145,22 @@ struct PortfolioDigestSection: View {
         }
     }
 
+    /// An older summary, shown as it is until Saturday's replaces it — with one quiet line when
+    /// it says something the reader should know (a holdings change, an earlier week), and none
+    /// for a format change. No button.
     private func outdatedContent(_ digest: PortfolioDigestBodyDTO,
                                  reason: PortfolioDigestStaleReason?) -> some View {
         VStack(alignment: .leading, spacing: AppSpacing.md) {
-            HStack(alignment: .firstTextBaseline, spacing: AppSpacing.xs) {
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(AppTypography.iconXS)
-                    .foregroundColor(AppColors.textMuted)
-                    .accessibilityHidden(true)
-                noticeText(PortfolioDigestCopy.staleNote(reason))
+            if let note = PortfolioDigestCopy.staleNote(reason) {
+                HStack(alignment: .firstTextBaseline, spacing: AppSpacing.xs) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(AppTypography.iconXS)
+                        .foregroundColor(AppColors.textMuted)
+                        .accessibilityHidden(true)
+                    noticeText(note)
+                }
             }
-            primaryButton(PortfolioDigestCopy.regenerate) { viewModel.generateTapped() }
             PortfolioDigestContentView(digest: digest)
-        }
-    }
-
-    private func generateNotice(_ text: String, title: String) -> some View {
-        VStack(alignment: .leading, spacing: AppSpacing.md) {
-            noticeText(text)
-            primaryButton(title) { viewModel.generateTapped() }
         }
     }
 
@@ -281,6 +278,7 @@ struct PortfolioDigestSection: View {
     ScrollView {
         VStack(spacing: AppSpacing.md) {
             PortfolioDigestSection(portfolioId: "sample-portfolio", previewing: .mockNotGenerated)
+            PortfolioDigestSection(portfolioId: "sample-portfolio", previewing: .mockCapped)
             PortfolioDigestSection(portfolioId: "sample-portfolio", previewing: .mockLocked)
             PortfolioDigestSection(portfolioId: "sample-portfolio", previewing: .mockWorking)
         }

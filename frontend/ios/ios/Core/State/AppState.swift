@@ -301,6 +301,10 @@ final class AppState {
             Task { @MainActor [weak self] in
                 await TermsAcceptanceRecorder.shared.flush(for: self?.user.profile?.id)
             }
+            // The Saturday summary's record: a warm app reaches no sign-in or heal, so a kept
+            // OFF (or a lost ON) would otherwise wait for the next one — days, while the server
+            // keeps writing paid summaries. Self-gating: signed in only; ON throttled.
+            Task { @MainActor in PortfolioDigestScheduleSync.shared.sessionReady() }
         }
         NotificationCenter.default.addObserver(
             forName: ASAuthorizationAppleIDProvider.credentialRevokedNotification, object: nil, queue: .main
@@ -316,6 +320,10 @@ final class AppState {
             Task { @MainActor [weak self] in
                 self?.isOnline = true
                 await self?.restoreSessionIfNeeded(trigger: "network-restored")
+                // Back online: a report that failed offline goes now, not at the next sign-in.
+                // After the restore, so a healed session counts; a repeat of the heal's own
+                // resend is skipped once that one landed.
+                PortfolioDigestScheduleSync.shared.sessionReady()
             }
         }
 
@@ -422,6 +430,13 @@ final class AppState {
             TrackingSnapshotStore.shared.bindLaunchOwner(ownerUserId: accountSnapshotOwner)
             // The stock detail screen's per-ticker snapshots, on the same rule.
             TickerDetailSnapshotStore.shared.bindLaunchOwner(ownerUserId: accountSnapshotOwner)
+            // And WHOSE per-account choices a `.restoring` window records (the Portfolio
+            // Insights switch, the Saturday summary's OFF) before `/users/me` answers — read
+            // through `AppActions.restoringAccountId`. Only for the credential this launch read:
+            // a sign-in that landed during the read owns the session (as `primeStoredCredential`).
+            if launchGeneration == credentialGeneration {
+                launchCredentialRead = accountSnapshotOwner.map { (subject: $0, generation: launchGeneration) }
+            }
 
             // Load the stored account's last Home dashboard BEFORE the restore runs.
             //
@@ -999,6 +1014,9 @@ final class AppState {
             // stays conditional above: idempotence is not enough there, because a re-POSTed
             // claim is a real indexed write and the log stops being truthful.
             SettingsSyncManager.shared.resumeSyncIfNeeded(trigger: "session-healed")
+            // The Saturday summary's record: a kept OFF for this account, or a throttled ON
+            // heal. Self-gating, like the two calls around it.
+            PortfolioDigestScheduleSync.shared.sessionReady()
             // Same argument, same shape: a device token stranded by a transient 5xx or an
             // offline moment is re-stashed by `registerOrStash`, and `flushPendingToken()`
             // sits at the BOTTOM of this method, past this return. Restore re-runs on launch,
@@ -1053,6 +1071,7 @@ final class AppState {
         await refreshCredits()
         SettingsSyncManager.shared.hydrate()
         PushNotificationManager.shared.flushPendingToken()
+        PortfolioDigestScheduleSync.shared.sessionReady()
         hydrateLearnStores()
 
         // The unread badge, for an identity that now exists.
@@ -1175,6 +1194,20 @@ final class AppState {
     /// `restoreSessionIfNeeded`, whose guard is `auth.status != .authenticated`. Terminal for
     /// the app run, with every `.guestAllowed` write silently going to the guest partition.
     private var credentialGeneration: UInt64 = 0
+
+    /// The `sub` of the credential this launch's one Keychain read found (the same value the
+    /// launch binds the account snapshots to), or nil. Read, never trusted (auth.md §8): it
+    /// authenticates nothing and is no Keychain read. It names WHOSE per-account choice a
+    /// `.restoring` window records before the profile loads — exposed only while restoring,
+    /// through `AppActions.restoringAccountId`. Cleared when a session ends, and void once any
+    /// sign-in installs another credential (`credentialGeneration` moved — 2026-12-14 check: a
+    /// sign-in as B during A's cold-launch `.restoring` window must not record B's choices as A's).
+    var launchCredentialSubject: String? {
+        guard let read = launchCredentialRead, read.generation == credentialGeneration else { return nil }
+        return read.subject
+    }
+    /// The launch read's `sub` and the `credentialGeneration` it was read under.
+    private var launchCredentialRead: (subject: String, generation: UInt64)?
 
     // MARK: - Identity generation (what a loaded screen belongs to)
 
@@ -1785,6 +1818,10 @@ final class AppState {
         UserDefaults.standard.removeObject(forKey: NewsFilterOptions.storageKey)
         // Consent is per person and must never be inherited — see the note on the method.
         AIConsentStore.shared.resetForEndedSession()
+        // The launch credential named whose `.restoring` window this was; a session that ended
+        // has none. (The per-account Insights switches and kept summary OFFs stay: they are
+        // those accounts' own, resumed when they sign back in.)
+        launchCredentialRead = nil
 
         // Abandon this install's GUEST partition, and forget that we ever wrote to it.
         //

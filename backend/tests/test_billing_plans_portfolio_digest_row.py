@@ -265,7 +265,7 @@ def test_only_exactly_true_leaves_todays_memo_key(value):
         assert ss._plans_memo_key(value, cap) == "plans"
 
 
-# ── the weekly cap the row states (2026-12-10 review: "on request", capped per account) ───
+# ── the weekly cap the row states (2026-12-10 review, capped per account; automatic since 12-13) ─
 
 
 def _served_digest_detail(tier, version="1.05"):
@@ -276,12 +276,15 @@ def _served_digest_detail(tier, version="1.05"):
 @pytest.mark.parametrize("cap", [1, 7, 200])
 def test_the_served_row_states_the_cap_the_ledger_enforces(real_service, monkeypatch, cap):
     """The paid row states `PORTFOLIO_DIGEST_MAX_PER_USER_WEEK` — the number
-    `claim_portfolio_digest_attempt` is given — and says the write-up is made on request."""
+    `claim_portfolio_digest_attempt` is given — and says the write-up is written automatically
+    (2026-12-13: no button), never on request."""
     _switch(monkeypatch, True)
     monkeypatch.setattr(settings, "PORTFOLIO_DIGEST_MAX_PER_USER_WEEK", cap)
     for tier in ("pro", "premium"):
         detail = _served_digest_detail(tier)
-        assert detail.startswith("On request, "), detail
+        assert detail.startswith("A short AI write-up of a portfolio's week, written automatically "
+                                  "while Portfolio Insights is on: "), detail
+        assert "on request" not in detail.lower(), detail
         assert f"Up to {cap} a week per account." in detail, detail
         assert "every week" not in detail and "each portfolio" not in detail, detail
     # Free's locked row names what Free keeps and states no cap.
@@ -311,8 +314,8 @@ def test_switched_off_a_cap_change_keeps_one_slot(real_service, monkeypatch):
 
 @pytest.mark.parametrize("bad", [0, -3, True, False, "10", 10.0, None, object()])
 def test_an_unusable_cap_states_the_limit_without_a_number(monkeypatch, caplog, bad):
-    """Never a wrong number on a paid row: anything but a positive int keeps the "on request"
-    wording and says a weekly limit applies, with no figure — and logs it."""
+    """Never a wrong number on a paid row: anything but a positive int keeps the "written
+    automatically" wording and says a weekly limit applies, with no figure — and logs it."""
     monkeypatch.setattr(settings, "PORTFOLIO_DIGEST_MAX_PER_USER_WEEK", 10)
     with caplog.at_level("WARNING", logger=ss.logger.name):
         plans = ss.normalize_catalog(_PLAN_ROWS, portfolio_digest_enabled=True,
@@ -323,7 +326,7 @@ def test_an_unusable_cap_states_the_limit_without_a_number(monkeypatch, caplog, 
         if bad is None:      # None means "read the setting", exactly like the other defaults
             assert "Up to 10 a week per account." in row["detail"]
             continue
-        assert row["detail"].startswith("On request, "), row["detail"]
+        assert "written automatically while Portfolio Insights is on" in row["detail"], row["detail"]
         assert "A weekly limit per account applies." in row["detail"]
         assert not any(ch.isdigit() for ch in row["detail"]), row["detail"]
     if bad is not None:

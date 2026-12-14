@@ -106,6 +106,15 @@ class ErrorCode(str, Enum):
     TERMS_VERSION_UNKNOWN = "TERMS_VERSION_UNKNOWN"
     TERMS_ACCEPTANCE_UNAVAILABLE = "TERMS_ACCEPTANCE_UNAVAILABLE"
 
+    # --- Weekly portfolio summary schedule record (PUT /portfolios/digest/schedule, migration 220) ---
+    # The account's ON/OFF record for the Saturday summary could not be WRITTEN (the table missing
+    # before 220 is applied, or Supabase down). Retryable, 503. Its own code, not
+    # SETTINGS_UNAVAILABLE: that one's copy says your settings could not be LOADED, and the app
+    # shows this one after "Couldn't turn off the weekly summary." The app keeps a failed OFF and
+    # resends it on every session heal (foreground, network restore), and re-sends ON on the next
+    # heal — so the copy may promise an automatic retry.
+    PORTFOLIO_DIGEST_SCHEDULE_UNAVAILABLE = "PORTFOLIO_DIGEST_SCHEDULE_UNAVAILABLE"
+
     # --- Profile picture upload -------------------------------------------------------
     # Split into three because each maps to a DIFFERENT thing the user can do, and
     # collapsing them would put "try again" in front of a problem retrying cannot fix.
@@ -574,6 +583,11 @@ _USER_MESSAGES: Dict[ErrorCode, str] = {
     ErrorCode.TERMS_ACCEPTANCE_UNAVAILABLE: (
         "We couldn't save that right now. We'll try again automatically."
     ),
+    # Read after "Couldn't turn on/off the weekly summary." (AppState.reportMutationFailure).
+    ErrorCode.PORTFOLIO_DIGEST_SCHEDULE_UNAVAILABLE: (
+        "We couldn't save your weekly summary setting just now. Caydex will try again "
+        "automatically."
+    ),
     ErrorCode.AUTH_PASSWORD_REJECTED: (
         "That password isn't safe to use. Please choose a different one."
     ),
@@ -767,6 +781,7 @@ _DEFAULT_ACTIONS: Dict[ErrorCode, str] = {
     ErrorCode.WATCHLIST_UNAVAILABLE: "retry_later",
     ErrorCode.SETTINGS_UNAVAILABLE: "retry_later",
     ErrorCode.TERMS_ACCEPTANCE_UNAVAILABLE: "retry_later",
+    ErrorCode.PORTFOLIO_DIGEST_SCHEDULE_UNAVAILABLE: "retry_later",
     ErrorCode.NOTIFICATIONS_UNAVAILABLE: "retry_later",
     # fix_input: the user is looking at a form and must type a different password. NOT
     # `sign_in` — they are already signed in (change-password) or mid-registration, and NOT
@@ -899,6 +914,8 @@ _DEFAULT_STATUS: Dict[ErrorCode, int] = {
     ErrorCode.TERMS_VERSION_UNKNOWN: 422,
     # 503: retryable write failure; the app keeps the acceptance queued.
     ErrorCode.TERMS_ACCEPTANCE_UNAVAILABLE: 503,
+    # 503: retryable write failure; the app keeps a failed OFF and resends it, and heals ON.
+    ErrorCode.PORTFOLIO_DIGEST_SCHEDULE_UNAVAILABLE: 503,
     # Retryable, and distinguishable from "you have no notifications yet".
     ErrorCode.NOTIFICATIONS_UNAVAILABLE: 503,
     # 400, not 401/422: the credential situation is fine and the session is untouched — the

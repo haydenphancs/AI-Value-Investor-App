@@ -22,6 +22,11 @@ Owner 2026-12-10, "Re-ask the AI consent once, v4 (Recommended)": a portfolio's 
 AI provider only for a caller whose accepted consent is at least
 `settings.PORTFOLIO_AI_MIN_CONSENT_VERSION` (4, never below — Settings enforces ge=4 at boot, and
 a patched or garbage value reads as 4 here). General chat keeps its own minimum.
+
+Owner 2026-12-13, "New wording, ask once more (Recommended)": the weekly summary is written each
+Saturday while Portfolio Insights is on, which the v4 screen ("if you … ask for its weekly
+summary") did not say. The DIGEST therefore needs `settings.PORTFOLIO_DIGEST_MIN_CONSENT_VERSION`
+(5, never below 5 and never below the portfolio minimum above); the portfolio chat stays at 4.
 """
 
 from __future__ import annotations
@@ -42,6 +47,8 @@ AI_CONSENT_HEADER = "X-AI-Consent-Version"
 # The first consent version whose screen discloses that a portfolio's holdings (tickers, % weights,
 # sectors — never dollar amounts, share counts or its name) are sent to the AI provider.
 PORTFOLIO_AI_CONSENT_FLOOR = 4
+# The first consent version whose screen says the weekly summary is written each Saturday.
+PORTFOLIO_DIGEST_CONSENT_FLOOR = 5
 
 _CONSENT_HEADER_MAX = 32
 _CONSENT_DIGITS_RE = re.compile(r"[0-9]{1,3}")
@@ -124,16 +131,46 @@ def portfolio_ai_consent_ok(version: object = _FROM_REQUEST) -> bool:
     return v is not None and v >= portfolio_ai_min_consent_version()
 
 
+def portfolio_digest_min_consent_version() -> int:
+    """`PORTFOLIO_DIGEST_MIN_CONSENT_VERSION`, never below 5, never below the portfolio minimum and
+    never above 999. A patched or garbage value reads as the floor — fail closed towards the newer
+    screen, as `portfolio_ai_min_consent_version` does."""
+    raw = getattr(settings, "PORTFOLIO_DIGEST_MIN_CONSENT_VERSION", PORTFOLIO_DIGEST_CONSENT_FLOOR)
+    if not (isinstance(raw, int) and not isinstance(raw, bool)
+            and PORTFOLIO_DIGEST_CONSENT_FLOOR <= raw <= 999):
+        logger.warning(
+            "[ai_consent] PORTFOLIO_DIGEST_MIN_CONSENT_VERSION unreadable (%s) — using %d",
+            type(raw).__name__, PORTFOLIO_DIGEST_CONSENT_FLOOR,
+        )
+        raw = PORTFOLIO_DIGEST_CONSENT_FLOOR
+    return max(raw, portfolio_ai_min_consent_version())
+
+
+def portfolio_digest_consent_ok(version: object = _FROM_REQUEST) -> bool:
+    """Like `portfolio_ai_consent_ok`, against the DIGEST minimum (the Saturday wording, v5)."""
+    v = _as_version(version)
+    return v is not None and v >= portfolio_digest_min_consent_version()
+
+
+def portfolio_digest_consent_refusal() -> Optional[str]:
+    """`portfolio_ai_consent_refusal` against the DIGEST minimum."""
+    return _refusal(portfolio_digest_min_consent_version())
+
+
 def portfolio_ai_consent_refusal() -> Optional[str]:
     """Why THIS request may not send holdings to the AI, for a counts-only log line: None (it
     may), "absent" (no header), "unreadable" (a header that does not parse) or "below_minimum".
     Never echoes the header."""
+    return _refusal(portfolio_ai_min_consent_version())
+
+
+def _refusal(minimum: int) -> Optional[str]:
     raw = _client_ai_consent.get()
     if raw is None:
         return "absent"
     version = parse_ai_consent_version(raw)
     if version is None:
         return "unreadable"
-    if version < portfolio_ai_min_consent_version():
+    if version < minimum:
         return "below_minimum"
     return None

@@ -317,10 +317,17 @@ def test_the_every_chat_and_automatic_search_row_carries_consent_v3():
         "consent text 4 must carry the portfolio row — without it the bump re-prompts everyone "
         "for nothing, and the server's v4 gate has no text behind it"
     )
-    assert _current_version() == 4, (
+    # 2026-12-13 (owner: "New wording, ask once more"): consent text 5 says the weekly summary is
+    # written each Saturday morning while Portfolio Insights is on — nobody taps for it any more.
+    # The server writes it, and records the Saturday schedule, only for an
+    # `X-AI-Consent-Version` of 5+ (`PORTFOLIO_DIGEST_MIN_CONSENT_VERSION`).
+    assert "written each Saturday morning while Insights is on" in view, (
+        "consent text 5 must say the summary is written each Saturday while Insights is on"
+    )
+    assert _current_version() == 5, (
         f"currentVersion is {_current_version()}: the every-chat + automatic web-search row is "
-        f"consent text 3 and the portfolio row is consent text 4. Lower and the v3 consents "
-        f"(which never described a portfolio being sent) still count for portfolio AI; higher "
+        f"consent text 3, the portfolio row 4, the Saturday summary 5. Lower and the v4 consents "
+        f"(which described a summary written on request) still count for the Saturday job; higher "
         f"without a new row re-prompts everyone for nothing"
     )
 

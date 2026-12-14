@@ -528,7 +528,10 @@ enum PaywallContext: String, Sendable, CaseIterable {
     /// The weekly AI portfolio summary on Tracking > Portfolio Insights (Pro/Max, owner
     /// 2026-12-10 "Pro/Max only"; backend `entitlements.portfolio_digest_unlocked`). Opened only
     /// from the digest card's `locked` state, which the server sends only while
-    /// `PORTFOLIO_DIGEST_ENABLED` is on — the same switch that emits its plan row.
+    /// `PORTFOLIO_DIGEST_ENABLED` is on — the same switch that emits its plan row. No button
+    /// since 2026-12-13 ("Saturday morning, no button"): the copy says the summary is written
+    /// automatically, never "on request", and names no number (the weekly cap is a server
+    /// setting; the served plan row states it).
     case portfolioDigest = "portfolio_digest"
 
     var headline: String {
@@ -544,7 +547,7 @@ enum PaywallContext: String, Sendable, CaseIterable {
         case .trillionClub:     return "See every holding and every quarter"
         case .themeCompanies:   return "See every company in each theme"
         case .caydexFairValue:  return "Unlock the Caydex Fair Value Estimate"
-        case .portfolioDigest:  return "A portfolio's week, summed up on request"
+        case .portfolioDigest:  return "Your portfolio's week, written for you"
         }
     }
 
@@ -576,7 +579,7 @@ enum PaywallContext: String, Sendable, CaseIterable {
         case .caydexFairValue:
             return "The valuation meter, multiples and peer comparisons stay free on the Analysis tab. Pro and Max add the DCF model's range and estimate there."
         case .portfolioDigest:
-            return "The diversification score, upcoming earnings and the portfolio Snapshots stay free on every portfolio. Pro and Max add a short AI write-up of a portfolio's week on request, up to a weekly limit per account."
+            return "The diversification score, upcoming earnings and the portfolio Snapshots stay free on every portfolio. Pro and Max add a short AI write-up of a portfolio's week — its top movers and how its Snapshot ratings changed — written automatically while Portfolio Insights is on, up to a weekly limit per account."
         }
     }
 

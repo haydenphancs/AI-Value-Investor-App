@@ -49,7 +49,13 @@ final class AIConsentStore: ObservableObject {
     ///       sectors, Caydex ratings, dated events, weekly moves; never amounts, share counts or
     ///       the name). The backend serves both only for an `X-AI-Consent-Version` of at least
     ///       `PORTFOLIO_AI_MIN_CONSENT_VERSION` (4), so a v3 consent never meets them.
-    static let currentVersion = 4
+    ///   5 — the Saturday summary (2026-12-13, owner: "New wording, ask once more"): the weekly
+    ///       summary is now written by the server every Saturday morning while Portfolio Insights
+    ///       is on, with nobody tapping, so the sheet says so. The backend writes it (the Saturday
+    ///       job and the card's first write) and records the schedule only for an
+    ///       `X-AI-Consent-Version` of at least `PORTFOLIO_DIGEST_MIN_CONSENT_VERSION` (5).
+    ///       Portfolio CHAT still needs 4: its text did not change.
+    static let currentVersion = 5
 
     /// The consent-text version this install has ACCEPTED, for the `X-AI-Consent-Version`
     /// request header — nil while no consent is held (never granted, withdrawn, or dropped when a

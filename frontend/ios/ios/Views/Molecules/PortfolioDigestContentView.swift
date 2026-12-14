@@ -16,7 +16,14 @@
 //      still marked by the label;
 //    * the rows — values rendered by the server's CODE; a mover's reason line is Cay AI's
 //      checked sentence, the server's sector line or its fixed "No news found …" line;
-//    * the titles, notes and the disclaimer — code-owned server text.
+//    * the titles and notes — code-owned server text.
+//  No disclaimer of its own (owner 2026-12-13: remove "educational only, ... Details", "we
+//  already have it below it"): the host, `PortfolioInsightsSection`, draws its Data Disclaimer
+//  (with the Details link) right under this card in the same branch, so a summary is never
+//  shown without one. The body still decodes `disclaimer` (the schema's field). While the card
+//  shows anything Cay AI wrote or chose (`showsAIWriting`) it says so through
+//  `PortfolioDigestAIShownKey`, and the host adds "AI-written parts may contain errors." to
+//  that Data Disclaimer (owner 2026-12-13: "yes. add it").
 //  A mover's value is coloured ONLY by the sign of its `change_pct` as rendered to one decimal
 //  (`PortfolioDigestRowDTO.renderedSign`); a Snapshot point's ONLY by its `trend`. Through the
 //  gain / loss TEXT tokens. Nothing is ever coloured, ranked or hidden from the model's picks.
@@ -36,9 +43,14 @@ struct PortfolioDigestContentView: View {
             ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
                 PortfolioDigestSectionBlock(section: section)
             }
-            footer
+            if let footerText = digest.footerText {
+                Text(footerText)
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.textMuted)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .preference(key: PortfolioDigestAIShownKey.self, value: digest.showsAIWriting)
     }
 
     private var headline: some View {
@@ -54,19 +66,15 @@ struct PortfolioDigestContentView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
+}
 
-    private var footer: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.xs) {
-            if let footerText = digest.footerText {
-                Text(footerText)
-                    .font(AppTypography.caption)
-                    .foregroundColor(AppColors.textMuted)
-            }
-            // The server's code-owned line ("Educational only, not a recommendation; …"),
-            // tappable through to the full disclaimers.
-            AnalysisDisclaimerText(text: digest.disclaimerText)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
+/// True while a drawn summary shows something Cay AI wrote or chose. Read by
+/// `PortfolioInsightsSection` to add the AI line to its Data Disclaimer; false (the default)
+/// whenever no summary is drawn, so the line goes away with the card.
+struct PortfolioDigestAIShownKey: PreferenceKey {
+    static let defaultValue: Bool = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
     }
 }
 

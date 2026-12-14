@@ -309,6 +309,7 @@ class ChatViewModel: ObservableObject {
     /// Consent granted → replay the held send exactly as it was issued.
     func grantAIConsentAndResume() {
         AIConsentStore.shared.grant()
+        PortfolioDigestScheduleSync.shared.permissionGranted()
         needsAIConsent = false
         guard let pending = pendingConsentSend else { return }
         pendingConsentSend = nil

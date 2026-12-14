@@ -519,6 +519,21 @@ class Settings(BaseSettings):
     PORTFOLIO_DIGEST_DEADLINE_SECONDS: float = Field(50.0, gt=0, le=55)
     PORTFOLIO_DIGEST_MAX_PER_PORTFOLIO_WEEK: int = Field(3, ge=1, le=50)
     PORTFOLIO_DIGEST_MAX_PER_USER_WEEK: int = Field(10, ge=1, le=200)
+    # The consent version whose screen says the weekly summary is WRITTEN EACH SATURDAY while
+    # Portfolio Insights is on (owner 2026-12-13: "New wording, ask once more (Recommended)").
+    # The digest (its first write on open and the Saturday job) needs it; the portfolio CHAT
+    # keeps PORTFOLIO_AI_MIN_CONSENT_VERSION. Never below 5 (`ai_consent` also never lets it
+    # fall below the chat minimum).
+    PORTFOLIO_DIGEST_MIN_CONSENT_VERSION: int = Field(5, ge=5, le=999)
+    # The Saturday-morning job (owner 2026-12-13: "Saturday morning, no button (Recommended)";
+    # "this will apply for the users who turn on the portfolio insights"): writes every
+    # portfolio's summary for the accounts the app has recorded as Insights-on with the
+    # permission above (`portfolio_digest_schedule`, migration 220). Off by default and also
+    # off whenever PORTFOLIO_DIGEST_ENABLED is. CONCURRENCY = summaries written at once;
+    # MAX_BUILDS = a spend ceiling per run (anything past it is logged, never silently dropped).
+    PORTFOLIO_DIGEST_SCHEDULE_ENABLED: bool = False
+    PORTFOLIO_DIGEST_SCHEDULE_CONCURRENCY: int = Field(2, ge=1, le=8)
+    PORTFOLIO_DIGEST_SCHEDULE_MAX_BUILDS: int = Field(500, ge=1, le=20000)
 
     # Free AI reports per INSTALL per month for signed-out users (migration 106).
     # Guests can't be metered by user_credits — that table is FK-bound to

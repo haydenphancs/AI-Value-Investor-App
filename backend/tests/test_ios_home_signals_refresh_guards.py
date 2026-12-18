@@ -17,7 +17,7 @@ Four defects, one pass (2026-10-15):
     is still the registered one.
   * `refresh()` (pull-to-refresh, and the `entitlementGeneration` post-purchase reload) joined a
     poll already in flight, which was sent before the purchase and handed back locked rows. It
-    now waits that load out and then loads, like `reloadForWatchlistChange`.
+    now waits that load out and then loads.
   * `SignalLeader` minted `let id = UUID()`, so `ForEach(signal.leaders)` rebuilt every leader
     row once a minute. Its identity is the symbol (unique per card: every backend aggregator
     keys on it), as `MarketPulseItem` and `ExclusiveSignal` already are.

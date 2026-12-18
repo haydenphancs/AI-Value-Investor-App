@@ -29,8 +29,7 @@ IOS = BACKEND.parent / "frontend/ios/ios"
 GEOMETRY = IOS / "Core/Utilities/EqualWidthGeometry.swift"
 LAYOUT = IOS / "Views/Atoms/EqualWidthHStack.swift"
 CARD = IOS / "Views/Molecules/MarketPulseCard.swift"
-SECTIONS = [IOS / "Views/Organisms/MarketPulseSection.swift",
-            IOS / "Views/Organisms/YourWatchlistSection.swift"]
+SECTIONS = [IOS / "Views/Organisms/MarketPulseSection.swift"]
 FRAME = ".frame(minWidth: 88, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)"
 # A bare `HStack(` — NOT the tail of `EqualWidthHStack(` (a plain substring check matched it).
 _PLAIN_HSTACK = re.compile(r"(?<![A-Za-z])HStack\(spacing: 10\)")

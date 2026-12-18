@@ -159,42 +159,6 @@ struct HomeDashboardView: View {
             guard isActiveTab, !viewModel.hasLiveData else { return }
             Task { await viewModel.load() }
         }
-        // The active group changed on the Tracking tab. A FORCED reload, not
-        // `loadIfStale()`: the staleness window and the auto-refresh tick are both 60s,
-        // so the ordinary path would keep rendering the previous group's tiles under the
-        // previous group's NAME — a header that is affirmatively wrong, not merely stale,
-        // now that it is the server-supplied group name instead of a fixed literal.
-        // Tabs are opacity-mounted, so this VM survives the tab switch and nothing else
-        // would invalidate it.
-        .onReceive(
-            NotificationCenter.default.publisher(
-                for: PortfolioStore.activeGroupDidChangeNotification
-            )
-        ) { _ in
-            Task { await viewModel.load() }
-        }
-        // A watchlist add/remove made elsewhere (a detail-screen star, Tracking, Updates ›
-        // Manage Assets) changes the watchlist section's rows; `loadIfStale` would sit on
-        // the previous list for up to a minute. Reloaded behind any in-flight load when
-        // visible, marked stale when hidden — see `reloadForWatchlistChange`.
-        .onReceive(
-            NotificationCenter.default.publisher(
-                for: PortfolioStore.watchlistDidChangeNotification
-            )
-        ) { _ in
-            Task { await viewModel.reloadForWatchlistChange(isActiveTab: isActiveTab) }
-        }
-        // A confirmed reorder / remove / add on the active group (Manage Tickers, Edit
-        // Portfolio, the Holdings swipe). The strip is the group's first tiles in its Custom
-        // order; a reorder (and a remove that keeps the ticker on the watchlist) posts neither
-        // signal above, so it kept the old tiles for up to a minute.
-        .onReceive(
-            NotificationCenter.default.publisher(
-                for: PortfolioStore.activeGroupTickersDidChangeNotification
-            )
-        ) { _ in
-            Task { await viewModel.reloadForWatchlistChange(isActiveTab: isActiveTab) }
-        }
         // Home is where this matters most: it has NO root NavigationStack, so every destination
         // here is modal and the ticker screen is routinely two covers deep (theme → ticker,
         // signals → ticker, search → ticker). Clearing these roots unwinds the whole nest —
@@ -375,24 +339,8 @@ struct HomeDashboardView: View {
                     )
                     .padding(.top, AppSpacing.sm)
 
-                    // Directly under Market Pulse: the user's own tickers are the
-                    // most relevant thing on the screen, and putting them below three
-                    // global sections buried the only personalized content. Hidden
-                    // when empty (a new user, or a degraded read) rather than
-                    // rendering a header over nothing.
-                    // Shown when there are tiles, AND when the user's active group is
-                    // simply empty. The second case matters because creating a list
-                    // switches to it: without this the entire strip vanished the moment a
-                    // user tapped "New List", which reads as the screen breaking rather
-                    // than as "this list has nothing in it yet".
-                    if !data.watchlist.isEmpty || data.watchlistIsGroup {
-                        YourWatchlistSection(
-                            title: data.watchlistTitle,
-                            items: data.watchlist,
-                            onTap: openPulse
-                        )
-                    }
-
+                    // The active group's ticker strip sat here until 2026-12-18 (owner: "hide or
+                    // remove the portfolio on Home"). The server still sends it for older builds.
                     if !data.scanners.isEmpty {
                         DailyScannersSection(
                             scanners: data.scanners,

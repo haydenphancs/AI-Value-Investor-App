@@ -365,23 +365,6 @@ final class HomeDashboardViewModel: ObservableObject {
     /// the PREVIOUS identity's token, and the previous account's dashboard must never land.
     private var loadGeneration = 0
 
-    /// A watchlist row was added or removed elsewhere (a detail-screen star, Tracking,
-    /// Updates). Visible tab → reload ORDERED BEHIND any load already running: `load()`
-    /// joins a running load, and one started before the write (the 60 s tick keeps them
-    /// going while a detail cover sits over Home) would hand back the pre-toggle list.
-    /// Hidden tab → just void the freshness stamp so `loadIfStale` fetches on the next
-    /// activation, instead of spending a dashboard fetch nobody is looking at.
-    func reloadForWatchlistChange(isActiveTab: Bool) async {
-        guard isActiveTab else {
-            lastLoadedAt = nil
-            return
-        }
-        if let running = loadTask, !running.isCancelled {
-            await running.value
-        }
-        await load()
-    }
-
     func load() async {
         if let running = loadTask, !running.isCancelled {
             await running.value
@@ -510,7 +493,7 @@ final class HomeDashboardViewModel: ObservableObject {
     /// Pull-to-refresh, and the post-purchase reload (`entitlementGeneration`) — always
     /// re-fetches, regardless of staleness.
     ///
-    /// Ordered BEHIND a running load, never joined, exactly like `reloadForWatchlistChange`:
+    /// Ordered BEHIND a running load, never joined:
     /// a poll already in flight was sent before the purchase (or before the pull), and
     /// joining it handed back the pre-upgrade dashboard — signals still locked after paying.
     func refresh() async {

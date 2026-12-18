@@ -1762,7 +1762,8 @@ owner id and save time, because `HomeDashboardData` holds `Color`s and is not Co
 - **Written only after a successful live load**, fenced by an epoch captured before the request
   (any change of account voids it), by a bound owner, and by `HomeDashboardData.isWorthPersisting`
   (all five equity pulse tiles plus at least one other non-empty section), so a degraded answer
-  never overwrites a good snapshot. The watchlist has no degraded flag: a failed or timed-out read
+  never overwrites a good snapshot. (Home stopped DRAWING the watchlist strip 2026-12-18, owner;
+  the server still sends it for older builds and the snapshot still stores it.) The watchlist has no degraded flag: a failed or timed-out read
   comes back as "Your Watchlist", not a group, no tiles — what a user with no tickers gets — and a
   failed quote fetch drops every tile of the same list. So while the saved snapshot is still
   displayable and its watchlist has tiles, an empty watchlist in either shape (the degraded

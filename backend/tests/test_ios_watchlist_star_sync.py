@@ -46,7 +46,6 @@ _TRACKING_VM = _IOS / "ViewModels/TrackingViewModel.swift"
 _PORTFOLIO_STORE = _IOS / "Core/Services/PortfolioStore.swift"
 _UPDATES_VM = _IOS / "ViewModels/UpdatesViewModel.swift"
 _UPDATES_VIEW = _IOS / "Views/Screens/UpdatesView.swift"
-_HOME_VIEW = _IOS / "Views/Screens/HomeDashboardView.swift"
 
 # (file, the symbol expression announced, the wire class announced)
 _DETAIL_STARS = [
@@ -243,23 +242,7 @@ def test_identity_change_and_deinit_cancel_the_pending_reconcile():
 # ── 4. Sibling surfaces ────────────────────────────────────────────────────────
 
 
-def test_home_and_updates_react_to_a_star():
-    home = _decl_block(_read(_HOME_VIEW), "struct HomeDashboardView: View")
-    assert "PortfolioStore.activeGroupDidChangeNotification" in home, "scan drifted"
-    assert "PortfolioStore.watchlistDidChangeNotification" in home, "Home stays stale for 60 s"
-    # What the subscription DOES, bounded to ITS closure (the sibling group-change receiver
-    # also calls into the view model, so a struct-wide substring would be vacuous).
-    home_closure = _on_receive_closure(home, "PortfolioStore.watchlistDidChangeNotification")
-    assert "viewModel.reloadForWatchlistChange(isActiveTab: isActiveTab)" in home_closure, (
-        "Home must reload BEHIND an in-flight load when visible and mark itself stale when hidden"
-    )
-    home_vm = _decl_block(_read(_IOS / "ViewModels/HomeDashboardViewModel.swift"),
-                          "func reloadForWatchlistChange(isActiveTab: Bool) async")
-    assert "guard isActiveTab else" in home_vm and "lastLoadedAt = nil" in home_vm
-    assert home_vm.index("await running.value") < home_vm.index("await load()"), (
-        "a load already running may predate the write — await it, then load fresh"
-    )
-
+def test_updates_reacts_to_a_star():
     updates = _decl_block(_read(_UPDATES_VIEW), "struct UpdatesView: View")
     assert "PortfolioStore.activeGroupDidChangeNotification" in updates, "scan drifted"
     assert "PortfolioStore.watchlistDidChangeNotification" in updates, "Updates stays stale all process"

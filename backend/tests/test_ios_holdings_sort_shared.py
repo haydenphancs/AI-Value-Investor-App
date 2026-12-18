@@ -426,13 +426,13 @@ def test_a_load_that_raced_a_write_keeps_the_local_membership(src):
     assert load.index("keepingLocalMembership(") < load.index("self.portfolios = loaded")
 
 
-def test_home_follows_a_confirmed_group_edit(src):
+def test_home_no_longer_draws_or_follows_the_group_strip(src):
+    """Owner 2026-12-18: "hide or remove the portfolio on Home ... we don't need it". The reload
+    receivers went with it: each was a whole dashboard fetch for rows nobody sees."""
     view = _flat(src["home_view"])
-    assert re.search(
-        r"\.onReceive\( NotificationCenter\.default\.publisher\( for: PortfolioStore\.activeGroupTickersDidChangeNotification \) \)"
-        r" \{ _ in Task \{ await viewModel\.reloadForWatchlistChange\(isActiveTab: isActiveTab\) \} \}",
-        view,
-    ), "Home's strip no longer reloads after a reorder / remove on the active group"
+    assert "MarketPulseSection(" in view and "DailyScannersSection(" in view, "scan drifted"
+    for gone in ("YourWatchlistSection(", "data.watchlist", "PortfolioStore."):
+        assert gone not in view, f"Home's portfolio strip is back ({gone})"
 
 
 # ── the wire ──────────────────────────────────────────────────────────────────

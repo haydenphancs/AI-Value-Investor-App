@@ -30,6 +30,12 @@ final class ExtendedHoursFeed {
         }
     }
 
+    /// Called when the 24-hour chart's inputs change (stocks only; never for the others).
+    var onOvernightChange: ((_ isOffered: Bool, _ bars: OvernightBars?) -> Void)?
+    /// The server's switch: may this screen offer the 24-hour chart? False until it says so.
+    private(set) var offersOvernight = false
+    private(set) var overnightBars: OvernightBars?
+
     private let asset: ChartHistoryAsset
     private let symbol: String
     private let apiClient: APIClient
@@ -40,11 +46,18 @@ final class ExtendedHoursFeed {
     /// dropped, so a slow reply can never land on a stopped screen or under a new interval.
     private var epoch = 0
     private var interval: String = ChartInterval.fiveMin.rawValue
+    /// The 24-hour chart is on screen: ask for the night's bars with every read.
+    private var wantsOvernightBars = false
+    /// The regular session's one read was answered (`readDuringSession`).
+    private var sessionReadDone = false
     /// One "route missing" log per feed, not one per minute.
     private var loggedMissingRoute = false
 
     static let liveCadenceNanos: UInt64 = 60_000_000_000
     static let closedCadenceNanos: UInt64 = 300_000_000_000
+    /// The night session: the backend refreshes it every 5 minutes, so asking every 2 keeps
+    /// the line within about 7 of FMP.
+    static let nightCadenceNanos: UInt64 = 120_000_000_000
 
     init(asset: ChartHistoryAsset, symbol: String, apiClient: APIClient = .shared) {
         // A coin trades round the clock: there is no extended session to show.
@@ -67,6 +80,7 @@ final class ExtendedHoursFeed {
     /// Starts (or restarts) the loop: one read now, then on the cadence above.
     func start(interval: String) {
         self.interval = interval
+        sessionReadDone = false
         epoch += 1
         let myEpoch = epoch
         loop?.cancel()
@@ -76,11 +90,15 @@ final class ExtendedHoursFeed {
                 let status = MarketHoursUtil.liveSessionStatus()
                 if case .open? = status {
                     self.snapshot = nil
+                    await self.readDuringSession(epoch: myEpoch)
                     try? await Task.sleep(nanoseconds: Self.liveCadenceNanos)
                     continue
                 }
+                self.sessionReadDone = false
                 await self.fetchOnce(epoch: myEpoch)
-                let cadence = status == nil ? Self.closedCadenceNanos : Self.liveCadenceNanos
+                let night = self.offersOvernight && MarketHoursUtil.isNightSessionOpen()
+                let quiet = night ? Self.nightCadenceNanos : Self.closedCadenceNanos
+                let cadence = status == nil ? quiet : Self.liveCadenceNanos
                 try? await Task.sleep(nanoseconds: cadence)
             }
         }
@@ -106,6 +124,28 @@ final class ExtendedHoursFeed {
         start(interval: interval)
     }
 
+    /// The 24-hour chart turned on or off. On, the bars are read at once.
+    func setWantsOvernightBars(_ wants: Bool) {
+        guard wants != wantsOvernightBars else { return }
+        wantsOvernightBars = wants
+        if wants, loop != nil { start(interval: interval) }
+    }
+
+    /// In the regular session there is no print to show, but a stock screen still needs to know
+    /// whether the 24-hour chart exists and, while it is on, last night's bars. That night is
+    /// over, so ONE answered read per session is enough; a failed one is tried again next minute.
+    private func readDuringSession(epoch myEpoch: Int) async {
+        guard asset == .stocks, !sessionReadDone, !offersOvernight || wantsOvernightBars else { return }
+        if await fetchOnce(epoch: myEpoch) { sessionReadDone = true }
+    }
+
+    private func publishOvernight(isOffered: Bool, bars: OvernightBars?) {
+        guard asset == .stocks, isOffered != offersOvernight || bars != overnightBars else { return }
+        offersOvernight = isOffered
+        overnightBars = bars
+        onOvernightChange?(isOffered, bars)
+    }
+
     /// Stops the loop and drops any answer still in flight. Keeps the last value: the header
     /// keeps its line while the screen is covered, and `start` refreshes it on return.
     func stop() {
@@ -114,14 +154,17 @@ final class ExtendedHoursFeed {
         loop = nil
     }
 
-    private func fetchOnce(epoch myEpoch: Int) async {
+    /// One read. True when it was answered (an older backend's 404 is an answer).
+    @discardableResult
+    private func fetchOnce(epoch myEpoch: Int) async -> Bool {
         let requested = interval
         do {
             let dto = try await apiClient.request(
-                endpoint: .getExtendedHours(asset: asset, symbol: symbol, interval: requested),
+                endpoint: .getExtendedHours(asset: asset, symbol: symbol, interval: requested,
+                                            overnight: wantsOvernightBars),
                 responseType: ExtendedHoursResponseDTO.self
             )
-            guard !Task.isCancelled, myEpoch == epoch else { return }
+            guard !Task.isCancelled, myEpoch == epoch else { return false }
             if dto.droppedBarCount > 0 {
                 log.warning("extended-hours \(self.symbol, privacy: .public): dropped \(dto.droppedBarCount) undecodable tail bars (contract drift?)")
             }
@@ -129,20 +172,24 @@ final class ExtendedHoursFeed {
                 log.warning("extended-hours \(self.symbol, privacy: .public): unknown session \(dto.session ?? "", privacy: .public) — line hidden")
             }
             snapshot = ExtendedHoursSnapshot(dto: dto, interval: requested)
+            publishOvernight(isOffered: dto.overnightEnabled,
+                             bars: OvernightBars(dto: dto, interval: requested))
+            return true
         } catch {
             // APIClient wraps a cancel into `.networkError`; a cancelled read is not a failure.
-            guard !Task.isCancelled, myEpoch == epoch else { return }
+            guard !Task.isCancelled, myEpoch == epoch else { return false }
             if case APIError.notFound = error {
                 if !loggedMissingRoute {
                     loggedMissingRoute = true
                     log.info("extended-hours \(self.symbol, privacy: .public): route not found (older backend) — no line")
                 }
                 snapshot = nil
-                return
+                return true
             }
             // Keep the last good value: a blip must not blink the line away.
             let appError = AppError.from(error)
             log.warning("extended-hours \(self.symbol, privacy: .public) [\(self.asset.rawValue, privacy: .public)] failed: \(appError.message, privacy: .public)")
+            return false
         }
     }
 }

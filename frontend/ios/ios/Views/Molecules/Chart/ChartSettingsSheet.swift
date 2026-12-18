@@ -17,6 +17,8 @@ struct ChartSettingsSheet: View {
     /// Chart types the bars cannot draw (`TickerChartView.unavailableChartTypes` — Candle and
     /// Bar on a close-only series). Shown disabled; the saved type is left alone.
     var unavailableChartTypes: Set<ChartType> = []
+    /// The server offers the night session on this screen, and the chart shows 1D.
+    var offersOvernight: Bool = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -156,6 +158,21 @@ struct ChartSettingsSheet: View {
                             }
                         }
                         .tint(AppColors.primaryBlue)
+
+                        if offersOvernight {
+                            Toggle(isOn: overnightBinding) {
+                                VStack(alignment: .leading, spacing: AppSpacing.xxs) {
+                                    Text("24-Hour Chart")
+                                        .font(AppTypography.body)
+                                        .foregroundColor(AppColors.textPrimary)
+                                    Text("Add overnight trading, 9 PM to 4 AM ET, to the 1D chart")
+                                        .font(AppTypography.caption)
+                                        .foregroundColor(AppColors.textMuted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            .tint(AppColors.primaryBlue)
+                        }
                     }
 
                     // Earnings Dates — stocks only. An ETF has no earnings feed and its
@@ -189,6 +206,18 @@ struct ChartSettingsSheet: View {
             }
         }
         .presentationDetents([.medium])
+    }
+
+    /// The 24-hour chart needs the pre-market and after-hours bars around the night, so turning
+    /// it on turns Extended Hours on, and it reads off while Extended Hours is off.
+    private var overnightBinding: Binding<Bool> {
+        Binding(
+            get: { chartSettings.drawsOvernight },
+            set: { enabled in
+                chartSettings.showOvernight = enabled
+                if enabled { chartSettings.showExtendedHours = true }
+            }
+        )
     }
 
     private func indicatorBinding(for indicator: TechnicalIndicatorType) -> Binding<Bool> {

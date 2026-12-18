@@ -48,6 +48,8 @@ ASSET_KEYS = {
     # (`[Double]?` filtered finite, `Double?`) and draws the tail only when all three are
     # usable, outside the regular session.
     "extended_sparkline", "extended_regular_share", "extended_span_to",
+    # The night session's print and its move (2026-12-18), both or neither; Optional, lenient.
+    "overnight_price", "overnight_change_percent",
     # The star date (2026-10-31): `watchlist_items.added_at` as UTC
     # "YYYY-MM-DDTHH:MM:SS.mmmZ", the Holdings "Date Added" sort key. Optional; iOS
     # decodes it leniently as `String?` (TrackedAssetDTO `addedAt`).
@@ -162,7 +164,7 @@ def _assert_required(obj: dict, required: set, where: str):
 def test_tracking_feed_schema_parity():
     payload = _worst_case_feed().model_dump()
 
-    assert set(payload.keys()) == {"assets", "alerts", "recent_earnings_alerts"}
+    assert set(payload.keys()) == {"assets", "alerts", "recent_earnings_alerts", "overnight_enabled"}
 
     # Assets
     assert payload["assets"], "expected at least one asset"

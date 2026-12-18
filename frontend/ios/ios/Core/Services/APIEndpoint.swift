@@ -336,7 +336,8 @@ enum APIEndpoint: Sendable {
     /// `GET /{stocks|etfs|indices|commodities}/{symbol}/extended-hours?interval=`. Never
     /// `.crypto` (a coin has no extended session; the backend would answer empty anyway).
     /// `interval` is the 1D chart's; the tail is never finer than 5 minutes.
-    case getExtendedHours(asset: ChartHistoryAsset, symbol: String, interval: String)
+    /// `overnight` also asks for the night session's bars (the 24-hour chart, stocks only).
+    case getExtendedHours(asset: ChartHistoryAsset, symbol: String, interval: String, overnight: Bool)
 
     // MARK: - Watchlist
     case getWatchlist
@@ -723,7 +724,7 @@ enum APIEndpoint: Sendable {
             return "/api/v1/\(asset.rawValue)/\(symbol)/chart/history"
         case .getAssetChart(let asset, let symbol, _, _):
             return "/api/v1/\(asset.rawValue)/\(symbol)/chart"
-        case .getExtendedHours(let asset, let symbol, _):
+        case .getExtendedHours(let asset, let symbol, _, _):
             return "/api/v1/\(asset.rawValue)/\(symbol)/extended-hours"
 
         // Watchlist
@@ -1081,8 +1082,8 @@ enum APIEndpoint: Sendable {
             if let interval = interval { params["interval"] = interval }
             return params
 
-        case .getExtendedHours(_, _, let interval):
-            return ["interval": interval]
+        case .getExtendedHours(_, _, let interval, let overnight):
+            return overnight ? ["interval": interval, "overnight": "true"] : ["interval": interval]
 
         case .getCommodityQuote(_, let range, let interval),
              .getETFQuote(_, let range, let interval),

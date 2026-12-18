@@ -8,7 +8,21 @@
 import SwiftUI
 
 struct MarketStatusBadge: View {
-    let status: MarketStatus
+    private let status: MarketStatus
+    private let isOvernight: Bool
+
+    /// `isOvernight`: the night session trades now and this screen shows its print. The badge
+    /// then says "Overnight" over the last official close. No other status can be true at that
+    /// hour: one still saying open or after-hours is from a page loaded before 20:00 ET, and
+    /// would contradict the price line beside it.
+    init(status: MarketStatus, isOvernight: Bool = false) {
+        self.isOvernight = isOvernight
+        if case .closed = status {
+            self.status = status
+        } else {
+            self.status = isOvernight ? .lastRegularClosed(before: Date()) : status
+        }
+    }
 
     private var statusColor: Color {
         switch status {
@@ -49,6 +63,7 @@ struct MarketStatusBadge: View {
         case .open:
             return "Market Open"
         case .closed:
+            if isOvernight { return "Overnight" }
             return "Market Closed"
         case .preMarket:
             return "Pre-Market"
@@ -63,6 +78,7 @@ struct MarketStatusBadge: View {
             // The New York date, like the server's clock and label beside it. This formatted
             // the date in the PHONE's zone: a 4:00 PM ET close read "Oct 29, 4:00 PM EDT" in
             // Tokyo, a day the market never closed at that time.
+            if isOvernight { return "Closed " + MarketStatus.closeLine(date: date, time: time, timezone: timezone) }
             return MarketStatus.closeLine(date: date, time: time, timezone: timezone)
         default:
             return nil
@@ -82,6 +98,7 @@ struct MarketStatusBadge: View {
             time: "4:00 PM",
             timezone: "EDT"
         ))
+        MarketStatusBadge(status: .lastRegularClosed(before: Date()), isOvernight: true)
         MarketStatusBadge(status: .preMarket)
         MarketStatusBadge(status: .afterHours)
     }

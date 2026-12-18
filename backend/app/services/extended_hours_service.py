@@ -30,15 +30,24 @@ shares that read.
 
 Cost: 0 FMP calls in the regular session; ≤ 1 per symbol per minute in pre-market /
 after-hours (shared by every viewer); ≤ 4 per symbol per hour when closed.
+
+The night session (2026-12-18), only while `OVERNIGHT_SESSION_ENABLED` is on: the same one
+read asks for every session (`fetch_all_session_bars`) and the night's bars are split off
+first, so everything above is computed from the same bars as before. 21:00-04:00 ET before a
+trading day is its own cache tag (so 21:00 forces a read) and refreshes every 5 minutes: ≤ 84
+calls per viewed symbol a night. In the regular session a caller that asks for the night's
+BARS (``overnight=True``, the 24-hour chart) costs ≤ 1 call per symbol per hour; any other
+caller still costs none.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
 import time as _time
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Dict, Optional, Tuple
 
+from app.config import settings
 from app.integrations.fmp import FMPClient, get_fmp_client
 from app.integrations.fmp_entitlements import is_blocked_symbol
 from app.services.asset_class import resolve_asset_class
@@ -46,8 +55,11 @@ from app.services.chart_helper import (
     INTRADAY_INTERVAL_MINUTES,
     after_hours_bars,
     aggregate_intraday,
+    fetch_all_session_bars,
     fetch_extended_bars,
     latest_extended_bar,
+    latest_overnight_print,
+    split_night_bars,
 )
 from app.utils.inflight import fail_shared_future
 from app.utils.market_hours import (
@@ -55,6 +67,8 @@ from app.utils.market_hours import (
     SESSION_CLOSED,
     SESSION_REGULAR,
     last_regular_session,
+    latest_night_trade_date,
+    night_session_trade_date,
     session_phase,
 )
 
@@ -67,11 +81,17 @@ EXTENDED_HOURS_TTL = 60
 # after-hours also reads CLOSED in `session_phase`, so it refreshes at this pace too
 # (`tracking_service.EXTENDED_PRINT_CLOSED_TTL`).
 EXTENDED_HOURS_CLOSED_TTL = 900
+# The night session: its bars land every 5 minutes and nobody needs them sooner.
+OVERNIGHT_TTL = 300
+# The night's bars asked for during the regular session: that night is over.
+OVERNIGHT_FINISHED_TTL = 3600
 # Keyed by symbol, so bounded by the symbols ever opened; swept like the Assets cache.
 _CACHE_SWEEP_AT = 5000
 
 # symbol → (monotonic_ts, tag, raw) where raw is None or
-# {"price", "session", "as_of", "session_date", "bars"} with 5-minute bars.
+# {"price", "session", "as_of", "session_date", "bars"} with 5-minute bars. With the night
+# session switched on it is always a dict, the first four None when nothing traded after
+# the bell, plus {"overnight": {"price", "date"} | None, "night_date", "night_bars"}.
 _cache: Dict[str, Tuple[float, str, Optional[Dict[str, Any]]]] = {}
 _inflight: Dict[Tuple[str, str], asyncio.Future] = {}
 
@@ -95,7 +115,26 @@ def empty_extended_hours(symbol: str) -> Dict[str, Any]:
         "as_of": None,
         "session_date": None,
         "after_hours_bars": [],
+        "overnight_enabled": bool(settings.OVERNIGHT_SESSION_ENABLED),
+        "overnight_price": None,
+        "overnight_as_of": None,
+        "overnight_date": None,
+        "overnight_bars": [],
     }
+
+
+def session_cache_tag(now: datetime) -> Tuple[str, float]:
+    """``(tag, ttl)`` for an extended-hours read at ``now``, outside the regular session:
+    the one rule both readers cache by (this service and the Assets rows). With the night
+    session on, a live night is its own tag, so a value read at 20:50 is not served at 21:01."""
+    phase = session_phase(now)
+    tag = f"{last_regular_session(now).isoformat()}:{phase}"
+    if settings.OVERNIGHT_SESSION_ENABLED:
+        night = night_session_trade_date(now)
+        if night is not None:
+            return f"{tag}:night:{night.isoformat()}", OVERNIGHT_TTL
+        tag = f"{tag}:all"
+    return tag, (EXTENDED_HOURS_CLOSED_TTL if phase == SESSION_CLOSED else EXTENDED_HOURS_TTL)
 
 
 def _cache_get(symbol: str, tag: str, ttl: float) -> Tuple[bool, Optional[Dict[str, Any]]]:
@@ -111,7 +150,7 @@ def _cache_get(symbol: str, tag: str, ttl: float) -> Tuple[bool, Optional[Dict[s
 def _cache_set(symbol: str, tag: str, value: Optional[Dict[str, Any]]) -> None:
     if len(_cache) >= _CACHE_SWEEP_AT:
         now = _time.monotonic()
-        for key in [k for k, (ts, _t, _v) in _cache.items() if now - ts > EXTENDED_HOURS_CLOSED_TTL]:
+        for key in [k for k, (ts, _t, _v) in _cache.items() if now - ts > OVERNIGHT_FINISHED_TTL]:
             _cache.pop(key, None)
         if len(_cache) >= _CACHE_SWEEP_AT:
             overflow = len(_cache) - _CACHE_SWEEP_AT + 1
@@ -136,13 +175,16 @@ class ExtendedHoursService:
         *,
         interval: str = "5min",
         stored_type: Optional[str] = None,
+        overnight: bool = False,
         now: Optional[datetime] = None,
     ) -> Dict[str, Any]:
         """The ``ExtendedHoursResponse`` dict for ``symbol`` (the TRADED symbol).
 
         ``interval`` is the 1D chart's (`INTRADAY_INTERVAL_MINUTES`); the tail's 5-minute
         bars are folded into it, never read finer. ``stored_type`` is a class hint
-        (``"etf"`` from the ETF / index / commodity routes). Raises on a failed FMP read
+        (``"etf"`` from the ETF / index / commodity routes). ``overnight`` asks for the
+        night's bars too (the 24-hour chart), the only thing ever sent in the regular
+        session; ignored while the switch is off. Raises on a failed FMP read
         (the route maps it to the typed error body); every "nothing" is a 200.
         """
         if interval not in INTRADAY_INTERVAL_MINUTES:
@@ -152,17 +194,33 @@ class ExtendedHoursService:
             raise ValueError("ExtendedHoursService.get: empty symbol")
         if now is None:
             now = datetime.now(ET)
-        phase = session_phase(now)
-        if phase == SESSION_REGULAR or not has_extended_session(sym, stored_type):
+        night_bars_wanted = overnight and settings.OVERNIGHT_SESSION_ENABLED
+        regular = session_phase(now) == SESSION_REGULAR
+        if not has_extended_session(sym, stored_type) or (regular and not night_bars_wanted):
             # The live price already IS the latest trade / the asset has no such session.
             return empty_extended_hours(sym)
-        tag = f"{last_regular_session(now).isoformat()}:{phase}"
-        ttl = EXTENDED_HOURS_CLOSED_TTL if phase == SESSION_CLOSED else EXTENDED_HOURS_TTL
+        tag, ttl = session_cache_tag(now)
+        if regular:
+            ttl = OVERNIGHT_FINISHED_TTL
 
         raw = await self._read(sym, tag, ttl, now)
         if raw is None:
             return empty_extended_hours(sym)
         out = empty_extended_hours(sym)
+        if night_bars_wanted and raw.get("night_bars"):
+            out.update(
+                overnight_date=raw["night_date"],
+                overnight_bars=aggregate_intraday(
+                    raw["night_bars"], INTRADAY_INTERVAL_MINUTES[interval]
+                ),
+            )
+        if regular:
+            return out
+        night_print = raw.get("overnight")
+        if night_print is not None:
+            out.update(
+                overnight_price=night_print["price"], overnight_as_of=night_print["date"]
+            )
         out.update(
             session=raw["session"],
             price=raw["price"],
@@ -188,14 +246,19 @@ class ExtendedHoursService:
         _inflight[key] = future
         try:
             try:
-                bars = await fetch_extended_bars(self.fmp, sym, now=now)
+                if settings.OVERNIGHT_SESSION_ENABLED:
+                    raw = self._summarise_all(
+                        await fetch_all_session_bars(self.fmp, sym, now=now),
+                        latest_night_trade_date(now), last_regular_session(now),
+                    )
+                else:
+                    raw = self._summarise(await fetch_extended_bars(self.fmp, sym, now=now))
             except Exception as exc:
                 logger.warning(
                     "[ExtendedHours] read for %s (%s) failed — not cached: %s: %s",
                     sym, tag, type(exc).__name__, exc,
                 )
                 raise
-            raw = self._summarise(bars)
             _cache_set(sym, tag, raw)
             if not future.done():
                 future.set_result(raw)
@@ -224,6 +287,21 @@ class ExtendedHoursService:
             "as_of": printed["date"],
             "session_date": tail["session_date"] if tail else None,
             "bars": tail["bars"] if tail else [],
+        }
+
+    @classmethod
+    def _summarise_all(cls, bars: Any, trade_date: date, since: date) -> Dict[str, Any]:
+        """`_summarise` of every bar but the night's, plus the night: its print (while it
+        is the newest trade) and its bars."""
+        others, night = split_night_bars(bars, trade_date, since=since)
+        raw = cls._summarise(others) or {
+            "price": None, "session": None, "as_of": None, "session_date": None, "bars": [],
+        }
+        return {
+            **raw,
+            "overnight": latest_overnight_print(others, night, trade_date),
+            "night_date": trade_date.isoformat(),
+            "night_bars": night,
         }
 
 

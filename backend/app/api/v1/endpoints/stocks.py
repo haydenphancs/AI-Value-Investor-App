@@ -889,15 +889,19 @@ async def get_stock_quote(ticker: str):
 async def get_stock_extended_hours(
     ticker: str,
     interval: str = Query("5min", pattern="^(1min|5min|15min|30min|1hour)$"),
+    overnight: bool = Query(False),
 ):
     """Pre-market / after-hours for the detail header's second line and the 1D chart's gray
     tail (owner, 2026-12-08). `extended_hours_service` owns the rules: an empty answer (200)
     in the regular session, for a coin and whenever nothing traded after the bell; a failed
     FMP read is a typed error, never an empty answer. ``interval`` is the 1D chart's — the
-    tail is folded into it, never finer than 5 minutes."""
+    tail is folded into it, never finer than 5 minutes. ``overnight`` also asks for the
+    night session's bars (the 24-hour chart, stocks only), in the regular session too."""
     ticker = _validate_ticker(ticker)
     try:
-        return await get_extended_hours_service().get(ticker, interval=interval)
+        return await get_extended_hours_service().get(
+            ticker, interval=interval, overnight=overnight
+        )
     except HTTPException:
         raise
     except Exception as e:

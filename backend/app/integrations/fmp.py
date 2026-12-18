@@ -1046,6 +1046,7 @@ class FMPClient:
         to_date: Optional[str] = None,
         extended: bool = False,
         strict: bool = False,
+        all_sessions: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         Get intraday price data at the specified interval.
@@ -1066,6 +1067,10 @@ class FMPClient:
                 answering ``[]``. For a caller that reads an empty window as "no older
                 bars exist" (the paged chart history): an FMP error body on a 200 must
                 not end a series.
+            all_sessions: The ``extended`` bars PLUS the night session's (21:00-04:00
+                ET), each stamped with its real calendar date. Probed 2026-12-18 on NVDA:
+                every ``extended=true`` bar is in this answer unchanged, with 84 night
+                bars beside them. Sent instead of ``extended``, never with it.
 
         Returns:
             List of price dicts with datetime stamps (e.g. "2025-03-07 10:30:00")
@@ -1075,7 +1080,9 @@ class FMPClient:
             params["from"] = from_date
         if to_date:
             params["to"] = to_date
-        if extended:
+        if all_sessions:
+            params["allSessions"] = "true"
+        elif extended:
             params["extended"] = "true"
 
         data = await self._make_request(

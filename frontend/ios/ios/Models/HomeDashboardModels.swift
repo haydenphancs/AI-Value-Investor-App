@@ -535,6 +535,9 @@ struct MarketPulseItemDTO: Decodable {
     let extendedSparkline: [Double]?
     let extendedRegularShare: Double?
     let extendedSpanTo: Double?
+    /// The night session's print and its move, both or neither (`overnight_*`). Optional too.
+    let overnightPrice: Double?
+    let overnightChangePercent: Double?
 
     enum CodingKeys: String, CodingKey {
         case symbol, name, type, price, spark
@@ -544,6 +547,8 @@ struct MarketPulseItemDTO: Decodable {
         case extendedSparkline = "extended_sparkline"
         case extendedRegularShare = "extended_regular_share"
         case extendedSpanTo = "extended_span_to"
+        case overnightPrice = "overnight_price"
+        case overnightChangePercent = "overnight_change_percent"
         case changePercent = "change_percent"
         case changeKnown = "change_known"
         case previousClose = "previous_close"

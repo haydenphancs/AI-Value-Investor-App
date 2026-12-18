@@ -83,6 +83,11 @@ class TrackedAssetResponse(BaseModel):
     extended_sparkline: List[float] = Field(default_factory=list)
     extended_regular_share: Optional[float] = None
     extended_span_to: Optional[float] = None
+    # The night session's newest print (21:00-04:00 ET) while it is the newest trade, and its
+    # move FROM `price`. Both or neither; the `extended_*` fields keep their own meaning beside
+    # it. None unless `OVERNIGHT_SESSION_ENABLED`. Older clients ignore them.
+    overnight_price: Optional[float] = None
+    overnight_change_percent: Optional[float] = None
     # When the ticker was STARRED: `watchlist_items.added_at`, written once by the add and
     # never rewritten (a group reorder rewrites `portfolio_items`, not this). The Holdings
     # "Date Added" sort reads it — `portfolio_items.position` was the stored order, not a
@@ -225,6 +230,9 @@ class TrackingFeedResponse(BaseModel):
     # would render as "INTC reports earnings on OCT 29" under Upcoming the day after. Same
     # `AlertResponse` shape (type "earnings").
     recent_earnings_alerts: List[AlertResponse] = Field(default_factory=list)
+    # The server's night-session switch: whether an open tab may rebuild the feed overnight
+    # for the "Overnight" chips (every 5 minutes). Off, the app makes no night build.
+    overnight_enabled: bool = False
 
 
 # ── Live earnings results (GET /tracking/earnings/{ticker}/live) ────

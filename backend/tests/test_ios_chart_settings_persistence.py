@@ -62,7 +62,8 @@ _SCREENS = [
 ]
 
 # The four settings the sheet edits, each persisted under `Self.<name>Key`.
-_SHEET_SETTINGS = {"chartType", "enabledIndicators", "showExtendedHours", "showEarningsDates"}
+_SHEET_SETTINGS = {"chartType", "enabledIndicators", "showExtendedHours", "showOvernight",
+                   "showEarningsDates"}
 
 
 def _strip_swift_comments(src: str) -> str:

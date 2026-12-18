@@ -320,6 +320,48 @@ def last_regular_session(now: datetime | None = None) -> date:
     return session
 
 
+# ── The night session (21:00-04:00 ET) ────────────────────────────────
+#
+# US stocks trade overnight since 2026-12-06: 21:00 → 04:00 ET, only into a trading day, so
+# Sunday to Thursday nights and never the night before a holiday. Trades from 21:00 to
+# midnight already carry the NEXT day's trade date. Deliberately NOT a `session_phase`
+# value: some forty callers (sweeper, price alerts, budgets, caches) read "closed" as
+# "nothing official moves", which stays true — the official close is still 16:00.
+
+NIGHT_OPEN_MINUTE = 21 * 60     # 21:00, the evening before the trade date
+NIGHT_CLOSE_MINUTE = 4 * 60     # 04:00 on the trade date, when pre-market starts
+
+
+def night_trade_date(day: date, minute: int) -> date | None:
+    """The trade date of the night session that the ET wall clock ``day`` + ``minute``
+    falls in, or None (daytime, 20:00-21:00, or a night that leads into no trading day)."""
+    if minute >= NIGHT_OPEN_MINUTE:
+        candidate = day + timedelta(days=1)
+    elif minute < NIGHT_CLOSE_MINUTE:
+        candidate = day
+    else:
+        return None
+    return candidate if is_trading_day(candidate) else None
+
+
+def night_session_trade_date(now: datetime | None = None) -> date | None:
+    """The trade date of the night session trading right now, or None when none is."""
+    if now is None:
+        now = datetime.now(ET)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    now = now.astimezone(ET)
+    return night_trade_date(now.date(), now.hour * 60 + now.minute)
+
+
+def latest_night_trade_date(now: datetime | None = None) -> date:
+    """The trade date of the newest night session that has STARTED: tonight's once it is
+    21:00 ET, else the one that led into the session the current numbers describe."""
+    if now is None:
+        now = datetime.now(ET)
+    return night_session_trade_date(now) or session_trading_date(now)
+
+
 # ── FMP timestamp normalisation ───────────────────────────────────────
 
 

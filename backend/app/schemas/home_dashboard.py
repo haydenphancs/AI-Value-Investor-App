@@ -73,6 +73,11 @@ class MarketPulseItemResponse(BaseModel):
     extended_sparkline: List[float] = Field(default_factory=list)
     extended_regular_share: Optional[float] = None
     extended_span_to: Optional[float] = None
+    # The night session's newest print (21:00-04:00 ET) while it is the newest trade, and its
+    # move FROM `price`. Both or neither; the `extended_*` fields keep their own meaning beside
+    # it. None unless `OVERNIGHT_SESSION_ENABLED`. Older clients ignore them.
+    overnight_price: Optional[float] = None
+    overnight_change_percent: Optional[float] = None
     # The "Delisted" label (`app/schemas/listing_status.py`), set only on a Your Watchlist
     # tile: all four together for a CONFIRMED delisting, else all None (every Market Pulse
     # index tile is None). Optional and last — a required key here would blank the whole

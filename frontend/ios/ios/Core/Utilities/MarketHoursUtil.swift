@@ -294,6 +294,66 @@ enum MarketHoursUtil {
         return .afterHours
     }
 
+    // MARK: - The night session
+
+    /// 21:00 and 04:00 ET as minutes of the day: US stocks trade overnight between them since
+    /// 2026-12-06. Backend `market_hours.NIGHT_OPEN_MINUTE` / `NIGHT_CLOSE_MINUTE`, pinned
+    /// equal by `tests/test_ios_overnight_session.py`.
+    nonisolated static let nightOpenMinuteOfDay: Int = 21 * 60
+    nonisolated static let nightCloseMinuteOfDay: Int = 4 * 60
+
+    /// Whether a bar stamped at `minute` ET belongs to a night session.
+    nonisolated static func isNightMinute(_ minute: Int) -> Bool {
+        minute >= nightOpenMinuteOfDay || (0..<nightCloseMinuteOfDay).contains(minute)
+    }
+
+    /// True while the night session trades: only a night that leads into a trading day
+    /// (Sunday to Thursday evenings, never the one before a holiday) — the Swift copy of the
+    /// backend's `night_session_trade_date`. Not part of `isMarketActive`: every caller of that
+    /// reads it as "official prices move", which they do not at night.
+    nonisolated static func isNightSessionOpen(at now: Date = Date()) -> Bool {
+        let calendar: Calendar = etCalendar
+        let parts: DateComponents = calendar.dateComponents([.hour, .minute], from: now)
+        let minuteOfDay: Int = (parts.hour ?? 12) * 60 + (parts.minute ?? 0)
+        guard isNightMinute(minuteOfDay) else { return false }
+        let today: Date = calendar.startOfDay(for: now)
+        if minuteOfDay < nightCloseMinuteOfDay { return isTradingDay(today, calendar: calendar) }
+        guard let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) else { return false }
+        return isTradingDay(tomorrow, calendar: calendar)
+    }
+
+    /// `day`'s New York date as "yyyy-MM-dd".
+    nonisolated private static func dayKey(_ day: Date) -> String {
+        let parts: DateComponents = etCalendar.dateComponents([.year, .month, .day], from: day)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+    }
+
+    /// The trading day before `ymd` ("yyyy-MM-dd"): the session the night trading for `ymd`
+    /// follows. Nil for a string that is no date.
+    nonisolated private static func tradingDay(before ymd: String) -> Date? {
+        let numbers: [Int] = ymd.split(separator: "-").compactMap { Int($0) }
+        guard numbers.count == 3,
+              let day = etCalendar.date(from: DateComponents(year: numbers[0], month: numbers[1], day: numbers[2]))
+        else { return nil }
+        return previousTradingDay(before: day, calendar: etCalendar)
+    }
+
+    nonisolated static func tradingDayKey(before ymd: String) -> String? {
+        tradingDay(before: ymd).map { dayKey($0) }
+    }
+
+    /// 20:00 ET on the trading day before `ymd`, the end of after-hours before that night: 1D
+    /// bars fetched earlier may miss part of the session the night follows.
+    nonisolated static func afterHoursEnd(beforeNightFor ymd: String) -> Date? {
+        tradingDay(before: ymd).flatMap { etCalendar.date(bySettingHour: 20, minute: 0, second: 0, of: $0) }
+    }
+
+    /// Whether bars fetched at `instant`, the newest on `ymd`, run to that day's bell: `ymd` is
+    /// the last session that had closed by then.
+    static func sessionHadClosed(_ ymd: String, at instant: Date) -> Bool {
+        dayKey(lastRegularClose(before: instant)) == ymd
+    }
+
     // MARK: - The last close
 
     /// The instant of the most recent regular-session close at or before `instant`: 16:00 ET,

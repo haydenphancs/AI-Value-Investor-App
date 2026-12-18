@@ -290,6 +290,7 @@ enum ChartAssetContext {
 final class ChartSettings: ObservableObject {
     private static let chartTypeKey = "caydex_preferred_chart_type"
     private static let showExtendedHoursKey = "caydex_show_extended_hours"
+    private static let showOvernightKey = "caydex_show_overnight"
     private static let showEarningsDatesKey = "caydex_show_earnings_dates"
     /// Sorted `[String]` of `TechnicalIndicatorType.storageID` — never the display label.
     private static let enabledIndicatorsKey = "caydex_chart_indicators"
@@ -325,6 +326,16 @@ final class ChartSettings: ObservableObject {
             announceChange()
         }
     }
+    /// The 24-hour chart: the night session (21:00-04:00 ET) on 1D, on top of Extended Hours
+    /// and only drawn with it (`drawsOvernight`). Opt-in and persisted the same way.
+    @Published var showOvernight: Bool = false {
+        didSet {
+            guard !isApplyingStoredSettings, showOvernight != oldValue else { return }
+            UserDefaults.standard.set(showOvernight, forKey: Self.showOvernightKey)
+            announceChange()
+        }
+    }
+    var drawsOvernight: Bool { showExtendedHours && showOvernight }
     @Published var showEarningsDates: Bool = false {
         didSet {
             guard !isApplyingStoredSettings, showEarningsDates != oldValue else { return }
@@ -367,6 +378,9 @@ final class ChartSettings: ObservableObject {
         // `bool(forKey:)` is false for an absent key, which is exactly the default.
         let storedExtended = UserDefaults.standard.bool(forKey: Self.showExtendedHoursKey)
         if showExtendedHours != storedExtended { showExtendedHours = storedExtended }
+
+        let storedOvernight = UserDefaults.standard.bool(forKey: Self.showOvernightKey)
+        if showOvernight != storedOvernight { showOvernight = storedOvernight }
 
         let storedEarnings = UserDefaults.standard.bool(forKey: Self.showEarningsDatesKey)
         if showEarningsDates != storedEarnings { showEarningsDates = storedEarnings }

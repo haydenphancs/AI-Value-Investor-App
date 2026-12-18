@@ -37,6 +37,9 @@ nonisolated struct ChartSeriesInput: Sendable {
     /// The default window's left edge in the bars' OWN string format ("yyyy-MM-dd", or
     /// "yyyy-MM-dd HH:mm:ss" ET wall clock for intraday). nil → the payload's first bar.
     let rangeStartCutoff: String?
+    /// The first bar of the 1D view when the date alone cannot say it: the 24-hour chart's day
+    /// runs over two calendar dates. nil → the newest bar's own date.
+    var sessionStart: String? = nil
     /// Caller-supplied identity; changes whenever any input changes.
     let revision: Int
 }
@@ -63,7 +66,8 @@ nonisolated struct ChartSeries: Sendable {
     let payloadStart: Int
     /// First bar at or after the range's visible start — the default window's left edge.
     let rangeStartIndex: Int
-    /// First bar of the latest session (shares the last bar's yyyy-MM-dd) — the 1D window.
+    /// First bar of the latest session (shares the last bar's yyyy-MM-dd, or starts at
+    /// `ChartSeriesInput.sessionStart`) — the 1D window.
     let latestSessionStart: Int
 
     // MARK: Indicators over the WHOLE series (nil = does not exist at that bar)
@@ -169,7 +173,7 @@ nonisolated struct ChartSeries: Sendable {
         }
         var latestSessionStart = 0
         if let last = dates.last {
-            latestSessionStart = lowerBound(dates, String(last.prefix(10)))
+            latestSessionStart = lowerBound(dates, input.sessionStart ?? String(last.prefix(10)))
         }
 
         // Indicator inputs. Missing high/low stays MISSING (NaN): the stochastic is nil over

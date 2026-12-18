@@ -46,6 +46,12 @@ struct TickerChartView: View {
     /// Drawn on 1D, in gray after the bell, only when `AfterHoursTail.accepted` lets it in;
     /// `pricePoints` stays the regular session either way. Crypto screens never pass one.
     var afterHoursTail: AfterHoursTail? = nil
+    /// The night session for the 24-hour chart (stock screen only), and whether the server
+    /// offers it: the Chart Settings toggle shows only then.
+    var overnightBars: OvernightBars? = nil
+    var offersOvernight: Bool = false
+    /// `pricePoints` were fetched after their day's bell, so a night may be drawn after them.
+    var sessionIsComplete: Bool = false
 
     @State private var showSettingsSheet = false
     @State private var showIntervalMenu = false
@@ -116,6 +122,16 @@ struct TickerChartView: View {
         let wantsExtended = assetContext.supportsExtendedHours
             && usesIntradayTimeMapping
             && hasExtendedBars
+        // The 24-hour chart: read from the series BUILT, like the tail below.
+        if usesIntradayTimeMapping, let placement = seriesBox.builtKey?.overnight {
+            switch placement {
+            case .after:
+                return .dayThenNight
+            case .before:
+                let day = String((pricePoints.last?.date ?? "").prefix(10))
+                return MarketHoursUtil.isEarlyClose(day) ? .nightThenHalfDay : .nightThenDay
+            }
+        }
         let window = TradingDayHelper.window(for: assetContext, extendedHours: wantsExtended)
         // The gray after-hours tail runs the bell on to 20:00 ET (17:00 on a half-day) — only
         // while the tail is IN the series built, and only from the regular bell (the tail is
@@ -150,6 +166,19 @@ struct TickerChartView: View {
             hasAfterHoursSession: assetContext != .crypto,
             chartInterval: displayedInterval.rawValue,
             regularHasExtendedBars: hasExtendedBars
+        )
+    }
+
+    /// Where the night's bars go on this chart, or nil for none (`OvernightBars.placement`).
+    private var overnightPlacement: OvernightBars.Placement? {
+        OvernightBars.placement(
+            of: overnightBars,
+            in: pricePoints,
+            isOneDay: usesIntradayTimeMapping,
+            isEnabled: offersOvernight && assetContext.supportsExtendedHours && chartSettings.drawsOvernight,
+            chartInterval: displayedInterval.rawValue,
+            sessionHasExtendedBars: hasExtendedBars,
+            sessionIsComplete: sessionIsComplete
         )
     }
 
@@ -253,6 +282,12 @@ struct TickerChartView: View {
         let older = usesIntradayTimeMapping ? [] : history.olderBars
         let tail = acceptedTailBars
         let last = pricePoints.last
+        // Never with the tail: the night needs the chart's own extended bars, which refuse it.
+        let placement = overnightPlacement
+        let night = placement == nil ? nil : overnightBars
+        let sessionStart: String? = placement.map { place in
+            place == .before ? (night?.bars.first?.date ?? "") : String((last?.date ?? "").prefix(10))
+        }
         let key = ChartSeriesBox.Key(
             historyRevision: usesIntradayTimeMapping ? 0 : history.revision,
             olderCount: older.count,
@@ -266,6 +301,11 @@ struct TickerChartView: View {
             tailCount: tail.count,
             tailLast: tail.last?.date,
             tailLastClose: tail.last?.close,
+            overnight: placement,
+            overnightCount: night?.bars.count ?? 0,
+            overnightLast: night?.bars.last?.date,
+            overnightLastClose: night?.bars.last?.close,
+            sessionStart: sessionStart,
             cutoff: seriesBox.cutoff(for: displayedRange, crypto: assetContext == .crypto, lastDate: last?.date),
             stamp: stamp,
             reachedStart: usesIntradayTimeMapping ? false : history.reachedStart
@@ -273,7 +313,9 @@ struct TickerChartView: View {
         // The tail rides AFTER the payload, in the series only: `pricePoints` stays the
         // screen's regular bars, so the extended-bar test, the half-day check and the pane
         // guards read exactly what they read without it.
-        return seriesBox.series(for: key, older: older, payload: tail.isEmpty ? pricePoints : pricePoints + tail) {
+        var payload = tail.isEmpty ? pricePoints : pricePoints + tail
+        if let placement, let night { payload = night.merged(into: payload, at: placement) }
+        return seriesBox.series(for: key, older: older, payload: payload) {
             seriesTick &+= 1
         }
     }
@@ -557,7 +599,8 @@ struct TickerChartView: View {
                 chartSettings: chartSettings,
                 assetContext: assetContext,
                 unavailableSubCharts: unavailableSubCharts,
-                unavailableChartTypes: unavailableChartTypes
+                unavailableChartTypes: unavailableChartTypes,
+                offersOvernight: offersOvernight && displayedRange == .oneDay
             )
                 .transaction { $0.disablesAnimations = true }
         }
@@ -948,6 +991,13 @@ final class ChartSeriesBox {
         let tailCount: Int
         let tailLast: String?
         let tailLastClose: Double?
+        /// The 24-hour chart's night: where it sits, its size and its newest bar, and the first
+        /// bar of the day it makes. nil / 0 without one.
+        let overnight: OvernightBars.Placement?
+        let overnightCount: Int
+        let overnightLast: String?
+        let overnightLastClose: Double?
+        let sessionStart: String?
         let cutoff: String?
         let stamp: ChartDataStamp
         /// The loader's `reachedStart` for these bars — the floor is read from the BUILT key.
@@ -987,7 +1037,8 @@ final class ChartSeriesBox {
         onReady: @escaping () -> Void
     ) -> ChartSeries {
         if key == builtKey || key == pendingKey { return series }
-        let input = ChartSeriesInput(older: older, payload: payload, rangeStartCutoff: key.cutoff, revision: nextRevision)
+        let input = ChartSeriesInput(older: older, payload: payload, rangeStartCutoff: key.cutoff,
+                                     sessionStart: key.sessionStart, revision: nextRevision)
         nextRevision &+= 1
         task?.cancel()
         if builtKey == nil || older.count + payload.count <= Self.synchronousLimit {

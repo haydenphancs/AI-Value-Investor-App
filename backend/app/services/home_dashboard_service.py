@@ -101,7 +101,11 @@ from app.schemas.themes_detail import (
 )
 from app.services.price_service import _UNIVERSE_TTL as _PRICE_UNIVERSE_TTL_SECONDS, price_source
 from app.services.listing_status_service import get_delisted_many
-from app.services.tracking_service import extended_fields, get_extended_prints
+from app.services.tracking_service import (
+    extended_fields,
+    get_extended_prints,
+    overnight_fields,
+)
 from app.services.market_movers_service import (
     _UNIVERSE_TTL as _MOVERS_UNIVERSE_TTL_SECONDS,
     get_market_movers_service,
@@ -3083,6 +3087,7 @@ class HomeDashboardService:
             spark_from=spark_from,
             spark_to=spark_to,
             **extended_fields(extended if change_known else None, price_f, spark_series),
+            **overnight_fields(extended if change_known else None, price_f),
         )
 
     async def _fetch_sparkline(

@@ -73,6 +73,8 @@ _ITEM_KEYS = {
     # Home snapshot and an older backend omit them.
     "extended_price", "extended_change_percent", "extended_session",
     "extended_sparkline", "extended_regular_share", "extended_span_to",
+    # The night session's print (2026-12-18, `tracking_service.overnight_fields`); Optional.
+    "overnight_price", "overnight_change_percent",
     # The "Delisted" label (2026-11-13, `app/schemas/listing_status.py`): four Optional keys,
     # all null unless a Your Watchlist tile's delisting is confirmed. `MarketPulseItemDTO`
     # MUST decode them as Optional — a required key here blanks the whole dashboard.

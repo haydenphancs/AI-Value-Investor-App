@@ -21,11 +21,14 @@ from app.integrations.fmp_entitlements import is_blocked_symbol
 from app.services.chart_helper import (
     FULL_SPAN,
     after_hours_series,
+    fetch_all_session_bars,
     fetch_extended_bars,
     fetch_sparkline_bars,
     intraday_span,
     latest_extended_print,
+    latest_overnight_print,
     sparkline_precision,
+    split_night_bars,
     _finite_or_none,
 )
 from app.services.asset_class import resolve_asset_class, symbol_trades_extended_hours
@@ -62,6 +65,11 @@ from app.services._whale_common import (
 )
 from app.services.earnings_filing_service import _DUE_SLACK_SECONDS
 from app.services.earnings_window_service import fetch_calendar_days
+from app.services.extended_hours_service import (
+    EXTENDED_HOURS_CLOSED_TTL,
+    EXTENDED_HOURS_TTL,
+    session_cache_tag,
+)
 from app.services.earnings_live_service import (
     LiveSnapshot,
     _revenue_estimate,
@@ -84,10 +92,10 @@ from app.services.price_service import price_source
 from app.services.listing_status_service import get_delisted_many
 from app.utils.market_hours import (
     ET,
-    SESSION_CLOSED,
     SESSION_REGULAR,
     is_trading_day,
     last_regular_session,
+    latest_night_trade_date,
     session_phase,
 )
 
@@ -252,10 +260,10 @@ def _insider_cache_set(ticker: str, value: Any) -> None:
 _extended_cache: Dict[str, Tuple[float, str, Optional[Dict[str, Any]]]] = {}
 # Pre-market / after-hours: bars land every 5 minutes, so 60 s keeps the print within
 # about one bar of FMP.
-EXTENDED_PRINT_TTL = 60
+EXTENDED_PRINT_TTL = EXTENDED_HOURS_TTL
 # 20:00-04:00 ET, weekends and holidays: the print cannot move. A half-day's 13:00-17:00
 # after-hours also reads CLOSED in `session_phase`, so it refreshes at this pace too.
-EXTENDED_PRINT_CLOSED_TTL = 900
+EXTENDED_PRINT_CLOSED_TTL = EXTENDED_HOURS_CLOSED_TTL
 # Same key space as the insider cache (every user's watchlist), same bound.
 _EXTENDED_CACHE_SWEEP_AT = 5000
 
@@ -584,6 +592,10 @@ async def get_extended_prints(
     and is not cached, so the next build retries it. ``now`` is injectable for tests;
     the feed build passes none.
 
+    While `OVERNIGHT_SESSION_ENABLED` is on the same one read also covers the night session
+    (21:00-04:00 ET): an ``"overnight"`` price sits beside the two keys while it is the
+    newest trade, alone when nothing traded after the bell, refreshed every 5 minutes.
+
     Module-level (not a method) so Home's Market Pulse (`home_dashboard_service`) reads the
     SAME cache with its own client: one FMP read per (ticker, session) serves both.
     """
@@ -593,8 +605,8 @@ async def get_extended_prints(
     phase = session_phase(now)
     if phase == SESSION_REGULAR:
         return {}
-    tag = f"{last_regular_session(now).isoformat()}:{phase}"
-    ttl = EXTENDED_PRINT_CLOSED_TTL if phase == SESSION_CLOSED else EXTENDED_PRINT_TTL
+    tag, ttl = session_cache_tag(now)
+    night_on = settings.OVERNIGHT_SESSION_ENABLED
     gate = asyncio.Semaphore(_PER_TICKER_FANOUT_CONCURRENCY)
 
     async def _fetch_one(ticker: str) -> Tuple[str, Optional[Dict[str, Any]]]:
@@ -605,7 +617,14 @@ async def get_extended_prints(
             return ticker, held
         async with gate:
             try:
-                bars = await fetch_extended_bars(fmp, ticker, now=now)
+                if night_on:
+                    trade_date = latest_night_trade_date(now)
+                    bars, night = split_night_bars(
+                        await fetch_all_session_bars(fmp, ticker, now=now),
+                        trade_date, since=last_regular_session(now),
+                    )
+                else:
+                    bars = await fetch_extended_bars(fmp, ticker, now=now)
             except Exception as exc:
                 logger.warning(
                     "Extended-hours print for %s failed: %s: %s",
@@ -619,6 +638,10 @@ async def get_extended_prints(
         tail = after_hours_series(bars) if found is not None else None
         if tail is not None:
             found = {**found, "after_hours": tail}
+        if night_on:
+            overnight = latest_overnight_print(bars, night, trade_date)
+            if overnight is not None:
+                found = {**(found or {}), "overnight": overnight["price"]}
         _extended_cache_set(ticker, tag, found)
         return ticker, found
 
@@ -667,6 +690,26 @@ def extended_fields(
         "extended_sparkline": tail_closes,
         "extended_regular_share": tail_share,
         "extended_span_to": tail_to,
+    }
+
+
+def overnight_fields(
+    ext: Optional[Dict[str, Any]], price: Optional[float]
+) -> Dict[str, Any]:
+    """The two ``overnight_*`` wire fields for one row, from its `get_extended_prints`
+    entry: the night print and its move from ``price``, the regular close on screen. Both
+    or neither. Beside `extended_fields`, never instead of it: the after-hours fields stay
+    set at night, so an older client keeps its after-hours chip. Never raises."""
+    night_price = _finite_or_none(ext.get("overnight")) if isinstance(ext, dict) else None
+    price_f = _finite_or_none(price)
+    change: Optional[float] = None
+    if night_price is not None and night_price > 0 and price_f is not None and price_f > 0:
+        change = _finite_or_none((night_price - price_f) / price_f * 100.0)
+    if change is None:
+        return {"overnight_price": None, "overnight_change_percent": None}
+    return {
+        "overnight_price": round(night_price, 2),
+        "overnight_change_percent": round(change, 2) + 0.0,
     }
 
 
@@ -1496,6 +1539,7 @@ class TrackingService:
                         # verbatim for every coin/ETF row (see home_dashboard_service).
                         asset_type=resolve_asset_class(ticker, item.get("asset_type")),
                         **extended,
+                        **overnight_fields(extended_map.get(ticker), price_f),
                         # The STAR date (`watchlist_items.added_at`, never rewritten), the
                         # Holdings "Date Added" sort key. Never raises: an unreadable value
                         # is None + a WARNING, never this row's `except` below.
@@ -1527,6 +1571,7 @@ class TrackingService:
 
         feed = TrackingFeedResponse(
             assets=assets, alerts=alerts, recent_earnings_alerts=recent_earnings_alerts,
+            overnight_enabled=settings.OVERNIGHT_SESSION_ENABLED,
         )
         # Don't PIN a fully-degraded feed. If the quote fan-out resolved nothing at
         # all, every row carries a placeholder price; caching that for the full TTL

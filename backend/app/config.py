@@ -780,6 +780,14 @@ class Settings(BaseSettings):
     # row survives, so the information is not lost, only the buzz.
     NOTIFICATION_MAX_DEFER_HOURS: int = 12
 
+    # The US night session (21:00-04:00 ET, Sun-Thu nights; live since 2026-12-06): the
+    # "Overnight" chip, header line and 24-hour chart. Off = exactly the behaviour before it
+    # existed: the same FMP requests and no overnight values on the wire. On, the two
+    # extended-hours readers ask `allSessions=true` instead of `extended=true` (one request
+    # either way) and refresh every 5 minutes at night instead of every 15. Owner,
+    # 2026-12-18: the licence needs no separate confirmation, our key answers the parameter.
+    OVERNIGHT_SESSION_ENABLED: bool = False
+
     # Price alerts (migration 125). These four MUST be declared here, not left to a
     # Railway variable: `model_config` sets `extra="ignore"`, so an undeclared env var is
     # silently dropped and every read raises AttributeError. They were missing until

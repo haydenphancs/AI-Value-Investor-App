@@ -123,7 +123,10 @@ struct TickerPriceHeader: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(delisting.spokenHeadline)
         } else {
-            MarketStatusBadge(status: marketStatus)
+            MarketStatusBadge(
+                status: marketStatus,
+                isOvernight: extendedMove?.session == .overnight && MarketHoursUtil.isNightSessionOpen()
+            )
         }
     }
 

@@ -226,6 +226,22 @@ enum TradingDayHelper {
         static let afterHoursTail = SessionWindow(openMinute: 9 * 60 + 30, closeMinute: 20 * 60)
         /// The same on an early-close day: the 13:00 bell, after-hours to 17:00 ET.
         static let afterHoursTailHalfDay = SessionWindow(openMinute: 9 * 60 + 30, closeMinute: 17 * 60)
+        /// The 24-hour chart of a day whose night is over: 21:00 the evening before (three
+        /// hours before midnight, so a NEGATIVE open) through after-hours at 20:00 ET.
+        static let nightThenDay = SessionWindow(openMinute: -3 * 60, closeMinute: 20 * 60)
+        /// The same on an early-close day, whose after-hours ends at 17:00 ET.
+        static let nightThenHalfDay = SessionWindow(openMinute: -3 * 60, closeMinute: 17 * 60)
+        /// The 24-hour chart while the night AFTER the session trades: 04:00 → 04:00 ET.
+        static let dayThenNight = SessionWindow(openMinute: 4 * 60, closeMinute: 28 * 60)
+
+        /// `minute` (0..<1440, a bar's clock) on this window's own scale: the evening before
+        /// sits below zero, the early hours after midnight above 1440. Every window inside one
+        /// calendar day returns it unchanged.
+        func placed(_ minute: Int) -> Int {
+            if openMinute < 0, minute - 24 * 60 >= openMinute { return minute - 24 * 60 }
+            if closeMinute > 24 * 60, minute < openMinute { return minute + 24 * 60 }
+            return minute
+        }
     }
 
     /// The tail window for a session, and where its bell sits on it (a share of the width):
@@ -305,7 +321,7 @@ enum TradingDayHelper {
         guard window.length > 0 else { return minutes.map { _ in 0 } }
         return minutes.map { minute in
             guard minute >= 0 else { return 0 }
-            let fraction = CGFloat(minute - window.openMinute) / CGFloat(window.length)
+            let fraction = CGFloat(window.placed(minute) - window.openMinute) / CGFloat(window.length)
             return max(0, min(1, fraction))
         }
     }
@@ -370,7 +386,9 @@ enum TradingDayHelper {
 
         var labels: [String] = []
         for i in 0..<count {
-            let minuteOffset = Double(i) * Double(window.length) / Double(count - 1)
+            // `+ 24 h`: the 24-hour chart opens before midnight, at a negative minute, and the
+            // clock below must never see one.
+            let minuteOffset = Double(24 * 60) + Double(i) * Double(window.length) / Double(count - 1)
             // A WALL-CLOCK minute of the New York day, as `timeFractions` places each bar —
             // never elapsed minutes, which slip an hour on a DST Sunday's 23- or 25-hour
             // round-the-clock day. `% 24`: the 24:00 end of that day reads "12:00 AM".

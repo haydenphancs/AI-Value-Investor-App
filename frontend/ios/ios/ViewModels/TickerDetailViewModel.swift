@@ -171,6 +171,13 @@ class TickerDetailViewModel: ObservableObject {
     /// traded after the bell. Kept OUT of `TickerDetailData` on purpose: the snapshot store,
     /// the quote poll's last-bar patch and the chart's own bars never see it.
     @Published private(set) var extendedHours: ExtendedHoursSnapshot?
+    /// The night session for the 24-hour 1D chart: whether the server offers it, and its bars
+    /// while the chart asks for them (`ExtendedHoursFeed`).
+    @Published private(set) var offersOvernight = false
+    @Published private(set) var overnightBars: OvernightBars?
+    /// The chart's bars were fetched after their newest day's bell (`noteChartFetched`).
+    @Published private(set) var chartSessionIsComplete = false
+    private var chartFetchedAt: Date?
 
     // MARK: - Private Properties
 
@@ -222,6 +229,33 @@ class TickerDetailViewModel: ObservableObject {
         let range: ChartTimeRange
         let interval: ChartInterval
         let extendedHours: Bool
+    }
+
+    /// The bars on screen were asked for at `instant`.
+    private func noteChartFetched(at instant: Date) {
+        chartFetchedAt = instant
+        let newest = tickerData?.chartPricePoints.last ?? coreData?.chartPricePoints.last
+        let day = String((newest?.date ?? "").prefix(10))
+        let complete = MarketHoursUtil.sessionHadClosed(day, at: instant)
+        if complete != chartSessionIsComplete { chartSessionIsComplete = complete }
+    }
+
+    /// The night's bars follow a session the chart may hold only part of: the 30 s chart refresh
+    /// stops at 20:00 ET, so a screen left at 10:30 and reopened at 22:00 still has the morning.
+    /// Fetches the 1D bars once; nothing else does until 04:00. Without a night to draw (the
+    /// switch or the toggle off) this never asks.
+    private func refreshChartBeforeNight() {
+        guard selectedChartRange == .oneDay, chartSettings.drawsOvernight, delisting == nil,
+              chartSettings.selectedInterval.isIntraday,
+              let night = overnightBars?.tradeDate,
+              let newest = (tickerData?.chartPricePoints ?? coreData?.chartPricePoints)?.last?.date,
+              night > String(newest.prefix(10)),
+              let sessionEnd = MarketHoursUtil.afterHoursEnd(beforeNightFor: night),
+              (chartFetchedAt ?? .distantPast) < sessionEnd else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            await self.fetchChartData(self.tickerSymbol, range: self.selectedChartRange)
+        }
     }
 
     /// The stamp of the bars on screen (the last chart write). nil before the first one.
@@ -308,6 +342,8 @@ class TickerDetailViewModel: ObservableObject {
                 self.suppressIntervalReload = true
                 self.chartSettings.selectedInterval = ChartSelectionMemory.rememberedInterval(for: range, in: self.chartAssetContext)
                 self.suppressIntervalReload = false
+                self.extendedHoursFeed.setWantsOvernightBars(
+                    range == .oneDay && self.chartSettings.drawsOvernight)
                 self.extendedHoursFeed.setInterval(ExtendedHoursFeed.tailInterval(
                     range: range, interval: self.chartSettings.selectedInterval))
 
@@ -351,8 +387,11 @@ class TickerDetailViewModel: ObservableObject {
         chartSettings.$showExtendedHours
             .dropFirst()
             .removeDuplicates()
-            .sink { [weak self] _ in
+            .sink { [weak self] showExtended in
                 guard let self = self else { return }
+                // `showExtended` is the NEW value (the sink fires before the property is set).
+                self.extendedHoursFeed.setWantsOvernightBars(
+                    self.selectedChartRange == .oneDay && showExtended && self.chartSettings.showOvernight)
                 // The flag only reaches the request on an intraday interval
                 // (`showExtendedHours && selectedInterval.isIntraday`), so on a daily chart a
                 // refetch would be byte-identical. The visible screen cannot get here on daily
@@ -367,6 +406,18 @@ class TickerDetailViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        // The 24-hour chart needs no new chart request: the night's bars come from the feed and
+        // are drawn around the bars in hand.
+        chartSettings.$showOvernight
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] showOvernight in
+                guard let self = self else { return }
+                self.extendedHoursFeed.setWantsOvernightBars(
+                    self.selectedChartRange == .oneDay && showOvernight && self.chartSettings.showExtendedHours)
+            }
+            .store(in: &cancellables)
+
         // The screen reads `chartHistory.state` through this view model, so the loader's
         // changes must re-render it.
         chartHistory.objectWillChange
@@ -376,6 +427,13 @@ class TickerDetailViewModel: ObservableObject {
         extendedHoursFeed.onChange = { [weak self] snapshot in
             self?.extendedHours = snapshot
         }
+        extendedHoursFeed.onOvernightChange = { [weak self] isOffered, bars in
+            self?.offersOvernight = isOffered
+            self?.overnightBars = bars
+            self?.refreshChartBeforeNight()
+        }
+        extendedHoursFeed.setWantsOvernightBars(
+            selectedChartRange == .oneDay && chartSettings.drawsOvernight)
     }
 
     /// The tail's interval for the chart on screen (5 minutes off 1D).
@@ -525,6 +583,7 @@ class TickerDetailViewModel: ObservableObject {
             let coreRange = self.selectedChartRange
             let coreInterval = self.chartSettings.selectedInterval
             let ext = self.chartSettings.showExtendedHours && self.chartSettings.selectedInterval.isIntraday
+            let coreRequestedAt = Date()
             guard let core = try? await self.stockRepository.getStockOverviewCore(
                 ticker: ticker, range: coreRange.rawValue,
                 interval: coreInterval.rawValue,
@@ -535,6 +594,7 @@ class TickerDetailViewModel: ObservableObject {
                 self.coreData = coreData
                 let coreStamp = ChartBarsStamp(range: coreRange, interval: coreInterval, extendedHours: ext)
                 self.recordChartWrite(coreData.chartPricePoints, stamp: coreStamp)
+                self.noteChartFetched(at: coreRequestedAt)
                 // Core carries bars for 1D/1W only (the server's `fast_only`). A screen
                 // that opens on a remembered 3M+ sat on the placeholder until the full
                 // overview landed (2-11 s cold); the bars-only route answers in
@@ -701,6 +761,7 @@ class TickerDetailViewModel: ObservableObject {
         } else {
             self.tickerData = display
             self.recordChartWrite(display.chartPricePoints, stamp: requestedStamp)
+            self.noteChartFetched(at: Date())
             // The overview's bars won the race for this stamp: a first-paint
             // `/chart` answer still in flight must not land over them afterwards.
             if !display.chartPricePoints.isEmpty { self.chartRequestGen += 1 }
@@ -738,6 +799,7 @@ class TickerDetailViewModel: ObservableObject {
         // cycle the price kept polling while the intraday chart stayed frozen.
         startChartRefreshTimer()
         extendedHoursFeed.resume(interval: extendedHoursInterval)
+        refreshChartBeforeNight()
         quotePollTask?.cancel()
         quotePollTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -2366,6 +2428,7 @@ class TickerDetailViewModel: ObservableObject {
         let intervalString = requestedInterval.rawValue
         let useExtendedHours = chartSettings.showExtendedHours && chartSettings.selectedInterval.isIntraday
         let requested = ChartBarsStamp(range: range, interval: requestedInterval, extendedHours: useExtendedHours)
+        let requestedAt = Date()
         // A failed selection is on screen and the pills just moved on: re-render, so
         // `chartPlaceholder` turns from the error into the shimmer. The interval and the
         // session live in the nested `chartSettings`, whose changes do not re-render the
@@ -2389,6 +2452,7 @@ class TickerDetailViewModel: ObservableObject {
                 return
             }
             writeChartBars(pricePoints, stamp: requested, failed: false)
+            noteChartFetched(at: requestedAt)
         } catch {
             // A superseded request's failure says nothing about the bars a newer one wrote.
             guard gen == self.chartRequestGen else {

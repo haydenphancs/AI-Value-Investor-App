@@ -245,7 +245,7 @@ def test_the_tail_joins_the_series_only_and_the_memo_keys_on_it():
     chart = _code(_CHART)
     series = _flat(_block(chart, "private var series: ChartSeries"))
     assert "let tail = acceptedTailBars" in series
-    assert "payload: tail.isEmpty ? pricePoints : pricePoints + tail" in series, (
+    assert "var payload = tail.isEmpty ? pricePoints : pricePoints + tail" in series, (
         "the tail must ride after the payload in the SERIES — merging it at the call site "
         "breaks hasExtendedBars, the half-day check and the pane guards"
     )

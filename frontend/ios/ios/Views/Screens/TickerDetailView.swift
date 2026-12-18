@@ -265,7 +265,10 @@ struct TickerDetailView: View {
                             onNeedOlderBars: { viewModel.loadOlderChartBars(userInitiated: $0) },
                             dataRange: viewModel.chartDataRange,
                             dataInterval: viewModel.chartDataInterval,
-                            afterHoursTail: viewModel.extendedHours?.tail
+                            afterHoursTail: viewModel.extendedHours?.tail,
+                            overnightBars: viewModel.overnightBars,
+                            offersOvernight: viewModel.offersOvernight,
+                            sessionIsComplete: viewModel.chartSessionIsComplete
                         )
                         .padding(.top, AppSpacing.lg)
                     }

@@ -15,11 +15,15 @@ from app.services.asset_class import uses_coingecko_price
 logger = logging.getLogger(__name__)
 from app.utils.market_hours import (
     ET,
+    NIGHT_CLOSE_MINUTE,
+    NIGHT_OPEN_MINUTE,
     US_MARKET_EARLY_CLOSES,
     WIRE_STATUS_AFTER_HOURS,
     WIRE_STATUS_PRE_MARKET,
     is_trading_day,
     last_regular_session,
+    latest_night_trade_date,
+    night_trade_date,
     previous_trading_day,
 )
 
@@ -832,6 +836,7 @@ async def _fetch_intraday_bars(
     extended_hours: bool,
     *,
     strict: bool = False,
+    all_sessions: bool = False,
 ) -> List[Dict[str, Any]]:
     """One FMP intraday read, normalised: oldest first, regular session unless asked.
 
@@ -854,7 +859,11 @@ async def _fetch_intraday_bars(
         "from_date": from_date,
         "to_date": to_date,
     }
-    if extended_hours:
+    if all_sessions:
+        # Every session, the night's included; nothing is filtered (`split_night_bars`).
+        extended_hours = True
+        intraday_kwargs["all_sessions"] = True
+    elif extended_hours:
         intraday_kwargs["extended"] = True
     if strict:
         intraday_kwargs["strict"] = True
@@ -1044,6 +1053,94 @@ async def fetch_extended_bars(
     )
 
 
+async def fetch_all_session_bars(
+    fmp: FMPClient,
+    symbol: str,
+    *,
+    now: Optional[datetime] = None,
+) -> List[Dict[str, Any]]:
+    """`fetch_extended_bars` with the night session's bars beside the others, in the same
+    ONE request: what both extended-hours readers ask for while
+    `OVERNIGHT_SESSION_ENABLED` is on. Split the answer with `split_night_bars` first —
+    the scans below would read an 02:00 night bar as pre-market.
+
+    The window also reaches the evening the newest night started on, so the 24-hour chart
+    always gets a whole night: from Sunday for Monday's, however long ago the last regular
+    session was.
+    """
+    if now is None:
+        now = datetime.now(ET)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    start = min(
+        last_regular_session(now), latest_night_trade_date(now) - timedelta(days=1)
+    )
+    return await _fetch_intraday_bars(
+        fmp, symbol, SPARKLINE_INTERVAL,
+        start.isoformat(), now.astimezone(ET).date().isoformat(),
+        # strict: an FMP error body on a 200 must raise, never be kept as "no night bars" for
+        # an hour (`OVERNIGHT_FINISHED_TTL`). Both readers hold no failure.
+        extended_hours=True, all_sessions=True, strict=True,
+    )
+
+
+def split_night_bars(
+    bars: Any, trade_date: date_type, *, since: date_type
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """``(every other bar, the night session's bars for trade_date)``, order kept.
+
+    ``since`` is `last_regular_session`, where `fetch_extended_bars` starts: an earlier bar
+    of the wider window that is not the night's is dropped. So the first list is exactly what
+    ``extended=true`` would have answered, and everything built on it (the print, the
+    sparkline tail, the chart tail) is unchanged — a stock halted all day must not show
+    yesterday's after-hours as tonight's. A bar stamped
+    inside night hours that belongs to another night, or to none (a Friday 22:00 stray),
+    goes in NEITHER list. The second keeps finite positive closes only, one row per stamp,
+    in the shape the chart tail uses.
+    """
+    others: List[Dict[str, Any]] = []
+    night: Dict[str, Dict[str, Any]] = {}
+    for bar in bars if isinstance(bars, list) else []:
+        if not isinstance(bar, dict):
+            continue
+        stamp = bar.get("date")
+        minute = _bar_minute_of_day(stamp)
+        if minute is None or NIGHT_CLOSE_MINUTE <= minute < NIGHT_OPEN_MINUTE:
+            if minute is None or stamp[:10] >= since.isoformat():
+                others.append(bar)
+            continue
+        if night_trade_date(date_type.fromisoformat(stamp[:10]), minute) != trade_date:
+            continue
+        close = _finite_or_none(bar.get("close"))
+        if close is None or close <= 0:
+            continue
+        night[stamp] = _chart_row(bar, close)
+    return others, [night[k] for k in sorted(night)]
+
+
+def latest_overnight_print(
+    others: Any, night: List[Dict[str, Any]], trade_date: date_type
+) -> Optional[Dict[str, Any]]:
+    """``{"price", "date"}`` of the newest night bar while it is the newest trade since the
+    last regular close, else None.
+
+    ``others`` / ``night`` come from `split_night_bars`. None when there is no regular bar
+    to measure from, when the night came BEFORE that session (Monday's own night, read on
+    Monday evening), and once a pre-market bar has printed after it. So before the first
+    pre-market trade the overnight print stays, under its own name.
+    """
+    if not night:
+        return None
+    found = _last_regular_bar(others)
+    if found is None or trade_date.isoformat() <= found[2]:
+        return None
+    newest = night[-1]
+    extended = latest_extended_bar(others)
+    if extended is not None and extended["date"] >= newest["date"]:
+        return None
+    return {"price": newest["close"], "date": newest["date"]}
+
+
 # FMP's `extended=true` bars run to 19:55 ET after a 16:00 close — four hours of
 # after-hours trading (a 13:00 half-day's after-hours ends at 17:00, the same four
 # hours; iOS `TradingDayHelper.SessionWindow.extendedHalfDay`).
@@ -1223,6 +1320,19 @@ def after_hours_series(
 # ── Detail-screen after-hours tail (stock / ETF / index proxy / commodity ETF) ──────
 
 
+def _chart_row(bar: Dict[str, Any], close: float) -> Dict[str, Any]:
+    """One wire bar. Re-checked here although `_normalize_prices` already ran: the list
+    leaves the process as JSON, and one NaN token fails the whole iOS decode."""
+    return {
+        "date": bar["date"],
+        "open": _positive_or_none(bar.get("open")),
+        "high": _positive_or_none(bar.get("high")),
+        "low": _positive_or_none(bar.get("low")),
+        "close": close,
+        "volume": _volume_or_none(bar.get("volume")),
+    }
+
+
 def after_hours_bars(bars: Any) -> Optional[Dict[str, Any]]:
     """The LAST regular session's own after-hours bars, for the detail 1D chart's gray
     tail (owner, 2026-12-08: "Gray after-hours tail").
@@ -1262,16 +1372,7 @@ def after_hours_bars(bars: Any) -> Optional[Dict[str, Any]]:
             continue
         if not bell <= minute < tail_close:
             continue
-        # Re-checked here although `_normalize_prices` already ran: this list leaves the
-        # process as JSON, and one NaN token fails the whole iOS decode.
-        by_stamp[stamp] = {
-            "date": stamp,
-            "open": _positive_or_none(bar.get("open")),
-            "high": _positive_or_none(bar.get("high")),
-            "low": _positive_or_none(bar.get("low")),
-            "close": close,
-            "volume": _volume_or_none(bar.get("volume")),
-        }
+        by_stamp[stamp] = _chart_row(bar, close)
     if not by_stamp:
         return None
     return {"session_date": day, "bars": [by_stamp[k] for k in sorted(by_stamp)]}

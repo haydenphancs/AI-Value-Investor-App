@@ -41,7 +41,10 @@ struct CommodityPriceHeader: View {
                     .font(AppTypography.label)
                     .foregroundColor(AppColors.textSecondary)
 
-                CommodityMarketStatusBadge(status: marketStatus)
+                CommodityMarketStatusBadge(
+                    status: marketStatus,
+                    isOvernight: extendedMove?.session == .overnight && MarketHoursUtil.isNightSessionOpen()
+                )
             }
 
             Spacer()
@@ -78,6 +81,8 @@ struct CommodityPriceHeader: View {
 // MARK: - Commodity Market Status Badge
 struct CommodityMarketStatusBadge: View {
     let status: CommodityMarketStatus
+    /// The fund behind this screen trades overnight now (`MarketStatusBadge.isOvernight`).
+    var isOvernight: Bool = false
 
     var body: some View {
         HStack(spacing: AppSpacing.xs) {
@@ -85,7 +90,7 @@ struct CommodityMarketStatusBadge: View {
                 .fill(statusColor)
                 .frame(width: 6, height: 6)
 
-            Text(status.displayText)
+            Text(isOvernight ? "Overnight" : status.displayText)
                 .font(AppTypography.caption)
                 .foregroundColor(AppColors.textMuted)
         }

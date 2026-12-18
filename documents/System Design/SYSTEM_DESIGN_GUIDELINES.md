@@ -1552,6 +1552,29 @@ interval, no extended bars of its own (the gear's Extended Hours view is unchang
 last regular bar's day inside its after-hours session. The gray starts at the bell, never over market
 hours (a stock halted at 14:30 leaves the gap empty).
 
+**Tier 1 only: the overnight session (2026-12-18, `OVERNIGHT_SESSION_ENABLED`, default False).** US
+stocks trade 21:00-04:00 ET on Sunday to Thursday nights since 2026-12-06. With the switch on, the two
+reads above ask FMP for `allSessions=true` instead of `extended=true` (the same bars plus the night's,
+each stamped with its real calendar date) and answer the night's newest print in fields of its own:
+`overnight_price` / `overnight_change_percent` on an Assets row and a Home Market Pulse tile,
+`overnight_*` on the detail route. Every older field keeps its meaning, so an app that does not know
+the new ones shows the after-hours print as before. The print is sent while it is the newest trade since
+the last regular close, so it yields to the first pre-market bar; its move is measured from the official
+16:00 close, the price each row and header shows. The clock is
+`app/utils/market_hours.py::night_session_trade_date`, which needs the NEXT day to be a trading day (no
+night before a holiday). `session_phase` still calls the night closed: alerts, sweepers and budgets read
+it as "official prices move". Cache: the same per-symbol memory under
+`app/services/extended_hours_service.py::session_cache_tag`, 300 s (`OVERNIGHT_TTL`) while the night
+trades, so at most 12 calls an hour per viewed symbol instead of four. `overnight=true` on the stock
+route adds the night's bars for the 24-hour chart, the one read made during the regular session (held an
+hour, the night being over). On iOS the chart route is unchanged: `Models/ExtendedHoursModels.swift`
+(`OvernightBars.placement`) puts the bars before the session they led into (axis 9 PM to 8 PM) or after
+the one they follow (4 AM to 4 AM), only with the gear's "24-Hour Chart" toggle on, which the sheet
+offers only when the server says `overnight_enabled`. A night is drawn after a session only when it is
+the very next one and the bars were fetched after that session's bell; a screen reopened at night
+with an older chart fetches it once first. An open Assets tab rebuilds its feed every five minutes at
+night while the feed says the switch is on (`overnight_enabled`).
+
 **Tier 1 with no Tier 2: page 0 of the shared Market news feed (2026-10-08).** Page 0 of
 `__MARKET__` is identical for every user and was re-read from `ticker_news_cache` on every
 Updates open. `news_cache_service.py` now remembers it per `limit` (1–50, so bounded) for 60 s,

@@ -147,7 +147,25 @@ struct MainChartCanvas: View, Equatable {
                 i += 1
             }
         }
+        // The 24-hour chart's night, one step deeper than pre-market / after-hours, with a
+        // dash where it meets them.
+        var night = Path()
+        i = range.lowerBound
+        while i < range.upperBound {
+            guard MarketHoursUtil.isNightMinute(series.minuteOfDay[i]) else { i += 1; continue }
+            let start = i
+            while i < range.upperBound && MarketHoursUtil.isNightMinute(series.minuteOfDay[i]) { i += 1 }
+            let xStart = coord.xPosition(for: start) - half
+            let xEnd = coord.xPosition(for: i - 1) + half
+            night.addRect(CGRect(x: xStart, y: 0, width: max(0, xEnd - xStart), height: size.height))
+            for edge in [start, i] where edge > range.lowerBound && edge < range.upperBound {
+                let x = coord.xPosition(for: edge)
+                boundaries.move(to: CGPoint(x: x, y: 0))
+                boundaries.addLine(to: CGPoint(x: x, y: size.height))
+            }
+        }
         context.fill(shading, with: .color(AppColors.textMuted.opacity(0.06)))
+        context.fill(night, with: .color(AppColors.textMuted.opacity(0.10)))
         context.stroke(boundaries, with: .color(AppColors.textMuted.opacity(0.4)), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
     }
 

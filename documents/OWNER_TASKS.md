@@ -117,6 +117,10 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 
 ### 2.1 Do now / verify once
 
+- [ ] **Overnight trading, 9 PM to 4 AM ET (2026-12-18; committed, NOT pushed).** Your "Start building". No migration. Your call: no FMP email needed. ⚠️ You already set `OVERNIGHT_SESSION_ENABLED=true` on Railway, so the push turns it on at once.
+  1. Push and deploy the backend.
+  2. Live check on an open night (Sunday to Thursday, from 9 PM ET): ask Claude, who quotes the FMP calls first. It shows how late the night prices arrive. Rollback: set the switch to `false`.
+  3. Release an iOS build with it (the one AFTER 1.05). Older apps keep the after-hours chip.
 - [ ] **Myth vs Fact viral visuals (2026-12-12; PUSHED to `main` 2026-12-12, your "commit and push").** Your "Approve, build it". Two switches, both OFF: `MARKETING_LESSON_SPLIT_IMAGE` (the split picture) and `MARKETING_LESSON_ANIM_ENABLED` (the two-lane animation; only Tesla and Compound Interest have approved scenes, every other lesson keeps today's video). No migration.
   1. Deploy the WORKER first (it declares `lesson_v2`), then the web.
   2. In the morning ET, set either switch to `True` on the web; the next Myth vs Fact day uses it. Rollback: set it back to `False`.

@@ -148,7 +148,7 @@ async def test_the_pulse_shares_the_assets_cache(monkeypatch):
     counting = _CountingFMP()
     svc.fmp = counting  # type: ignore[assignment]
     ts._extended_cache.clear()
-    tag = f"{ts.last_regular_session(_AFTER_HOURS).isoformat()}:{ts.session_phase(_AFTER_HOURS)}"
+    tag, _ttl = ts.session_cache_tag(_AFTER_HOURS)
     for cfg in hds._PULSE_SYMBOLS:
         ts._extended_cache_set(cfg["symbol"], tag, None)
     ts._extended_cache_set("SPY", tag, {"price": 102.01, "session": "after_hours"})

@@ -444,7 +444,7 @@ class _FakeService:
         self.calls: List[tuple] = []
         self.exc = exc
 
-    async def get(self, symbol, *, interval="5min", stored_type=None, now=None):
+    async def get(self, symbol, *, interval="5min", stored_type=None, overnight=False, now=None):
         self.calls.append((symbol, interval, stored_type))
         if self.exc is not None:
             raise self.exc
@@ -601,7 +601,8 @@ def test_every_route_is_declared_on_its_guarded_router():
 def test_the_response_validates_and_keeps_every_key(payload):
     dumped = ExtendedHoursResponse.model_validate(payload).model_dump()
     assert set(dumped) == {"symbol", "session", "price", "as_of", "session_date",
-                           "after_hours_bars"}
+                           "after_hours_bars", "overnight_enabled", "overnight_price",
+                           "overnight_as_of", "overnight_date", "overnight_bars"}
     assert all(math.isfinite(b["close"]) for b in dumped["after_hours_bars"])
 
 

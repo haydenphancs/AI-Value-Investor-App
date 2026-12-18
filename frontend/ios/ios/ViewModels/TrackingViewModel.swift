@@ -1589,6 +1589,8 @@ class TrackingViewModel: ObservableObject {
             self.alertsRevision &+= 1
             self.lastLiveFeedBody = body
             self.hasLiveFeed = true
+            self.feedOffersOvernight = feed.overnightEnabled ?? false
+            self.lastFeedBuildAt = Date()
             self.assetsErrorMessage = nil
             self.assetsRequiresSignIn = false
             self.assetsIsReconnecting = false
@@ -2085,6 +2087,16 @@ class TrackingViewModel: ObservableObject {
                 guard !Task.isCancelled else { break }
                 guard let self = self else { break }
                 let assets = self.trackedAssets
+                // Overnight only the chips can move, and the server reads them every 5 minutes:
+                // one feed build at that pace, while its switch is on. Never "only when a row
+                // shows an overnight chip": a tab left open since before 21:00 has none, and
+                // would keep its after-hours chips until morning.
+                if self.feedOffersOvernight, !assets.isEmpty, MarketHoursUtil.isNightSessionOpen(),
+                   Date().timeIntervalSince(self.lastFeedBuildAt) >= Self.nightRefreshSeconds {
+                    self.lastFeedBuildAt = Date()
+                    _ = await self.loadTrackingFeed()
+                    continue
+                }
                 if MarketHoursUtil.shouldRefreshPrices(
                     assetTypes: assets.map(\.assetType),
                     symbols: assets.map(\.ticker)
@@ -2127,6 +2139,13 @@ class TrackingViewModel: ObservableObject {
         let ticker: String
         let reportDate: String
     }
+
+    /// The night session's pace: the backend's `OVERNIGHT_TTL`.
+    private static let nightRefreshSeconds: TimeInterval = 300
+    /// The feed's own switch for the night, and when it was last built (or last tried at night).
+    /// Kept here, not in the timer: coming back to the tab restarts that.
+    private var feedOffersOvernight = false
+    private var lastFeedBuildAt: Date = .distantPast
 
     /// At most this many cards are asked about in one round. Their route shares the per-user
     /// limit of 60 requests a minute with every other screen, the sheet's own poll over this tab

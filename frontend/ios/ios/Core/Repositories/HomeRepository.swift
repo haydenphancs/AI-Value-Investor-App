@@ -192,8 +192,13 @@ final class HomeRepository: HomeRepositoryProtocol {
         // beside a MEASURED day change (a chip next to a "—" states a move from a number the
         // tile does not have). The backend applies the same rule; this holds against any
         // other producer. A tail rides only beside the chip, as on the Assets rows.
-        let extendedSession = dto.extendedSession.flatMap(ExtendedSession.init(rawValue:))
-        let extendedPercent = dto.extendedChangePercent.flatMap { $0.isFinite ? $0 : nil }
+        // The night session's print takes the chip over while it is the newest trade.
+        let overnightPercent = dto.overnightChangePercent.flatMap { $0.isFinite ? $0 : nil }
+        let extendedSession = overnightPercent != nil
+            ? ExtendedSession.overnight
+            : dto.extendedSession.flatMap(ExtendedSession.init(rawValue:))
+        let extendedPercent = overnightPercent
+            ?? dto.extendedChangePercent.flatMap { $0.isFinite ? $0 : nil }
         let showsExtended = changeKnown && extendedSession != nil && extendedPercent != nil
         return MarketPulseItem(
             name: dto.name,

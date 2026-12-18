@@ -266,16 +266,20 @@ struct TrackedAsset: Identifiable {
 /// Which extended session a Tracking row's print belongs to: the backend's
 /// `market_hours.WIRE_STATUS_PRE_MARKET` / `WIRE_STATUS_AFTER_HOURS`. Named by the print's
 /// own New York time, so at 05:00 ET on a Monday, before any pre-market trade, Friday's
-/// after-hours print still says after hours.
+/// after-hours print still says after hours. `overnight` is the night session's print
+/// (21:00-04:00 ET), which the backend sends in fields of its own (`overnight_*`) and never as
+/// an `extended_session` value: an older app would drop its chip on a name it does not know.
 enum ExtendedSession: String {
     case preMarket = "pre_market"
     case afterHours = "after_hours"
+    case overnight
 
     /// The chip's glyph, drawn where the day change draws its arrow.
     var symbolName: String {
         switch self {
         case .preMarket: return "sun.max.fill"
         case .afterHours: return "moon.fill"
+        case .overnight: return "moon.stars.fill"
         }
     }
 
@@ -284,6 +288,7 @@ enum ExtendedSession: String {
         switch self {
         case .preMarket: return "Pre-market"
         case .afterHours: return "After hours"
+        case .overnight: return "Overnight"
         }
     }
 }
@@ -1065,10 +1070,13 @@ struct TrackingFeedResponse: Codable {
     /// after-close report is still on screen with its results the next morning. Optional: an
     /// older backend does not send it. Same `AlertDTO` shape (type "earnings").
     let recentEarningsAlerts: [AlertDTO]?
+    /// The server's night-session switch. Optional: an older backend does not send it.
+    let overnightEnabled: Bool?
 
     enum CodingKeys: String, CodingKey {
         case assets, alerts
         case recentEarningsAlerts = "recent_earnings_alerts"
+        case overnightEnabled = "overnight_enabled"
     }
 }
 
@@ -1785,6 +1793,11 @@ struct TrackedAssetDTO: Codable, Identifiable {
     let extendedSparkline: [Double]
     let extendedRegularShare: Double?
     let extendedSpanTo: Double?
+    /// The night session's print while it is the newest trade, and its move from `price`. Both
+    /// or neither; Optional like the rest. They take the chip over from the after-hours print
+    /// in `toTrackedAsset()`.
+    let overnightPrice: Double?
+    let overnightChangePercent: Double?
     /// When the ticker joined the watchlist, as the backend's UTC-milliseconds ISO string.
     /// Optional: an older backend sends no key, and saved snapshots predate it.
     let addedAt: String?
@@ -1818,6 +1831,8 @@ struct TrackedAssetDTO: Codable, Identifiable {
         case extendedSparkline = "extended_sparkline"
         case extendedRegularShare = "extended_regular_share"
         case extendedSpanTo = "extended_span_to"
+        case overnightPrice = "overnight_price"
+        case overnightChangePercent = "overnight_change_percent"
         case addedAt = "added_at"
         case listingStatus = "listing_status"
         case delistedDate = "delisted_date"
@@ -1876,6 +1891,8 @@ struct TrackedAssetDTO: Codable, Identifiable {
         extendedSparkline = (lenient([Double].self, .extendedSparkline) ?? []).filter(\.isFinite)
         extendedRegularShare = lenient(Double.self, .extendedRegularShare).finiteOrNil
         extendedSpanTo = lenient(Double.self, .extendedSpanTo).finiteOrNil
+        overnightPrice = lenient(Double.self, .overnightPrice).finiteOrNil
+        overnightChangePercent = lenient(Double.self, .overnightChangePercent).finiteOrNil
         addedAt = lenient(String.self, .addedAt)
         listingStatus = lenient(String.self, .listingStatus)
         delistedDate = lenient(String.self, .delistedDate)
@@ -1885,7 +1902,9 @@ struct TrackedAssetDTO: Codable, Identifiable {
 
     /// Map to the view-layer model used by AssetsListSection
     func toTrackedAsset() -> TrackedAsset {
-        TrackedAsset(
+        // Both or neither, as the backend sends them: the night print is then the newest trade.
+        let showsOvernight: Bool = overnightPrice != nil && overnightChangePercent != nil
+        return TrackedAsset(
             ticker: ticker,
             // Display-only: strips legal-entity suffixes so the row shows "Oracle" rather
             // than "Oracle Corpo…". Applied HERE, at the DTO->display-model boundary, exactly
@@ -1908,11 +1927,12 @@ struct TrackedAssetDTO: Codable, Identifiable {
             sector: sector,
             country: country,
             backendPreviousClose: previousClose,
-            extendedPrice: extendedPrice,
-            extendedChangePercent: extendedChangePercent,
+            extendedPrice: showsOvernight ? overnightPrice : extendedPrice,
+            extendedChangePercent: showsOvernight ? overnightChangePercent : extendedChangePercent,
             // An unknown session string (a newer backend) maps to nil, which hides the chip
             // rather than guessing a glyph.
-            extendedSession: extendedSession.flatMap(ExtendedSession.init(rawValue:)),
+            extendedSession: showsOvernight
+                ? .overnight : extendedSession.flatMap(ExtendedSession.init(rawValue:)),
             addedAt: HoldingsSort.parseAddedAt(addedAt),
             extendedSparkline: extendedSparkline,
             extendedRegularShare: extendedRegularShare,

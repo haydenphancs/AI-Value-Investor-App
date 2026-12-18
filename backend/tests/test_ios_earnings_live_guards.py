@@ -1033,6 +1033,11 @@ def test_the_poll_builds_the_feed_only_while_a_price_can_move():
         "while !Task.isCancelled { try? await Task.sleep(nanoseconds: 30_000_000_000) "
         "guard !Task.isCancelled else { break } guard let self = self else { break } "
         "let assets = self.trackedAssets "
+        # The night session (2026-12-18): one build every five minutes while the feed says the
+        # server's switch is on, so a switched-off server never costs a build here.
+        "if self.feedOffersOvernight, !assets.isEmpty, MarketHoursUtil.isNightSessionOpen(), "
+        "Date().timeIntervalSince(self.lastFeedBuildAt) >= Self.nightRefreshSeconds { "
+        "self.lastFeedBuildAt = Date() _ = await self.loadTrackingFeed() continue } "
         "if MarketHoursUtil.shouldRefreshPrices( assetTypes: assets.map(\\.assetType), "
         "symbols: assets.map(\\.ticker) ) { let built: Bool = await self.loadTrackingFeed() "
         "if !built, self.filteredAlerts.contains(where: \\.isLiveEarnings) "

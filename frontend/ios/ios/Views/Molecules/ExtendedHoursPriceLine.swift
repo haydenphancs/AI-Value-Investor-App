@@ -69,6 +69,8 @@ struct ExtendedHoursPriceLine: View {
             session: .preMarket, price: 184.05, change: 0.67, changePercent: 0.37))
         ExtendedHoursPriceLine(move: ExtendedHoursMove(
             session: .afterHours, price: 1234.56, change: 0, changePercent: 0))
+        ExtendedHoursPriceLine(move: ExtendedHoursMove(
+            session: .overnight, price: 133.77, change: -4.17, changePercent: -3.02))
         // A narrow column: the words drop first, never the numbers.
         ExtendedHoursPriceLine(move: ExtendedHoursMove(
             session: .afterHours, price: 12345.67, change: -123.45, changePercent: -0.99))

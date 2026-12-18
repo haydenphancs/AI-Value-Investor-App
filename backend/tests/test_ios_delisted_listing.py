@@ -428,7 +428,7 @@ def _check_header_badge_replaces_market_status(src: Dict[str, str]) -> None:
     gate, other = _if_block(badge, "if let delisting {")
     assert _PILL in gate and "delisting.detailLine" in gate and "MarketStatusBadge(" not in gate
     assert "accessibilityLabel(delisting.spokenHeadline)" in gate
-    assert "MarketStatusBadge(status: marketStatus)" in other
+    assert re.search(r"MarketStatusBadge\(\s*status: marketStatus,", other), other
     assert "var delisting: DelistedListing? = nil" in struct, "other callers (ETF, index) must not change"
 
 
@@ -702,8 +702,8 @@ MUTATIONS: List[Tuple[str, str, str, str]] = [
     ("header_badge", "header", "                statusBadge\n",
      "                MarketStatusBadge(status: marketStatus)\n                statusBadge\n"),
     ("header_badge", "header",
-     "            MarketStatusBadge(status: marketStatus)\n        }\n    }\n",
-     "            EmptyView()\n        }\n    }\n"),
+     "            MarketStatusBadge(\n                status: marketStatus,\n",
+     "            OtherBadge(\n                status: marketStatus,\n"),
     ("header_last_close", "header", "            guard delisting == nil else { return }\n", ""),
     ("detail_headers", "detail_view", "delisting: core.delisting", "delisting: nil"),
     ("detail_notice", "detail_view", "                    delistedNotice\n", ""),

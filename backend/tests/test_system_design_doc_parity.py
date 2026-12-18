@@ -468,6 +468,9 @@ _CURATED_TABLES = {
     # had to be earned rather than asserted. Curated so dropping it fails here
     # instead of quietly orphaning that paragraph.
     "book_chunks",
+    # 2026-12-18: §7.4 names the Saturday summary's record (migration 220, applied and re-dumped):
+    # a row means the weekly summary is on for that account.
+    "portfolio_digest_schedule",
     # §12.5 (2026-09-24) names the marketing run ledger bare: the `source_ref` mirror on it is
     # informational since selection reads marketing_scripts. Curated so the prose stays coupled.
     "marketing_runs",

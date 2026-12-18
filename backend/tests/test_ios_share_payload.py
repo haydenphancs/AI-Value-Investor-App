@@ -144,7 +144,7 @@ def test_app_info_declares_a_working_website_url():
     # Store install. Pinned, and the policy executed, in test_ios_install_source_rate_the_app.py.
     flat = re.sub(r"\s+", " ", block)
     assert ("static var downloadURL: URL { InstallSourcePolicy.downloadURL(for: "
-            "InstallSourceStore.current, appStoreURL: appStoreURL, websiteURL: websiteURL) }"
+            "InstallSourceStore.current, appStoreURL: sharedAppStoreURL, websiteURL: websiteURL) }"
             ) in flat, (
         "downloadURL must fall back to the website unless this copy was installed from the "
         "App Store — the listing 404s until approval, so a TestFlight or review build must "
@@ -204,6 +204,58 @@ def test_detail_screens_share_something_even_before_the_data_lands(screen, symbo
     assert block.count("ShareContent.items(") == 2, (
         f"{screen} should build exactly two payloads: the loaded one and the fallback"
     )
+
+
+# ── 4a. No market data in a share ─────────────────────────────────────
+
+#: The licence covers people signed in to the app; whoever receives a share is not (2026-12-18).
+_MARKET_DATA_RE = re.compile(
+    r"formatted(?:Price|Change|ChangePercent|MarketCap|Volume)|\b(?:last|current)?[pP]rice\b|"
+    r"[cC]hangePercent|priceChange|priceLine|lastClose|marketCap")
+
+
+def _share_payload_sources():
+    """(file, the code that builds its payload): each `ShareContent.items(` argument, plus the
+    body of every computed property a payload is built from."""
+    out = []
+    for path in _swift_files():
+        src = _strip_comments(path.read_text())
+        if path == _SHARE_CONTENT or "ShareContent.items(" not in src:
+            continue
+        code = [line for line in src.splitlines() if "ShareContent.items(" in line]
+        for header in ("private var shareItems: [Any]", "private var shareBody: String"):
+            if header in src:
+                code.append(_decl_block(src, header))
+        out.append((str(path.relative_to(_IOS)), "\n".join(code)))
+    return out
+
+
+def test_no_share_carries_a_price_or_a_change():
+    sources = _share_payload_sources()
+    assert len(sources) >= 10, "the scan no longer finds the share sites"
+    leaks = [(rel, m.group(0)) for rel, code in sources for m in [_MARKET_DATA_RE.search(code)] if m]
+    assert not leaks, f"a share leaves the app with market data in it: {leaks}"
+
+
+def test_the_market_data_scan_is_not_vacuous():
+    for bad in ("\\(etfData.formattedPrice)", "\\(d.formattedChangePercent)", "quote.price",
+                "delisting.shareLine(lastClose: x)"):
+        assert _MARKET_DATA_RE.search(bad), bad
+    for fine in ("\\(etfData.name) (\\(etfData.symbol))", "\\(book.title)", "delisting.headline"):
+        assert not _MARKET_DATA_RE.search(fine), fine
+
+
+# ── 4b. The shared link is tagged ─────────────────────────────────────
+
+
+def test_the_shared_store_link_names_its_campaign():
+    """App Store Connect counts a visit only with BOTH tokens. The review link must stay bare:
+    it is the user's own tap, not somebody a share brought."""
+    info = _APP_INFO.read_text()
+    shared = _decl_block(info, "static var sharedAppStoreURL: URL?")
+    assert "guard let base = appStoreURL else { return nil }" in shared
+    assert 'URL(string: base.absoluteString + "?pt=128568185&ct=app_share&mt=8")' in shared
+    assert "pt=" not in _decl_block(info, "static var reviewURL: URL?")
 
 
 # ── 5. Anti-vacuity ───────────────────────────────────────────────────

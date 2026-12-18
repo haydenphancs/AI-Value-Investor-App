@@ -537,6 +537,9 @@ struct AssetsTabContent: View {
                     .frame(height: 100)
             }
         }
+        #if DEBUG
+        .modifier(StoreShotInsightsScroll())
+        #endif
         .refreshable {
             await viewModel.refresh()
         }
@@ -644,6 +647,9 @@ struct AssetsTabContent: View {
             // Only from the LIVE answer for the active group (never a snapshot or the estimate).
             askCayAIPortfolioId: viewModel.portfolioInsightsAskCayAIPortfolioId
         )
+        #if DEBUG
+        .id(StoreShotInsightsScroll.anchor)
+        #endif
     }
 }
 

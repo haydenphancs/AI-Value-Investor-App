@@ -17,6 +17,9 @@ struct InvestorJourneyView: View {
     // resumable thread would clobber it. Caller-owned so "resume last conversation" works.
     @StateObject private var chatViewModel = ChatViewModel()
     @State private var showChat = false
+    /// The open lesson reached its last card. Only then does closing it count as a good moment.
+    @State private var lessonFinished = false
+    @State private var reviewTrigger = 0
 
     var body: some View {
         ZStack {
@@ -157,11 +160,14 @@ struct InvestorJourneyView: View {
         }
         .fullScreenCover(isPresented: $viewModel.showLessonStory, onDismiss: {
             viewModel.lessonStoryDidClose()
+            lessonFinished = false
+            if ReviewPromptStore.shared.takeFreshMoment() { reviewTrigger += 1 }
         }) {
             if let lesson = viewModel.selectedLesson {
                 LessonTopicCardView(
                     storyContent: viewModel.getStoryContent(for: lesson),
                     onDismiss: {
+                        if lessonFinished { ReviewPromptStore.shared.noteMoment() }
                         viewModel.dismissLessonStory()
                     },
                     onCTATapped: { destination in
@@ -174,6 +180,7 @@ struct InvestorJourneyView: View {
                     },
                     onLessonCompleted: {
                         viewModel.markSelectedLessonCompleted()
+                        lessonFinished = true
                     },
                     onAskAI: {
                         handleAskAboutLesson(lesson)
@@ -181,6 +188,7 @@ struct InvestorJourneyView: View {
                 )
             }
         }
+        .reviewPrompt(after: reviewTrigger)
     }
 
     /// Seeds a chat about the Journey's deep-dive book.

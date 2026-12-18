@@ -231,6 +231,10 @@ class WhaleService: ObservableObject {
     }
 
     private func saveFollowedWhales() {
+        #if DEBUG
+        // Screenshot mode follows invented funds: never write them over the account's own.
+        if StoreScreenshotMode.isOn { return }
+        #endif
         if let data = try? JSONEncoder().encode(followedWhaleIds) {
             UserDefaults.standard.set(data, forKey: "followedWhaleIds")
         }

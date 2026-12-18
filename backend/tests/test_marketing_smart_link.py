@@ -314,6 +314,13 @@ def test_known_campaigns_are_exactly_the_post_platforms_and_fit_the_db_check():
     for c in smart_link.KNOWN_CAMPAIGNS | {smart_link.OTHER}:
         assert re.fullmatch(r"[a-z0-9_-]{1,40}", c), c
     assert smart_link.OTHER not in smart_link.KNOWN_CAMPAIGNS
+    # Our own surfaces: a separate set, never a platform, never in the early-tap table.
+    assert smart_link.SITE_CAMPAIGNS == {"website"}
+    assert not smart_link.SITE_CAMPAIGNS & smart_link.KNOWN_CAMPAIGNS
+    assert smart_link.LINK_CAMPAIGNS == smart_link.KNOWN_CAMPAIGNS | smart_link.SITE_CAMPAIGNS
+    for c in smart_link.SITE_CAMPAIGNS:
+        assert re.fullmatch(r"[a-z0-9_-]{1,40}", c), c
+        assert c not in smart_link.EARLY_KEYS
 
     # The early twins (`<campaign>_early`, the first minutes after a post): one per campaign, read
     # against the LIVE schema's CHECK, so a key the database would refuse cannot ship and fail every
@@ -2425,6 +2432,9 @@ _ABS_URL_ATTR_RE = re.compile(
     r"""((?:https?:)?//[^"'\s>]*)""",
     re.IGNORECASE,
 )
+#: The one absolute href the page may carry. Everything else is same-origin.
+_CANONICAL = "https://caydexinvest.com/"
+_WEBSITE_HREF = "/go/website"
 _CSS_URL_RE = re.compile(r"""url\(\s*["']?\s*(?:https?:)?//|@import""", re.IGNORECASE)
 
 
@@ -2456,6 +2466,17 @@ def _compliance_violations(page: str):
     return text, out
 
 
+#: Text a visitor or a search engine reads that is NOT in the visible body.
+_HIDDEN_COPY_RE = re.compile(
+    r"""<title>([^<]*)</title>|\balt="([^"]*)"|\baria-label="([^"]*)"|"""
+    r"""<meta (?:name|property)="(?:description|og:title|og:description|og:image:alt)" content="([^"]*)["]""")
+
+
+def _hidden_copy(page: str):
+    return [html.unescape(next(g for g in m.groups() if g is not None))
+            for m in _HIDDEN_COPY_RE.finditer(page)]
+
+
 def test_the_landing_page_is_served_with_a_strict_csp(client):
     r = client.get("/")
     assert r.status_code == 200
@@ -2481,7 +2502,7 @@ def test_the_csp_is_scoped_to_the_landing_page(client):
 
 def test_the_prelaunch_page_content(client):
     page = client.get("/").text
-    assert "<title>Caydex</title>" in page
+    assert "<title>Caydex: Stock Research App for iPhone</title>" in page
     for link in ('href="/privacy"', 'href="/terms"', 'href="/support"'):
         assert link in page
     assert _DISCLAIMER in page
@@ -2491,10 +2512,11 @@ def test_the_prelaunch_page_content(client):
     assert "apple-itunes-app" not in page
     assert "{{" not in page and "}}" not in page
     assert "<script" not in page.lower()
-    assert not _ABS_URL_ATTR_RE.findall(page), _ABS_URL_ATTR_RE.findall(page)
+    assert _ABS_URL_ATTR_RE.findall(page) == [_CANONICAL], _ABS_URL_ATTR_RE.findall(page)
     assert not _CSS_URL_RE.search(page)
-    assert not re.search(r"<(?:iframe|object|embed|form|img|video|audio|link\s+rel=\"?stylesheet)",
+    assert not re.search(r"<(?:iframe|object|embed|form|video|audio|link\s+rel=\"?stylesheet)",
                          page, re.I)
+    assert "/go/" not in page, "with no store URL /go leads back here: no button may point at it"
     assert "Caydex Inc" not in page and "Inc." not in page
 
 
@@ -2559,18 +2581,19 @@ def test_the_notification_claim_guard_is_not_vacuous(monkeypatch):
 
 def test_the_post_launch_page_carries_the_store_button_and_smart_banner(client, launched):
     page = client.get("/").text
-    assert f'<a class="cta" href="{_STORE}">' in page
+    assert f'<a class="cta" href="{_WEBSITE_HREF}">' in page
     assert '<meta name="apple-itunes-app" content="app-id=6759525689">' in page
     assert page.count("apple-itunes-app") == 1
     assert "Coming soon" not in page
-    # The ONLY absolute URL on the page is the configured store link.
-    assert _ABS_URL_ATTR_RE.findall(page) == [_STORE]
+    # The ONLY absolute URL on the page is its own canonical address: the button goes through
+    # our smart link, so a tap is counted and the App Store visit carries `ct=website`.
+    assert _ABS_URL_ATTR_RE.findall(page) == [_CANONICAL]
     assert "<script" not in page.lower()
 
 
 def test_the_live_page_says_get_and_never_pre_order(client, launched):
     page = client.get("/").text
-    assert f'<a class="cta" href="{_STORE}">Get Caydex for iPhone</a>' in page
+    assert f'<a class="cta" href="{_WEBSITE_HREF}">Get Caydex for iPhone</a>' in page
     assert "pre-order" not in page.lower()
 
 
@@ -2578,30 +2601,62 @@ def test_the_preorder_page_says_pre_order(client, launched, preorder):
     """At approval the owner publishes a PRE-ORDER page and sets the URL with the flag: the button
     says so. Same store link, same note, same banner — the flag changes words only."""
     page = client.get("/").text
-    assert (f'<a class="cta" href="{_STORE}">Pre-order Caydex for iPhone</a>'
+    assert (f'<a class="cta" href="{_WEBSITE_HREF}">Pre-order Caydex for iPhone</a>'
             '<p class="cta-note">Opens the App Store</p>') in page
     assert "Get Caydex" not in page and "Coming soon" not in page
     assert page.count('<meta name="apple-itunes-app" content="app-id=6759525689">') == 1
     assert page.count("apple-itunes-app") == 1
-    assert _ABS_URL_ATTR_RE.findall(page) == [_STORE]
+    assert _ABS_URL_ATTR_RE.findall(page) == [_CANONICAL]
     assert "<script" not in page.lower()
 
 
 @pytest.mark.parametrize("state", ["live", "preorder"])
-def test_the_store_url_is_escaped_into_the_href(client, monkeypatch, state):
-    """In either store state: the pre-order label changes the words, never the escaping."""
-    monkeypatch.setattr(settings, "MARKETING_APP_STORE_URL", f"{_STORE}?l=en&mt=8")
+def test_the_button_goes_to_the_store_tagged_as_the_website(client, monkeypatch, token, state):
+    """The whole path a visitor takes: the button's own href, followed, lands on the store page
+    with the website's campaign — and the configured URL itself never reaches the markup."""
+    monkeypatch.setattr(settings, "MARKETING_APP_STORE_URL", f"{_STORE}?l=en&mt=1")
     monkeypatch.setattr(settings, "MARKETING_APP_STORE_PREORDER", state == "preorder")
     page = client.get("/").text
-    assert f'<a class="cta" href="{_STORE}?l=en&amp;mt=8">{_STATE_CTA[state]}</a>' in page
+    m = re.search(rf'<a class="cta" href="([^"]+)">{re.escape(_STATE_CTA[state])}</a>', page)
+    assert m and m.group(1) == _WEBSITE_HREF
+    assert "apps.apple.com" not in page
+    r = client.get(m.group(1), follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers["location"] == f"{_STORE}?l=en&pt={_TOKEN}&ct=website&mt=8"
 
 
-def test_substitution_is_single_pass(client, monkeypatch):
-    # A value containing a placeholder must come out literally, never expanded into markup.
-    monkeypatch.setattr(settings, "MARKETING_APP_STORE_URL", f"{_STORE}/{{{{SMART_BANNER}}}}")
+def test_a_website_tap_is_counted_under_its_own_name():
+    """Never "other", and never an `_early` twin: the website has no posts to be early for."""
+    assert smart_link.record_hit(_website_tap(), "website") is True
+    assert [c for c, _ in smart_link._pending] == ["website"], smart_link._pending
+
+
+def _website_tap():
+    ua = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 "
+          "(KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1")
+    return SimpleNamespace(method="GET", headers={"user-agent": ua},
+                           client=SimpleNamespace(host="203.0.113.77"))
+
+
+@pytest.mark.parametrize("raw,encoded", [
+    (_TOKEN, _TOKEN),
+    ('1, app-argument=evil"><script>', "1%2C+app-argument%3Devil%22%3E%3Cscript%3E"),
+])
+def test_the_smart_banner_carries_the_website_campaign(client, launched, monkeypatch, raw, encoded):
+    """Apple: "add your campaign token and provider token" to the banner. A mangled token can
+    neither open a second banner argument nor leave the attribute."""
+    monkeypatch.setattr(settings, "MARKETING_APP_STORE_PROVIDER_TOKEN", raw)
     page = client.get("/").text
-    assert f'href="{_STORE}/{{{{SMART_BANNER}}}}"' in page
-    assert page.count("apple-itunes-app") == 1
+    assert ('<meta name="apple-itunes-app" content="app-id=6759525689, '
+            f'affiliate-data=pt={encoded}&amp;ct=website">') in page
+    assert "<script" not in page.lower() and page.count("apple-itunes-app") == 1
+
+
+def test_substitution_is_single_pass(monkeypatch):
+    # A value containing a placeholder must come out literally, never expanded into markup.
+    monkeypatch.setattr(smart_link, "landing_slots", lambda: {
+        "APP_STORE_CTA": "{{SMART_BANNER}}", "SMART_BANNER": "BANNER"})
+    assert smart_link.render_landing("{{SMART_BANNER}}|{{APP_STORE_CTA}}") == "BANNER|{{SMART_BANNER}}"
 
 
 @pytest.mark.parametrize("state", ["live", "preorder"])
@@ -2609,7 +2664,7 @@ def test_a_store_url_without_an_id_gets_the_button_but_no_banner(client, monkeyp
     monkeypatch.setattr(settings, "MARKETING_APP_STORE_URL", "https://apps.apple.com/app/caydex")
     monkeypatch.setattr(settings, "MARKETING_APP_STORE_PREORDER", state == "preorder")
     page = client.get("/").text
-    assert f'<a class="cta" href="https://apps.apple.com/app/caydex">{_STATE_CTA[state]}</a>' in page
+    assert f'<a class="cta" href="{_WEBSITE_HREF}">{_STATE_CTA[state]}</a>' in page
     assert "apple-itunes-app" not in page
 
 
@@ -2631,6 +2686,13 @@ def test_the_visible_copy_passes_the_marketing_compliance_lists(client, monkeypa
     assert [s for s, cta in _STATE_CTA.items() if re.search(rf">\s*{re.escape(cta)}\s*<", page)] == [state], page
     assert _STATE_CTA[state] in text
     assert not violations, violations
+    # The same lists over what a search engine, a link preview or a screen reader reads.
+    hidden = _hidden_copy(page)
+    assert len(hidden) >= 9, hidden
+    for value in hidden:
+        bad = [v.as_dict() for v in compliance.scan_text("hidden", compliance.clean(value), allow_emoji=True)
+               if not (v.code == "brand_mention" and v.detail == "caydex")]
+        assert not bad and not re.search(r"[0-9%$]", value), (value, bad)
     # No number of any kind in public copy: no price, no percentage, no return, no ticker count.
     assert not re.search(r"[0-9%$]", text), text
 
@@ -2653,6 +2715,96 @@ def test_the_template_has_each_placeholder_exactly_once():
     assert set(re.findall(r"\{\{([A-Z_]+)\}\}", src)) == {"APP_STORE_CTA", "SMART_BANNER"}
     # The banner slot must be inside <head> for Safari to read it.
     assert src.index("{{SMART_BANNER}}") < src.index("</head>")
+
+
+# ── 7a. search basics: robots, sitemap, images (app/api/public_site.py) ────────
+
+from app.api import public_site  # noqa: E402
+
+_SITE_SOURCES_RE = re.compile(r"""(?:src|href)="(/site/[^"]+|/favicon\.ico)["]""")
+
+
+def test_robots_txt_lets_the_site_in_and_keeps_the_api_out(client):
+    r = client.get("/robots.txt")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/plain")
+    assert r.text.splitlines() == [
+        "User-agent: *", "Disallow: /api/", "", "Sitemap: https://caydexinvest.com/sitemap.xml"]
+    # Read the way a crawler reads it.
+    from urllib.robotparser import RobotFileParser
+    robots = RobotFileParser()
+    robots.parse(r.text.splitlines())
+    for path in ("/", "/support", "/go/x", "/site/share.jpg", "/.well-known/apple-app-site-association"):
+        assert robots.can_fetch("Googlebot", f"https://caydexinvest.com{path}"), path
+    assert not robots.can_fetch("Googlebot", "https://caydexinvest.com/api/v1/home")
+
+
+def test_the_sitemap_lists_only_live_indexable_pages(client):
+    import xml.etree.ElementTree as ET
+    r = client.get("/sitemap.xml")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("application/xml")
+    locs = [el.text for el in ET.fromstring(r.text).iter("{http://www.sitemaps.org/schemas/sitemap/0.9}loc")]
+    assert locs == [f"https://caydexinvest.com{p}" for p in ("/", "/support", "/privacy", "/terms")]
+    for loc in locs:
+        page = client.get(loc.removeprefix("https://caydexinvest.com"), follow_redirects=False)
+        assert page.status_code == 200, loc
+        assert "noindex" not in page.text and "noindex" not in page.headers.get("x-robots-tag", ""), loc
+
+
+def test_a_forged_host_never_reaches_the_search_files(client):
+    for path in ("/robots.txt", "/sitemap.xml", "/"):
+        assert "evil.example" not in client.get(path, headers={"host": "evil.example"}).text
+
+
+def test_every_image_the_page_names_is_served_at_its_declared_size(client):
+    import io
+    from PIL import Image
+    page = client.get("/").text
+    named = set(_SITE_SOURCES_RE.findall(page)) | {"/site/share.jpg"}
+    assert named == {"/favicon.ico"} | {f"/site/{n}" for n in public_site.SITE_IMAGES}
+    for path in named:
+        r = client.get(path)
+        assert r.status_code == 200 and r.headers["content-type"].startswith("image/"), path
+        assert r.headers["cache-control"] == "public, max-age=86400"
+        assert len(r.content) < 250_000, f"{path} is {len(r.content)} bytes: too heavy for a phone"
+        image = Image.open(io.BytesIO(r.content))
+        tag = re.search(rf'<img src="{re.escape(path)}" width="(\d+)" height="(\d+)"', page)
+        if tag:
+            assert image.size == (int(tag.group(1)), int(tag.group(2))), path
+        if path == "/site/share.jpg":
+            assert image.size == (1200, 630)
+        head = client.head(path)
+        assert head.status_code == 200 and head.content == b""
+    # Every picture on the page is same-origin and described.
+    imgs = re.findall(r"<img\b[^>]*>", page)
+    assert len(imgs) == 3 and all('src="/site/' in i and re.search(r'alt="[^"]{20,}"', i) for i in imgs)
+
+
+@pytest.mark.parametrize("name", [
+    "index.html", "email_confirm.html", "favicon.ico", "SHARE.JPG", "..%2Findex.html",
+    "%2e%2e%2f%2e%2e%2fmain.py", "share.jpg%00", "img%2Fshare.jpg"])
+def test_only_listed_images_are_served(client, name):
+    r = client.get(f"/site/{name}")
+    assert r.status_code == 404, name
+
+
+def test_a_missing_image_is_a_logged_404_and_is_not_remembered(client, monkeypatch, tmp_path, caplog):
+    public_site._read_image.cache_clear()
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(public_site, "_IMAGE_DIR", tmp_path)
+            caplog.set_level(logging.ERROR)
+            assert client.get("/site/share.jpg").status_code == 404
+            assert any("Site image share.jpg could not be read" in rec.getMessage() for rec in caplog.records)
+        assert client.get("/site/share.jpg").status_code == 200
+    finally:
+        public_site._read_image.cache_clear()
+
+
+def test_the_site_name_is_markup_not_a_script():
+    src = _TEMPLATE.read_text(encoding="utf-8")
+    assert 'itemtype="https://schema.org/WebSite"' in src and "ld+json" not in src.replace("JSON-LD", "")
+    # A rating in our own markup would be a false claim: the app has none to show yet.
+    assert "aggregateRating" not in src and "ratingValue" not in src
 
 
 def test_a_missing_template_is_a_logged_404(client, monkeypatch, tmp_path, caplog):
@@ -2678,6 +2830,11 @@ _ROOT_ROUTES = {
     "/health/pdf": "deploy gate (Railway health check); renderer versions only, memoised; "
                    "503 {status: warming} while the Home boot warm runs (max 45 s), no data",
     "/.well-known/apple-app-site-association": "Apple must fetch it unauthenticated; team+bundle id",
+    "/robots.txt": "crawler rules; a constant",
+    "/sitemap.xml": "the public pages' addresses; a constant",
+    "/favicon.ico": "the app icon; one file from the image",
+    "/site/{name}": "page pictures from a fixed list of our own files (App Store set, sample data); "
+                    "any other name is a 404, no path is ever built from the request",
     "/privacy": "App Store-required Privacy Policy URL; static legal page",
     "/terms": "Terms of Use; static legal page",
     "/support": "App Store-required Support URL; static page",

@@ -212,7 +212,9 @@ def test_the_screen_reads_the_key_its_presenters_inject():
     so the screen would sit on "Reconnecting" for good."""
     assert "@Environment(\\.appState) private var appState" in _read(_VIEW)
 
-    reports_cover = _block(_read(_CONTENT), ".fullScreenCover(item: $selectedReport)")
+    content = _read(_CONTENT)
+    # From the cover itself, past its `onDismiss` closure, to the block that draws the report.
+    reports_cover = _block(content[content.index(".fullScreenCover(item: $selectedReport"):], "}) { report in")
     assert "TickerReportView(report: report)" in reports_cover, "the Reports cover moved"
     assert ".environment(\\.appState, appState)" in reports_cover, (
         "the Reports tab's report cover must inject `\\.appState`"

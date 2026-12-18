@@ -3,16 +3,30 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Caydex</title>
-  <meta name="description" content="Caydex is a research and learning app for investors: plain-English company research, several analytical lenses on one business, and a narrated library on how markets and businesses work." />
+  <title>Caydex: Stock Research App for iPhone</title>
+  <meta name="description" content="Caydex is a free iPhone app that reads company filings, fundamentals and news, then explains them in plain English. Includes a library of investing lessons." />
   <meta name="robots" content="index,follow" />
   <meta name="color-scheme" content="dark" />
   <meta name="theme-color" content="#171B26" />
-  <link rel="icon" href="data:," />
+  <link rel="canonical" href="https://caydexinvest.com/" />
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="apple-touch-icon" href="/site/icon.png" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Caydex" />
+  <meta property="og:title" content="Caydex: Stock Research App for iPhone" />
+  <meta property="og:description" content="Company research in plain English, from the filings, the fundamentals and the news." />
+  <meta property="og:url" content="https://caydexinvest.com/" />
+  <meta property="og:image" content="https://caydexinvest.com/site/share.jpg" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="Caydex. Research, not hype." />
+  <meta name="twitter:card" content="summary_large_image" />
   {{SMART_BANNER}}
   <!--
     Static, code-authored page. No scripts, no external resources, no market data, no named
-    people, no return figures: tests/test_marketing_smart_link.py enforces all of it.
+    people, no return figures: tests/test_marketing_smart_link.py enforces all of it. The app
+    pictures come from the App Store set, whose tickers, prices and headlines are invented.
+    The site name is microdata, never JSON-LD, so the no-script rule has no exception.
   -->
   <style>
     :root {
@@ -77,6 +91,24 @@
     }
     .card h2 { margin: 0 0 8px; font-size: 1.05rem; }
     .card p { margin: 0; color: var(--text-2); }
+    .shots {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 24px;
+      padding: 0 0 12px;
+    }
+    .shots figure { margin: 0; text-align: center; }
+    .shots img {
+      display: block;
+      width: 100%;
+      max-width: 260px;
+      height: auto;
+      margin: 0 auto 12px;
+      border: 1px solid var(--edge);
+      border-radius: 24px;
+    }
+    .shots figcaption { color: var(--text-2); font-size: .95rem; }
+    .shots-note { margin: 0 0 40px; text-align: center; font-size: .85rem; color: var(--text-3); }
     .note {
       background: var(--card);
       border: 1px solid var(--edge);
@@ -104,6 +136,10 @@
   </style>
 </head>
 <body>
+  <div itemscope itemtype="https://schema.org/WebSite">
+    <meta itemprop="name" content="Caydex" />
+    <meta itemprop="url" content="https://caydexinvest.com/" />
+  </div>
   <header class="top">
     <div class="wrap">
       <span class="brand">Caydex<span class="dot">.</span></span>
@@ -119,6 +155,24 @@
           the news, then explains what it found in plain English. You decide what to do with it.</p>
         {{APP_STORE_CTA}}
       </div>
+    </section>
+
+    <section class="wrap" aria-label="Screens from the app">
+      <div class="shots">
+        <figure>
+          <img src="/site/research.jpg" width="520" height="1130" alt="The research screen: pick a company and an analysis style" />
+          <figcaption>Pick a company and a way to look at it</figcaption>
+        </figure>
+        <figure>
+          <img src="/site/updates.jpg" width="520" height="1130" loading="lazy" alt="The updates screen: a short brief with its sources and a chart of news tone" />
+          <figcaption>Read what changed, with its sources</figcaption>
+        </figure>
+        <figure>
+          <img src="/site/learn.jpg" width="520" height="1130" loading="lazy" alt="The learning screen: investing lessons and business stories" />
+          <figcaption>Learn with short lessons and stories</figcaption>
+        </figure>
+      </div>
+      <p class="shots-note">Screens show sample data on a paid plan.</p>
     </section>
 
     <section class="wrap" aria-label="What is inside">
@@ -141,7 +195,7 @@
         <article class="card">
           <h2>Learn how markets work</h2>
           <p>An education library of original lessons, study guides and articles on how markets and
-            businesses actually work, narrated with read-along highlighting.</p>
+            businesses actually work. Lessons are narrated, with read-along highlighting.</p>
         </article>
         <article class="card">
           <h2>Ask about any company</h2>
@@ -161,7 +215,8 @@
           executes no trades.</p>
         <p>Research and answers are written by AI, may contain errors, and are labelled as such.
           Always check primary sources before making any decision.</p>
-        <p>A free account is required, and includes a monthly allowance of credits for AI research.</p>
+        <p>A free account is required, and includes a monthly allowance of credits for AI research.
+          Paid plans add more credits, higher limits and more features.</p>
       </div>
     </section>
   </main>

@@ -61,11 +61,8 @@ struct CommodityDetailView: View {
         guard let commodityData = viewModel.commodityData else {
             return ShareContent.items(commoditySymbol)
         }
-        let body = """
-        \(commodityData.name) (\(commodityData.symbol))
-        \(commodityData.formattedPrice) \(commodityData.formattedChange) \(commodityData.formattedChangePercent)
-        """
-        return ShareContent.items(body)
+        // No price: see ShareContent.
+        return ShareContent.items("\(commodityData.name) (\(commodityData.symbol))")
     }
 
     /// What the chart frame shows on a DAILY range while it has no bars (the chart draws a

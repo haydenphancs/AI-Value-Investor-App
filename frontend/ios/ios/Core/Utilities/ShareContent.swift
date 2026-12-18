@@ -33,6 +33,11 @@ enum ShareContent {
     /// Activity items for a share: the caller's text, our attribution, and a link the
     /// recipient can use to get the app.
     ///
+    /// ⚠️ `body` never carries a price, a price change or a percentage (2026-12-18). Our market
+    /// data licence covers people signed in to the app; a share is read by someone who is not,
+    /// and a price in a message is out of date when it arrives. Name the thing and let the link
+    /// do the rest. Pinned by `backend/tests/test_ios_share_payload.py`.
+    ///
     /// - Parameters:
     ///   - body: what is being shared, already formatted. May be empty — a share tapped
     ///     while a screen is still loading degrades to attribution + link rather than to

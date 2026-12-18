@@ -264,7 +264,7 @@ def test_the_store_urls_are_built_from_the_id():
 def test_the_download_link_is_gated_on_the_install_source():
     block = _flat(_decl_block(_APP_INFO.read_text(), "static var downloadURL: URL"))
     assert ("InstallSourcePolicy.downloadURL(for: InstallSourceStore.current, "
-            "appStoreURL: appStoreURL, websiteURL: websiteURL)") in block, (
+            "appStoreURL: sharedAppStoreURL, websiteURL: websiteURL)") in block, (
         "AppInfo.downloadURL must ask InstallSourcePolicy with the RUNTIME install source — "
         "otherwise every TestFlight / review share links a store page that 404s until approval")
     assert "??" not in block, "a bare `appStoreURL ?? websiteURL` ignores the install source"

@@ -69,6 +69,17 @@ enum AppInfo {
         return URL(string: "https://apps.apple.com/app/id\(id)")
     }
 
+    /// `appStoreURL` for a share, tagged so App Store Connect counts the visits and downloads
+    /// that shares bring (Analytics, campaign "app_share"; it appears from five downloads up).
+    ///
+    /// `pt` is our developer account's public campaign number, not a secret: every App Store link
+    /// our public posts lead to carries it. Straight to the App Store rather than through our
+    /// website, so Messages can still show the App Store's own preview.
+    static var sharedAppStoreURL: URL? {
+        guard let base = appStoreURL else { return nil }
+        return URL(string: base.absoluteString + "?pt=128568185&ct=app_share&mt=8")
+    }
+
     /// Deep link to the App Store review sheet, or nil if `appStoreAppID` is ever blank.
     ///
     /// Only ever OPENED for an App Store install — `InstallSourcePolicy.rateAction` decides.
@@ -99,7 +110,7 @@ enum AppInfo {
     /// is the switch.
     static var downloadURL: URL {
         InstallSourcePolicy.downloadURL(for: InstallSourceStore.current,
-                                        appStoreURL: appStoreURL,
+                                        appStoreURL: sharedAppStoreURL,
                                         websiteURL: websiteURL)
     }
 

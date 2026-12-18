@@ -1700,6 +1700,9 @@ final class AppState {
         // phone, saw A's followed investors — and any list the server hadn't yet reconciled
         // stayed wrong. Same bug class, same fix, one funnel.
         WhaleService.shared.reset()
+        // The rating prompt's count of finished lessons and read reports. When this phone was last
+        // asked stays: iOS's limit belongs to the phone, not to the account.
+        ReviewPromptStore.shared.clearForEndedSession()
         // Not the same bug class as the stores above — the starter-question payload is
         // impersonal by contract, so nothing here leaks between accounts. It is cleared for
         // FRESHNESS: the store refetches only when its ET day-key is stale, so a session

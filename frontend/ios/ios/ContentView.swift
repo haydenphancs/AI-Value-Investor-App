@@ -473,6 +473,8 @@ struct ResearchViewWithBinding: View {
     // receives backendId + persona and can short-circuit to the cached
     // ticker_report_data JSONB instead of regenerating.
     @State private var selectedReport: AnalysisReport?
+    /// Bumped when a report that was read has just closed. See `ReviewPromptModifier`.
+    @State private var reviewTrigger = 0
     @State private var selectedTrendingAnalysis: TrendingAnalysis?
     @State private var showProfile = false
     /// True once `researchTabDidActivate()` has run for the CURRENT visit to this tab; cleared
@@ -646,7 +648,9 @@ struct ResearchViewWithBinding: View {
             viewModel.showDeleteConfirm = false
             viewModel.error = nil
         }
-        .fullScreenCover(item: $selectedReport) { report in
+        .fullScreenCover(item: $selectedReport, onDismiss: {
+            if ReviewPromptStore.shared.takeFreshMoment() { reviewTrigger += 1 }
+        }) { report in
             NavigationStack {
                 TickerReportView(report: report)
             }
@@ -655,6 +659,7 @@ struct ResearchViewWithBinding: View {
             .environment(appState)
             .environment(\.appState, appState)
         }
+        .reviewPrompt(after: reviewTrigger)
         .fullScreenCover(isPresented: $showProfile) {
             ProfileView()
                 .environment(appState)

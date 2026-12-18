@@ -483,11 +483,9 @@ def _check_the_share_text_says_delisted(src: Dict[str, str]) -> None:
     code = _code(src, "detail_view")
     share = _braced(code, r"private var shareItems: \[Any\]")
     assert share.count("ShareContent.items(") == 2, "exactly the loaded payload and the fallback"
-    assert "let priceLine: String = Self.sharePriceLine(for: tickerData)" in share
-    assert "\\(priceLine)" in share, "the share body no longer uses the delisting-aware price line"
-    line = _braced(code, r"private static func sharePriceLine\(for data: TickerDetailData\) -> String")
-    gate, _ = _if_block(line, "if let delisting = data.delisting {")
-    assert "delisting.shareLine(lastClose: data.formattedPrice)" in gate
+    assert 'let status: String = tickerData.delisting.map { "\\n\\($0.headline)" } ?? ""' in share
+    assert "return ShareContent.items(name + status)" in share, (
+        "the share body no longer says the listing is delisted")
 
 
 # ── F. polling ───────────────────────────────────────────────────────────────
@@ -711,7 +709,7 @@ MUTATIONS: List[Tuple[str, str, str, str]] = [
      "iconColor: AppColors.textMuted,\n                onRetry: {}\n            )\n            .padding(.horizontal, AppSpacing.lg)"),
     ("pinned_price", "detail_view", "tickerPrice: isTabBarPinned ? pinnedPriceLabel : nil",
      "tickerPrice: isTabBarPinned ? viewModel.tickerData?.formattedPrice : nil"),
-    ("share", "detail_view", "        \\(priceLine)\n", "        \\(tickerData.formattedPrice)\n"),
+    ("share", "detail_view", "ShareContent.items(name + status)", "ShareContent.items(name)"),
     ("live_updates", "detail_vm",
      "        guard delisting == nil else {\n            stopLivePriceUpdates()\n",
      "        if false {\n            stopLivePriceUpdates()\n"),
@@ -851,8 +849,6 @@ check("roku_spoken", roku.spokenHeadline(locale: us), "Delisted from NASDAQ, Nov
 check("roku_last_close", roku.lastCloseLine(locale: us), "Last close · Nov 6, 2026")
 check("roku_notice", roku.notice(symbol: "ROKU", locale: us),
       "ROKU was delisted from NASDAQ on Nov 9, 2026. The price shown is its last close, from Nov 6, 2026, and no longer updates.")
-check("roku_share", roku.shareLine(lastClose: "$160.52", locale: us),
-      "Delisted from NASDAQ · Nov 9, 2026\nLast close $160.52 (Nov 6, 2026)")
 check("roku_ai", roku.aiContextLines(lastClose: "$160.52", locale: us).joined(separator: "|"),
       "Listing status: delisted from NASDAQ on Nov 9, 2026; there is no live quote.|Last close: $160.52 on Nov 6, 2026.")
 
@@ -884,7 +880,6 @@ check("bare_exchange_and_date", bare.exchangeAndDate(locale: us), nil)
 check("bare_detail_line", bare.detailLine(locale: us), nil)
 check("bare_spoken", bare.spokenHeadline(locale: us), "Delisted")
 check("bare_last_close", bare.lastCloseLine(locale: us), "Last close")
-check("bare_share", bare.shareLine(lastClose: "$1.00", locale: us), "Delisted\nLast close $1.00")
 check("bare_ai", bare.aiContextLines(lastClose: "$1.00", locale: us).joined(separator: "|"),
       "Listing status: delisted; there is no live quote.|Last close: $1.00.")
 check("bare_notice", bare.notice(symbol: "XYZ", locale: us),
@@ -895,7 +890,7 @@ print("COUNT|\(checks)")
 print("DONE|\(failures)")
 """
 
-_EXPECTED_CHECKS = 83  # 9 days + 15×2 bad + 1 + 4 yes + 7 no + 9 ROKU + 1 DDS + 6 + 7 + 8 + 1
+_EXPECTED_CHECKS = 81  # 9 days + 15×2 bad + 1 + 4 yes + 7 no + 8 ROKU + 1 DDS + 6 + 7 + 7 + 1
 _ZONES = ("Pacific/Kiritimati", "Pacific/Pago_Pago")
 
 

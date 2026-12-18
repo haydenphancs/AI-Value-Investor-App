@@ -221,7 +221,7 @@ screenshot**:
 | Wiser → Book Library / Book Detail | cover art typesets the author's name |
 | Wiser → Journey strategies list | three lessons are titled after living investors |
 | Wiser → Money Moves | an article is titled "Warren Buffett's Early Days" |
-| Tracking → Whales | lists six living investors by name with follow buttons |
+| Tracking → Whales | lists six living investors by name with follow buttons. Only the sample capture with invented funds (`capture-store-screenshots.sh`, shot 04) may be used |
 | Research → persona picker | check the rendered labels before shooting |
 | Brand cover (tap the header logo) | shows a weekly real-investor quote + attribution — capture with `SIMCTL_CHILD_CAYDEX_QUOTE_WEEK=off` |
 

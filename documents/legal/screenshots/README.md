@@ -1,17 +1,26 @@
 # App Store screenshots — Caydex
 
-## ▶ Current set: `6.9-v2/` (version 1.01) — upload these, in this order
+## ▶ Upload these: `6.9-v3-headlines/` (2026-12-18)
 
-Captured 2026-10-08 by `frontend/ios/scripts/capture-store-screenshots.sh` (never by hand). The
+Six pictures: the `6.9-v2/` captures below with one headline each, same order, 1320 × 2868. Built, never edited
+by hand: `cd backend && ./venv/bin/python scripts/build_store_screenshots.py`. The headlines live in
+that script; `tests/test_store_screenshot_headlines.py` checks their words and the files. After a
+new capture, run it again, and run `scripts/build_site_images.py` too: the website shows three of
+these screens.
+
+## The plain captures: `6.9-v2/` (version 1.01) — the source, in this order
+
+Captured 2026-10-08 (1, 4 and 4b retaken 2026-12-18 on the "Caydex A" simulator, 1206 × 2622) by `frontend/ios/scripts/capture-store-screenshots.sh` (never by hand). The
 order is the app's own tab bar, which is what users see first: App Store Connect keeps the order
 you set, and with no app preview the first three are also the ones search results show.
 
 | # | File | Screen | What it shows |
 |---|---|---|---|
-| 1 | `6.9-v2/01-home.png` | Home | Sample market strip, watchlist and Daily Scanners on fictional companies; App-Exclusive Signals locked |
+| 1 | `6.9-v2/01-home.png` | Home | Sample market strip and Daily Scanners on fictional companies, no watchlist strip (owner, 2026-12-18); App-Exclusive Signals locked |
 | 2 | `6.9-v2/02-updates.png` | Updates | Sample Insights card and News Tone chart (30D); every Updates read canned |
 | 3 | `6.9-v2/03-research.png` | Research | The persona picker — investing styles, no real investor named |
-| 4 | `6.9-v2/04-tracking.png` | Tracking | Sample watchlist on fictional companies |
+| 4 | `6.9-v2/04-tracking.png` | Tracking › Whales | Five INVENTED funds and their 13F trades; the live roster names real investors, so never shoot it |
+| 4b | `6.9-v2/04b-portfolio.png` | Tracking › Assets | Portfolio Insights switched on, over an invented portfolio scored by the server's own scorer (`backend/scripts/store_shot_insights.py`) |
 | 5 | `6.9-v2/05-wiser.png` | Wiser | Investor Journey + Money Moves (live article titles: re-check them on every re-shoot) |
 
 Every price, % move and chart is invented and sits on a FICTIONAL company (no "Sample data" label,

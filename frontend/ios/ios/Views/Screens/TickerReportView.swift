@@ -25,6 +25,9 @@ struct TickerReportView: View {
     /// Owns the chat conversation for this report so it resumes while the screen is open.
     @StateObject private var chatViewModel = ChatViewModel()
     @State private var showAIChat = false
+    /// When the report itself (not its loading or error view) appeared, or the app last came back.
+    @State private var reportShownAt: Date?
+    @Environment(\.scenePhase) private var scenePhase
 
     init(ticker: String) {
         _viewModel = StateObject(wrappedValue: TickerReportViewModel(ticker: ticker))
@@ -280,13 +283,23 @@ struct TickerReportView: View {
                 ticker: report.symbol,
                 exchange: report.exchange,
                 currentPrice: report.wallStreetConsensus.currentPrice,
-                onBack: { dismiss() },
+                onBack: {
+                    if ReviewPromptPolicy.wasRead(openedAt: reportShownAt, closedAt: Date()) {
+                        ReviewPromptStore.shared.noteMoment()
+                    }
+                    dismiss()
+                },
                 onShare: viewModel.shareTapped,
                 onViewDetailedAnalysis: viewModel.viewDetailedAnalysis,
                 onRunAgain: handleRunAgain,
                 onDelete: { showDeleteConfirm = true },
                 canExportPDF: viewModel.canExportPDF
             )
+            .onAppear { reportShownAt = reportShownAt ?? Date() }
+            .onChange(of: scenePhase) { previous, _ in
+                // Minutes on a locked phone are not reading: start counting again.
+                if previous == .background, reportShownAt != nil { reportShownAt = Date() }
+            }
 
             Text(closeDateLabel(report))
                 .font(AppTypography.caption)

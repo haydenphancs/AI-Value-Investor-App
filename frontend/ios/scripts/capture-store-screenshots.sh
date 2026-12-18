@@ -135,7 +135,7 @@ shot() {
 # The listing shows the screenshots in the order they are uploaded, and the files sort by their
 # number — so the shots follow the app's own tab bar: Home, Updates, Research, Tracking, Wiser
 # (owner, 2026-10-08; `HomeTab`'s case order, pinned by tests/test_ios_store_screenshot_mode_debug_only.py).
-shot 01-home      home     1   # sample market strip, holdings, movers; signals locked
+shot 01-home      home     1   # sample market strip, movers; signals locked; no watchlist strip
 # The Updates shot is safe ONLY because every Updates read is canned (2026-10-08): tabs, the feed
 # (Insights card + headlines) and the News Tone trend — StoreScreenshotFixtures. Its live Insights
 # card is an AI brief seeded with real index % moves and live headlines can name real people
@@ -146,7 +146,13 @@ shot 01-home      home     1   # sample market strip, holdings, movers; signals 
 # domain outranks the stored value and is never written back, so the device keeps its own pick.
 shot 02-updates   updates  1  -caydex_updates_trend_window month   # sample Insights, News Tone 30D, headlines
 shot 03-research  research 0   # persona picker — no market data
-shot 04-tracking  tracking 1   # sample watchlist rows (prices, % moves, sparklines)
+# The Whales sub-tab, on INVENTED funds (owner, 2026-12-18). Sample mode is what keeps the real
+# roster, which names living investors and members of Congress, out of the frame.
+SIMCTL_CHILD_CAYDEX_STORE_SHOT_TRACKING=whales \
+shot 04-tracking  tracking 1   # invented funds and their 13F trades
+# Portfolio Insights with its switch shown on (owner, 2026-12-18), over an invented portfolio.
+SIMCTL_CHILD_CAYDEX_STORE_SHOT_TRACKING=insights \
+shot 04b-portfolio  tracking 1   # invented holdings, scored by the server's own scorer
 shot 05-wiser     wiser    0   # Investor Journey + Money Moves — check article titles
 #
 # Only the tab roots above are sample. A screen opened by a TAP (a ticker cover) shows LIVE

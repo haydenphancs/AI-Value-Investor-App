@@ -238,6 +238,11 @@ def test_the_shots_follow_the_apps_tab_bar_order():
     tabs = _home_tabs()
     assert len(tabs) == 5, f"parsed {tabs} — this scan has drifted"
     shots = _shots()
+    # Tracking has a second picture, right after its first: Portfolio Insights (owner, 2026-12-18).
+    extra = ("04b-portfolio", "tracking", "1")
+    assert shots.index(extra) == [name for name, _, _ in shots].index("04-tracking") + 1
+    assert sorted(shots) == shots, "the files must sort in the order they are shown"
+    shots.remove(extra)
     assert [tab for _, tab, _ in shots] == [raw.lower() for _, raw in tabs], (
         f"shots {[(name, tab) for name, tab, _ in shots]} do not follow the tab bar {tabs}"
     )
@@ -303,6 +308,9 @@ def test_the_sample_home_borrows_no_real_theme_or_company():
     dashboard = _block_after(src, "static var dashboard: HomeDashboardData")
     assert re.search(r"\bthemes: \[\]", dashboard)
     assert re.search(r"\btrillionClub: \.empty\b", dashboard)
+    # The owner wants no watchlist strip on the Home picture (2026-12-18); Home hides the section
+    # only when BOTH hold.
+    assert re.search(r"\bwatchlist: \[\]", dashboard) and "watchlistIsGroup: false" in dashboard
     borrowed = set(re.findall(r"MockHomeRepository\.(\w+)", src))
     assert borrowed == {"lockedSignals"}, f"the sample Home borrows {sorted(borrowed)} from the mocks"
     home = _strip_comments((_IOS / "ios" / "Core" / "Repositories" / "HomeRepository.swift").read_text(encoding="utf-8"))
@@ -356,3 +364,90 @@ def test_the_sample_data_label_is_opt_in():
     src = _strip_comments(_MODE_FILE.read_text(encoding="utf-8"))
     assert 'environment["CAYDEX_STORE_SHOT_LABEL"] == "1"' in src
     assert "guard isOn, showsLabel, labelWindow == nil" in src
+
+
+# ── The Whales shot (owner, 2026-12-18: "change the watchlist to Whales") ───────────────────
+# The live roster names real investors and members of Congress. A store picture may name neither,
+# so the shot runs on invented funds, answered by the fixtures. Each fund's first word was searched
+# for on the web on 2026-12-18 and no fund uses it.
+_VERIFIED_FICTIONAL_FUNDS = {
+    "Zorvane Fund", "Quelmar Group", "Brinvale LP", "Ostrelin Fund", "Tovrik Funds",
+}
+
+
+def test_the_whales_shot_never_reaches_the_real_roster():
+    script = _SCRIPT.read_text(encoding="utf-8")
+    assert "SIMCTL_CHILD_CAYDEX_STORE_SHOT_TRACKING=whales \\\nshot 04-tracking  tracking 1 " in script
+    mode = " ".join(_strip_comments(_MODE_FILE.read_text(encoding="utf-8")).split())
+    assert ('static let trackingTabName: String? = isOn ? '
+            'ProcessInfo.processInfo.environment["CAYDEX_STORE_SHOT_TRACKING"]?.lowercased() : nil') in mode
+    src = _strip_comments(_FIXTURE_FILE.read_text(encoding="utf-8"))
+    router = _block_after(src, "private static func route(for request: URLRequest) -> Route?")
+    loader = _block_after(src, "override func startLoading()")
+    assert 'if path.hasSuffix("/api/v1/whales") { return .whales }' in router
+    assert 'if path.hasSuffix("/api/v1/whales/activity") { return .whaleActivity }' in router
+    assert '|| path.contains("/api/v1/whales/")' in router, "a follow would reach the real account"
+    assert 'if path.hasSuffix("/api/v1/users/me/notifications") { return .notifications }' in router, (
+        "the account's own unread badge would be in the picture")
+    assert "case .whales: body = StoreShotFixtures.whalesJSON()" in loader
+    assert "case .whaleActivity: body = StoreShotFixtures.whaleActivityJSON()" in loader
+
+
+def test_the_sample_whales_are_invented_funds_and_never_people():
+    src = _strip_comments(_FIXTURE_FILE.read_text(encoding="utf-8"))
+    block = src[src.index("static let whales: [StoreShotWhale]"):src.index("static func lastFiledQuarterEnd")]
+    names = re.findall(r'name: "([^"]+)"', block)
+    assert set(names) == _VERIFIED_FICTIONAL_FUNDS and len(names) == 5
+    for builder in ("static func whalesJSON() -> Data", "static func whaleActivityJSON() -> Data"):
+        assert 'row["category"] = "institutions"' in _block_after(src, builder)
+        assert "firm_name" not in _block_after(src, builder)
+    assert "%" not in block, "no return figure"
+
+
+def test_sample_follows_are_never_saved_over_the_accounts_own():
+    service = next((_IOS / "ios").rglob("WhaleService.swift"))
+    save = _block_after(_strip_comments(service.read_text(encoding="utf-8")), "private func saveFollowedWhales()")
+    assert save.index("if StoreScreenshotMode.isOn { return }") < save.index("UserDefaults.standard.set(")
+
+
+# ── The Portfolio Insights shot (owner, 2026-12-18: "turn it on, we need it") ───────────────
+
+def _shot_insights():
+    import importlib.util
+    path = Path(__file__).resolve().parents[1] / "scripts" / "store_shot_insights.py"
+    spec = importlib.util.spec_from_file_location("store_shot_insights", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_sample_score_is_what_the_servers_own_scorer_says():
+    """The picture must never show a score the app would not give that portfolio. Re-run
+    scripts/store_shot_insights.py (and retake the picture) when the scorer changes."""
+    module = _shot_insights()
+    assert module.block() in _FIXTURE_FILE.read_text(encoding="utf-8")
+    assert {row[0] for row in module.HOLDINGS} <= _VERIFIED_FICTIONAL
+
+
+def test_the_insights_shot_never_touches_the_real_portfolio():
+    script = _SCRIPT.read_text(encoding="utf-8")
+    assert "SIMCTL_CHILD_CAYDEX_STORE_SHOT_TRACKING=insights \\\nshot 04b-portfolio  tracking 1 " in script
+    src = _strip_comments(_FIXTURE_FILE.read_text(encoding="utf-8"))
+    router = _block_after(src, "private static func route(for request: URLRequest) -> Route?")
+    loader = _block_after(src, "override func startLoading()")
+    for path, route in (("/insights", "portfolioInsights"), ("/insights/quality", "portfolioQuality"),
+                        ("/digest", "portfolioDigest")):
+        assert (f'if path.contains("/api/v1/portfolios/"), path.hasSuffix("{path}") '
+                f"{{ return .{route} }}") in router
+        assert f"case .{route}: body =" in loader
+
+
+def test_the_insights_switch_is_shown_on_but_never_saved_or_reported():
+    """The stored switch also signs the account up for the Saturday summary."""
+    vm = _strip_comments((_IOS / "ios" / "ViewModels" / "TrackingViewModel.swift").read_text(encoding="utf-8"))
+    assert vm.count("StoreScreenshotMode.showsInsights") == 1
+    assert "if StoreScreenshotMode.showsInsights { setInsightsEnabled(true, byUser: false) }" in _block_after(
+        vm, "func reloadInsightsSetting()")
+    assert "StoreScreenshotMode" not in _block_after(vm, "static func isInsightsEnabledStored(")
+    mode = " ".join(_strip_comments(_MODE_FILE.read_text(encoding="utf-8")).split())
+    assert "static let showsInsights: Bool = isOn && " in mode

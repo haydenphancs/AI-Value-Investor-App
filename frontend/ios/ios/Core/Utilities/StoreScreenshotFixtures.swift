@@ -17,13 +17,23 @@
 //  emit, so they travel through the app's real decoders and mappers:
 //    GET  /api/v1/tracking/assets          → schemas/tracking.py      TrackingFeedResponse
 //    GET  /api/v1/portfolios               → endpoints/portfolios.py  PortfolioListResponse
-//    GET  /api/v1/portfolios/{id}/insights → null (a group with no holdings has no score)
+//    GET  /api/v1/portfolios/{id}/insights → null, or for the Portfolio Insights shot a sample
+//                                            answer worked out by the server's own scorer
+//                                            (backend/scripts/store_shot_insights.py)
+//    GET  …/insights/quality, …/digest     → the sample radar; the weekly summary "disabled"
+//    GET  /api/v1/whales                   → schemas/whale.py         [TrendingWhaleResponse]
+//    GET  /api/v1/whales/activity          → schemas/whale.py         [WhaleTradeGroupActivity]
 //    GET  /api/v1/updates/tabs             → schemas/updates.py       UpdatesTabsResponse
 //    GET  /api/v1/updates/feed             → schemas/updates.py       UpdatesFeedResponse
 //    GET  /api/v1/updates/sentiment-trend  → schemas/updates.py       SentimentTrendResponse
 //  Writes the Tracking tab can trigger (its feed-driven ticker purge PUTs the active group's
 //  tickers) are answered here and never reach the server — against a real account they would
-//  delete real rows.
+//  delete real rows. Follows are answered here too.
+//
+//  The Whales roster is invented FUNDS only (owner, 2026-12-18: Whales replaced the watchlist in
+//  the Tracking shot). The live roster names real investors and members of Congress, which a store
+//  screenshot may never do. Each fund's first word was searched for on 2026-12-18 and no fund uses
+//  it; the allow-list is in the same test. No person, no real company, no return figure.
 //
 //  The Updates tab is shown ONLY because all three of its reads are answered here (2026-10-08):
 //  its live Insights card is an AI brief seeded with real index % moves, and live headlines can
@@ -38,7 +48,7 @@
 import Foundation
 import SwiftUI
 
-/// One sample holding — the same five on Home's holdings strip, the Tracking list and the
+/// One sample holding — the same five on the Tracking list and the
 /// Updates chips, so the screenshots agree with each other.
 nonisolated struct StoreShotHolding: Sendable {
     let symbol: String
@@ -47,6 +57,8 @@ nonisolated struct StoreShotHolding: Sendable {
     let changePercent: Double
     let marketCap: Double
     let sector: String
+    /// Dollars held, for the Portfolio Insights shot; nil = a watchlist row.
+    var value: Double? = nil
 }
 
 /// One sample story for the Updates feed. Invented, sector-level text: no person, no ticker,
@@ -56,6 +68,20 @@ nonisolated struct StoreShotStory: Sendable {
     let summary: String
     let sentiment: String
     let minutesAgo: Int
+}
+
+/// One invented fund on the Whales tab, and its one 13F row.
+nonisolated struct StoreShotWhale: Sendable {
+    let id: String
+    let name: String
+    let title: String
+    let detail: String
+    let followers: Int
+    let isFollowed: Bool
+    let action: String
+    let tradeCount: Int
+    let amount: String
+    let summary: String
 }
 
 nonisolated enum StoreShotFixtures {
@@ -75,6 +101,49 @@ nonisolated enum StoreShotFixtures {
         StoreShotHolding(symbol: "HLVA", name: "Helvara Cloud", price: 162.30, changePercent: 0.37,
                          marketCap: 2.01e11, sector: "Technology"),
     ]
+
+    // MARK: Portfolio Insights
+
+    // BEGIN GENERATED (backend/scripts/store_shot_insights.py)
+    static let insightsHoldings: [StoreShotHolding] = [
+        StoreShotHolding(symbol: "NRWD", name: "Northwind Robotics", price: 42.0, changePercent: 0.9,
+                         marketCap: 2.84e+11, sector: "Technology", value: 9200.0),
+        StoreShotHolding(symbol: "BRVX", name: "Brivex Biotech", price: 59.5, changePercent: 0.7,
+                         marketCap: 4.1e+10, sector: "Healthcare", value: 6100.0),
+        StoreShotHolding(symbol: "KLRO", name: "Kalero Foods", price: 77.0, changePercent: 0.5,
+                         marketCap: 6.2e+10, sector: "Consumer Defensive", value: 5400.0),
+        StoreShotHolding(symbol: "SKVR", name: "Skyvera Aerospace", price: 94.5, changePercent: 0.3,
+                         marketCap: 8.8e+10, sector: "Industrials", value: 4800.0),
+        StoreShotHolding(symbol: "BLNX", name: "Bellnex Telecom", price: 112.0, changePercent: 0.1,
+                         marketCap: 2.9e+10, sector: "Communication Services", value: 3600.0),
+        StoreShotHolding(symbol: "DRVA", name: "Dravia Materials", price: 129.5, changePercent: -0.1,
+                         marketCap: 7.4e+09, sector: "Basic Materials", value: 2900.0),
+        StoreShotHolding(symbol: "GLNT", name: "Glennet Retail", price: 147.0, changePercent: -0.3,
+                         marketCap: 5.1e+09, sector: "Consumer Cyclical", value: 2300.0),
+    ]
+    private static let insightsAnswer: String = #"{"score":74,"zone":"green","effective_holdings":5.9,"message":"Well diversified","sector_count":7,"sub_scores":[{"key":"position","label":"Holdings Spread","points":35,"max_points":60,"zone":"yellow","detail":"Largest: NRWD 27% \u00b7 weighted like 5.9 equal-size holdings"},{"key":"sector","label":"Sector Spread","points":39,"max_points":40,"zone":"green","detail":"Technology holds 27% of value \u00b7 7 sectors"}],"sector_allocations":[{"name":"Technology","percentage":26.8},{"name":"Healthcare","percentage":17.8},{"name":"Consumer Defensive","percentage":15.7},{"name":"Industrials","percentage":14.0},{"name":"Communication Services","percentage":10.5},{"name":"Basic Materials","percentage":8.5},{"name":"Consumer Cyclical","percentage":6.7}],"marketcap_allocations":[{"name":"Large Cap","percentage":58.0},{"name":"Mega Cap","percentage":26.8},{"name":"Mid Cap","percentage":15.2}],"holdings_count":7,"total_value":34300.0,"computed_at":"@NOW@","holdings":[{"ticker":"NRWD","status":"scored","weight":26.8,"sector":"Technology","size":"Mega Cap"},{"ticker":"BRVX","status":"scored","weight":17.8,"sector":"Healthcare","size":"Large Cap"},{"ticker":"KLRO","status":"scored","weight":15.7,"sector":"Consumer Defensive","size":"Large Cap"},{"ticker":"SKVR","status":"scored","weight":14.0,"sector":"Industrials","size":"Large Cap"},{"ticker":"BLNX","status":"scored","weight":10.5,"sector":"Communication Services","size":"Large Cap"},{"ticker":"DRVA","status":"scored","weight":8.5,"sector":"Basic Materials","size":"Mid Cap"},{"ticker":"GLNT","status":"scored","weight":6.7,"sector":"Consumer Cyclical","size":"Mid Cap"}],"concentration":{"largest_ticker":"NRWD","largest_pct":26.8,"top3_pct":60.3,"top5_pct":84.8,"top_sector":"Technology","top_sector_pct":26.8,"top_sector_industries":[]},"scoring_version":2}"#
+    private static let qualityAnswer: String = #"{"computed_at":"@NOW@","considered":7,"scored":7,"considered_value_pct":100.0,"dimensions":[],"axes":[{"key":"profitability","label":"Profitability","score":3.57,"level":4,"rated_value_pct":100.0,"pending":0,"holdings":[{"ticker":"NRWD","weight_pct":26.8,"rating":4,"pending":false},{"ticker":"BRVX","weight_pct":17.8,"rating":3,"pending":false},{"ticker":"KLRO","weight_pct":15.7,"rating":4,"pending":false},{"ticker":"SKVR","weight_pct":14.0,"rating":4,"pending":false},{"ticker":"BLNX","weight_pct":10.5,"rating":3,"pending":false},{"ticker":"DRVA","weight_pct":8.5,"rating":3,"pending":false},{"ticker":"GLNT","weight_pct":6.7,"rating":3,"pending":false}]},{"key":"growth","label":"Growth","score":3.45,"level":3,"rated_value_pct":100.0,"pending":0,"holdings":[{"ticker":"NRWD","weight_pct":26.8,"rating":5,"pending":false},{"ticker":"BRVX","weight_pct":17.8,"rating":4,"pending":false},{"ticker":"KLRO","weight_pct":15.7,"rating":2,"pending":false},{"ticker":"SKVR","weight_pct":14.0,"rating":3,"pending":false},{"ticker":"BLNX","weight_pct":10.5,"rating":2,"pending":false},{"ticker":"DRVA","weight_pct":8.5,"rating":3,"pending":false},{"ticker":"GLNT","weight_pct":6.7,"rating":3,"pending":false}]},{"key":"price","label":"Price","score":3.25,"level":3,"rated_value_pct":100.0,"pending":0,"holdings":[{"ticker":"NRWD","weight_pct":26.8,"rating":2,"pending":false},{"ticker":"BRVX","weight_pct":17.8,"rating":3,"pending":false},{"ticker":"KLRO","weight_pct":15.7,"rating":4,"pending":false},{"ticker":"SKVR","weight_pct":14.0,"rating":3,"pending":false},{"ticker":"BLNX","weight_pct":10.5,"rating":5,"pending":false},{"ticker":"DRVA","weight_pct":8.5,"rating":4,"pending":false},{"ticker":"GLNT","weight_pct":6.7,"rating":4,"pending":false}]},{"key":"health","label":"Financial Health","score":3.69,"level":4,"rated_value_pct":100.0,"pending":0,"holdings":[{"ticker":"NRWD","weight_pct":26.8,"rating":4,"pending":false},{"ticker":"BRVX","weight_pct":17.8,"rating":4,"pending":false},{"ticker":"KLRO","weight_pct":15.7,"rating":4,"pending":false},{"ticker":"SKVR","weight_pct":14.0,"rating":3,"pending":false},{"ticker":"BLNX","weight_pct":10.5,"rating":3,"pending":false},{"ticker":"DRVA","weight_pct":8.5,"rating":4,"pending":false},{"ticker":"GLNT","weight_pct":6.7,"rating":3,"pending":false}]},{"key":"ownership","label":"Insiders & Ownership","score":3.14,"level":3,"rated_value_pct":100.0,"pending":0,"holdings":[{"ticker":"NRWD","weight_pct":26.8,"rating":3,"pending":false},{"ticker":"BRVX","weight_pct":17.8,"rating":4,"pending":false},{"ticker":"KLRO","weight_pct":15.7,"rating":3,"pending":false},{"ticker":"SKVR","weight_pct":14.0,"rating":3,"pending":false},{"ticker":"BLNX","weight_pct":10.5,"rating":2,"pending":false},{"ticker":"DRVA","weight_pct":8.5,"rating":3,"pending":false},{"ticker":"GLNT","weight_pct":6.7,"rating":4,"pending":false}]}],"radar_rated_value_pct":100.0}"#
+    // END GENERATED
+
+    /// The group Tracking shows: the Insights shot needs holdings with values, spread out.
+    static var trackingHoldings: [StoreShotHolding] {
+        StoreScreenshotMode.showsInsights ? insightsHoldings : holdings
+    }
+
+    /// Today at 9:41, the time every picture's status bar shows ("As of 9:41 AM").
+    private static var statusBarTime: Date {
+        Calendar.current.date(bySettingHour: 9, minute: 41, second: 0, of: Date()) ?? Date()
+    }
+
+    static func insightsJSON() -> Data {
+        guard StoreScreenshotMode.showsInsights else { return Data("null".utf8) }
+        return Data(insightsAnswer.replacingOccurrences(of: "@NOW@", with: isoUTC(statusBarTime)).utf8)
+    }
+
+    static func qualityJSON() -> Data {
+        guard StoreScreenshotMode.showsInsights else { return Data("null".utf8) }
+        return Data(qualityAnswer.replacingOccurrences(of: "@NOW@", with: isoUTC(statusBarTime)).utf8)
+    }
 
     static func previousClose(of holding: StoreShotHolding) -> Double {
         holding.price / (1.0 + holding.changePercent / 100.0)
@@ -102,11 +171,83 @@ nonisolated enum StoreShotFixtures {
         series(seed: seed, count: 40, from: previousClose(of: holding), to: holding.price)
     }
 
+    // MARK: Whales
+
+    static let whales: [StoreShotWhale] = [
+        StoreShotWhale(id: "store-shot-whale-a", name: "Zorvane Fund", title: "Long-term growth fund",
+                       detail: "Holds a small number of technology companies for many years.",
+                       followers: 12_480, isFollowed: true, action: "BOUGHT", tradeCount: 14,
+                       amount: "+$2.14B", summary: "Heavy accumulation with 12 buys (added 3 new positions)"),
+        StoreShotWhale(id: "store-shot-whale-b", name: "Quelmar Group", title: "Value fund",
+                       detail: "Looks for steady businesses at a fair price.",
+                       followers: 9_310, isFollowed: true, action: "SOLD", tradeCount: 9,
+                       amount: "-$640M", summary: "Significant reduction with 7 sells (closed 2 positions)"),
+        StoreShotWhale(id: "store-shot-whale-c", name: "Brinvale LP", title: "Healthcare fund",
+                       detail: "Follows biotech and medical device makers.",
+                       followers: 7_960, isFollowed: true, action: "BOUGHT", tradeCount: 6,
+                       amount: "+$318M", summary: "Pure buying activity with 6 positions (added 1 new position)"),
+        StoreShotWhale(id: "store-shot-whale-d", name: "Ostrelin Fund", title: "Global equity fund",
+                       detail: "Spreads its holdings across many industries.",
+                       followers: 6_120, isFollowed: true, action: "BOUGHT", tradeCount: 22,
+                       amount: "+$1.07B", summary: "Heavy accumulation with 17 buys (added 5 new positions)"),
+        StoreShotWhale(id: "store-shot-whale-e", name: "Tovrik Funds", title: "Event-driven fund",
+                       detail: "Buys companies going through a big change.",
+                       followers: 4_870, isFollowed: true, action: "SOLD", tradeCount: 4,
+                       amount: "-$95.2M", summary: "Pure selling activity with 4 positions (closed 1 position)"),
+    ]
+
+    /// The last quarter whose 13F filings are due (45 days after it ends), so the label on the
+    /// picture is one a user could see on the day it is taken.
+    static func lastFiledQuarterEnd(now: Date = Date()) -> String {
+        let due: Date = easternCalendar.date(byAdding: .day, value: -46, to: now) ?? now
+        let year: Int = easternCalendar.component(.year, from: due)
+        let quarter: Int = (easternCalendar.component(.month, from: due) - 1) / 3
+        let ends: [String] = ["12-31", "03-31", "06-30", "09-30"]
+        return "\(quarter == 0 ? year - 1 : year)-\(ends[quarter])"
+    }
+
+    static func whalesJSON() -> Data {
+        var rows: [[String: Any]] = []
+        for whale in whales {
+            var row: [String: Any] = [:]
+            row["id"] = whale.id
+            row["name"] = whale.name
+            row["category"] = "institutions"
+            row["avatar_url"] = NSNull()
+            row["followers_count"] = whale.followers
+            row["is_following"] = whale.isFollowed
+            row["title"] = whale.title
+            row["description"] = whale.detail
+            row["recent_trade_count"] = whale.tradeCount
+            rows.append(row)
+        }
+        return json(rows)
+    }
+
+    static func whaleActivityJSON() -> Data {
+        var rows: [[String: Any]] = []
+        for whale in whales {
+            var row: [String: Any] = [:]
+            row["id"] = whale.id + "-trades"
+            row["whale_id"] = whale.id
+            row["entity_name"] = whale.name
+            row["entity_avatar_name"] = ""
+            row["category"] = "institutions"
+            row["action"] = whale.action
+            row["trade_count"] = whale.tradeCount
+            row["total_amount"] = whale.amount
+            row["summary"] = whale.summary
+            row["date"] = lastFiledQuarterEnd()
+            rows.append(row)
+        }
+        return json(rows)
+    }
+
     // MARK: Wire fixtures
 
     static func trackingFeedJSON() -> Data {
         var assets: [[String: Any]] = []
-        for (index, holding) in holdings.enumerated() {
+        for (index, holding) in trackingHoldings.enumerated() {
             var row: [String: Any] = [:]
             row["ticker"] = holding.symbol
             row["company_name"] = holding.name
@@ -122,9 +263,9 @@ nonisolated enum StoreShotFixtures {
             row["sector"] = holding.sector
             row["country"] = "US"
             row["market_cap"] = holding.marketCap
-            // No holding values: these are watchlist rows, so the holding fields are null.
+            // A watchlist row has no holding value: those fields are null.
             row["shares"] = NSNull()
-            row["market_value"] = NSNull()
+            row["market_value"] = holding.value ?? NSNull()
             row["asset_type"] = NSNull()
             assets.append(row)
         }
@@ -134,12 +275,12 @@ nonisolated enum StoreShotFixtures {
 
     static func portfolioObject() -> [String: Any] {
         var items: [[String: Any]] = []
-        for holding in holdings {
-            items.append(["ticker": holding.symbol, "shares": NSNull(), "market_value": NSNull()])
+        for holding in trackingHoldings {
+            items.append(["ticker": holding.symbol, "shares": NSNull(), "market_value": holding.value ?? NSNull()])
         }
         var portfolio: [String: Any] = [:]
         portfolio["id"] = portfolioId
-        portfolio["name"] = groupName
+        portfolio["name"] = StoreScreenshotMode.showsInsights ? "My Portfolio" : groupName
         portfolio["sort_order"] = 0
         portfolio["items"] = items
         portfolio["created_at"] = "2026-10-01T00:00:00Z"
@@ -404,7 +545,7 @@ nonisolated enum StoreShotFixtures {
 /// Home in screenshot mode: every price, % move and sparkline is INVENTED here, on FICTIONAL
 /// indexes and companies (the previews' mock figures were not reused — some may once have been
 /// copied from a live strip), the signals are LOCKED (a free account's shape — no invented
-/// filings on real companies), and the holdings strip is the sample holdings.
+/// filings on real companies), and there is no watchlist strip.
 final class StoreShotHomeRepository: HomeRepositoryProtocol {
     func fetchHomeDashboard() async throws -> HomeDashboardFetch {
         // No body: nothing is ever written to the on-device snapshot.
@@ -423,9 +564,10 @@ final class StoreShotHomeRepository: HomeRepositoryProtocol {
             // companies' filing figures — unlabelled, either could pass for real if a layout
             // change ever brought it into a frame.
             themes: [],
-            watchlist: holdingsStrip,
+            // No watchlist strip on the picture (owner, 2026-12-18): the section hides itself.
+            watchlist: [],
             watchlistTitle: StoreShotFixtures.groupName,
-            watchlistIsGroup: true,
+            watchlistIsGroup: false,
             trillionClub: .empty
         )
     }
@@ -531,24 +673,6 @@ final class StoreShotHomeRepository: HomeRepositoryProtocol {
             entries: rows
         )
     }
-
-    private static var holdingsStrip: [MarketPulseItem] {
-        var items: [MarketPulseItem] = []
-        for (index, holding) in StoreShotFixtures.holdings.enumerated() {
-            let item = MarketPulseItem(
-                name: holding.name,
-                symbol: holding.symbol,
-                type: .stock,
-                priceText: String(format: "%.2f", holding.price),
-                changeText: percentText(holding.changePercent),
-                isPositive: holding.changePercent >= 0,
-                spark: StoreShotFixtures.sparkline(for: holding, seed: index),
-                previousClose: StoreShotFixtures.previousClose(of: holding)
-            )
-            items.append(item)
-        }
-        return items
-    }
 }
 
 // MARK: - Network fixtures
@@ -558,7 +682,8 @@ final class StoreShotHomeRepository: HomeRepositoryProtocol {
 /// `StoreScreenshotMode.isOn`; every other request passes through untouched.
 nonisolated final class StoreShotURLProtocol: URLProtocol {
     private enum Route {
-        case trackingFeed, portfolios, portfolioInsights, updatesTabs, portfolioWrite, swallowedWrite
+        case trackingFeed, portfolios, portfolioInsights, portfolioQuality, portfolioDigest, updatesTabs, portfolioWrite, swallowedWrite
+        case whales, whaleActivity, notifications
         case updatesFeed(scope: String)
         case sentimentTrend(scope: String, days: Int)
     }
@@ -576,6 +701,11 @@ nonisolated final class StoreShotURLProtocol: URLProtocol {
             if path.hasSuffix("/api/v1/tracking/assets") { return .trackingFeed }
             if path.hasSuffix("/api/v1/portfolios") { return .portfolios }
             if path.contains("/api/v1/portfolios/"), path.hasSuffix("/insights") { return .portfolioInsights }
+            if path.contains("/api/v1/portfolios/"), path.hasSuffix("/insights/quality") { return .portfolioQuality }
+            if path.contains("/api/v1/portfolios/"), path.hasSuffix("/digest") { return .portfolioDigest }
+            if path.hasSuffix("/api/v1/users/me/notifications") { return .notifications }
+            if path.hasSuffix("/api/v1/whales") { return .whales }
+            if path.hasSuffix("/api/v1/whales/activity") { return .whaleActivity }
             if path.hasSuffix("/api/v1/updates/tabs") { return .updatesTabs }
             if path.hasSuffix("/api/v1/updates/feed") {
                 return .updatesFeed(scope: query("scope", in: url) ?? StoreShotFixtures.marketScope)
@@ -588,7 +718,8 @@ nonisolated final class StoreShotURLProtocol: URLProtocol {
             return nil
         }
         if path.contains("/api/v1/portfolios") { return .portfolioWrite }
-        if path.contains("/api/v1/tracking/assets/holdings") || path.contains("/api/v1/watchlist") {
+        if path.contains("/api/v1/tracking/assets/holdings") || path.contains("/api/v1/watchlist")
+            || path.contains("/api/v1/whales/") {
             return .swallowedWrite
         }
         return nil
@@ -611,7 +742,13 @@ nonisolated final class StoreShotURLProtocol: URLProtocol {
         switch route {
         case .trackingFeed: body = StoreShotFixtures.trackingFeedJSON()
         case .portfolios: body = StoreShotFixtures.portfoliosJSON()
-        case .portfolioInsights: body = Data("null".utf8)
+        case .portfolioInsights: body = StoreShotFixtures.insightsJSON()
+        case .portfolioQuality: body = StoreShotFixtures.qualityJSON()
+        case .portfolioDigest: body = Data(#"{"status": "disabled", "portfolio_id": "store-shot-sample"}"#.utf8)
+        // An empty inbox, so the account's own unread count is never in a picture.
+        case .notifications: body = Data(#"{"items": [], "unread_count": 0}"#.utf8)
+        case .whales: body = StoreShotFixtures.whalesJSON()
+        case .whaleActivity: body = StoreShotFixtures.whaleActivityJSON()
         case .updatesTabs: body = StoreShotFixtures.updatesTabsJSON()
         case .updatesFeed(let scope): body = StoreShotFixtures.updatesFeedJSON(scope: scope)
         case .sentimentTrend(let scope, let days):

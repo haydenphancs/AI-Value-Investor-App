@@ -5696,11 +5696,25 @@ def test_go_taps_count_the_first_minutes_after_posting_apart():
             {"campaign": "facebook_early", "day": "2026-10-04", "hits": 5},
             {"campaign": "tiktok", "day": "2026-10-01", "hits": 2}]
     s = _summary([], link_hits=hits)
-    assert s["taps"] == {"rows": [("bluesky", 3), ("tiktok", 2)], "total": 5, "early": 12, "unreadable_rows": 0}
+    assert s["taps"] == {"rows": [("bluesky", 3), ("tiktok", 2)], "total": 5, "early": 12, "site": 0, "unreadable_rows": 0}
     text = ds.compose_digest(s)
     assert ("/go taps (approximate): bluesky 3 · tiktok 2 — 5 in total — plus 12" + _EARLY_CLAUSE
             in text.splitlines())
     assert "_early" not in text
+
+
+def test_go_taps_count_our_own_website_apart():
+    """The landing page's button (`smart_link.SITE_CAMPAIGNS`) is nobody's post: never a row, never in
+    the total, whatever its size."""
+    hits = [{"campaign": "website", "day": "2026-12-21", "hits": 40},
+            {"campaign": "website", "day": "2026-12-22", "hits": 1},
+            {"campaign": "x", "day": "2026-12-21", "hits": 6}]
+    s = _summary([], link_hits=hits)
+    assert s["taps"] == {"rows": [("x", 6)], "total": 6, "early": 0, "site": 41, "unreadable_rows": 0}
+    assert ("/go taps (approximate): x 6 — 6 in total — plus 41 from the website's button"
+            in ds.compose_digest(s).splitlines())
+    alone = ds.compose_digest(_summary([], link_hits=hits[:1]))
+    assert "/go taps (approximate): none — plus 40 from the website's button" in alone.splitlines()
 
 
 @pytest.mark.parametrize("platform", ["tiktok", "youtube", "instagram", "facebook", "linkedin", "threads",
@@ -5711,7 +5725,7 @@ def test_every_post_platforms_early_key_is_early(platform):
     literals here, so a renamed or dropped key is a failure, not a silently ordinary row."""
     s = _summary([], link_hits=[{"campaign": f"{platform}_early", "day": "2026-10-03", "hits": 2},
                                 {"campaign": platform, "day": "2026-10-03", "hits": 1}])
-    assert s["taps"] == {"rows": [(platform, 1)], "total": 1, "early": 2, "unreadable_rows": 0}
+    assert s["taps"] == {"rows": [(platform, 1)], "total": 1, "early": 2, "site": 0, "unreadable_rows": 0}
 
 
 def test_only_the_servers_early_keys_are_counted_as_early():
@@ -5730,7 +5744,7 @@ def test_only_the_servers_early_keys_are_counted_as_early():
             {"campaign": "x_early", "day": "2026-10-02", "hits": 3}]
     s = _summary([], link_hits=hits)
     assert s["taps"] == {"rows": [("(unreadable)", 13), ("foo_early", 2), ("_early", 1), ("other_early", 1)],
-                         "total": 17, "early": 3, "unreadable_rows": 3}
+                         "total": 17, "early": 3, "site": 0, "unreadable_rows": 3}
     text = ds.compose_digest(s)
     assert ("/go taps (approximate): (unreadable) 13 · foo_early 2 · _early 1 · other_early 1 — 17 in total — "
             "plus 3" + _EARLY_CLAUSE in text.splitlines())

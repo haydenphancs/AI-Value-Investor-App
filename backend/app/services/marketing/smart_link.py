@@ -16,7 +16,8 @@ This module decides where that link goes and counts who followed it, and nothing
   (no valid URL), preorder (MARKETING_APP_STORE_PREORDER on: the landing button says
   "Pre-order") or live — it is what every new caption's value line says about the app, and it
   never changes where the link goes.
-* **Campaign.** Only a member of `POST_PLATFORMS` survives; everything else is `"other"`.
+* **Campaign.** Only a member of `POST_PLATFORMS` or of `SITE_CAMPAIGNS` (our own website's
+  button) survives; everything else is `"other"`.
   `ct` is always one of those CONSTANTS, never request text, so nothing the caller typed is
   ever reflected into a header, a query string or a log line.
 * **Counting.** Link-preview crawlers (every platform fetches the link once per post), native
@@ -78,6 +79,14 @@ logger = logging.getLogger(__name__)
 # ── campaign ──────────────────────────────────────────────────────────────────
 
 KNOWN_CAMPAIGNS = frozenset(POST_PLATFORMS)
+#: Our OWN surfaces that link to the App Store, kept apart from the post platforms on purpose:
+#: `EARLY_KEYS` and `publish_clock` are built around a platform's posts, and a website has none.
+#: `website` is the landing page's button and its Safari banner. The iOS app's share link carries
+#: `ct=app_share` straight to the App Store (AppInfo.swift) and never comes through here.
+WEBSITE = "website"
+SITE_CAMPAIGNS = frozenset({WEBSITE})
+#: Everything `/go/<campaign>` and `ct` may carry.
+LINK_CAMPAIGNS = KNOWN_CAMPAIGNS | SITE_CAMPAIGNS
 OTHER = "other"
 _CAMPAIGN_RE = re.compile(r"[a-z0-9_-]{1,40}")
 #: Anything longer cannot be a campaign; refuse before lower()/strip() walk it.
@@ -85,7 +94,7 @@ _RAW_CAMPAIGN_CAP = 64
 
 
 def normalize_campaign(raw: Any) -> str:
-    """A member of KNOWN_CAMPAIGNS, or "other". Never the caller's text in any other form.
+    """A member of LINK_CAMPAIGNS, or "other". Never the caller's text in any other form.
 
     ASCII-only before lowercasing: `str.lower()` folds a few non-ASCII letters INTO ASCII
     (KELVIN SIGN → "k"), and a campaign should never be reachable through a lookalike.
@@ -93,7 +102,7 @@ def normalize_campaign(raw: Any) -> str:
     if not isinstance(raw, str) or len(raw) > _RAW_CAMPAIGN_CAP or not raw.isascii():
         return OTHER
     slug = raw.strip().lower()
-    if not _CAMPAIGN_RE.fullmatch(slug) or slug not in KNOWN_CAMPAIGNS:
+    if not _CAMPAIGN_RE.fullmatch(slug) or slug not in LINK_CAMPAIGNS:
         return OTHER
     return slug
 
@@ -194,7 +203,7 @@ def destination(campaign: str) -> str:
         return "/"
     # Re-normalised here too, so `ct` cannot come from anything but the constant set even if a
     # future caller forgets to normalise first.
-    slug = campaign if campaign in KNOWN_CAMPAIGNS else OTHER
+    slug = campaign if campaign in LINK_CAMPAIGNS else OTHER
     token = (getattr(settings, "MARKETING_APP_STORE_PROVIDER_TOKEN", "") or "").strip()
     if not token or slug == OTHER:
         return url
@@ -218,21 +227,33 @@ _LIVE_CTA_LABEL = "Get Caydex for iPhone"
 _PREORDER_CTA_LABEL = "Pre-order Caydex for iPhone"
 
 
+#: The button's target: our own smart link, so a tap is counted AND the App Store visit carries
+#: `ct=website`. Relative, so no host is ever built. Never used while `store_url()` is None:
+#: `/go` would only lead back to this page.
+_WEBSITE_LINK = f"/go/{WEBSITE}"
+
+
+def _smart_banner(app_id: str) -> str:
+    """Safari's Smart App Banner. With a provider token it carries the button's campaign too
+    (Apple: "add your campaign token and provider token"), as `affiliate-data`."""
+    content = f"app-id={app_id}"
+    token = (getattr(settings, "MARKETING_APP_STORE_PROVIDER_TOKEN", "") or "").strip()
+    if token:
+        # urlencode: a comma in a mangled token would otherwise open a new banner argument.
+        content += ", affiliate-data=" + urlencode([("pt", token), ("ct", WEBSITE)])
+    return f'<meta name="apple-itunes-app" content="{html.escape(content, quote=True)}">'
+
+
 def landing_slots() -> Dict[str, str]:
     """HTML fragments for the landing page's two placeholders. Every dynamic value is escaped. The
-    button says "Pre-order" while `store_state()` is PREORDER; the link is the same store URL."""
-    url = store_url()
-    if url is None:
+    button says "Pre-order" while `store_state()` is PREORDER; the link is the same."""
+    if store_url() is None:
         return {"APP_STORE_CTA": _PRELAUNCH_CTA, "SMART_BANNER": ""}
     label = _PREORDER_CTA_LABEL if store_state() == STORE_PREORDER else _LIVE_CTA_LABEL
-    cta = (
-        f'<a class="cta" href="{html.escape(url, quote=True)}">{label}</a>'
-        '<p class="cta-note">Opens the App Store</p>'
-    )
+    cta = (f'<a class="cta" href="{_WEBSITE_LINK}">{label}</a>'
+           '<p class="cta-note">Opens the App Store</p>')
     app_id = store_app_id()
-    banner = (f'<meta name="apple-itunes-app" content="app-id={html.escape(app_id, quote=True)}">'
-              if app_id else "")
-    return {"APP_STORE_CTA": cta, "SMART_BANNER": banner}
+    return {"APP_STORE_CTA": cta, "SMART_BANNER": _smart_banner(app_id) if app_id else ""}
 
 
 def render_landing(template: str) -> str:
@@ -406,7 +427,7 @@ _link_limiter = _LinkLimiter()
 #: shared pool's.
 _CAMPAIGN_RATE_MAX = 600
 #: "other" — bare `/go`, typos and junk slugs. No post links there (`post_copy.cta_for` only
-#: emits KNOWN_CAMPAIGNS), so it gets a tenth of a campaign's budget.
+#: emits LINK_CAMPAIGNS), so it gets a tenth of a campaign's budget.
 _OTHER_RATE_MAX = 60
 _CEILING_WINDOW_SECONDS = 60.0
 #: Hard bound on distinct (campaign, day) keys held in memory, fresh and re-send tiers together.
@@ -461,7 +482,7 @@ class _Window:
         self.refused = 0
 
 
-#: campaign → its current window. A closed set: KNOWN_CAMPAIGNS plus "other".
+#: campaign → its current window. A closed set: LINK_CAMPAIGNS plus "other".
 _windows: Dict[str, _Window] = {}
 
 
@@ -563,7 +584,7 @@ def record_hit(request: Any, campaign: str) -> bool:
             return False
         if is_non_navigation(headers):
             return False
-        slug = campaign if campaign in KNOWN_CAMPAIGNS else OTHER
+        slug = campaign if campaign in LINK_CAMPAIGNS else OTHER
         addr = _parse_addr(trusted_client_ip(request))
         # A platform's fetcher network is never a person — refused before the limiter, so it spends
         # no address budget and never reaches a campaign's ceiling.

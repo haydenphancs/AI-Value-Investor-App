@@ -163,14 +163,6 @@ nonisolated struct DelistedListing: Hashable, Sendable {
         return "\(first) \(second)"
     }
 
-    /// The share text's price line, in place of "$160.52 +1.20 (+0.75%)":
-    /// "Delisted from NASDAQ · Nov 9, 2026\nLast close $160.52 (Nov 6, 2026)".
-    func shareLine(lastClose: String, locale: Locale? = nil) -> String {
-        var close: String = "Last close \(lastClose)"
-        if let date = lastTradeLabel(locale: locale) { close += " (\(date))" }
-        return "\(headline(locale: locale))\n\(close)"
-    }
-
     /// The Cay AI context lines, in place of "Price: $160.52 …", so the assistant never
     /// reads the last close as a live quote.
     func aiContextLines(lastClose: String, locale: Locale? = nil) -> [String] {

@@ -8474,7 +8474,12 @@ The state machine's invariants (hardened 2026-09-24 by two adversarial review ro
 `caydexinvest.com` IS this FastAPI app, so its root was the API's JSON status and the iOS share
 link (`AppInfo.downloadURL`) landed on it. `GET /` now serves a static, code-authored landing
 page (`app/templates/site/index.html`: no script, no external resource, a strict CSP, no
-market data, the disclaimer). `GET /go/{campaign}` is the smart link every CTA carries: a 302
+market data, the disclaimer). Since 2026-12-18 it can be found and tracked: `app/api/public_site.py`
+serves the robots file, the sitemap, the icon and the page's own pictures (`GET /site/{name}`, a
+fixed list, sample data), the head carries a canonical address and link-preview tags, and the App
+Store button goes through the smart link as `website`, a campaign of our own (`SITE_CAMPAIGNS`) that the early-tap
+table does not know. The iOS share link goes straight to the App Store as campaign `app_share`.
+`GET /go/{campaign}` is the smart link every CTA carries: a 302
 (never 307) to the landing page before launch and to `MARKETING_APP_STORE_URL` after it, with
 App Analytics `pt`/`ct`/`mt` appended once `MARKETING_APP_STORE_PROVIDER_TOKEN` is set.
 Campaigns outside the known platform list count as `other` and are never reflected into the

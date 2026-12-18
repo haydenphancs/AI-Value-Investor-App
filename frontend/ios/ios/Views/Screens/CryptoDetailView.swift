@@ -77,11 +77,8 @@ struct CryptoDetailView: View {
         guard let cryptoData = viewModel.cryptoData else {
             return ShareContent.items(cryptoSymbol)
         }
-        let body = """
-        \(cryptoData.name) (\(cryptoData.symbol))
-        \(cryptoData.formattedPrice) \(cryptoData.formattedChange) \(cryptoData.formattedChangePercent)
-        """
-        return ShareContent.items(body)
+        // No price: see ShareContent.
+        return ShareContent.items("\(cryptoData.name) (\(cryptoData.symbol))")
     }
 
     var body: some View {

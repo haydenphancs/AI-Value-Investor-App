@@ -2892,6 +2892,12 @@ async def smart_link_bare(request: Request):
     return _smart_link_redirect(request, "")
 
 
+# ── Search basics: robots.txt, sitemap.xml, the icon and the page images ───────
+from app.api.public_site import router as public_site_router  # noqa: E402
+
+app.include_router(public_site_router)
+
+
 # ── Email confirmation page (the Confirm-signup email's link) ──────────────────
 #
 # `GET /auth/confirm` draws a static "Confirm my email" button (no upstream call, so a mail

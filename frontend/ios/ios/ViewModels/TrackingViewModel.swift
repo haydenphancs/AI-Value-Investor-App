@@ -23,10 +23,20 @@ class TrackingViewModel: ObservableObject {
 
     nonisolated private static let log = Logger(subsystem: "com.phan.caydex", category: "tracking")
 
+    /// `.assets`, except a DEBUG App Store screenshot run may pick another (`StoreScreenshotMode`).
+    private static var initialTab: TrackingTab {
+        #if DEBUG
+        let name = StoreScreenshotMode.trackingTabName
+        return TrackingTab.allCases.first { $0.rawValue.lowercased() == name } ?? .assets
+        #else
+        return .assets
+        #endif
+    }
+
     // MARK: - Published Properties
 
     // Tab State
-    @Published var selectedTab: TrackingTab = .assets
+    @Published var selectedTab: TrackingTab = TrackingViewModel.initialTab
     @Published var searchText: String = ""
 
     // Assets Tab
@@ -114,6 +124,10 @@ class TrackingViewModel: ObservableObject {
     /// never reports to the server and never opens the config sheet.
     func reloadInsightsSetting() {
         setInsightsEnabled(Self.isInsightsEnabledStored(accountId: Self.insightsAccountId()), byUser: false)
+        #if DEBUG
+        // The App Store picture shows it on: display only, nothing saved or reported.
+        if StoreScreenshotMode.showsInsights { setInsightsEnabled(true, byUser: false) }
+        #endif
     }
 
     /// The one writer of `isInsightsEnabled`. `byUser` is true ONLY for the person's own toggle:

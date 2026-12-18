@@ -2003,10 +2003,11 @@ def _image_fallbacks(posts: List[Dict[str, Any]]) -> List[Tuple[Any, ...]]:
 def _taps(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     """/go taps per campaign, with the EARLY rows — the server-constant `<campaign>_early` keys, taps in
     the first minutes after that campaign's post went out (`smart_link.EARLY_KEYS`), mostly link
-    scanners — summed apart into `early` and never into `total`. Any other row is an ordinary campaign
+    scanners — summed apart into `early` and never into `total`. Our own website's button
+    (`smart_link.SITE_CAMPAIGNS`) is summed apart too, into `site`: no post earned those. Any other row is an ordinary campaign
     (a stray "foo_early" included); an unreadable count is counted as an unreadable row, never 0."""
     by: Counter = Counter()
-    unreadable = early = 0
+    unreadable = early = site = 0
     for r in rows:
         if not isinstance(r, dict):
             unreadable += 1
@@ -2019,10 +2020,14 @@ def _taps(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         if isinstance(campaign, str) and campaign in smart_link.EARLY_BASE:
             early += hits
             continue
+        if isinstance(campaign, str) and campaign in smart_link.SITE_CAMPAIGNS:
+            site += hits
+            continue
         campaign = campaign if isinstance(campaign, str) and _CAMPAIGN_RE.fullmatch(campaign) else "(unreadable)"
         by[campaign] += hits
     ordered = sorted(by.items(), key=lambda kv: (-kv[1], kv[0]))
-    return {"rows": ordered, "total": sum(by.values()), "early": early, "unreadable_rows": unreadable}
+    return {"rows": ordered, "total": sum(by.values()), "early": early, "site": site,
+            "unreadable_rows": unreadable}
 
 
 def _latency(posts: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -2961,6 +2966,8 @@ def _render_digest(r: Dict[str, Any], cap: int, score_cap: Optional[int] = None)
         # first minutes after a post went out are shown apart — mostly link scanners.
         early = taps.get("early") or 0
         early_txt = f" — plus {_n(early)} in the first minutes after posting (mostly link scanners)" if early else ""
+        if taps.get("site"):
+            early_txt += f" — plus {_n(taps['site'])} from the website's button"
         if taps["rows"]:
             shown = taps["rows"][: max(cap, 1)]
             more = len(taps["rows"]) - len(shown)

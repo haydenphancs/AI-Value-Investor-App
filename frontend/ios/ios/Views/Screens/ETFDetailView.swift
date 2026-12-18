@@ -64,11 +64,8 @@ struct ETFDetailView: View {
         guard let etfData = viewModel.etfData else {
             return ShareContent.items(etfSymbol)
         }
-        let body = """
-        \(etfData.name) (\(etfData.symbol))
-        \(etfData.formattedPrice) \(etfData.formattedChange) \(etfData.formattedChangePercent)
-        """
-        return ShareContent.items(body)
+        // No price: see ShareContent.
+        return ShareContent.items("\(etfData.name) (\(etfData.symbol))")
     }
 
     var body: some View {

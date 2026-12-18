@@ -1454,7 +1454,8 @@ def test_the_journey_story_refreshes_its_grid_however_it_closes():
     view = _read(_JOURNEY_VIEW)
     at = view.index(".fullScreenCover(isPresented: $viewModel.showLessonStory")
     args = _call_args(view, view.index("(", at))
-    assert re.search(r"onDismiss:\s*\{\s*viewModel\.lessonStoryDidClose\(\)\s*\}", args), (
+    # First statement in the closure, on its own line: nothing before it can skip it.
+    assert re.search(r"onDismiss:\s*\{\s*viewModel\.lessonStoryDidClose\(\)\s*(?:\n|\})", args), (
         "the lesson story cover no longer rebuilds the Journey on every dismissal: a widget or "
         "push tap that closes it would leave a just-completed lesson unticked"
     )
@@ -2360,7 +2361,7 @@ _MUTATIONS: list[tuple[str, Path, Callable[[str], str], str, str]] = [
      _replace("                OnboardingView()\n", "                OnboardingFlowView()\n"),
      "test_the_walk_reaches_every_view_it_must_guard", "RootView no longer draws it"),
     ("journey-rebuild-only-on-its-button", _JOURNEY_VIEW,
-     _replace(", onDismiss: {\n            viewModel.lessonStoryDidClose()\n        }) {", ") {"),
+     _replace(", onDismiss: {\n            viewModel.lessonStoryDidClose()\n", ", onDismiss: {\n"),
      "test_the_journey_story_refreshes_its_grid_however_it_closes", "no longer rebuilds"),
     ("journey-close-skips-the-rebuild", _JOURNEY_VM,
      _replace("        selectedLesson = nil\n        rebuildJourney()\n    }", "        selectedLesson = nil\n    }"),

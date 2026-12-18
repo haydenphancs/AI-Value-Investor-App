@@ -61,11 +61,8 @@ struct IndexDetailView: View {
         guard let indexData = viewModel.indexData else {
             return ShareContent.items(indexSymbol)
         }
-        let body = """
-        \(indexData.indexName) (\(indexData.symbol))
-        \(indexData.formattedPrice) \(indexData.formattedChange) \(indexData.formattedChangePercent)
-        """
-        return ShareContent.items(body)
+        // No price: see ShareContent.
+        return ShareContent.items("\(indexData.indexName) (\(indexData.symbol))")
     }
 
     /// What the chart frame shows while it has no bars (the chart draws it only then).

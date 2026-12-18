@@ -86,21 +86,11 @@ struct TickerDetailView: View {
         guard let tickerData = viewModel.tickerData else {
             return ShareContent.items(tickerSymbol)
         }
-        let priceLine: String = Self.sharePriceLine(for: tickerData)
-        let body = """
-        \(tickerData.companyName) (\(tickerData.symbol))
-        \(priceLine)
-        """
-        return ShareContent.items(body)
-    }
-
-    /// The share text's price line. A delisted listing shares "Delisted from NASDAQ · Nov 9,
-    /// 2026" and its labelled last close, never "$160.52 —" as if it were a live quote.
-    private static func sharePriceLine(for data: TickerDetailData) -> String {
-        if let delisting = data.delisting {
-            return delisting.shareLine(lastClose: data.formattedPrice)
-        }
-        return "\(data.formattedPrice) \(data.formattedChange) \(data.formattedChangePercent)"
+        // No price: see ShareContent. A delisted listing says so ("Delisted from NASDAQ · Nov 9,
+        // 2026"), because the name alone would read as a stock that still trades.
+        let name: String = "\(tickerData.companyName) (\(tickerData.symbol))"
+        let status: String = tickerData.delisting.map { "\n\($0.headline)" } ?? ""
+        return ShareContent.items(name + status)
     }
 
     /// The price beside the symbol in the pinned nav bar. Compact surfaces say "Delisted"

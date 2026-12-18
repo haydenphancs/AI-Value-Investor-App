@@ -31,7 +31,8 @@
 //   • Home renders `StoreShotHomeRepository` through an in-memory snapshot store, so the
 //     real saved dashboard never shows and nothing is written to disk.
 //   • `StoreShotURLProtocol` answers every Tracking and Updates read with fixtures — tracking
-//     assets, portfolios and their insights; Updates tabs, feed and sentiment-trend — and
+//     assets, portfolios and their insights, the Whales roster and trades; an empty inbox;
+//     Updates tabs, feed and sentiment-trend — and
 //     swallows the portfolio / watchlist / holdings writes they can trigger.
 //   • Only with `CAYDEX_STORE_SHOT_LABEL=1`: a non-interactive window draws "Sample data" above
 //     every screen. Off by default since the companies are fictional; REQUIRED again if a real
@@ -53,6 +54,35 @@ nonisolated enum StoreScreenshotMode {
     /// `CAYDEX_STORE_SHOT_TAB` = home | updates | research | tracking | wiser.
     static let startTabName: String? =
         ProcessInfo.processInfo.environment["CAYDEX_STORE_SHOT_TAB"]?.lowercased()
+
+    /// `CAYDEX_STORE_SHOT_TRACKING` = assets | whales: the sub-tab Tracking opens on. Only in
+    /// sample mode, so the real Whales roster (real names) can never be what a run captures.
+    static let trackingTabName: String? = isOn
+        ? ProcessInfo.processInfo.environment["CAYDEX_STORE_SHOT_TRACKING"]?.lowercased() : nil
+
+    /// The Portfolio Insights shot: Tracking's Assets tab with the switch SHOWN on, over a sample
+    /// portfolio, scrolled to the section. Display only: the account's own switch, which also
+    /// signs it up for the Saturday summary, is never written.
+    static let showsInsights: Bool = isOn
+        && ProcessInfo.processInfo.environment["CAYDEX_STORE_SHOT_TRACKING"]?.lowercased() == "insights"
+}
+
+/// Brings Portfolio Insights to the top of the Assets tab for its shot (a capture never taps).
+struct StoreShotInsightsScroll: ViewModifier {
+    static let anchor = "store-shot-insights"
+
+    func body(content: Content) -> some View {
+        ScrollViewReader { proxy in
+            content.task {
+                guard StoreScreenshotMode.showsInsights else { return }
+                // After the sample answers have laid out, and well before the capture.
+                for _ in 0..<5 {
+                    try? await Task.sleep(for: .seconds(1))
+                    proxy.scrollTo(Self.anchor, anchor: .top)
+                }
+            }
+        }
+    }
 }
 
 extension StoreScreenshotMode {

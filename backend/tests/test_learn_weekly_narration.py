@@ -780,7 +780,8 @@ def test_merge_validates_first():
 def test_merged_bundle_timings_round_trip_through_the_gate():
     """A bundled article's own aligned read-along, re-expressed as a worker table, passes the gate
     and merges back to the same readAlong (the shapes are the aligner's, both ways)."""
-    article = next(a for a in _articles() if a["slug"] == "costcos-membership-magic")
+    # Not the Costco article: its text was rewritten on 2026-12-18 and has no timings until it is re-voiced.
+    article = next(a for a in _articles() if a["slug"] == "how-amazon-built-its-moat")
     blocks = narration.narration_blocks(article)
     table, last = [], 0.0
     for b in blocks:

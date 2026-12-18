@@ -30,6 +30,7 @@ import pytest
 
 from app.services.marketing import content_pool
 from app.services.marketing import writer_service as ws
+from _costco_frozen_sheet import costco_as_recorded  # noqa: F401 — autouse: the old sheet these texts were written from
 
 FIXTURE = Path(__file__).resolve().parent / "data" / "marketing_real_draft_honest_texts.json"
 

@@ -117,13 +117,14 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 
 ### 2.1 Do now / verify once
 
-- [ ] **Getting found: website basics, App Store screenshots, rating request, share links (2026-12-18; committed, NOT pushed).** Your "Start building". No switch, no migration.
-  1. Push, which deploys the backend. Then open `caydexinvest.com/robots.txt` and `/sitemap.xml`: both must load.
+- [ ] **Getting found: website basics, App Store screenshots, rating request, share links (2026-12-18; PUSHED and deployed as 37acfe67).** Your "Start building". No switch, no migration.
+  1. ✅ Done 2026-12-18: the robots file, the sitemap and the new landing page are live.
   2. Cloudflare: add a `www` record and a redirect from `www.caydexinvest.com` to `caydexinvest.com`. Proxy ONLY `www`; never proxy or redirect `caydexinvest.com` itself (password AutoFill reads it).
   3. Google Search Console: add `caydexinvest.com` and submit `/sitemap.xml`.
   4. App Store Connect, with the next version: upload the six pictures in `documents/legal/screenshots/6.9-v3-headlines/`, in order, and set the new name, subtitle and keywords if you want them.
   5. Release an iOS build with it (the one AFTER 1.05): the rating request, and shares without prices.
   6. Watch App Store Connect > Analytics > Campaigns for `website` and `app_share` (Apple shows one from about five downloads).
+- [ ] **Costco article correction: LIVE since 2026-12-18 (re-narrated, seeded, web restarted); files committed and pushed the same day.** Left: listen to it once in the app. The app's offline copy needs the next build.
 - [ ] **Overnight trading, 9 PM to 4 AM ET (2026-12-18; committed, NOT pushed).** Your "Start building". No migration. Your call: no FMP email needed. ⚠️ You already set `OVERNIGHT_SESSION_ENABLED=true` on Railway, so the push turns it on at once.
   1. Push and deploy the backend.
   2. Live check on an open night (Sunday to Thursday, from 9 PM ET): ask Claude, who quotes the FMP calls first. It shows how late the night prices arrive. Rollback: set the switch to `false`.

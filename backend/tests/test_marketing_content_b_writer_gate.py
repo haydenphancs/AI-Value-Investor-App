@@ -33,6 +33,7 @@ from app.services.marketing import grounding as g
 from app.services.marketing import writer_prompts as wp
 from app.services.marketing import writer_service as ws
 from test_marketing_content_a_writer_gate import image_post_of
+from _costco_frozen_sheet import costco_as_recorded  # noqa: F401 — autouse: the old sheet these texts were written from
 
 RUN_DATE = date(2026, 9, 21)
 

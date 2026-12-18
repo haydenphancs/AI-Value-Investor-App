@@ -1094,10 +1094,17 @@ def test_trade_words_in_business_english_pass(text):
     ("Both companies sell commodity goods", ()),
     ("Most acquirers buy a company", ()),
     ("broader technology sell-off", ()),
-    ("sell as cheaply as it possibly can", ("Costco Wholesale Corporation", "COST")),
 ])
 def test_the_trade_row_twins_from_the_bundle_pass(bundle_texts, fragment, subjects):
     sent = bundle_sentence(bundle_texts, fragment)
+    assert para(sent, subjects=subjects) == [], para(sent, subjects=subjects)
+
+
+def test_a_store_selling_cheaply_is_not_a_trade():
+    """The Costco article's own line until its rewrite of 2026-12-18 (kept as a literal twin)."""
+    sent = ("Costco runs on a stranger idea: sell as cheaply as it possibly can, capping most markups around "
+            "fifteen percent when other retailers routinely take twenty-five, fifty, or more.")
+    subjects = ("Costco Wholesale Corporation", "COST")
     assert para(sent, subjects=subjects) == [], para(sent, subjects=subjects)
 
 

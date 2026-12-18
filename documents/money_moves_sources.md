@@ -205,3 +205,80 @@ Verifier A: 43 supported, 8 imprecise, 0 unsupported, 0 wrong. Verifier B: 42 / 
 Left out as unsourced: "a young engineer" (Kodak says "researcher"), the inventor's age, the
 first image's subject, the 1978 patent and the "management shelved it" story (news and
 encyclopedia only). Pre-1993 "peak sales" were left out because they included Eastman Chemical.
+
+---
+
+## Costco's Membership Magic
+
+`costcos-membership-magic` · Blueprints · published before this file existed; text corrected and
+sourced 2026-12-18, re-narrated on Railway and live the same day.
+
+### Sources
+- **[10-K]** Costco Wholesale Corporation, Form 10-K for fiscal 2026 (52 weeks ended 2026-08-30), filed
+  2026-10-07, accession 0000909832-26-000093 —
+  https://www.sec.gov/Archives/edgar/data/909832/000090983226000093/cost-20260830.htm
+- **[PROXY]** 2024 DEF 14A, filed 2024-12-11, accession 0000909832-24-000072 —
+  https://www.sec.gov/Archives/edgar/data/909832/000090983224000072/cost-20241209.htm
+- **[ABOUT]** Costco, "About Us" page (read 2026-12-18) — https://www.costco.com/about.html
+
+### Key figures (fiscal 2026, from [10-K] unless noted)
+| Article says | Filing figure | Where |
+|---|---|---|
+| Membership fees ~$5.9B; operating income ~$11.7B; fees equal to ~51% of it | $5,907M; $11,685M; 50.6% (fiscal 2025: $5,323M / $10,383M = 51.3%) | Statement of Income, p. 37 |
+| Fees are revenue, not profit | "Membership fees" is a line of REVENUE | p. 37 |
+| Gross margin (net sales less merchandise costs) ~11% of net sales | 11.09% ($32,968M of $297,247M) | MD&A, "Gross Margin" |
+| ~$5.8B left from net sales before any fee | Our arithmetic: $297,247M − $264,279M − $27,190M = $5,778M | from p. 37 |
+| Operates profitably at significantly lower gross margins than most other retailers | | Item 1, p. 3 |
+| No short-term focus on maximizing prices; competitive values; may hold prices steady despite cost increases | | MD&A, "Overview", p. 23 |
+| Fewer than 4,000 active items per core warehouse; fast-selling models, sizes, colors; case, carton or multipack only | "less than 4,000 active stock keeping units" | Item 1, p. 4 |
+| Most supermarkets carry about 30,000 | "about 4,000 SKUs … compared to the 30,000" | [ABOUT] |
+| Buys mostly direct from suppliers; volume purchasing; pallets reduce labor; often sells goods before paying for them | | Item 1, pp. 3–4 |
+| Kirkland Signature generally priced below national brands, generally earns higher margins | | Item 1, p. 7 |
+| "Treasure hunt" that customers value; original and creative merchandise | | [PROXY] |
+| Executive reward generally 2%, capped yearly; ~75% of worldwide net sales | 75.2% | Item 1, p. 5 |
+| Renewal 92.3% US and Canada, 89.8% worldwide | same (and the same at the end of fiscal 2025, so the trend is "neutral") | Item 1, p. 5 |
+| Membership growth and renewal materially influence profitability | | MD&A, p. 24 |
+| Pay better than the industry average for much of the workforce, to reduce turnover and raise productivity | | MD&A, p. 24 |
+| ~94% of US and Canada employees with at least one year of service retained | | Item 1, p. 6 |
+| Inventory losses believed well below typical retailers; controlled entrances and membership format | | Item 1, p. 4 |
+| Annual fees raised in September 2024; ~30% of fiscal 2026 membership income growth; sign-ups and Executive upgrades also drove it | effective 2024-09-01 | MD&A, "Membership Fees" |
+| Very low margins; modest changes in costs can have a substantial impact on net income | | MD&A, p. 24 |
+
+### Verification
+One pass against the filing downloaded from EDGAR, by the writer. It has NOT had the two independent
+verifiers the three articles above had. The [ABOUT] wording was read through a fetch tool.
+
+### Corrections applied
+1. **Wrong:** "almost all of its operating income comes from membership fees", "fees account for the large
+   majority of Costco's operating profit", "The merchandise nearly breaks even", "barely makes a profit" on
+   goods, and the statistic "Majority of Profit from Fees". Fees equal about 51% of operating income, they
+   are revenue, and net sales cover merchandise and all SG&A with ~$5.8B left. The article now explains
+   that comparison, and says the filing does not disclose what the membership program costs to run.
+2. The subtitle, the first section title and the first highlight's title carried the same claim and were reworded.
+3. "Renewal rates above ninety percent" became the two published rates: worldwide is 89.8%, below 90%.
+4. "It literally profits more when it charges them less" removed (no source, and it does not follow).
+5. Statistics are now 92.3% / ~51% / ~11%, each from the filing.
+
+Left out as unsourced (no SEC filing or company page found): the ~15% markup cap and the 25–50% markups of
+other retailers, the $1.50 hot-dog combo, rotisserie chicken sold below cost, the supplier-price story, the
+year's supply of olive oil, "one or two options in each category", "barely advertises", and "Wall Street
+pressure". They are widely repeated in news and interviews; none may return without a primary source.
+
+### How the correction was published (all steps run 2026-12-18; reuse for the next re-voice)
+The script refuses Thursday 18:00 ET to Saturday 00:00 ET (the Deep Dive window). `--force` is safe inside it
+only once that week's piece is narrated and approved, as it was here. From `backend/`:
+1. `./venv/bin/python scripts/learn_catalog_narrate.py --slug costcos-membership-magic` (dry run), then add
+   `--yes`. **PROD write.** Wait for the Telegram "Catalog narration READY".
+2. `cp -n data/money_moves_audio/costcos-membership-magic.m4a data/money_moves_audio/costcos-membership-magic.old-2026-12.m4a.bak`
+3. `./venv/bin/python scripts/learn_catalog_fetch.py --slug costcos-membership-magic` (dry run), then add
+   `--force --yes` (`--force` replaces the old local clip).
+4. `python3 data/money_moves_drafts/replace_in_bundle.py costcos-membership-magic` (both JSON copies).
+5. `./venv/bin/python -m pytest tests/test_money_moves_*.py tests/test_learn_*.py tests/test_marketing_content_pool.py -q`
+6. `./venv/bin/python scripts/seed_money_moves.py --dry-run --force`: read all of it; all 26 lines must say
+   `[audio] [art]`. Then the same without `--dry-run`. **PROD write.** `--force` is required, or the old clip
+   stays in the bucket; it re-uploads all 26 clips (the local files matched the bucket's sizes on 2026-12-18).
+7. Restart the Railway web service at once (the old timings are cached for up to an hour), then
+   `./venv/bin/python scripts/check_money_moves_published.py`, and listen to the article in the app.
+
+⚠️ Between editing the text and step 4, nobody may run the seed: it would show the new text over the old clip.
+`railway restart` restarted the service within a minute but the command itself never returned; check the logs.

@@ -191,6 +191,18 @@ def test_vendored_backend_copy_matches_the_frontend_bundle():
     )
 
 
+def test_the_costco_article_never_calls_fees_most_of_the_profit(articles):
+    """Live until 2026-12-18: "almost all of its operating income comes from membership fees". The fiscal 2026
+    10-K: $5,907M of fees (REVENUE) against $11,685M of operating income, 51% (documents/money_moves_sources.md)."""
+    art = next(a for a in articles if a["slug"] == "costcos-membership-magic")
+    text = json.dumps({**art, "relatedArticles": []}, ensure_ascii=False).lower()
+    for claim in ("almost all of its operating income", "large majority", "nearly breaks even", "barely makes a profit",
+                  "barely profits", "membership = profit", "of profit from fees", "fifteen percent", "~15%"):
+        assert claim not in text, claim
+    assert "51% of its $11.7 billion in operating income" in text
+    assert "fees are revenue, not profit" in text
+
+
 # ── Anti-vacuity ───────────────────────────────────────────────────────────────
 
 

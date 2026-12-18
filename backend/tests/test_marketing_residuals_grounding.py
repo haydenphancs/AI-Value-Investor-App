@@ -34,6 +34,7 @@ from app.services.marketing import grounding as g
 from app.services.marketing import writer_service as ws
 from app.services.marketing.compliance import clean
 from app.services.marketing.numbers import PERCENT, PLAIN
+from _costco_frozen_sheet import costco_as_recorded  # noqa: F401 — autouse: the old sheet these texts were written from
 
 MM = "money_moves:"
 CO, NV, LV, MS = (MM + "costcos-membership-magic", MM + "nvidias-ai-dominance",

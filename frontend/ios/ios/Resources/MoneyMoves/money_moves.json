@@ -1953,7 +1953,7 @@
     {
       "slug": "costcos-membership-magic",
       "title": "Costco's Membership Magic",
-      "subtitle": "Why a warehouse that barely profits on what it sells is one of the most loyal businesses in retail.",
+      "subtitle": "Why a warehouse built on thin margins puts a yearly fee at the center of its business.",
       "cardSubtitle": "The power of customer loyalty economics.",
       "category": "blueprints",
       "author": {
@@ -1976,80 +1976,85 @@
       "keyHighlights": [
         {
           "icon": "creditcard.fill",
-          "title": "Membership = Profit",
-          "description": "Costco barely profits on the goods it sells — almost all of its operating income comes from membership fees."
+          "title": "Two Engines",
+          "description": "Membership fees were about $5.9 billion in fiscal 2026, equal to about 51% of operating income. Fees are revenue, not profit, and the goods earn money too."
         },
         {
           "icon": "cart.fill",
           "title": "The Treasure Hunt",
-          "description": "A tight, rotating selection turns shopping into a hunt and gives Costco enormous buying power per item."
+          "description": "Fewer than 4,000 active items in a core warehouse keeps buying focused on fast sellers, and a changing mix gives members something to find."
         },
         {
           "icon": "arrow.clockwise",
           "title": "Loyalty Engine",
-          "description": "Renewal rates above 90% turn members into a recurring, predictable profit stream."
+          "description": "At the end of fiscal 2026, members renewed at a 92.3% rate in the United States and Canada, and 89.8% worldwide."
         }
       ],
       "sections": [
         {
-          "title": "A Store That Doesn't Want a Markup",
+          "title": "A Store That Keeps Its Margin Thin",
           "icon": "cart.fill",
           "hasGlowEffect": true,
           "content": [
             {
               "type": "paragraph",
-              "text": "Most retailers live and die on markup — buy low, sell higher, keep the difference. Costco runs on a stranger idea: sell as cheaply as it possibly can, capping most markups around fifteen percent when other retailers routinely take twenty-five, fifty, or more. On the goods themselves, Costco barely makes a profit. That sounds like a terrible way to run a store, until you see where the money actually comes from.",
+              "text": "Most retailers live on markup, the gap between what they pay and what they charge. Costco does too, but it keeps that gap small. In fiscal 2026 its gross margin, meaning net sales less merchandise costs, was about 11% of net sales. The company says it can operate profitably at significantly lower gross margins than most other retailers. Then it adds a second kind of revenue: a yearly fee for the right to shop there.",
               "readAlong": [
                 {
-                  "text": "Most retailers live and die on markup — buy low, sell higher, keep the difference.",
-                  "start": 14.02,
-                  "end": 19.48
+                  "text": "Most retailers live on markup, the gap between what they pay and what they charge.",
+                  "start": 14.43,
+                  "end": 18.83
                 },
                 {
-                  "text": "Costco runs on a stranger idea: sell as cheaply as it possibly can, capping most markups around fifteen percent when other retailers routinely take twenty-five, fifty, or more.",
-                  "start": 19.94,
-                  "end": 30.48
+                  "text": "Costco does too, but it keeps that gap small.",
+                  "start": 19.23,
+                  "end": 21.93
                 },
                 {
-                  "text": "On the goods themselves, Costco barely makes a profit.",
-                  "start": 31.1,
-                  "end": 33.9
+                  "text": "In fiscal 2026 its gross margin, meaning net sales less merchandise costs, was about 11% of net sales.",
+                  "start": 22.86,
+                  "end": 29.98
                 },
                 {
-                  "text": "That sounds like a terrible way to run a store, until you see where the money actually comes from.",
-                  "start": 34.54,
-                  "end": 38.98
+                  "text": "The company says it can operate profitably at significantly lower gross margins than most other retailers.",
+                  "start": 30.62,
+                  "end": 36.11
+                },
+                {
+                  "text": "Then it adds a second kind of revenue: a yearly fee for the right to shop there.",
+                  "start": 36.97,
+                  "end": 40.87
                 }
               ]
             },
             {
               "type": "paragraph",
-              "text": "The discipline is almost religious. Costco refuses to mark up any item beyond its internal cap, even when it could obviously charge more and customers would happily pay it. There's a famous story about the company negotiating a supplier price so low that it could have pocketed a fat margin — and passing nearly all of the savings to members instead. To an outsider that looks like leaving money on the table. To Costco it is the entire strategy: relentless proof that the lowest price in town is always inside its own doors.",
+              "text": "The discipline is deliberate. Costco tells investors that it does not focus in the short term on charging the highest price it can. It wants members to see its prices as consistently the most competitive. When its own costs rise, it may hold prices steady and accept a thinner margin for a while. To an outsider that can look like leaving money on the table.",
               "readAlong": [
                 {
-                  "text": "The discipline is almost religious.",
-                  "start": 40.16,
-                  "end": 42.02
+                  "text": "The discipline is deliberate.",
+                  "start": 42.45,
+                  "end": 44.05
                 },
                 {
-                  "text": "Costco refuses to mark up any item beyond its internal cap, even when it could obviously charge more and customers would happily pay it.",
-                  "start": 42.86,
-                  "end": 50.4
+                  "text": "Costco tells investors that it does not focus in the short term on charging the highest price it can.",
+                  "start": 44.65,
+                  "end": 50.1
                 },
                 {
-                  "text": "There's a famous story about the company negotiating a supplier price so low that it could have pocketed a fat margin — and passing nearly all of the savings to members instead.",
-                  "start": 52.56,
-                  "end": 61.94
+                  "text": "It wants members to see its prices as consistently the most competitive.",
+                  "start": 50.74,
+                  "end": 54.56
                 },
                 {
-                  "text": "To an outsider that looks like leaving money on the table.",
-                  "start": 62.86,
-                  "end": 65.52
+                  "text": "When its own costs rise, it may hold prices steady and accept a thinner margin for a while.",
+                  "start": 55.06,
+                  "end": 60.2
                 },
                 {
-                  "text": "To Costco it is the entire strategy: relentless proof that the lowest price in town is always inside its own doors.",
-                  "start": 66.26,
-                  "end": 73.48
+                  "text": "To an outsider that can look like leaving money on the table.",
+                  "start": 60.72,
+                  "end": 63.2
                 }
               ]
             },
@@ -2057,38 +2062,43 @@
               "type": "callout",
               "icon": "creditcard.fill",
               "style": "highlight",
-              "text": "In a typical year, membership fees account for the large majority of Costco's operating profit. The merchandise nearly breaks even; the membership is the business.",
+              "text": "In fiscal 2026 Costco collected about $5.9 billion in membership fees, equal to about 51% of its $11.7 billion in operating income. But fees are revenue, not profit. This does not mean half the profit came from them.",
               "readAlong": [
                 {
-                  "text": "In a typical year, membership fees account for the large majority of Costco's operating profit.",
-                  "start": 75.18,
-                  "end": 80.38
+                  "text": "In fiscal 2026 Costco collected about $5.9 billion in membership fees, equal to about 51% of its $11.7 billion in operating income.",
+                  "start": 64.58,
+                  "end": 75.23
                 },
                 {
-                  "text": "The merchandise nearly breaks even; the membership is the business.",
-                  "start": 80.84,
-                  "end": 84.6
+                  "text": "But fees are revenue, not profit.",
+                  "start": 76.07,
+                  "end": 78.27
+                },
+                {
+                  "text": "This does not mean half the profit came from them.",
+                  "start": 78.87,
+                  "end": 81.21
                 }
               ]
             },
             {
               "type": "paragraph",
-              "text": "This flips retail on its head. Costco isn't really selling groceries and televisions for a profit — it's selling a membership, and using rock-bottom prices as the reason to renew it. Every dollar it chooses not to take in markup is a dollar of trust it banks with the member, and trust is what gets renewed each year.",
+              "text": "The goods earn money too. Start with net sales alone, subtract merchandise costs and all selling, general and administrative expenses, and about $5.8 billion is left before counting a single membership fee. The filing does not say what the membership program costs to run, so treat this as a guide, not an exact split.",
               "readAlong": [
                 {
-                  "text": "This flips retail on its head.",
-                  "start": 85.8,
-                  "end": 87.42
+                  "text": "The goods earn money too.",
+                  "start": 82.43,
+                  "end": 83.63
                 },
                 {
-                  "text": "Costco isn't really selling groceries and televisions for a profit — it's selling a membership, and using rock-bottom prices as the reason to renew it.",
-                  "start": 87.94,
-                  "end": 95.58
+                  "text": "Start with net sales alone, subtract merchandise costs and all selling, general and administrative expenses, and about $5.8 billion is left before counting a single membership fee.",
+                  "start": 84.19,
+                  "end": 94.54
                 },
                 {
-                  "text": "Every dollar it chooses not to take in markup is a dollar of trust it banks with the member, and trust is what gets renewed each year.",
-                  "start": 96.22,
-                  "end": 102.86
+                  "text": "The filing does not say what the membership program costs to run, so treat this as a guide, not an exact split.",
+                  "start": 95.2,
+                  "end": 101.37
                 }
               ]
             }
@@ -2100,64 +2110,79 @@
           "content": [
             {
               "type": "paragraph",
-              "text": "Walk into a Costco and you'll find only a few thousand distinct products, versus tens of thousands at a typical supermarket. That scarcity is deliberate. By stocking just one or two options in each category — often in enormous bulk — Costco concentrates its buying into a handful of items and orders them by the truckload.",
+              "text": "Walk into a Costco warehouse and the choice is narrower than you might expect. The company carries fewer than 4,000 active items in a core warehouse, and says most supermarkets carry about 30,000. That scarcity is deliberate. Costco seeks to limit most items to fast-selling models, sizes and colors, and it offers many everyday products only by the case, carton or multipack.",
               "readAlong": [
                 {
-                  "text": "Walk into a Costco and you'll find only a few thousand distinct products, versus tens of thousands at a typical supermarket.",
-                  "start": 106.02,
-                  "end": 113.0
+                  "text": "Walk into a Costco warehouse and the choice is narrower than you might expect.",
+                  "start": 104.71,
+                  "end": 108.73
+                },
+                {
+                  "text": "The company carries fewer than 4,000 active items in a core warehouse, and says most supermarkets carry about 30,000.",
+                  "start": 109.5,
+                  "end": 116.28
                 },
                 {
                   "text": "That scarcity is deliberate.",
-                  "start": 113.5,
-                  "end": 115.1
+                  "start": 116.96,
+                  "end": 118.7
                 },
                 {
-                  "text": "By stocking just one or two options in each category — often in enormous bulk — Costco concentrates its buying into a handful of items and orders them by the truckload.",
-                  "start": 115.62,
-                  "end": 124.86
+                  "text": "Costco seeks to limit most items to fast-selling models, sizes and colors, and it offers many everyday products only by the case, carton or multipack.",
+                  "start": 119.91,
+                  "end": 128.77
                 }
               ]
             },
             {
               "type": "paragraph",
-              "text": "That buying power is a weapon. Because Costco might purchase a year's supply of a single brand of olive oil or one specific television model, it can command prices no smaller competitor can touch, and suppliers compete fiercely for the single coveted slot on the shelf. Its Kirkland Signature private label pushes the idea further still: Costco controls the product, strips out the national-brand premium, and often matches or beats brand-name quality at a lower price — keeping that margin inside the house.",
+              "text": "A short list makes each item matter more. Costco buys most of its merchandise directly from suppliers, in volume, and displays it on large pallets, which reduces labor. It often sells goods before it has to pay for them. Its private label, Kirkland Signature, extends the idea: the company says these products are generally priced below national brands, and generally earn it higher margins.",
               "readAlong": [
                 {
-                  "text": "That buying power is a weapon.",
-                  "start": 126.2,
-                  "end": 127.86
+                  "text": "A short list makes each item matter more.",
+                  "start": 130.29,
+                  "end": 132.9
                 },
                 {
-                  "text": "Because Costco might purchase a year's supply of a single brand of olive oil or one specific television model, it can command prices no smaller competitor can touch, and suppliers compete fiercely for the single coveted slot on the shelf.",
-                  "start": 128.54,
-                  "end": 140.54
+                  "text": "Costco buys most of its merchandise directly from suppliers, in volume, and displays it on large pallets, which reduces labor.",
+                  "start": 133.5,
+                  "end": 141.14
                 },
                 {
-                  "text": "Its Kirkland Signature private label pushes the idea further still: Costco controls the product, strips out the national-brand premium, and often matches or beats brand-name quality at a lower price — keeping that margin inside the house.",
-                  "start": 141.32,
-                  "end": 153.65
+                  "text": "It often sells goods before it has to pay for them.",
+                  "start": 141.8,
+                  "end": 144.18
+                },
+                {
+                  "text": "Its private label, Kirkland Signature, extends the idea: the company says these products are generally priced below national brands, and generally earn it higher margins.",
+                  "start": 144.72,
+                  "end": 154.78
                 }
               ]
             },
             {
               "type": "paragraph",
-              "text": "The limited, ever-changing selection also creates the famous 'treasure hunt.' Members wander in for paper towels and leave with a kayak, because the deal might be gone next week. Fewer choices reduce complexity and cost; bulk volume drives prices down; the rotating surprises pull members back again and again. The constraints reinforce one another.",
+              "text": "Costco has also described a treasure hunt that its customers value, built on original and creative merchandise. Fewer choices reduce cost. Bulk volume supports low prices. The surprises give members a reason to come back.",
               "readAlong": [
                 {
-                  "text": "The limited, ever-changing selection also creates the famous 'treasure hunt.' Members wander in for paper towels and leave with a kayak, because the deal might be gone next week.",
-                  "start": 154.77,
-                  "end": 165.87
+                  "text": "Costco has also described a treasure hunt that its customers value, built on original and creative merchandise.",
+                  "start": 156.43,
+                  "end": 162.73
                 },
                 {
-                  "text": "Fewer choices reduce complexity and cost; bulk volume drives prices down; the rotating surprises pull members back again and again.",
-                  "start": 166.55,
-                  "end": 174.83
+                  "text": "Fewer choices reduce cost.",
+                  "start": 163.45,
+                  "end": 165.16
                 },
                 {
-                  "text": "The constraints reinforce one another.",
-                  "start": 175.31,
-                  "end": 177.19
+                  "text": "Bulk volume supports low prices.",
+                  "start": 165.68,
+                  "end": 167.78
+                },
+                {
+                  "text": "The surprises give members a reason to come back.",
+                  "start": 168.38,
+                  "end": 171.16
                 }
               ]
             },
@@ -2165,17 +2190,22 @@
               "type": "callout",
               "icon": "flame.fill",
               "style": "info",
-              "text": "Costco has kept its hot-dog-and-soda combo at $1.50 for decades and sells its rotisserie chicken below cost. Those aren't really about the food — they're a daily, edible reminder that the membership pays for itself.",
+              "text": "Costco also sells an upgrade. Executive members pay an additional yearly fee and earn a reward, generally 2% on qualified purchases, up to an annual limit. Sales to these members were about 75% of worldwide net sales in fiscal 2026.",
               "readAlong": [
                 {
-                  "text": "Costco has kept its hot-dog-and-soda combo at $1.50 for decades and sells its rotisserie chicken below cost.",
-                  "start": 178.27,
-                  "end": 184.75
+                  "text": "Costco also sells an upgrade.",
+                  "start": 173.0,
+                  "end": 174.46
                 },
                 {
-                  "text": "Those aren't really about the food — they're a daily, edible reminder that the membership pays for itself.",
-                  "start": 185.33,
-                  "end": 190.03
+                  "text": "Executive members pay an additional yearly fee and earn a reward, generally 2% on qualified purchases, up to an annual limit.",
+                  "start": 174.88,
+                  "end": 182.01
+                },
+                {
+                  "text": "Sales to these members were about 75% of worldwide net sales in fiscal 2026.",
+                  "start": 183.01,
+                  "end": 187.88
                 }
               ]
             }
@@ -2187,48 +2217,58 @@
           "content": [
             {
               "type": "paragraph",
-              "text": "Here's where it compounds. Low prices drive high member loyalty, and renewal rates sit above ninety percent in its core markets. Loyal members renew, which funds the low prices, which deepens loyalty. Because the profit is a recurring fee rather than a fragile markup, Costco can keep prices low even when competitors can't — widening the gap year after year.",
+              "text": "Here's where it compounds. At the end of fiscal 2026, members renewed at a rate of 92.3% in the United States and Canada, and 89.8% worldwide. Low prices give members a reason to renew. Renewals bring in fees, and fees help Costco operate on thin margins. The company says that growing its membership and sustaining high renewal rates materially influences its profitability.",
               "readAlong": [
                 {
                   "text": "Here's where it compounds.",
-                  "start": 194.13,
-                  "end": 195.19
+                  "start": 191.78,
+                  "end": 192.98
                 },
                 {
-                  "text": "Low prices drive high member loyalty, and renewal rates sit above ninety percent in its core markets.",
-                  "start": 195.81,
-                  "end": 201.21
+                  "text": "At the end of fiscal 2026, members renewed at a rate of 92.3% in the United States and Canada, and 89.8% worldwide.",
+                  "start": 193.64,
+                  "end": 203.34
                 },
                 {
-                  "text": "Loyal members renew, which funds the low prices, which deepens loyalty.",
-                  "start": 201.95,
-                  "end": 205.55
+                  "text": "Low prices give members a reason to renew.",
+                  "start": 203.86,
+                  "end": 206.14
                 },
                 {
-                  "text": "Because the profit is a recurring fee rather than a fragile markup, Costco can keep prices low even when competitors can't — widening the gap year after year.",
-                  "start": 206.13,
-                  "end": 214.91
+                  "text": "Renewals bring in fees, and fees help Costco operate on thin margins.",
+                  "start": 206.7,
+                  "end": 210.9
+                },
+                {
+                  "text": "The company says that growing its membership and sustaining high renewal rates materially influences its profitability.",
+                  "start": 211.36,
+                  "end": 217.39
                 }
               ]
             },
             {
               "type": "paragraph",
-              "text": "The loyalty extends to the people who work there, and that feeds back into the member experience. Costco pays notably higher wages and offers better benefits than most retailers, which keeps turnover low, stores running smoothly, and the theft and retraining costs that plague the industry well below average. Happy employees and happy members turn out to be two sides of the same flywheel: the savings Costco generates get shared with both, and both stick around.",
+              "text": "The approach extends to the people who work there. Costco says that reducing turnover and raising productivity require pay that is better than the industry average for much of its workforce. In the United States and Canada, it kept about 94% of employees with at least a year of service in fiscal 2026. The company also believes its inventory losses are well below those of typical retailers, and credits its controlled entrances and membership format.",
               "readAlong": [
                 {
-                  "text": "The loyalty extends to the people who work there, and that feeds back into the member experience.",
-                  "start": 216.21,
-                  "end": 220.85
+                  "text": "The approach extends to the people who work there.",
+                  "start": 218.47,
+                  "end": 220.65
                 },
                 {
-                  "text": "Costco pays notably higher wages and offers better benefits than most retailers, which keeps turnover low, stores running smoothly, and the theft and retraining costs that plague the industry well below average.",
-                  "start": 221.57,
-                  "end": 232.87
+                  "text": "Costco says that reducing turnover and raising productivity require pay that is better than the industry average for much of its workforce.",
+                  "start": 221.19,
+                  "end": 228.55
                 },
                 {
-                  "text": "Happy employees and happy members turn out to be two sides of the same flywheel: the savings Costco generates get shared with both, and both stick around.",
-                  "start": 233.55,
-                  "end": 242.19
+                  "text": "In the United States and Canada, it kept about 94% of employees with at least a year of service in fiscal 2026.",
+                  "start": 229.07,
+                  "end": 236.15
+                },
+                {
+                  "text": "The company also believes its inventory losses are well below those of typical retailers, and credits its controlled entrances and membership format.",
+                  "start": 236.87,
+                  "end": 244.76
                 }
               ]
             },
@@ -2236,17 +2276,27 @@
               "type": "callout",
               "icon": "person.2.fill",
               "style": "info",
-              "text": "Costco barely advertises. The savings — and the membership members have already paid for — bring them back on their own, which keeps marketing costs low and the price advantage intact.",
+              "text": "Fees can also rise. Costco raised its annual fees in the United States and Canada in September 2024. That increase accounted for about 30% of the growth in membership income in fiscal 2026. New sign-ups and upgrades to the Executive tier also drove growth.",
               "readAlong": [
                 {
-                  "text": "Costco barely advertises.",
-                  "start": 243.25,
-                  "end": 245.05
+                  "text": "Fees can also rise.",
+                  "start": 245.9,
+                  "end": 246.92
                 },
                 {
-                  "text": "The savings — and the membership members have already paid for — bring them back on their own, which keeps marketing costs low and the price advantage intact.",
-                  "start": 245.59,
-                  "end": 253.83
+                  "text": "Costco raised its annual fees in the United States and Canada in September 2024.",
+                  "start": 247.46,
+                  "end": 251.9
+                },
+                {
+                  "text": "That increase accounted for about 30% of the growth in membership income in fiscal 2026.",
+                  "start": 252.4,
+                  "end": 257.43
+                },
+                {
+                  "text": "New sign-ups and upgrades to the Executive tier also drove growth.",
+                  "start": 258.19,
+                  "end": 261.51
                 }
               ]
             }
@@ -2258,43 +2308,58 @@
           "content": [
             {
               "type": "paragraph",
-              "text": "Costco is a lesson in business-model design. The takeaway isn't 'sell cheap' — it's that where you make your money matters as much as how much you make. By moving profit from a vulnerable markup to a sticky, recurring membership fee, Costco built a defensible income stream and aligned itself completely with its customers: it literally profits more when it charges them less for goods.",
+              "text": "Costco is a lesson in business-model design. The takeaway isn't simply to sell cheap. It is that a company can earn money in more than one way, and the mix shapes how it behaves. A yearly fee that most members renew gives Costco a recurring source of revenue beside its thin markup. It also gives the company a reason to keep members satisfied.",
               "readAlong": [
                 {
                   "text": "Costco is a lesson in business-model design.",
-                  "start": 257.65,
-                  "end": 260.43
+                  "start": 265.53,
+                  "end": 268.21
                 },
                 {
-                  "text": "The takeaway isn't 'sell cheap' — it's that where you make your money matters as much as how much you make.",
-                  "start": 261.01,
-                  "end": 267.35
+                  "text": "The takeaway isn't simply to sell cheap.",
+                  "start": 268.85,
+                  "end": 270.8
                 },
                 {
-                  "text": "By moving profit from a vulnerable markup to a sticky, recurring membership fee, Costco built a defensible income stream and aligned itself completely with its customers: it literally profits more when it charges them less for goods.",
-                  "start": 267.95,
-                  "end": 281.17
+                  "text": "It is that a company can earn money in more than one way, and the mix shapes how it behaves.",
+                  "start": 271.31,
+                  "end": 276.14
+                },
+                {
+                  "text": "A yearly fee that most members renew gives Costco a recurring source of revenue beside its thin markup.",
+                  "start": 276.74,
+                  "end": 282.54
+                },
+                {
+                  "text": "It also gives the company a reason to keep members satisfied.",
+                  "start": 283.12,
+                  "end": 285.9
                 }
               ]
             },
             {
               "type": "paragraph",
-              "text": "It's also a reminder that a moat can be cultural as much as structural. Costco's discipline — the refusal to raise markups, the willingness to pay staff well, the patience to let membership compound — is hard to copy not because it's secret, but because it means giving up easy short-term profit quarter after quarter. Wall Street pressure pushes almost every other company the other way, which is exactly why so few can follow.",
+              "text": "It's also a lesson in reading numbers carefully. It is tempting to say that Costco makes nearly all of its profit from memberships and almost nothing on goods. The filing tells a more balanced story. Fees equal about half of operating income, while net sales still cover merchandise costs and the cost of running the company, with billions of dollars left over.",
               "readAlong": [
                 {
-                  "text": "It's also a reminder that a moat can be cultural as much as structural.",
-                  "start": 282.57,
-                  "end": 286.65
+                  "text": "It's also a lesson in reading numbers carefully.",
+                  "start": 286.98,
+                  "end": 289.47
                 },
                 {
-                  "text": "Costco's discipline — the refusal to raise markups, the willingness to pay staff well, the patience to let membership compound — is hard to copy not because it's secret, but because it means giving up easy short-term profit quarter after quarter.",
-                  "start": 287.29,
-                  "end": 301.89
+                  "text": "It is tempting to say that Costco makes nearly all of its profit from memberships and almost nothing on goods.",
+                  "start": 290.01,
+                  "end": 296.27
                 },
                 {
-                  "text": "Wall Street pressure pushes almost every other company the other way, which is exactly why so few can follow.",
-                  "start": 303.73,
-                  "end": 309.37
+                  "text": "The filing tells a more balanced story.",
+                  "start": 296.85,
+                  "end": 298.8
+                },
+                {
+                  "text": "Fees equal about half of operating income, while net sales still cover merchandise costs and the cost of running the company, with billions of dollars left over.",
+                  "start": 299.44,
+                  "end": 308.0
                 }
               ]
             },
@@ -2302,33 +2367,48 @@
               "type": "callout",
               "icon": "exclamationmark.triangle.fill",
               "style": "warning",
-              "text": "A model this finely tuned has little slack. Costco lives on razor-thin retail margins, so operational discipline isn't optional — the membership cushion only works if costs stay relentlessly low, every single year.",
+              "text": "A model this finely tuned has little slack. Costco warns that it operates on very low margins, so modest changes in merchandise costs or operating expenses can have a substantial impact on net income. The membership fee is a cushion, not a guarantee.",
               "readAlong": [
                 {
                   "text": "A model this finely tuned has little slack.",
-                  "start": 310.77,
-                  "end": 313.21
+                  "start": 309.29,
+                  "end": 311.61
                 },
                 {
-                  "text": "Costco lives on razor-thin retail margins, so operational discipline isn't optional — the membership cushion only works if costs stay relentlessly low, every single year.",
-                  "start": 313.85,
-                  "end": 323.95
+                  "text": "Costco warns that it operates on very low margins, so modest changes in merchandise costs or operating expenses can have a substantial impact on net income.",
+                  "start": 312.27,
+                  "end": 321.46
+                },
+                {
+                  "text": "The membership fee is a cushion, not a guarantee.",
+                  "start": 322.2,
+                  "end": 324.78
                 }
               ]
             },
             {
               "type": "paragraph",
-              "text": "When you study a company, look past the headline product and ask where the profit really comes from, and whether that source is recurring and aligned with the customer. Find a business whose customers happily pay it to keep their prices low, run by managers patient enough to protect that bargain, and you've found something genuinely rare.",
+              "text": "When you study a company, look past the headline product. Ask where its revenue comes from, what that revenue costs to earn, and whether customers choose to come back. And when you hear what share of profit one business line produces, check whether the claim compares profit with profit, or revenue with profit. Those are two very different claims.",
               "readAlong": [
                 {
-                  "text": "When you study a company, look past the headline product and ask where the profit really comes from, and whether that source is recurring and aligned with the customer.",
-                  "start": 325.05,
-                  "end": 333.35
+                  "text": "When you study a company, look past the headline product.",
+                  "start": 326.15,
+                  "end": 329.27
                 },
                 {
-                  "text": "Find a business whose customers happily pay it to keep their prices low, run by managers patient enough to protect that bargain, and you've found something genuinely rare.",
-                  "start": 333.85,
-                  "end": 342.65
+                  "text": "Ask where its revenue comes from, what that revenue costs to earn, and whether customers choose to come back.",
+                  "start": 329.75,
+                  "end": 335.78
+                },
+                {
+                  "text": "And when you hear what share of profit one business line produces, check whether the claim compares profit with profit, or revenue with profit.",
+                  "start": 336.52,
+                  "end": 344.44
+                },
+                {
+                  "text": "Those are two very different claims.",
+                  "start": 345.14,
+                  "end": 347.33
                 }
               ]
             }
@@ -2337,18 +2417,18 @@
       ],
       "statistics": [
         {
-          "value": "~90%+",
-          "label": "Member Renewal Rate",
-          "trend": "up"
+          "value": "92.3%",
+          "label": "Renewal Rate (US & Canada)",
+          "trend": "neutral"
         },
         {
-          "value": "Majority",
-          "label": "of Profit from Fees",
-          "trend": "up"
+          "value": "~51%",
+          "label": "Fees vs. Operating Income",
+          "trend": "neutral"
         },
         {
-          "value": "~15%",
-          "label": "Max Markup Cap",
+          "value": "~11%",
+          "label": "Gross Margin",
           "trend": "neutral"
         }
       ],
@@ -2398,7 +2478,7 @@
           ]
         }
       ],
-      "audioDurationSeconds": 343,
+      "audioDurationSeconds": 348,
       "viewCount": ""
     },
     {

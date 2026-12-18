@@ -36,6 +36,7 @@ from app.services.marketing import writer_prompts as wp
 from app.services.marketing import writer_service as ws
 from app.services.marketing.selection import TEMPLATES
 from test_marketing_content_a_writer_gate import RUN_DATE, _baseline, _with
+from _costco_frozen_sheet import costco_as_recorded  # noqa: F401 — autouse: the old sheet these texts were written from
 
 MM = "money_moves:"
 NV, LV, MS, TS = (MM + "nvidias-ai-dominance", MM + "the-rise-of-lvmh",

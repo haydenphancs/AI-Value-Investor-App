@@ -17,7 +17,7 @@ time word counts — and no grounding, because a bundle article has no fact shee
 Reading the list (2026-10-22). Two kinds of hit, and only the first is something to fix:
 
 1. **Owner-actionable wording** (advice, verdicts, quotes) — the Phase-0 fix list:
-   - `class_b_recommendation`: costcos-membership-magic "buy low"; how-amazon-built-its-moat
+   - `class_b_recommendation`: how-amazon-built-its-moat
      "worth owning"; metas-metaverse-pivot "should own"; the-fall-of-sears "buy when", "hold the
      shares" (the Sears verdict); the-rise-of-lvmh "buy it"; warren-buffetts-early-days
      "buy when".
@@ -27,7 +27,7 @@ Reading the list (2026-10-22). Two kinds of hit, and only the first is something
      "market is a voting…", "far better to buy a wonderful…"; `misquote`: the Buffett article's
      voting-machine line — correctly credited for the bundle
      (`test_learn_content_misattributions.py`), but a weekly piece carries no quotes at all.
-   - `time_word`: "today" (Amazon, Enron, LVMH), "this month" (Netflix), "next week" (Costco) —
+   - `time_word`: "today" (Amazon, Enron, LVMH), "this month" (Netflix) —
      evergreen copy that dates itself; an owner judgement call per line.
    - `advice_directive` (added 2026-10-23 with the trade-verb and reader's-holdings rows, review
      F2): warren-buffetts-early-days, the Mr. Market parable's "offering to buy your shares" —
@@ -63,12 +63,12 @@ MONEY_MOVES = BACKEND / "data" / "money_moves.json"
 #: slug → the validator codes its blocks hit. Articles with no hit are absent
 #: (`nvidias-ai-dominance`, `the-home-depot-vs-lowes`, and the three hand-written on 2026-11-01:
 #: `mcdonalds-the-real-estate-empire`, `coca-cola-vs-pepsico`,
-#: `kodak-inventing-the-future-it-couldnt-sell`).
+#: `kodak-inventing-the-future-it-couldnt-sell`), and `costcos-membership-magic` since its re-sourced
+#: rewrite of 2026-12-18.
 OWNER_FIX_LIST = {
     "amd-vs-intel-the-cpu-wars": {"person_named"},
     "apples-services-revolution": {"block_type", "word_limit"},
     "boeing-vs-airbus-the-aerospace-duopoly": {"word_limit"},
-    "costcos-membership-magic": {"class_b_recommendation", "time_word", "word_limit"},
     "google-vs-microsoft-ai-wars": {"word_limit"},
     "how-amazon-built-its-moat": {"block_type", "class_b_recommendation", "person_named",
                                   "time_word", "word_limit"},
@@ -92,7 +92,6 @@ OWNER_FIX_LIST = {
 
 #: The owner-actionable advice wording, phrase by phrase (the plan names these as known hits).
 ADVICE_PHRASES = {
-    "costcos-membership-magic": {"buy low"},
     "how-amazon-built-its-moat": {"worth owning"},
     "metas-metaverse-pivot": {"should own"},
     "the-fall-of-sears": {"buy when", "hold the shares"},

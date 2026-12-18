@@ -226,7 +226,7 @@ When portfolio AI is on in production for the whole review window (`PORTFOLIO_CH
 `PORTFOLIO_DIGEST_ENABLED`) and the build under review ships AI consent v4 (v5 for the weekly summary, 2026-12-13), re-run
 `backend/scripts/asc_review_resubmit.py --apply --portfolio-ai-is-on` (add
 `--all-chats-web-search-is-on` while that is live). It replaces that sentence with "Self-entered
-portfolios: when asked, Cay AI describes one and is told not to recommend trades."
+portfolios: Cay AI may describe one and is told not to recommend trades."
 (`PORTFOLIO_SENTENCE_AI`), and it refuses to
 run until `config.py` declares a portfolio switch, the consent gate
 (`PORTFOLIO_AI_MIN_CONSENT_VERSION`) is at least 4 and the app's AI consent version reaches it.

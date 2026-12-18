@@ -714,7 +714,11 @@ def test_the_portfolio_sentence_claims_nothing_the_features_do_not_do():
     low = mod.PORTFOLIO_SENTENCE_AI.lower()
     for word in ("web", "search", "price", "dollar", "share", "advice", "recommendation", ">", "tab"):
         assert word not in low, word
-    assert "when asked" in low
+    # The weekly summary is written automatically (2026-12-13), so the sentence must not tie the AI
+    # to a request: that would be false with only the summary switched on.
+    assert "may describe one" in low
+    for on_request in ("ask", "tap", "request", "on demand"):
+        assert on_request not in low, on_request
     assert "self-entered" in low, "the brokerage-free framing of the approved sentence is gone"
     # The advice check on a portfolio chat answer only logs, so the notes say what the model is
     # told, never that a recommendation cannot happen (2026-12-10 review).

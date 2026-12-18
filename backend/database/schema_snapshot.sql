@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict 6EFhKFBYmxEP2iaJUOviA8TceMITjbkibLYzJvSD0eaFLeK0wMhkPvxkAetf7tc
+\restrict SIOAmEM9zinOiGTWWgUpR7G1SnA30VyUWxh63ek2fqZhn4gIBnI0cFft8g9zmQR
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 18.4
@@ -595,7 +595,7 @@ COMMENT ON FUNCTION auth.uid() IS 'Deprecated. Use auth.jwt() -> ''sub'' instead
 
 CREATE FUNCTION extensions.grant_pg_cron_access() RETURNS event_trigger
     LANGUAGE plpgsql
-    SET search_path TO ''
+    SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
   IF EXISTS (
@@ -641,7 +641,7 @@ COMMENT ON FUNCTION extensions.grant_pg_cron_access() IS 'Grants access to pg_cr
 
 CREATE FUNCTION extensions.grant_pg_graphql_access() RETURNS event_trigger
     LANGUAGE plpgsql
-    SET search_path TO ''
+    SET search_path TO 'pg_catalog', 'pg_temp'
     AS $_$
 begin
     if not exists (
@@ -696,7 +696,7 @@ COMMENT ON FUNCTION extensions.grant_pg_graphql_access() IS 'Grants access to pg
 
 CREATE FUNCTION extensions.grant_pg_net_access() RETURNS event_trigger
     LANGUAGE plpgsql
-    SET search_path TO ''
+    SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
   IF EXISTS (
@@ -755,7 +755,7 @@ COMMENT ON FUNCTION extensions.grant_pg_net_access() IS 'Grants access to pg_net
 
 CREATE FUNCTION extensions.pgrst_ddl_watch() RETURNS event_trigger
     LANGUAGE plpgsql
-    SET search_path TO ''
+    SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 DECLARE
   cmd record;
@@ -799,7 +799,7 @@ END; $$;
 
 CREATE FUNCTION extensions.pgrst_drop_watch() RETURNS event_trigger
     LANGUAGE plpgsql
-    SET search_path TO ''
+    SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 DECLARE
   obj record;
@@ -841,7 +841,7 @@ END; $$;
 
 CREATE FUNCTION extensions.set_graphql_placeholder() RETURNS event_trigger
     LANGUAGE plpgsql
-    SET search_path TO ''
+    SET search_path TO 'pg_catalog', 'pg_temp'
     AS $_$
     DECLARE
     graphql_is_dropped bool;
@@ -1631,6 +1631,78 @@ BEGIN
     RETURN COALESCE(v_ok, FALSE);
 END;
 $$;
+
+
+--
+-- Name: claim_portfolio_digest_attempt(uuid, uuid, text, integer, integer); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.claim_portfolio_digest_attempt(p_user_id uuid, p_portfolio_id uuid, p_week_label text, p_max_per_portfolio integer, p_max_per_user integer) RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $_$
+DECLARE
+    v_user_used      integer;
+    v_portfolio_used integer;
+    v_id             bigint;
+BEGIN
+    IF p_user_id IS NULL OR p_portfolio_id IS NULL THEN
+        RAISE EXCEPTION 'claim_portfolio_digest_attempt: user and portfolio are required'
+            USING ERRCODE = '22023';
+    END IF;
+    IF p_week_label IS NULL OR p_week_label !~ '^\d{4}-W\d{2}$' THEN
+        RAISE EXCEPTION 'claim_portfolio_digest_attempt: week_label must be YYYY-Www'
+            USING ERRCODE = '22023';
+    END IF;
+    IF p_max_per_portfolio IS NULL OR p_max_per_portfolio < 1
+       OR p_max_per_user IS NULL OR p_max_per_user < 1 THEN
+        RAISE EXCEPTION 'claim_portfolio_digest_attempt: caps must be at least 1'
+            USING ERRCODE = '22023';
+    END IF;
+
+    -- One claim at a time per account: two taps cannot both read "under the cap".
+    PERFORM pg_advisory_xact_lock(hashtextextended('portfolio_digest_attempt:' || p_user_id::text, 0));
+
+    SELECT count(*) INTO v_user_used
+      FROM public.portfolio_digest_attempts
+     WHERE user_id = p_user_id
+       AND week_label = p_week_label
+       AND outcome <> 'void';
+
+    SELECT count(*) INTO v_portfolio_used
+      FROM public.portfolio_digest_attempts
+     WHERE user_id = p_user_id
+       AND portfolio_id = p_portfolio_id
+       AND week_label = p_week_label
+       AND outcome <> 'void';
+
+    IF v_user_used >= p_max_per_user OR v_portfolio_used >= p_max_per_portfolio THEN
+        RETURN jsonb_build_object(
+            'allowed', false,
+            'user_used', v_user_used,
+            'portfolio_used', v_portfolio_used
+        );
+    END IF;
+
+    INSERT INTO public.portfolio_digest_attempts (user_id, portfolio_id, week_label)
+    VALUES (p_user_id, p_portfolio_id, p_week_label)
+    RETURNING id INTO v_id;
+
+    RETURN jsonb_build_object(
+        'allowed', true,
+        'attempt_id', v_id,
+        'user_used', v_user_used + 1,
+        'portfolio_used', v_portfolio_used + 1
+    );
+END;
+$_$;
+
+
+--
+-- Name: FUNCTION claim_portfolio_digest_attempt(p_user_id uuid, p_portfolio_id uuid, p_week_label text, p_max_per_portfolio integer, p_max_per_user integer); Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON FUNCTION public.claim_portfolio_digest_attempt(p_user_id uuid, p_portfolio_id uuid, p_week_label text, p_max_per_portfolio integer, p_max_per_user integer) IS 'Atomically counts the week''s non-void digest attempts (per account and per portfolio) and claims one when both are under their caps. No EXCEPTION block: an error reaches the backend, which fails closed. Service-role-only.';
 
 
 --
@@ -5972,9 +6044,8 @@ declare
     working_role regrole;
     working_selected_columns text[];
     claimed_role regrole;
-    claims jsonb;
 
-    subscription_id uuid;
+    sub realtime.subscription;
     subscription_has_access bool;
     visible_to_subscription_ids uuid[] = '{}';
 
@@ -6000,8 +6071,8 @@ declare
     role_record record;
     -- Loop record for iterating unique selected_columns within a role (inner loop)
     cols_record record;
-    -- Subscription ids visible at the role level (before fanning out by selected_columns)
-    visible_role_sub_ids uuid[] = '{}';
+    -- Subscriptions visible at the role level (before fanning out by selected_columns)
+    visible_role_subs realtime.subscription[] = '{}';
 
 begin
     perform set_config('role', null, true);
@@ -6136,13 +6207,12 @@ begin
                 execute realtime.build_prepared_statement_sql('walrus_rls_stmt', entity_, columns);
             end if;
 
-            -- Collect all visible subscription IDs for this role (filter check + RLS check)
-            visible_role_sub_ids = '{}';
+            -- Collect all visible subscriptions for this role (filter check + RLS check)
+            visible_role_subs = '{}';
 
-            for subscription_id, claims in (
+            for sub in (
                     select
-                        subs.subscription_id,
-                        subs.claims
+                        subs.*
                     from
                         unnest(subscriptions) subs
                     where
@@ -6158,14 +6228,14 @@ begin
             ) loop
 
                 if not is_rls_enabled or action = 'DELETE' then
-                    visible_role_sub_ids = visible_role_sub_ids || subscription_id;
+                    visible_role_subs = visible_role_subs || sub;
                 else
                     -- Check if RLS allows the role to see the record
                     perform
                         -- Trim leading and trailing quotes from working_role because set_config
                         -- doesn't recognize the role as valid if they are included
                         set_config('role', trim(both '"' from working_role::text), true),
-                        set_config('request.jwt.claims', claims::text, true);
+                        set_config('request.jwt.claims', sub.claims::text, true);
 
                     execute 'execute walrus_rls_stmt' into subscription_has_access;
 
@@ -6182,7 +6252,7 @@ begin
                     perform set_config('role', null, true);
 
                     if subscription_has_access then
-                        visible_role_sub_ids = visible_role_sub_ids || subscription_id;
+                        visible_role_subs = visible_role_subs || sub;
                     end if;
                 end if;
             end loop;
@@ -6287,14 +6357,12 @@ begin
                     else '{}'::jsonb
                 end;
 
-                -- Filter visible_role_sub_ids to those matching the current selected_columns group
+                -- Visible subscriptions of the current selected_columns group
                 visible_to_subscription_ids = coalesce(
                     (
                         select array_agg(s.subscription_id)
-                        from unnest(subscriptions) s
-                        where s.claims_role = working_role
-                          and (s.selected_columns is not distinct from working_selected_columns)
-                          and s.subscription_id = any(visible_role_sub_ids)
+                        from unnest(visible_role_subs) s
+                        where s.selected_columns is not distinct from working_selected_columns
                     ),
                     '{}'::uuid[]
                 );
@@ -6465,7 +6533,7 @@ begin
   if type_::text = 'bytea' then
     return to_jsonb(val);
   end if;
-  execute format('select to_jsonb(%L::'|| type_::text || ')', val) into res;
+  execute format('select to_jsonb(%L::'|| pg_catalog.format_type(type_, -1) || ')', val) into res;
   return res;
 end
 $$;
@@ -6482,6 +6550,7 @@ CREATE FUNCTION realtime.check_equality_op(op realtime.equality_op, type_ regtyp
 Casts *val_1* and *val_2* as type *type_* and check the *op* condition for truthiness
 */
 declare
+    type_name text = pg_catalog.format_type(type_, -1);
     op_symbol text = (
         case
             when op = 'eq' then '='
@@ -6497,12 +6566,12 @@ declare
     res boolean;
 begin
     execute format(
-        'select %L::'|| type_::text || ' ' || op_symbol
+        'select %L::'|| type_name || ' ' || op_symbol
         || ' ( %L::'
         || (
             case
-                when op = 'in' then type_::text || '[]'
-                else type_::text end
+                when op = 'in' then type_name || '[]'
+                else type_name end
         )
         || ')', val_1, val_2) into res;
     return res;
@@ -6518,6 +6587,7 @@ CREATE FUNCTION realtime.check_equality_op(op realtime.equality_op, type_ regtyp
     LANGUAGE plpgsql STABLE
     AS $$
 declare
+    type_name text = pg_catalog.format_type(type_, -1);
     op_symbol text;
     res boolean;
 begin
@@ -6526,10 +6596,10 @@ begin
         execute format(
             'select %L::%s %s %L::%s',
             val_1,
-            type_::text,
+            type_name,
             case when negate then 'IS NOT DISTINCT FROM' else 'IS DISTINCT FROM' end,
             val_2,
-            type_::text
+            type_name
         ) into res;
         return res;
     end if;
@@ -6542,7 +6612,7 @@ begin
         execute format(
             'select %L::%s %s %s',
             val_1,
-            type_::text,
+            type_name,
             case when negate then 'IS NOT' else 'IS' end,
             upper(val_2)
         ) into res;
@@ -6571,10 +6641,10 @@ begin
     execute format(
         'select %L::%s %s (%L::%s)',
         val_1,
-        type_::text,
+        type_name,
         op_symbol,
         val_2,
-        case when op = 'in' then type_::text || '[]' else type_::text end
+        case when op = 'in' then type_name || '[]' else type_name end
     ) into res;
 
     return case when negate then not res else res end;
@@ -6642,7 +6712,9 @@ CREATE FUNCTION realtime.list_changes(publication name, slot_name name, max_chan
       ) AS w2j_actions,
       coalesce(
         string_agg(
-          realtime.quote_wal2json(format('%I.%I', schemaname, tablename)::regclass),
+          realtime.wal2json_escape_identifier(schemaname::text)
+          || '.'
+          || realtime.wal2json_escape_identifier(tablename::text),
           ','
         ) filter (WHERE ppt.tablename IS NOT NULL),
         ''
@@ -6712,7 +6784,9 @@ CREATE FUNCTION realtime.list_changes_sync(publication name, slot_name name, max
       ) AS w2j_actions,
       coalesce(
         string_agg(
-          realtime.quote_wal2json(format('%I.%I', schemaname, tablename)::regclass),
+          realtime.wal2json_escape_identifier(schemaname::text)
+          || '.'
+          || realtime.wal2json_escape_identifier(tablename::text),
           ','
         ) filter (WHERE ppt.tablename IS NOT NULL),
         ''
@@ -7302,19 +7376,9 @@ $$;
 --
 
 CREATE FUNCTION storage.extension(name text) RETURNS text
-    LANGUAGE plpgsql IMMUTABLE
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
     AS $$
-DECLARE
-    _parts text[];
-    _filename text;
-BEGIN
-    -- Split on "/" to get path segments
-    SELECT string_to_array(name, '/') INTO _parts;
-    -- Get the last path segment (the actual filename)
-    SELECT _parts[array_length(_parts, 1)] INTO _filename;
-    -- Extract extension: reverse, split on '.', then reverse again
-    RETURN reverse(split_part(reverse(_filename), '.', 1));
-END
+    SELECT reverse(split_part(reverse((string_to_array(name, '/'))[array_length(string_to_array(name, '/'), 1)]), '.', 1))
 $$;
 
 
@@ -7323,14 +7387,9 @@ $$;
 --
 
 CREATE FUNCTION storage.filename(name text) RETURNS text
-    LANGUAGE plpgsql IMMUTABLE
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
     AS $$
-DECLARE
-    _parts text[];
-BEGIN
-    SELECT string_to_array(name, '/') INTO _parts;
-    RETURN _parts[array_length(_parts, 1)];
-END
+    SELECT (string_to_array(name, '/'))[array_length(string_to_array(name, '/'), 1)]
 $$;
 
 
@@ -7339,16 +7398,9 @@ $$;
 --
 
 CREATE FUNCTION storage.foldername(name text) RETURNS text[]
-    LANGUAGE plpgsql IMMUTABLE
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
     AS $$
-DECLARE
-    _parts text[];
-BEGIN
-    -- Split on "/" to get path segments
-    SELECT string_to_array(name, '/') INTO _parts;
-    -- Return everything except the last segment
-    RETURN _parts[1 : array_length(_parts,1) - 1];
-END
+    SELECT (string_to_array(name, '/'))[1 : array_length(string_to_array(name, '/'), 1) - 1]
 $$;
 
 
@@ -12300,6 +12352,181 @@ COMMENT ON TABLE public.podcast_episodes IS 'Episodes of the self-hosted podcast
 
 
 --
+-- Name: portfolio_digest_attempts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.portfolio_digest_attempts (
+    id bigint NOT NULL,
+    user_id uuid NOT NULL,
+    portfolio_id uuid NOT NULL,
+    week_label text NOT NULL,
+    outcome text DEFAULT 'pending'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    finished_at timestamp with time zone,
+    CONSTRAINT portfolio_digest_attempts_outcome_check CHECK ((outcome = ANY (ARRAY['pending'::text, 'ready'::text, 'degraded'::text, 'void'::text]))),
+    CONSTRAINT portfolio_digest_attempts_week_label_check CHECK ((week_label ~ '^\d{4}-W\d{2}$'::text))
+);
+
+
+--
+-- Name: TABLE portfolio_digest_attempts; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.portfolio_digest_attempts IS 'Weekly cap ledger for the AI portfolio digest: one row per generation attempt past the cache. pending/ready/degraded count toward PORTFOLIO_DIGEST_MAX_PER_PORTFOLIO_WEEK and _PER_USER_WEEK; void (no model call made) does not. portfolio_id has no FK on purpose. Written only through claim_portfolio_digest_attempt. Service-role-only.';
+
+
+--
+-- Name: COLUMN portfolio_digest_attempts.outcome; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.portfolio_digest_attempts.outcome IS 'pending (claimed) | ready | degraded (counts) | void (stopped before any model call; does not count).';
+
+
+--
+-- Name: portfolio_digest_attempts_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.portfolio_digest_attempts_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: portfolio_digest_attempts_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.portfolio_digest_attempts_id_seq OWNED BY public.portfolio_digest_attempts.id;
+
+
+--
+-- Name: portfolio_digest_cache; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.portfolio_digest_cache (
+    id bigint NOT NULL,
+    user_id uuid NOT NULL,
+    portfolio_id uuid NOT NULL,
+    week_label text NOT NULL,
+    holdings_hash text NOT NULL,
+    digest_version text NOT NULL,
+    digest jsonb NOT NULL,
+    facts jsonb,
+    model text,
+    computed_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    CONSTRAINT portfolio_digest_cache_digest_version_check CHECK (((char_length(digest_version) >= 1) AND (char_length(digest_version) <= 64))),
+    CONSTRAINT portfolio_digest_cache_holdings_hash_check CHECK ((holdings_hash ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT portfolio_digest_cache_model_check CHECK (((model IS NULL) OR ((char_length(model) >= 1) AND (char_length(model) <= 128)))),
+    CONSTRAINT portfolio_digest_cache_week_label_check CHECK ((week_label ~ '^\d{4}-W\d{2}$'::text))
+);
+
+
+--
+-- Name: TABLE portfolio_digest_cache; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.portfolio_digest_cache IS 'Weekly AI portfolio digests (Tier 2 cache), one per (portfolio, covered ISO week, entered-holdings hash). Written only after a POST /portfolios/{id}/digest generation passed its checks; read by GET. Cascades with the portfolio and the account. Service-role-only.';
+
+
+--
+-- Name: COLUMN portfolio_digest_cache.week_label; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.portfolio_digest_cache.week_label IS 'ISO week of the covered Monday (YYYY-Www): the last completed Mon-Fri week in US Eastern time.';
+
+
+--
+-- Name: COLUMN portfolio_digest_cache.holdings_hash; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.portfolio_digest_cache.holdings_hash IS 'sha256 hex of the sorted entered rows (ticker, shares, market_value to the cent) and their count. Never price-derived.';
+
+
+--
+-- Name: COLUMN portfolio_digest_cache.digest_version; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.portfolio_digest_cache.digest_version IS 'Prompt / facts / rules version the digest was built under; a different value reads outdated.';
+
+
+--
+-- Name: COLUMN portfolio_digest_cache.digest; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.portfolio_digest_cache.digest IS 'The served digest (DigestBodyResponse): code-rendered rows plus validated, number-free AI text.';
+
+
+--
+-- Name: COLUMN portfolio_digest_cache.facts; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.portfolio_digest_cache.facts IS 'The exact facts sent to the model (tickers, % weights, labels, dated events). No dollar amounts, share counts or portfolio name. Server-side audit only; never served.';
+
+
+--
+-- Name: COLUMN portfolio_digest_cache.model; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.portfolio_digest_cache.model IS 'The model that wrote the text. Server-side only; never serialised into a response.';
+
+
+--
+-- Name: portfolio_digest_cache_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.portfolio_digest_cache_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: portfolio_digest_cache_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.portfolio_digest_cache_id_seq OWNED BY public.portfolio_digest_cache.id;
+
+
+--
+-- Name: portfolio_digest_schedule; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.portfolio_digest_schedule (
+    user_id uuid NOT NULL,
+    consent_version integer NOT NULL,
+    enabled_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT portfolio_digest_schedule_consent_version_check CHECK (((consent_version >= 1) AND (consent_version <= 999)))
+);
+
+
+--
+-- Name: TABLE portfolio_digest_schedule; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.portfolio_digest_schedule IS 'One row per account whose app reported Portfolio Insights ON with the Cay AI permission that says the weekly summary is written each Saturday (consent_version = the accepted version). The Saturday portfolio-summary job writes summaries only for these accounts (and only on Pro/Max). Turning Insights off or withdrawing the permission deletes the row. Written by PUT /api/v1/portfolios/digest/schedule (portfolio_digest_schedule.py). Migration 220.';
+
+
+--
+-- Name: COLUMN portfolio_digest_schedule.consent_version; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.portfolio_digest_schedule.consent_version IS 'The Cay AI permission version the app reported when it turned the schedule on; the job re-checks it against PORTFOLIO_DIGEST_MIN_CONSENT_VERSION on every run.';
+
+
+--
+-- Name: COLUMN portfolio_digest_schedule.enabled_at; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.portfolio_digest_schedule.enabled_at IS 'When the row was first written (kept across later ON reports).';
+
+
+--
 -- Name: portfolio_items; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -14849,6 +15076,20 @@ ALTER TABLE ONLY public.moat_intel_audit ALTER COLUMN id SET DEFAULT nextval('pu
 
 
 --
+-- Name: portfolio_digest_attempts id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.portfolio_digest_attempts ALTER COLUMN id SET DEFAULT nextval('public.portfolio_digest_attempts_id_seq'::regclass);
+
+
+--
+-- Name: portfolio_digest_cache id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.portfolio_digest_cache ALTER COLUMN id SET DEFAULT nextval('public.portfolio_digest_cache_id_seq'::regclass);
+
+
+--
 -- Name: price_catalyst_audit id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -16004,6 +16245,38 @@ ALTER TABLE ONLY public.podcast_episodes
 
 ALTER TABLE ONLY public.podcast_episodes
     ADD CONSTRAINT podcast_episodes_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: portfolio_digest_attempts portfolio_digest_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.portfolio_digest_attempts
+    ADD CONSTRAINT portfolio_digest_attempts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: portfolio_digest_cache portfolio_digest_cache_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.portfolio_digest_cache
+    ADD CONSTRAINT portfolio_digest_cache_key UNIQUE (portfolio_id, week_label, holdings_hash);
+
+
+--
+-- Name: portfolio_digest_cache portfolio_digest_cache_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.portfolio_digest_cache
+    ADD CONSTRAINT portfolio_digest_cache_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: portfolio_digest_schedule portfolio_digest_schedule_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.portfolio_digest_schedule
+    ADD CONSTRAINT portfolio_digest_schedule_pkey PRIMARY KEY (user_id);
 
 
 --
@@ -18017,6 +18290,34 @@ CREATE INDEX idx_podcast_episodes_published ON public.podcast_episodes USING btr
 
 
 --
+-- Name: idx_portfolio_digest_attempts_portfolio_week; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_portfolio_digest_attempts_portfolio_week ON public.portfolio_digest_attempts USING btree (portfolio_id, week_label);
+
+
+--
+-- Name: idx_portfolio_digest_attempts_user_week; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_portfolio_digest_attempts_user_week ON public.portfolio_digest_attempts USING btree (user_id, week_label);
+
+
+--
+-- Name: idx_portfolio_digest_cache_lookup; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_portfolio_digest_cache_lookup ON public.portfolio_digest_cache USING btree (portfolio_id, user_id, computed_at DESC);
+
+
+--
+-- Name: idx_portfolio_digest_cache_user; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_portfolio_digest_cache_user ON public.portfolio_digest_cache USING btree (user_id);
+
+
+--
 -- Name: idx_portfolio_items_portfolio; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -19380,6 +19681,38 @@ ALTER TABLE ONLY public.podcast_episodes
 
 
 --
+-- Name: portfolio_digest_attempts portfolio_digest_attempts_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.portfolio_digest_attempts
+    ADD CONSTRAINT portfolio_digest_attempts_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: portfolio_digest_cache portfolio_digest_cache_portfolio_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.portfolio_digest_cache
+    ADD CONSTRAINT portfolio_digest_cache_portfolio_id_fkey FOREIGN KEY (portfolio_id) REFERENCES public.portfolios(id) ON DELETE CASCADE;
+
+
+--
+-- Name: portfolio_digest_cache portfolio_digest_cache_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.portfolio_digest_cache
+    ADD CONSTRAINT portfolio_digest_cache_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: portfolio_digest_schedule portfolio_digest_schedule_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.portfolio_digest_schedule
+    ADD CONSTRAINT portfolio_digest_schedule_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
 -- Name: portfolio_items portfolio_items_portfolio_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -20691,6 +21024,45 @@ ALTER TABLE public.podcast_episodes ENABLE ROW LEVEL SECURITY;
 --
 
 CREATE POLICY podcast_episodes_service_all ON public.podcast_episodes TO service_role USING (true) WITH CHECK (true);
+
+
+--
+-- Name: portfolio_digest_attempts; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.portfolio_digest_attempts ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: portfolio_digest_attempts portfolio_digest_attempts_service_all; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY portfolio_digest_attempts_service_all ON public.portfolio_digest_attempts TO service_role USING (true) WITH CHECK (true);
+
+
+--
+-- Name: portfolio_digest_cache; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.portfolio_digest_cache ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: portfolio_digest_cache portfolio_digest_cache_service_all; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY portfolio_digest_cache_service_all ON public.portfolio_digest_cache TO service_role USING (true) WITH CHECK (true);
+
+
+--
+-- Name: portfolio_digest_schedule; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.portfolio_digest_schedule ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: portfolio_digest_schedule portfolio_digest_schedule_service_all; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY portfolio_digest_schedule_service_all ON public.portfolio_digest_schedule TO service_role USING (true) WITH CHECK (true);
 
 
 --
@@ -22266,6 +22638,14 @@ GRANT ALL ON FUNCTION public.claim_guest_report(p_bucket_key uuid, p_period date
 
 REVOKE ALL ON FUNCTION public.claim_notification_job(p_job text, p_now timestamp with time zone, p_stale_seconds integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.claim_notification_job(p_job text, p_now timestamp with time zone, p_stale_seconds integer) TO service_role;
+
+
+--
+-- Name: FUNCTION claim_portfolio_digest_attempt(p_user_id uuid, p_portfolio_id uuid, p_week_label text, p_max_per_portfolio integer, p_max_per_user integer); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.claim_portfolio_digest_attempt(p_user_id uuid, p_portfolio_id uuid, p_week_label text, p_max_per_portfolio integer, p_max_per_user integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.claim_portfolio_digest_attempt(p_user_id uuid, p_portfolio_id uuid, p_week_label text, p_max_per_portfolio integer, p_max_per_user integer) TO service_role;
 
 
 --
@@ -23845,6 +24225,41 @@ GRANT ALL ON TABLE public.podcast_episodes TO service_role;
 
 
 --
+-- Name: TABLE portfolio_digest_attempts; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.portfolio_digest_attempts TO service_role;
+
+
+--
+-- Name: SEQUENCE portfolio_digest_attempts_id_seq; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT SELECT,USAGE ON SEQUENCE public.portfolio_digest_attempts_id_seq TO service_role;
+
+
+--
+-- Name: TABLE portfolio_digest_cache; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.portfolio_digest_cache TO service_role;
+
+
+--
+-- Name: SEQUENCE portfolio_digest_cache_id_seq; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT SELECT,USAGE ON SEQUENCE public.portfolio_digest_cache_id_seq TO service_role;
+
+
+--
+-- Name: TABLE portfolio_digest_schedule; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.portfolio_digest_schedule TO service_role;
+
+
+--
 -- Name: TABLE portfolio_items; Type: ACL; Schema: public; Owner: -
 --
 
@@ -24644,5 +25059,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict 6EFhKFBYmxEP2iaJUOviA8TceMITjbkibLYzJvSD0eaFLeK0wMhkPvxkAetf7tc
+\unrestrict SIOAmEM9zinOiGTWWgUpR7G1SnA30VyUWxh63ek2fqZhn4gIBnI0cFft8g9zmQR
 

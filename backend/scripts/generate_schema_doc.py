@@ -213,12 +213,22 @@ EXPECTED: dict[str, int] = {
     #                          service_role policy, user_id → users ON DELETE CASCADE.
     #   The same dump caught up earnings_filing_cache's guidance columns and a function
     #   body edit: no counted delta.
-    "tables": 163,
-    "public": 122,
-    "fk": 43,
-    "policies": 129,
-    "rls": 122,
-    "functions": 82,
+    # Refreshed 2026-12-18 after the owner applied 219 and 220 and the snapshot was re-dumped:
+    #   +3 tables / +3 public / +3 rls / +3 policies -> portfolio_digest_cache and
+    #                          portfolio_digest_attempts (219), portfolio_digest_schedule (220),
+    #                          one service_role policy each
+    #   +4 fk                  -> portfolio_digest_attempts.user_id → users; portfolio_digest_cache
+    #                          user_id → users and portfolio_id → portfolios (219);
+    #                          portfolio_digest_schedule.user_id → users (220)
+    #   +1 function            -> claim_portfolio_digest_attempt (219)
+    #   The Supabase platform rewrote some storage.* / realtime.* function bodies in the same
+    #   window: no counted delta.
+    "tables": 166,
+    "public": 125,
+    "fk": 47,
+    "policies": 132,
+    "rls": 125,
+    "functions": 83,
     "enums": 14,
     "views": 1,
 }

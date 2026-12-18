@@ -24,7 +24,7 @@ The Resolution Center REPLY is not here on purpose: it is a message sent on the 
 behalf, and the developer sends it.
 
 1.01 (2026-10-05; named 1.01 on 2026-10-08 — Apple reads it as 1.1): 1.0 (10) was approved and
-released. `--version` (default 1.04 since 2026-11-27; 1.03 is build 16; 1.02 is live) points the script
+released. `--version` (default 1.05 since 2026-12-18; 1.04 is build 17; 1.03 is build 16) points the script
 at the next version, whose notes ASC copies from 1.0 — the four 2026-09-24 paragraphs are already
 there and no-op; the one change left is the AI paragraph's web-search sentence. It has TWO
 versions (2026-10-09): by default the report-chat recipe (WEB_SEARCH_REPORT_CHAT), which the
@@ -37,15 +37,15 @@ only slot with the recording unless `--allow-video-in-empty-slot` is passed.
 Portfolio AI (2026-12-10; a Cay AI chat about a portfolio and its weekly summary, both shipped
 switched OFF until counsel approves): the intro paragraph's last sentence has TWO versions. By
 default it stays exactly as approved (and a sentence an earlier `--portfolio-ai-is-on` run wrote is
-put back); with `--portfolio-ai-is-on` it says Cay AI can describe a portfolio when asked. The
+put back); with `--portfolio-ai-is-on` it says Cay AI may describe a portfolio. The
 owner passes that flag only after turning PORTFOLIO_CHAT_ENABLED and/or PORTFOLIO_DIGEST_ENABLED on
 in production for the whole review, and the script refuses it while this checkout's backend has no
 such switch or the app's AI consent is older than the server's portfolio gate (v4).
 
 DEFAULTS TO --dry-run. The original notes are written to a backup directory first.
 
-    ./venv/bin/python scripts/asc_review_resubmit.py                     # 1.04, dry run
-    ./venv/bin/python scripts/asc_review_resubmit.py --apply             # 1.04, write
+    ./venv/bin/python scripts/asc_review_resubmit.py                     # 1.05, dry run
+    ./venv/bin/python scripts/asc_review_resubmit.py --apply             # 1.05, write
     ./venv/bin/python scripts/asc_review_resubmit.py --apply --all-chats-web-search-is-on   # switch ON in prod
     ./venv/bin/python scripts/asc_review_resubmit.py --apply --portfolio-ai-is-on           # portfolio AI ON in prod
     ./venv/bin/python scripts/asc_review_resubmit.py --version 1.0 --video ~/Desktop/caydex-bg-audio.mov
@@ -70,7 +70,7 @@ from typing import Dict, List, Optional, Tuple
 
 _HERE = Path(__file__).resolve().parent
 _BUNDLE = "com.phan.caydex"
-_VERSION = "1.04"  # the next App Store version (read as 1.4; build 17, the auth release of 2026-11-27); 1.03 = build 16; 1.02 is READY_FOR_SALE, 1.01 was approved 2026-10-11, 1.0 on 2026-10-05
+_VERSION = "1.05"  # the next App Store version (read as 1.5; build 18, 2026-12-18); 1.04 = build 17, READY_FOR_SALE; 1.03 = build 16; 1.01 was approved 2026-10-11, 1.0 on 2026-10-05
 _BACKUP = Path(os.environ.get("ASC_BACKUP_DIR") or tempfile.gettempdir()) / "asc-review-resubmit-backup"
 
 # App Store Connect's hard cap on App Review Information → Notes.
@@ -247,8 +247,10 @@ PORTFOLIO_SENTENCE_APPROVED = (
 # ⚠️ TRUE ONLY while PORTFOLIO_CHAT_ENABLED and/or PORTFOLIO_DIGEST_ENABLED is ON in production
 # for the WHOLE review window AND the build under review ships AI consent v4 (the server refuses
 # a portfolio chat or weekly summary for an older consent). Selected only by
-# `--portfolio-ai-is-on`. "when asked" holds for both features (a portfolio chat answers a
-# question; a weekly summary is written only on an explicit tap). "is told not to" because the
+# `--portfolio-ai-is-on`. It never says "when asked": since 2026-12-13 the weekly summary is
+# written automatically (Saturday morning, and on opening a portfolio with none), so that was true
+# only of a portfolio chat; "may describe one" holds with either switch on alone, or both. "is told
+# not to" because the
 # advice check on a portfolio CHAT answer only logs (`portfolio_chat_context.scan_portfolio_answer`):
 # the model is instructed, so the notes never say it cannot happen (2026-12-10 review). The
 # surrounding AI paragraph already says the chat is model-generated and carries a not-advice
@@ -256,7 +258,7 @@ PORTFOLIO_SENTENCE_APPROVED = (
 # 3,947 chars of the 3,950 the test allows, so it may be at most 3 chars longer (pinned for every
 # flag combination by tests/test_asc_review_resubmit.py).
 PORTFOLIO_SENTENCE_AI = (
-    "Self-entered portfolios: when asked, Cay AI describes one and is told not to recommend trades."
+    "Self-entered portfolios: Cay AI may describe one and is told not to recommend trades."
 )
 # The backend switches (either one may be on) and the consent gate beside them. The sentence is
 # refused while config.py declares neither switch on `Settings`, while the gate is missing or
@@ -630,7 +632,7 @@ def main() -> int:
                          f"so the notes may give the any-chat web-search recipe (default: report chat only)")
     ap.add_argument("--portfolio-ai-is-on", action="store_true",
                     help=f"the owner confirms {' and/or '.join(PORTFOLIO_SWITCHES)} is ON in production for "
-                         f"the whole review, so the intro may say Cay AI describes a portfolio when asked "
+                         f"the whole review, so the intro may say Cay AI may describe a portfolio "
                          f"(default: the approved intro sentence)")
     args = ap.parse_args()
     version_string: str = args.version
@@ -649,7 +651,7 @@ def main() -> int:
           + ("ANY chat (owner confirmed the switch is on)" if args.all_chats_web_search_is_on
              else "report chat only (pass --all-chats-web-search-is-on once that switch is on)"))
     print("  portfolio sentence: "
-          + ("Cay AI describes a portfolio when asked (owner confirmed portfolio AI is on)"
+          + ("Cay AI may describe a portfolio (owner confirmed portfolio AI is on)"
              if args.portfolio_ai_is_on
              else "the approved one (pass --portfolio-ai-is-on once portfolio AI is on)"))
 

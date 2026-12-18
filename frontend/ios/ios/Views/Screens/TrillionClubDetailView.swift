@@ -3,22 +3,20 @@
 //  ios
 //
 //  Screen: one Trillion-Dollar Club company's stakes, opened from its Home tile
-//  (GET /home/trillion-club/{slug}). A 13F filer WITH A FILING ON FILE gets three segments —
-//  Holdings, Other stakes, History — and every other card (including a 13F filer whose first
-//  filing has not been processed yet) gets its disclosed stakes as one list.
+//  (GET /home/trillion-club/{slug}). Redesigned 2026-12-18 to sit beside Emerging Frontiers
+//  (owner: "combine A and B"): a photo header, then for a 13F filer WITH A FILING ON FILE
+//  "What changed", "Value of its stock holdings", the holdings list, and "Private and other
+//  stakes" on one scroll — no segments. Every other company (including a 13F filer whose first
+//  filing has not been processed) gets its stakes grouped by what is known about them.
 //
-//  Kept deliberately light (2026-09-24 redesign): a header of logo, name, market value and
-//  any filing notice; holding rows of name, weight and "SYMBOL · $value"; stake rows of name,
-//  figure and source. What moved rather than vanished: a holding's change is its pill (the
-//  Changes segment is gone), holdings that left the filing are one "No longer reported" line,
-//  of the filing's lines only "Holdings as of <quarter end>" remains (owner, 2026-09-24), and a stake with no
-//  disclosed figure says what it IS (`rowFigureText`) now that its chips are gone.
+//  Every holding row shows the company's logo and opens its stock page; a stake opens the
+//  stock page or, for a company with no U.S. ticker, the document it was disclosed in.
 //
 //  FREE vs PRO is decided on the SERVER (`redact_trillion_club_detail`): a Free caller receives
 //  the top 3 holdings, the latest changes and every stake, plus a COUNT of what is withheld.
-//  This screen draws those counts as a locked "+N more holdings" row and — only when earlier
-//  quarters were actually withheld (`locked_history_count` > 0) — a locked History card, both
-//  opening `PaywallView(context: .trillionClub)`. It reloads the moment a purchase lands
+//  This screen draws those counts as blurred placeholder rows and — only when earlier quarters
+//  were actually withheld (`locked_history_count` > 0) — a locked value card, both opening
+//  `PaywallView(context: .trillionClub)`. It reloads the moment a purchase lands
 //  (`appState.entitlementGeneration`), so the list unlocks in place instead of at the next
 //  visit — pinned by backend/tests/test_ios_trillion_club_guards.py.
 //
@@ -31,15 +29,6 @@
 
 import SwiftUI
 
-/// The detail's segments. `History` is Pro (locked card for Free).
-enum TrillionClubDetailSegment: String, CaseIterable, Identifiable {
-    case holdings = "Holdings"
-    case stakes = "Other stakes"
-    case history = "History"
-
-    var id: String { rawValue }
-}
-
 /// "Open profile" on an investor-profile company → its whale profile.
 private struct TrillionClubProfileTarget: Identifiable {
     let id = UUID()
@@ -51,7 +40,8 @@ struct TrillionClubDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var viewModel: TrillionClubDetailViewModel
 
-    @State private var segment: TrillionClubDetailSegment = .holdings
+    /// Lists the reader opened past their first few rows, by title.
+    @State private var openLists: Set<String> = []
     /// A tapped holding or stake with a U.S. ticker → the full TickerDetailView.
     @State private var selectedTicker: MarketTicker?
     @State private var profileTarget: TrillionClubProfileTarget?
@@ -59,6 +49,12 @@ struct TrillionClubDetailView: View {
     @State private var browserLink: BrowserLink?
     @State private var showPaywall = false
     @State private var showInfo = false
+    @State private var isPastHero = false
+
+    /// A long filing (Alphabet lists dozens) opens on its largest positions.
+    private static let holdingsLimit = 10
+    private static let lockedRowsLimit = 5
+    private static let heroHeight: CGFloat = 300
 
     init(slug: String) {
         _viewModel = StateObject(wrappedValue: TrillionClubDetailViewModel(slug: slug))
@@ -71,28 +67,11 @@ struct TrillionClubDetailView: View {
 
     var body: some View {
         content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(AppColors.background.ignoresSafeArea())
-            .navigationTitle(viewModel.detail?.company.name ?? "")
-            .navigationBarTitleDisplayMode(.inline)
-            .navigationBarBackButtonHidden(true)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    NavBackButton(weight: .medium, accessibilityText: "Close") { dismiss() }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        showInfo = true
-                    } label: {
-                        Image(systemName: "info.circle")
-                            .font(AppTypography.iconMedium)
-                            .foregroundColor(AppColors.textPrimary)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("About \(TrillionClubCopy.title)")
-                }
-            }
+            .overlay(alignment: .top) { statusBarBand }
+            .overlay(alignment: .top) { floatingButtons }
+            .navigationBarHidden(true)
             .task { await viewModel.load() }
             // Unlock the moment a purchase lands. Keyed on `entitlementGeneration`, not
             // `user.tier` — the tier hydrates from its `.free` default on every cold launch,
@@ -138,24 +117,14 @@ struct TrillionClubDetailView: View {
         if let detail = viewModel.detail {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: AppSpacing.xl) {
-                    header(detail)
-
-                    if detail.showsThirteenFSegments {
-                        segmentPicker
-                        segmentContent(detail)
-                    } else {
-                        stakesSection(detail.stakes, emptyText: "No disclosed stakes on file yet.")
-                    }
-
-                    if detail.company.kind == .whaleLink, let whaleId = detail.company.whaleId {
-                        profileButton(whaleId: whaleId, name: detail.company.name)
-                    }
-
-                    footer
-                    Spacer().frame(height: 40)
+                    hero(detail)
+                    sections(detail)
+                        .padding(.horizontal, AppSpacing.lg)
                 }
-                .padding(.horizontal, AppSpacing.lg)
-                .padding(.top, AppSpacing.md)
+            }
+            .ignoresSafeArea(edges: .top)   // the photo bleeds under the status bar
+            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > Self.heroHeight - 120 } action: { _, past in
+                isPastHero = past
             }
         } else if let error = viewModel.errorMessage, !viewModel.isLoading {
             errorState(error)
@@ -166,344 +135,357 @@ struct TrillionClubDetailView: View {
         }
     }
 
-    // MARK: - Header
+    private func sections(_ detail: TrillionClubDetail) -> some View {
+        VStack(alignment: .leading, spacing: AppSpacing.xl) {
+            notes(detail.company)
 
-    private func header(_ detail: TrillionClubDetail) -> some View {
+            if detail.showsThirteenF {
+                thirteenF(detail)
+            } else {
+                stakesOnly(detail)
+            }
+
+            if detail.company.kind == .whaleLink, let whaleId = detail.company.whaleId {
+                profileButton(whaleId: whaleId, name: detail.company.name)
+            }
+
+            footer
+            Spacer().frame(height: 40)
+        }
+    }
+
+    // MARK: - Hero
+
+    private func hero(_ detail: TrillionClubDetail) -> some View {
         let company = detail.company
-        return VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            HStack(spacing: AppSpacing.md) {
-                logo(company)
-                Text(company.name)
-                    .font(AppTypography.title)
-                    .foregroundColor(AppColors.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-            }
-
-            ForEach(headerLines(company), id: \.self) { line in
-                Text(line)
-                    .font(AppTypography.bodySmall)
-                    .foregroundColor(AppColors.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if let notice = company.noticeText {
-                HStack(alignment: .firstTextBaseline, spacing: AppSpacing.xs) {
-                    Image(systemName: "clock")
-                        .font(AppTypography.iconXS)
-                        .foregroundColor(AppColors.textMuted)
-                        .accessibilityHidden(true)
-                    Text(notice)
-                        .font(AppTypography.caption)
-                        .foregroundColor(AppColors.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
+        return VStack(alignment: .leading, spacing: 0) {
+            Spacer(minLength: 120)
             if let symbol = company.detailSymbol {
                 Button {
                     openTicker(symbol, name: company.name)
                 } label: {
-                    Label("View \(symbol)", systemImage: "chart.line.uptrend.xyaxis")
-                        .font(AppTypography.labelEmphasis)
-                        .foregroundColor(AppColors.primaryBlue)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                    heroTitle(detail, opens: true)
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint("Opens \(company.name)'s stock page")
+            } else {
+                heroTitle(detail, opens: false)
+            }
+        }
+        .padding(AppSpacing.lg)
+        .frame(maxWidth: .infinity, minHeight: Self.heroHeight, alignment: .bottomLeading)
+        .background {
+            // The ink's contrast comes from this scrim, not from the photo behind it: over a
+            // white photo the 0.78 stop alone keeps white text above 11:1.
+            ZStack {
+                heroImage(company)
+                LinearGradient(
+                    colors: [.black.opacity(0.1), .black.opacity(0.4), .black.opacity(0.78)],
+                    startPoint: .top, endPoint: .bottom
+                )
+            }
+            .accessibilityHidden(true)
+        }
+        .clipped()
+    }
+
+    private func heroTitle(_ detail: TrillionClubDetail, opens: Bool) -> some View {
+        let company = detail.company
+        let lines = [company.marketValueLine, detail.heroCountsLine].compactMap { $0 }
+        return HStack(spacing: AppSpacing.md) {
+            ClubLogoTile(symbol: company.logoSymbol, monogram: company.monogram, size: 52)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: AppSpacing.sm) {
+                    Text(company.name)
+                        .font(AppTypography.titleLarge)
+                        .foregroundColor(AppColors.textOnAccent)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                    if opens {
+                        Image(systemName: "chevron.right")
+                            .font(AppTypography.iconSmall)
+                            .foregroundColor(AppColors.textOnAccent)
+                            .accessibilityHidden(true)
+                    }
+                }
+                ForEach(lines, id: \.self) { line in
+                    Text(line)
+                        .font(AppTypography.bodySmall)
+                        .foregroundColor(AppColors.textOnAccent.opacity(0.9))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+    }
+
+    /// `Color.clear` takes the hero's size and the photo fills it as an overlay, so a wide
+    /// picture can never widen the screen.
+    private func heroImage(_ company: TrillionClubCompany) -> some View {
+        Color.clear
+            .overlay {
+                AsyncImage(url: company.imageURL) { phase in
+                    if let image = phase.image {
+                        image.resizable().aspectRatio(contentMode: .fill)
+                    } else {
+                        heroFallback   // no photo, loading and failure alike
+                    }
+                }
+            }
+            .clipped()
+    }
+
+    private var heroFallback: some View {
+        LinearGradient(
+            colors: [AppColors.primaryFill.opacity(0.85), AppColors.primaryFill.opacity(0.55)],
+            startPoint: .topLeading, endPoint: .bottomTrailing
+        )
+    }
+
+    /// Once the photo has scrolled away, rows would run under the clock: the status bar takes
+    /// the page colour instead. Zero height — only its background reaches into the safe area.
+    @ViewBuilder
+    private var statusBarBand: some View {
+        if isPastHero {
+            Color.clear
+                .frame(height: 0)
+                .background(AppColors.background, ignoresSafeAreaEdges: .top)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var floatingButtons: some View {
+        HStack {
+            Button { dismiss() } label: { floatingIcon("chevron.left") }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+            Spacer()
+            Button { showInfo = true } label: { floatingIcon("info.circle") }
+                .buttonStyle(.plain)
+                .accessibilityLabel("About \(TrillionClubCopy.title)")
+        }
+        .padding(.horizontal, AppSpacing.lg)
+        .padding(.top, AppSpacing.sm)
+    }
+
+    /// White on the 0.60 `mediaScrim`: 5.74:1 even over a white photo.
+    private func floatingIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(AppTypography.iconSmall)
+            .fontWeight(.semibold)
+            .foregroundColor(AppColors.textOnAccent)
+            .frame(width: 44, height: 44)
+            .background(Circle().fill(AppColors.mediaScrim))
+            .contentShape(Circle())
+            .accessibilityHidden(true)
+    }
+
+    /// Why a company has no holdings list, and any notice about its filing.
+    @ViewBuilder
+    private func notes(_ company: TrillionClubCompany) -> some View {
+        let lines = [company.explainer, company.noticeText].compactMap { $0 }
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: AppSpacing.xs) {
+                ForEach(lines, id: \.self) { line in
+                    Text(line)
+                        .font(AppTypography.bodySmall)
+                        .foregroundColor(AppColors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
 
-    /// Market value, and — for a company with no 13F list on screen — why. The filing's stat,
-    /// dates and comparison line are not drawn at all (owner, 2026-09-24).
-    private func headerLines(_ company: TrillionClubCompany) -> [String] {
-        [company.marketValueLine, company.explainer].compactMap { $0 }
-    }
+    // MARK: - A company with a 13F on file
 
     @ViewBuilder
-    private func logo(_ company: TrillionClubCompany) -> some View {
-        if let symbol = company.logoSymbol {
-            CompanyLogoView(ticker: symbol, size: 48, fallbackText: company.monogram)
-                .accessibilityHidden(true)
-        } else {
-            Text(company.monogram)
-                .font(AppTypography.heading)
-                .foregroundColor(AppColors.textSecondary)
-                .frame(width: 48, height: 48)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .cardFill(AppColors.cardBackgroundNested)
-                )
-                .accessibilityHidden(true)
+    private func thirteenF(_ detail: TrillionClubDetail) -> some View {
+        if let summary = detail.whatChanged {
+            ClubWhatChangedCard(summary: summary)
         }
-    }
-
-    // MARK: - Segments (13F filers)
-
-    private var segmentPicker: some View {
-        FlowLayout(spacing: AppSpacing.xs, lineSpacing: AppSpacing.xs) {
-            ForEach(TrillionClubDetailSegment.allCases) { item in
-                // Resting ink is `textSecondary`. The chip used to draw its ink on a 15% tint of
-                // itself, where primaryBlue measured 3.87:1 on the light page; its resting fill is
-                // opaque `cardBackgroundLight` now (textSecondary 6.62 / 7.37 there). Selected
-                // stays white on primaryFill.
-                AccentFilterChip(
-                    label: item.rawValue,
-                    accent: AppColors.textSecondary,
-                    accentFill: AppColors.primaryFill,
-                    isSelected: segment == item,
-                    action: { segment = item }
-                )
+        // A lock only over something: with no earlier quarter withheld a Free caller sees no
+        // card, exactly like a Pro caller with one quarter on file — never a pitch for nothing.
+        if detail.showsHistoryLock || !detail.valuePoints.isEmpty {
+            ClubValueHistoryCard(points: detail.valuePoints, isLocked: detail.showsHistoryLock) {
+                showPaywall = true
             }
         }
+        holdingsSection(detail)
+        stakesSection("Private and other stakes", detail.otherStakes, limit: 4, noun: "stakes")
+        // Deal terms and 13G figures about holdings already in the list above, so closed.
+        stakesSection("Filing notes on its holdings", detail.holdingNotes, limit: 0, noun: "notes")
     }
-
-    @ViewBuilder
-    private func segmentContent(_ detail: TrillionClubDetail) -> some View {
-        switch segment {
-        case .holdings: holdingsSection(detail)
-        case .stakes: stakesSection(detail.otherStakes, emptyText: "No other stakes on file.")
-        case .history: historySection(detail)
-        }
-    }
-
-    // MARK: Holdings
 
     private func holdingsSection(_ detail: TrillionClubDetail) -> some View {
-        VStack(alignment: .leading, spacing: AppSpacing.lg) {
-            if detail.holdings.isEmpty && detail.lockedHoldingsText == nil {
+        let list = "holdings"
+        let all = detail.holdings
+        let shown = openLists.contains(list) ? all : Array(all.prefix(Self.holdingsLimit))
+        let hasMore = shown.count < all.count
+        return VStack(alignment: .leading, spacing: AppSpacing.md) {
+            VStack(alignment: .leading, spacing: AppSpacing.xxs) {
+                sectionTitle(detail.holdingsTitle)
+                // A 13F is a quarter-end snapshot, weeks old by the time it is filed.
+                if let asOf = detail.company.holdingsAsOfLine {
+                    Text(asOf)
+                        .font(AppTypography.caption)
+                        .foregroundColor(AppColors.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if all.isEmpty && detail.lockedHoldingsText == nil {
                 emptyText("No U.S.-listed holdings on this filing.")
             } else {
                 listCard {
-                    ForEach(Array(detail.holdings.enumerated()), id: \.element.id) { pair in
-                        positionRow(pair.element, style: .holding)
-                        if pair.offset < detail.holdings.count - 1 || detail.lockedHoldingsText != nil {
-                            Divider().overlay(AppColors.divider)
+                    ForEach(Array(shown.enumerated()), id: \.element.id) { pair in
+                        positionRow(pair.element)
+                        if pair.offset < shown.count - 1 || hasMore || detail.lockedHoldingsText != nil {
+                            rowDivider
                         }
+                    }
+                    if hasMore {
+                        seeAllRow("See all \(all.count) holdings", list: list)
                     }
                     if let locked = detail.lockedHoldingsText {
-                        lockedHoldingsRow(locked)
+                        lockedHoldingsRow(locked, count: detail.lockedHoldingsCount)
                     }
                 }
             }
-
-            // The filing's one remaining line (owner, 2026-09-24): its quarter-end date, which is
-            // what tells a reader the list is a snapshot, weeks old.
-            if let asOf = detail.company.holdingsAsOfLine {
-                Text(asOf)
-                    .font(AppTypography.caption)
-                    .foregroundColor(AppColors.textMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            // The quarter's changes the list above does not show as a pill (a Free caller's
-            // changed holdings outside the top 3), then the holdings that left the filing.
-            // Change rows only exist after a real quarter-on-quarter comparison, so a gap or a
-            // first filing shows nothing here (and no pill appears on the list above).
-            ForEach(detail.unlistedChangeLines, id: \.self) { line in
-                Text(line)
-                    .font(AppTypography.bodySmall)
-                    .foregroundColor(AppColors.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if !detail.holdingNotes.isEmpty {
-                stakesSection(detail.holdingNotes, title: "Notes from its filings", emptyText: nil)
-            }
         }
     }
-
-    private func lockedHoldingsRow(_ text: String) -> some View {
-        Button {
-            showPaywall = true
-        } label: {
-            HStack(spacing: AppSpacing.md) {
-                // A TEXT-role token — the glyph must clear 4.5:1 in both appearances.
-                Image(systemName: "lock.fill")
-                    .font(AppTypography.iconSmall)
-                    .foregroundColor(AppColors.primaryBlue)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: AppSpacing.xxs) {
-                    Text(text)
-                        .font(AppTypography.bodySmallEmphasis)
-                        .foregroundColor(AppColors.textPrimary)
-                    Text(TrillionClubCopy.lockedHoldingsHint)
-                        .font(AppTypography.caption)
-                        .foregroundColor(AppColors.primaryBlue)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(AppTypography.iconXS)
-                    .foregroundColor(AppColors.textMuted)
-                    .accessibilityHidden(true)
-            }
-            .padding(.vertical, AppSpacing.md)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(text), locked")
-        .accessibilityHint("Shows upgrade options")
-    }
-
-    // MARK: History (Pro)
 
     @ViewBuilder
-    private func historySection(_ detail: TrillionClubDetail) -> some View {
-        // A lock only over something: with no earlier quarter withheld, a Free caller sees the
-        // same empty state a Pro caller does, not an upgrade pitch for nothing.
-        if detail.showsHistoryLock {
-            LockedSectionCard(
-                title: "History",
-                message: "Earlier quarters of this company's 13F are part of a plan. "
-                    + "The latest quarter stays free."
-            ) {
-                showPaywall = true
-            }
-        } else if detail.history.isEmpty {
-            emptyText("No earlier quarters on file yet.")
-        } else {
-            listCard {
-                ForEach(Array(detail.history.enumerated()), id: \.element.id) { pair in
-                    VStack(alignment: .leading, spacing: AppSpacing.xxs) {
-                        Text(pair.element.title)
-                            .font(AppTypography.bodySmallEmphasis)
-                            .foregroundColor(AppColors.textPrimary)
-                        if let line = pair.element.detail {
-                            Text(line)
-                                .font(AppTypography.caption)
-                                .foregroundColor(AppColors.textSecondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, AppSpacing.sm)
-                    .accessibilityElement(children: .combine)
-                    if pair.offset < detail.history.count - 1 {
-                        Divider().overlay(AppColors.divider)
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: - Positions
-
-    @ViewBuilder
-    private func positionRow(_ position: ClubPosition, style: ClubHoldingRow.Style) -> some View {
+    private func positionRow(_ position: ClubPosition) -> some View {
         if let symbol = position.symbol {
             Button {
                 openTicker(symbol, name: position.name)
             } label: {
-                ClubHoldingRow(position: position, style: style, showsChevron: true)
+                ClubHoldingRow(position: position)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(position.accessibilityText)
             .accessibilityHint("Opens \(symbol)")
         } else {
-            ClubHoldingRow(position: position, style: style)
+            ClubHoldingRow(position: position)
+        }
+    }
+
+    /// Blurred stand-ins, so the list reads as longer than what is shown (like Emerging
+    /// Frontiers). Drawn from the COUNT alone: no withheld holding ever reached this device.
+    private func lockedHoldingsRow(_ text: String, count: Int) -> some View {
+        let rows = min(count, Self.lockedRowsLimit)
+        return Button {
+            showPaywall = true
+        } label: {
+            VStack(spacing: 0) {
+                ForEach(0..<rows, id: \.self) { index in
+                    ClubHoldingRow(position: .lockedPlaceholder(index), isLocked: true)
+                    if index < rows - 1 { rowDivider }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay {
+                Label(text, systemImage: "lock.fill")
+                    .font(AppTypography.labelEmphasis)
+                    .foregroundColor(AppColors.textOnAccent)
+                    .padding(.horizontal, AppSpacing.md)
+                    .padding(.vertical, AppSpacing.sm)
+                    .background(Capsule().fill(AppColors.primaryFill))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(text), locked")
+        .accessibilityHint(TrillionClubCopy.lockedHoldingsHint)
+    }
+
+    // MARK: - A company with no 13F list
+
+    @ViewBuilder
+    private func stakesOnly(_ detail: TrillionClubDetail) -> some View {
+        if detail.stakes.isEmpty {
+            emptyText("No disclosed stakes on file yet.")
+        }
+        if let largest = detail.largestDisclosedStake {
+            stakesSection("Largest amount it disclosed", [largest], limit: 1, noun: "stakes")
+        }
+        ForEach(detail.stakeGroups) { group in
+            stakesSection(group.title, group.stakes, limit: 6, noun: "stakes")
         }
     }
 
     // MARK: - Stakes
 
     @ViewBuilder
-    private func stakesSection(_ stakes: [ClubStake], title: String? = nil,
-                               emptyText text: String?) -> some View {
-        VStack(alignment: .leading, spacing: AppSpacing.md) {
-            if let title {
-                Text(title)
-                    .font(AppTypography.headingSmall)
-                    .foregroundColor(AppColors.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-            }
-            if stakes.isEmpty {
-                if let text { emptyText(text) }
-            } else {
+    private func stakesSection(_ title: String, _ stakes: [ClubStake], limit: Int, noun: String) -> some View {
+        if !stakes.isEmpty {
+            // Hiding one row behind a button saves nothing, so a list one over its limit opens.
+            let isOpen = openLists.contains(title) || (limit > 0 && stakes.count <= limit + 1)
+            let shown = isOpen ? stakes : Array(stakes.prefix(limit))
+            VStack(alignment: .leading, spacing: AppSpacing.md) {
+                sectionTitle(title)
                 listCard {
-                    ForEach(Array(stakes.enumerated()), id: \.element.id) { pair in
+                    ForEach(Array(shown.enumerated()), id: \.element.id) { pair in
                         stakeRow(pair.element)
-                        if pair.offset < stakes.count - 1 {
-                            Divider().overlay(AppColors.divider)
+                        if pair.offset < shown.count - 1 || shown.count < stakes.count {
+                            rowDivider
                         }
+                    }
+                    if shown.count < stakes.count {
+                        seeAllRow(stakes.count == 1 ? "See 1 note" : "See all \(stakes.count) \(noun)",
+                                  list: title)
                     }
                 }
             }
         }
     }
 
-    /// Name (and its ticker), what was disclosed, and where — nothing else. `rowFigureText`
-    /// is never empty: a stake with no figure says what it is, so a warrant disclosed by the
-    /// investee cannot read as shares held.
     private func stakeRow(_ stake: ClubStake) -> some View {
-        VStack(alignment: .leading, spacing: AppSpacing.xs) {
-            HStack(alignment: .firstTextBaseline, spacing: AppSpacing.sm) {
-                Text(stake.investeeName)
-                    .font(AppTypography.bodyEmphasis)
-                    .foregroundColor(AppColors.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: AppSpacing.sm)
-                if let symbol = stake.symbol {
-                    Button {
-                        openTicker(symbol, name: stake.investeeName)
-                    } label: {
-                        HStack(spacing: AppSpacing.xxs) {
-                            Text(symbol)
-                            Image(systemName: "chevron.right")
-                                .font(AppTypography.iconXS)
-                                .accessibilityHidden(true)
-                        }
-                        .font(AppTypography.labelEmphasis)
-                        .foregroundColor(AppColors.primaryBlue)
-                        .frame(minHeight: 32)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Open \(symbol)")
-                }
-            }
-
-            Text(stake.rowFigureText)
-                .font(AppTypography.bodySmall)
-                .foregroundColor(AppColors.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if let url = stake.sourceURL {
-                Button {
-                    openExternal(url, into: &browserLink, action: "open that source")
-                } label: {
-                    Text(stake.sourceText)
-                        .font(AppTypography.caption)
-                        .foregroundColor(AppColors.primaryBlue)
-                        .underline()
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("Opens the source document")
-            } else {
-                Text(stake.sourceText)
-                    .font(AppTypography.caption)
-                    .foregroundColor(AppColors.textMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if let stale = stake.staleText {
-                Text(stale)
-                    .font(AppTypography.caption)
-                    .foregroundColor(AppColors.textMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, AppSpacing.md)
+        ClubStakeRow(
+            stake: stake,
+            onOpenTicker: { openTicker($0, name: stake.investeeName) },
+            onOpenSource: { openExternal($0, into: &browserLink, action: "open that source") }
+        )
     }
 
     // MARK: - Pieces
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(AppTypography.heading)
+            .foregroundColor(AppColors.textPrimary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func seeAllRow(_ title: String, list: String) -> some View {
+        Button {
+            openLists.insert(list)
+        } label: {
+            HStack {
+                Text(title)
+                    .font(AppTypography.labelEmphasis)
+                Spacer(minLength: AppSpacing.sm)
+                Image(systemName: "chevron.down")
+                    .font(AppTypography.iconXS)
+                    .accessibilityHidden(true)
+            }
+            .foregroundColor(AppColors.primaryBlue)
+            .padding(.horizontal, AppSpacing.md)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Starts under the text, past the logo.
+    private var rowDivider: some View {
+        Divider()
+            .overlay(AppColors.divider)
+            .padding(.leading, AppSpacing.md + ClubHoldingRow.logoSize + AppSpacing.md)
+    }
 
     private func profileButton(whaleId: String, name: String) -> some View {
         Button {
@@ -523,12 +505,11 @@ struct TrillionClubDetailView: View {
         .accessibilityHint("Opens \(name)'s investor profile")
     }
 
+    /// Rows bring their own insets, so a row's tap area reaches the card's edges.
     private func listCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             content()
         }
-        .padding(.horizontal, AppSpacing.md)
-        .padding(.vertical, AppSpacing.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
         .cardSurface(cornerRadius: AppCornerRadius.large)
     }

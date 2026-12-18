@@ -1012,13 +1012,12 @@ let simple = detail(#"""
              {"name": "Snowflake", "change": "no_longer_reported"},
              {"name": "SpaceX", "change": "newly_reported", "shares": 5}]}
 """#)
-check("short.plain", simple?.holdings[0].shortHoldingLine, "INTC · $30B")
-check("short.newly_listed", simple?.holdings[1].shortHoldingLine, "SPCX · $21B · first 13F since it began trading")
-check("short.listed_only_when_new", simple?.holdings[2].shortHoldingLine, "$5M")
-check("short.a11y_keeps_shares", simple?.holdings[0].holdingLine, "INTC · 214.8M shares · $30B")
+check("row.plain", simple?.holdings[0].rowLine, "INTC · $30B · 47%")
+check("row.newly_listed", simple?.holdings[1].newlyListedText, "First 13F since it began trading")
+check("row.listed_only_when_new", simple?.holdings[2].newlyListedText, nil)
+check("row.no_symbol", simple?.holdings[2].rowLine, "$5M")
+check("row.a11y_keeps_shares", simple?.holdings[0].holdingLine, "INTC · 214.8M shares · $30B")
 check("gone.names", simple?.noLongerReportedText, "No longer reported: Arm Holdings, Snowflake")
-// Pro: every changed holding is already a pill in the list, so only the "gone" line remains.
-check("unlisted.pro", simple?.unlistedChangeLines.joined(separator: " | "), "No longer reported: Arm Holdings, Snowflake")
 // Free: the top 3 holdings, but EVERY changed row — the rest are named, never dropped.
 let freeDetail = detail(#"""
 {"company": {"slug": "n", "name": "N", "card_kind": "thirteen_f", "period": "2026-Q2", "comparison": "quarter"},
@@ -1034,14 +1033,16 @@ let freeDetail = detail(#"""
              {"name": "Nokia", "symbol": "NOK", "change": "corporate_action"},
              {"name": "Snowflake", "change": "no_longer_reported"}]}
 """#)
-// Same 13F row under two spellings of its name: the symbol says it is already a pill.
-check("unlisted.symbol_match", detail(#"""
+check("changed.free_chips", freeDetail?.whatChanged.map { $0.chips.map(\.text).joined(separator: " | ") },
+      nil)   // no counts and no total on this payload → no sentence → no card
+// Same 13F row under two spellings of its name: the symbol joins them, and both read the same.
+let joined = detail(#"""
 {"company": {"slug": "n", "name": "N", "card_kind": "thirteen_f", "period": "2026-Q2", "comparison": "quarter"},
- "holdings": [{"name": "Space Exploration Technologies Corp.", "symbol": "SPCX", "change": "newly_reported"}],
- "changes": [{"name": "SpaceX", "symbol": "SPCX", "change": "newly_reported"}]}
-"""#).map { String($0.unlistedChangeLines.count) }, "0")
-check("unlisted.free", freeDetail?.unlistedChangeLines.joined(separator: " | "),
-      "Newly reported: Arm Holdings | Increased shares: Coherent | Decreased shares: Synopsys | Corporate action: Nokia | No longer reported: Snowflake")
+ "holdings": [{"name": "INTEL CORP", "symbol": "INTC", "shares": 106, "change": "increased"}],
+ "changes": [{"name": "Intel Corporation", "symbol": "INTC", "shares": 106, "prev_shares": 100, "change": "increased"}]}
+"""#)
+check("join.percent", joined?.holdings.first?.shareChangeTag?.text, "+6% shares")
+checkTrue("join.same_name", joined != nil && joined?.holdings.first?.name == joined?.changes.first?.name)
 // After a gap or a first filing nothing was compared: no pill, no clause, no "gone" line.
 for comparison in ["gap", "first_filing"] {
     let uncompared = detail(#"""
@@ -1050,8 +1051,9 @@ for comparison in ["gap", "first_filing"] {
      "changes": [{"name": "Arm Holdings", "change": "no_longer_reported"}]}
     """#)
     check("gone.\(comparison)", uncompared?.noLongerReportedText, nil)
-    check("unlisted.\(comparison)", String(uncompared?.unlistedChangeLines.count ?? -1), "0")
-    check("short.\(comparison)", uncompared?.holdings.first?.shortHoldingLine, "SPCX · $21B")
+    check("chips.\(comparison)", String(uncompared?.whatChanged?.chips.count ?? 0), "0")
+    checkTrue("chips.\(comparison).no_tag", uncompared?.holdings.first?.shareChangeTag == nil
+              && uncompared?.holdings.first?.newlyListedText == nil)
     checkTrue("short.\(comparison).no_pill", uncompared?.holdings.first?.change == nil)
 }
 check("gone.none", detail(#"{"company": {"slug": "n", "name": "N", "card_kind": "thirteen_f", "period": "2026-Q2", "comparison": "quarter"}}"#)?.noLongerReportedText, nil)
@@ -1136,14 +1138,14 @@ let noFiling = detail(#"""
              "notice": "no_newer_filing", "stakes": [{"investee_name": "Intel", "kind": "on_13f_note", "as_of": "2025-09-18", "source_title": "S"}]},
  "stakes": [{"investee_name": "Intel", "kind": "on_13f_note", "as_of": "2025-09-18", "source_title": "S"}]}
 """#)
-checkTrue("nofiling.segments", noFiling?.showsThirteenFSegments == false)
+checkTrue("nofiling.segments", noFiling?.showsThirteenF == false)
 checkTrue("nofiling.has_filing", noFiling?.company.hasFilingOnFile == false)
 check("nofiling.explainer", noFiling?.company.explainer, "Holdings appear after the first 13F is processed.")
 check("nofiling.stat", noFiling?.company.holdingsStatLine, nil)
 check("nofiling.due", noFiling?.company.nextDueLine, nil)
 check("nofiling.notice", noFiling?.company.noticeText, nil)
 check("nofiling.heading", noFiling?.company.stakesHeading, "Disclosed stakes")
-checkTrue("withfiling.segments", d?.showsThirteenFSegments == true)
+checkTrue("withfiling.segments", d?.showsThirteenF == true)
 check("withfiling.explainer", nv?.explainer, nil)
 
 // History lock: only over something.
@@ -1155,6 +1157,88 @@ for (json, want) in [(#"{"is_locked": true, "locked_history_count": 0}"#, false)
     let body = json.dropFirst().dropLast()
     let h = detail(#"{"company": {"slug": "a", "name": "A", "card_kind": "thirteen_f", "period": "2026-Q2"}, "# + body + "}")
     check("history_lock.\(body)", String(h?.showsHistoryLock ?? !want), String(want))
+}
+
+// ── 7d. The 2026-12-18 redesign ───────────────────────────────────────────────
+// Share-count percents: rounded, never a "0%", never a division by nothing.
+check("pct.up", F.shareChangePercent(from: 100, to: 106), "+6%")
+checkTrue("pct.down_has_minus", F.shareChangePercent(from: 100, to: 45)?.hasSuffix("55%") == true)
+check("pct.from_zero", F.shareChangePercent(from: 0, to: 5), nil)
+check("pct.from_nil", F.shareChangePercent(from: nil, to: 5), nil)
+check("pct.to_nil", F.shareChangePercent(from: 5, to: nil), nil)
+check("pct.negative", F.shareChangePercent(from: -5, to: 5), nil)
+check("pct.nan", F.shareChangePercent(from: .nan, to: 5), nil)
+check("pct.inf", F.shareChangePercent(from: 5, to: .infinity), nil)
+checkTrue("pct.tiny_is_not_zero", F.shareChangePercent(from: 1_000_000, to: 1_000_100).map { !$0.contains("0%") || $0.contains("<") } ?? true)
+checkTrue("pct.huge_is_finite", F.shareChangePercent(from: 1, to: 9e14).map { !$0.contains("inf") } ?? true)
+
+// A share count nobody sent: the chip keeps its words, so the colour never stands alone.
+func tagOf(_ json: String) -> String? {
+    detail(#"{"company": {"slug": "n", "name": "N", "card_kind": "thirteen_f", "period": "2026-Q2", "comparison": "quarter"}, "holdings": [\#(json)]}"#)?
+        .holdings.first?.shareChangeTag.map { "\($0.text)/\($0.direction)" }
+}
+check("tag.more", tagOf(#"{"name": "A", "change": "increased"}"#), "More shares/up")
+check("tag.fewer", tagOf(#"{"name": "A", "change": "decreased"}"#), "Fewer shares/down")
+check("tag.new", tagOf(#"{"name": "A", "change": "newly_reported"}"#), "Newly reported/new")
+check("tag.same", tagOf(#"{"name": "A", "change": "unchanged"}"#), "No change/unchanged")
+check("tag.corp", tagOf(#"{"name": "A", "change": "corporate_action"}"#), "Corporate action/other")
+check("tag.unknown", tagOf(#"{"name": "A", "change": "rumoured"}"#), nil)
+
+func filer(_ extra: String, _ rest: String = "") -> TrillionClubDetail? {
+    detail(#"{"company": {"slug": "nvidia", "name": "NVIDIA", "card_kind": "thirteen_f", "period": "2026-Q3", "period_end": "2026-09-30", "filed_on": "2026-11-16", "prev_period": "2026-Q2""# + extra + "}" + rest + "}")
+}
+let pro = filer(#", "comparison": "quarter", "position_count": 8, "total_value": 48330000000, "change_counts": {"decreased": 3, "increased": 1}"#,
+                #", "history": [{"period": "2026-Q2", "period_end": "2026-06-30", "total_value": 63440000000}, {"period": "2025-Q4", "total_value": 10000000000}, {"period": "2026-Q1"}], "changes": [{"name": "Synopsys", "symbol": "SNPS", "shares": 45, "prev_shares": 100, "change": "decreased"}, {"name": "Arm", "change": "no_longer_reported"}]"#)
+check("what.filed", pro?.whatChanged?.filedText, "Filed Nov 16")
+check("what.headline", pro?.whatChanged?.headline, "NVIDIA cut its shares in 3 companies and added to 1.")
+check("what.body", pro?.whatChanged?.body, "Its U.S.-listed stocks were valued at $48.3B on Sep 30, down from $63.4B on Jun 30.")
+check("what.gone", pro?.whatChanged?.goneText, "No longer reported: Arm")
+check("what.chips", String(pro?.whatChanged?.chips.count ?? -1), "1")
+check("what.footnote", pro?.whatChanged?.footnote, "Change in number of shares since Jun 30.")
+check("value.points", pro?.valuePoints.map { "\($0.label) \($0.valueText) \($0.isLatest)" }.joined(separator: " | "),
+      "Dec ’25 $10B false | Jun ’26 $63.4B false | Sep ’26 $48.3B true")
+checkTrue("value.fractions", pro?.valuePoints.allSatisfy { (0...1).contains($0.fraction) } == true)
+check("value.one_quarter", String(filer(#", "total_value": 5"#)?.valuePoints.count ?? -1), "0")
+check("value.no_total", String(filer("", #", "history": [{"period": "2026-Q2", "total_value": 5}]"#)?.valuePoints.count ?? -1), "0")
+check("value.zeroes", String(filer(#", "total_value": 0"#, #", "history": [{"period": "2026-Q2", "total_value": 0}]"#)?.valuePoints.count ?? -1), "0")
+let longHistory = (1...4).flatMap { q in [2023, 2024, 2025].map { "{\"period\": \"\($0)-Q\(q)\", \"total_value\": \($0)}" } }
+let many = filer(#", "total_value": 2026"#, ", \"history\": [" + longHistory.joined(separator: ",") + "]")
+check("value.capped_and_sorted", many?.valuePoints.map(\.label).joined(separator: ","), "Mar ’25,Jun ’25,Sep ’25,Dec ’25,Sep ’26")
+check("what.no_changes", filer(#", "comparison": "quarter", "change_counts": {"unchanged": 8}"#)?.whatChanged?.headline, "No share-count changes since Jun 30.")
+check("what.gap", filer(#", "comparison": "gap""#)?.whatChanged?.headline, "No filing for the quarter before Q3 2026 to compare with.")
+check("what.first", filer(#", "comparison": "first_filing", "total_value": 2000000000"#)?.whatChanged?.headline, "First 13F on file — no earlier quarter to compare")
+check("what.nothing_known", filer("")?.whatChanged?.headline, nil)
+check("what.free_has_no_before", filer(#", "comparison": "quarter", "total_value": 48330000000, "change_counts": {"increased": 1}"#)?.whatChanged?.body,
+      "Its U.S.-listed stocks were valued at $48.3B on Sep 30.")
+check("title.locked", filer("", #", "holdings": [{"name": "A"}, {"name": "B"}, {"name": "C"}], "locked_holdings_count": 5"#)?.holdingsTitle, "All 8 holdings")
+check("title.one", filer("", #", "holdings": [{"name": "A"}]"#)?.holdingsTitle, "Holdings")
+checkTrue("placeholder.any_index", (0..<12).allSatisfy { ClubPosition.lockedPlaceholder($0).symbol == nil && !ClubPosition.lockedPlaceholder($0).name.isEmpty })
+
+// A company with no 13F: the largest amount leads, promises are never called owned, and every
+// stake is on the screen exactly once.
+let msft = detail(#"""
+{"company": {"slug": "microsoft", "name": "Microsoft", "card_kind": "no_thirteen_f"}, "stakes": [
+  {"investee_name": "OpenAI", "kind": "private", "disclosed_value": 47900000000, "value_basis": "carrying_value", "ownership_pct": 25, "as_of": "2026-06-30", "source_title": "S"},
+  {"investee_name": "Anthropic", "kind": "commitment", "disclosed_value": 90000000000, "value_basis": "committed_up_to", "as_of": "2026-06-30", "source_title": "S"},
+  {"investee_name": "Nebius", "kind": "commitment", "as_of": "2026-06-30", "source_title": "S"},
+  {"investee_name": "Wayve", "kind": "private", "disclosed_value": 5000000, "value_basis": "invested", "as_of": "2026-06-30", "source_title": "S"},
+  {"investee_name": "Mistral", "kind": "private", "as_of": "2026-06-30", "source_title": "S", "logo_symbol": "MISTRAL PRIVATE"}]}
+"""#)
+check("groups.largest", msft?.largestDisclosedStake?.investeeName, "OpenAI")
+check("groups.titles", msft?.stakeGroups.map(\.title).joined(separator: " | "), "Other stakes it owns | Promised or optional | Size not disclosed")
+check("groups.members", msft?.stakeGroups.map { $0.stakes.map(\.investeeName).joined(separator: ",") }.joined(separator: " | "), "Wayve | Anthropic,Nebius | Mistral")
+check("groups.hero", msft?.heroCountsLine, "5 disclosed stakes")
+checkTrue("groups.no_13f_parts", msft?.whatChanged == nil && msft?.valuePoints.isEmpty == true)
+check("groups.kind_on_commitment", msft?.stakes[2].rowKindLine, "Commitment, not a holding")
+check("groups.bad_logo_symbol", msft?.stakes.last?.logoSymbol, nil)
+check("source.date_once", stakeRowOf(#"{"investee_name": "X", "kind": "private", "as_of": "2026-07-26", "source_title": "NVIDIA 10-Q (quarter ended Jul 26, 2026)"}"#)?.sourceLine,
+      "NVIDIA 10-Q (quarter ended Jul 26, 2026)")
+check("source.date_added", stakeRowOf(#"{"investee_name": "X", "kind": "private", "as_of": "2026-07-26", "source_title": "NVIDIA 10-Q"}"#)?.sourceLine,
+      "NVIDIA 10-Q, Jul 26, 2026")
+check("groups.one_sized_no_lead", detail(#"{"company": {"slug": "m", "name": "M", "card_kind": "non_us"}, "stakes": [{"investee_name": "A", "kind": "private", "disclosed_value": 5, "value_basis": "invested", "as_of": "2026-06-30", "source_title": "S"}]}"#)?.largestDisclosedStake?.investeeName, nil)
+// A hero photo is https or nothing.
+for (raw, want) in [("https://x.supabase.co/a.jpg", true), ("http://x.supabase.co/a.jpg", false), ("", false), ("file:///etc", false)] {
+    checkTrue("hero_url.\(raw)", (company(#"{"slug": "a", "name": "A", "card_kind": "non_us", "image_url": "\#(raw)"}"#)?.imageURL != nil) == want)
 }
 
 // ── 8. The bundled samples decode through the real path ───────────────────────

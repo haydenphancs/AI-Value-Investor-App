@@ -521,9 +521,11 @@ def test_fetch_remembers_only_the_cdns_own_no_logo():
     assert _returns(_block(fetch, undecodable_head)) == ["noLogo"], (
         "an undecodable 2xx body is the CDN's own answer (no captive portal can answer over https "
         "for this host) and must be .noLogo")
-    assert re.search(r"\breturn\s+\.image\(\s*UIImage\(\s*cgImage:\s*bitmap\s*\)\s*\)", fetch), (
-        "a decoded logo must be returned as `.image(UIImage(cgImage: bitmap))` — any other verdict "
-        "never stores it, and `.noLogo` remembers every logo as missing")
+    assert re.search(
+        r"\breturn\s+\.image\(\s*UIImage\(\s*cgImage:\s*LogoInk\.readableOnWhite\(bitmap\)\s*\)\s*\)", fetch), (
+        "a decoded logo must be returned as `.image(UIImage(cgImage: LogoInk.readableOnWhite(bitmap)))` — any "
+        "other verdict never stores it, `.noLogo` remembers every logo as missing, and without LogoInk a "
+        "white-on-transparent logo (Nokia, Visa) is an empty white tile")
 
     assert fetch.count("} catch") == 1, "fetch lost its `catch` — a transport error must be classified"
     assert _returns(_block(fetch, "} catch")) == ["failed"], (
@@ -936,8 +938,8 @@ _MUTATIONS = [
      test_fetch_remembers_only_the_cdns_own_no_logo, "logos must decode at display size"),
     (_CACHE, "if Self.isNoLogo(status: http.statusCode) {", "if true {",
      test_fetch_remembers_only_the_cdns_own_no_logo, "a non-2xx answer must be .noLogo only when isNoLogo"),
-    (_CACHE, "                return .noLogo\n            }\n            return .image",
-     "                return .failed\n            }\n            return .image",
+    (_CACHE, "                return .noLogo\n            }\n            // The tile behind",
+     "                return .failed\n            }\n            // The tile behind",
      test_fetch_remembers_only_the_cdns_own_no_logo, "an undecodable 2xx body is the CDN's own answer"),
     (_CACHE, "} catch {\n", "} catch {\n            return .noLogo\n",
      test_fetch_remembers_only_the_cdns_own_no_logo, "a transport error (offline, timeout) must be .failed"),
@@ -987,7 +989,7 @@ _MUTATIONS = [
     (_CACHE, "        return result.image\n", "        return nil\n",
      test_load_dedups_and_remembers_only_logos_and_no_logo, "load must end by returning the fetched logo"),
     # fetch's success verdict.
-    (_CACHE, "return .image(UIImage(cgImage: bitmap))", "return .noLogo",
+    (_CACHE, "return .image(UIImage(cgImage: LogoInk.readableOnWhite(bitmap)))", "return .noLogo",
      test_fetch_remembers_only_the_cdns_own_no_logo, "a decoded logo must be returned as"),
     # The atom's task: cancellation guard first, one `fetched` write.
     (_ATOM, "                  let image = await CompanyLogoCache.shared.load(symbol),\n"

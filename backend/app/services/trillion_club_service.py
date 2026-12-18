@@ -122,6 +122,7 @@ from app.services.trillion_club.copy_rules import (
     contains_banned_copy,
     contains_forecast,
 )
+from app.services.trillion_club.media import hero_image_url, stake_logo_symbol
 from app.utils.market_hours import ET as _ET
 from app.utils.supabase_async import sb_exec
 
@@ -724,6 +725,7 @@ def _parse_stake(row: Mapping[str, Any], today: date) -> Optional[_Stake]:
             investee_name=investee,
             kind=row.get("kind"),
             symbol=raw_symbol.upper() if raw_symbol else None,
+            logo_symbol=stake_logo_symbol(investee, raw_symbol),
             local_listing=_text(row.get("local_listing")),
             ownership_pct=_finite(row.get("ownership_pct")),
             ownership_basis=_text(row.get("ownership_basis")),
@@ -1094,6 +1096,7 @@ def _card(
         name=company.name,
         card_kind=company.card_kind,
         logo_symbol=company.logo_symbol,
+        image_url=hero_image_url(company.slug),
         detail_symbol=company.detail_symbol,
         market_cap=company.market_cap,
         market_cap_as_of=company.market_cap_as_of,

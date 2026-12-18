@@ -105,6 +105,7 @@ class ClubStakeResponse(BaseModel):
     investee_name: str
     kind: str                                   # one of STAKE_KINDS
     symbol: Optional[str] = None                # only when routable to the stock detail screen
+    logo_symbol: Optional[str] = None           # what the logo CDN keys on; None → a letter tile
     local_listing: Optional[str] = None         # display only, e.g. "Taiwan"
     ownership_pct: Optional[float] = None       # PERCENT (25.0 = 25%), as the source states it
     ownership_basis: Optional[str] = None
@@ -146,6 +147,7 @@ class TrillionClubCompanyResponse(BaseModel):
     name: str
     card_kind: str                              # one of CARD_KINDS
     logo_symbol: Optional[str] = None
+    image_url: Optional[str] = None             # the detail's hero photo; None → a plain gradient
     detail_symbol: Optional[str] = None         # routable U.S. ticker for the company itself
     market_cap: Optional[float] = None          # dollars, a dated close (or the owner's figure)
     market_cap_as_of: Optional[str] = None

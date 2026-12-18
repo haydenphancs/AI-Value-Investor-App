@@ -185,7 +185,9 @@ final class CompanyLogoCache {
                 Self.log.error("logo undecodable (\(data.count, privacy: .public) bytes) for \(name, privacy: .public)")
                 return .noLogo
             }
-            return .image(UIImage(cgImage: bitmap))
+            // The tile behind every logo is white, so a white-on-transparent mark (Nokia, Visa)
+            // gets dark ink here, once, off the main actor.
+            return .image(UIImage(cgImage: LogoInk.readableOnWhite(bitmap)))
         } catch {
             Self.log.warning("logo fetch failed (\(String(describing: type(of: error)), privacy: .public)): \(error.localizedDescription, privacy: .public) for \(name, privacy: .public)")
             return .failed

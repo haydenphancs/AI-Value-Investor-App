@@ -69,7 +69,11 @@ SECTION = IOS / "Views" / "Organisms" / "TrillionClubSection.swift"
 DETAIL = IOS / "Views" / "Screens" / "TrillionClubDetailView.swift"
 DETAIL_VM = IOS / "ViewModels" / "TrillionClubDetailViewModel.swift"
 LOGO_ATOM = IOS / "Views" / "Atoms" / "CompanyLogoView.swift"
-VIEW_FILES = [SECTION, CARD, CHIP, ROW, INFO, DETAIL]
+LOGO_TILE = IOS / "Views" / "Molecules" / "ClubLogoTile.swift"
+STAKE_ROW = IOS / "Views" / "Molecules" / "ClubStakeRow.swift"
+CHANGED = IOS / "Views" / "Molecules" / "ClubWhatChangedCard.swift"
+VALUE_CARD = IOS / "Views" / "Molecules" / "ClubValueHistoryCard.swift"
+VIEW_FILES = [SECTION, CARD, CHIP, ROW, LOGO_TILE, STAKE_ROW, CHANGED, VALUE_CARD, INFO, DETAIL]
 CLUB_SWIFT_FILES = [MODELS, DETAIL_VM, *VIEW_FILES]
 
 TODAY = date(2026, 9, 24)
@@ -1764,7 +1768,11 @@ def test_regression_non_us_logo_symbol_never_falls_back_to_a_digit_tile(swift_ru
     rule to `company_problems`."""
     swift_logo = _lines(swift_runs[_TZ_EAST], "L")
     atom_code = _code(_src(LOGO_ATOM))
-    views = {"card": _code(_src(CARD)), "detail": _code(_src(DETAIL))}
+    # The detail draws through ClubLogoTile since 2026-12-18 (same rule, `symbol` / `monogram`).
+    tile = _code(_src(LOGO_TILE)).replace("if let symbol {", "if let symbol = company.logoSymbol {") \
+        .replace("fallbackText: monogram)", "fallbackText: company.monogram)")
+    assert "ClubLogoTile(symbol: company.logoSymbol, monogram: company.monogram" in _code(_src(DETAIL))
+    views = {"card": _code(_src(CARD)), "detail": tile}
     assert all("CompanyLogoView(ticker: symbol" in v for v in views.values()), "a logo view drifted — re-derive"
     local = [slug for slug, _, _ in _seed_logo_cases() if (swift_logo.get(slug) or "").count(".") == 1]
     assert local, "no local-listing logo reaches the atom any more — this guard would be vacuous; re-derive"
@@ -1817,13 +1825,20 @@ def test_every_chip_and_row_has_a_voiceover_sentence(swift_runs):
 # gain/loss names; this also catches caution / alertOrange / accentCyan / a raw system colour.
 _NEUTRAL_TOKENS = {"textPrimary", "textSecondary", "textMuted", "primaryBlue", "primaryFill", "divider",
                    "background", "cardBackground", "cardBackgroundNested", "cardBackgroundLight",
-                   "cardEdge", "textOnAccent", "mediaSurface"}
+                   "cardEdge", "textOnAccent", "mediaSurface",
+                   # 2026-12-18: the photo header's buttons, and the value card's bars.
+                   "mediaScrim", "primaryGraphic", "growthSectorGray"}
+# Green / red = more / fewer SHARES (owner, 2026-12-18), only inside this one function; its
+# mapping is pinned by test_ios_trillion_club_guards.py.
+_INK = "static func ink(_ direction: ClubShareChangeTag.Direction) -> Color"
 _SYSTEM_COLOUR = re.compile(r"(?<![\w])(?:Color|UIColor)?\.(?:green|red|orange|yellow|mint|pink|teal|"
                             r"systemGreen|systemRed|systemOrange|systemYellow)\b|Color\(\s*(?:red|hex|lightHex|\.system)")
 
 
 def colour_violations(src: str) -> List[str]:
     code = _code(src)
+    if _INK in code:
+        code = code.replace(_prop_body(code, _INK), "")
     bad = [f"AppColors.{t}" for t in re.findall(r"AppColors\.(\w+)", code) if t not in _NEUTRAL_TOKENS]
     return bad + _SYSTEM_COLOUR.findall(code)
 
@@ -1839,9 +1854,9 @@ def test_club_views_ink_only_with_neutral_tokens(path):
                                    "AppColors.gainGraphic", "Color.green", "Color(red: 0, green: 1, blue: 0)"])
 def test_colour_allow_list_fires(token):
     src = _src(ROW)
-    anchor = "let ink = change == .newlyReported ? AppColors.primaryBlue : AppColors.textSecondary"
+    anchor = ".foregroundColor(AppColors.textPrimary)"
     assert anchor in src
-    assert colour_violations(src.replace(anchor, f"let ink = change == .newlyReported ? {token} : AppColors.textSecondary"))
+    assert colour_violations(src.replace(anchor, f".foregroundColor({token})", 1))
 
 
 def _chain_after(code: str, end: int) -> str:
@@ -1903,18 +1918,22 @@ def _drop_hide_after(src: str, image: str) -> str:
 
 def test_icon_guard_fires():
     src = _src(DETAIL)
-    # The header's notice clock sits in no Button: un-hiding it must be reported.
-    assert unlabelled_icons(_drop_hide_after(src, 'Image(systemName: "clock")'))
-    # The locked row's lock glyph IS inside a labelled Button, so un-hiding it is fine.
-    assert unlabelled_icons(_drop_hide_after(src, 'Image(systemName: "lock.fill")')) == []
+    # The name's chevron is in a property of its own, with no label in sight: must be reported.
+    assert unlabelled_icons(_drop_hide_after(src, 'Image(systemName: "chevron.right")'))
     # The Home tile has no glyph of its own since 2026-09-24; the info sheet's intro icon
     # sits in no Button, so un-hiding it must be reported.
     assert unlabelled_icons(_drop_hide_after(_src(INFO), 'Image(systemName: "building.columns.fill")'))
-    # The ⓘ lives on the detail's toolbar since 2026-09-24 (the Home section has none): its
-    # glyph is inside a Button, so dropping the Button's label must be reported.
-    label = '.accessibilityLabel("About \\(TrillionClubCopy.title)")'
-    assert label in src
-    assert unlabelled_icons(src.replace(label, "", 1))
+    # A stake row's source button is a bare glyph: without its label it must be reported.
+    stake = _src(STAKE_ROW)
+    label = '.accessibilityLabel("Source: \\(stake.sourceTitle)")'
+    assert label in stake and unlabelled_icons(stake.replace(label, "", 1))
+
+
+def test_the_floating_buttons_are_labelled():
+    """Their glyph comes from `floatingIcon` (hidden), so the Button itself must speak."""
+    body = _prop_body(_code(_src(DETAIL)), "private var floatingButtons: some View")
+    assert body.count("floatingIcon(") == body.count("Button {") == 2
+    assert body.count(".accessibilityLabel(") == 2
 
 
 def _prop_body(code: str, decl: str) -> str:
@@ -1927,10 +1946,9 @@ def _prop_body(code: str, decl: str) -> str:
 def row_label_violations(row_src: str, card_src: str, detail_src: str) -> List[str]:
     out = []
     row = _code(row_src)
-    for prop in ("private var compactRow: some View", "private var fullRow: some View"):
-        body = _prop_body(row, prop)
-        if ".accessibilityElement(children: .ignore)" not in body or ".accessibilityLabel(position.accessibilityText)" not in body:
-            out.append(f"ClubHoldingRow.{prop.split()[2]} has no single VoiceOver label")
+    body = _prop_body(row, "var body: some View")
+    if ".accessibilityElement(children: .ignore)" not in body or ".accessibilityLabel(position.accessibilityText)" not in body:
+        out.append("ClubHoldingRow has no single VoiceOver label")
     card = _code(card_src)
     main_button = _prop_body(card, "var body: some View")
     # The tile reads as ONE element: the name and the same line it shows.
@@ -1942,8 +1960,9 @@ def row_label_violations(row_src: str, card_src: str, detail_src: str) -> List[s
         out.append("detail position button unlabelled")
     if ".accessibilityLabel(" not in _prop_body(detail, "private func lockedHoldingsRow("):
         out.append("locked-holdings row unlabelled")
-    if ".accessibilityElement(children: .combine)" not in _prop_body(detail, "private func historySection("):
-        out.append("history rows not combined")
+    bar = _prop_body(_code(_src(VALUE_CARD)), "private func bar(")
+    if ".accessibilityElement(children: .ignore)" not in bar or ".accessibilityLabel(point.accessibilityText)" not in bar:
+        out.append("a value bar has no single VoiceOver label")
     return out
 
 
@@ -1953,9 +1972,9 @@ def test_every_row_has_one_voiceover_label():
 
 def test_row_label_guard_fires():
     row = _src(ROW)
-    anchor = "        .accessibilityElement(children: .ignore)\n        .accessibilityLabel(position.accessibilityText)\n    }\n\n    // MARK: - Full"
-    assert anchor in row
-    mutated = row.replace(anchor, "    }\n\n    // MARK: - Full")
+    anchor = "                .accessibilityLabel(position.accessibilityText)\n"
+    assert row.count(anchor) == 1
+    mutated = row.replace(anchor, "")
     assert row_label_violations(mutated, _src(CARD), _src(DETAIL))
 
 
@@ -2021,7 +2040,9 @@ def ticker_route_violations(detail_src: str, home_card_srcs: Sequence[str]) -> L
             end = match_brace(body, bm.end())
             if end > at:
                 inside = True
-        if not inside:
+        # A stake row is handed the call as its tap callback; the row's own Buttons fire it
+        # (test_ios_trillion_club_guards.py §8).
+        if not inside and not body[:at].rstrip().endswith("onOpenTicker: {"):
             out.append(f"openTicker called outside a Button action at offset {at}")
     for banned in ("NavigationLink(", ".navigationDestination(", "selectedTab", "appState.navigat"):
         if banned in body:
@@ -2038,7 +2059,7 @@ def ticker_route_violations(detail_src: str, home_card_srcs: Sequence[str]) -> L
 
 
 def test_detail_presents_its_own_ticker_cover_from_buttons_only():
-    assert ticker_route_violations(_src(DETAIL), [_src(CARD), _src(SECTION), _src(ROW)]) == []
+    assert ticker_route_violations(_src(DETAIL), [_src(CARD), _src(SECTION), _src(ROW), _src(STAKE_ROW)]) == []
 
 
 def test_ticker_route_guard_fires():

@@ -202,6 +202,8 @@ nonisolated struct ClubStakeDTO: Codable, Sendable {
     let investeeName: String?
     let kind: String?
     let symbol: String?
+    /// What the logo CDN keys this stake's logo on. nil → a letter tile, never a guess.
+    let logoSymbol: String?
     let localListing: String?
     /// PERCENT as the source states it (25.0 = 25%).
     let ownershipPct: Double?
@@ -222,6 +224,7 @@ nonisolated struct ClubStakeDTO: Codable, Sendable {
         case investeeName = "investee_name"
         case kind
         case symbol
+        case logoSymbol = "logo_symbol"
         case localListing = "local_listing"
         case ownershipPct = "ownership_pct"
         case ownershipBasis = "ownership_basis"
@@ -243,6 +246,7 @@ nonisolated struct ClubStakeDTO: Codable, Sendable {
         investeeName = ClubDecode.field(c, .investeeName)
         kind = ClubDecode.field(c, .kind)
         symbol = ClubDecode.field(c, .symbol)
+        logoSymbol = ClubDecode.field(c, .logoSymbol)
         localListing = ClubDecode.field(c, .localListing)
         ownershipPct = ClubDecode.field(c, .ownershipPct)
         ownershipBasis = ClubDecode.field(c, .ownershipBasis)
@@ -306,6 +310,8 @@ nonisolated struct TrillionClubCompanyDTO: Codable, Sendable {
     let name: String?
     let cardKind: String?
     let logoSymbol: String?
+    /// The detail's hero photo. nil (or an older server) → a plain gradient.
+    let imageUrl: String?
     let detailSymbol: String?
     let marketCap: Double?
     let marketCapAsOf: String?
@@ -335,6 +341,7 @@ nonisolated struct TrillionClubCompanyDTO: Codable, Sendable {
         case name
         case cardKind = "card_kind"
         case logoSymbol = "logo_symbol"
+        case imageUrl = "image_url"
         case detailSymbol = "detail_symbol"
         case marketCap = "market_cap"
         case marketCapAsOf = "market_cap_as_of"
@@ -364,6 +371,7 @@ nonisolated struct TrillionClubCompanyDTO: Codable, Sendable {
         name = ClubDecode.field(c, .name)
         cardKind = ClubDecode.field(c, .cardKind)
         logoSymbol = ClubDecode.field(c, .logoSymbol)
+        imageUrl = ClubDecode.field(c, .imageUrl)
         detailSymbol = ClubDecode.field(c, .detailSymbol)
         marketCap = ClubDecode.field(c, .marketCap)
         marketCapAsOf = ClubDecode.field(c, .marketCapAsOf)
@@ -539,6 +547,17 @@ nonisolated enum ClubValueBasis: String, CaseIterable, Sendable {
         case .unknown: return nil
         }
     }
+
+    /// The same verb as a caption UNDER the figure, for a stake row.
+    var rowLabel: String? {
+        switch self {
+        case .carryingValue: return "value on books"
+        case .fairValue: return "fair value"
+        case .invested: return "invested"
+        case .committedUpTo: return "promised, up to"
+        case .unknown: return nil
+        }
+    }
 }
 
 nonisolated enum ClubComparison: String, CaseIterable, Sendable {
@@ -617,6 +636,14 @@ nonisolated struct ClubDate: Comparable, Hashable, Sendable {
     /// "Jun 30, 2026" — the app's "MMM d, yyyy".
     var long: String { "\(Self.months[month - 1]) \(day), \(year)" }
 
+    /// "Jun 30" beside a date of the same year, "Dec 31, 2025" across a year boundary.
+    func short(relativeTo other: ClubDate?) -> String {
+        other?.year == year ? "\(Self.months[month - 1]) \(day)" : long
+    }
+
+    /// "Sep ’26" — a quarter-end bar's label.
+    var monthLabel: String { "\(Self.months[month - 1]) ’\(String(String(year).suffix(2)))" }
+
     /// "June 30, 2026" — for VoiceOver, which reads "Jun" letter by letter on some voices.
     var spoken: String { "\(Self.spokenMonths[month - 1]) \(day), \(year)" }
 
@@ -652,6 +679,11 @@ nonisolated struct ClubPeriod: Hashable, Sendable {
     /// "Q1" beside a period of the same year ("vs Q1"), "Q4 2025" across a year boundary.
     func label(relativeTo other: ClubPeriod?) -> String {
         other?.year == year ? "Q\(quarter)" : label
+    }
+
+    /// The quarter's last calendar day — the date every 13F of that period describes.
+    var endDate: ClubDate? {
+        ClubDate(year: year, month: quarter * 3, day: ClubDate.daysIn(month: quarter * 3, year: year))
     }
 
     var next: ClubPeriod {
@@ -716,6 +748,29 @@ nonisolated enum TrillionClubFormat {
     static func signedShares(_ value: Double?) -> String? {
         guard let value, value.isFinite, abs(value).rounded() >= 1, let body = shares(abs(value)) else { return nil }
         return (value > 0 ? "+" : "-") + body
+    }
+
+    /// The change in a share count as a signed percent: "+6%", "−25%", "+0.4%", "−<0.1%".
+    ///
+    /// nil when there is no honest ratio: a missing or zero starting count, less than one
+    /// whole share of movement, or a jump past 1,000% (a count that size reads as a data
+    /// error, so the caller says "more shares" instead). A cut never prints "−100%" while
+    /// shares are still held.
+    static func shareChangePercent(from before: Double?, to now: Double?) -> String? {
+        guard let before, let now, before.isFinite, now.isFinite, before >= 1, now >= 0,
+              abs(now - before).rounded() >= 1 else { return nil }
+        let percent = (now - before) / before * 100
+        guard percent.isFinite, percent <= 1000 else { return nil }
+        let sign = percent > 0 ? "+" : "−"
+        let size = abs(percent)
+        if size < 0.1 { return sign + "<0.1%" }
+        if size < 1 {
+            let tenth = String(format: "%.1f", size)
+            return sign + (tenth == "1.0" ? "1" : tenth) + "%"
+        }
+        var whole = Int(size.rounded())
+        if percent < 0, now > 0, whole >= 100 { whole = 99 }
+        return sign + grouped(whole) + "%"
     }
 
     /// A holding's weight, a FRACTION: 0.4727 → "47%", 0.004 → "<1%", 0.996 → ">99%".
@@ -795,7 +850,7 @@ nonisolated enum ClubSanitize {
 
     /// The exchange suffixes the logo CDN keys a local listing on ("2222.SR", "005930.KS").
     static let logoExchangeSuffixes: Set<String> = [
-        "SR", "KS", "KQ", "T", "HK", "SS", "SZ", "TW", "L", "PA", "DE", "AS", "SW", "TO", "AX", "NS", "BO",
+        "SR", "KS", "KQ", "T", "HK", "SS", "SZ", "TW", "TWO", "L", "PA", "DE", "AS", "SW", "TO", "AX", "NS", "BO",
     ]
 
     /// The symbol the logo CDN keys on, or nil: a U.S. ticker (`usTicker`), or a local
@@ -827,6 +882,34 @@ nonisolated enum ClubSanitize {
     static func text(_ raw: String?) -> String? {
         guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
         return s
+    }
+
+    /// The legal tail of a company name, in the spellings the filings and FMP use.
+    private static let legalSuffixes: Set<String> = [
+        "inc", "incorporated", "corp", "corporation", "co", "company", "ltd", "limited", "plc",
+        "nv", "sa", "ag", "se", "oyj", "ab", "asa", "llc", "lp",
+    ]
+
+    /// "Nokia Oyj" → "Nokia", "Intel Corporation" → "Intel", "Eli Lilly and Company" →
+    /// "Eli Lilly". Only the legal tail goes, and never the whole name.
+    static func shortName(_ name: String) -> String {
+        var words = name.split(separator: " ").map(String.init)
+        while words.count > 1, let last = words.last {
+            let key = last.lowercased().filter { $0.isLetter || $0 == "&" }
+            let joining = key == "and" || key == "&"
+            guard legalSuffixes.contains(key) || joining else { break }
+            words.removeLast()
+        }
+        while let last = words.last, last.hasSuffix(",") { words[words.count - 1] = String(last.dropLast()) }
+        let out = words.joined(separator: " ")
+        return out.isEmpty ? name : out
+    }
+
+    /// The letter tile when there is no logo: the name's first LETTER, never a digit or a
+    /// symbol ("3M" → "M"), so a tile can never read as a number.
+    static func monogram(_ name: String) -> String {
+        if let letter = name.first(where: \.isLetter) { return String(letter).uppercased() }
+        return String(name.prefix(1)).uppercased()
     }
 
     /// A finite, non-negative amount.
@@ -1022,6 +1105,85 @@ nonisolated extension ClubPosition {
                      prevShares: nil, shareChange: nil)
     }
 
+    /// This holding with the share counts of its own change row, so the list can say how much
+    /// moved. The holdings payload carries only the outcome; the numbers are on the change
+    /// rows, which every plan receives. A row with a different outcome is not the same event
+    /// and is ignored.
+    func withChange(from changes: [ClubPosition]) -> ClubPosition {
+        guard let change, change != .unchanged,
+              let row = changes.first(where: { $0.change == change && $0.isSameHolding(as: self) })
+        else { return self }
+        return ClubPosition(id: id, name: name, symbol: symbol, weight: weight, shares: shares, value: value,
+                            change: change, newlyListed: newlyListed || row.newlyListed, isSmall: isSmall,
+                            clubMemberSlug: clubMemberSlug, prevShares: row.prevShares,
+                            shareChange: row.shareChange)
+    }
+
+    /// Same name OR same symbol — the two lists come from the same 13F rows, and a change row
+    /// may lack a symbol its holding has (or the reverse).
+    func isSameHolding(as other: ClubPosition) -> Bool {
+        if let symbol, let theirs = other.symbol { return symbol == theirs }
+        return name == other.name
+    }
+
+    /// This position under the name people use: a club member's own ("Space Exploration
+    /// Technologies Corp." is SpaceX), else the filing's without its legal tail.
+    func renamed(members: [String: String]) -> ClubPosition {
+        let short = clubMemberSlug.flatMap { members[$0] } ?? ClubSanitize.shortName(name)
+        return ClubPosition(id: id, name: short, symbol: symbol, weight: weight, shares: shares, value: value,
+                            change: change, newlyListed: newlyListed, isSmall: isSmall,
+                            clubMemberSlug: clubMemberSlug, prevShares: prevShares, shareChange: shareChange)
+    }
+
+    func named(_ name: String) -> ClubPosition {
+        ClubPosition(id: id, name: name, symbol: symbol, weight: weight, shares: shares, value: value,
+                     change: change, newlyListed: newlyListed, isSmall: isSmall,
+                     clubMemberSlug: clubMemberSlug, prevShares: prevShares, shareChange: shareChange)
+    }
+
+    var monogram: String { ClubSanitize.monogram(name) }
+
+    /// "SPCX · $19.7B · 41%" — the row's grey line. Empty parts are left out.
+    var rowLine: String? {
+        let parts = [symbol, valueText, weightText].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// "SpaceX's first 13F since it began trading" matters on the row: without it "Newly
+    /// reported" reads as a purchase.
+    var newlyListedText: String? {
+        change == .newlyReported && newlyListed ? "First 13F since it began trading" : nil
+    }
+
+    /// The row's chip, about the NUMBER OF SHARES only — never the value or the price.
+    var shareChangeTag: ClubShareChangeTag? {
+        guard let change else { return nil }
+        let percent = TrillionClubFormat.shareChangePercent(from: prevShares, to: shares)
+        switch change {
+        case .increased:
+            return ClubShareChangeTag(text: percent.map { "\($0) shares" } ?? "More shares", direction: .up)
+        case .decreased:
+            return ClubShareChangeTag(text: percent.map { "\($0) shares" } ?? "Fewer shares", direction: .down)
+        case .newlyReported:
+            return ClubShareChangeTag(text: "Newly reported", direction: .new)
+        case .unchanged:
+            return ClubShareChangeTag(text: "No change", direction: .unchanged)
+        case .corporateAction:
+            return ClubShareChangeTag(text: "Corporate action", direction: .other)
+        case .noLongerReported, .unknown:
+            return nil
+        }
+    }
+
+    /// A blurred stand-in for a holding the caller's plan withholds. The server never sent the
+    /// real one; these are placeholder words.
+    static func lockedPlaceholder(_ index: Int) -> ClubPosition {
+        let names = ["Northfield", "Harbor Systems", "Clearwater", "Summit Labs", "Redwood"]
+        return ClubPosition(id: "locked\(index)", name: names[abs(index % names.count)], symbol: nil,
+                            weight: nil, shares: nil, value: nil, change: nil, newlyListed: false,
+                            isSmall: false, clubMemberSlug: nil, prevShares: nil, shareChange: nil)
+    }
+
     var weightText: String? { TrillionClubFormat.weight(weight) }
     var valueText: String? { TrillionClubFormat.dollars(value) }
     var sharesText: String? { TrillionClubFormat.shares(shares).map { "\($0) shares" } }
@@ -1056,17 +1218,6 @@ nonisolated extension ClubPosition {
         }
     }
 
-    var smallText: String? { isSmall ? "Small position · under 1% of reported holdings" : nil }
-
-    /// The detail row's short grey line: "INTC · $30B" — symbol and value, no share count
-    /// (VoiceOver keeps the full `holdingLine`). A holding on its first 13F because it began
-    /// trading says so here too, so its "Newly reported" pill never reads as a purchase.
-    var shortHoldingLine: String? {
-        let listed = change == .newlyReported && newlyListed ? "first 13F since it began trading" : nil
-        let parts = [symbol, valueText, listed].compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
     var accessibilityText: String {
         var parts = [name]
         if let w = weightText { parts.append("\(w) of reported holdings") }
@@ -1080,12 +1231,61 @@ nonisolated extension ClubPosition {
     }
 }
 
+/// What a share-count chip says and how it is coloured. Green and red mean "more shares" and
+/// "fewer shares" — never that the position made or lost money (owner, 2026-12-18).
+nonisolated struct ClubShareChangeTag: Equatable, Sendable {
+    enum Direction: Sendable { case up, down, new, other, unchanged }
+    let text: String
+    let direction: Direction
+}
+
+/// One chip on the "What changed" card: "SPCX +6%".
+nonisolated struct ClubChangeChip: Identifiable, Sendable {
+    let id: String
+    let text: String
+    let direction: ClubShareChangeTag.Direction
+    let accessibilityText: String
+}
+
+/// The "What changed" card: written by code from the filing's own numbers.
+nonisolated struct ClubWhatChanged: Sendable {
+    /// "Filed Nov 16".
+    let filedText: String?
+    let headline: String
+    let body: String?
+    let chips: [ClubChangeChip]
+    /// "No longer reported: Arm Holdings" — holdings with no row to carry a chip.
+    let goneText: String?
+    /// "Change in number of shares since Jun 30." — only when a chip shows a percent.
+    let footnote: String?
+}
+
+/// One bar of "Value of its stock holdings".
+nonisolated struct ClubValuePoint: Identifiable, Sendable {
+    let period: ClubPeriod
+    let label: String
+    let valueText: String
+    /// 0...1 of the tallest bar.
+    let fraction: Double
+    let isLatest: Bool
+    let accessibilityText: String
+    var id: String { period.label }
+}
+
+/// A titled list of stakes on a company whose screen has no 13F list.
+nonisolated struct ClubStakeGroup: Identifiable, Sendable {
+    let title: String
+    let stakes: [ClubStake]
+    var id: String { title }
+}
+
 /// A hand-kept stake with its primary source.
 nonisolated struct ClubStake: Identifiable, Sendable {
     let id: String
     let investeeName: String
     let kind: ClubStakeKind
     let symbol: String?
+    let logoSymbol: String?
     let localListing: String?
     let ownershipPct: Double?
     let ownershipBasis: String?
@@ -1117,6 +1317,7 @@ nonisolated extension ClubStake {
         let basis = dto.valueBasis.map { ClubValueBasis(wire: $0) }
         self.init(id: "s\(index)-\(name)-\(kind.rawValue)", investeeName: name, kind: kind,
                   symbol: ClubSanitize.symbol(dto.symbol),
+                  logoSymbol: ClubSanitize.logoSymbol(dto.logoSymbol),
                   localListing: ClubSanitize.text(dto.localListing),
                   ownershipPct: dto.ownershipPct, ownershipBasis: ClubSanitize.text(dto.ownershipBasis),
                   disclosedValue: dto.disclosedValue,
@@ -1187,6 +1388,61 @@ nonisolated extension ClubStake {
         }
     }
 
+    var monogram: String { ClubSanitize.monogram(investeeName) }
+
+    /// What the stake IS, in two or three words. Always on the row, so a warrant or a promise
+    /// can never read as shares held.
+    var kindText: String {
+        switch kind {
+        case .privateCompany: return "Private"
+        case .nonUSListed: return localListing.map { "Listed in \($0)" } ?? "Listed outside the U.S."
+        case .usListedOff13F: return "U.S.-listed"
+        case .commitment: return "Commitment, not a holding"
+        case .on13FNote: return "Filing note"
+        case .unknown: return "Stake"
+        }
+    }
+
+    /// "$47.9B" / "25%" — the row's right-hand figure. The amount wins; a percent disclosed
+    /// beside it goes on the row's second line (`extraFigureText`).
+    var figureMain: String? { amountText ?? percentText }
+
+    /// What that figure is: "value on books", "promised, up to", "of voting rights".
+    var figureBasis: String? {
+        if amountText != nil { return valueBasis?.rowLabel }
+        guard percentText != nil else { return nil }
+        return ownershipBasis ?? (kind == .commitment ? nil : "ownership")
+    }
+
+    /// "25% approximate, as-converted" when an amount already holds the right-hand side.
+    var extraFigureText: String? {
+        guard amountText != nil, let pct = percentText else { return nil }
+        return ownershipBasis.map { "\(pct) \($0)" } ?? pct
+    }
+
+    /// "Private · 25% as-converted" under the name.
+    var rowKindLine: String { [kindText, extraFigureText].compactMap { $0 }.joined(separator: " · ") }
+
+    var percentText: String? { TrillionClubFormat.ownership(ownershipPct) }
+
+    /// nil without a known basis: a bare amount would read as a market price.
+    private var amountText: String? {
+        guard let value = disclosedValue, value > 0, valueBasis?.rowLabel != nil else { return nil }
+        return TrillionClubFormat.dollars(value)
+    }
+
+    var hasFigure: Bool { figureMain != nil }
+
+    /// "Microsoft 10-K (FY2026), Jun 30, 2026" — the row's source line.
+    var sourceLine: String {
+        // Many titles already end in the date ("NVIDIA 10-Q (quarter ended Jul 26, 2026)").
+        sourceTitle.contains(asOf.long) ? sourceTitle : "\(sourceTitle), \(asOf.long)"
+    }
+
+    var accessibilityText: String {
+        [investeeName, rowFigureText, sourceText, staleText].compactMap { $0 }.joined(separator: ". ")
+    }
+
     /// "per Microsoft 10-K (FY2026), Jun 30, 2026".
     var sourceText: String { "per \(sourceTitle), \(asOf.long)" }
 
@@ -1235,6 +1491,7 @@ nonisolated struct TrillionClubCompany: Identifiable, Sendable {
     /// listing with a known exchange suffix). nil → a letter tile, never a guessed
     /// pseudo-ticker (which could pull a DIFFERENT listed company's logo).
     let logoSymbol: String?
+    let imageURL: URL?
     let detailSymbol: String?
     let marketCap: Double?
     let marketCapAsOf: ClubDate?
@@ -1291,6 +1548,7 @@ nonisolated extension TrillionClubCompany {
         self.init(
             slug: slug, name: name, kind: kind,
             logoSymbol: ClubSanitize.logoSymbol(dto.logoSymbol),
+            imageURL: ClubSanitize.httpsURL(dto.imageUrl),
             detailSymbol: ClubSanitize.symbol(dto.detailSymbol),
             marketCap: dto.marketCap.flatMap { $0.isFinite && $0 > 0 ? $0 : nil },
             marketCapAsOf: ClubDate(iso: dto.marketCapAsOf),
@@ -1322,8 +1580,7 @@ nonisolated extension TrillionClubCompany {
     /// The letter tile when there is no logo: the name's first LETTER, never a digit or a
     /// symbol ("3M" → "M"), so a tile can never read as a number.
     var monogram: String {
-        if let letter = name.first(where: \.isLetter) { return String(letter).uppercased() }
-        return String(name.prefix(1)).uppercased()
+        ClubSanitize.monogram(name)
     }
 
     /// A 13F filing row was read for this card. A 13F filer can be served before its first
@@ -1568,12 +1825,26 @@ nonisolated extension TrillionClubDetail {
         let holdings = (dto.holdings ?? []).enumerated().compactMap {
             ClubPosition(holding: $0.element, index: $0.offset)
         }
+        let otherMembers = ClubMemberBrief.list(dto.otherMembers)
+        let memberNames = Dictionary(otherMembers.map { ($0.slug, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let changes: [ClubPosition] = compared
+            ? (dto.changes ?? []).enumerated().compactMap { ClubPosition(change: $0.element, index: $0.offset) }
+            : []
+        // A holding takes its share counts from its change row, then both take everyday names.
+        // The change row has no club tag of its own, so it borrows the name of the holding it
+        // describes ("SpaceX" on both, not the filing's legal name on one).
+        let shown: [ClubPosition] = holdings.map { holding in
+            let row = compared ? holding.withChange(from: changes) : holding.withoutChange()
+            return row.renamed(members: memberNames)
+        }
+        let named: [ClubPosition] = changes.map { change in
+            let index = holdings.firstIndex { $0.isSameHolding(as: change) }
+            return index.map { change.named(shown[$0].name) } ?? change.renamed(members: memberNames)
+        }
         self.init(
             company: company,
-            holdings: compared ? holdings : holdings.map { $0.withoutChange() },
-            changes: compared
-                ? (dto.changes ?? []).enumerated().compactMap { ClubPosition(change: $0.element, index: $0.offset) }
-                : [],
+            holdings: shown,
+            changes: named,
             stakes: (dto.stakes ?? []).enumerated().compactMap {
                 ClubStake(dto: $0.element, index: $0.offset)
             },
@@ -1583,15 +1854,15 @@ nonisolated extension TrillionClubDetail {
             tierRequired: ClubSanitize.text(dto.tierRequired),
             lockedHoldingsCount: min(max(dto.lockedHoldingsCount ?? 0, 0), 100_000),
             lockedHistoryCount: dto.lockedHistoryCount.map { min(max($0, 0), 100_000) },
-            otherMembers: ClubMemberBrief.list(dto.otherMembers)
+            otherMembers: otherMembers
         )
     }
 
-    /// The three 13F segments (Holdings / Other stakes / History) — only for a 13F filer
-    /// with a filing on file. Without one, every segment would describe a filing
-    /// that does not exist ("No U.S.-listed holdings on this filing."); the screen lists the
-    /// disclosed stakes instead.
-    var showsThirteenFSegments: Bool { company.kind == .thirteenF && company.hasFilingOnFile }
+    /// The 13F half of the screen (what changed, the value chart, the holdings list) — only for
+    /// a 13F filer with a filing on file. Without one, each would describe a filing that does
+    /// not exist ("No U.S.-listed holdings on this filing."); the screen groups the disclosed
+    /// stakes instead.
+    var showsThirteenF: Bool { company.kind == .thirteenF && company.hasFilingOnFile }
 
     /// The History paywall — only when there is something behind it. A Free caller of a
     /// filer with no earlier quarter would otherwise be sold content that does not exist.
@@ -1612,7 +1883,7 @@ nonisolated extension TrillionClubDetail {
     /// Notes attached to 13F rows (a deal, a 13G figure) — shown under Holdings.
     var holdingNotes: [ClubStake] { stakes.filter { $0.kind == .on13FNote } }
 
-    /// Everything else — the "Other stakes" segment (the card's `otherStakeCount`).
+    /// Everything else — "Private and other stakes" (the card's `otherStakeCount`).
     var otherStakes: [ClubStake] { stakes.filter { $0.kind != .on13FNote } }
 
     /// "No longer reported: Arm Holdings, Snowflake" — the holdings that left this filing,
@@ -1625,30 +1896,175 @@ nonisolated extension TrillionClubDetail {
         return "No longer reported: " + names.joined(separator: ", ")
     }
 
-    /// One line per change the Holdings list does NOT already show as a pill, then the
-    /// holdings that left: "Newly reported: Arm Holdings", "Increased shares: Coherent",
-    /// "No longer reported: Snowflake". A Free caller receives only the top 3 holdings but
-    /// EVERY changed row (the server's "the latest changes are free"), so for Free this is
-    /// where the rest of the quarter's changes are named; for Pro every changed holding is
-    /// already a pill and only the "no longer reported" line appears. Empty after a gap or a
-    /// first filing, when the model empties `changes`.
-    var unlistedChangeLines: [String] {
-        // Already drawn when a holdings row has the same name OR the same symbol — the two
-        // lists come from the same 13F rows, and a change row may lack a symbol its holding has
-        // (or the reverse); either match means it already shows as a pill.
-        let drawnNames = Set(holdings.map(\.name))
-        let drawnSymbols = Set(holdings.compactMap(\.symbol))
-        func isDrawn(_ p: ClubPosition) -> Bool {
-            drawnNames.contains(p.name) || p.symbol.map { drawnSymbols.contains($0) } == true
+    // MARK: Hero
+
+    /// "8 stocks · 12 other stakes", "9 disclosed stakes" — what the screen lists, withheld
+    /// holdings included. nil when there is nothing to count.
+    var heroCountsLine: String? {
+        func count(_ n: Int, _ one: String, _ many: String) -> String? {
+            n > 0 ? "\(TrillionClubFormat.grouped(n)) \(n == 1 ? one : many)" : nil
         }
-        let kinds: [ClubChangeKind] = [.newlyReported, .increased, .decreased, .corporateAction]
-        var lines: [String] = kinds.compactMap { kind in
-            let names = changes.filter { $0.change == kind && !isDrawn($0) }.map(\.name)
-            guard !names.isEmpty, let label = kind.pillLabel else { return nil }
-            return "\(label): " + names.joined(separator: ", ")
+        guard showsThirteenF else { return count(stakes.count, "disclosed stake", "disclosed stakes") }
+        let parts = [count(holdingsTotal, "stock", "stocks"),
+                     count(otherStakes.count, "other stake", "other stakes")].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    var holdingsTotal: Int { holdings.count + lockedHoldingsCount }
+
+    /// "All 8 holdings".
+    var holdingsTitle: String {
+        holdingsTotal > 1 ? "All \(TrillionClubFormat.grouped(holdingsTotal)) holdings" : "Holdings"
+    }
+
+    // MARK: What changed
+
+    /// The card under the hero, or nil when there is no filing (or nothing true to say).
+    ///
+    /// Free and Pro read the same card: the server sends every changed row to both. Only the
+    /// "down from $63.4B" half needs an earlier quarter, which is Pro, and simply drops out.
+    var whatChanged: ClubWhatChanged? {
+        guard showsThirteenF else { return nil }
+        let valued = valueSentence
+        let headline: String
+        if company.positionCount == 0, let none = company.holdingsStatLine {
+            headline = none + "."
+        } else if let sentence = changeSentence {
+            headline = sentence
+        } else if let valued {
+            return ClubWhatChanged(filedText: filedText, headline: valued, body: nil, chips: [],
+                                   goneText: nil, footnote: nil)
+        } else {
+            return nil
         }
-        if let gone = noLongerReportedText { lines.append(gone) }
-        return lines
+        let chips = changeChips
+        let hasPercent = chips.contains { $0.text.hasSuffix("%") }
+        return ClubWhatChanged(
+            filedText: filedText, headline: headline, body: valued, chips: chips, goneText: noLongerReportedText,
+            footnote: hasPercent ? "Change in number of shares\(sincePrevious)." : nil)
+    }
+
+    private var filedText: String? {
+        company.filedOn.map { "Filed \($0.short(relativeTo: company.periodEnd))" }
+    }
+
+    /// " since Jun 30", or "" when the server named no earlier quarter.
+    private var sincePrevious: String {
+        company.prevPeriod?.endDate.map { " since \($0.short(relativeTo: company.periodEnd))" } ?? ""
+    }
+
+    /// "NVIDIA cut its shares in 3 companies and added to 1." Share counts only, and only after
+    /// a real quarter-on-quarter comparison; a gap or a first filing says that instead.
+    private var changeSentence: String? {
+        guard company.comparison == .quarter else { return company.changeLine }
+        guard let counts = company.changeCounts else { return nil }
+        func companies(_ n: Int) -> String { n == 1 ? "1 company" : "\(TrillionClubFormat.grouped(n)) companies" }
+        func holdings(_ n: Int) -> String { n == 1 ? "1 holding" : "\(TrillionClubFormat.grouped(n)) holdings" }
+        var clauses: [String] = []
+        if counts.decreased > 0 { clauses.append("cut its shares in \(companies(counts.decreased))") }
+        if counts.increased > 0 {
+            clauses.append(counts.decreased > 0 ? "added to \(TrillionClubFormat.grouped(counts.increased))"
+                           : "added shares in \(companies(counts.increased))")
+        }
+        if counts.newlyReported > 0 {
+            clauses.append(counts.newlyReported == 1 ? "reported 1 new holding"
+                           : "reported \(TrillionClubFormat.grouped(counts.newlyReported)) new holdings")
+        }
+        if counts.noLongerReported > 0 { clauses.append("no longer lists \(holdings(counts.noLongerReported))") }
+        if clauses.isEmpty {
+            return counts.corporateAction > 0
+                ? "\(holdings(counts.corporateAction)) changed through a split, merger or similar event."
+                : "No share-count changes\(sincePrevious)."
+        }
+        let last = clauses.removeLast()
+        let sentence = clauses.isEmpty ? last : clauses.joined(separator: ", ") + " and " + last
+        return "\(company.name) \(sentence)."
+    }
+
+    /// "Its U.S.-listed stocks were valued at $48.3B on Sep 30, down from $63.4B on Jun 30."
+    private var valueSentence: String? {
+        guard company.positionCount != 0, let total = company.totalValue, total > 0,
+              let now = TrillionClubFormat.dollars(total), let end = company.periodEnd else { return nil }
+        let base = "Its U.S.-listed stocks were valued at \(now) on \(end.short(relativeTo: company.filedOn))"
+        guard let prev = company.prevPeriod, company.comparison == .quarter,
+              let point = history.first(where: { $0.period == prev }), let before = point.totalValue, before > 0,
+              let then = TrillionClubFormat.dollars(before),
+              let day = (point.periodEnd ?? prev.endDate)?.short(relativeTo: end) else { return base + "." }
+        guard then != now else { return "\(base), about the same as on \(day)." }
+        return "\(base), \(total > before ? "up" : "down") from \(then) on \(day)."
+    }
+
+    /// One chip per changed holding that is still held. The ones that left the filing have no
+    /// row and no percent, so they are one line of names (`noLongerReportedText`).
+    private var changeChips: [ClubChangeChip] {
+        changes.compactMap { row in
+            guard let tag = row.shareChangeTag else { return nil }
+            let name = row.symbol ?? row.name
+            let what: String
+            switch tag.direction {
+            case .up, .down:
+                what = TrillionClubFormat.shareChangePercent(from: row.prevShares, to: row.shares)
+                    ?? tag.text.lowercased()
+            case .new: what = "new"
+            case .other: what = "split or merger"
+            case .unchanged: return nil
+            }
+            return ClubChangeChip(id: row.id, text: "\(name) \(what)", direction: tag.direction,
+                                  accessibilityText: row.accessibilityText)
+        }
+    }
+
+    // MARK: Value of its stock holdings
+
+    static let valuePointLimit = 5
+
+    /// The last five quarter-end totals, oldest first, this filing last. Empty with fewer than
+    /// two: one bar compares with nothing.
+    var valuePoints: [ClubValuePoint] {
+        guard showsThirteenF, let current = company.period else { return [] }
+        var totals: [(ClubPeriod, Double)] = history.compactMap { point in
+            guard let total = point.totalValue, point.period != current else { return nil }
+            return (point.period, total)
+        }
+        if let total = company.totalValue { totals.append((current, total)) }
+        totals.sort { ($0.0.year, $0.0.quarter) < ($1.0.year, $1.0.quarter) }
+        totals = totals.suffix(Self.valuePointLimit)
+        let top = totals.map(\.1).max() ?? 0
+        guard totals.count >= 2, top > 0 else { return [] }
+        return totals.compactMap { period, total in
+            guard let text = TrillionClubFormat.dollars(total), let end = period.endDate else { return nil }
+            return ClubValuePoint(period: period, label: end.monthLabel, valueText: text,
+                                  fraction: min(max(total / top, 0), 1), isLatest: period == current,
+                                  accessibilityText: "\(text) on \(end.spoken)")
+        }
+    }
+
+    // MARK: Stakes on a company with no 13F list
+
+    /// The stake with the largest amount its source discloses, when that is a real comparison:
+    /// at least two owned stakes with an amount, and the largest is a named company.
+    var largestDisclosedStake: ClubStake? {
+        guard !showsThirteenF else { return nil }
+        let sized = stakes.filter { $0.kind != .commitment && $0.valueBasis != .committedUpTo
+            && $0.valueBasis != nil && ($0.disclosedValue ?? 0) > 0 }
+        guard sized.count >= 2,
+              let largest = sized.max(by: { ($0.disclosedValue ?? 0) < ($1.disclosedValue ?? 0) }),
+              !largest.investeeName.lowercased().contains("not named") else { return nil }
+        return largest
+    }
+
+    /// Every other stake, grouped by what is known about it. Empty groups are left out.
+    var stakeGroups: [ClubStakeGroup] {
+        let lead = largestDisclosedStake?.id
+        let rest = stakes.filter { $0.id != lead }
+        let owned = rest.filter { $0.kind != .commitment && $0.hasFigure }
+        let promised = rest.filter { $0.kind == .commitment }
+        let unsized = rest.filter { $0.kind != .commitment && !$0.hasFigure }
+        return [
+            ClubStakeGroup(title: lead == nil ? "Stakes it owns" : "Other stakes it owns", stakes: owned),
+            ClubStakeGroup(title: "Promised or optional", stakes: promised),
+            ClubStakeGroup(title: "Size not disclosed", stakes: unsized),
+        ].filter { !$0.stakes.isEmpty }
     }
 
     /// "+5 more holdings" — nil when nothing is withheld.

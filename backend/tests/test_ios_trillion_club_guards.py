@@ -13,8 +13,9 @@ What is pinned, and why:
      layout — banned app-wide), no `GeometryReader`, and no endless loop.
   2. Chips are LABELS, never Buttons — a chip that looks tappable and ignores taps is a dead
      control — and each carries a full-sentence VoiceOver label.
-  3. No gain/loss colour anywhere in the card, row, chip, section or detail: none of these
-     facts is good or bad news, and a green "Increased" reads as a buy signal.
+  3. Gain/loss colour appears in ONE place, `ClubHoldingRow.ink`: green = more shares, red =
+     fewer (owner, 2026-12-18, reversing the 2026-09 "always grey" rule). "Newly reported"
+     stays blue, and the chip's words always say it is about shares.
   4. The detail reloads on `appState.entitlementGeneration` (a purchase unlocks in place), and
      every cover it and Home present injects BOTH `AppState` spellings and is cleared by
      Home's `.onPresentationReset`.
@@ -25,9 +26,11 @@ What is pinned, and why:
   7. The 2026-09-24 hardening fixes, each pinned where it was made: the info sheet's member
      list carries its own meaning, the section presents nothing itself, the whole card is the
      tap target, card text wraps, the Club member chip sits under the name, sentences stay out
-     of `FlowLayout`, the segment chips clear 4.5:1 composed, the sheet's titles are headings,
+     of `FlowLayout`, the sheet's titles are headings,
      the 13F facts, the source-neutral / profile-honest explainers, the Commitment sentence,
      and the detail's no-filing / gap / history-lock rules.
+  8. The 2026-12-18 redesign: every holding row draws a logo and opens its stock page, a stake
+     row opens something, locked rows are placeholders, no Button sits inside a Button.
 """
 
 from __future__ import annotations
@@ -49,6 +52,10 @@ SECTION = IOS / "Views/Organisms/TrillionClubSection.swift"
 CARD = IOS / "Views/Molecules/TrillionClubCard.swift"
 CHIP = IOS / "Views/Molecules/ClubStakeChip.swift"
 ROW = IOS / "Views/Molecules/ClubHoldingRow.swift"
+LOGO_TILE = IOS / "Views/Molecules/ClubLogoTile.swift"
+STAKE_ROW = IOS / "Views/Molecules/ClubStakeRow.swift"
+CHANGED = IOS / "Views/Molecules/ClubWhatChangedCard.swift"
+VALUE_CARD = IOS / "Views/Molecules/ClubValueHistoryCard.swift"
 INFO = IOS / "Views/Molecules/TrillionClubInfoSheet.swift"
 DETAIL = IOS / "Views/Screens/TrillionClubDetailView.swift"
 DETAIL_VM = IOS / "ViewModels/TrillionClubDetailViewModel.swift"
@@ -58,8 +65,8 @@ ENDPOINT = IOS / "Core/Services/APIEndpoint.swift"
 APP_ERROR = IOS / "Core/Utilities/AppError.swift"
 SUBSCRIPTION = IOS / "Models/SubscriptionModels.swift"
 
-NEW_FILES = [MODELS, SECTION, CARD, CHIP, ROW, INFO, DETAIL, DETAIL_VM]
-VIEW_FILES = [SECTION, CARD, CHIP, ROW, INFO, DETAIL]
+VIEW_FILES = [SECTION, CARD, CHIP, ROW, LOGO_TILE, STAKE_ROW, CHANGED, VALUE_CARD, INFO, DETAIL]
+NEW_FILES = [MODELS, *VIEW_FILES, DETAIL_VM]
 
 
 def _src(path: Path) -> str:
@@ -244,14 +251,28 @@ _DIRECTIONAL = re.compile(
     r"AppColors\.(?:gain|loss|bullish|bearish)\w*|\bColor\.(?:green|red)\b|\(\s*\.(?:green|red)\s*\)")
 
 
+_INK = "static func ink(_ direction: ClubShareChangeTag.Direction) -> Color"
+
+
 def colour_violations(src: str) -> List[str]:
-    return _DIRECTIONAL.findall(_code(src))
+    """Directional colours outside `ClubHoldingRow.ink`, and a wrong mapping inside it."""
+    code = _code(src)
+    out: List[str] = []
+    if _INK in code:
+        ink = _closure_after(code, _INK)
+        code = code.replace(ink, "")
+        for case, token in ((".up", "gain"), (".down", "loss"), (".new", "primaryBlue"),
+                            (".other, .unchanged", "textSecondary")):
+            if not re.search(rf"case {re.escape(case)}: return AppColors\.{token}\b", ink):
+                out.append(f"{case} is not inked with {token}")
+    return out + _DIRECTIONAL.findall(code)
 
 
 @pytest.mark.parametrize("path", VIEW_FILES, ids=lambda p: p.name)
-def test_no_directional_colour(path):
+def test_directional_colour_only_means_shares(path):
     src = _src(path)
     assert "AppColors." in _code(src), f"anti-vacuity: {path.name} stripped to nothing"
+    assert (_INK in _code(src)) is (path == ROW)
     assert colour_violations(src) == [], f"{path.name} inks with a gain/loss colour"
 
 
@@ -259,10 +280,22 @@ def test_no_directional_colour(path):
                                    "AppColors.bearish", "Color.green", "AppColors.gainFill"])
 def test_colour_guard_fires(token):
     src = _src(ROW)
-    anchor = "let ink = change == .newlyReported ? AppColors.primaryBlue : AppColors.textSecondary"
-    assert anchor in src
-    mutated = src.replace(anchor, f"let ink = change == .newlyReported ? {token} : AppColors.textSecondary")
-    assert colour_violations(mutated) != []
+    # "Newly reported" in green would read as a purchase; so would a green value line.
+    assert colour_violations(_replace_once(src, "case .new: return AppColors.primaryBlue",
+                                           f"case .new: return {token}")) != []
+    assert colour_violations(_replace_once(src, ".foregroundColor(AppColors.textPrimary)",
+                                           f".foregroundColor({token})")) != []
+
+
+def test_the_coloured_chip_always_says_shares():
+    """The colour means SHARES, so the words beside it must say so."""
+    code, strings = scan_swift(_src(MODELS))
+    tag = _closure_after(code, "var shareChangeTag: ClubShareChangeTag?")
+    for case, word in (("increased", "More shares"), ("decreased", "Fewer shares")):
+        arm = tag[tag.index(f"case .{case}:"):]
+        arm = arm[:arm.index("direction:")]
+        said = [strings[int(i)] for i in re.findall(r'__S(\d+)__', arm)]
+        assert word in said and any(t.endswith(" shares") for t in said), said
 
 
 def test_a_colour_named_in_a_comment_does_not_fire():
@@ -804,48 +837,28 @@ def test_tile_guard_fires():
         assert tile_violations(_replace_once(src, old, new)), old
 
 
-# ── 7.5 The compact row gives the NAME the room ────────────────────────────────────
+# ── 7.5 The holding row gives the NAME the room ────────────────────────────────────
 
 
-def compact_row_violations(row_src: str) -> List[str]:
-    body = _closure_after(_code(row_src), "private var compactRow: some View")
-    column = re.search(r"VStack\([^)]*\)\s*\{", body)
-    if not column:
-        return ["the name has no column of its own"]
-    col = body[column.end() - 1:match_brace(body, column.end()) + 1]
+def row_room_violations(row_src: str) -> List[str]:
+    body = _closure_after(_code(row_src), "private var row: some View")
     out = []
-    if "Text(position.name)" not in col or "ClubStakeChip(chip: .clubMember)" not in col:
-        out.append("the Club member chip is not on its own line under the name")
     if ".lineLimit(1)" in body:
         out.append("the name is capped at one line")
-    if re.search(r"ClubStakeChip\(chip: \.clubMember\)\s*\.fixedSize\(\)", body):
-        out.append("the chip is pinned to its full width beside the name")
+    if "if dynamicTypeSize.isAccessibilitySize { changeTag }" not in body \
+            or "if !dynamicTypeSize.isAccessibilitySize {" not in body:
+        out.append("at the largest text sizes the chip still sits beside the name")
     return out
 
 
-def test_compact_row_gives_the_name_room():
-    assert compact_row_violations(_src(ROW)) == []
+def test_holding_row_gives_the_name_room():
+    assert row_room_violations(_src(ROW)) == []
 
 
-_OLD_COMPACT = '''        HStack(spacing: AppSpacing.sm) {
-            Text(position.name)
-                .font(AppTypography.bodySmall)
-                .foregroundColor(AppColors.textPrimary)
-                .lineLimit(1)
-            if position.clubMemberSlug != nil {
-                ClubStakeChip(chip: .clubMember)
-                    .fixedSize()
-                    .layoutPriority(1)
-            }
-            Spacer(minLength: AppSpacing.xs)'''
-
-
-def test_compact_row_guard_fires():
+def test_row_room_guard_fires():
     src = _src(ROW)
-    start = src.index("        HStack(alignment: .firstTextBaseline, spacing: AppSpacing.sm) {")
-    end = src.index("            Spacer(minLength: AppSpacing.xs)", start) + len("            Spacer(minLength: AppSpacing.xs)")
-    reverted = src[:start] + _OLD_COMPACT + src[end:]
-    assert compact_row_violations(reverted)
+    assert row_room_violations(_replace_once(src, ".lineLimit(2)", ".lineLimit(1)"))
+    assert row_room_violations(_replace_once(src, "if dynamicTypeSize.isAccessibilitySize { changeTag }", ""))
 
 
 # ── 7.6 Sentences stay out of FlowLayout ───────────────────────────────────────────
@@ -860,7 +873,7 @@ def flow_violations(src: str) -> List[str]:
     out = []
     for m in re.finditer(r"FlowLayout\([^)]*\)\s*\{", code):
         block = code[m.end() - 1:match_brace(code, m.end()) + 1]
-        if re.search(r"\bText\(|smallText|\.listedSince|ForEach\(chips\)|ForEach\(sentences\)", block):
+        if re.search(r"\bText\(|\.listedSince|ForEach\(chips\)|ForEach\(sentences\)|goneText|footnote", block):
             out.append(f"a sentence can reach FlowLayout: {block[:80]!r}")
     return out
 
@@ -881,7 +894,7 @@ def chip_group_violations(chip_src: str, card_src: str, detail_src: str) -> List
     return out
 
 
-@pytest.mark.parametrize("path,has_flow", [(ROW, True), (DETAIL, True), (CHIP, True), (INFO, True),
+@pytest.mark.parametrize("path,has_flow", [(ROW, False), (DETAIL, False), (CHANGED, True), (CHIP, True), (INFO, True),
                                            (CARD, False)], ids=lambda p: getattr(p, "name", str(p)))
 def test_no_sentence_inside_a_flow_layout(path, has_flow):
     """The card lays its chips out only through `ClubChipGroup` (no FlowLayout of its own)."""
@@ -895,27 +908,22 @@ def test_no_screen_draws_stake_chips():
 
 
 def test_flow_guards_fire():
-    row = _src(ROW)
-    moved = _replace_once(row, "                        if position.clubMemberSlug != nil {\n"
-                               "                            ClubStakeChip(chip: .clubMember)\n"
-                               "                        }\n",
-                          "                        if position.clubMemberSlug != nil {\n"
-                          "                            ClubStakeChip(chip: .clubMember)\n"
-                          "                        }\n"
-                          "                        if let small = position.smallText { Text(small) }\n")
-    assert flow_violations(moved)
+    changed = _replace_once(_src(CHANGED), "                    ForEach(visibleChips) { chip in\n",
+                            "                    Text(summary.headline)\n                    ForEach(visibleChips) { chip in\n")
+    assert flow_violations(changed)
     card = _replace_once(_src(CARD), "Text(company.cardLine)",
                          "FlowLayout(spacing: AppSpacing.xs) { ForEach(chips) { ClubStakeChip(chip: $0) } }")
     assert flow_violations(card) and chip_group_violations(_src(CHIP), card, _src(DETAIL))
     chip = _replace_once(_src(CHIP), "ForEach(words) {", "ForEach(chips) {")
     assert flow_violations(chip) and chip_group_violations(chip, _src(CARD), _src(DETAIL))
-    detail = _replace_once(_src(DETAIL), "            Text(stake.rowFigureText)\n",
-                           "            ClubChipGroup(chips: stake.chips(onThirteenFCard: true), source: stake.sourceTitle)\n"
-                           "            Text(stake.rowFigureText)\n")
+    detail = _replace_once(_src(DETAIL), "        ClubStakeRow(\n",
+                           "        ClubChipGroup(chips: stake.chips(onThirteenFCard: true), source: stake.sourceTitle)\n"
+                           "        ClubStakeRow(\n")
     assert chip_group_violations(_src(CHIP), _src(CARD), detail)
 
 
-# ── 7.7 Segment chips clear 4.5:1, COMPOSED (ink on a tint of itself over the page) ───
+# ── 7.7 Text on the photo header clears 4.5:1 over ANY photo ───────────────────────
+# The photo is remote and may be white, so the contrast must come from the scrim alone.
 
 
 def _token_hex(theme_src: str, name: str) -> Tuple[str, str]:
@@ -940,45 +948,31 @@ def _contrast(a, b) -> float:
     return (la + 0.05) / (lb + 0.05)
 
 
-def segment_contrast(detail_src: str, theme_src: str, chip_src: str) -> List[Tuple[str, float]]:
-    """(appearance, ratio) of the RESTING segment label — what the eye actually sees: `accent`
-    ink on the chip's resting fill, which is either a TINT of the accent (`accent.opacity(n)`,
-    blended over the page) or, since 2026-10-09, an opaque palette token."""
-    picker = _closure_after(type_body(_code(detail_src), "TrillionClubDetailView"), "private var segmentPicker: some View")
-    token = re.search(r"accent:\s*AppColors\.(\w+)", picker)
-    assert token, "segmentPicker passes no accent token"
-    chip = _code(chip_src)
-    tinted = re.search(r"accent\.opacity\(([\d.]+)\)", chip)
-    opaque = re.search(r"isSelected\s*\?\s*accentFill\s*:\s*AppColors\.(\w+)", chip)
-    assert tinted or opaque, "AccentFilterChip's resting fill is neither an accent tint nor a palette token"
-    ink, page = _token_hex(theme_src, token.group(1)), _token_hex(theme_src, "background")
-    out = []
-    for i, mode in enumerate(("light", "dark")):
-        fg = _rgb(ink[i])
-        if tinted:
-            opacity = float(tinted.group(1))
-            bg = tuple(opacity * f + (1 - opacity) * b for f, b in zip(fg, _rgb(page[i])))
-        else:
-            bg = _rgb(_token_hex(theme_src, opaque.group(1))[i])
-        out.append((mode, round(_contrast(fg, bg), 2)))
-    return out
+def hero_contrast(detail_src: str, theme_src: str) -> Tuple[float, float]:
+    """(title ink over the scrim's bottom half, button glyph over its disc), on a WHITE photo.
+    The title block is bottom-aligned in a 300pt header, so its top sits at the middle stop or
+    lower at ordinary text sizes; the middle stop must clear large text (3:1) by itself."""
+    detail = type_body(_code(detail_src), "TrillionClubDetailView")
+    hero = _closure_after(detail, "private func hero(_ detail: TrillionClubDetail) -> some View")
+    stops = [float(x) for x in re.findall(r"\.black\.opacity\(([\d.]+)\)", hero)]
+    assert len(stops) == 3 and stops == sorted(stops), f"the scrim drifted: {stops}"
+    white = (1.0, 1.0, 1.0)
+    over = lambda alpha: _contrast(white, (1 - alpha,) * 3)  # noqa: E731
+    icon = _closure_after(detail, "private func floatingIcon(_ name: String) -> some View")
+    assert "AppColors.mediaScrim" in icon and "AppColors.textOnAccent" in icon
+    disc = float(re.search(r"static let mediaScrim = Color\(lightHex: \"000000\", lightAlpha: ([\d.]+)",
+                           theme_src).group(1))
+    return over(stops[2]), over(disc)
 
 
-def test_segment_chips_clear_text_contrast_in_both_appearances():
-    ratios = segment_contrast(_src(DETAIL), _src(THEME), _src(FILTER_CHIP))
-    assert all(r >= 4.5 for _, r in ratios), ratios
+def test_hero_text_is_legible_over_a_white_photo():
+    title, button = hero_contrast(_src(DETAIL), _src(THEME))
+    assert title >= 7 and button >= 4.5, (title, button)
 
 
-def test_segment_contrast_guard_fires():
-    """primaryBlue on its own 15% tint is 3.87:1 on the light page — the shipped defect. The
-    chip's resting fill is opaque now, so the mutation has to put the tint back as well."""
-    blue = _replace_once(_src(DETAIL), "accent: AppColors.textSecondary,", "accent: AppColors.primaryBlue,")
-    tinted_chip = _replace_once(_src(FILTER_CHIP), "isSelected ? accentFill : AppColors.cardBackgroundLight",
-                                "isSelected ? accentFill : accent.opacity(0.15)")
-    ratios = dict(segment_contrast(blue, _src(THEME), tinted_chip))
-    assert ratios["light"] < 4.5, ratios
-    # ...and the opaque resting fill is exactly what made primaryBlue safe there.
-    assert all(r >= 4.5 for r in dict(segment_contrast(blue, _src(THEME), _src(FILTER_CHIP))).values())
+def test_hero_contrast_guard_fires():
+    weak = _replace_once(_src(DETAIL), ".black.opacity(0.78)", ".black.opacity(0.45)")
+    assert hero_contrast(weak, _src(THEME))[0] < 4.5
 
 
 # ── 7.8 Section titles are VoiceOver headings ─────────────────────────────────────
@@ -997,9 +991,13 @@ def heading_violations(info_src: str, detail_src: str) -> List[str]:
     for decl in ("private var introCard: some View", "private var legend: some View"):
         if ".accessibilityAddTraits(.isHeader)" not in _chain_after(_closure_after(sheet, decl), "Text("):
             out.append(f"{decl}: its title is not a heading")
-    stakes = _closure_after(type_body(_code(detail_src), "TrillionClubDetailView"), "private func stakesSection(")
-    if ".accessibilityAddTraits(.isHeader)" not in _chain_after(stakes, "Text(title)"):
-        out.append("the detail's stakes-section title is not a heading")
+    detail = type_body(_code(detail_src), "TrillionClubDetailView")
+    if ".accessibilityAddTraits(.isHeader)" not in _chain_after(
+            _closure_after(detail, "private func sectionTitle("), "Text(title)"):
+        out.append("the detail's section titles are not headings")
+    for decl in ("private func holdingsSection(", "private func stakesSection("):
+        if "sectionTitle(" not in _closure_after(detail, decl):
+            out.append(f"{decl} draws its own title")
     return out
 
 
@@ -1097,25 +1095,23 @@ def rendering_rule_violations(detail_src: str, card_src: str, models_src: str) -
     out = []
     code, strings = scan_swift(detail_src)
     detail = type_body(code, "TrillionClubDetailView")
-    content = _closure_after(detail, "private var content: some View")
-    if "if detail.showsThirteenFSegments {" not in content:
-        out.append("the 13F segments are not gated on a filing being on file")
-    history = _closure_after(detail, "private func historySection(")
-    if "if detail.showsHistoryLock {" not in history or re.search(r"if\s+detail\.isLocked\b", history):
-        out.append("the History lock shows with nothing behind it")
+    content = _closure_after(detail, "private func sections(")
+    if "if detail.showsThirteenF {" not in content:
+        out.append("the 13F half is not gated on a filing being on file")
+    filer = _closure_after(detail, "private func thirteenF(")
+    if "if detail.showsHistoryLock || !detail.valuePoints.isEmpty {" not in filer \
+            or "isLocked: detail.showsHistoryLock" not in filer or re.search(r"detail\.isLocked\b", filer):
+        out.append("the value card's lock shows with nothing behind it")
     # Change state reaches the screen only through the model, which empties `changes` after a
-    # gap or a first filing: the holdings' pills and `unlistedChangeLines`.
-    holdings = _closure_after(detail, "private func holdingsSection(")
-    # A Free caller gets the top 3 holdings but EVERY changed row: the rest must be named.
-    if "ForEach(detail.unlistedChangeLines" not in holdings:
-        out.append("the changes the list does not show (Free: outside the top 3) are not the model's lines")
+    # gap or a first filing: the rows' chips and `whatChanged` (every changed row, both plans).
+    if "if let summary = detail.whatChanged {" not in filer or "ClubWhatChangedCard(summary: summary)" not in filer:
+        out.append("the What changed card is not the model's")
     if re.search(r"\bdetail\.changes\b", detail):
         out.append("the detail reads change rows itself instead of through the model's rules")
-    # The one filing line the owner kept (2026-09-24): the quarter-end date, which is what says
-    # the list is a weeks-old snapshot. It must come from the model's rule (13F filer, filing on file).
+    holdings = _closure_after(detail, "private func holdingsSection(")
+    # The quarter-end date says the list is a weeks-old snapshot (owner, 2026-09-24).
     if "if let asOf = detail.company.holdingsAsOfLine {" not in holdings:
-        out.append("the Holdings tab lost its 'Holdings as of <date>' line")
-    # The owner removed the rest of the filing footnote (stat, dates, "vs Q1" line) on 2026-09-24.
+        out.append("the holdings list lost its 'Holdings as of <date>' line")
     if re.search(r"\b(?:holdingsStatLine|filingDatesLine|changeLine|nextDueLine)\b|\bfilingFootnote\b", detail):
         out.append("the detail draws the filing's stat / dates / comparison lines again")
     if any("No share-count changes" in s for s in strings):
@@ -1125,14 +1121,16 @@ def rendering_rule_violations(detail_src: str, card_src: str, models_src: str) -
     # which the scanner lifts out of `code` — so the lifted strings are searched too.
     if re.search(r"stakes\.count\s*-", card) or any(re.search(r"stakes\.count\s*-", t) for t in card_strings):
         out.append("the card counts stakes itself")
-    for name, src in (("card", card), ("detail", code)):
-        if "Text(company.monogram)" not in src or "name.prefix(" in src:
-            out.append(f"the {name}'s letter tile is not the name's first letter")
-        # A local listing ("2222.SR") reaches the logo CDN now, so the atom's placeholder must be
-        # the MONOGRAM — its own default, the symbol's first character, is a digit there.
-        if not re.search(r"CompanyLogoView\(ticker:\s*symbol,[^)]*fallbackText:\s*company\.monogram\)", src):
-            out.append(f"the {name}'s logo placeholder is not the monogram")
-    if "logoSymbol: ClubSanitize.logoSymbol(dto.logoSymbol)" not in _code(models_src):
+    if "Text(company.monogram)" not in card or "name.prefix(" in card + code:
+        out.append("a letter tile is not the name's first letter")
+    # A local listing ("2222.SR") reaches the logo CDN now, so the atom's placeholder must be
+    # the MONOGRAM — its own default, the symbol's first character, is a digit there.
+    if not re.search(r"CompanyLogoView\(ticker:\s*symbol,[^)]*fallbackText:\s*company\.monogram\)", card):
+        out.append("the card's logo placeholder is not the monogram")
+    if "ClubLogoTile(symbol: company.logoSymbol, monogram: company.monogram" not in detail:
+        out.append("the header does not draw the company's logo through ClubLogoTile")
+    # Twice: a company's own logo and a stake's.
+    if _code(models_src).count("logoSymbol: ClubSanitize.logoSymbol(dto.logoSymbol)") != 2:
         out.append("the logo symbol skips the logo sanitiser (a guessed symbol can fetch another logo)")
     return out
 
@@ -1143,65 +1141,142 @@ def test_views_render_through_the_models_rules():
 
 def test_rendering_rule_guard_fires():
     detail, card, models = _src(DETAIL), _src(CARD), _src(MODELS)
-    for old, new in [("if detail.showsThirteenFSegments {", "if detail.company.kind == .thirteenF {"),
-                     ("if detail.showsHistoryLock {", "if detail.isLocked {"),
+    for old, new in [("if detail.showsThirteenF {", "if detail.company.kind == .thirteenF {"),
+                     ("if detail.showsHistoryLock || !detail.valuePoints.isEmpty {",
+                      "if detail.isLocked || !detail.valuePoints.isEmpty {"),
                      ("if let asOf = detail.company.holdingsAsOfLine {", "if let asOf = Optional<String>.none {"),
-                     ("ForEach(detail.unlistedChangeLines, id: \\.self) { line in",
-                      "ForEach(detail.changes.map(\\.name), id: \\.self) { line in"),
-                     ("                stakesSection(detail.holdingNotes, title: \"Notes from its filings\", emptyText: nil)\n",
-                      "                stakesSection(detail.holdingNotes, title: \"Notes from its filings\", emptyText: nil)\n"
-                      "                Text(detail.company.changeLine ?? \"\")\n"),
-                     ("CompanyLogoView(ticker: symbol, size: 48, fallbackText: company.monogram)",
-                      "CompanyLogoView(ticker: symbol, size: 48)"),
-                     ("            Text(company.monogram)\n                .font(AppTypography.heading)",
-                      "            Text(String(company.name.prefix(1)))\n                .font(AppTypography.heading)")]:
+                     ("if let summary = detail.whatChanged {", "if let summary = Optional<ClubWhatChanged>.none {"),
+                     ("        holdingsSection(detail)\n",
+                      "        holdingsSection(detail)\n        Text(detail.company.changeLine ?? \"\")\n"),
+                     ("        holdingsSection(detail)\n",
+                      "        holdingsSection(detail)\n        ForEach(detail.changes) { Text($0.name) }\n"),
+                     ("ClubLogoTile(symbol: company.logoSymbol, monogram: company.monogram",
+                      "ClubLogoTile(symbol: company.detailSymbol, monogram: company.slug")]:
         assert rendering_rule_violations(_replace_once(detail, old, new), card, models), old
     assert rendering_rule_violations(detail, _replace_once(card, "fallbackText: company.monogram)",
                                                            "fallbackText: nil)"), models)
-    assert rendering_rule_violations(detail, card, _replace_once(models, "logoSymbol: ClubSanitize.logoSymbol(dto.logoSymbol)",
-                                                                 "logoSymbol: ClubSanitize.symbol(dto.logoSymbol)"))
+    unsafe = models.replace("logoSymbol: ClubSanitize.logoSymbol(dto.logoSymbol)",
+                            "logoSymbol: ClubSanitize.symbol(dto.logoSymbol)", 1)
+    assert unsafe != models and rendering_rule_violations(detail, card, unsafe)
 
 
-# ── 7.12 The detail: three segments, and a stake row that says what it is ─────────────
-# 2026-09-24 redesign: the Changes segment went (a holding's change is its pill; holdings that
-# left are one line), and a stake row lost its chips, "Listed in" and "Background:". What must
-# survive: the row's figure line never empty (Meta's AMD warrant has no figure — without
-# `rowFigureText` it read as a holding of AMD shares), its source and date, and its stale note.
+# ── 7.12 A stake row says what it is, and where the figure came from ─────────────────
+# What must survive any redesign: the kind is always stated (Meta's AMD warrant has no figure —
+# without it the row read as a holding of AMD shares), its source and date, its stale note.
 
 
-def detail_simplicity_violations(detail_src: str) -> List[str]:
-    code = _code(detail_src)
+def stake_row_violations(row_src: str) -> List[str]:
+    row = type_body(_code(row_src), "ClubStakeRow")
+    content = _closure_after(row, "private var content: some View")
     out = []
-    cases = re.findall(r"\bcase\s+(\w+)", type_body(code, "TrillionClubDetailSegment", kind="enum"))
-    if cases != ["holdings", "stakes", "history"]:
-        out.append(f"the detail's segments are {cases}, not Holdings / Other stakes / History")
-    row = _closure_after(type_body(code, "TrillionClubDetailView"), "private func stakeRow(")
-    if "Text(stake.rowFigureText)" not in row:
-        out.append("the stake row lost Text(stake.rowFigureText)")
-    # Both branches draw the source: the link (https) AND the plain line (anything else).
-    if row.count("Text(stake.sourceText)") < 2 or "} else {" not in row:
-        out.append("a stake row can lose its source line (both the link and the plain branch must draw it)")
-    stale = re.search(r"if let (\w+) = stake\.staleText \{", row)
-    if not stale or f"Text({stale.group(1)})" not in _closure_after(row, stale.group(0)):
+    for text in ("Text(stake.rowKindLine)", "Text(stake.sourceLine)"):
+        if text not in content:
+            out.append(f"the stake row lost {text}")
+    stale = re.search(r"if let (\w+) = stake\.staleText \{", content)
+    if not stale or f"Text({stale.group(1)})" not in _closure_after(content, stale.group(0)):
         out.append("the stale note is not drawn")
-    for gone in ("stake.figureText", "stake.background", "stake.localListing", ".chips(onThirteenFCard:"):
+    figure = _closure_after(row, "private func figure(")
+    if "if let basis = stake.figureBasis {" not in figure or "else if stake.kind != .commitment {" not in figure:
+        out.append("a figure can appear without its basis, or a missing one without a word")
+    for gone in ("stake.background", ".chips(onThirteenFCard:", "stake.disclosedValue"):
         if gone in row:
-            out.append(f"the stake row draws {gone} again")
+            out.append(f"the stake row draws {gone}")
+    body = _closure_after(row, "var body: some View")
+    if body.count(".accessibilityLabel(stake.accessibilityText)") != 3:
+        out.append("a branch of the stake row has no full VoiceOver sentence")
     return out
 
 
-def test_the_detail_is_three_segments_and_plain_stake_rows():
-    assert detail_simplicity_violations(_src(DETAIL)) == []
+def test_a_stake_row_says_what_it_is():
+    assert stake_row_violations(_src(STAKE_ROW)) == []
 
 
-def test_detail_simplicity_guard_fires():
-    src = _src(DETAIL)
+def test_stake_row_guard_fires():
+    src = _src(STAKE_ROW)
     for old, new in [
-        ('    case stakes = "Other stakes"\n', '    case changes = "Changes"\n    case stakes = "Other stakes"\n'),
-        ("Text(stake.rowFigureText)", "Text(stake.figureText ?? \"\")"),
-        ("            if let stale = stake.staleText {", "            if let stale = Optional<String>.none {"),
-        ("                Text(stale)\n", "                EmptyView()\n"),
-        ("            } else {\n                Text(stake.sourceText)\n", "            } else {\n                EmptyView()\n"),
-        ("            Text(stake.rowFigureText)\n", "            Text(stake.rowFigureText)\n            if let b = stake.background { Text(b) }\n"),
+        ("Text(stake.rowKindLine)", "Text(stake.figureText ?? \"\")"),
+        ("Text(stake.sourceLine)", "EmptyView()"),
+        ("if let stale = stake.staleText {", "if let stale = Optional<String>.none {"),
+        ("if let basis = stake.figureBasis {", "if let basis = Optional<String>.none {"),
     ]:
-        assert detail_simplicity_violations(_replace_once(src, old, new)), old
+        assert stake_row_violations(_replace_once(src, old, new)), old
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════
+# 8. 2026-12-18 redesign: "make sure all the holdings show the logo and clickable to open it"
+# ══════════════════════════════════════════════════════════════════════════════════════
+
+
+def _buttons(code: str) -> List[Tuple[int, int]]:
+    """(start, end) of each Button, its action and its `label:` closure included."""
+    out = []
+    for m in re.finditer(r"\bButton\b", code):
+        brace = code.find("{", m.end())
+        if brace == -1:
+            continue
+        end = match_brace(code, brace + 1)
+        label = re.match(r"\s*label:\s*\{", code[end + 1:])
+        if label:
+            end = match_brace(code, end + 1 + label.end())
+        out.append((m.start(), end))
+    return out
+
+
+def open_and_logo_violations(detail_src: str, row_src: str, stake_src: str, tile_src: str) -> List[str]:
+    out = []
+    detail = type_body(_code(detail_src), "TrillionClubDetailView")
+    position = _closure_after(detail, "private func positionRow(")
+    if not re.search(r"if let symbol = position\.symbol \{\s*Button \{\s*openTicker\(symbol, name: position\.name\)", position):
+        out.append("a holding with a symbol does not open its stock page")
+    if "ClubLogoTile(symbol: isLocked ? nil : ClubSanitize.logoSymbol(position.symbol)" not in _code(row_src):
+        out.append("a holding row does not draw its logo (or a locked row fetches one)")
+    stake = type_body(_code(stake_src), "ClubStakeRow")
+    if "ClubLogoTile(symbol: stake.logoSymbol, monogram: stake.monogram)" not in stake:
+        out.append("a stake row does not draw its logo")
+    body = _closure_after(stake, "var body: some View")
+    if "if let symbol = stake.symbol {" not in body or "onOpenTicker(symbol)" not in body:
+        out.append("a listed stake does not open its stock page")
+    if "} else if let url = stake.sourceURL {" not in body or body.count("onOpenSource(url)") != 2:
+        out.append("a stake's source document cannot be opened")
+    if "CompanyLogoView(ticker: symbol, size: size, fallbackText: monogram)" not in _code(tile_src):
+        out.append("the logo's placeholder is not the monogram")
+    for name, code in (("detail", detail), ("stake row", stake)):
+        spans = _buttons(code)
+        for a0, a1 in spans:
+            if any(a0 < b0 and b1 <= a1 for b0, b1 in spans):
+                out.append(f"a Button inside a Button in the {name}")
+    return out
+
+
+def test_every_row_shows_a_logo_and_opens():
+    assert open_and_logo_violations(_src(DETAIL), _src(ROW), _src(STAKE_ROW), _src(LOGO_TILE)) == []
+
+
+def test_open_and_logo_guard_fires():
+    detail, row, stake, tile = _src(DETAIL), _src(ROW), _src(STAKE_ROW), _src(LOGO_TILE)
+    dead = _replace_once(detail, "openTicker(symbol, name: position.name)", "showInfo = true")
+    assert open_and_logo_violations(dead, row, stake, tile)
+    fetched = _replace_once(row, "isLocked ? nil : ClubSanitize", "ClubSanitize")
+    assert open_and_logo_violations(detail, fetched, stake, tile)
+    assert open_and_logo_violations(detail, row, _replace_once(stake, "onOpenTicker(symbol)", "()"), tile)
+    nested = _replace_once(stake, "Button { onOpenTicker(symbol) } label: { content }",
+                           "Button { onOpenTicker(symbol) } label: { Button { } label: { content } }")
+    assert open_and_logo_violations(detail, row, nested, tile)
+
+
+def test_the_stake_rows_content_holds_no_button():
+    """`content` IS a Button's label, so a control inside it would be a Button in a Button."""
+    for path, decl in ((STAKE_ROW, "private var content: some View"), (ROW, "private var row: some View")):
+        block = _closure_after(_code(_src(path)), decl)
+        assert not re.search(r"\bButton\b|\.onTapGesture\b|\bLink\(", block), path.name
+
+
+def test_locked_rows_are_placeholders_drawn_from_the_count():
+    """No withheld holding reaches the device, so the blur must hide invented words only."""
+    detail = type_body(_code(_src(DETAIL)), "TrillionClubDetailView")
+    locked = _closure_after(detail, "private func lockedHoldingsRow(")
+    assert "ClubHoldingRow(position: .lockedPlaceholder(index), isLocked: true)" in locked
+    assert "showPaywall = true" in locked and "detail.holdings" not in locked
+    row = _closure_after(_code(_src(ROW)), "var body: some View")
+    arm = _closure_after(row, "if isLocked")
+    assert ".blur(" in arm and ".accessibilityHidden(true)" in arm

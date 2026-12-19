@@ -26,16 +26,16 @@ END = "    // END GENERATED\n"
 NOW = "@NOW@"  # the app puts the moment of the capture here
 
 # ticker, name, sector, dollars, market cap, then the five 1-5 Snapshot ratings in
-# RADAR_AXES order. Every ticker is on the checked fictional list in
+# RADAR_AXES order; chosen so Growth reads High and Price Soft (owner, 2026-12-19). Every ticker is on the checked fictional list in
 # tests/test_ios_store_screenshot_mode_debug_only.py.
 HOLDINGS = [
     ("NRWD", "Northwind Robotics", "Technology", 9_200, 2.84e11, (4, 5, 2, 4, 3)),
-    ("BRVX", "Brivex Biotech", "Healthcare", 6_100, 4.1e10, (3, 4, 3, 4, 4)),
-    ("KLRO", "Kalero Foods", "Consumer Defensive", 5_400, 6.2e10, (4, 2, 4, 4, 3)),
-    ("SKVR", "Skyvera Aerospace", "Industrials", 4_800, 8.8e10, (4, 3, 3, 3, 3)),
-    ("BLNX", "Bellnex Telecom", "Communication Services", 3_600, 2.9e10, (3, 2, 5, 3, 2)),
-    ("DRVA", "Dravia Materials", "Basic Materials", 2_900, 7.4e9, (3, 3, 4, 4, 3)),
-    ("GLNT", "Glennet Retail", "Consumer Cyclical", 2_300, 5.1e9, (3, 3, 4, 3, 4)),
+    ("BRVX", "Brivex Biotech", "Healthcare", 6_100, 4.1e10, (3, 5, 2, 4, 4)),
+    ("KLRO", "Kalero Foods", "Consumer Defensive", 5_400, 6.2e10, (4, 4, 3, 4, 3)),
+    ("SKVR", "Skyvera Aerospace", "Industrials", 4_800, 8.8e10, (4, 5, 2, 3, 3)),
+    ("BLNX", "Bellnex Telecom", "Communication Services", 3_600, 2.9e10, (3, 4, 3, 3, 2)),
+    ("DRVA", "Dravia Materials", "Basic Materials", 2_900, 7.4e9, (3, 4, 2, 4, 3)),
+    ("GLNT", "Glennet Retail", "Consumer Cyclical", 2_300, 5.1e9, (3, 4, 2, 3, 4)),
 ]
 
 

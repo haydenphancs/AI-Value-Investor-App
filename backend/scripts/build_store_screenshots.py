@@ -30,7 +30,7 @@ HEADLINES = {
     "02-updates": ("Market news", "for real investors"),
     "03-research": ("Stock research", "from several angles"),
     "04-tracking": ("Follow the whales", "and their trades"),
-    "04b-portfolio": ("See how spread out", "your portfolio is"),
+    "04b-portfolio": ("See where your", "portfolio is strong"),
     "05-wiser": ("Learn investing", "in short lessons"),
 }
 

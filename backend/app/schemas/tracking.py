@@ -435,6 +435,10 @@ class PortfolioHoldingStatusResponse(BaseModel):
 
     iOS treats any status it does not know as "not counted". ``weight`` is the 0..100 share
     of the scored value (scored rows only).
+
+    ``entered_amount`` / ``value_now`` (2026-12-18): only on a holding entered as DOLLARS whose
+    value follows the price — what the user typed, and what it is worth in this answer. The edit
+    sheet shows ``value_now`` while ``entered_amount`` is still the stored amount.
     """
 
     ticker: str
@@ -442,6 +446,8 @@ class PortfolioHoldingStatusResponse(BaseModel):
     weight: Optional[float] = None
     sector: Optional[str] = None
     size: Optional[str] = None
+    entered_amount: Optional[float] = None
+    value_now: Optional[float] = None
 
 
 class ConcentrationResponse(BaseModel):

@@ -1749,6 +1749,48 @@ Price, Financial Health, Insiders & Ownership) over the same considered holdings
   left out. Descriptive only. Under the ratings the card draws the weekly summary's rating changes
   ("Recent changes", §9c.1c) while this portfolio has a summary on screen.
 
+**Portfolio Insights: a dollar amount follows the price (2026-12-18, migration 221).**
+Owner: "when the value is changed, it should recalculate based on the new value", "Build both parts".
+A holding entered as shares was always worth shares x price; one entered in dollars kept the typed
+number for ever. `services/portfolio_live_amounts.py` moves it, in the one place every Insights
+reader goes through (`_read_portfolio`: the score, the Snapshots, the weekly summary, the chat).
+- **The record.** `portfolio_amount_basis`, one row per dollar holding: the typed amount, the shares
+  it implies, and the last price seen with its time. The app never sends a price. The first read after
+  an amount is typed answers the typed amount and starts the row, so an amount typed before the
+  release starts moving on its first read after it. A row whose `entered_amount` is not the
+  holding's current `market_value` is ignored and rebuilt, so a save from any app version is safe.
+- **Reads as typed**: no table (either deploy order works), no row, or
+  `PORTFOLIO_LIVE_AMOUNTS_ENABLED=false`. No price now: the last known value, and a portfolio of
+  amounts alone waits 5 s at most for the quote feed. A database that stays unreachable after the
+  retries fails the whole read, as it does for the holdings themselves: a moved amount must not
+  snap back to the typed one, on screen or in a saved weekly summary.
+- **Splits.** Implied shares are corrected with `corporate_actions_service.get_share_basis_or_none`
+  (2 FMP calls per symbol, shared and remembered for 6 h) only when the price moved more than a
+  split-sized step (outside 0.87-1.15) since the last check, or the last check is over 10 days old;
+  never for a coin. At most 12 lookups per read inside 6 s, and a symbol that keeps failing is asked
+  less and less often. The small ratios the shared classifier leaves unnamed (6:5, 5:4, 4:3, 5:3,
+  7:4) are recognised here alone, to 0.1%. A price is judged against the newest one known to be
+  right: the last close at least two days old, or the last check when that is newer (an amount
+  typed on the day of a big move belongs to that day's price). A jump nothing explains is never
+  stored, and past 0.55-1.8 the last settled value is kept until those closes are in. Known limits:
+  a real one-day halving or doubling shows about two days late; a stock dividend of about 10% can
+  pass unseen; rows entered as shares still are not split-adjusted.
+- **Saving.** `PUT /portfolios/{id}/holdings` restarts a row's record when its amount changed, or
+  when the app sends `entered_now: true` (typed in this save). The Edit holdings sheet opens on
+  today's value (`value_now`, beside `entered_amount` on the insights rows, both optional), and an
+  untouched field sends back the TYPED amount with no flag: sending today's value would restart
+  the holding at today's price on every unrelated save.
+
+**iOS: the two portfolio cards refresh quietly (2026-12-18).** Diversification is asked again when its
+last ask is 5 minutes old, the Snapshots when theirs is an hour old (the ratings behind them are
+cached for a day), from three places: the 30 s price poll while a price can move, a return to the
+tab, and the app coming to the foreground on the tab. Pull to refresh always asks both. No spinner:
+the old numbers stay until a better answer lands, and a failed, empty or less complete answer (ratings
+still loading, a fund that could not be looked inside) changes nothing. A quiet ask never bumps a card's token, so a request the user waits for always wins. Nothing
+is asked with Insights off, signed out, during a full load, over a saved snapshot, or over a failed
+Snapshots card (that keeps its Retry). No AI call, and the server's own price and rating caches
+answer. Pinned by `test_ios_portfolio_live_refresh.py` and `test_portfolio_live_amounts.py`.
+
 **iOS: the on-disk account snapshots. Home's came first (2026-10-01).**
 `Core/Repositories/HomeDashboardSnapshotStore.swift` keeps the last good `GET /home/dashboard`
 response of the signed-in account, so a cold launch paints it at once. (TestFlight 1.0 (9),
@@ -11078,6 +11120,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-13 | Weekly digest Snapshot ratings tidy-up (owner: "remove "each point is the value...". we already have it above", "remove "educational only,... Details" we already have it below it", "only the icon and "Insight""). The Snapshot note no longer repeats the method or the coverage (the Snapshots card above draws both); it keeps the week compared with and the not-known lines, and is None when there is nothing to note (`FACTS_VERSION` 13, `DIGEST_VERSION` p15.f13.r3.j2: saved rows read outdated). The app no longer draws the digest's own disclaimer line; the Insights section's Data Disclaimer under the card covers it (the guard pins the card drawing none, the host drawing the Data Disclaimer after the summary in the same branch, and the summary mounted nowhere else). Every read-back now re-stamps a section's AI label to "Insight" (`_with_current_copy`, was `_with_current_disclaimer`), so a body saved with "Cay AI Insight" shows "Insight"; a section saved with no label stays unlabelled. Tests: digest set 1,029, related 4,638; 9 in-memory mutants killed; canonical build slot A; simulator checked on the owner's saved summary. Same day, after the owner still saw the old note ("i still see …?"): every read-back also drops the retired method and coverage sentences from a SAVED Snapshot note (`facts.current_snapshot_note`, exact code wordings only, Snapshot section only; the rest kept as written; None when nothing is left). And (owner "yes. add it") while the summary card shows anything Cay AI wrote or chose (`showsAIWriting`: a headline or a shown AI label), the Insights section's Data Disclaimer adds "AI-written parts may contain errors." through `PortfolioDigestAIShownKey` (default false: a Free user, a locked card or the switched-off feature never sees it). Guards: 18 hand mutations, each red for its own reason; 13 in-memory server mutants killed; related 4,679; second build slot A; simulator shows the short note and the AI line |
 | 2026-12-13 | The weekly summary is written every Saturday morning, with no Generate button (§9c.1c, §7.4, migration 220): a `portfolio_digest_schedule` record per account (Insights on + AI consent ≥ 5) kept by `PUT /portfolios/digest/schedule` from the app; a Saturday 07:00 ET job (`PORTFOLIO_DIGEST_SCHEDULE_ENABLED`, off) writes every portfolio with 2+ holdings through the tap path under the same caps; the app writes a week's first summary on its own (once per portfolio-week per run) and never replaces a shown summary with a refusal; AI consent v5 (`PORTFOLIO_DIGEST_MIN_CONSENT_VERSION`; portfolio chat keeps 4) says the summary is written each Saturday while Insights is on. | The owner's screenshot: "why i click on the generate summary then i have this. we don't need the button right? ... like sat morning?" — three test writes had used the 3-a-week cap and the capped answer replaced his saved summary. Answers: "Saturday morning, no button (Recommended)", "this will apply for the users who turn on the portfolio insights", "Every portfolio with 2+ holdings (Recommended)", "Write their first one right away (Recommended)", "Yes, keep it on the server (Recommended)", "New wording, ask once more (Recommended)". | An activity filter ("used the app in the last 30 days"; the owner: not a good idea); keeping the button; reading the Insights switch from a request (the job runs with nobody tapping); sending OFF from a phone whose switch is merely off; rewriting a summary after a holdings change mid-week; the v4 consent for a summary nobody asks for |
 | 2026-12-18 | The Weekly Summary's new layout and the Snapshots "i" (§7.1, §9c.1c, `FACTS_VERSION` 14, no prompt change and no added AI call): the "Change from …" and "Compared with the summary for …" notes are gone (a `subtitle` names the week only when the ratings are compared with an older one than the week before); the Insight no longer repeats a moved rating's own row; the card is "Weekly Top Movers" with "Updated every Saturday", and the rating changes moved into the Snapshots card as "Recent changes" (`PortfolioRatingChangesKey`); the "i" opens "About portfolio Snapshots". Saved summaries get the new wording on read. | Owner: "why we have compared with the summary for Nov 30 to Dec 4? i thought it's for 1 week"; "the UI is very boring"; the drawing approved with "Build it for 1.05 … do them all"; then "move the Snapshot rating to the Snapshot card" and "use one title only". |
+| 2026-12-18 | Dollar holdings follow the price, and the portfolio cards refresh quietly (§7.1, migration 221 `portfolio_amount_basis`, switch `PORTFOLIO_LIVE_AMOUNTS_ENABLED`, on). Owner: "Build both parts". A typed amount is kept as implied shares on the server, with split correction; Edit holdings shows today's value and never re-sends it as typed. Diversification every 5 minutes, Snapshots hourly, old numbers kept until new ones land. No AI call; about 2 FMP calls per dollar holding after a 10-day absence or a split-sized jump, else none |
 
 ---
 

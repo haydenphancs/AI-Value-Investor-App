@@ -67,7 +67,9 @@ KNOWN_FUND_REASONS = {None, "non_equity", "shown_whole", "unavailable", "pending
 KNOWN_SUBSCORE_KEYS = {"position", "sector", "marketcap"}
 EXPECTED_SUBSCORE_KEYS = {"key", "label", "points", "max_points", "zone", "detail"}
 EXPECTED_ALLOCATION_KEYS = {"name", "percentage"}
-EXPECTED_HOLDING_STATUS_KEYS = {"ticker", "status", "weight", "sector", "size"}
+EXPECTED_HOLDING_STATUS_KEYS = {"ticker", "status", "weight", "sector", "size",
+                                # 2026-12-18: a dollar amount that follows the price.
+                                "entered_amount", "value_now"}
 EXPECTED_CONCENTRATION_KEYS = {
     "largest_ticker", "largest_pct", "top3_pct", "top5_pct", "top_sector",
     "top_sector_pct", "top_sector_industries",
@@ -162,6 +164,7 @@ def test_holding_status_rows_shape():
     assert set(row.model_dump().keys()) == EXPECTED_HOLDING_STATUS_KEYS
     bare = PortfolioHoldingStatusResponse(ticker="SPX", status="unpriced").model_dump()
     assert bare["weight"] is None and bare["sector"] is None and bare["size"] is None
+    assert bare["entered_amount"] is None and bare["value_now"] is None
 
 
 def test_quality_response_shape():

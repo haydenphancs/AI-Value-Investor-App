@@ -471,6 +471,8 @@ _CURATED_TABLES = {
     # 2026-12-18: §7.4 names the Saturday summary's record (migration 220, applied and re-dumped):
     # a row means the weekly summary is on for that account.
     "portfolio_digest_schedule",
+    # 2026-12-18: §7.1 names the record behind a dollar holding that follows the price (221).
+    "portfolio_amount_basis",
     # §12.5 (2026-09-24) names the marketing run ledger bare: the `source_ref` mirror on it is
     # informational since selection reads marketing_scripts. Curated so the prose stays coupled.
     "marketing_runs",

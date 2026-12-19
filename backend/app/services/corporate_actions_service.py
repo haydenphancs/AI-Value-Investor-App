@@ -315,6 +315,19 @@ class AdjustmentEvent:
         return self.numerator / self.denominator  # type: ignore[operator]
 
 
+@dataclass(frozen=True)
+class ShareBasisHistory:
+    """The share-count adjustments of a window, with the raw closes they were read from.
+
+    ``closes`` = ISO date -> the close as it TRADED that day (``/non-split-adjusted``). A caller
+    that must tell "no split" from "the bars do not cover today's split yet" compares the live
+    price with the last of them. In-memory only: a price is never written to the cache table.
+    """
+
+    events: List[AdjustmentEvent]
+    closes: Dict[str, float]
+
+
 def _rows_by_date(rows: Optional[Iterable[Dict[str, Any]]], *fields: str) -> Dict[str, float]:
     """`{date: price}` for the first usable field, dropping unusable rows entirely."""
     out: Dict[str, float] = {}
@@ -708,6 +721,16 @@ class CorporateActionsService:
         `whale_service` writing that fabricated BOUGHT into `whale_trades`, which feeds
         user alerts.
         """
+        legs = await self._price_legs(sym, from_date, to_date, kind)
+        if legs is None:
+            return None
+        return self._events_from_legs(sym, legs, kind)
+
+    async def _price_legs(
+        self, sym: str, from_date: Optional[str], to_date: Optional[str], kind: str
+    ) -> Optional[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]:
+        """(adjusted rows, raw or dividend-adjusted rows) for the window, or ``None`` when
+        either one cannot be used (see :meth:`_derive`)."""
         fmp = get_fmp_client()
         is_dividend = kind == "dividend"
         raw_call = (
@@ -762,10 +785,16 @@ class CorporateActionsService:
                     label, sym, len(rows or []), from_date, to_date,
                 )
                 return None
+        return full_rows, raw_rows
 
+    @staticmethod
+    def _events_from_legs(
+        sym: str, legs: Tuple[List[Dict[str, Any]], List[Dict[str, Any]]], kind: str
+    ) -> List[AdjustmentEvent]:
+        """The adjustment events of two usable price series, logging each unnameable one."""
+        is_dividend = kind == "dividend"
         events = derive_adjustment_events(
-            full_rows,
-            raw_rows,
+            *legs,
             eps=_DIVIDEND_FACTOR_EPS if is_dividend else _FACTOR_EPS,
             classify=not is_dividend,
         )
@@ -778,6 +807,24 @@ class CorporateActionsService:
                     sym, ev.date, ev.observed, _MAX_TERM,
                 )
         return events
+
+    async def get_share_basis_or_none(
+        self, symbol: str, from_date: str, to_date: str
+    ) -> Optional[ShareBasisHistory]:
+        """Every share-count adjustment in the window WITH the raw closes, or ``None`` when it
+        could not be read. Two price-series calls and no cache: the one caller
+        (`portfolio_live_amounts`) asks rarely and keeps its own memo. A symbol outside the
+        licence has no history and answers an empty one."""
+        sym = (symbol or "").strip().upper()
+        if not sym or is_blocked_symbol(sym):
+            return ShareBasisHistory([], {})
+        legs = await self._price_legs(sym, from_date, to_date, "split")
+        if legs is None:
+            return None
+        return ShareBasisHistory(
+            events=self._events_from_legs(sym, legs, "split"),
+            closes=_rows_by_date(legs[1], "adjClose", "close", "price"),
+        )
 
     # ── Supabase tier ───────────────────────────────────────────────────────────────
     # ONLY closed windows are stored. A closed window's factors are immutable: FMP

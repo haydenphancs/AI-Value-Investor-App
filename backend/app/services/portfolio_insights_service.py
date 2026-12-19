@@ -40,6 +40,7 @@ from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Set, Tuple
 from app.config import settings
 from app.database import get_supabase
 from app.services import portfolio_breadth as breadth
+from app.services import portfolio_live_amounts as live
 from app.services import portfolio_lookthrough as lookthrough
 from app.services._classification_common import is_placeholder_text
 from app.services.asset_class import profile_is_fund, resolve_asset_class
@@ -1131,6 +1132,12 @@ def _orphan_quality_build(task: "asyncio.Task[Any]") -> None:
         _QUALITY_ORPHANS.add(task)
 
 
+#: How long a portfolio entered only as dollar amounts waits for the quote feed.
+_AMOUNT_PRICE_SECONDS = 5.0
+#: Quote reads that outlived that wait: kept referenced so they finish and fill the caches.
+_price_reads: Set["asyncio.Task[Any]"] = set()
+
+
 @dataclass
 class _PortfolioRead:
     """One read of a portfolio: the valued holdings plus every ticker's status."""
@@ -1141,6 +1148,9 @@ class _PortfolioRead:
     # UPPERCASE tickers whose quote is missing because the feed itself failed (not "a
     # symbol had no quote"). Only those make an unpriced share row an outage.
     pricing_failed: FrozenSet[str] = field(default_factory=frozenset)
+    # ticker → (typed, now) for each holding entered as dollars that follows the price. Empty
+    # while `portfolio_live_amounts` is off or unreadable (the amount then counts as typed).
+    live_amounts: Dict[str, Tuple[float, float]] = field(default_factory=dict)
 
     def outage_unpriced(self) -> List[str]:
         """Share rows left without a value BY AN OUTAGE (in stored order)."""
@@ -1357,7 +1367,8 @@ class PortfolioInsightsService:
         self, user_id: str, portfolio_id: str
     ) -> List[PortfolioHoldingResponse]:
         """Holdings for ONE named portfolio: per-portfolio shares / market_value
-        from ``portfolio_items`` joined with the metadata (sector / market_cap /
+        from ``portfolio_items`` (each valued at the live price: shares x price, or the typed
+        amount grown with it — `portfolio_live_amounts`) joined with the metadata (sector / market_cap /
         country / beta) on the user's ``watchlist_items`` rows, which are
         lazy-enriched from the FMP profile when missing."""
         return (await self._read_portfolio(user_id, portfolio_id)).holdings
@@ -1373,15 +1384,15 @@ class PortfolioInsightsService:
         fields it fills (sector, industry, market cap, beta, country), and that backfill
         runs before the quality budget starts, with no time limit of its own."""
         sb = get_supabase()
-        item_rows = (
-            (await sb_exec(
+        items, bases = await asyncio.gather(
+            sb_exec(
                 sb.table("portfolio_items")
                 .select("ticker,shares,market_value")
                 .eq("portfolio_id", portfolio_id)
-            ))
-            .data
-            or []
+            ),
+            live.read_bases(sb, portfolio_id),
         )
+        item_rows = items.data or []
         read = _PortfolioRead()
         for r in item_rows:
             ticker = str(r.get("ticker") or "").strip()
@@ -1415,8 +1426,17 @@ class PortfolioInsightsService:
         meta_by_ticker = {m["ticker"].upper(): m for m in meta_rows}
 
         share_tickers = [r["ticker"] for r in holdings_rows if r.get("shares")]
-        price_map, failed = await self._fetch_prices_checked(share_tickers)
+        # Entered as dollars. `bases` None (off / unreadable) = counted as typed, no quote read.
+        entered = {} if bases is None else {
+            str(r["ticker"]).strip().upper(): float(r["market_value"])
+            for r in holdings_rows
+            if not r.get("shares") and math.isfinite(float(r.get("market_value") or 0))
+            and float(r.get("market_value") or 0) > 0
+        }
+        price_map, failed = await self._fetch_holding_prices(share_tickers, list(entered))
         read.pricing_failed = failed
+        amounts = await live.live_amounts(
+            sb, portfolio_id, entered, price_map, bases) if entered else {}
 
         out: List[PortfolioHoldingResponse] = []
         for r in holdings_rows:
@@ -1426,6 +1446,9 @@ class PortfolioInsightsService:
             stored_value = float(r.get("market_value") or 0)
             if shares and ticker in price_map:
                 market_value = float(shares) * price_map[ticker]
+            elif (worth := amounts.get(str(ticker).strip().upper())) is not None:
+                market_value = worth
+                read.live_amounts[ticker] = (stored_value, worth)
             else:
                 market_value = stored_value
 
@@ -1610,10 +1633,12 @@ class PortfolioInsightsService:
         for ticker, status in read.statuses.items():
             if status == STATUS_SCORED and ticker in weight_by_ticker:
                 sector, size = bucket_by_ticker[ticker]
+                typed, now = read.live_amounts.get(ticker, (None, None))
                 rows.append(PortfolioHoldingStatusResponse(
                     ticker=ticker, status=status,
                     weight=round(weight_by_ticker[ticker] * 100.0, 1),
                     sector=sector, size=size,
+                    entered_amount=typed, value_now=None if now is None else round(now, 2),
                 ))
             else:
                 rows.append(PortfolioHoldingStatusResponse(
@@ -2258,6 +2283,26 @@ class PortfolioInsightsService:
             )
             return {}
         return self._prices_from_rows(rows)
+
+    async def _fetch_holding_prices(
+        self, share_tickers: List[str], amount_tickers: List[str]
+    ) -> Tuple[Dict[str, float], FrozenSet[str]]:
+        """`_fetch_prices_checked` for one portfolio. A shares row is worth nothing without its
+        price, so it waits for the feed. An amount has a value already (its last known one), so a
+        portfolio of amounts waits `_AMOUNT_PRICE_SECONDS` at most: the read carries on and fills
+        the shared quote caches for the next one."""
+        read = self._fetch_prices_checked([*share_tickers, *amount_tickers])
+        if share_tickers or not amount_tickers:
+            return await read
+        task = asyncio.create_task(read, name="portfolio_amount_prices")
+        _price_reads.add(task)
+        task.add_done_callback(_price_reads.discard)
+        done, _ = await asyncio.wait({task}, timeout=_AMOUNT_PRICE_SECONDS)
+        if done:
+            return task.result()
+        logger.warning("[portfolio_insights] quotes for %d dollar holdings took over %.0fs — "
+                       "using their last known values", len(amount_tickers), _AMOUNT_PRICE_SECONDS)
+        return {}, frozenset()
 
     async def _fetch_prices_checked(
         self, tickers: List[str]

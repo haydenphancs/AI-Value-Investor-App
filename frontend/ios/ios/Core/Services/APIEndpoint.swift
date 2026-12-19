@@ -2003,11 +2003,16 @@ nonisolated struct HoldingUpdateItem: Encodable, Sendable {
     let ticker: String
     let shares: Double?
     let marketValue: Double?
+    /// True when the user typed this dollar amount in this save: it is worth that much NOW and
+    /// moves with the price from here. Absent (never false) for a row sent back untouched, whose
+    /// value keeps following the price since it was first typed. An older server ignores it.
+    var enteredNow: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
         case ticker
         case shares
         case marketValue = "market_value"
+        case enteredNow = "entered_now"
     }
 }
 

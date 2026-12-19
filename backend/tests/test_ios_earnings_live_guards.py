@@ -1026,7 +1026,9 @@ def test_the_poll_builds_the_feed_only_while_a_price_can_move():
     through its own route, every 30 s, so a LIVE card still keeps up with the server. In price
     hours a build that fails leaves the list as it was, so the LIVE cards, one still saying LIVE
     from an earlier day by its label or its status included, are asked about through their own
-    routes while the feed keeps failing, never handed back to that feed (2026-11-26 reviews)."""
+    routes while the feed keeps failing, never handed back to that feed (2026-11-26 reviews).
+    The portfolio cards' quiet refresh (2026-12-18) sits in the same price-hours branch, at most
+    once per 5 minutes (`test_ios_portfolio_live_refresh.py`)."""
     timer = _norm(_body(_code(_TRACKING_VM), "func startPriceRefreshTimer() {"))
     assert timer == (
         "{ priceRefreshTask?.cancel() priceRefreshTask = Task { [weak self] in "
@@ -1039,7 +1041,8 @@ def test_the_poll_builds_the_feed_only_while_a_price_can_move():
         "Date().timeIntervalSince(self.lastFeedBuildAt) >= Self.nightRefreshSeconds { "
         "self.lastFeedBuildAt = Date() _ = await self.loadTrackingFeed() continue } "
         "if MarketHoursUtil.shouldRefreshPrices( assetTypes: assets.map(\\.assetType), "
-        "symbols: assets.map(\\.ticker) ) { let built: Bool = await self.loadTrackingFeed() "
+        "symbols: assets.map(\\.ticker) ) { self.refreshPortfolioCardsIfDue() "
+        "let built: Bool = await self.loadTrackingFeed() "
         "if !built, self.filteredAlerts.contains(where: \\.isLiveEarnings) "
         "|| !self.labelStartReports().isEmpty "
         "|| !self.labelEndReports().isEmpty { "

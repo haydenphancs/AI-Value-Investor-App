@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict SIOAmEM9zinOiGTWWgUpR7G1SnA30VyUWxh63ek2fqZhn4gIBnI0cFft8g9zmQR
+\restrict h40ZhxuHFvEoqdaw5zggzSbLWV7WeuFQnqtn9rEXeDvT9AW1wqvPh3o8P0wnDpr
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 18.4
@@ -12352,6 +12352,44 @@ COMMENT ON TABLE public.podcast_episodes IS 'Episodes of the self-hosted podcast
 
 
 --
+-- Name: portfolio_amount_basis; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.portfolio_amount_basis (
+    portfolio_id uuid NOT NULL,
+    ticker text NOT NULL,
+    entered_amount numeric(20,2) NOT NULL,
+    implied_shares double precision NOT NULL,
+    last_price double precision NOT NULL,
+    last_price_at timestamp with time zone NOT NULL,
+    CONSTRAINT portfolio_amount_basis_entered_amount_check CHECK (((entered_amount > (0)::numeric) AND (entered_amount <> 'NaN'::numeric))),
+    CONSTRAINT portfolio_amount_basis_implied_shares_check CHECK (((implied_shares > (0)::double precision) AND (implied_shares < 'Infinity'::double precision))),
+    CONSTRAINT portfolio_amount_basis_last_price_check CHECK (((last_price > (0)::double precision) AND (last_price < 'Infinity'::double precision)))
+);
+
+
+--
+-- Name: TABLE portfolio_amount_basis; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.portfolio_amount_basis IS 'One row per holding entered as a DOLLAR AMOUNT: the shares that amount bought at the price of the moment it was typed (implied_shares), so its value follows the live price. Read and written by portfolio_live_amounts.py. A row whose entered_amount differs from portfolio_items.market_value is ignored and rebuilt. Migration 221.';
+
+
+--
+-- Name: COLUMN portfolio_amount_basis.implied_shares; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.portfolio_amount_basis.implied_shares IS 'entered_amount / price when typed, multiplied by every stock split since.';
+
+
+--
+-- Name: COLUMN portfolio_amount_basis.last_price; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.portfolio_amount_basis.last_price IS 'The price the row was last checked at (moved forward every few days): a split shows as a jump from it; also the fallback while prices are unavailable.';
+
+
+--
 -- Name: portfolio_digest_attempts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -16248,6 +16286,14 @@ ALTER TABLE ONLY public.podcast_episodes
 
 
 --
+-- Name: portfolio_amount_basis portfolio_amount_basis_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.portfolio_amount_basis
+    ADD CONSTRAINT portfolio_amount_basis_pkey PRIMARY KEY (portfolio_id, ticker);
+
+
+--
 -- Name: portfolio_digest_attempts portfolio_digest_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -19681,6 +19727,14 @@ ALTER TABLE ONLY public.podcast_episodes
 
 
 --
+-- Name: portfolio_amount_basis portfolio_amount_basis_portfolio_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.portfolio_amount_basis
+    ADD CONSTRAINT portfolio_amount_basis_portfolio_id_fkey FOREIGN KEY (portfolio_id) REFERENCES public.portfolios(id) ON DELETE CASCADE;
+
+
+--
 -- Name: portfolio_digest_attempts portfolio_digest_attempts_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -21024,6 +21078,19 @@ ALTER TABLE public.podcast_episodes ENABLE ROW LEVEL SECURITY;
 --
 
 CREATE POLICY podcast_episodes_service_all ON public.podcast_episodes TO service_role USING (true) WITH CHECK (true);
+
+
+--
+-- Name: portfolio_amount_basis; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.portfolio_amount_basis ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: portfolio_amount_basis portfolio_amount_basis_service_all; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY portfolio_amount_basis_service_all ON public.portfolio_amount_basis TO service_role USING (true) WITH CHECK (true);
 
 
 --
@@ -24225,6 +24292,13 @@ GRANT ALL ON TABLE public.podcast_episodes TO service_role;
 
 
 --
+-- Name: TABLE portfolio_amount_basis; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.portfolio_amount_basis TO service_role;
+
+
+--
 -- Name: TABLE portfolio_digest_attempts; Type: ACL; Schema: public; Owner: -
 --
 
@@ -25059,5 +25133,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict SIOAmEM9zinOiGTWWgUpR7G1SnA30VyUWxh63ek2fqZhn4gIBnI0cFft8g9zmQR
+\unrestrict h40ZhxuHFvEoqdaw5zggzSbLWV7WeuFQnqtn9rEXeDvT9AW1wqvPh3o8P0wnDpr
 

@@ -675,7 +675,8 @@ def test_every_public_table_is_curated():
 # dump_schema.sh has run — the test below fails until then.
 _PENDING_MIGRATION_TABLES: set[str] = set()
 # 2026-12-18: 219's portfolio_digest_cache / portfolio_digest_attempts (the weekly AI portfolio
-# digest) and 220's portfolio_digest_schedule (the Saturday summary's record) were applied and
+# digest), 220's portfolio_digest_schedule (the Saturday summary's record) and 221's
+# portfolio_amount_basis (what a dollar-amount holding bought when it was typed) were applied and
 # re-dumped, so they left the list.
 # 2026-12-08: 218's terms_acceptances (the Terms of Use acceptance record) was applied and
 # re-dumped, so it left the list.

@@ -901,6 +901,18 @@ struct PortfolioHoldingStatus: Identifiable, Equatable {
     let weight: Double?
     let sector: String?
     let size: String?
+    /// A holding entered as a dollar amount: the amount typed, and what it is worth now (the
+    /// server moves it with the price). Both nil for shares, and from a server without it.
+    var enteredAmount: Double? = nil
+    var valueNow: Double? = nil
+
+    /// Today's value of the typed amount `stored`, or nil unless the server valued THAT amount
+    /// (after an edit, the old answer says nothing about the new one).
+    func valueToday(of stored: Double?) -> Double? {
+        guard let stored, let enteredAmount, let valueNow,
+              abs(stored - enteredAmount) < 0.005 else { return nil }
+        return valueNow
+    }
 }
 
 /// One named share of a whole (an industry inside the top sector). 0…100.
@@ -1211,6 +1223,36 @@ struct PortfolioHoldingStatusDTO: Codable {
     let weight: Double?
     let sector: String?
     let size: String?
+    let enteredAmount: Double?
+    let valueNow: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case ticker, status, weight, sector, size
+        case enteredAmount = "entered_amount"
+        case valueNow = "value_now"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ticker = try c.decode(String.self, forKey: .ticker)
+        status = try c.decode(String.self, forKey: .status)
+        weight = try c.decodeIfPresent(Double.self, forKey: .weight)
+        sector = try c.decodeIfPresent(String.self, forKey: .sector)
+        size = try c.decodeIfPresent(String.self, forKey: .size)
+        // For the holdings sheet only: a malformed one never costs the row its status.
+        enteredAmount = Self.amount(c, .enteredAmount)
+        valueNow = Self.amount(c, .valueNow)
+    }
+
+    private static func amount(_ c: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys) -> Double? {
+        do {
+            guard let value = try c.decodeIfPresent(Double.self, forKey: key) else { return nil }
+            return value.isFinite && value > 0 ? value : nil
+        } catch {
+            insightsDecodeLog.warning("portfolio insights: dropped a holding's `\(key.stringValue, privacy: .public)` — \(String(describing: error), privacy: .public)")
+            return nil
+        }
+    }
 
     func toStatus() -> PortfolioHoldingStatus {
         PortfolioHoldingStatus(
@@ -1218,7 +1260,9 @@ struct PortfolioHoldingStatusDTO: Codable {
             status: .init(wire: status),
             weight: weight.flatMap { $0.isFinite ? $0 : nil },
             sector: sector,
-            size: size
+            size: size,
+            enteredAmount: enteredAmount,
+            valueNow: valueNow
         )
     }
 }

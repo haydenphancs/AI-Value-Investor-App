@@ -189,6 +189,16 @@ class TrackingViewModel: ObservableObject {
     /// The group `portfolioInsights` / the phase describe. A score is only ever shown for the
     /// group it was computed for.
     private var portfolioInsightsPortfolioId: String?
+    /// The last LIVE answer's statuses for one group, kept for what its dollar amounts are worth
+    /// today (`amountToday(for:in:)`). Apart from the score: a failed request clears the score,
+    /// and these values are still the last known ones.
+    private var lastLiveStatuses: (portfolioId: String, byTicker: [String: PortfolioHoldingStatus])?
+    /// The quiet refresh's clocks (when each card was last asked for) and its requests on the
+    /// wire — see `refreshPortfolioCardsIfDue`.
+    private var insightsAskedAt: Date?
+    private var qualityAskedAt: Date?
+    private var quietInsightsTask: Task<Void, Never>?
+    private var quietQualityTask: Task<Void, Never>?
     /// The snapshot's kept insights answer, carried across the snapshot → live swap while the
     /// live request for the SAME group is still on the wire. The rows usually go live a moment
     /// before the score: without this the card collapsed to its "Loading…" spinner and then
@@ -534,6 +544,7 @@ class TrackingViewModel: ObservableObject {
             // A first load that FAILED (feed or /portfolios) is retried once per activation —
             // never from the timer, never while the session is unarmed.
             retryFailedLoadIfNeeded()
+            refreshPortfolioCardsIfDue()
             return
         }
         let generation = loadGeneration
@@ -909,7 +920,8 @@ class TrackingViewModel: ObservableObject {
                let price = asset?.price, price > 0, (shares * price).isFinite {
                 effectiveMarketValue = shares * price
             } else if let mv = item.marketValue, mv > 0, mv.isFinite {
-                effectiveMarketValue = mv
+                // At its last known value, the way the server counts a dollar amount.
+                effectiveMarketValue = amountToday(for: item, in: active.id) ?? mv
             } else {
                 effectiveMarketValue = 0
             }
@@ -1049,6 +1061,14 @@ class TrackingViewModel: ObservableObject {
         return Set(score.holdingStatuses.filter { $0.status == .unpriced }.map(\.ticker))
     }
 
+    /// What a holding entered as a dollar amount is worth now (the last live answer), or nil:
+    /// another group, shares, an amount edited since, or a server that keeps amounts as typed.
+    func amountToday(for item: PortfolioItem, in portfolioId: String?) -> Double? {
+        guard let portfolioId, let last = lastLiveStatuses, last.portfolioId == portfolioId,
+              (item.shares ?? 0) <= 0 else { return nil }
+        return last.byTicker[item.ticker.uppercased()]?.valueToday(of: item.marketValue)
+    }
+
     // MARK: Portfolio Snapshots (GET /portfolios/{id}/insights/quality)
 
     @Published private(set) var portfolioQuality: PortfolioQualityDTO?
@@ -1095,6 +1115,7 @@ class TrackingViewModel: ObservableObject {
               let portfolioId = portfolioStore.activePortfolioId else { return }
         qualityRequestToken &+= 1
         let token = qualityRequestToken
+        qualityAskedAt = Date()
         portfolioQuality = nil
         portfolioQualityPortfolioId = portfolioId
         portfolioQualitySignature = qualitySignature(for: portfolioId)
@@ -1146,6 +1167,114 @@ class TrackingViewModel: ObservableObject {
         portfolioQualityPortfolioId = nil
         portfolioQualitySignature = nil
         portfolioQualityPhase = .idle
+    }
+
+    // MARK: Quiet refresh of the two portfolio cards (owner 2026-12-18)
+    //
+    // Prices move while this tab is on screen, so the Diversification score is asked for again
+    // every 5 minutes and the Snapshots every hour: from the price timer, and on return to the
+    // tab or the app. QUIET = what is on screen stays until something better lands. No spinner,
+    // and a failed, empty or less complete answer changes nothing. Neither request moves its
+    // card's token, so a request the user is waiting for always wins.
+
+    static let insightsRefreshSeconds: TimeInterval = 5 * 60
+    static let qualityRefreshSeconds: TimeInterval = 60 * 60
+
+    /// A phone clock set back must not stop the refresh: an ask "in the future" is due too.
+    static func isDue(_ askedAt: Date?, every seconds: TimeInterval, now: Date) -> Bool {
+        guard let askedAt else { return true }
+        let age: TimeInterval = now.timeIntervalSince(askedAt)
+        return age < 0 || age >= seconds
+    }
+
+    /// Ask again for whichever card is old enough. Returns at once; never during a full load
+    /// (which asks for the score itself), and never over the saved snapshot's rows.
+    func refreshPortfolioCardsIfDue(now: Date = Date()) {
+        guard isInsightsEnabled, hasLoadedOnce, loadTask == nil, hasLiveHoldings,
+              !portfolioInsightsIsGated else { return }
+        if Self.isDue(insightsAskedAt, every: Self.insightsRefreshSeconds, now: now) {
+            refreshPortfolioInsightsQuietly(now: now)
+        }
+        if Self.isDue(qualityAskedAt, every: Self.qualityRefreshSeconds, now: now) {
+            refreshPortfolioQualityQuietly(now: now)
+        }
+    }
+
+    /// Only for a score on screen, or one that failed (it heals here): "too few holdings" does
+    /// not change with prices.
+    private func refreshPortfolioInsightsQuietly(now: Date) {
+        guard quietInsightsTask == nil, let portfolioId = portfolioStore.activePortfolioId,
+              portfolioInsightsPortfolioId == portfolioId,
+              portfolioInsights != nil || portfolioInsightsPhase == .failed else { return }
+        insightsAskedAt = now
+        let token = insightsRequestToken
+        quietInsightsTask = Task { [weak self] in
+            guard let self else { return }
+            let fetch = await self.fetchPortfolioInsights(for: portfolioId)
+            // Cancelled = another identity, which has already taken the slot over.
+            guard !Task.isCancelled else { return }
+            self.quietInsightsTask = nil
+            switch fetch {
+            case .answered(_, let score, _):
+                guard Self.quietInsightsReplaces(self.portfolioInsights, with: score) else {
+                    Self.log.info("tracking: the quiet insights refresh had no score, or could not read every fund, keeping the last one")
+                    return
+                }
+                _ = self.publishPortfolioInsights(fetch, token: token)
+            case .failed(_, _, _, let detail):
+                Self.log.warning("tracking: the quiet insights refresh failed, keeping the last score — \(detail, privacy: .public)")
+            case .noPortfolio:
+                break
+            }
+        }
+    }
+
+    /// A quiet answer never takes a full score off the screen: one with no score, or with a fund
+    /// it could not look inside where the shown one read them all (the same holdings then score
+    /// far lower), is dropped.
+    static func quietInsightsReplaces(_ shown: DiversificationScore?, with answer: DiversificationScore?) -> Bool {
+        guard let shown else { return true }
+        guard let answer else { return false }
+        return answer.lookThrough?.status != .partial || shown.lookThrough?.status != .complete
+    }
+
+    /// Only over ratings already on screen: a failed card keeps its Retry, and a card nobody
+    /// opened stays unasked.
+    private func refreshPortfolioQualityQuietly(now: Date = Date()) {
+        guard quietQualityTask == nil, displayedPortfolioQuality != nil,
+              let portfolioId = portfolioStore.activePortfolioId else { return }
+        qualityAskedAt = now
+        let token = qualityRequestToken
+        quietQualityTask = Task { [weak self] in
+            guard let self else { return }
+            // As in `loadPortfolioQuality`: never read ahead of the group's queued writes.
+            await self.portfolioStore.waitForQueuedWrites(in: portfolioId)
+            let answer: PortfolioQualityDTO?
+            do {
+                answer = try await self.apiClient.request(
+                    endpoint: .getPortfolioQuality(id: portfolioId),
+                    responseType: PortfolioQualityDTO?.self
+                )
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.quietQualityTask = nil
+                Self.log.warning("tracking: the quiet Snapshots refresh failed, keeping the last ratings portfolio=\(portfolioId, privacy: .public) — \(type(of: error), privacy: .public): \(String(describing: error), privacy: .public)")
+                return
+            }
+            guard !Task.isCancelled else { return }
+            self.quietQualityTask = nil
+            // Still the same ask, group and holdings (`displayedPortfolioQuality`).
+            guard token == self.qualityRequestToken, let shown = self.displayedPortfolioQuality,
+                  Self.quietQualityReplaces(shown, with: answer) else { return }
+            self.portfolioQuality = answer
+        }
+    }
+
+    /// A quiet answer never takes ratings off the screen: one without the radar, or with
+    /// ratings still loading where the shown one has them all, is dropped.
+    static func quietQualityReplaces(_ shown: PortfolioQualityDTO, with answer: PortfolioQualityDTO?) -> Bool {
+        guard let answer, answer.snapshotAxes != nil else { return false }
+        return !answer.isIncomplete || shown.isIncomplete
     }
 
     /// How many of the active portfolio's tickers have shares or a dollar
@@ -1391,6 +1520,11 @@ class TrackingViewModel: ObservableObject {
             portfolioInsightsLoadFailed = false
             portfolioInsightsPortfolioId = portfolioId
             portfolioInsightsPhase = .known
+            insightsAskedAt = Date()
+            // first-wins: two rows may fold onto one uppercased ticker.
+            lastLiveStatuses = (portfolioId, Dictionary(
+                (score?.holdingStatuses ?? []).map { ($0.ticker, $0) },
+                uniquingKeysWith: { first, _ in first }))
             // The server's scale (not about any one group): the offline estimate follows it, and
             // it is stored so the next launch's snapshot keep rule and estimate do too.
             if let score {
@@ -1404,6 +1538,7 @@ class TrackingViewModel: ObservableObject {
             portfolioInsightsLoadFailed = network
             portfolioInsightsPortfolioId = portfolioId
             portfolioInsightsPhase = .failed
+            insightsAskedAt = Date()
             Self.log.warning("tracking: portfolio insights failed — \(detail, privacy: .public)")
             return true
         }
@@ -1962,10 +2097,13 @@ class TrackingViewModel: ObservableObject {
         refreshGeneration &+= 1
         // A quality mix that failed, or still had ratings loading, is asked for again; its
         // up-to-20 s fan-out runs on its own so the pull-to-refresh spinner never waits.
-        // A complete answer is kept (ratings move once a day).
+        // A complete answer stays on screen while it is asked for again: its ratings move once
+        // a day, the weights behind them with every price.
         if Self.qualityNeedsReask(phase: activePortfolioQualityPhase,
                                   quality: displayedPortfolioQuality) {
             Task { await self.loadPortfolioQuality() }
+        } else {
+            refreshPortfolioQualityQuietly()
         }
     }
 
@@ -2014,6 +2152,14 @@ class TrackingViewModel: ObservableObject {
         portfolioInsightsPortfolioId = nil
         portfolioInsightsPhase = .idle
         invalidatePortfolioQuality()
+        // Their dollar values, and a quiet refresh still asking for the previous account.
+        lastLiveStatuses = nil
+        quietInsightsTask?.cancel()
+        quietInsightsTask = nil
+        quietQualityTask?.cancel()
+        quietQualityTask = nil
+        insightsAskedAt = nil
+        qualityAskedAt = nil
         assetsErrorMessage = nil
         // Cleared with the rest, ABOVE the gate: a latched "sign in" from a load that raced
         // session restore is exactly what this reload exists to heal.
@@ -2115,6 +2261,7 @@ class TrackingViewModel: ObservableObject {
                     assetTypes: assets.map(\.assetType),
                     symbols: assets.map(\.ticker)
                 ) {
+                    self.refreshPortfolioCardsIfDue()
                     // A feed build that fails leaves every card as it was for as long as the
                     // feed keeps failing, one still saying LIVE from an earlier day included, by
                     // its label or its status, and a report-day card still drawn `upcoming`
@@ -2882,6 +3029,7 @@ class TrackingViewModel: ObservableObject {
         guard portfolioStore.portfolios.contains(where: { $0.id == portfolioId }) else {
             throw APIError.unknown(message: "This portfolio is no longer available.")
         }
+        let holdingsBefore = qualitySignature(for: portfolioId)
         try await portfolioStore.setHoldings(items, in: portfolioId)
         // The score shown is the ACTIVE portfolio's; refresh it (a no-op change when the
         // saved portfolio is another one, which the request token handles).
@@ -2894,6 +3042,10 @@ class TrackingViewModel: ObservableObject {
             && portfolioQualitySignature == qualitySignature(for: portfolioId)
         if !loadIsForSavedHoldings {
             invalidatePortfolioQuality(for: portfolioId)
+        } else if holdingsBefore == qualitySignature(for: portfolioId),
+                  items.contains(where: { $0.enteredNow == true }) {
+            // The same amount typed again: the holdings read the same, its value does not.
+            refreshPortfolioQualityQuietly()
         }
     }
 

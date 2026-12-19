@@ -491,6 +491,10 @@ class Settings(BaseSettings):
     # (Recommended)". True = live at deploy for every app version (the server sends the score
     # and its labels); False restores the v1 evenness score byte for byte and reads no fund.
     PORTFOLIO_SCORING_V2_ENABLED: bool = True
+    # A holding entered as a DOLLAR AMOUNT follows the price from the moment it was typed (owner
+    # 2026-12-18: "Build both parts"; `portfolio_live_amounts.py`, migration 221). False, or the
+    # table missing = the amount exactly as typed, as before. Read per call.
+    PORTFOLIO_LIVE_AMOUNTS_ENABLED: bool = True
     # The oldest fund composition (FMP etf/info + sector weightings + top holdings) look-through
     # accepts, in days. Sector weights move with quarterly rebalances; 0 = only the shared 12 h
     # bundle.

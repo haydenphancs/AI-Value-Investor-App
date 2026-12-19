@@ -187,6 +187,9 @@ _SERVICE_ROLE_ONLY: dict[str, tuple[str, ...]] = {
     # their app reported. A client grant would let a user turn the AI summary on for another
     # account, or forge a permission they never gave. Only the backend (service_role) touches it.
     "220": ("portfolio_digest_schedule",),
+    # 221: what each dollar-amount holding bought when it was typed — a user's holdings sizes. A
+    # client grant would expose every account's amounts. Only the backend touches it.
+    "221": ("portfolio_amount_basis",),
 }
 
 # Tables that DO grant anon or authenticated on purpose. Each needs the reason; an entry

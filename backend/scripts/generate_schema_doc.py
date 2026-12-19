@@ -223,11 +223,14 @@ EXPECTED: dict[str, int] = {
     #   +1 function            -> claim_portfolio_digest_attempt (219)
     #   The Supabase platform rewrote some storage.* / realtime.* function bodies in the same
     #   window: no counted delta.
-    "tables": 166,
-    "public": 125,
-    "fk": 47,
-    "policies": 132,
-    "rls": 125,
+    # Refreshed 2026-12-18 (evening) after the owner applied 221. The diff held ONLY its table:
+    #   +1 table / +1 public / +1 rls / +1 policy / +1 fk -> portfolio_amount_basis, one
+    #                          service_role policy, portfolio_id → portfolios ON DELETE CASCADE.
+    "tables": 167,
+    "public": 126,
+    "fk": 48,
+    "policies": 133,
+    "rls": 126,
     "functions": 83,
     "enums": 14,
     "views": 1,

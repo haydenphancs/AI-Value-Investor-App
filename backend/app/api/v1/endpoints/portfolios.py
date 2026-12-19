@@ -30,7 +30,7 @@ Routes:
 """
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -75,6 +75,7 @@ from app.services.portfolio_insights_service import (
     PortfolioInsightsService,
     PortfolioPricingUnavailableError,
 )
+from app.services import portfolio_live_amounts
 from app.services.portfolio_chat_context import portfolio_chat_available
 from app.services.tracking_service import invalidate_feed_cache
 from app.utils.supabase_errors import is_unique_violation
@@ -144,6 +145,10 @@ class HoldingItem(BaseModel):
     ticker: str
     shares: Optional[float] = None
     market_value: Optional[float] = None
+    # The user typed this dollar amount in this save, so it is the holding's value TODAY even
+    # when it equals the stored one. Older apps re-send every row and never set it: their
+    # unchanged amounts keep following the price from when they were typed.
+    entered_now: bool = False
 
 
 class SetPortfolioHoldingsRequest(BaseModel):
@@ -1244,6 +1249,42 @@ async def set_portfolio_tickers(
     return _row_to_portfolio(refreshed, items)
 
 
+async def _amounts_before(supabase: Client, portfolio_id: str) -> Dict[str, Any]:
+    """ticker → its stored dollar amount, read before a save overwrites it. Best effort: on a
+    failed read only the rows the app flagged count as typed, and a changed amount is still
+    noticed on the next read (the stored basis names the amount it belongs to)."""
+    try:
+        items = await asyncio.to_thread(_fetch_portfolio_items, supabase, portfolio_id)
+    except Exception as exc:
+        logger.warning("[Portfolios] PUT holdings: stored amounts not read for portfolio=%s "
+                       "(%s: %s)", portfolio_id, type(exc).__name__, exc)
+        return {}
+    return {i.ticker.upper(): None if i.shares else i.market_value for i in items}
+
+
+def _retyped_amounts(
+    items: List[HoldingItem], before: Dict[str, Any],
+) -> Tuple[Dict[str, float], List[str]]:
+    """(ticker → dollar amount the user typed in this save, tickers that stopped being dollar
+    amounts). A row re-sent unchanged is in neither: its value keeps following the price."""
+    typed: Dict[str, float] = {}
+    cleared: List[str] = []
+    for item in items:
+        raw = item.ticker.upper()
+        canonical = canonical_stored_symbol(raw, None)
+        # The row `_write_holdings` updated: the raw spelling when the portfolio has it.
+        ticker = raw if raw in before or canonical not in before else canonical
+        was = before.get(ticker)
+        if item.shares or not item.market_value:
+            if was is not None:
+                cleared.append(ticker)
+        elif item.entered_now or (
+            ticker in before and not portfolio_live_amounts.same_amount(was, item.market_value)
+        ):
+            typed[ticker] = item.market_value
+    return typed, cleared
+
+
 @router.put("/{portfolio_id}/holdings", response_model=PortfolioResponse)
 async def set_portfolio_holdings(
     portfolio_id: str,
@@ -1321,9 +1362,12 @@ async def set_portfolio_holdings(
                     .execute()
                 )
 
+    before = await _amounts_before(supabase, portfolio_id)
     await retry_idempotent_async(
         _write_holdings, what=f"holdings for portfolio={portfolio_id}",
     )
+    typed, cleared = _retyped_amounts(request.items, before)
+    await portfolio_live_amounts.restart(supabase, portfolio_id, typed, cleared)
 
     (await sb_exec(
         supabase.table("portfolios").update(

@@ -404,6 +404,9 @@ struct TrackingContentViewWithBinding: View {
             NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
         ) { _ in
             viewModel.expireSnapshotIfStale()
+            // Back in the app with this tab on screen: the portfolio cards' numbers may be old.
+            guard isActiveTab else { return }
+            viewModel.refreshPortfolioCardsIfDue()
         }
     }
 
@@ -1760,8 +1763,18 @@ private struct PortfolioConfigRow: Identifiable {
     var dollarsInput: String
     /// Whether the row had shares or an amount when the sheet opened (orders the first fill).
     let hasInitialValue: Bool
+    /// The dollar amount as the user typed it, when the row opened on one.
+    private var storedAmount: Double? = nil
+    /// What the Dollars field held when the sheet opened: that amount's value today when the
+    /// server knows it, else the amount as typed.
+    private var prefilledDollars = ""
+    /// The server moves this row's amount with the price.
+    private(set) var followsPrice = false
+    /// The field `setInputMode` last filled by converting, and the text it put there.
+    private var converted: (mode: HoldingInputMode, text: String)? = nil
 
-    init(item: PortfolioItem, companyName: String) {
+    /// `valueToday`: what the stored dollar amount is worth now (`amountToday(for:in:)`).
+    init(item: PortfolioItem, companyName: String, valueToday: Double? = nil) {
         self.id = item.ticker
         self.ticker = item.ticker
         self.companyName = companyName
@@ -1771,14 +1784,30 @@ private struct PortfolioConfigRow: Identifiable {
             self.sharesInput = Self.formatNumber(s)
             self.dollarsInput = ""
         } else if let v = item.marketValue, v > 0 {
+            let shown: String = valueToday.map { Self.formatRounded($0, places: 2) } ?? Self.formatNumber(v)
             self.inputMode = .dollars
             self.sharesInput = ""
-            self.dollarsInput = Self.formatNumber(v)
+            self.dollarsInput = shown
+            self.storedAmount = v
+            self.prefilledDollars = shown
+            self.followsPrice = valueToday != nil
         } else {
             self.inputMode = .shares
             self.sharesInput = ""
             self.dollarsInput = ""
         }
+    }
+
+    /// The stored amount while its field is exactly as the sheet filled it in.
+    private var untouchedAmount: Double? {
+        guard inputMode == .dollars, dollarsInput == prefilledDollars else { return nil }
+        return storedAmount
+    }
+
+    /// The amount the user typed, while the field shows what it has become instead.
+    var enteredAmountBehindTodaysValue: Double? {
+        guard let amount = untouchedAmount, Self.formatNumber(amount) != prefilledDollars else { return nil }
+        return amount
     }
 
     /// Render a number without a trailing ".0" so a clean integer round-trips
@@ -1817,18 +1846,24 @@ private struct PortfolioConfigRow: Identifiable {
     /// live ticker price. We only convert when the price is usable and the
     /// source field actually parses to a positive number; otherwise the
     /// destination field is left untouched and the user just sees a mode
-    /// flip — never a silent zeroing.
+    /// flip — never a silent zeroing. Switching back with nothing typed converts
+    /// nothing: the other field still holds what it was converted from, and a second
+    /// rounding would move it by cents, which reads as an amount typed just now.
     mutating func setInputMode(_ newMode: HoldingInputMode, price: Double?) {
         guard newMode != inputMode else { return }
-        if let price, price > 0, price.isFinite {
+        let source: String = inputMode == .shares ? sharesInput : dollarsInput
+        let isUntouchedConversion: Bool = converted?.mode == inputMode && converted?.text == source
+        if !isUntouchedConversion, let price, price > 0, price.isFinite {
             switch newMode {
             case .dollars:
                 if case .value(let shares) = HoldingsNumberField.parse(sharesInput) {
                     dollarsInput = Self.formatRounded(shares * price, places: 2)
+                    converted = (mode: .dollars, text: dollarsInput)
                 }
             case .shares:
                 if case .value(let dollars) = HoldingsNumberField.parse(dollarsInput) {
                     sharesInput = Self.formatRounded(dollars / price, places: 4)
+                    converted = (mode: .shares, text: sharesInput)
                 }
             }
         }
@@ -1869,7 +1904,13 @@ private struct PortfolioConfigRow: Identifiable {
         case .shares:
             return HoldingUpdateItem(ticker: ticker, shares: value, marketValue: nil)
         case .dollars:
-            return HoldingUpdateItem(ticker: ticker, shares: nil, marketValue: value)
+            // Untouched: the amount goes back as it was typed, never as today's value, so the
+            // holding keeps following the price from the day it was entered.
+            if let amount = untouchedAmount {
+                return HoldingUpdateItem(ticker: ticker, shares: nil, marketValue: amount)
+            }
+            return HoldingUpdateItem(ticker: ticker, shares: nil, marketValue: value,
+                                     enteredNow: value == nil ? nil : true)
         }
     }
 }
@@ -1915,7 +1956,7 @@ struct PortfolioConfigSheet: View {
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: AppSpacing.md) {
-                            Text("Enter shares or dollar amount for each ticker in this portfolio. Leave empty to skip — it stays in the portfolio but won't count toward the score.")
+                            Text(introText)
                                 .font(AppTypography.caption)
                                 .foregroundColor(AppColors.textSecondary)
                                 .padding(.horizontal, AppSpacing.lg)
@@ -1995,6 +2036,13 @@ struct PortfolioConfigSheet: View {
         }
     }
 
+    private var introText: String {
+        let base = "Enter shares or dollar amount for each ticker in this portfolio. Leave empty to skip — it stays in the portfolio but won't count toward the score."
+        // Only when the server says so: an older one keeps an amount exactly as typed.
+        guard rows.contains(where: \.followsPrice) else { return base }
+        return base + " Dollar amounts move with the market price."
+    }
+
     /// The portfolio the sheet was opened for was deleted (on another device). Nothing here
     /// can be saved; say so instead of showing an empty list.
     private var goneState: some View {
@@ -2052,7 +2100,8 @@ struct PortfolioConfigSheet: View {
         let fresh = locked.items.map { item in
             existingByTicker[item.ticker] ?? PortfolioConfigRow(
                 item: item,
-                companyName: companyByTicker[item.ticker.uppercased()] ?? item.ticker
+                companyName: companyByTicker[item.ticker.uppercased()] ?? item.ticker,
+                valueToday: viewModel.amountToday(for: item, in: lockedPortfolioId)
             )
         }
         if rows.isEmpty {
@@ -2196,22 +2245,29 @@ private struct PortfolioConfigRowView: View {
                 : "Not counted in the score yet.")
     }
 
-    /// "≈ $12K · 31% of what you entered" — a live preview from the device's price; the score
-    /// itself is computed by the server. Shares with no usable price say so.
+    /// "≈ $12K · 31% of the total" — a live preview from the device's price; the score itself is
+    /// computed by the server. Shares with no usable price say so. An amount the market has
+    /// moved says what was typed: "Today's value · you entered $1,000 · 31% of the total".
     private var previewText: String? {
         if row.inputMode == .shares, row.parsedActiveInput.valueOrNil != nil,
            !(price.map { $0 > 0 && $0.isFinite } ?? false) || serverCouldNotPrice {
             return "No live price for \(row.ticker) — enter a dollar amount to count it."
         }
         guard let value = row.enteredValue(price: price) else { return nil }
-        let dollars = TrackingViewModel.formatDollars(value)
-        guard enteredTotal > 0 else { return "≈ \(dollars)" }
+        let lead: String
+        if let entered = row.enteredAmountBehindTodaysValue {
+            let typed: String = entered.formatted(.currency(code: "USD").precision(.fractionLength(0...2)))
+            lead = "Today's value · you entered \(typed)"
+        } else {
+            lead = "≈ \(TrackingViewModel.formatDollars(value))"
+        }
+        guard enteredTotal > 0 else { return lead }
         let share = value / enteredTotal
         let pct: String
         if share >= 0.995 && share < 1 - 1e-9 { pct = ">99%" }
         else if share > 0 && share < 0.005 { pct = "<1%" }
         else { pct = "\(Int((share * 100).rounded()))%" }
-        return "≈ \(dollars) · \(pct) of what you entered"
+        return "\(lead) · \(pct) of the total"
     }
 
     /// Routes the picker through `setInputMode` so the destination field

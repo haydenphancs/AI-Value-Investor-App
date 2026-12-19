@@ -577,6 +577,14 @@ CURATION: dict[str, TableDoc] = {
         note="Migration 220. Written by PUT /portfolios/digest/schedule (ON upserts, OFF deletes); "
              "read by the Saturday summary job, which re-checks the permission version and the "
              "plan on every run. Cascades with the account. Service-role-only."),
+    "public.portfolio_amount_basis": T("portfolio",
+        purpose="What each holding entered as a dollar amount bought at the price of the moment it "
+                "was typed, so its value follows the live price.",
+        key=("portfolio_id", "ticker", "entered_amount", "implied_shares", "last_price",
+             "last_price_at"),
+        note="Migration 221. Read and written by portfolio_live_amounts.py; a row whose "
+             "entered_amount is not the holding's current market_value is ignored and rebuilt. "
+             "Cascades with the portfolio. Service-role-only."),
 
     # ----------------------------------------------------------- notifications
     "public.notification_events": T("notifications",

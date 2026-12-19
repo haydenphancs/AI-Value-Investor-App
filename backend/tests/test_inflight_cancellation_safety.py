@@ -98,6 +98,10 @@ _INFLIGHT_MODULES = [
     # account (or a DELETE-driven invalidation storm) collapse to one build — and a joiner
     # that gives up must not cancel it for the leader's own client.
     "tracking_service.py",
+    # Added 2026-12-18 with the dollar amounts that follow the price: split lookups are shared
+    # between portfolios. Task-based; callers wait in `asyncio.wait` under a budget, which never
+    # cancels the read when one of them gives up.
+    "portfolio_live_amounts.py",
     # Added 2026-09-10 with the rotating chat starters. TWO shared futures, not one: the
     # editorial POOL (hourly) and the composed RESPONSE (15 min). The response build is the
     # one that matters — it is fronted by a 2.5 s `wait_for`, so without the shield the

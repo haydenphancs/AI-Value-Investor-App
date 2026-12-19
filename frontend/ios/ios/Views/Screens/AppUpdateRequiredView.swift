@@ -69,9 +69,9 @@ struct AppUpdateRequiredView: View {
             couldNotOpenStore = true
             return
         }
-        UIApplication.shared.open(url, options: [:]) { opened in
-            couldNotOpenStore = !opened
-        }
+        couldNotOpenStore = false
+        // The shared opener's own toast is drawn under this window, so the failure is said here too.
+        openInSystem(url, action: "open the App Store") { couldNotOpenStore = true }
     }
 }
 

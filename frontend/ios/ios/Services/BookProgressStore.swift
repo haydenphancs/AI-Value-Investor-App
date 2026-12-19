@@ -335,7 +335,7 @@ final class BookProgressStore: ObservableObject {
 // Used by all three Learn progress stores (Books / Journey / Money Moves) and APIEndpoint.
 // The backend's unified completion log returns a flat list of item_keys per content_type.
 
-struct LearnProgressResponse: Decodable {
+struct LearnProgressResponse: nonisolated Decodable {
     let keys: [String]
 }
 

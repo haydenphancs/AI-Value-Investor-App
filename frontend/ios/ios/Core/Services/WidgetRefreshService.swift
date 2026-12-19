@@ -1308,7 +1308,7 @@ final class WidgetRefreshService {
 ///
 /// Decoded only by the APP. The extension never sees this type; it reads the raw string the app
 /// published into the App Group. Mirrors `WidgetTokenResponse` in `backend/app/schemas/widget.py`.
-struct WidgetTokenResponse: Codable, Sendable {
+struct WidgetTokenResponse: nonisolated Codable, Sendable {
     let token: String
     let expiresAt: String
 

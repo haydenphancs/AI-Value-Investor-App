@@ -2229,7 +2229,7 @@ final class UserState {
     }
 }
 
-struct UserProfile: Codable, Identifiable, Sendable {
+struct UserProfile: nonisolated Codable, Identifiable, Sendable {
     let id: String
     let email: String
     let displayName: String?
@@ -2285,7 +2285,7 @@ struct UserProfile: Codable, Identifiable, Sendable {
 /// expire.
 ///
 /// `Equatable` so `ResearchViewWithBinding` can mirror it with `.onChange(of:)`.
-struct CreditInfo: Codable, Equatable, Sendable {
+struct CreditInfo: nonisolated Codable, Equatable, Sendable {
     let total: Int
     let used: Int
     let remaining: Int
@@ -2468,6 +2468,15 @@ enum ToastType: Sendable {
 
 // MARK: - Environment Key
 
+extension AppState {
+    /// What `\.appState` reads when no ancestor injected it: an empty, signed-out state that
+    /// nothing ever updates. One shared instance, because a class default built in the `@Entry`
+    /// line is a new object on every read, and SwiftUI reads it every time it applies
+    /// `.environment(\.appState, _)`. That is also why it cannot log: a correctly injected
+    /// launch reads it too.
+    fileprivate static let notInjectedFallback = AppState()
+}
+
 extension EnvironmentValues {
-    @Entry var appState: AppState = AppState()
+    @Entry var appState: AppState = AppState.notInjectedFallback
 }

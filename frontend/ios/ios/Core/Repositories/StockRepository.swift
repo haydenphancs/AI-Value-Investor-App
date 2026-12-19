@@ -1278,7 +1278,7 @@ struct StockSearchResult: Codable, Identifiable {
     }
 }
 
-struct StockDetail: Codable, Identifiable {
+struct StockDetail: nonisolated Codable, Identifiable {
     var id: String { ticker }
     let ticker: String
     let companyName: String
@@ -1444,7 +1444,7 @@ struct StockDetail: Codable, Identifiable {
     }
 }
 
-struct StockQuote: Codable {
+struct StockQuote: nonisolated Codable {
     let ticker: String
     let price: Double?
     let change: Double?
@@ -1505,7 +1505,7 @@ struct StockQuote: Codable {
     }
 }
 
-struct StockNewsArticle: Codable, Identifiable {
+struct StockNewsArticle: nonisolated Codable, Identifiable {
     let id: String
     let title: String
     let summary: String?
@@ -1550,7 +1550,7 @@ struct StockNewsArticle: Codable, Identifiable {
 
 // MARK: - Ticker News Feed Response (wrapper from /stocks/{ticker}/news)
 
-struct TickerNewsFeedResponse: Codable {
+struct TickerNewsFeedResponse: nonisolated Codable {
     let articles: [StockNewsArticle]
     let ticker: String
     let cached: Bool?
@@ -1564,14 +1564,14 @@ struct TickerNewsFeedResponse: Codable {
 
 // MARK: - Enrich Stock News Response (from POST /stocks/{ticker}/news/enrich)
 
-struct EnrichStockNewsResponse: Codable {
+struct EnrichStockNewsResponse: nonisolated Codable {
     let articles: [StockNewsArticle]
     let ticker: String
 }
 
 // MARK: - Stock Chart Response
 
-struct StockChartResponse: Codable {
+struct StockChartResponse: nonisolated Codable {
     let symbol: String
     let prices: [StockPricePoint]
 }
@@ -1604,7 +1604,7 @@ nonisolated struct StockPricePoint: Codable, Equatable, Sendable {
 
 // MARK: - Analyst Analysis DTOs
 
-struct AnalystAnalysisDTO: Codable {
+struct AnalystAnalysisDTO: nonisolated Codable {
     let symbol: String
     /// False when NO analyst covers this ticker. Optional + defaulted so an older
     /// backend (which never sends it) keeps the previous behaviour.
@@ -1667,13 +1667,13 @@ struct AnalystAnalysisDTO: Codable {
 /// Every field Optional because the backend sends `null`, never `0.0`, for an unknown
 /// number — a zero forecast printed beside a real analyst count is a fabricated
 /// measurement. Decoding it as a non-Optional `Double` would undo that at the boundary.
-struct AnalystEstimateRangeDTO: Codable {
+struct AnalystEstimateRangeDTO: nonisolated Codable {
     let low: Double?
     let avg: Double?
     let high: Double?
 }
 
-struct AnalystEstimatePeriodDTO: Codable {
+struct AnalystEstimatePeriodDTO: nonisolated Codable {
     let fiscalPeriod: String
     let date: String
     let isForward: Bool
@@ -1696,12 +1696,12 @@ struct AnalystEstimatePeriodDTO: Codable {
     }
 }
 
-struct AnalystDistributionDTO: Codable {
+struct AnalystDistributionDTO: nonisolated Codable {
     let label: String
     let count: Int
 }
 
-struct AnalystPriceTargetDTO: Codable {
+struct AnalystPriceTargetDTO: nonisolated Codable {
     let lowPrice: Double
     let averagePrice: Double
     let highPrice: Double
@@ -1715,7 +1715,7 @@ struct AnalystPriceTargetDTO: Codable {
     }
 }
 
-struct AnalystMomentumDTO: Codable {
+struct AnalystMomentumDTO: nonisolated Codable {
     let month: String
     let positiveCount: Int
     let negativeCount: Int
@@ -1727,13 +1727,13 @@ struct AnalystMomentumDTO: Codable {
     }
 }
 
-struct AnalystActionsSummaryDTO: Codable {
+struct AnalystActionsSummaryDTO: nonisolated Codable {
     let upgrades: Int
     let maintains: Int
     let downgrades: Int
 }
 
-struct AnalystActionDTO: Codable {
+struct AnalystActionDTO: nonisolated Codable {
     let firmName: String
     let actionType: String
     let date: String
@@ -1755,7 +1755,7 @@ struct AnalystActionDTO: Codable {
 
 // MARK: - Sentiment Analysis DTO
 
-struct SentimentAnalysisDTO: Codable {
+struct SentimentAnalysisDTO: nonisolated Codable {
     let symbol: String
     // 24h
     let moodScore: Int
@@ -1842,7 +1842,7 @@ struct SentimentAnalysisDTO: Codable {
 
 // MARK: - Technical Analysis DTO
 
-struct TechnicalAnalysisDTO: Codable {
+struct TechnicalAnalysisDTO: nonisolated Codable {
     let symbol: String
     let dailySignal: TechnicalIndicatorResult
     let weeklySignal: TechnicalIndicatorResult
@@ -1869,13 +1869,13 @@ struct TechnicalAnalysisDTO: Codable {
 
 // MARK: - Crypto Fear & Greed DTO
 
-struct FearGreedHistoryEntryDTO: Codable {
+struct FearGreedHistoryEntryDTO: nonisolated Codable {
     let value: Int
     let classification: String
     let timestamp: String
 }
 
-struct CryptoFearGreedDTO: Codable {
+struct CryptoFearGreedDTO: nonisolated Codable {
     let value: Int
     let classification: String
     let value7d: Int
@@ -1913,7 +1913,7 @@ struct CryptoFearGreedDTO: Codable {
 
 // MARK: - Technical Analysis Detail DTO
 
-struct MovingAverageIndicatorDTO: Codable {
+struct MovingAverageIndicatorDTO: nonisolated Codable {
     let name: String
     let value: Double?
     let signal: String
@@ -1929,7 +1929,7 @@ struct MovingAverageIndicatorDTO: Codable {
     }
 }
 
-struct OscillatorIndicatorDTO: Codable {
+struct OscillatorIndicatorDTO: nonisolated Codable {
     let name: String
     let value: Double?
     let signal: String
@@ -1945,7 +1945,7 @@ struct OscillatorIndicatorDTO: Codable {
     }
 }
 
-struct IndicatorSummaryDTO: Codable {
+struct IndicatorSummaryDTO: nonisolated Codable {
     let buyCount: Int
     let neutralCount: Int
     let sellCount: Int
@@ -1961,7 +1961,7 @@ struct IndicatorSummaryDTO: Codable {
     }
 }
 
-struct PivotPointLevelDTO: Codable {
+struct PivotPointLevelDTO: nonisolated Codable {
     let name: String
     let value: Double
     let levelType: String
@@ -1982,7 +1982,7 @@ struct PivotPointLevelDTO: Codable {
     }
 }
 
-struct PivotPointsDTO: Codable {
+struct PivotPointsDTO: nonisolated Codable {
     let method: String
     let levels: [PivotPointLevelDTO]
 
@@ -1991,7 +1991,7 @@ struct PivotPointsDTO: Codable {
     }
 }
 
-struct VolumeAnalysisDTO: Codable {
+struct VolumeAnalysisDTO: nonisolated Codable {
     let currentVolume: Double
     let currentVolumeChange: Double
     let avgVolume30d: Double
@@ -2026,7 +2026,7 @@ struct VolumeAnalysisDTO: Codable {
     }
 }
 
-struct FibonacciLevelDTO: Codable {
+struct FibonacciLevelDTO: nonisolated Codable {
     let percentage: String
     let value: Double
     let isKey: Bool
@@ -2041,7 +2041,7 @@ struct FibonacciLevelDTO: Codable {
     }
 }
 
-struct FibonacciRetracementDTO: Codable {
+struct FibonacciRetracementDTO: nonisolated Codable {
     let timeframe: String
     let levels: [FibonacciLevelDTO]
 
@@ -2050,7 +2050,7 @@ struct FibonacciRetracementDTO: Codable {
     }
 }
 
-struct SupportResistanceLevelDTO: Codable {
+struct SupportResistanceLevelDTO: nonisolated Codable {
     let name: String
     let value: Double
     let strength: String
@@ -2064,7 +2064,7 @@ struct SupportResistanceLevelDTO: Codable {
     }
 }
 
-struct SupportResistanceDTO: Codable {
+struct SupportResistanceDTO: nonisolated Codable {
     let currentPrice: Double
     let resistanceLevels: [SupportResistanceLevelDTO]
     let supportLevels: [SupportResistanceLevelDTO]
@@ -2084,7 +2084,7 @@ struct SupportResistanceDTO: Codable {
     }
 }
 
-struct TechnicalAnalysisDetailDTO: Codable {
+struct TechnicalAnalysisDetailDTO: nonisolated Codable {
     let symbol: String
     // Daily
     let movingAverages: [MovingAverageIndicatorDTO]
@@ -2292,7 +2292,7 @@ protocol FinancialsCacheable {
 /// One detail-screen answer and, when it came off the wire, the exact response bytes it was
 /// decoded from (the device snapshot keeps those bytes, never a re-encoded model). `body` is
 /// nil on an in-memory cache hit: nothing new to keep. `capturedAt` = when it was received.
-struct RepositoryFetch<T> {
+nonisolated struct RepositoryFetch<T> {
     let value: T
     let body: Data?
     let capturedAt: Date
@@ -2343,7 +2343,7 @@ extension FinancialsCacheable {
 
 // MARK: - Earnings DTOs
 
-struct EarningsQuarterDTO: Codable {
+struct EarningsQuarterDTO: nonisolated Codable {
     let quarter: String
     let actualValue: Double?
     let estimateValue: Double
@@ -2382,7 +2382,7 @@ struct EarningsQuarterDTO: Codable {
     }
 }
 
-struct EarningsPricePointDTO: Codable {
+struct EarningsPricePointDTO: nonisolated Codable {
     let quarter: String
     let price: Double
     let fiscalDate: String?
@@ -2393,12 +2393,12 @@ struct EarningsPricePointDTO: Codable {
     }
 }
 
-struct EarningsDailyPricePointDTO: Codable {
+struct EarningsDailyPricePointDTO: nonisolated Codable {
     let date: String
     let price: Double
 }
 
-struct NextEarningsDateDTO: Codable {
+struct NextEarningsDateDTO: nonisolated Codable {
     let date: String
     let isConfirmed: Bool
     let timing: String
@@ -2410,7 +2410,7 @@ struct NextEarningsDateDTO: Codable {
     }
 }
 
-struct EarningsDTO: Codable, FinancialsCacheable {
+struct EarningsDTO: nonisolated Codable, FinancialsCacheable {
     let symbol: String
     let epsQuarters: [EarningsQuarterDTO]
     let revenueQuarters: [EarningsQuarterDTO]
@@ -2514,7 +2514,7 @@ struct EarningsDTO: Codable, FinancialsCacheable {
 
 // MARK: - Growth DTOs
 
-struct GrowthDataPointDTO: Codable {
+struct GrowthDataPointDTO: nonisolated Codable {
     let period: String
     let value: Double
     let yoyChangePercent: Double?
@@ -2528,7 +2528,7 @@ struct GrowthDataPointDTO: Codable {
     }
 }
 
-struct GrowthResponseDTO: Codable, FinancialsCacheable {
+struct GrowthResponseDTO: nonisolated Codable, FinancialsCacheable {
     let symbol: String
     let epsAnnual: [GrowthDataPointDTO]
     let epsQuarterly: [GrowthDataPointDTO]
@@ -2608,7 +2608,7 @@ struct GrowthResponseDTO: Codable, FinancialsCacheable {
 
 // MARK: - Profit Power DTOs
 
-struct ProfitPowerDataPointDTO: Codable {
+struct ProfitPowerDataPointDTO: nonisolated Codable {
     let period: String
     let grossMargin: Double?
     let operatingMargin: Double?
@@ -2635,7 +2635,7 @@ struct ProfitPowerDataPointDTO: Codable {
     }
 }
 
-struct ProfitPowerResponseDTO: Codable, FinancialsCacheable {
+struct ProfitPowerResponseDTO: nonisolated Codable, FinancialsCacheable {
     let symbol: String
     let annual: [ProfitPowerDataPointDTO]
     let quarterly: [ProfitPowerDataPointDTO]
@@ -2700,7 +2700,7 @@ struct ProfitPowerResponseDTO: Codable, FinancialsCacheable {
 
 // MARK: - Health Check DTOs
 
-struct HealthCheckMetricDTO: Codable {
+struct HealthCheckMetricDTO: nonisolated Codable {
     let type: String
     let value: Double
     let comparisonValue: Double?
@@ -2727,7 +2727,7 @@ struct HealthCheckMetricDTO: Codable {
     }
 }
 
-struct HealthCheckResponseDTO: Codable, FinancialsCacheable {
+struct HealthCheckResponseDTO: nonisolated Codable, FinancialsCacheable {
     let symbol: String
     let overallRating: String
     let passedCount: Int
@@ -2840,12 +2840,12 @@ struct HealthCheckResponseDTO: Codable, FinancialsCacheable {
 
 // MARK: - Revenue Breakdown DTOs
 
-struct RevenueSourceDTO: Codable {
+struct RevenueSourceDTO: nonisolated Codable {
     let name: String
     let value: Double
 }
 
-struct RevenueBreakdownDTO: Codable, FinancialsCacheable {
+struct RevenueBreakdownDTO: nonisolated Codable, FinancialsCacheable {
     let symbol: String
     let fiscalYear: String
     let revenueSources: [RevenueSourceDTO]
@@ -2975,7 +2975,7 @@ struct RevenueBreakdownDTO: Codable, FinancialsCacheable {
 
 // MARK: - Signal of Confidence DTOs
 
-struct SignalOfConfidenceDataPointDTO: Codable {
+struct SignalOfConfidenceDataPointDTO: nonisolated Codable {
     let period: String
     let dividendYield: Double
     let buybackYield: Double
@@ -3023,7 +3023,7 @@ struct SignalOfConfidenceDataPointDTO: Codable {
     }
 }
 
-struct SignalOfConfidenceSummaryDTO: Codable {
+struct SignalOfConfidenceSummaryDTO: nonisolated Codable {
     let totalYield: Double
     let dividendYield: Double
     let buybackYield: Double
@@ -3048,7 +3048,7 @@ struct SignalOfConfidenceSummaryDTO: Codable {
     }
 }
 
-struct DividendInfoDTO: Codable {
+struct DividendInfoDTO: nonisolated Codable {
     let exDividendDate: String?
     let paymentDate: String?
     let fiveYearAvgYield: Double
@@ -3085,7 +3085,7 @@ struct DividendInfoDTO: Codable {
 /// ⚠️ `perShare` of 0.0 is a real measurement — the company paid nothing that year. The
 /// backend trims years BEFORE a company started paying, so a leading zero never arrives
 /// and a trailing one (Intel suspending its dividend) is never confused with one.
-struct AnnualDividendDTO: Codable {
+struct AnnualDividendDTO: nonisolated Codable {
     let year: String
     let perShare: Double
 
@@ -3095,7 +3095,7 @@ struct AnnualDividendDTO: Codable {
     }
 }
 
-struct SignalOfConfidenceResponseDTO: Codable, FinancialsCacheable {
+struct SignalOfConfidenceResponseDTO: nonisolated Codable, FinancialsCacheable {
     let symbol: String
     let dataPoints: [SignalOfConfidenceDataPointDTO]
     let summary: SignalOfConfidenceSummaryDTO
@@ -3208,7 +3208,7 @@ private enum HoldersISODateFormatter {
     }()
 }
 
-struct HoldersResponseDTO: Codable {
+struct HoldersResponseDTO: nonisolated Codable {
     let symbol: String
     let shareholderBreakdown: ShareholderBreakdownDTO
     let insiderData: SmartMoneyDataDTO
@@ -3260,7 +3260,7 @@ struct HoldersResponseDTO: Codable {
     }
 }
 
-struct ShareholderBreakdownDTO: Codable {
+struct ShareholderBreakdownDTO: nonisolated Codable {
     let insidersPercent: Double
     let institutionsPercent: Double
     let publicOtherPercent: Double
@@ -3293,7 +3293,7 @@ struct ShareholderBreakdownDTO: Codable {
     }
 }
 
-struct InstitutionalHolderDTO: Codable {
+struct InstitutionalHolderDTO: nonisolated Codable {
     let name: String
     let sharesHeld: Double
     let percentOwnership: Double
@@ -3316,7 +3316,7 @@ struct InstitutionalHolderDTO: Codable {
     }
 }
 
-struct Top10OwnersDTO: Codable {
+struct Top10OwnersDTO: nonisolated Codable {
     let institutions: [TopInstitutionDTO]
     let insiders: [TopInsiderDTO]
 
@@ -3328,7 +3328,7 @@ struct Top10OwnersDTO: Codable {
     }
 }
 
-struct TopInstitutionDTO: Codable {
+struct TopInstitutionDTO: nonisolated Codable {
     let rank: Int
     let name: String
     let category: String
@@ -3352,7 +3352,7 @@ struct TopInstitutionDTO: Codable {
     }
 }
 
-struct TopInsiderDTO: Codable {
+struct TopInsiderDTO: nonisolated Codable {
     let rank: Int
     let name: String
     let title: String
@@ -3378,7 +3378,7 @@ struct TopInsiderDTO: Codable {
 
 // MARK: - Smart Money DTOs
 
-struct DailyPricePointDTO: Codable {
+struct DailyPricePointDTO: nonisolated Codable {
     let date: String
     let price: Double
 
@@ -3387,7 +3387,7 @@ struct DailyPricePointDTO: Codable {
     }
 }
 
-struct SmartMoneyDataDTO: Codable {
+struct SmartMoneyDataDTO: nonisolated Codable {
     let tab: String
     let priceData: [StockPriceDataPointDTO]
     let dailyPrices: [DailyPricePointDTO]?
@@ -3430,7 +3430,7 @@ struct SmartMoneyDataDTO: Codable {
     }
 }
 
-struct StockPriceDataPointDTO: Codable {
+struct StockPriceDataPointDTO: nonisolated Codable {
     let month: String
     let price: Double
 
@@ -3439,7 +3439,7 @@ struct StockPriceDataPointDTO: Codable {
     }
 }
 
-struct SmartMoneyFlowDataPointDTO: Codable {
+struct SmartMoneyFlowDataPointDTO: nonisolated Codable {
     let buyVolume: Double
     let sellVolume: Double
     let month: String
@@ -3474,7 +3474,7 @@ struct SmartMoneyFlowDataPointDTO: Codable {
     }
 }
 
-struct SmartMoneyFlowSummaryDTO: Codable {
+struct SmartMoneyFlowSummaryDTO: nonisolated Codable {
     let totalNetFlow: Double
     let totalBuy: Double?
     let totalSell: Double?
@@ -3521,7 +3521,7 @@ struct SmartMoneyFlowSummaryDTO: Codable {
 
 // MARK: - Recent Activities DTOs
 
-struct RecentActivitiesDTO: Codable {
+struct RecentActivitiesDTO: nonisolated Codable {
     let institutionalFlowSummary: RecentActivitiesFlowSummaryDTO
     let institutionalActivities: [InstitutionalActivityDTO]
     let insiderActivities: InsiderActivitiesDataDTO
@@ -3546,7 +3546,7 @@ struct RecentActivitiesDTO: Codable {
     }
 }
 
-struct RecentActivitiesFlowSummaryDTO: Codable {
+struct RecentActivitiesFlowSummaryDTO: nonisolated Codable {
     let periodDescription: String
     let quarterDescription: String
     let inFlowInBillions: Double
@@ -3569,7 +3569,7 @@ struct RecentActivitiesFlowSummaryDTO: Codable {
     }
 }
 
-struct InstitutionalActivityDTO: Codable {
+struct InstitutionalActivityDTO: nonisolated Codable {
     let institutionName: String
     let category: String
     let date: String
@@ -3603,7 +3603,7 @@ struct InstitutionalActivityDTO: Codable {
     }
 }
 
-struct InsiderActivitiesDataDTO: Codable {
+struct InsiderActivitiesDataDTO: nonisolated Codable {
     let summary: InsiderActivitySummaryDTO
     let activities: [InsiderActivityDTO]
     // true when the backend's insider fetch FAILED (2026-10-03). Optional for older payloads.
@@ -3618,7 +3618,7 @@ struct InsiderActivitiesDataDTO: Codable {
     }
 }
 
-struct InsiderActivitySummaryDTO: Codable {
+struct InsiderActivitySummaryDTO: nonisolated Codable {
     let periodDescription: String
     let informativeBuysInMillions: Double
     let informativeSellsInMillions: Double
@@ -3644,7 +3644,7 @@ struct InsiderActivitySummaryDTO: Codable {
     }
 }
 
-struct InsiderActivityDTO: Codable {
+struct InsiderActivityDTO: nonisolated Codable {
     let name: String
     let title: String
     let date: String
@@ -3688,7 +3688,7 @@ struct InsiderActivityDTO: Codable {
 
 // MARK: - Congress DTOs
 
-struct CongressActivitiesDataDTO: Codable {
+struct CongressActivitiesDataDTO: nonisolated Codable {
     let summary: CongressActivitySummaryDTO
     let activities: [CongressActivityDTO]
 
@@ -3700,7 +3700,7 @@ struct CongressActivitiesDataDTO: Codable {
     }
 }
 
-struct CongressActivitySummaryDTO: Codable {
+struct CongressActivitySummaryDTO: nonisolated Codable {
     let periodDescription: String
     let totalBuysInMillions: Double
     let totalSellsInMillions: Double
@@ -3726,7 +3726,7 @@ struct CongressActivitySummaryDTO: Codable {
     }
 }
 
-struct CongressActivityDTO: Codable {
+struct CongressActivityDTO: nonisolated Codable {
     let name: String
     let role: String
     let date: String

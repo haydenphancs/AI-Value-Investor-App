@@ -1075,7 +1075,7 @@ struct LookThroughOverlap: Identifiable, Equatable {
 // MARK: - API Response DTOs (Codable)
 
 /// Top-level response from GET /api/v1/tracking/assets
-struct TrackingFeedResponse: Codable {
+struct TrackingFeedResponse: nonisolated Codable {
     let assets: [TrackedAssetDTO]
     let alerts: [AlertDTO]
     /// The previous trading day's earnings cards (reported, or awaiting until 12:00 ET), so an
@@ -1183,7 +1183,7 @@ struct PortfolioInsightsDTO: Codable {
             sectorAllocations: sectorAllocations.map { $0.toSectorAllocation() },
             marketcapAllocations: marketcapAllocations.map { $0.toSectorAllocation() },
             holdingsCount: holdingsCount,
-            computedAt: computedAt.flatMap(Self.parseDate),
+            computedAt: computedAt.flatMap { Self.parseDate($0) },
             holdingStatuses: (holdings ?? []).map { $0.toStatus() },
             concentration: concentration?.toConcentration(),
             scoringVersion: scoringVersion,
@@ -1800,7 +1800,7 @@ extension DiversificationSubScoreDTO {
 }
 
 /// A watchlist item enriched with real-time price data from the backend.
-struct TrackedAssetDTO: Codable, Identifiable {
+struct TrackedAssetDTO: nonisolated Codable, Identifiable {
     var id: String { ticker }
     let ticker: String
     let companyName: String
@@ -1900,7 +1900,7 @@ struct TrackedAssetDTO: Codable, Identifiable {
     ///
     /// Defaults deliberately mirror the backend's own declared defaults, so the client is not
     /// inventing a second convention for "price unknown".
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
 
         /// Absent, null, or the wrong shape all collapse to nil rather than throwing.
@@ -1989,7 +1989,7 @@ struct TrackedAssetDTO: Codable, Identifiable {
 
 /// An alert or event from the backend. The `type` discriminator selects
 /// which subset of the optional fields is populated.
-struct AlertDTO: Codable, Identifiable {
+struct AlertDTO: nonisolated Codable, Identifiable {
     var id: String { "\(type)_\(action ?? "")_\(ticker ?? "")_\(description.hashValue)" }
     let type: String
     let title: String
@@ -2125,7 +2125,7 @@ struct AlertDTO: Codable, Identifiable {
 
 // MARK: - Alert Item DTOs
 
-struct WhaleTradeItemDTO: Codable {
+struct WhaleTradeItemDTO: nonisolated Codable {
     let ticker: String
     let companyName: String
     let whaleCount: Int
@@ -2172,7 +2172,7 @@ struct WhaleTradeItemDTO: Codable {
     }
 }
 
-struct AnalystRatingItemDTO: Codable {
+struct AnalystRatingItemDTO: nonisolated Codable {
     let ticker: String
     let firmName: String
     let ratingAction: String
@@ -2209,7 +2209,7 @@ struct AnalystRatingItemDTO: Codable {
     }
 }
 
-struct InsiderTransactionItemDTO: Codable {
+struct InsiderTransactionItemDTO: nonisolated Codable {
     let ticker: String
     let insiderName: String
     let insiderTitle: String

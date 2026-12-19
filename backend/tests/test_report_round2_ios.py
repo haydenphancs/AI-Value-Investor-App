@@ -145,7 +145,7 @@ def test_the_measured_rule_matches_the_soc_summary():
 
 def test_the_dto_decodes_the_flag_optionally_and_the_mapper_falls_back_to_the_rule():
     src = _code(_REPORT_DTOS)
-    dto = _decl_body(src, r"struct CapitalAllocationDTO\s*:\s*Codable\s*\{")
+    dto = _decl_body(src, r"struct CapitalAllocationDTO\s*:\s*(?:nonisolated\s+)?Codable\s*\{")
     assert re.search(r"let shareCountChangeKnown:\s*Bool\?", dto)
     assert re.search(r'case shareCountChangeKnown = "share_count_change_known"', dto)
     mapper = src[src.index("capitalAllocation: insiderData.capitalAllocation.map"):]

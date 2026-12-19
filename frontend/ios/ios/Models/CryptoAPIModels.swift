@@ -10,7 +10,7 @@ import Foundation
 
 // MARK: - Top-Level Response
 
-struct CryptoDetailResponse: Decodable {
+struct CryptoDetailResponse: nonisolated Decodable {
     let symbol: String
     let name: String
     let currentPrice: Double
@@ -49,7 +49,7 @@ struct CryptoDetailResponse: Decodable {
 
 // MARK: - Key Statistics DTOs
 
-struct KeyStatisticDTO: Codable {
+struct KeyStatisticDTO: nonisolated Codable {
     let label: String
     let value: String
     let isHighlighted: Bool
@@ -66,7 +66,7 @@ struct KeyStatisticDTO: Codable {
     }
 }
 
-struct KeyStatisticsGroupDTO: Codable {
+struct KeyStatisticsGroupDTO: nonisolated Codable {
     let statistics: [KeyStatisticDTO]
 
     func toModel() -> KeyStatisticsGroup {
@@ -76,7 +76,7 @@ struct KeyStatisticsGroupDTO: Codable {
 
 // MARK: - Performance Period DTO
 
-struct PerformancePeriodDTO: Codable {
+struct PerformancePeriodDTO: nonisolated Codable {
     let label: String
     let changePercent: Double
     let vsMarketPercent: Double?
@@ -104,7 +104,7 @@ struct PerformancePeriodDTO: Codable {
 
 // MARK: - Crypto Snapshot DTO
 
-struct CryptoSnapshotDTO: Codable {
+struct CryptoSnapshotDTO: nonisolated Codable {
     let category: String
     let paragraphs: [String]
 
@@ -116,7 +116,7 @@ struct CryptoSnapshotDTO: Codable {
 
 // MARK: - Crypto Profile DTO
 
-struct CryptoProfileDTO: Codable {
+struct CryptoProfileDTO: nonisolated Codable {
     let description: String
     let symbol: String
     let launchDate: String
@@ -146,7 +146,7 @@ struct CryptoProfileDTO: Codable {
 
 // MARK: - Related Crypto DTO
 
-struct RelatedCryptoDTO: Codable {
+struct RelatedCryptoDTO: nonisolated Codable {
     let symbol: String
     let name: String
     let price: Double
@@ -177,7 +177,7 @@ struct RelatedCryptoDTO: Codable {
 /// nil (everything else) at every call site, and rendering it is what put two identical
 /// "Since Aug 2021" labels side by side on the card. Both sides of a row now share one
 /// window by construction — see `benchmark_math` on the backend.
-struct BenchmarkSummaryDTO: Codable {
+struct BenchmarkSummaryDTO: nonisolated Codable {
     let avgAnnualReturn: Double
     let spBenchmark: Double
     let benchmarkName: String?
@@ -224,7 +224,7 @@ struct BenchmarkSummaryDTO: Codable {
 
 // MARK: - News Article DTO
 
-struct CryptoNewsArticleDTO: Codable {
+struct CryptoNewsArticleDTO: nonisolated Codable {
     let headline: String
     let sourceName: String
     let sourceIcon: String?
@@ -248,7 +248,7 @@ struct CryptoNewsArticleDTO: Codable {
 
     // Tolerant decode: a null in `sentiment`/`published_at`/the arrays would
     // otherwise fail decoding of the ENTIRE crypto detail response. Absorb it.
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         headline = try c.decodeIfPresent(String.self, forKey: .headline) ?? ""
         sourceName = try c.decodeIfPresent(String.self, forKey: .sourceName) ?? ""
@@ -329,7 +329,7 @@ extension CryptoMarketStatus {
 
 /// Fast-core payload for the crypto detail screen. Field names mirror the full detail
 /// DTO and reuse its nested types, so `full ?? core` is a drop-in swap in the view.
-struct CryptoCoreResponseDTO: Decodable {
+struct CryptoCoreResponseDTO: nonisolated Decodable {
     let symbol: String
     let name: String
     let currentPrice: Double

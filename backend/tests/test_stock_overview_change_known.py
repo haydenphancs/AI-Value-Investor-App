@@ -251,8 +251,8 @@ def _block(path: Path, header: str) -> str:
     pytest.fail(f"unbalanced braces after {header!r}")
 
 
-@pytest.mark.parametrize("dto", ["struct StockOverviewResponseDTO: Decodable",
-                                 "struct StockOverviewCoreResponseDTO: Decodable"])
+@pytest.mark.parametrize("dto", ["struct StockOverviewResponseDTO: nonisolated Decodable",
+                                 "struct StockOverviewCoreResponseDTO: nonisolated Decodable"])
 def test_ios_stock_dtos_decode_change_known_as_optional(dto):
     body = _block(_MODELS, dto)
     assert "let changeKnown: Bool?" in body, f"{dto}: not decoded, or made non-optional (older payloads)"
@@ -260,7 +260,7 @@ def test_ios_stock_dtos_decode_change_known_as_optional(dto):
 
 
 def test_ios_core_dto_threads_the_flag_into_ticker_core_data():
-    body = _block(_MODELS, "struct StockOverviewCoreResponseDTO: Decodable")
+    body = _block(_MODELS, "struct StockOverviewCoreResponseDTO: nonisolated Decodable")
     assert "changeKnown: changeKnown ?? true" in body, (
         "toCoreData() drops the flag — the fast-core header renders the placeholder as known"
     )

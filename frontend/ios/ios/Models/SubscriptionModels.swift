@@ -25,7 +25,7 @@ import UIKit
 /// ⚠️ EVERY FIELD DECODES WITH A DEFAULT. This shape is new, so a build carrying it can
 /// reach a Railway instance that predates it, and a stricter decode would turn a missing
 /// key into a blank upgrade screen — a failure that looks like a working screen.
-struct PlanFeatureDTO: Codable, Identifiable, Sendable, Equatable {
+struct PlanFeatureDTO: nonisolated Codable, Identifiable, Sendable, Equatable {
     let key: String
     let title: String
     let detail: String
@@ -40,7 +40,7 @@ struct PlanFeatureDTO: Codable, Identifiable, Sendable, Equatable {
         case key, title, detail, icon, accent, included, group
     }
 
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         // `try?` per field, not just `decodeIfPresent`: a wrong-TYPED value (a number
         // where a string belongs) throws even when the key is present, and one such field
@@ -77,7 +77,7 @@ struct PlanFeatureDTO: Codable, Identifiable, Sendable, Equatable {
 
 // MARK: - Plan (one tier row)
 
-struct PlanDTO: Codable, Identifiable, Sendable, Equatable {
+struct PlanDTO: nonisolated Codable, Identifiable, Sendable, Equatable {
     let tier: String            // free | pro | premium
     let displayName: String     // "Free" | "Pro" | "Max"
     let monthlyCredits: Int
@@ -108,7 +108,7 @@ struct PlanDTO: Codable, Identifiable, Sendable, Equatable {
     /// shows a network error for a field that is decorative. `try?` degrades exactly that
     /// case to the bundled fallback. The five original fields stay strict — losing `tier`
     /// or `priceLabel` genuinely is unrecoverable.
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         tier = try c.decode(String.self, forKey: .tier)
         displayName = try c.decode(String.self, forKey: .displayName)
@@ -139,7 +139,7 @@ struct PlanDTO: Codable, Identifiable, Sendable, Equatable {
 
 // MARK: - Plan catalog (the paywall's data source)
 
-struct PlanCatalog: Codable, Sendable, Equatable {
+struct PlanCatalog: nonisolated Codable, Sendable, Equatable {
     let plans: [PlanDTO]
     let reportCost: Int
     let chatCost: Int
@@ -643,7 +643,7 @@ enum PaywallContext: String, Sendable, CaseIterable {
 /// is a FALLBACK only: the price actually charged is Apple's localized `displayPrice`, read
 /// from the matching StoreKit `Product`. Showing "$9.99" while Apple charges €10.99 is a
 /// refund request and an App Review note, so the StoreKit value always wins when present.
-struct CreditPackDTO: Codable, Identifiable, Sendable, Equatable {
+struct CreditPackDTO: nonisolated Codable, Identifiable, Sendable, Equatable {
     let productId: String       // must match App Store Connect exactly
     let displayName: String     // "Starter" | "Plus" | "Power" | "Mega"
     let credits: Int
@@ -665,7 +665,7 @@ struct CreditPackDTO: Codable, Identifiable, Sendable, Equatable {
 
 // MARK: - Credit pack catalog (the Buy Credits screen's data source)
 
-struct CreditPackCatalog: Codable, Sendable, Equatable {
+struct CreditPackCatalog: nonisolated Codable, Sendable, Equatable {
     let packs: [CreditPackDTO]
     let reportCost: Int
     let chatCost: Int
@@ -679,7 +679,7 @@ struct CreditPackCatalog: Codable, Sendable, Equatable {
 
 // MARK: - Current subscription
 
-struct SubscriptionDTO: Codable, Sendable, Equatable {
+struct SubscriptionDTO: nonisolated Codable, Sendable, Equatable {
     let tier: String
     let displayName: String
     let status: String                  // active | grace | expired | canceled
@@ -702,7 +702,7 @@ struct SubscriptionDTO: Codable, Sendable, Equatable {
 
 /// Response from `POST /billing/verify` — the entitlement state after the server verified
 /// an Apple-signed transaction.
-struct VerifyPurchaseResponse: Codable, Sendable, Equatable {
+struct VerifyPurchaseResponse: nonisolated Codable, Sendable, Equatable {
     /// The WINNING tier across all of the user's subscriptions, not just this transaction's,
     /// so replaying an old Pro receipt can't appear to demote a Max subscriber.
     let tier: String

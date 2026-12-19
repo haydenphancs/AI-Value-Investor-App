@@ -16,7 +16,7 @@ import Foundation
 
 // MARK: - Top-Level Response
 
-struct StockOverviewResponseDTO: Decodable {
+struct StockOverviewResponseDTO: nonisolated Decodable {
     let symbol: String
     let companyName: String
     let currentPrice: Double
@@ -92,7 +92,7 @@ struct StockOverviewResponseDTO: Decodable {
 
 // MARK: - Price Point DTO (OHLCV)
 
-struct StockOverviewPricePointDTO: Decodable {
+struct StockOverviewPricePointDTO: nonisolated Decodable {
     let date: String?
     let open: Double?
     let high: Double?
@@ -106,7 +106,7 @@ struct StockOverviewPricePointDTO: Decodable {
 /// The fast subset the stock detail screen paints first (price + chart + name),
 /// before the full `/overview` supersedes it. Field names mirror
 /// `StockOverviewResponseDTO`, reusing `StockOverviewPricePointDTO` + `MarketStatusDTO`.
-struct StockOverviewCoreResponseDTO: Decodable {
+struct StockOverviewCoreResponseDTO: nonisolated Decodable {
     let symbol: String
     let companyName: String
     let currentPrice: Double
@@ -234,13 +234,13 @@ struct TickerCoreData {
 
 // MARK: - Key Statistics Group DTO
 
-struct StockKeyStatisticsGroupDTO: Decodable {
+struct StockKeyStatisticsGroupDTO: nonisolated Decodable {
     let statistics: [KeyStatisticItemDTO]
 }
 
 // MARK: - Snapshot DTOs
 
-struct SnapshotMetricDTO: Decodable {
+struct SnapshotMetricDTO: nonisolated Decodable {
     let name: String
     let value: String
     /// "industry" | "sector": the peer group whose median `name` prints. The name itself
@@ -258,7 +258,7 @@ struct SnapshotMetricDTO: Decodable {
 /// FMP's discounted-cash-flow value, carried on the valuation ("Price") snapshot only.
 /// Optional end to end: the other four snapshots never carry it and a backend predating
 /// it still decodes. `value` is absent for `negative_cash_flow`.
-struct DcfEstimateDTO: Decodable {
+struct DcfEstimateDTO: nonisolated Decodable {
     let status: String
     let value: Double?
     let asOf: String?
@@ -269,7 +269,7 @@ struct DcfEstimateDTO: Decodable {
     }
 }
 
-struct SnapshotItemDTO: Decodable {
+struct SnapshotItemDTO: nonisolated Decodable {
     let category: String
     let rating: Int
     let metrics: [SnapshotMetricDTO]
@@ -306,7 +306,7 @@ struct SnapshotItemDTO: Decodable {
 
 // MARK: - Sector & Industry DTO
 
-struct SectorIndustryDTO: Decodable {
+struct SectorIndustryDTO: nonisolated Decodable {
     let sector: String
     let industry: String
     let sectorPerformance: Double
@@ -326,7 +326,7 @@ struct SectorIndustryDTO: Decodable {
 
 // MARK: - Company Profile DTO
 
-struct CompanyProfileDTO: Decodable {
+struct CompanyProfileDTO: nonisolated Decodable {
     let description: String
     let ceo: String
     let founded: String

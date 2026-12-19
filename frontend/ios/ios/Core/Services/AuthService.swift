@@ -81,7 +81,7 @@ extension AuthResponse: Decodable {
 /// Every token field is Optional for exactly the reason the comment above describes: the
 /// previous DTO required them, and decoding a token-less registration response against it
 /// would throw `DecodingError` on every signup.
-struct SignUpResponseDTO: Decodable, Sendable {
+struct SignUpResponseDTO: nonisolated Decodable, Sendable {
     let confirmationRequired: Bool
     let message: String
     let accessToken: String?

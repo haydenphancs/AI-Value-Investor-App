@@ -450,7 +450,7 @@ extension HomeDashboardData {
 /// Explicit snake_case `CodingKeys` are required: the iOS `APIClient` decoder
 /// deliberately does NOT use `.convertFromSnakeCase`, so every DTO declares its
 /// own keys (mismatch = a decode crash).
-struct HomeDashboardResponseDTO: Decodable {
+struct HomeDashboardResponseDTO: nonisolated Decodable {
     let marketStatusText: String
     let marketIsOpen: Bool
     let pulse: [MarketPulseItemDTO]
@@ -491,7 +491,7 @@ struct HomeDashboardResponseDTO: Decodable {
 }
 
 /// One Market Pulse tile as served by the backend (raw values).
-struct MarketPulseItemDTO: Decodable {
+struct MarketPulseItemDTO: nonisolated Decodable {
     let symbol: String
     let name: String
     let type: String          // "index" | "crypto" | "commodity" | "stock" | "etf"
@@ -564,7 +564,7 @@ struct MarketPulseItemDTO: Decodable {
 // MARK: - Daily Scanner DTOs
 
 /// One ranked leaderboard row (raw numbers; the repository formats them per kind).
-struct ScannerRowDTO: Decodable {
+struct ScannerRowDTO: nonisolated Decodable {
     let rank: Int
     let symbol: String
     let name: String
@@ -591,7 +591,7 @@ struct ScannerRowDTO: Decodable {
 }
 
 /// One scanner card's data. Movers uses gainers+losers; volume/shorts use entries.
-struct ScannerGroupDTO: Decodable {
+struct ScannerGroupDTO: nonisolated Decodable {
     let kind: String
     let gainers: [ScannerRowDTO]
     let losers: [ScannerRowDTO]
@@ -608,7 +608,7 @@ struct ScannerGroupDTO: Decodable {
 }
 
 /// The three scanner cards. A null group → that card is omitted.
-struct ScannerGroupsDTO: Decodable {
+struct ScannerGroupsDTO: nonisolated Decodable {
     let movers: ScannerGroupDTO?
     let volume: ScannerGroupDTO?
     let shorts: ScannerGroupDTO?
@@ -622,7 +622,7 @@ struct ScannerGroupsDTO: Decodable {
 /// SIGNED EPS surprise % (beat +, miss −) · ceo → total USD bought by the CEO(s)
 /// in the last 30 days of Form 4 filings. All keys are already snake_case-safe
 /// (single words), so no `CodingKeys` map is needed.
-struct SignalRowDTO: Decodable {
+struct SignalRowDTO: nonisolated Decodable {
     let rank: Int
     let symbol: String
     /// Optional for decode-safety: the backend always sends it (defaults to "")
@@ -634,7 +634,7 @@ struct SignalRowDTO: Decodable {
 
 /// One signal card's data. The headline (top ticker + its stat) is `entries[0]`
 /// — the repository derives it, mirroring the scanner cards.
-struct SignalGroupDTO: Decodable {
+struct SignalGroupDTO: nonisolated Decodable {
     let kind: String                // "congress" | "whale" | "earnings" | "ceo"
     let entries: [SignalRowDTO]
     /// Card-level "as of" context (ISO `yyyy-MM-dd`) or nil. Optional → decode-safe.
@@ -666,7 +666,7 @@ struct SignalGroupDTO: Decodable {
 /// this build decodes an older backend that never sends `ceo`, and an older build
 /// ignores the key. Every group stays Optional — a required one would crash the whole
 /// dashboard decode the day its source degrades.
-struct SignalGroupsDTO: Decodable {
+struct SignalGroupsDTO: nonisolated Decodable {
     let congress: SignalGroupDTO?
     let whale: SignalGroupDTO?
     let earnings: SignalGroupDTO?
@@ -679,7 +679,7 @@ struct SignalGroupsDTO: Decodable {
 /// repository formats count/percent + picks the badge colour). `category` and the
 /// constituent tickers are NOT on the wire — they drive the metrics server-side,
 /// so editing them in Supabase updates the card with no app release.
-struct TrendingThemeDTO: Decodable {
+struct TrendingThemeDTO: nonisolated Decodable {
     let slug: String
     let title: String
     /// Public Supabase Storage URL, or nil → the tile draws an accent gradient.
@@ -717,6 +717,6 @@ struct TrendingThemeDTO: Decodable {
 /// The Emerging Frontiers list. The wire shape is an OBJECT (`{"themes":[...]}`,
 /// symmetric with ScannerGroupsDTO/SignalGroupsDTO), so this wrapper matches it
 /// exactly — decoding the field as a bare array would crash. Empty list → hidden.
-struct ThemesGroupDTO: Decodable {
+struct ThemesGroupDTO: nonisolated Decodable {
     let themes: [TrendingThemeDTO]
 }

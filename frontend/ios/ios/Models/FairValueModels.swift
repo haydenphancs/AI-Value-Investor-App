@@ -19,7 +19,7 @@ import Foundation
 
 // MARK: - DTO
 
-struct CaydexFairValueDTO: Codable, Equatable {
+struct CaydexFairValueDTO: nonisolated Codable, Equatable {
     let symbol: String
     let status: String
     let modelVersion: String?

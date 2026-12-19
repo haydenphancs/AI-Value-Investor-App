@@ -130,7 +130,7 @@ final class LearnAudioCache {
 
         var request = URLRequest(url: remote)
         request.httpMethod = "HEAD"
-        let task = URLSession.shared.dataTask(with: request) { _, response, _ in
+        let task = URLSession.shared.dataTask(with: request) { [weak self] _, response, _ in
             // Only a definite, differing ETag invalidates. A network failure, an offline
             // device or a server that omits the header must leave the mirror alone —
             // discarding it on an inconclusive answer would re-download the whole file for
@@ -161,7 +161,7 @@ final class LearnAudioCache {
         guard !FileManager.default.fileExists(atPath: file.path) else { return }
         inFlight.insert(key)
 
-        let task = URLSession.shared.downloadTask(with: remote) { tmp, response, error in
+        let task = URLSession.shared.downloadTask(with: remote) { [weak self] tmp, response, error in
             // MUST move the temp file here, synchronously — URLSession deletes it the moment
             // this handler returns, so deferring the move onto the main actor would lose it.
             let stored = Self.persist(tmp: tmp, response: response, error: error, to: file, key: key)

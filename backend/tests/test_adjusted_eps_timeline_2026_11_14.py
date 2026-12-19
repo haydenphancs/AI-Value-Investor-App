@@ -497,7 +497,7 @@ def _body(src: str, decl: str) -> str:
 
 
 def test_ios_decodes_the_gaap_label_as_optional():
-    dto = _body(_code("Models/TickerReportResponse.swift"), r"struct RevenueProjectionDTO\s*:\s*Codable\s*\{")
+    dto = _body(_code("Models/TickerReportResponse.swift"), r"struct RevenueProjectionDTO\s*:\s*(?:nonisolated\s+)?Codable\s*\{")
     assert re.search(r"let epsGaapLabel:\s*String\?", dto)
     assert 'case epsGaapLabel = "eps_gaap_label"' in dto
     assert "epsGaapLabel: $0.epsGaapLabel" in _code("Models/TickerReportResponse.swift")

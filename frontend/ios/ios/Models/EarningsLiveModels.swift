@@ -219,7 +219,7 @@ enum EarningsFigureFormat {
 // explicit snake_case CodingKeys — the decoder does not convert. Pinned against the backend's
 // `EarningsLiveResponse` by `backend/tests/test_ios_earnings_live_guards.py`.
 
-struct EarningsLiveMetricDTO: Codable, Equatable {
+struct EarningsLiveMetricDTO: nonisolated Codable, Equatable {
     let estimate: Double?
     let actual: Double?
     let surprisePct: Double?
@@ -233,7 +233,7 @@ struct EarningsLiveMetricDTO: Codable, Equatable {
     }
 }
 
-struct EarningsLiveQuarterDTO: Codable, Equatable {
+struct EarningsLiveQuarterDTO: nonisolated Codable, Equatable {
     let quarter: String
     let result: String
     let surprisePct: Double?
@@ -244,7 +244,7 @@ struct EarningsLiveQuarterDTO: Codable, Equatable {
     }
 }
 
-struct EarningsLiveYearAgoDTO: Codable, Equatable {
+struct EarningsLiveYearAgoDTO: nonisolated Codable, Equatable {
     let quarter: String?
     let revenue: Double?
     let eps: Double?
@@ -258,7 +258,7 @@ struct EarningsLiveYearAgoDTO: Codable, Equatable {
     }
 }
 
-struct EarningsLiveFilingDTO: Codable, Equatable {
+struct EarningsLiveFilingDTO: nonisolated Codable, Equatable {
     let url: String?
     let acceptedAt: String?
 
@@ -271,7 +271,7 @@ struct EarningsLiveFilingDTO: Codable, Equatable {
 /// One guide line, as the backend's `EarningsOutlookRow` sends it. Every string the user reads
 /// in it (`label`) is written by the server's code, never by a model; the figures were parsed by
 /// code from the release's own words.
-struct EarningsOutlookRowDTO: Codable, Equatable {
+struct EarningsOutlookRowDTO: nonisolated Codable, Equatable {
     /// "revenue" | "eps_adjusted" | "eps_gaap".
     let metric: String
     /// "next_quarter" | "full_year".
@@ -295,16 +295,16 @@ struct EarningsOutlookRowDTO: Codable, Equatable {
 /// figure) is dropped and logged, and a value that is not a list reads as no rows. A strict
 /// `[EarningsOutlookRowDTO]?` would fail the WHOLE live answer on one odd row, and the card would
 /// lose the figures it exists to show.
-struct EarningsOutlookRows: Codable, Equatable {
+struct EarningsOutlookRows: nonisolated Codable, Equatable {
     let rows: [EarningsOutlookRowDTO]
 
-    private static let log = Logger(subsystem: "com.phan.caydex", category: "earnings-live")
+    nonisolated private static let log = Logger(subsystem: "com.phan.caydex", category: "earnings-live")
 
     init(rows: [EarningsOutlookRowDTO]) {
         self.rows = rows
     }
 
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         guard var list = try? decoder.unkeyedContainer() else {
             Self.log.warning("earnings outlook: not a list, read as no rows")
             rows = []
@@ -333,18 +333,18 @@ struct EarningsOutlookRows: Codable, Equatable {
         rows = kept
     }
 
-    func encode(to encoder: Encoder) throws {
+    nonisolated func encode(to encoder: Encoder) throws {
         var list = encoder.unkeyedContainer()
         try list.encode(contentsOf: rows)
     }
 }
 
 /// Decodes any one element, so a refused row can be stepped over.
-private struct EarningsOutlookSkip: Decodable {
+nonisolated private struct EarningsOutlookSkip: Decodable {
     init(from decoder: Decoder) throws {}
 }
 
-enum EarningsOutlookMetric: Equatable {
+nonisolated enum EarningsOutlookMetric: Equatable {
     case revenue, epsAdjusted, epsGAAP
 
     init?(wire: String) {
@@ -507,7 +507,7 @@ enum EarningsOutlookFormat {
     }
 }
 
-struct EarningsLiveResponse: Codable, Equatable {
+struct EarningsLiveResponse: nonisolated Codable, Equatable {
     let ticker: String
     let companyName: String?
     let reportDate: String

@@ -438,9 +438,9 @@ def test_home_no_longer_draws_or_follows_the_group_strip(src):
 # ── the wire ──────────────────────────────────────────────────────────────────
 
 def test_the_tab_dto_decodes_the_sort_keys_and_cleans_them(src):
-    dto = _flat(_block(src["models"], "struct UpdatesTabDTO: Codable, Sendable"))
+    dto = _flat(_block(src["models"], "struct UpdatesTabDTO: nonisolated Codable, Sendable"))
     assert "let price: Double?" in dto and "let marketCap: Double?" in dto
-    keys = _flat(_block(src["models"], "struct UpdatesTabDTO: Codable, Sendable"))
+    keys = _flat(_block(src["models"], "struct UpdatesTabDTO: nonisolated Codable, Sendable"))
     assert "case price" in keys and 'case marketCap = "market_cap"' in keys
     assert "let addedAt: String?" in dto and 'case addedAt = "added_at"' in keys
     init = _flat(_block(src["models"], "init(dto: UpdatesTabDTO)"))
@@ -450,7 +450,7 @@ def test_the_tab_dto_decodes_the_sort_keys_and_cleans_them(src):
 
 
 def test_the_feed_dto_decodes_the_add_date_leniently(src):
-    dto = _flat(_block(src["tracking_models"], "struct TrackedAssetDTO: Codable, Identifiable"))
+    dto = _flat(_block(src["tracking_models"], "struct TrackedAssetDTO: nonisolated Codable, Identifiable"))
     assert "let addedAt: String?" in dto and 'case addedAt = "added_at"' in dto
     assert "addedAt = lenient(String.self, .addedAt)" in dto, "a malformed date can fail the whole row"
     assert "addedAt: HoldingsSort.parseAddedAt(addedAt)" in dto

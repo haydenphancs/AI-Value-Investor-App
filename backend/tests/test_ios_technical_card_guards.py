@@ -177,7 +177,7 @@ def test_hold_displays_as_neutral_and_the_meter_uses_it():
 
 
 def test_zero_indicators_reads_as_not_enough_history():
-    struct_block = _decl_block(_read(_MODELS), "struct TechnicalIndicatorResult: Codable")
+    struct_block = _decl_block(_read(_MODELS), "struct TechnicalIndicatorResult: nonisolated Codable")
     fn = _decl_block(struct_block, "var formattedCount: String")
     assert 'guard totalIndicators > 0 else { return "Not enough history" }' in fn
 
@@ -186,7 +186,7 @@ def test_a_hold_does_not_claim_only_n_indicators_agree():
     """`matchingIndicators` is "agreeing with the verdict", and a Hold has no direction —
     the backend sends the NEUTRAL count. DOGE's weekly was 5 buy / 5 sell / 1 neutral (a
     dead heat) and the badge read "1 of 11 indicators", which looks like a broken number."""
-    struct_block = _decl_block(_read(_MODELS), "struct TechnicalIndicatorResult: Codable")
+    struct_block = _decl_block(_read(_MODELS), "struct TechnicalIndicatorResult: nonisolated Codable")
     fn = _decl_block(struct_block, "var formattedCount: String")
     assert "guard signal == .hold else {" in fn, "a Hold must not use the agreement wording"
     assert "matchingIndicators * 2 >= totalIndicators" in fn, (

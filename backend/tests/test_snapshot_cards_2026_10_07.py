@@ -603,7 +603,7 @@ def test_ios_dtos_decode_both_fields_as_optional():
 def test_the_dto_scan_is_not_vacuous():
     """Mutations of a minimal DTO the scan must reject: non-optional, commented out, and
     declared in a DIFFERENT struct."""
-    good = ('struct SnapshotMetricDTO: Decodable {\n let peerLevel: String?\n'
+    good = ('struct SnapshotMetricDTO: nonisolated Decodable {\n let peerLevel: String?\n'
             ' enum CodingKeys: String, CodingKey {\n case name\n'
             ' case peerLevel = "peer_level"\n }\n}\n')
     assert _declares_optional(good, "SnapshotMetricDTO", "peerLevel", "peer_level")
@@ -612,7 +612,7 @@ def test_the_dto_scan_is_not_vacuous():
     assert not _declares_optional(good.replace(" let peerLevel", " // let peerLevel"),
                                   "SnapshotMetricDTO", "peerLevel", "peer_level")
     other = good.replace("SnapshotMetricDTO", "SomethingElseDTO") + \
-        "struct SnapshotMetricDTO: Decodable {\n let name: String\n}\n"
+        "struct SnapshotMetricDTO: nonisolated Decodable {\n let name: String\n}\n"
     assert not _declares_optional(other, "SnapshotMetricDTO", "peerLevel", "peer_level")
 
 

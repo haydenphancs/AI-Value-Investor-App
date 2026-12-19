@@ -153,7 +153,7 @@ def test_backend_measured_tag_is_the_one_ios_trusts():
 
 def test_ios_carries_both_provenance_tags_from_the_wire():
     src = _strip_swift_comments(_SWIFT_DTO.read_text())
-    dto = _brace_body(src, "struct MoatDimensionDTO: Codable")
+    dto = _brace_body(src, "struct MoatDimensionDTO: nonisolated Codable")
     assert re.search(r'case\s+peerSource\s*=\s*"peer_source"', dto)
     # A wrong-typed tag must not fail the whole report's decode.
     assert re.search(r"self\.source\s*=\s*try\?\s*c\.decodeIfPresent", dto)

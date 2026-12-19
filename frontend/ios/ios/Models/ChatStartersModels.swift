@@ -16,7 +16,7 @@ import OSLog
 
 // MARK: - Wire
 
-struct ChatStarterDTO: Decodable, Equatable {
+struct ChatStarterDTO: nonisolated Decodable, Equatable {
     let text: String
     /// `hot_ticker` | `hot_sector` | `hot_topic` | `trending` | `fixed` | `evergreen`.
     /// A plain String, not an enum: an unknown value from a newer server must degrade,
@@ -30,7 +30,7 @@ struct ChatStarterDTO: Decodable, Equatable {
         case text, kind, symbol
     }
 
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         text = try c.decode(String.self, forKey: .text)
         kind = (try? c.decode(String.self, forKey: .kind)) ?? "evergreen"
@@ -44,7 +44,7 @@ struct ChatStarterDTO: Decodable, Equatable {
     }
 }
 
-struct DetailStarterSetDTO: Decodable, Equatable {
+struct DetailStarterSetDTO: nonisolated Decodable, Equatable {
     let ticker: [String]
     let etf: [String]
     let crypto: [String]
@@ -55,7 +55,7 @@ struct DetailStarterSetDTO: Decodable, Equatable {
         case ticker, etf, crypto, commodity, index
     }
 
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         ticker = (try? c.decode([String].self, forKey: .ticker)) ?? []
         etf = (try? c.decode([String].self, forKey: .etf)) ?? []
@@ -64,7 +64,7 @@ struct DetailStarterSetDTO: Decodable, Equatable {
         index = (try? c.decode([String].self, forKey: .index)) ?? []
     }
 
-    init(ticker: [String] = [], etf: [String] = [], crypto: [String] = [],
+    nonisolated init(ticker: [String] = [], etf: [String] = [], crypto: [String] = [],
          commodity: [String] = [], index: [String] = []) {
         self.ticker = ticker
         self.etf = etf
@@ -84,7 +84,7 @@ struct DetailStarterSetDTO: Decodable, Equatable {
     }
 }
 
-struct ChatStartersDTO: Decodable, Equatable {
+struct ChatStartersDTO: nonisolated Decodable, Equatable {
     /// ET calendar date the selection was computed for. The store uses it as the refetch
     /// key so an app left open across midnight picks up the new set.
     let tradingDate: String
@@ -97,7 +97,7 @@ struct ChatStartersDTO: Decodable, Equatable {
         case detailStarters = "detail_starters"
     }
 
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         tradingDate = (try? c.decode(String.self, forKey: .tradingDate)) ?? ""
         globalStarters = (try? c.decode([ChatStarterDTO].self, forKey: .globalStarters)) ?? []

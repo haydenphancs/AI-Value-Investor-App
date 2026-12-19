@@ -1813,7 +1813,7 @@ class ResearchViewModel: ObservableObject {
     /// read is `false`, so the retry proceeds through the DELETE — whose retry-intent
     /// refusal is the second, race-free line of defence.
     private func serverSaysCompleted(_ backendId: String) async -> Bool {
-        struct Status: Decodable { let status: String }
+        struct Status: nonisolated Decodable { let status: String }
         do {
             let s: Status = try await apiClient.request(
                 endpoint: .getResearchStatus(reportId: backendId),

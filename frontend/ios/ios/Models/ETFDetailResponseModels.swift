@@ -50,7 +50,7 @@ private enum ETFResponseFormatters {
 ///
 /// The loop used to call `getETFDetail` and then assign the WHOLE view model, which erased
 /// every WebSocket tick that had landed since the last refresh — a 30-second price sawtooth.
-struct ETFQuoteResponseDTO: Decodable {
+struct ETFQuoteResponseDTO: nonisolated Decodable {
     let symbol: String
     let currentPrice: Double
     let priceChange: Double
@@ -81,7 +81,7 @@ struct ETFQuoteResponseDTO: Decodable {
 
 // MARK: - Top-Level Response
 
-struct ETFDetailResponseDTO: Decodable {
+struct ETFDetailResponseDTO: nonisolated Decodable {
     let symbol: String
     let name: String
     let currentPrice: Double
@@ -127,7 +127,7 @@ struct ETFDetailResponseDTO: Decodable {
 
 // MARK: - ETF Identity & Rating
 
-struct ETFIdentityRatingDTO: Decodable {
+struct ETFIdentityRatingDTO: nonisolated Decodable {
     let score: Int
     let maxScore: Int
     let volatilityLabel: String
@@ -141,14 +141,14 @@ struct ETFIdentityRatingDTO: Decodable {
 
 // MARK: - ETF Strategy
 
-struct ETFStrategyDTO: Decodable {
+struct ETFStrategyDTO: nonisolated Decodable {
     let hook: String
     let tags: [String]
 }
 
 // MARK: - ETF Dividend Payment
 
-struct ETFDividendPaymentDTO: Decodable {
+struct ETFDividendPaymentDTO: nonisolated Decodable {
     let dividendPerShare: String
     let exDividendDate: String
     let payDate: String
@@ -162,7 +162,7 @@ struct ETFDividendPaymentDTO: Decodable {
 
 // MARK: - ETF Net Yield
 
-struct ETFNetYieldDTO: Decodable {
+struct ETFNetYieldDTO: nonisolated Decodable {
     let expenseRatio: Double
     let feeContext: String
     let dividendYield: Double
@@ -194,7 +194,7 @@ struct ETFNetYieldDTO: Decodable {
 
 // MARK: - ETF Asset Allocation
 
-struct ETFAssetAllocationDTO: Decodable {
+struct ETFAssetAllocationDTO: nonisolated Decodable {
     let equities: Double
     let bonds: Double
     let crypto: Double
@@ -212,14 +212,14 @@ struct ETFAssetAllocationDTO: Decodable {
 
 // MARK: - ETF Sector Weight
 
-struct ETFSectorWeightDTO: Decodable {
+struct ETFSectorWeightDTO: nonisolated Decodable {
     let name: String
     let weight: Double
 }
 
 // MARK: - ETF Top Holding
 
-struct ETFTopHoldingDTO: Decodable {
+struct ETFTopHoldingDTO: nonisolated Decodable {
     let symbol: String
     let name: String
     let weight: Double
@@ -227,7 +227,7 @@ struct ETFTopHoldingDTO: Decodable {
 
 // MARK: - ETF Concentration
 
-struct ETFConcentrationDTO: Decodable {
+struct ETFConcentrationDTO: nonisolated Decodable {
     let topN: Int
     let weight: Double
     let insight: String
@@ -240,7 +240,7 @@ struct ETFConcentrationDTO: Decodable {
 
 // MARK: - ETF Holdings & Risk
 
-struct ETFHoldingsRiskDTO: Decodable {
+struct ETFHoldingsRiskDTO: nonisolated Decodable {
     let assetAllocation: ETFAssetAllocationDTO
     let topSectors: [ETFSectorWeightDTO]
     let topHoldings: [ETFTopHoldingDTO]
@@ -256,7 +256,7 @@ struct ETFHoldingsRiskDTO: Decodable {
 
 // MARK: - ETF Profile
 
-struct ETFProfileDTO: Decodable {
+struct ETFProfileDTO: nonisolated Decodable {
     let description: String
     let symbol: String
     let etfCompany: String
@@ -278,7 +278,7 @@ struct ETFProfileDTO: Decodable {
 
 // MARK: - Related Ticker
 
-struct RelatedTickerDTO: Decodable {
+struct RelatedTickerDTO: nonisolated Decodable {
     let symbol: String
     let name: String
     let price: Double
@@ -292,7 +292,7 @@ struct RelatedTickerDTO: Decodable {
 
 // MARK: - ETF News Article
 
-struct ETFNewsArticleDTO: Decodable {
+struct ETFNewsArticleDTO: nonisolated Decodable {
     let headline: String
     let sourceName: String
     let sourceIcon: String?
@@ -319,7 +319,7 @@ struct ETFNewsArticleDTO: Decodable {
     // REQUIRED-typed fields on this embedded shape. A single null in any of them
     // (a future `_build_news` change) would fail decoding of the ENTIRE ETF
     // detail response, not just news. Absorb null/missing here instead.
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         headline = try c.decodeIfPresent(String.self, forKey: .headline) ?? ""
         sourceName = try c.decodeIfPresent(String.self, forKey: .sourceName) ?? ""
@@ -335,7 +335,7 @@ struct ETFNewsArticleDTO: Decodable {
 
 // MARK: - ETF Dividend History Response (dedicated endpoint)
 
-struct ETFDividendHistoryResponseDTO: Decodable {
+struct ETFDividendHistoryResponseDTO: nonisolated Decodable {
     let symbol: String
     let payFrequency: String
     let totalDividends: Int
@@ -673,7 +673,7 @@ extension ETFDetailResponseDTO {
 
 /// Fast-core payload for the etfs detail screen. Field names mirror the full detail
 /// DTO and reuse its nested types, so `full ?? core` is a drop-in swap in the view.
-struct ETFCoreResponseDTO: Decodable {
+struct ETFCoreResponseDTO: nonisolated Decodable {
     let symbol: String
     let name: String
     let currentPrice: Double

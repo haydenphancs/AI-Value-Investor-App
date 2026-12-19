@@ -92,12 +92,12 @@ def test_the_retired_view_and_model_are_gone():
 
 def test_the_dto_still_decodes_price_move_as_optional():
     """A non-optional field would fail the whole card's decode on `"price_move": null`."""
-    dto = _decl_block(_MODELS.read_text(), "struct AIInsightCardDTO: Codable")
+    dto = _decl_block(_MODELS.read_text(), "struct AIInsightCardDTO: nonisolated Codable")
     assert re.search(r"\blet priceMove: PriceMoveDTO\?", dto), (
         "AIInsightCardDTO.priceMove is gone or no longer Optional"
     )
     assert 'case priceMove = "price_move"' in dto
-    pm = _decl_block(_MODELS.read_text(), "struct PriceMoveDTO: Codable")
+    pm = _decl_block(_MODELS.read_text(), "struct PriceMoveDTO: nonisolated Codable")
     assert "let changePercent: Double?" in pm and "let catalystTag: String?" in pm
 
 

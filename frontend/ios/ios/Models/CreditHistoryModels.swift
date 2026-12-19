@@ -25,7 +25,7 @@ import SwiftUI
 
 // MARK: - One movement in the ledger
 
-struct CreditTransactionDTO: Decodable, Identifiable, Hashable, Sendable {
+struct CreditTransactionDTO: nonisolated Decodable, Identifiable, Hashable, Sendable {
     let id: String
     let createdAt: String?
     /// Signed, exactly as stored. Negative = credits left the account.
@@ -56,7 +56,7 @@ struct CreditTransactionDTO: Decodable, Identifiable, Hashable, Sendable {
     /// Same contract as `NotificationEventDTO`: a backend that adds a column, or answers
     /// an older shape during a partial deploy, must not crash an already-shipped build.
     /// `id` alone is required — a row without one cannot be rendered or diffed anyway.
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
@@ -219,7 +219,7 @@ struct CreditTransactionDTO: Decodable, Identifiable, Hashable, Sendable {
 
 // MARK: - One page
 
-struct CreditHistoryDTO: Decodable, Sendable {
+struct CreditHistoryDTO: nonisolated Decodable, Sendable {
     let items: [CreditTransactionDTO]
     /// Keyset cursor for the next page — the `id` of the last row. `nil` = no more.
     let nextCursor: String?
@@ -229,7 +229,7 @@ struct CreditHistoryDTO: Decodable, Sendable {
         case nextCursor = "next_cursor"
     }
 
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         items = try c.decodeIfPresent([CreditTransactionDTO].self, forKey: .items) ?? []
         nextCursor = try c.decodeIfPresent(String.self, forKey: .nextCursor)

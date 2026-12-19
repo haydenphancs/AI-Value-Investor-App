@@ -158,13 +158,13 @@ def _block(path: Path, header: str) -> str:
 
 
 @pytest.mark.parametrize("file, dto", [
-    ("Models/CryptoAPIModels.swift", "struct CryptoDetailResponse: Decodable"),
-    ("Models/CryptoAPIModels.swift", "struct CryptoCoreResponseDTO: Decodable"),
-    ("Models/CommodityDetailResponseModels.swift", "struct CommodityDetailResponseDTO: Decodable"),
-    ("Models/CommodityDetailResponseModels.swift", "struct CommodityCoreResponseDTO: Decodable"),
-    ("Models/CommodityDetailResponseModels.swift", "struct CommodityQuoteResponseDTO: Decodable"),
-    ("Models/ETFDetailResponseModels.swift", "struct ETFQuoteResponseDTO: Decodable"),
-    ("Models/ETFDetailResponseModels.swift", "struct ETFCoreResponseDTO: Decodable"),
+    ("Models/CryptoAPIModels.swift", "struct CryptoDetailResponse: nonisolated Decodable"),
+    ("Models/CryptoAPIModels.swift", "struct CryptoCoreResponseDTO: nonisolated Decodable"),
+    ("Models/CommodityDetailResponseModels.swift", "struct CommodityDetailResponseDTO: nonisolated Decodable"),
+    ("Models/CommodityDetailResponseModels.swift", "struct CommodityCoreResponseDTO: nonisolated Decodable"),
+    ("Models/CommodityDetailResponseModels.swift", "struct CommodityQuoteResponseDTO: nonisolated Decodable"),
+    ("Models/ETFDetailResponseModels.swift", "struct ETFQuoteResponseDTO: nonisolated Decodable"),
+    ("Models/ETFDetailResponseModels.swift", "struct ETFCoreResponseDTO: nonisolated Decodable"),
 ])
 def test_ios_dtos_decode_change_known_as_optional(file, dto):
     block = _block(_IOS / file, dto)
@@ -224,7 +224,7 @@ def test_ios_headers_render_neutral_with_no_arrow_when_unknown(header):
 
 def test_ios_equity_dtos_and_models_carry_the_flag():
     dto_file = _IOS / "Models/StockOverviewResponseModels.swift"
-    for dto in ("struct StockOverviewResponseDTO: Decodable", "struct StockOverviewCoreResponseDTO: Decodable"):
+    for dto in ("struct StockOverviewResponseDTO: nonisolated Decodable", "struct StockOverviewCoreResponseDTO: nonisolated Decodable"):
         block = _block(dto_file, dto)
         assert "let changeKnown: Bool?" in block, dto
         assert 'case changeKnown = "change_known"' in block, dto

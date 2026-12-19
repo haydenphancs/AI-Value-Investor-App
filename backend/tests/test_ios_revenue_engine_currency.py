@@ -83,7 +83,7 @@ def _decl_body(src: str, decl_regex: str) -> str:
     raise AssertionError(f"unbalanced braces after {decl_regex!r}")
 
 
-_DTO_DECL = r"struct\s+RevenueEngineDTO\s*:\s*Codable\s*\{"
+_DTO_DECL = r"struct\s+RevenueEngineDTO\s*:\s*(?:nonisolated\s+)?Codable\s*\{"
 _DATA_DECL = r"struct\s+ReportRevenueEngineData\s*\{"
 _SEGMENT_DECL = r"struct\s+RevenueSegment\s*:\s*Identifiable\s*\{"
 

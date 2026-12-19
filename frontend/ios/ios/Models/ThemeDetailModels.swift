@@ -16,7 +16,7 @@ import SwiftUI
 // MARK: - Wire DTOs
 
 /// One constituent company as served by the backend (raw numbers).
-struct ThemeConstituentDTO: Decodable {
+struct ThemeConstituentDTO: nonisolated Decodable {
     let ticker: String
     let companyName: String?
     let price: Double?
@@ -54,7 +54,7 @@ struct ThemeConstituentDTO: Decodable {
 // and the screen then renders exactly as it did before they existed.
 
 /// One change from the latest monthly review ("What changed this month").
-struct ThemeChangeDTO: Decodable {
+struct ThemeChangeDTO: nonisolated Decodable {
     let ticker: String
     let companyName: String?
     let action: String          // "added" | "returned" | "removed"
@@ -66,13 +66,13 @@ struct ThemeChangeDTO: Decodable {
     }
 }
 
-struct ThemePeriodReturnDTO: Decodable {
+struct ThemePeriodReturnDTO: nonisolated Decodable {
     let period: String          // "1M" | "YTD" | "1Y"
     let theme: Double?          // fraction: 0.042 = +4.2%
     let benchmark: Double?
 }
 
-struct ThemePerformanceDTO: Decodable {
+struct ThemePerformanceDTO: nonisolated Decodable {
     let asOf: String?
     let benchmarkLabel: String?
     let periods: [ThemePeriodReturnDTO]?
@@ -88,7 +88,7 @@ struct ThemePerformanceDTO: Decodable {
     }
 }
 
-struct ThemeInsightDTO: Decodable {
+struct ThemeInsightDTO: nonisolated Decodable {
     let asOf: String?
     let headline: String?
     let summary: String?
@@ -100,7 +100,7 @@ struct ThemeInsightDTO: Decodable {
     }
 }
 
-struct ThemeNewsItemDTO: Decodable {
+struct ThemeNewsItemDTO: nonisolated Decodable {
     let title: String
     let source: String?
     let url: String?
@@ -114,7 +114,7 @@ struct ThemeNewsItemDTO: Decodable {
 }
 
 /// The full theme drill-down payload.
-struct ThemeDetailDTO: Decodable {
+struct ThemeDetailDTO: nonisolated Decodable {
     let slug: String
     let title: String
     let subtitle: String?

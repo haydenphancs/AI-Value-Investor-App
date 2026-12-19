@@ -442,6 +442,6 @@ final class BookmarkStore: ObservableObject {
 // MARK: - DTO
 
 /// Backend bookmark list response: `{ "bookmarks": [title, ...] }`, most-recent-first.
-struct BookmarkListResponse: Decodable {
+struct BookmarkListResponse: nonisolated Decodable {
     let bookmarks: [String]
 }

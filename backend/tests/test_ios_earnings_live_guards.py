@@ -497,7 +497,7 @@ def _decoder_added(swift_name: str, plain: str = "", elsewhere: bool = False):
 def _decoder_moved_out(swift_name: str, old: str = "", new: str = ""):
     """A mutant that moves the struct's own decoder into an `extension` at the end of its file,
     with `old` changed to `new` on the way."""
-    opener = "init(from decoder: Decoder) throws {"
+    opener = "nonisolated init(from decoder: Decoder) throws {"
 
     def mutate(src: str) -> tuple:
         block = _struct_block(src, swift_name)
@@ -3485,7 +3485,7 @@ def test_a_read_release_with_no_outlook_says_so():
     assert "isPreliminary" not in arm, "the note waits for no confirmation the outlook never gets"
     assert chain.count("noOutlookNote") == 1
     # The flag is decoded, optional (an older backend omits it), from the server's own key.
-    dto = _norm(_body(_code(_MODELS), "struct EarningsLiveResponse: Codable, Equatable {"))
+    dto = _norm(_body(_code(_MODELS), "struct EarningsLiveResponse: nonisolated Codable, Equatable {"))
     assert "let noOutlook: Bool?" in dto
     assert 'case noOutlook = "no_outlook"' in dto
     block = _norm(_body(_code(_CARD), "private var noOutlookNote: some View {"))

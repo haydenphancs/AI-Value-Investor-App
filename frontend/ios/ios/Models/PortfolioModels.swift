@@ -52,19 +52,19 @@ struct Portfolio: Identifiable, Equatable {
 
 // MARK: - DTOs
 
-struct PortfolioListResponseDTO: Codable {
+struct PortfolioListResponseDTO: nonisolated Codable {
     let portfolios: [PortfolioDTO]
 }
 
 /// `DELETE /watchlist`'s body. `removed` is false when `only_if_unreferenced` kept the row
 /// because a group still holds the ticker, and nil from a backend that predates the flag
 /// (which deleted unconditionally).
-struct WatchlistRemovalResponseDTO: Codable {
+struct WatchlistRemovalResponseDTO: nonisolated Codable {
     let message: String?
     let removed: Bool?
 }
 
-struct PortfolioItemDTO: Codable {
+struct PortfolioItemDTO: nonisolated Codable {
     let ticker: String
     let shares: Double?
     let marketValue: Double?
@@ -83,7 +83,7 @@ struct PortfolioItemDTO: Codable {
     }
 }
 
-struct PortfolioDTO: Codable {
+struct PortfolioDTO: nonisolated Codable {
     let id: String
     let name: String
     let sortOrder: Int
@@ -111,7 +111,7 @@ struct PortfolioDTO: Codable {
         case isActive = "is_active"
     }
 
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
         name = try container.decode(String.self, forKey: .name)

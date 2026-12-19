@@ -161,7 +161,7 @@ _EMPTY_RULES = {
 @pytest.mark.parametrize("dto,tokens", sorted(_EMPTY_RULES.items()))
 def test_each_dto_declares_what_empty_means(dto, tokens):
     src = _src(_REPOSITORY)
-    m = re.search(rf"struct {dto}: Codable, FinancialsCacheable \{{", src)
+    m = re.search(rf"struct {dto}: nonisolated Codable, FinancialsCacheable \{{", src)
     assert m, f"{dto} must conform to FinancialsCacheable"
     body = _block(src, m.group(0))
     empty = _block(body, "var isEmptyPayload: Bool {")
@@ -186,14 +186,14 @@ def test_an_earnings_entry_is_dropped_once_its_next_earnings_day_arrives():
     # timestamp-tailed date ("2026-09-30T20:00:00") sorts AFTER report day and is served stale.
     assert "guard let raw = nextEarningsDate?.date, raw.count >= 10 else { return false }" in flat
     assert "return String(raw.prefix(10)) <= Self.utcDayFormatter.string(from: now)" in flat
-    dto = _block(_src(_REPOSITORY), "struct EarningsDTO: Codable, FinancialsCacheable {")
+    dto = _block(_src(_REPOSITORY), "struct EarningsDTO: nonisolated Codable, FinancialsCacheable {")
     fmt = _block(dto, "private static let utcDayFormatter: DateFormatter = {")
     assert 'TimeZone(identifier: "UTC")' in fmt and '"yyyy-MM-dd"' in fmt
     assert 'Locale(identifier: "en_US_POSIX")' in fmt
 
 
 def _stale_rule_body() -> str:
-    dto = _block(_src(_REPOSITORY), "struct EarningsDTO: Codable, FinancialsCacheable {")
+    dto = _block(_src(_REPOSITORY), "struct EarningsDTO: nonisolated Codable, FinancialsCacheable {")
     return _block(dto, "func nextEarningsDayHasArrived(now: Date = Date()) -> Bool {")
 
 
@@ -239,24 +239,24 @@ def test_the_stale_rule_read_from_the_swift(raw, today, expected):
 
 def test_the_new_wire_fields_are_mapped_onto_the_display_models():
     src = _src(_REPOSITORY)
-    q = _block(src, "struct EarningsQuarterDTO: Codable {")
+    q = _block(src, "struct EarningsQuarterDTO: nonisolated Codable {")
     mapper = _block(q, "func toDisplayModel() -> EarningsQuarterData {")
     assert "quarter.hasEstimate = hasEstimate ?? true" in mapper
     # 2026-11-14: the report day rides the same mapper, by assignment — a dropped line
     # silently puts every dot back on its period end.
     assert "quarter.reportDate = reportDate" in mapper
-    earnings = _block(_block(src, "struct EarningsDTO: Codable, FinancialsCacheable {"),
+    earnings = _block(_block(src, "struct EarningsDTO: nonisolated Codable, FinancialsCacheable {"),
                       "func toDisplayModel() -> EarningsData {")
     # BOTH series through the one mapper, so neither can drop `hasEstimate`.
     assert "epsQuarters.map { $0.toDisplayModel() }" in earnings
     assert "revenueQuarters.map { $0.toDisplayModel() }" in earnings
     assert "EarningsQuarterData(" not in earnings
 
-    growth = _block(_block(src, "struct GrowthResponseDTO: Codable, FinancialsCacheable {"),
+    growth = _block(_block(src, "struct GrowthResponseDTO: nonisolated Codable, FinancialsCacheable {"),
                     "func toDisplayModel() -> GrowthSectionData {")
     assert "section.peerGroupLevels = peerGroupLevels ?? [:]" in growth
 
-    soc = _block(_block(src, "struct SignalOfConfidenceResponseDTO: Codable, FinancialsCacheable {"),
+    soc = _block(_block(src, "struct SignalOfConfidenceResponseDTO: nonisolated Codable, FinancialsCacheable {"),
                  "func toDisplayModel() -> SignalOfConfidenceSectionData {")
     assert "summaryModel.shareCountChangeKnown = summary.shareCountChangeKnown ?? true" in soc
     assert "info.avgYieldWindowLabel = dto.avgYieldWindow" in soc

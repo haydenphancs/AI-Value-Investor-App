@@ -100,7 +100,7 @@ async def test_a_measured_change_is_marked_known(monkeypatch):
 
 def test_the_dto_decodes_the_flag_optionally_and_defaults_to_measured():
     dto = _block(_strip((_IOS / "Models" / "HomeDashboardModels.swift").read_text()),
-                 r"struct MarketPulseItemDTO\s*:\s*Decodable\s*")
+                 r"struct MarketPulseItemDTO\s*:\s*(?:nonisolated\s+)?Decodable\s*")
     assert "let changePercent: Double\n" in dto, "the wire field must stay non-Optional"
     assert "let changeKnown: Bool?" in dto, (
         "a non-Optional new field named in CodingKeys throws keyNotFound against a backend "

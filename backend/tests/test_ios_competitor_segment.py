@@ -164,7 +164,7 @@ def _switch_arm(body: str, case: str) -> str:
 
 
 def test_competitor_dto_decodes_segment_optionally():
-    dto = _decl_body(_code(_REPORT_DTOS), r"struct CompetitorDTO\s*:\s*Codable\s*\{")
+    dto = _decl_body(_code(_REPORT_DTOS), r"struct CompetitorDTO\s*:\s*(?:nonisolated\s+)?Codable\s*\{")
     assert re.search(r"\blet segment:\s*String\?", dto), (
         "CompetitorDTO.segment must be `String?` — the key is absent on every report "
         "stored before 2026-10-01, and a non-optional one fails the whole decode"
@@ -179,7 +179,7 @@ def test_competitor_dto_decodes_segment_optionally():
 
 
 def test_moat_competition_dto_decodes_the_order_marker_optionally():
-    dto = _decl_body(_code(_REPORT_DTOS), r"struct MoatCompetitionDTO\s*:\s*Codable\s*\{")
+    dto = _decl_body(_code(_REPORT_DTOS), r"struct MoatCompetitionDTO\s*:\s*(?:nonisolated\s+)?Codable\s*\{")
     assert re.search(r"\blet competitorOrder:\s*String\?", dto)
     assert 'case competitorOrder = "competitor_order"' in dto
     if "init(from" in dto:

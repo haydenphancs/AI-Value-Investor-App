@@ -35,7 +35,7 @@ extension CommodityMarketStatus {
 ///
 /// Field names and types deliberately mirror `CommodityDetailResponseDTO`, so the same
 /// nested DTOs decode it. `chartData` is empty unless the caller asked for a range.
-struct CommodityQuoteResponseDTO: Decodable {
+struct CommodityQuoteResponseDTO: nonisolated Decodable {
     let symbol: String
     let currentPrice: Double
     let priceChange: Double
@@ -60,7 +60,7 @@ struct CommodityQuoteResponseDTO: Decodable {
     }
 }
 
-struct CommodityDetailResponseDTO: Decodable {
+struct CommodityDetailResponseDTO: nonisolated Decodable {
     let symbol: String
     let name: String
     let currentPrice: Double
@@ -98,7 +98,7 @@ struct CommodityDetailResponseDTO: Decodable {
 
 // MARK: - Chart Point DTO
 
-struct CommodityChartPointDTO: Decodable {
+struct CommodityChartPointDTO: nonisolated Decodable {
     let date: String
     let open: Double?
     let high: Double?
@@ -109,7 +109,7 @@ struct CommodityChartPointDTO: Decodable {
 
 // MARK: - Commodity Profile DTO
 
-struct CommodityProfileDTO: Decodable {
+struct CommodityProfileDTO: nonisolated Decodable {
     let description: String?
     let category: String?
     let exchange: String?
@@ -173,7 +173,7 @@ struct CommodityProfileDTO: Decodable {
 
 // MARK: - Related Commodity DTO
 
-struct RelatedCommodityDTO: Decodable {
+struct RelatedCommodityDTO: nonisolated Decodable {
     let symbol: String
     let name: String
     let price: Double
@@ -198,7 +198,7 @@ struct RelatedCommodityDTO: Decodable {
 
 // MARK: - News Article DTO
 
-struct CommodityNewsArticleDTO: Decodable {
+struct CommodityNewsArticleDTO: nonisolated Decodable {
     let headline: String
     let sourceName: String
     let sourceIcon: String?
@@ -222,7 +222,7 @@ struct CommodityNewsArticleDTO: Decodable {
 
     // Tolerant decode: a null in `sentiment`/`published_at`/the arrays would
     // otherwise fail decoding of the ENTIRE commodity detail response. Absorb it.
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         headline = try c.decodeIfPresent(String.self, forKey: .headline) ?? ""
         sourceName = try c.decodeIfPresent(String.self, forKey: .sourceName) ?? ""
@@ -296,7 +296,7 @@ extension CommodityDetailResponseDTO {
 
 /// Fast-core payload for the commodities detail screen. Field names mirror the full detail
 /// DTO and reuse its nested types, so `full ?? core` is a drop-in swap in the view.
-struct CommodityCoreResponseDTO: Decodable {
+struct CommodityCoreResponseDTO: nonisolated Decodable {
     let symbol: String
     let name: String
     let currentPrice: Double

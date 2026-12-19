@@ -24,7 +24,7 @@ import SwiftUI
 /// The backend writes a row BEFORE it attempts delivery, so this includes notifications
 /// that were deferred by quiet hours or that found no registered device. That is the
 /// point: a push arriving while the phone is face-down is otherwise gone forever.
-struct NotificationEventDTO: Decodable, Identifiable, Hashable, Sendable {
+struct NotificationEventDTO: nonisolated Decodable, Identifiable, Hashable, Sendable {
     let id: String
     /// `NotificationKind` key — `ticker_move`, `earnings_upcoming`, `price_alert`, …
     let kind: String
@@ -62,7 +62,7 @@ struct NotificationEventDTO: Decodable, Identifiable, Hashable, Sendable {
         case deliveryState = "delivery_state"
     }
 
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "unknown"
@@ -82,7 +82,7 @@ struct NotificationEventDTO: Decodable, Identifiable, Hashable, Sendable {
     /// Tolerant on purpose: a route value the backend widens to a number later must not
     /// crash an older build, and a nested value must not either. Both degrade to a
     /// dropped key, which the router already handles by falling back to the inbox.
-    private struct RouteScalar: Decodable {
+    nonisolated private struct RouteScalar: Decodable {
         let stringValue: String?
 
         init(from decoder: Decoder) throws {
@@ -208,7 +208,7 @@ struct NotificationEventDTO: Decodable, Identifiable, Hashable, Sendable {
     }()
 }
 
-struct NotificationListDTO: Decodable, Sendable {
+struct NotificationListDTO: nonisolated Decodable, Sendable {
     let items: [NotificationEventDTO]
     let unreadCount: Int
     /// Keyset cursor for the next page. `nil` = no more.
@@ -221,7 +221,7 @@ struct NotificationListDTO: Decodable, Sendable {
     }
 }
 
-struct MarkNotificationsReadDTO: Decodable, Sendable {
+struct MarkNotificationsReadDTO: nonisolated Decodable, Sendable {
     let updated: Int
     let unreadCount: Int
 
@@ -233,7 +233,7 @@ struct MarkNotificationsReadDTO: Decodable, Sendable {
 
 /// `GET /users/me/notifications/lookup` — one row by `dedup_key`. `item` is null when this
 /// account has no such row, a normal answer the caller treats as "keep the pushed copy".
-struct NotificationLookupDTO: Decodable, Sendable {
+struct NotificationLookupDTO: nonisolated Decodable, Sendable {
     let item: NotificationEventDTO?
 }
 
@@ -372,7 +372,7 @@ enum PriceAlertRepeat: String, Codable, CaseIterable, Sendable {
     }
 }
 
-struct PriceAlertDTO: Decodable, Identifiable, Hashable, Sendable {
+struct PriceAlertDTO: nonisolated Decodable, Identifiable, Hashable, Sendable {
     let id: String
     let ticker: String
     let assetType: String
@@ -494,7 +494,7 @@ struct PriceAlertDTO: Decodable, Identifiable, Hashable, Sendable {
     }
 }
 
-struct PriceAlertListDTO: Decodable, Sendable {
+struct PriceAlertListDTO: nonisolated Decodable, Sendable {
     let items: [PriceAlertDTO]
     let maxPerUser: Int
     let maxPerTicker: Int
@@ -506,7 +506,7 @@ struct PriceAlertListDTO: Decodable, Sendable {
     }
 }
 
-struct DeletePriceAlertDTO: Decodable, Sendable {
+struct DeletePriceAlertDTO: nonisolated Decodable, Sendable {
     let deleted: Bool
 }
 

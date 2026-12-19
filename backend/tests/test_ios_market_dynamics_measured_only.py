@@ -71,7 +71,7 @@ def _market_dynamics() -> str:
 
 
 def _dto() -> str:
-    return _decl_body(_strip_comments(_src(_RESPONSE)), "struct MarketDynamicsDTO: Codable {")
+    return _decl_body(_strip_comments(_src(_RESPONSE)), "struct MarketDynamicsDTO: nonisolated Codable {")
 
 
 def _section() -> str:

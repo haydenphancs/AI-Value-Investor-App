@@ -393,7 +393,7 @@ _ENUMS = {
 
 def _check_enums_fall_back(s):
     lookthrough = s["models"][_idx(s["models"], "struct PortfolioLookThrough: Equatable {"):
-                              _idx(s["models"], "struct TrackingFeedResponse: Codable {")]
+                              _idx(s["models"], "struct TrackingFeedResponse: nonisolated Codable {")]
     for decl, wire in _ENUMS.items():
         enum = _block(lookthrough, decl)
         init = _block(enum, "init(wire: String) {")

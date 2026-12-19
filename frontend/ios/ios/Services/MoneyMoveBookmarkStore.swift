@@ -284,6 +284,6 @@ final class MoneyMoveBookmarkStore: ObservableObject {
 
 /// Backend response: `{ "bookmark": "<slug>" | null }`. Single-valued, not a list — the Money
 /// Moves screen shows exactly one saved topic.
-struct MoneyMoveBookmarkResponse: Decodable {
+struct MoneyMoveBookmarkResponse: nonisolated Decodable {
     let bookmark: String?
 }

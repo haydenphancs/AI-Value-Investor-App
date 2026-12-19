@@ -15,13 +15,13 @@ import Foundation
 
 // MARK: - Preference value (bool | string | int | double)
 
-enum PreferenceValue: Codable, Equatable, Sendable {
+enum PreferenceValue: nonisolated Codable, Equatable, Sendable {
     case bool(Bool)
     case string(String)
     case int(Int)
     case double(Double)
 
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         // Order matters: JSON booleans decode only as Bool; try before numbers.
         if let b = try? container.decode(Bool.self) { self = .bool(b); return }
@@ -34,7 +34,7 @@ enum PreferenceValue: Codable, Equatable, Sendable {
         )
     }
 
-    func encode(to encoder: Encoder) throws {
+    nonisolated func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
         switch self {
         case .bool(let b): try container.encode(b)
@@ -59,7 +59,7 @@ private struct PreferenceKey: CodingKey {
     init?(intValue: Int) { self.stringValue = String(intValue); self.intValue = intValue }
 }
 
-struct UserSettingsDTO: Decodable, Sendable {
+struct UserSettingsDTO: nonisolated Decodable, Sendable {
     let preferences: [String: PreferenceValue]
 
     private enum CodingKeys: String, CodingKey { case preferences }
@@ -72,7 +72,7 @@ struct UserSettingsDTO: Decodable, Sendable {
     /// that isn't a supported scalar (null / nested object / array). A single bad key
     /// must not fail the whole decode and silently void ALL synced settings — decode
     /// the good ones and drop the rest.
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         var result: [String: PreferenceValue] = [:]
         if let prefs = try? container.nestedContainer(keyedBy: PreferenceKey.self, forKey: .preferences) {
@@ -88,7 +88,7 @@ struct UserSettingsDTO: Decodable, Sendable {
 
 // MARK: - Device registration response
 
-struct DeviceRegisterResult: Codable, Sendable {
+struct DeviceRegisterResult: nonisolated Codable, Sendable {
     let registered: Bool
 }
 
@@ -106,8 +106,8 @@ struct DeviceRegisterResult: Codable, Sendable {
 /// `APIClient` deliberately does NOT set `.convertFromSnakeCase` (see APIClient.swift), so the
 /// `watchlist_items` mapping has to be spelled out — without it this decodes as a throw, on the
 /// sign-in path.
-struct ClaimGuestDataResult: Codable, Sendable {
-    struct Counts: Codable, Sendable {
+struct ClaimGuestDataResult: nonisolated Codable, Sendable {
+    struct Counts: nonisolated Codable, Sendable {
         let watchlistItems: Int
         let portfolios: Int
         /// Learn completions + book bookmarks (one `user_learn_progress` table, four

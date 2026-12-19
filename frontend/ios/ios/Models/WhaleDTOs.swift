@@ -10,7 +10,7 @@ import Foundation
 
 // MARK: - Trending Whale DTO
 
-struct TrendingWhaleDTO: Codable, Identifiable {
+struct TrendingWhaleDTO: nonisolated Codable, Identifiable {
     let id: String
     let name: String
     let category: String
@@ -76,7 +76,7 @@ struct TrendingWhaleDTO: Codable, Identifiable {
 
 // MARK: - Whale Trade Group Activity DTO
 
-struct WhaleTradeGroupActivityDTO: Codable, Identifiable {
+struct WhaleTradeGroupActivityDTO: nonisolated Codable, Identifiable {
     let id: String
     let whaleId: String
     let entityName: String
@@ -118,7 +118,7 @@ struct WhaleTradeGroupActivityDTO: Codable, Identifiable {
 
 // MARK: - Whale Profile DTO
 
-struct WhaleProfileDTO: Codable {
+struct WhaleProfileDTO: nonisolated Codable {
     let id: String
     let name: String
     let title: String
@@ -242,7 +242,7 @@ struct WhaleProfileDTO: Codable {
 
 // MARK: - Whale Sector Allocation DTO
 
-struct WhaleSectorAllocationDTO: Codable {
+struct WhaleSectorAllocationDTO: nonisolated Codable {
     let id: String
     let name: String
     let percentage: Double
@@ -260,7 +260,7 @@ struct WhaleSectorAllocationDTO: Codable {
 
 // MARK: - Whale Holding DTO
 
-struct WhaleHoldingDTO: Codable {
+struct WhaleHoldingDTO: nonisolated Codable {
     let id: String
     let ticker: String
     let companyName: String
@@ -292,7 +292,7 @@ struct WhaleHoldingDTO: Codable {
 
 // MARK: - Whale Trade Group DTO
 
-struct WhaleTradeGroupDTO: Codable {
+struct WhaleTradeGroupDTO: nonisolated Codable {
     let id: String
     let date: String
     let tradeCount: Int
@@ -334,7 +334,7 @@ struct WhaleTradeGroupDTO: Codable {
 
 // MARK: - Whale Trade DTO
 
-struct WhaleTradeDTO: Codable {
+struct WhaleTradeDTO: nonisolated Codable {
     let id: String
     let ticker: String
     let companyName: String
@@ -379,7 +379,7 @@ struct WhaleTradeDTO: Codable {
 
 // MARK: - Whale Behavior Summary DTO
 
-struct WhaleBehaviorSummaryDTO: Codable {
+struct WhaleBehaviorSummaryDTO: nonisolated Codable {
     let action: String
     let primaryFocus: String
     let secondaryAction: String
@@ -404,7 +404,7 @@ struct WhaleBehaviorSummaryDTO: Codable {
 
 // MARK: - Follow Response DTO
 
-struct FollowResponseDTO: Codable {
+struct FollowResponseDTO: nonisolated Codable {
     let isFollowing: Bool
     let followersCount: Int
 

@@ -118,7 +118,7 @@ def test_track_record_outcome_reads_result_and_falls_back_to_beat():
 
 def test_track_record_dto_decodes_result_optionally_and_maps_it():
     src = _code(_REPORT_DTOS)
-    dto = _decl_body(src, r"struct EarningsTrackRecordPointDTO\s*:\s*Codable\s*\{")
+    dto = _decl_body(src, r"struct EarningsTrackRecordPointDTO\s*:\s*(?:nonisolated\s+)?Codable\s*\{")
     assert re.search(r"let result:\s*String\?", dto)
     assert re.search(r"case result\b", dto)
     assert re.search(r"EarningsTrackRecordPoint\([^)]*result:\s*\$0\.result", src, re.S)
@@ -129,7 +129,7 @@ def test_track_record_dto_decodes_result_optionally_and_maps_it():
 
 def test_timeline_dto_decodes_period_end_and_eps_basis_optionally():
     src = _code(_REPORT_DTOS)
-    dto = _decl_body(src, r"struct RevenueProjectionDTO\s*:\s*Codable\s*\{")
+    dto = _decl_body(src, r"struct RevenueProjectionDTO\s*:\s*(?:nonisolated\s+)?Codable\s*\{")
     assert re.search(r"let periodEnd:\s*String\?", dto)
     assert re.search(r"let epsBasis:\s*String\?", dto)
     assert 'case periodEnd = "period_end"' in dto and 'case epsBasis = "eps_basis"' in dto
@@ -170,7 +170,7 @@ def test_eps_basis_footnote_reads_the_wire_field():
 
 def test_revenue_engine_dto_decodes_eliminations_optionally_and_maps_it():
     src = _code(_REPORT_DTOS)
-    dto = _decl_body(src, r"struct RevenueEngineDTO\s*:\s*Codable\s*\{")
+    dto = _decl_body(src, r"struct RevenueEngineDTO\s*:\s*(?:nonisolated\s+)?Codable\s*\{")
     assert re.search(r"let intersegmentEliminations:\s*Double\?", dto)
     assert 'case intersegmentEliminations = "intersegment_eliminations"' in dto
     assert "intersegmentEliminations: revenueEngine.intersegmentEliminations" in src

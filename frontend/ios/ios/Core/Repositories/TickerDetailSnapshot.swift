@@ -332,7 +332,7 @@ extension TickerDetailSnapshot {
     /// no chart and no delisting (both are live-only).
     static func blankingQuoteFields(_ data: TickerDetailData) -> TickerDetailData {
         let groups = data.keyStatisticsGroups.map { group in
-            KeyStatisticsGroup(statistics: group.statistics.map(blankedIfQuoteDerived))
+            KeyStatisticsGroup(statistics: group.statistics.map { blankedIfQuoteDerived($0) })
         }
         let periods = data.performancePeriods.map { period -> PerformancePeriod in
             var withheld = PerformancePeriod(label: period.label, changePercent: 0)
@@ -359,7 +359,7 @@ extension TickerDetailSnapshot {
             changeKnown: false,
             marketStatus: data.marketStatus,
             chartPricePoints: [],
-            keyStatistics: data.keyStatistics.map(blankedIfQuoteDerived),
+            keyStatistics: data.keyStatistics.map { blankedIfQuoteDerived($0) },
             keyStatisticsGroups: groups,
             performancePeriods: periods,
             snapshots: data.snapshots,

@@ -26,7 +26,7 @@ import Foundation
 // MARK: - Vocabulary
 
 /// How much investing experience the reader says they have.
-enum InvestorExperienceLevel: String, Codable, CaseIterable, Sendable {
+nonisolated enum InvestorExperienceLevel: String, Codable, CaseIterable, Sendable {
     case new
     case learning
     case experienced
@@ -49,7 +49,7 @@ enum InvestorExperienceLevel: String, Codable, CaseIterable, Sendable {
 }
 
 /// How technical the language should be.
-enum InvestorExplanationStyle: String, Codable, CaseIterable, Sendable {
+nonisolated enum InvestorExplanationStyle: String, Codable, CaseIterable, Sendable {
     case plainLanguage = "plain_language"
     case balanced
     case technical
@@ -64,7 +64,7 @@ enum InvestorExplanationStyle: String, Codable, CaseIterable, Sendable {
 }
 
 /// How long an answer should be.
-enum InvestorAnswerDepth: String, Codable, CaseIterable, Sendable {
+nonisolated enum InvestorAnswerDepth: String, Codable, CaseIterable, Sendable {
     case brief
     case standard
     case deep
@@ -80,7 +80,7 @@ enum InvestorAnswerDepth: String, Codable, CaseIterable, Sendable {
 
 /// Subjects the reader likes to read about. Drives WHAT Cay AI covers first — never a
 /// claim that anything in these areas suits them.
-enum InvestorTopic: String, Codable, CaseIterable, Sendable {
+nonisolated enum InvestorTopic: String, Codable, CaseIterable, Sendable {
     case value, growth, dividends, technology, energy
     case healthcare, crypto
     case etfIndex = "etf_index"
@@ -104,7 +104,7 @@ enum InvestorTopic: String, Codable, CaseIterable, Sendable {
 }
 
 /// What the reader is trying to learn to do.
-enum InvestorLearningGoal: String, Codable, CaseIterable, Sendable {
+nonisolated enum InvestorLearningGoal: String, Codable, CaseIterable, Sendable {
     case readFinancials = "read_financials"
     case valueABusiness = "value_a_business"
     case understandCharts = "understand_charts"
@@ -123,7 +123,7 @@ enum InvestorLearningGoal: String, Codable, CaseIterable, Sendable {
 }
 
 /// Which app-exclusive signal feeds the reader follows.
-enum InvestorFollowSignal: String, Codable, CaseIterable, Sendable {
+nonisolated enum InvestorFollowSignal: String, Codable, CaseIterable, Sendable {
     case whales, congress, insiders, earnings
 
     var title: String {
@@ -143,7 +143,7 @@ enum InvestorFollowSignal: String, Codable, CaseIterable, Sendable {
 /// Unknown/absent enum values decode to their default rather than throwing: the backend
 /// vocabulary can grow independently of a shipped app, and a hard decode here would
 /// break the profile screen for anyone on an older build.
-struct InvestorProfileDTO: Codable, Sendable {
+struct InvestorProfileDTO: nonisolated Codable, Sendable {
     let experienceLevel: InvestorExperienceLevel
     let explanationStyle: InvestorExplanationStyle
     let answerDepth: InvestorAnswerDepth
@@ -191,7 +191,7 @@ struct InvestorProfileDTO: Codable, Sendable {
         case wouldPersonalize = "would_personalize"
     }
 
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         // Tolerant on purpose — see the type doc. A value the backend added after this
         // build shipped must degrade to the default, never throw on the profile screen.

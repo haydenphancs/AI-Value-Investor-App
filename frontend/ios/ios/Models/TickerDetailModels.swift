@@ -1784,7 +1784,7 @@ extension SentimentAnalysisData {
 }
 
 // MARK: - Technical Signal
-enum TechnicalSignal: String, CaseIterable, Codable {
+nonisolated enum TechnicalSignal: String, CaseIterable, Codable {
     case strongSell = "Strong Sell"
     case sell = "Sell"
     case hold = "Hold"
@@ -1801,7 +1801,7 @@ enum TechnicalSignal: String, CaseIterable, Codable {
         }
     }
 
-    var color: Color {
+    @MainActor var color: Color {
         switch self {
         case .strongSell:
             return AppColors.loss  // Dark red
@@ -1828,7 +1828,7 @@ enum TechnicalSignal: String, CaseIterable, Codable {
 }
 
 // MARK: - Technical Indicator Result
-struct TechnicalIndicatorResult: Codable {
+struct TechnicalIndicatorResult: nonisolated Codable {
     let signal: TechnicalSignal
     let matchingIndicators: Int
     let totalIndicators: Int

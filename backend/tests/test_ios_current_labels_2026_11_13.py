@@ -274,7 +274,7 @@ def test_portfolio_as_of_travels_from_the_wire_to_the_model():
     """`portfolio_as_of` is decoded and mapped onto `WhaleProfile.portfolioAsOf`."""
     assert "portfolio_as_of" in WhaleProfileResponse.model_fields
     dtos = _strip_swift_comments(_raw(_WHALE_DTOS))
-    dto = _decl(dtos, r"\bstruct\s+WhaleProfileDTO\s*:\s*Codable\s*")
+    dto = _decl(dtos, r"\bstruct\s+WhaleProfileDTO\s*:\s*(?:nonisolated\s+)?Codable\s*")
     assert re.search(r"\blet\s+portfolioAsOf\s*:\s*String\?", dto)
     assert re.search(r"\bcase\s+portfolioAsOf\s*=\s*\"portfolio_as_of\"", dto)
     mapper = _decl(dto, r"\bfunc\s+toWhaleProfile\s*\(\s*\)\s*->\s*WhaleProfile\s*")

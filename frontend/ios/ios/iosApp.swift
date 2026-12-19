@@ -220,7 +220,7 @@ struct iosApp: App {
                     // dead credential is cleared once, centrally — and so a request that went
                     // out tokenless while a stored token exists kicks off a session restore
                     // instead of just failing.
-                    await apiClient.setAuthFailureHandler { [weak appState] failure in
+                    await apiClient.setAuthFailureHandler { [weak appState = appState] failure in
                         await appState?.handleAuthFailure(failure)
                     }
 

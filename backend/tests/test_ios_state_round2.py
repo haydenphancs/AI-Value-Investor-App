@@ -94,7 +94,7 @@ def test_the_helpers_are_not_vacuous():
 
 
 def _hc_dto() -> str:
-    return _block(_read(_REPOSITORY), "struct HealthCheckResponseDTO: Codable, FinancialsCacheable {")
+    return _block(_read(_REPOSITORY), "struct HealthCheckResponseDTO: nonisolated Codable, FinancialsCacheable {")
 
 
 def _hc_to_display() -> str:
@@ -399,7 +399,7 @@ def test_a_load_rearms_analyst_and_sentiment_only_when_they_show_nothing():
 
 
 def test_the_earnings_degraded_reasons_reach_the_display_model():
-    dto = _block(_read(_REPOSITORY), "struct EarningsDTO: Codable, FinancialsCacheable {")
+    dto = _block(_read(_REPOSITORY), "struct EarningsDTO: nonisolated Codable, FinancialsCacheable {")
     body = _block(dto, "func toDisplayModel() -> EarningsData {")
     built = body.find("var data = EarningsData(")
     mapped = body.find("data.degraded = degraded ?? []")
@@ -453,5 +453,5 @@ def test_the_backend_sends_degraded_as_a_list_ios_reads_with_a_default(payload, 
     assert isinstance(dumped["degraded"], list)
     assert bool(dumped["degraded"]) is expect_degraded
     # iOS decodes `degraded: [String]?` and maps `?? []` (pinned above): both shapes are safe.
-    dto = _block(_read(_REPOSITORY), "struct EarningsDTO: Codable, FinancialsCacheable {")
+    dto = _block(_read(_REPOSITORY), "struct EarningsDTO: nonisolated Codable, FinancialsCacheable {")
     assert re.search(r"\blet degraded: \[String\]\?", dto)

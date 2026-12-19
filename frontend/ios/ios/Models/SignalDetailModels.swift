@@ -18,7 +18,7 @@ import SwiftUI
 
 // MARK: - Wire DTOs
 
-struct SignalTickerDetailDTO: Decodable {
+struct SignalTickerDetailDTO: nonisolated Decodable {
     let symbol: String
     let kind: String                 // "whale" | "congress" | "ceo"
     let companyName: String
@@ -35,7 +35,7 @@ struct SignalTickerDetailDTO: Decodable {
     }
 }
 
-struct SignalHolderDTO: Decodable {
+struct SignalHolderDTO: nonisolated Decodable {
     let whaleId: String?             // non-nil → in our registry → tappable profile
     let name: String
     let subtitle: String             // whale: "13F fund" · congress: "Senator (KY)" · ceo: officer title
@@ -65,7 +65,7 @@ struct SignalHolderDTO: Decodable {
     // Decode-safe: the backend always sends `subtitle`/`action` (Pydantic defaults),
     // but if a future change or proxy omits one, `decodeIfPresent` defaults it rather
     // than throwing keyNotFound and nuking the WHOLE holder-list decode.
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         whaleId = try c.decodeIfPresent(String.self, forKey: .whaleId)
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""

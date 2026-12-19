@@ -225,7 +225,7 @@ struct MarketPulseCard: View {
 // chip drops whole (the tile must NOT widen the row); Bitcoin never gets one. During the
 // regular session the chips correctly vanish (they follow New York's clock).
 #Preview("Extended hours") {
-    func tile(_ name: String, _ symbol: String, _ price: String, _ change: Double,
+    @MainActor func tile(_ name: String, _ symbol: String, _ price: String, _ change: Double,
               session: ExtendedSession?, extended: Double?) -> MarketPulseItem {
         MarketPulseItem(
             name: name, symbol: symbol, type: .etf,

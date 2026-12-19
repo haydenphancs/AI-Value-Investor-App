@@ -84,7 +84,7 @@ def _flat(s: str) -> str:
 # ── The guards (each takes the raw sources, so a mutation can be fed through it) ───────
 
 def _check_dto_keys_are_optional(src: dict) -> None:
-    dto = _braced(_strip_comments(src["models"]), r"struct MarketPulseItemDTO: Decodable \{")
+    dto = _braced(_strip_comments(src["models"]), r"struct MarketPulseItemDTO: nonisolated Decodable \{")
     for name, (swift_type, wire) in _DTO_KEYS.items():
         assert re.search(rf"\blet {name}: {re.escape(swift_type)}(?=\s)", dto), \
             f"MarketPulseItemDTO.{name} must be `{swift_type}` (Optional)"

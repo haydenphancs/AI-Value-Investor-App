@@ -264,7 +264,7 @@ def _check_the_research_tab_shows_the_server_sentence(src: Dict[str, str]) -> No
 
 
 def _check_the_alert_dto_decodes_the_paused_keys(src: Dict[str, str]) -> None:
-    dto = _braced(_code(src, "models"), r"struct PriceAlertDTO: Decodable, Identifiable, Hashable, Sendable \{")
+    dto = _braced(_code(src, "models"), r"struct PriceAlertDTO: nonisolated Decodable, Identifiable, Hashable, Sendable \{")
     keys = _braced(dto, r"enum CodingKeys: String, CodingKey \{")
     for prop, wire in _ALERT_KEYS.items():
         assert re.search(rf"\n\s*let {prop}: String\?\s*\n", dto), (

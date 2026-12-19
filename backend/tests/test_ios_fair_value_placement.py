@@ -259,7 +259,7 @@ def test_the_dto_decodes_the_lock_and_maps_it_only_without_an_estimate():
 
 
 def test_the_repository_does_not_cache_a_flagged_overview():
-    top = _decl(_code(_SNAP_DTO), "struct StockOverviewResponseDTO: Decodable")
+    top = _decl(_code(_SNAP_DTO), "struct StockOverviewResponseDTO: nonisolated Decodable")
     flag = _decl(top, "var hasUnavailableCaydexEstimate: Bool")
     assert "snapshots.contains" in flag
     assert "$0.caydexEstimateUnavailable == true && $0.caydexEstimate == nil && $0.caydexEstimateLocked != true" in flag

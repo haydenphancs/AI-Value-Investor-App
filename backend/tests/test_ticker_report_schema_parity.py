@@ -2093,7 +2093,7 @@ def _swift_decl_body(src: str, header: str) -> str:
 def _revenue_engine_dto_tolerates_unknown_keys(src: str) -> bool:
     """Synthesized Decodable ignores keys it does not know; only a hand-written decoder
     (`init(from:)`, or a check over `allKeys`) could refuse `reporting_currency`."""
-    body = _swift_decl_body(src, r"struct\s+RevenueEngineDTO\s*:\s*Codable\s*\{")
+    body = _swift_decl_body(src, r"struct\s+RevenueEngineDTO\s*:\s*(?:nonisolated\s+)?Codable\s*\{")
     return "init(from" not in body and "allKeys" not in body
 
 
@@ -2103,7 +2103,7 @@ def test_the_shipped_revenue_engine_dto_ignores_the_new_key():
     # No extension adds a decoder to it elsewhere in this file.
     assert "extension RevenueEngineDTO" not in src
     # Non-vacuous: a strict hand-written decoder inside the DTO trips the guard…
-    header = "struct RevenueEngineDTO: Codable {"
+    header = "struct RevenueEngineDTO: nonisolated Codable {"
     assert header in src
     strict = src.replace(header, header + (
         "\n    init(from decoder: Decoder) throws {"
@@ -2133,7 +2133,7 @@ def _swift_dto_fields(body: str) -> dict[str, tuple[str, bool]]:
 
 
 def _revenue_engine_dto_decodes_currency_optionally(src: str) -> bool:
-    fields = _swift_dto_fields(_swift_decl_body(src, r"struct\s+RevenueEngineDTO\s*:\s*Codable\s*\{"))
+    fields = _swift_dto_fields(_swift_decl_body(src, r"struct\s+RevenueEngineDTO\s*:\s*(?:nonisolated\s+)?Codable\s*\{"))
     return fields.get("reporting_currency") == ("reportingCurrency", True)
 
 
@@ -2156,7 +2156,7 @@ def test_every_required_ios_revenue_engine_field_is_on_the_wire(case):
     old report may lack, and when present it is a 3-letter code or null — the two shapes the
     Optional `String?` decodes."""
     fields = _swift_dto_fields(
-        _swift_decl_body(_IOS_REPORT_DTOS.read_text(), r"struct\s+RevenueEngineDTO\s*:\s*Codable\s*\{"))
+        _swift_decl_body(_IOS_REPORT_DTOS.read_text(), r"struct\s+RevenueEngineDTO\s*:\s*(?:nonisolated\s+)?Codable\s*\{"))
     if case == "twd":
         _, report = _engine_currency_report("TWD", "TWD")
     elif case == "null":
@@ -2559,7 +2559,7 @@ _CURRENT_LINE_WIRE = {
     "current_score": "currentScore",
     "current_period": "currentPeriod",
 }
-_DEEP_DIVE_METRIC_DTO = r"struct\s+DeepDiveMetricDTO\s*:\s*Codable\s*\{"
+_DEEP_DIVE_METRIC_DTO = r"struct\s+DeepDiveMetricDTO\s*:\s*(?:nonisolated\s+)?Codable\s*\{"
 
 
 def _current_line_decoded_optionally(src: str) -> bool:

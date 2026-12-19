@@ -173,8 +173,8 @@ def test_the_overview_blanking_withholds_every_quote_field():
         ("chartPricePoints: []", "the price chart is carried"),
         ("benchmarkSummary: nil", "the benchmark row is carried"),
         ("delisting: nil", "the delisting label is carried"),
-        ("keyStatistics: data.keyStatistics.map(blankedIfQuoteDerived)", "flat key stats are not blanked"),
-        ("group.statistics.map(blankedIfQuoteDerived)", "grouped key stats are not blanked"),
+        ("keyStatistics: data.keyStatistics.map { blankedIfQuoteDerived($0) }", "flat key stats are not blanked"),
+        ("group.statistics.map { blankedIfQuoteDerived($0) }", "grouped key stats are not blanked"),
         ("withheld.quoteWithheld = true", "People Also Check prices and moves are not withheld"),
         ("relatedTickers: related,", "People Also Check is painted from the stored quotes"),
         ("profile.sectorPerformanceKnown = false", "the profile's sector move is carried"),
@@ -421,18 +421,18 @@ def test_the_repository_never_caches_degraded_holders():
 
 
 _AS_OF_DTOS = (
-    "struct EarningsDTO: Codable, FinancialsCacheable {",
-    "struct GrowthResponseDTO: Codable, FinancialsCacheable {",
-    "struct ProfitPowerResponseDTO: Codable, FinancialsCacheable {",
-    "struct HealthCheckResponseDTO: Codable, FinancialsCacheable {",
-    "struct RevenueBreakdownDTO: Codable, FinancialsCacheable {",
-    "struct SignalOfConfidenceResponseDTO: Codable, FinancialsCacheable {",
-    "struct HoldersResponseDTO: Codable {",
+    "struct EarningsDTO: nonisolated Codable, FinancialsCacheable {",
+    "struct GrowthResponseDTO: nonisolated Codable, FinancialsCacheable {",
+    "struct ProfitPowerResponseDTO: nonisolated Codable, FinancialsCacheable {",
+    "struct HealthCheckResponseDTO: nonisolated Codable, FinancialsCacheable {",
+    "struct RevenueBreakdownDTO: nonisolated Codable, FinancialsCacheable {",
+    "struct SignalOfConfidenceResponseDTO: nonisolated Codable, FinancialsCacheable {",
+    "struct HoldersResponseDTO: nonisolated Codable {",
 )
 
 
 def test_the_dtos_carry_the_server_markers_optionally():
-    overview = _block(_code(_OVERVIEW_DTO), "struct StockOverviewResponseDTO: Decodable {")
+    overview = _block(_code(_OVERVIEW_DTO), "struct StockOverviewResponseDTO: nonisolated Decodable {")
     assert "let incompleteSections: [String]?" in overview
     assert 'case incompleteSections = "incomplete_sections"' in overview
     repo = _code(_REPO)
@@ -440,7 +440,7 @@ def test_the_dtos_carry_the_server_markers_optionally():
         body = _block(repo, header)
         assert "let asOf: String?" in body, f"{header} lost its optional asOf"
         assert 'case asOf = "as_of"' in body, f"{header} does not map as_of"
-    holders = _block(repo, "struct HoldersResponseDTO: Codable {")
+    holders = _block(repo, "struct HoldersResponseDTO: nonisolated Codable {")
     assert "let degraded: [String]?" in holders and "var isDegraded: Bool {" in holders
 
 

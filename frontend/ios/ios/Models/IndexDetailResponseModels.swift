@@ -47,7 +47,7 @@ private enum IndexResponseFormatters {
 /// DTOs. What it drops is everything a 30-second refresh cannot change — and on this screen
 /// that includes `snapshots_data`, a deep required graph of AI-written valuation, sector
 /// and macro stories that made up most of the payload.
-struct IndexQuoteResponse: Decodable {
+struct IndexQuoteResponse: nonisolated Decodable {
     let symbol: String
     let currentPrice: Double
     let priceChange: Double
@@ -73,7 +73,7 @@ struct IndexQuoteResponse: Decodable {
 
 // MARK: - Top-Level Response
 
-struct IndexDetailResponse: Decodable {
+struct IndexDetailResponse: nonisolated Decodable {
     let symbol: String
     let indexName: String
     let currentPrice: Double
@@ -111,7 +111,7 @@ struct IndexDetailResponse: Decodable {
 
 // MARK: - Market Status
 
-struct MarketStatusDTO: Decodable {
+struct MarketStatusDTO: nonisolated Decodable {
     let status: String
     let date: String?
     let time: String?
@@ -120,7 +120,7 @@ struct MarketStatusDTO: Decodable {
 
 // MARK: - Key Statistics
 
-struct KeyStatisticItemDTO: Decodable {
+struct KeyStatisticItemDTO: nonisolated Decodable {
     let label: String
     let value: String
     let isHighlighted: Bool
@@ -133,13 +133,13 @@ struct KeyStatisticItemDTO: Decodable {
     }
 }
 
-struct IndexKeyStatisticsGroupDTO: Decodable {
+struct IndexKeyStatisticsGroupDTO: nonisolated Decodable {
     let statistics: [KeyStatisticItemDTO]
 }
 
 // MARK: - Performance
 
-struct IndexPerformancePeriodDTO: Decodable {
+struct IndexPerformancePeriodDTO: nonisolated Decodable {
     let label: String
     let changePercent: Double
     let vsMarketPercent: Double?
@@ -151,7 +151,7 @@ struct IndexPerformancePeriodDTO: Decodable {
     }
 }
 
-struct IndexBenchmarkSummaryDTO: Decodable {
+struct IndexBenchmarkSummaryDTO: nonisolated Decodable {
     let avgAnnualReturn: Double
     let spBenchmark: Double
     let alltimeAnnualReturn: Double?
@@ -169,7 +169,7 @@ struct IndexBenchmarkSummaryDTO: Decodable {
 
 // MARK: - Snapshots
 
-struct ValuationSnapshotDTO: Decodable {
+struct ValuationSnapshotDTO: nonisolated Decodable {
     let peRatio: Double
     let forwardPe: Double
     let earningsYield: Double
@@ -207,7 +207,7 @@ struct ValuationSnapshotDTO: Decodable {
     }
 }
 
-struct SectorPerformanceEntryDTO: Decodable {
+struct SectorPerformanceEntryDTO: nonisolated Decodable {
     let sector: String
     let changePercent: Double
 
@@ -217,7 +217,7 @@ struct SectorPerformanceEntryDTO: Decodable {
     }
 }
 
-struct SectorPerformanceSnapshotDTO: Decodable {
+struct SectorPerformanceSnapshotDTO: nonisolated Decodable {
     let sectors: [SectorPerformanceEntryDTO]
     let storyTemplate: String
 
@@ -227,7 +227,7 @@ struct SectorPerformanceSnapshotDTO: Decodable {
     }
 }
 
-struct MacroForecastItemDTO: Decodable {
+struct MacroForecastItemDTO: nonisolated Decodable {
     let title: String
     let description: String
     let signal: String
@@ -237,7 +237,7 @@ struct MacroForecastItemDTO: Decodable {
     }
 }
 
-struct MacroForecastSnapshotDTO: Decodable {
+struct MacroForecastSnapshotDTO: nonisolated Decodable {
     let indicators: [MacroForecastItemDTO]
     let storyTemplate: String
 
@@ -247,7 +247,7 @@ struct MacroForecastSnapshotDTO: Decodable {
     }
 }
 
-struct IndexSnapshotsDataDTO: Decodable {
+struct IndexSnapshotsDataDTO: nonisolated Decodable {
     let valuation: ValuationSnapshotDTO
     let sectorPerformance: SectorPerformanceSnapshotDTO
     let macroForecast: MacroForecastSnapshotDTO
@@ -265,7 +265,7 @@ struct IndexSnapshotsDataDTO: Decodable {
 
 // MARK: - Profile
 
-struct IndexProfileDTO: Decodable {
+struct IndexProfileDTO: nonisolated Decodable {
     let description: String
     let exchange: String
     let numberOfConstituents: Int
@@ -285,7 +285,7 @@ struct IndexProfileDTO: Decodable {
 
 // MARK: - News
 
-struct IndexNewsArticleDTO: Decodable {
+struct IndexNewsArticleDTO: nonisolated Decodable {
     let headline: String
     let sourceName: String
     let sourceIcon: String?
@@ -310,7 +310,7 @@ struct IndexNewsArticleDTO: Decodable {
 
     // Tolerant decode: a null in `sentiment`/`published_at`/the arrays would
     // otherwise fail decoding of the ENTIRE index detail response. Absorb it.
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         headline = try c.decodeIfPresent(String.self, forKey: .headline) ?? ""
         sourceName = try c.decodeIfPresent(String.self, forKey: .sourceName) ?? ""
@@ -521,7 +521,7 @@ extension IndexDetailResponse {
 
 /// Fast-core payload for the indices detail screen. Field names mirror the full detail
 /// DTO and reuse its nested types, so `full ?? core` is a drop-in swap in the view.
-struct IndexCoreResponseDTO: Decodable {
+struct IndexCoreResponseDTO: nonisolated Decodable {
     let symbol: String
     let indexName: String
     let currentPrice: Double

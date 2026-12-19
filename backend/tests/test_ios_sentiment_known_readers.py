@@ -57,7 +57,7 @@ def test_every_social_reader_consults_the_known_flag():
 
 def test_the_dto_decodes_the_flags_as_optional_and_defaults_to_measured():
     src = _strip(_REPO.read_text(encoding="utf-8"))
-    dto = _block(src, r"struct SentimentAnalysisDTO\s*:\s*Codable\s*")
+    dto = _block(src, r"struct SentimentAnalysisDTO\s*:\s*(?:nonisolated\s+)?Codable\s*")
     # Wire rule: a shipped non-Optional field never becomes Optional; the NEW flags are
     # Optional because older backends do not send them.
     assert "let socialMentions: Double\n" in dto and "let socialMentions7d: Double\n" in dto
@@ -212,7 +212,7 @@ def test_the_news_readers_consult_news_known_end_to_end():
     assert "news_known=bool(news_known)" in src_py, "the builder must set the flag explicitly"
 
     src = _strip(_REPO.read_text(encoding="utf-8"))
-    dto = _block(src, r"struct SentimentAnalysisDTO\s*:\s*Codable\s*")
+    dto = _block(src, r"struct SentimentAnalysisDTO\s*:\s*(?:nonisolated\s+)?Codable\s*")
     assert "let newsKnown: Bool?" in dto
     assert 'case newsKnown = "news_known"' in _block(dto, r"enum CodingKeys")
     assert "newsKnown: newsKnown ?? true" in _block(dto, r"func toDisplayModel\(\)")

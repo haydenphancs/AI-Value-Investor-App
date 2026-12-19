@@ -187,7 +187,7 @@ def test_display_model_guard_rejects_each_mutation(before, after):
 
 def _assert_dto_and_helper(repo_src: str) -> None:
     code = _strip_comments(repo_src)
-    dto = _body(code, "struct SignalOfConfidenceDataPointDTO: Codable {")
+    dto = _body(code, "struct SignalOfConfidenceDataPointDTO: nonisolated Codable {")
     assert re.search(r"^\s*let cashFlowReported: Bool\?\s*$", dto, re.M), \
         "the flag must decode as Bool? — a payload without the key must still decode"
     keys = _body(dto, "enum CodingKeys: String, CodingKey {")
@@ -203,7 +203,7 @@ def _assert_dto_and_helper(repo_src: str) -> None:
                   "buybackAmount", "sharesOutstanding", "marketCap"):
         assert re.search(rf"\b{field}:\s*{field}\b", helper), f"helper drops {field}"
 
-    response = _body(code, "struct SignalOfConfidenceResponseDTO: Codable, FinancialsCacheable {")
+    response = _body(code, "struct SignalOfConfidenceResponseDTO: nonisolated Codable, FinancialsCacheable {")
     to_display = _body(response, "func toDisplayModel() -> SignalOfConfidenceSectionData")
     assert re.search(r"dataPoints\.map\s*\{\s*\$0\.toDisplayPoint\(\)\s*\}", to_display), \
         "the Financials tab must map through the shared helper"
@@ -555,7 +555,7 @@ def test_caption_wording_rule_rejects_each_bad_key(caption):
 
 def _assert_cash_leg_helper(repo_src: str) -> None:
     response = _body(_strip_comments(repo_src),
-                     "struct SignalOfConfidenceResponseDTO: Codable, FinancialsCacheable {")
+                     "struct SignalOfConfidenceResponseDTO: nonisolated Codable, FinancialsCacheable {")
     helper = _body(response, "var cashFlowLegFailed: Bool")
     assert re.fullmatch(r'\s*\(degraded \?\? \[\]\)\.contains\("cash_flow"\)\s*', helper), (
         "the outage gate is EXACTLY the server's \"cash_flow\" reason — not the filing facts "

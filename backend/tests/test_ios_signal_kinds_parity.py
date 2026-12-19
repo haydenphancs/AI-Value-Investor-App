@@ -78,7 +78,7 @@ def _backend_groups() -> set[str]:
 # ── 1. The card set ──────────────────────────────────────────────────────────────────
 
 def test_swift_signal_groups_dto_declares_every_backend_group():
-    body = _block_after(_code(DASH_MODELS), "struct SignalGroupsDTO: Decodable")
+    body = _block_after(_code(DASH_MODELS), "struct SignalGroupsDTO: nonisolated Decodable")
     fields = dict(re.findall(r"let\s+(\w+)\s*:\s*(\w+\??)", body))
     assert set(fields) == _backend_groups(), (sorted(fields), sorted(_backend_groups()))
     for name, typ in fields.items():
@@ -132,7 +132,7 @@ def test_signal_detail_has_an_explicit_ceo_case_everywhere():
 
 
 def test_holder_dto_decodes_every_backend_field_including_shares():
-    body = _block_after(_code(DETAIL_MODELS), "struct SignalHolderDTO: Decodable")
+    body = _block_after(_code(DETAIL_MODELS), "struct SignalHolderDTO: nonisolated Decodable")
     keys = _block_after(body, "enum CodingKeys")
     raw = set(re.findall(r'=\s*"(\w+)"', keys))
     bare = set()

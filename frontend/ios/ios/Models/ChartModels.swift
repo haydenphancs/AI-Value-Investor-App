@@ -510,7 +510,7 @@ nonisolated struct StochasticData: Sendable {
 
 // MARK: - Chart Event Dates (Earnings & Dividends)
 
-struct ChartEventDates: Codable, Equatable {
+struct ChartEventDates: nonisolated Codable, Equatable {
     let earningsDates: [String]   // "yyyy-MM-dd"
     let dividendDates: [String]   // "yyyy-MM-dd"
 

@@ -17,11 +17,11 @@
 import Foundation
 import OSLog
 
-private let trendingDecodeLog = Logger(subsystem: "com.phan.caydex", category: "search-trending")
+nonisolated private let trendingDecodeLog = Logger(subsystem: "com.phan.caydex", category: "search-trending")
 
 /// A never-throwing array element: a bad element decodes to `nil` and is LOGGED (silent
 /// leniency would make "a chip never showed up" undiagnosable).
-private struct LossyTrendingElement<Wrapped: Decodable>: Decodable {
+nonisolated private struct LossyTrendingElement<Wrapped: Decodable>: Decodable {
     let value: Wrapped?
 
     init(from decoder: Decoder) throws {
@@ -36,7 +36,7 @@ private struct LossyTrendingElement<Wrapped: Decodable>: Decodable {
 
 // MARK: - Wire
 
-struct SearchTrendingItemDTO: Decodable, Equatable {
+struct SearchTrendingItemDTO: nonisolated Decodable, Equatable {
     let symbol: String
     let name: String
     let type: String
@@ -53,7 +53,7 @@ struct SearchTrendingItemDTO: Decodable, Equatable {
         self.type = type
     }
 
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         symbol = try c.decode(String.self, forKey: .symbol)
         name = (try? c.decode(String.self, forKey: .name)) ?? ""
@@ -61,7 +61,7 @@ struct SearchTrendingItemDTO: Decodable, Equatable {
     }
 }
 
-struct SearchTrendingSectionDTO: Decodable, Equatable {
+struct SearchTrendingSectionDTO: nonisolated Decodable, Equatable {
     let kind: String
     let items: [SearchTrendingItemDTO]
 
@@ -75,7 +75,7 @@ struct SearchTrendingSectionDTO: Decodable, Equatable {
         self.items = items
     }
 
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         kind = try c.decode(String.self, forKey: .kind)
         items = ((try? c.decode([LossyTrendingElement<SearchTrendingItemDTO>].self, forKey: .items)) ?? [])
@@ -83,7 +83,7 @@ struct SearchTrendingSectionDTO: Decodable, Equatable {
     }
 }
 
-struct SearchTrendingDTO: Decodable, Equatable {
+struct SearchTrendingDTO: nonisolated Decodable, Equatable {
     let windowDays: Int
     let computedAt: String
     /// Every asset type — Home search, the ticker-search sheet, the Tracking add sheet.
@@ -107,7 +107,7 @@ struct SearchTrendingDTO: Decodable, Equatable {
         self.stockSections = stockSections
     }
 
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         windowDays = (try? c.decode(Int.self, forKey: .windowDays)) ?? 7
         computedAt = (try? c.decode(String.self, forKey: .computedAt)) ?? ""

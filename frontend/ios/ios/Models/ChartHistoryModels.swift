@@ -22,7 +22,7 @@ nonisolated enum ChartHistoryAsset: String, Sendable {
 ///
 /// `hasMore == false` when paging has nothing older to give — a failed or empty upstream is
 /// an error from the backend, never "start of history".
-struct ChartHistoryResponse: Codable {
+struct ChartHistoryResponse: nonisolated Codable {
     enum CodingKeys: String, CodingKey {
         case symbol, interval, bars
         case hasMore = "has_more"

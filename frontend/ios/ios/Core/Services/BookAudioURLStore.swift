@@ -141,7 +141,7 @@ final class BookAudioURLStore: ObservableObject {
 // MARK: - DTO
 
 /// Mirrors `backend/app/schemas/learn_books_audio.py`.
-struct BooksAudioResponse: Decodable {
+struct BooksAudioResponse: nonisolated Decodable {
     let books: [BookAudioURLDTO]
     let audioLocked: Bool
     let tierRequired: String?
@@ -156,7 +156,7 @@ struct BooksAudioResponse: Decodable {
         case temporarilyUnavailable = "temporarily_unavailable"
     }
 
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         // Every field defaulted: this response is pure enhancement, and a decode failure here
         // would silence narration for a paying user over a field they don't need.
@@ -172,7 +172,7 @@ struct BooksAudioResponse: Decodable {
     }
 
     /// Per-element tolerance: a row that fails to decode becomes nil instead of throwing.
-    private struct FailableBook: Decodable {
+    nonisolated private struct FailableBook: Decodable {
         let value: BookAudioURLDTO?
         init(from decoder: Decoder) throws {
             value = try? BookAudioURLDTO(from: decoder)
@@ -180,7 +180,7 @@ struct BooksAudioResponse: Decodable {
     }
 }
 
-struct BookAudioURLDTO: Decodable {
+struct BookAudioURLDTO: nonisolated Decodable {
     let curriculumOrder: Int
     let audioURL: String
 

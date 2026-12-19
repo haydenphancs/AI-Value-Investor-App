@@ -29,7 +29,7 @@ extension Double {
 
     /// `self` when finite, otherwise nil — so a NaN or ±Infinity degrades to "unknown"
     /// instead of rendering as a number or silently corrupting a comparison.
-    var finiteOrNil: Double? {
+    nonisolated var finiteOrNil: Double? {
         isFinite ? self : nil
     }
 }
@@ -37,7 +37,7 @@ extension Double {
 extension Optional where Wrapped == Double {
 
     /// Collapses both "absent" and "present but non-finite" into nil.
-    var finiteOrNil: Double? {
+    nonisolated var finiteOrNil: Double? {
         self?.finiteOrNil
     }
 }

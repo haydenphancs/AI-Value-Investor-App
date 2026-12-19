@@ -69,12 +69,12 @@ _WIRE_KEYS: Dict[str, str] = {
 
 # (file key, the declaration the four keys must live in)
 _DTOS: List[Tuple[str, str]] = [
-    ("overview_models", r"struct StockOverviewResponseDTO\s*:\s*Decodable"),
-    ("overview_models", r"struct StockOverviewCoreResponseDTO\s*:\s*Decodable"),
-    ("tracking_models", r"struct TrackedAssetDTO\s*:\s*Codable"),
-    ("home_models", r"struct MarketPulseItemDTO\s*:\s*Decodable"),
-    ("stock_repo", r"struct StockDetail\s*:\s*Codable"),
-    ("stock_repo", r"struct StockQuote\s*:\s*Codable"),
+    ("overview_models", r"struct StockOverviewResponseDTO\s*:\s*(?:nonisolated\s+)?Decodable"),
+    ("overview_models", r"struct StockOverviewCoreResponseDTO\s*:\s*(?:nonisolated\s+)?Decodable"),
+    ("tracking_models", r"struct TrackedAssetDTO\s*:\s*(?:nonisolated\s+)?Codable"),
+    ("home_models", r"struct MarketPulseItemDTO\s*:\s*(?:nonisolated\s+)?Decodable"),
+    ("stock_repo", r"struct StockDetail\s*:\s*(?:nonisolated\s+)?Codable"),
+    ("stock_repo", r"struct StockQuote\s*:\s*(?:nonisolated\s+)?Codable"),
 ]
 
 _PILL = "TintedTagBadge(text: DelistedListing.pillText, color: AppColors.textSecondary)"
@@ -288,7 +288,7 @@ def _check_every_dto_declares_the_four_keys(src: Dict[str, str]) -> None:
 
 
 def _check_tracked_asset_decodes_the_keys_leniently(src: Dict[str, str]) -> None:
-    dto = _braced(_code(src, "tracking_models"), r"struct TrackedAssetDTO\s*:\s*Codable")
+    dto = _braced(_code(src, "tracking_models"), r"struct TrackedAssetDTO\s*:\s*(?:nonisolated\s+)?Codable")
     init = _braced(dto, r"init\(from decoder: Decoder\) throws")
     for swift_name in _WIRE_KEYS:
         assert f"{swift_name} = lenient(String.self, .{swift_name})" in init, (
@@ -302,8 +302,8 @@ def _check_every_mapping_uses_the_one_rule(src: Dict[str, str]) -> None:
         ("tracking_models", r"func toTrackedAsset\(\) -> TrackedAsset", "delisting: DelistedListing.from("),
         ("home_repo", r"private static func mapPulse\(_ dto: MarketPulseItemDTO\) -> MarketPulseItem",
          "delisting: DelistedListing.from(status: dto.listingStatus"),
-        ("stock_repo", r"struct StockDetail\s*:\s*Codable", "DelistedListing.from(status: listingStatus"),
-        ("stock_repo", r"struct StockQuote\s*:\s*Codable", "DelistedListing.from(status: listingStatus"),
+        ("stock_repo", r"struct StockDetail\s*:\s*(?:nonisolated\s+)?Codable", "DelistedListing.from(status: listingStatus"),
+        ("stock_repo", r"struct StockQuote\s*:\s*(?:nonisolated\s+)?Codable", "DelistedListing.from(status: listingStatus"),
     ]
     for key, decl, token in sites:
         block = _braced(_code(src, key), decl)

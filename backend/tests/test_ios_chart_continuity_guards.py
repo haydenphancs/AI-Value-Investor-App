@@ -588,7 +588,7 @@ def test_the_floor_relaxes_only_at_the_symbols_first_bar():
     assert "reachedStart: usesIntradayTimeMapping ? false : history.reachedStart" in chart
 
     models = _code(_HISTORY_MODELS)
-    dto = _block(models, "struct ChartHistoryResponse: Codable")
+    dto = _block(models, "struct ChartHistoryResponse: nonisolated Codable")
     assert 'case reachedStart = "reached_start"' in dto and "let reachedStart: Bool?" in dto
 
     loader = _code(_LOADER)

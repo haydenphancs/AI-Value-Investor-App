@@ -73,7 +73,7 @@ nonisolated struct ExtendedHoursResponseDTO: Decodable, Sendable {
         }
         symbol = lenient(String.self, .symbol)
         session = lenient(String.self, .session)
-        // Inline, not `finiteOrNil`: that extension is main-actor isolated, this decode is not.
+        // A non-finite price is read as no price.
         price = lenient(Double.self, .price).flatMap { $0.isFinite ? $0 : nil }
         asOf = lenient(String.self, .asOf)
         sessionDate = lenient(String.self, .sessionDate)

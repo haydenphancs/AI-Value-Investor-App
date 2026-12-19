@@ -182,7 +182,7 @@ enum RichContentType {
 /// Web pills: while the server's `CHAT_WEB_SOURCES_PERSIST` is on (the default since 2026-10-09)
 /// they are stored in `rich_content.sources` and come back when the chat is reopened; with it off
 /// they are live only, so a reopened chat shows the card's "Web search" badge, not the links.
-struct ChatSource: Codable, Identifiable, Sendable, Hashable {
+struct ChatSource: nonisolated Codable, Identifiable, Sendable, Hashable {
     /// Grounding pills keep `label|detail` — the id every stored row already has, so reopening an
     /// old chat causes no ForEach churn. A web pill keys on its URL: the server sends one pill per
     /// host, but an older server could send two from the same publisher, and those must not share
@@ -233,7 +233,7 @@ struct ChatSource: Codable, Identifiable, Sendable, Hashable {
     /// mirrors the `ChatWidgetData.unknown` hardening. Every web field is optional the same way:
     /// a wrong type degrades that one field to nil (a web pill without a usable link renders as a
     /// plain label), never the pill and never the history.
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
             self.label = ""; self.detail = nil
             self.kind = nil; self.title = nil; self.url = nil; self.publishedAt = nil
@@ -378,7 +378,7 @@ private enum ChatSourceDate {
 /// Thinking-process summary shown in the collapsible "Done in Xs · N sources" card.
 /// `stages` are the server-authored progress labels. `elapsedMs` is nil WHILE the answer is
 /// generating (the card renders an active "Thinking…" state) and set on completion.
-struct ChatThinking: Codable, Sendable {
+struct ChatThinking: nonisolated Codable, Sendable {
     let stages: [String]
     let sourceCount: Int?
     let elapsedMs: Int?
@@ -414,7 +414,7 @@ struct ChatThinking: Codable, Sendable {
     }
 
     /// Report chat's live web search, as the card shows it.
-    enum WebSearchState: Sendable, Equatable {
+    nonisolated enum WebSearchState: Sendable, Equatable {
         /// The server announced the search (`tool_start`) and its step has not landed yet.
         case searching
         /// The search step finished. On a stored row: the server's `web_searched: true`, a flag
@@ -447,7 +447,7 @@ struct ChatThinking: Codable, Sendable {
     /// `web_searched: true` for `.done` and nothing for any other state (the live-only states never
     /// leave the device). The other four fields encode exactly as the synthesized version did.
     /// `liveStatus` is never written: it has no key.
-    func encode(to encoder: Encoder) throws {
+    nonisolated func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(stages, forKey: .stages)
         try c.encodeIfPresent(sourceCount, forKey: .sourceCount)
@@ -463,7 +463,7 @@ struct ChatThinking: Codable, Sendable {
     /// degrades gracefully (mirrors the `ChatWidgetData.unknown` hardening). Not producible by today's
     /// backend (it always writes `stages: []` + an int `elapsed_ms`), but a future/hand-edited row
     /// must never be able to blank a user's history.
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         // A stored or `done` row never carries a live step: the card it builds is finished.
         self.liveStatus = nil
         guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
@@ -571,7 +571,7 @@ struct RichChatMessage: Identifiable {
 /// Matches the backend ``StockChartWidget`` Pydantic model.
 /// Uses explicit CodingKeys with snake_case raw values so the
 /// default JSONDecoder (no keyDecodingStrategy) works correctly.
-struct StockChartWidgetData: Codable, Identifiable {
+struct StockChartWidgetData: nonisolated Codable, Identifiable {
     let id: UUID = UUID()
 
     let widgetType: String
@@ -740,7 +740,7 @@ struct ChatChartPoint: Identifiable, Equatable {
     let close: Double
 }
 
-struct HistoricalDataPointDTO: Codable, Identifiable {
+struct HistoricalDataPointDTO: nonisolated Codable, Identifiable {
     var id: String { date }
 
     let date: String
@@ -753,7 +753,7 @@ struct HistoricalDataPointDTO: Codable, Identifiable {
 
 // MARK: - Market Overview Widget Data
 
-struct MarketOverviewSectorEntry: Codable, Identifiable, Sendable {
+struct MarketOverviewSectorEntry: nonisolated Codable, Identifiable, Sendable {
     var id: String { sector }
     let sector: String
     let changePercent: Double
@@ -769,7 +769,7 @@ struct MarketOverviewSectorEntry: Codable, Identifiable, Sendable {
     }
 }
 
-struct MarketOverviewMacroEntry: Codable, Identifiable, Sendable {
+struct MarketOverviewMacroEntry: nonisolated Codable, Identifiable, Sendable {
     var id: String { title }
     let title: String
     let signal: String  // "positive", "neutral", "cautious"
@@ -779,7 +779,7 @@ struct MarketOverviewMacroEntry: Codable, Identifiable, Sendable {
     }
 }
 
-struct MarketOverviewWidgetData: Codable, Identifiable, Sendable {
+struct MarketOverviewWidgetData: nonisolated Codable, Identifiable, Sendable {
     var id: String { "market_overview_\(peRatio)" }
 
     let widgetType: String
@@ -822,7 +822,7 @@ struct MarketOverviewWidgetData: Codable, Identifiable, Sendable {
 
 // MARK: - Polymorphic Widget Decoding
 
-enum ChatWidgetData: Codable, Sendable {
+enum ChatWidgetData: nonisolated Codable, Sendable {
     case stockChart(StockChartWidgetData)
     case marketOverview(MarketOverviewWidgetData)
     /// An unrenderable widget — a future/unknown `widget_type`, or a known type whose payload
@@ -838,7 +838,7 @@ enum ChatWidgetData: Codable, Sendable {
     /// Total (never-throwing) decode. An unknown `widget_type`, or a known type whose concrete
     /// payload doesn't decode, degrades to `.unknown` rather than propagating — so a forward-compat
     /// widget type shipped by the backend can't blank a user's conversation on an older app build.
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         // `widget_type` read leniently (absent/empty → the legacy stock_chart path). Coalesce to
         // "" so the switch matches plain string literals unambiguously. `decode` (not
         // decodeIfPresent) yields a single-level `String?` under `try?` — absent/null/wrong-type
@@ -861,7 +861,7 @@ enum ChatWidgetData: Codable, Sendable {
         }
     }
 
-    func encode(to encoder: Encoder) throws {
+    nonisolated func encode(to encoder: Encoder) throws {
         switch self {
         case .stockChart(let data):
             try data.encode(to: encoder)
@@ -1032,7 +1032,7 @@ enum BackendISO8601 {
 // MARK: - Backend Response DTOs (Codable)
 
 /// Matches backend ``ChatSessionResponse``.
-struct ChatSessionDTO: Codable, Identifiable, Sendable {
+struct ChatSessionDTO: nonisolated Codable, Identifiable, Sendable {
     let id: String
     let title: String?
     let sessionType: String?
@@ -1106,7 +1106,7 @@ struct ChatSessionDTO: Codable, Identifiable, Sendable {
 ///
 /// Every field is Optional/defaulted: this rides in `rich_content`, so it is absent on every
 /// message written before the feature shipped.
-struct ChatTurnCostDTO: Codable, Equatable, Sendable {
+struct ChatTurnCostDTO: nonisolated Codable, Equatable, Sendable {
     /// "charged" | "free_followup" | "refunded" | "guest"
     let outcome: String
     /// Credits actually retained for this turn.
@@ -1137,7 +1137,7 @@ struct ChatTurnCostDTO: Codable, Equatable, Sendable {
     /// missing `credits` or a non-integer collapse the entire conversation into a blank
     /// screen. The backend writes this shape today; the guard is for the row it writes next
     /// year. A missing outcome reads as a plain charge, which renders nothing.
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         // The container fetch itself must not throw either: a `credit` value that is not
         // an object (a bare string, a number, `[]`) would otherwise propagate through the
         // synthesized `ChatMessageDTO` decoder and fail the whole history.
@@ -1160,7 +1160,7 @@ struct ChatTurnCostDTO: Codable, Equatable, Sendable {
 }
 
 /// Matches backend ``ChatMessageResponse``.
-struct ChatMessageDTO: Codable, Identifiable, Sendable {
+struct ChatMessageDTO: nonisolated Codable, Identifiable, Sendable {
     let id: String
     let sessionId: String
     let role: String
@@ -1244,7 +1244,7 @@ struct ChatMessageDTO: Codable, Identifiable, Sendable {
 }
 
 /// Codable citation from backend.
-struct ChatCitationDTO: Codable, Sendable {
+struct ChatCitationDTO: nonisolated Codable, Sendable {
     let index: Int?
     let source: String?
     let text: String?
@@ -1262,7 +1262,7 @@ struct ChatCitationDTO: Codable, Sendable {
     /// non-object element (a legacy row, a hand-edited JSONB) in one message's citations
     /// used to blank the entire history decode. The synthesized decoder also rejected a
     /// numeric-string `index`; every field is optional, so a bad one is simply nil.
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
             self.index = nil; self.source = nil; self.text = nil; return
         }
@@ -1273,7 +1273,7 @@ struct ChatCitationDTO: Codable, Sendable {
 }
 
 /// Matches backend ``ChatSessionListResponse``.
-struct ChatSessionListDTO: Codable, Sendable {
+struct ChatSessionListDTO: nonisolated Codable, Sendable {
     let sessions: [ChatSessionDTO]
     /// The PAGE length (historical meaning), not the account's session count.
     let total: Int
@@ -1290,7 +1290,7 @@ struct ChatSessionListDTO: Codable, Sendable {
 }
 
 /// Matches backend ``ChatHistoryResponse``.
-struct ChatHistoryDTO: Codable, Sendable {
+struct ChatHistoryDTO: nonisolated Codable, Sendable {
     let session: ChatSessionDTO
     let messages: [ChatMessageDTO]
 }

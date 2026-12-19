@@ -438,7 +438,7 @@ extension NewsFilterOptions {
 // not by the decoder's date strategy, because the backend mixes FMP's
 // "yyyy-MM-dd HH:mm:ss" with true ISO-8601.
 
-struct UpdatesTabDTO: Codable, Sendable {
+struct UpdatesTabDTO: nonisolated Codable, Sendable {
     let scope: String
     let title: String
     let companyName: String?
@@ -475,7 +475,7 @@ struct UpdatesTabDTO: Codable, Sendable {
     }
 }
 
-struct UpdatesTabsResponse: Codable, Sendable {
+struct UpdatesTabsResponse: nonisolated Codable, Sendable {
     let tabs: [UpdatesTabDTO]
     /// The name of the ACTIVE GROUP the ticker pills came from (migration 126), so this
     /// strip, Home's watchlist section and the Tracking tab all say the same word. Nil
@@ -507,7 +507,7 @@ struct UpdatesTabsResponse: Codable, Sendable {
         case tierRequired = "tier_required"
     }
 
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         tabs = try container.decode([UpdatesTabDTO].self, forKey: .tabs)
         groupName = try container.decodeIfPresent(String.self, forKey: .groupName)
@@ -519,7 +519,7 @@ struct UpdatesTabsResponse: Codable, Sendable {
 /// The retired "why it moved" block. Decoded only so a payload that still carries one keeps
 /// decoding; never rendered. The backend serves `price_move: null` since the grounded
 /// catalyst behind it was retired (2026-10-02).
-struct PriceMoveDTO: Codable, Sendable {
+struct PriceMoveDTO: nonisolated Codable, Sendable {
     let tier: String
     let changePercent: Double?
     let catalystTag: String?
@@ -532,7 +532,7 @@ struct PriceMoveDTO: Codable, Sendable {
     }
 }
 
-struct InsightSourceDTO: Codable, Sendable {
+struct InsightSourceDTO: nonisolated Codable, Sendable {
     let title: String
     let url: String
     /// Optional so a card stored before this field existed still decodes — Swift
@@ -541,7 +541,7 @@ struct InsightSourceDTO: Codable, Sendable {
     let publisher: String?
 }
 
-struct AIInsightCardDTO: Codable, Sendable {
+struct AIInsightCardDTO: nonisolated Codable, Sendable {
     let scope: String
     let headline: String
     let bullets: [String]?
@@ -569,7 +569,7 @@ struct AIInsightCardDTO: Codable, Sendable {
     }
 }
 
-struct UpdatesArticleDTO: Codable, Sendable {
+struct UpdatesArticleDTO: nonisolated Codable, Sendable {
     let id: String
     let headline: String
     let summary: String?
@@ -596,7 +596,7 @@ struct UpdatesArticleDTO: Codable, Sendable {
     }
 }
 
-struct UpdatesFeedResponse: Codable, Sendable {
+struct UpdatesFeedResponse: nonisolated Codable, Sendable {
     let scope: String
     let articles: [UpdatesArticleDTO]?
     let insight: AIInsightCardDTO?
@@ -616,7 +616,7 @@ struct UpdatesFeedResponse: Codable, Sendable {
     }
 }
 
-struct EnrichUpdatesNewsResponse: Codable, Sendable {
+struct EnrichUpdatesNewsResponse: nonisolated Codable, Sendable {
     let scope: String
     let articles: [UpdatesArticleDTO]?
 }
@@ -970,7 +970,7 @@ struct SentimentTrend: Equatable {
     }
 }
 
-struct SentimentTrendDayDTO: Codable, Sendable {
+struct SentimentTrendDayDTO: nonisolated Codable, Sendable {
     let date: String
     let bullish: Int?
     let bearish: Int?
@@ -986,7 +986,7 @@ struct SentimentTrendDayDTO: Codable, Sendable {
     }
 }
 
-struct SentimentTrendResponse: Codable, Sendable {
+struct SentimentTrendResponse: nonisolated Codable, Sendable {
     let scope: String
     let days: Int?
     let series: [SentimentTrendDayDTO]?

@@ -14,7 +14,7 @@ import Foundation
 
 // MARK: - Top-Level Response
 
-struct TickerReportAPIResponse: Codable {
+struct TickerReportAPIResponse: nonisolated Codable {
     let symbol: String
     let companyName: String
     let exchange: String
@@ -79,7 +79,7 @@ struct TickerReportAPIResponse: Codable {
 
 // MARK: - Hidden Market Signals
 
-struct CongressSignalDTO: Codable {
+struct CongressSignalDTO: nonisolated Codable {
     let numBuyers: Int
     let numSellers: Int
     let totalBuysInMillions: Double
@@ -99,7 +99,7 @@ struct CongressSignalDTO: Codable {
     }
 }
 
-struct ShortInterestPointDTO: Codable {
+struct ShortInterestPointDTO: nonisolated Codable {
     let settlementDate: String?
     let sharesShort: Double?
     let daysToCover: Double?
@@ -111,7 +111,7 @@ struct ShortInterestPointDTO: Codable {
     }
 }
 
-struct ShortInterestSignalDTO: Codable {
+struct ShortInterestSignalDTO: nonisolated Codable {
     let percentOfFloat: Double?
     let daysToCover: Double?
     let sharesShort: Double?
@@ -129,7 +129,7 @@ struct ShortInterestSignalDTO: Codable {
     }
 }
 
-struct HiddenMarketSignalsDTO: Codable {
+struct HiddenMarketSignalsDTO: nonisolated Codable {
     let congress: CongressSignalDTO?
     let shortInterest: ShortInterestSignalDTO?
     let insight: String?
@@ -143,7 +143,7 @@ struct HiddenMarketSignalsDTO: Codable {
 
 // MARK: - Executive Summary Bullet
 
-struct ESBulletDTO: Codable {
+struct ESBulletDTO: nonisolated Codable {
     let category: String
     let text: String
     let sentiment: String
@@ -155,7 +155,7 @@ struct ESBulletDTO: Codable {
 
 // MARK: - Core Thesis
 
-struct CoreThesisDTO: Codable {
+struct CoreThesisDTO: nonisolated Codable {
     let bullCase: [String]
     let bearCase: [String]
 
@@ -167,12 +167,12 @@ struct CoreThesisDTO: Codable {
 
 // MARK: - Fundamentals
 
-struct MetricHistoryPointDTO: Codable {
+struct MetricHistoryPointDTO: nonisolated Codable {
     let period: String
     let value: Double?
 }
 
-struct DeepDiveMetricDTO: Codable {
+struct DeepDiveMetricDTO: nonisolated Codable {
     let label: String
     let value: String
     let trend: String?
@@ -222,7 +222,7 @@ struct DeepDiveMetricDTO: Codable {
     }
 }
 
-struct FundamentalMetricCardDTO: Codable {
+struct FundamentalMetricCardDTO: nonisolated Codable {
     let title: String
     let starRating: Int
     let metrics: [DeepDiveMetricDTO]
@@ -243,7 +243,7 @@ struct FundamentalMetricCardDTO: Codable {
     }
 }
 
-struct OverallAssessmentDTO: Codable {
+struct OverallAssessmentDTO: nonisolated Codable {
     let text: String
     let averageRating: Double
     let strongCount: Int
@@ -259,7 +259,7 @@ struct OverallAssessmentDTO: Codable {
 
 // MARK: - Revenue Forecast
 
-struct RevenueProjectionDTO: Codable {
+struct RevenueProjectionDTO: nonisolated Codable {
     let period: String
     let revenue: Double
     let revenueLabel: String
@@ -298,7 +298,7 @@ struct RevenueProjectionDTO: Codable {
     }
 }
 
-struct EarningsTrackRecordPointDTO: Codable {
+struct EarningsTrackRecordPointDTO: nonisolated Codable {
     let period: String
     let surprisePercent: Double
     let beat: Bool
@@ -314,12 +314,12 @@ struct EarningsTrackRecordPointDTO: Codable {
     }
 }
 
-struct TimelinePricePointDTO: Codable {
+struct TimelinePricePointDTO: nonisolated Codable {
     let date: String
     let price: Double
 }
 
-struct RevenueForecastDTO: Codable {
+struct RevenueForecastDTO: nonisolated Codable {
     let cagr: Double
     let epsGrowth: Double
     /// "raised" | "maintained" | "lowered" — a read of the earnings-call transcript —
@@ -356,7 +356,7 @@ struct RevenueForecastDTO: Codable {
 
 // MARK: - Insider & Management
 
-struct InsiderTransactionDTO: Codable {
+struct InsiderTransactionDTO: nonisolated Codable {
     let type: String
     let count: Int
     let shares: String
@@ -367,7 +367,7 @@ struct InsiderTransactionDTO: Codable {
     }
 }
 
-struct CapitalAllocationDTO: Codable {
+struct CapitalAllocationDTO: nonisolated Codable {
     let buybackStatus: String
     let dividendStatus: String
     let dividendYield: Double
@@ -395,7 +395,7 @@ struct CapitalAllocationDTO: Codable {
     }
 }
 
-struct InsiderDataDTO: Codable {
+struct InsiderDataDTO: nonisolated Codable {
     let sentiment: String
     let timeframe: String
     let transactions: [InsiderTransactionDTO]
@@ -419,7 +419,7 @@ struct InsiderDataDTO: Codable {
     }
 }
 
-struct KeyManagerDTO: Codable {
+struct KeyManagerDTO: nonisolated Codable {
     let name: String
     let title: String
     let ownership: String
@@ -435,7 +435,7 @@ struct KeyManagerDTO: Codable {
     }
 }
 
-struct KeyManagementDTO: Codable {
+struct KeyManagementDTO: nonisolated Codable {
     let topHolders: [KeyManagerDTO]
     let officers: [KeyManagerDTO]
     let ownershipInsight: String
@@ -451,7 +451,7 @@ struct KeyManagementDTO: Codable {
         case managers
     }
 
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let newTopHolders = try c.decodeIfPresent([KeyManagerDTO].self, forKey: .topHolders) ?? []
         let newOfficers = try c.decodeIfPresent([KeyManagerDTO].self, forKey: .officers) ?? []
@@ -480,7 +480,7 @@ struct KeyManagementDTO: Codable {
 
 // MARK: - Price Action
 
-struct PriceEventDTO: Codable {
+struct PriceEventDTO: nonisolated Codable {
     let tag: String
     let date: String
     let index: Int
@@ -490,7 +490,7 @@ struct PriceEventDTO: Codable {
     }
 }
 
-struct PriceActionDTO: Codable {
+struct PriceActionDTO: nonisolated Codable {
     let prices: [Double]
     let currentPrice: Double
     let event: PriceEventDTO?
@@ -522,7 +522,7 @@ struct PriceActionDTO: Codable {
 
 // MARK: - Revenue Engine
 
-struct RevenueSegmentDTO: Codable {
+struct RevenueSegmentDTO: nonisolated Codable {
     let name: String
     let currentRevenue: Double
     let previousRevenue: Double
@@ -536,7 +536,7 @@ struct RevenueSegmentDTO: Codable {
     }
 }
 
-struct RevenueEngineDTO: Codable {
+struct RevenueEngineDTO: nonisolated Codable {
     let segments: [RevenueSegmentDTO]
     let totalRevenue: Double
     let revenueUnit: String
@@ -566,7 +566,7 @@ struct RevenueEngineDTO: Codable {
 
 // MARK: - Moat & Competition
 
-struct MarketDynamicsDTO: Codable {
+struct MarketDynamicsDTO: nonisolated Codable {
     let industry: String
     let concentration: String
     // Optional now — nil signals "unknown" (sector batch hasn't run AND
@@ -649,7 +649,7 @@ struct MarketDynamicsDTO: Codable {
         case projectionSourceLabel = "projection_source_label"
     }
 
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.industry = try c.decode(String.self, forKey: .industry)
         self.concentration = try c.decode(String.self, forKey: .concentration)
@@ -684,7 +684,7 @@ struct MarketDynamicsDTO: Codable {
     }
 }
 
-struct MoatDimensionDTO: Codable {
+struct MoatDimensionDTO: nonisolated Codable {
     let name: String
     let score: Double
     let peerScore: Double
@@ -702,7 +702,7 @@ struct MoatDimensionDTO: Codable {
     }
 
     // The two provenance tags are labels, never worth a decode failure of the whole report.
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.name = try c.decode(String.self, forKey: .name)
         self.score = try c.decode(Double.self, forKey: .score)
@@ -712,7 +712,7 @@ struct MoatDimensionDTO: Codable {
     }
 }
 
-struct CompetitorDTO: Codable {
+struct CompetitorDTO: nonisolated Codable {
     let name: String
     let ticker: String
     let competitiveScore: Double
@@ -731,7 +731,7 @@ struct CompetitorDTO: Codable {
     }
 }
 
-struct MoatCompetitionDTO: Codable {
+struct MoatCompetitionDTO: nonisolated Codable {
     let marketDynamics: MarketDynamicsDTO
     let dimensions: [MoatDimensionDTO]
     let durabilityNote: String
@@ -753,7 +753,7 @@ struct MoatCompetitionDTO: Codable {
 
 // MARK: - Macro & Geopolitical
 
-struct MacroRiskFactorDTO: Codable {
+struct MacroRiskFactorDTO: nonisolated Codable {
     let category: String
     let title: String
     let impact: Double
@@ -766,7 +766,7 @@ struct MacroRiskFactorDTO: Codable {
     }
 }
 
-struct MacroDataDTO: Codable {
+struct MacroDataDTO: nonisolated Codable {
     let overallThreatLevel: String
     let headline: String
     let riskFactors: [MacroRiskFactorDTO]
@@ -784,7 +784,7 @@ struct MacroDataDTO: Codable {
 
 // MARK: - Wall Street Consensus
 
-struct StockPricePointDTO: Codable {
+struct StockPricePointDTO: nonisolated Codable {
     let month: String
     let price: Double
 
@@ -793,7 +793,7 @@ struct StockPricePointDTO: Codable {
     }
 }
 
-struct SmartMoneyFlowPointDTO: Codable {
+struct SmartMoneyFlowPointDTO: nonisolated Codable {
     let month: String
     let buyVolume: Double
     let sellVolume: Double
@@ -805,7 +805,7 @@ struct SmartMoneyFlowPointDTO: Codable {
     }
 }
 
-struct WallStreetConsensusDTO: Codable {
+struct WallStreetConsensusDTO: nonisolated Codable {
     let rating: String
     let currentPrice: Double
     // Null when the backend has no real analyst coverage — decoded via
@@ -869,7 +869,7 @@ struct WallStreetConsensusDTO: Codable {
 
 // MARK: - Critical Factors
 
-struct CriticalFactorDTO: Codable {
+struct CriticalFactorDTO: nonisolated Codable {
     let title: String
     let description: String
     let severity: String

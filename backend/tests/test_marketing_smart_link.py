@@ -2461,7 +2461,7 @@ def _compliance_violations(page: str):
         for v in compliance.scan_text(field, value, allow_emoji=True):
             # EXEMPTION 2 — BRAND_TERMS stop the writer from authoring brand copy; this page IS
             # the brand's own page, so its name appears by design. Nothing else is exempt.
-            if v.code == "brand_mention" and v.detail == "caydex":
+            if v.code == "brand_mention" and v.detail in ("caydex", "cay ai"):
                 continue
             out.append(v.as_dict())
     return text, out
@@ -2701,6 +2701,8 @@ def test_the_visible_copy_passes_the_marketing_compliance_lists(client, monkeypa
     assert [s for s, cta in _STATE_CTA.items() if re.search(rf">\s*{re.escape(cta)}\s*<", page)] == [state], page
     assert _STATE_CTA[state] in text
     assert not violations, violations
+    # The assistant goes by its own name, in its own card only (owner 2026-12-19).
+    assert page.count("Cay AI") == 2 and "<h3>Ask Cay AI about any company</h3>" in page
     # The same lists over what a search engine, a link preview or a screen reader reads.
     hidden = _hidden_copy(page)
     assert len(hidden) >= 9, hidden
@@ -2777,7 +2779,8 @@ def test_every_image_the_page_names_is_served_at_its_declared_size(client):
     import io
     from PIL import Image
     page = client.get("/").text
-    named = {n for n in _SITE_SOURCES_RE.findall(page) if not n.endswith(".woff2")} | {"/site/share.jpg"}
+    # A `?v=N` after a replaced picture only refreshes browsers that cached the old one for a day.
+    named = {n.split("?v=")[0] for n in _SITE_SOURCES_RE.findall(page) if not n.endswith(".woff2")} | {"/site/share.jpg"}
     assert named == {"/favicon.ico"} | {f"/site/{n}" for n in public_site.SITE_IMAGES}
     for path in named:
         r = client.get(path)
@@ -2785,9 +2788,10 @@ def test_every_image_the_page_names_is_served_at_its_declared_size(client):
         assert r.headers["cache-control"] == "public, max-age=86400"
         assert len(r.content) < 250_000, f"{path} is {len(r.content)} bytes: too heavy for a phone"
         image = Image.open(io.BytesIO(r.content))
-        tag = re.search(rf'<img src="{re.escape(path)}" width="(\d+)" height="(\d+)"', page)
+        tag = re.search(rf'<img src="{re.escape(path)}(?:\?v=\d+)?" width="(\d+)" height="(\d+)"', page)
         if tag:
             assert image.size == (int(tag.group(1)), int(tag.group(2))), path
+        assert tag or not path.endswith(".webp"), f"{path}: its size was not checked"
         if path == "/site/share.jpg":
             assert image.size == (1200, 630)
         head = client.head(path)
@@ -2795,7 +2799,7 @@ def test_every_image_the_page_names_is_served_at_its_declared_size(client):
     # Every picture on the page is same-origin and described.
     imgs = re.findall(r"<img\b[^>]*>", page)
     # All six App Store screens, each once (owner 2026-12-18: "there are only 3 screen? we have more").
-    shown = re.findall(r'<img src="/site/([a-z]+)\.webp"', page)
+    shown = re.findall(r'<img src="/site/([a-z]+)\.webp(?:\?v=\d+)?"', page)
     assert sorted(shown) == ["home", "learn", "portfolio", "research", "updates", "whales"]
     assert all(re.search(r' width="\d+" height="\d+"', i) for i in imgs), "a size stops the page jumping"
     assert len(imgs) == 6 and all('src="/site/' in i and re.search(r'alt="[^"]{20,}"', i) for i in imgs)

@@ -545,7 +545,8 @@ nonisolated enum StoreShotFixtures {
 /// Home in screenshot mode: every price, % move and sparkline is INVENTED here, on FICTIONAL
 /// indexes and companies (the previews' mock figures were not reused — some may once have been
 /// copied from a live strip), the signals are LOCKED (a free account's shape — no invented
-/// filings on real companies), and there is no watchlist strip.
+/// filings on real companies; the website's picture opens them on FICTIONAL ones), and there is
+/// no watchlist strip.
 final class StoreShotHomeRepository: HomeRepositoryProtocol {
     func fetchHomeDashboard() async throws -> HomeDashboardFetch {
         // No body: nothing is ever written to the on-device snapshot.
@@ -558,7 +559,7 @@ final class StoreShotHomeRepository: HomeRepositoryProtocol {
             marketIsOpen: true,
             pulse: samplePulse,
             scanners: [moversCard, volumeCard, shortsCard],
-            signals: MockHomeRepository.lockedSignals,
+            signals: StoreScreenshotMode.showsHomeSignals ? openSignals : MockHomeRepository.lockedSignals,
             // EMPTY, so both sections hide (review 2026-10-08). The mock themes put invented %
             // moves on Caydex's real theme names, and the mock Trillion Club carries real
             // companies' filing figures — unlabelled, either could pass for real if a layout
@@ -570,6 +571,28 @@ final class StoreShotHomeRepository: HomeRepositoryProtocol {
             watchlistIsGroup: false,
             trillionClub: .empty
         )
+    }
+
+    // MARK: Signals, open (the website's picture; invented values on fictional companies)
+
+    private static func openSignal(
+        _ kind: String, _ symbol: String, _ stat: String, _ title: String, _ icon: String, _ accent: Color
+    ) -> ExclusiveSignal {
+        ExclusiveSignal(kind: kind, title: title, iconSystemName: icon, accent: accent,
+                        topSymbol: symbol, topStat: stat, leaders: [])
+    }
+
+    private static var openSignals: [ExclusiveSignal] {
+        var rows: [ExclusiveSignal] = []
+        rows.append(openSignal("congress", "TMRX", "5 members buying",
+                               "Congressional Buys", "building.columns.fill", AppColors.primaryBlue))
+        rows.append(openSignal("whale", "VNTQ", "11 funds adding",
+                               "Whale Accumulation", "square.3.layers.3d.down.right", AppColors.alertOrange))
+        rows.append(openSignal("earnings", "PXLR", "+24% surprise",
+                               "Earnings Shockers", "bolt.fill", AppColors.accentYellow))
+        rows.append(openSignal("ceo", "BRVX", "$4.6M bought",
+                               "CEO Buys", "briefcase.fill", AppColors.alertPurple))
+        return rows
     }
 
     // MARK: Market strip (invented values)

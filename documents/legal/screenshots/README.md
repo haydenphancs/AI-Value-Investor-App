@@ -8,6 +8,11 @@ that script; `tests/test_store_screenshot_headlines.py` checks their words and t
 new capture, run it again, and run `scripts/build_site_images.py` too: the website shows all six of
 these screens.
 
+## The website's Home: `website/home-signals.png` (2026-12-19) — never upload it
+
+Home scrolled to Daily Scanners, with the four signals OPEN on invented companies. Taken by the same
+script (`CAYDEX_SHOT_ONLY=home-signals`), shown only by `scripts/build_site_images.py`. Check: no real ticker.
+
 ## The plain captures: `6.9-v2/` (version 1.01) — the source, in this order
 
 Captured 2026-10-08 (1, 4 and 4b retaken 2026-12-18 on the "Caydex A" simulator, 1206 × 2622) by `frontend/ios/scripts/capture-store-screenshots.sh` (never by hand). The

@@ -3,8 +3,8 @@
 
     cd backend && ./venv/bin/python scripts/build_site_images.py
 
-Sources: the App Store screenshot set (`documents/legal/screenshots/6.9-v2`, invented tickers and
-prices) and the app icon. Output: `app/templates/site/img/`, which ships in the Docker image and is
+Sources: the App Store screenshot set (`documents/legal/screenshots/6.9-v2`) and the website's own Home
+(`../website`), both with invented tickers and prices, and the app icon. Output: `app/templates/site/img/`, which ships in the Docker image and is
 served by `app/api/public_site.py`. No network, no model, nothing else is written. Re-run it after
 the screenshot set or the icon changes.
 """
@@ -34,10 +34,10 @@ PHONE_SIZE = (640, 1391)
 #: The camera cut-out, as fractions of the capture (the same place `build_store_screenshots.py` draws
 #: it). Some simulators leave it out of a capture; drawn here so the pictures match.
 CUTOUT = (472 / 1320, 42 / 2868, 848 / 1320, 152 / 2868)
-#: Page picture -> (capture, the share of its height that is kept). Home stops above the signals card:
-#: that card's headline is written for the app, where its limits are one tap away.
+#: Page picture -> (capture, the share of its height that is kept). Home is the
+#: website's own capture (owner, 2026-12-19: "from daily scanners to below"), kept to its tab bar.
 SCREENS = {
-    "home": ("01-home", 0.612),
+    "home": ("../website/home-signals", 0.955),
     "updates": ("02-updates", 1.0),
     "research": ("03-research", 1.0),
     "whales": ("04-tracking", 1.0),

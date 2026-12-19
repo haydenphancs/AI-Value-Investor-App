@@ -135,6 +135,16 @@ struct DailyScannersSection: View {
                     }
                     .padding(.top, 13)
                 }
+                #if DEBUG
+                .task {
+                    // The website's picture opens on the second card (a capture never taps).
+                    guard StoreScreenshotMode.showsHomeSignals, scanners.count > 1 else { return }
+                    for _ in 0..<3 {
+                        try? await Task.sleep(for: .seconds(1))
+                        proxy.scrollTo(scanners[1].id, anchor: .leading)
+                    }
+                }
+                #endif
             }
         }
         .onChange(of: scanners.count) { _, count in

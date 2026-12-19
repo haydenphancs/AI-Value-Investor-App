@@ -32,6 +32,7 @@ DEVICE="${CAYDEX_SHOT_DEVICE:-3C473C18-1FB5-417F-836B-3D0EFDFB7026}"   # iPhone 
 BUNDLE="com.phan.caydex"
 REPO="$(cd "$(dirname "$0")/../../.." && pwd)"
 OUT="${CAYDEX_SHOT_OUT:-$REPO/documents/legal/screenshots/6.9-v2}"
+SITE_OUT="${CAYDEX_SHOT_SITE_OUT:-$REPO/documents/legal/screenshots/website}"   # home-signals only
 SETTLE="${CAYDEX_SHOT_SETTLE:-12}"     # seconds from launch to capture
 ONLY="${CAYDEX_SHOT_ONLY:-}"
 
@@ -154,6 +155,12 @@ shot 04-tracking  tracking 1   # invented funds and their 13F trades
 SIMCTL_CHILD_CAYDEX_STORE_SHOT_TRACKING=insights \
 shot 04b-portfolio  tracking 1   # invented holdings, scored by the server's own scorer
 shot 05-wiser     wiser    0   # Investor Journey + Money Moves — check article titles
+# The WEBSITE's first picture, never uploaded to the App Store: Home scrolled to Daily Scanners, the
+# four signals OPEN on invented companies (owner, 2026-12-19). Its own folder, so the App Store set
+# stays exactly its six files.
+mkdir -p "$SITE_OUT"
+OUT="$SITE_OUT" SIMCTL_CHILD_CAYDEX_STORE_SHOT_HOME=signals \
+shot home-signals  home    1   # → build_site_images.py
 #
 # Only the tab roots above are sample. A screen opened by a TAP (a ticker cover) shows LIVE
 # prices, and with the label off nothing on screen marks it — so never tap in a run.

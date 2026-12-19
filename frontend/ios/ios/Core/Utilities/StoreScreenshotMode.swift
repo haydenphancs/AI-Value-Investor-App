@@ -65,6 +65,30 @@ nonisolated enum StoreScreenshotMode {
     /// signs it up for the Saturday summary, is never written.
     static let showsInsights: Bool = isOn
         && ProcessInfo.processInfo.environment["CAYDEX_STORE_SHOT_TRACKING"]?.lowercased() == "insights"
+
+    /// `CAYDEX_STORE_SHOT_HOME=signals`: the WEBSITE's Home picture (owner, 2026-12-19), scrolled to
+    /// Daily Scanners on its second card, with the four signals open on invented companies. The
+    /// App Store's Home picture keeps the locked signals.
+    static let showsHomeSignals: Bool = isOn
+        && ProcessInfo.processInfo.environment["CAYDEX_STORE_SHOT_HOME"]?.lowercased() == "signals"
+}
+
+/// Brings Daily Scanners to the top of Home for the website's picture (a capture never taps).
+struct StoreShotHomeScroll: ViewModifier {
+    static let anchor = "store-shot-scanners"
+
+    func body(content: Content) -> some View {
+        ScrollViewReader { proxy in
+            content.task {
+                guard StoreScreenshotMode.showsHomeSignals else { return }
+                // After the sample dashboard has laid out, and well before the capture.
+                for _ in 0..<5 {
+                    try? await Task.sleep(for: .seconds(1))
+                    proxy.scrollTo(Self.anchor, anchor: .top)
+                }
+            }
+        }
+    }
 }
 
 /// Brings Portfolio Insights to the top of the Assets tab for its shot (a capture never taps).

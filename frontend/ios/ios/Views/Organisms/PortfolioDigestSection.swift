@@ -9,7 +9,7 @@
 //
 //  Placement (the Holdings tab, `PortfolioInsightsSection`): `PortfolioDigestSection(portfolioId:
 //  refreshToken:)` with the ACTIVE portfolio's id and the screen's pull-to-refresh count (a
-//  refresh re-reads), after `PortfolioQualityMixCard`, never over the offline
+//  refresh re-reads), FIRST of the three cards (owner 2026-12-18), never over the offline
 //  estimate or a gated state. It spaces itself like its sibling cards (`.padding(.top,
 //  AppSpacing.xs)` on the visible card only, on top of the host stack's xs spacing), so the host
 //  adds no padding of its own. Hidden, it is a zero-height view that keeps the `.task` alive, so

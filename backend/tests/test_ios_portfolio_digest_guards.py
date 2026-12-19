@@ -42,7 +42,7 @@ What is pinned, and why each one matters:
   marks and new level) only from its decoded `trend` (up = gain, down = loss) — never from the
   value text, the detail line or the model's picks.
 * **Layout** (the drawing the owner approved 2026-12-18, then split over two cards): "Weekly Top
-  Movers" = company logos, or a plain icon and never letters, no mover bar, "Updated every
+  Movers" = no logo and no bar, the ticker and % in the portfolio rows' own fonts, "Updated every
   Saturday", never "Written Dec 13"; "Recent changes" in the Snapshots card = each changed rating a
   full-width row, the unchanged ones one line. They travel up through `PortfolioRatingChangesKey`,
   behind the same isolation gate as the card.
@@ -77,6 +77,9 @@ _SECTION = _IOS / "Views/Organisms/PortfolioDigestSection.swift"
 _ENDPOINT = _IOS / "Core/Services/APIEndpoint.swift"
 _FEATURE_FILES = (_MODELS, _VM, _CONTENT, _SECTION)
 _CARD = _IOS / "Views/Molecules/PortfolioSnapshotsCard.swift"     # draws the rating changes
+# The portfolio's own rows, just above the weekly card (owner 2026-12-18: the same fonts).
+_ASSET_ROW = _IOS / "Views/Molecules/AssetRow.swift"
+_PRICE_CHANGE = _IOS / "Views/Atoms/PriceChangeLabel.swift"
 # The refresh chain's hosts (review b2 #9).
 _HOST = _IOS / "Views/Organisms/PortfolioInsightsSection.swift"
 _SCREEN = _IOS / "Views/Screens/TrackingView.swift"
@@ -248,7 +251,7 @@ def check_the_card_draws_no_disclaimer_and_the_host_covers_it(
     if re.search(r"AnalysisDisclaimerText|InlineDisclaimerNotice|\.disclaimer\b", content):
         problems.append("the summary card must not draw a disclaimer of its own (owner 2026-12-13)")
     branch = _block(host, "} else if let score = score {")
-    mount = branch.find("cayAIEntries(for: score)")
+    mount = branch.find("weeklySummary(for: score)")
     if mount < 0:
         problems.append("the summary must be mounted in the host's scored branch")
     data = re.search(r"AnalysisDisclaimerText\(text: Self\.dataDisclaimerText\(aiSummaryShown: "
@@ -260,8 +263,8 @@ def check_the_card_draws_no_disclaimer_and_the_host_covers_it(
     text_fn = _block(host, "static func dataDisclaimerText(aiSummaryShown: Bool) -> String")
     if not re.search(r'"Data Disclaimer: [^"]*"\s*\+\s*"not personalized investment advice', text_fn):
         problems.append("the Data Disclaimer must say it is not personalized investment advice")
-    if "PortfolioDigestSection(" not in _block(host, "private func cayAIEntries(for score: "):
-        problems.append("cayAIEntries must mount PortfolioDigestSection")
+    if "PortfolioDigestSection(" not in _block(host, "private func weeklySummary(for score: "):
+        problems.append("weeklySummary must mount PortfolioDigestSection")
     for name, src in (app_sources or {}).items():
         code = _without_previews(src)
         if ("PortfolioDigestSection(" in code
@@ -484,8 +487,8 @@ def check_mover_colour_comes_only_from_the_sign(content: str, models: str,
 
 def check_the_approved_layout(content: str, models: str, section: str) -> list[str]:
     """The drawing the owner approved on 2026-12-18, split over two cards the same day ("move the
-    Snapshot rating to the Snapshot card"; "use one title only"): real company logos with a plain
-    icon (never letters) when there is none, no mover bar, changed ratings as full-width rows, the
+    Snapshot rating to the Snapshot card"; "use one title only"): no mover logo ("remove the
+    logo", the same day) and no mover bar, changed ratings as full-width rows, the
     unchanged ones as one quiet line, one title per card with the week beside it, and a footer that
     says when the next summary comes instead of "Written Dec 13"."""
     problems = []
@@ -515,14 +518,10 @@ def check_the_approved_layout(content: str, models: str, section: str) -> list[s
     if len(re.findall(r"PortfolioDigestInsight\(section: section\)", content)) != 2:
         problems.append("each part draws its Insight once")
     mover = _block(content, "private struct PortfolioDigestMoverRow: View")
-    if not re.search(r'CompanyLogoView\(ticker: row\.ticker \?\? row\.label, size: 36, '
-                     r'fallbackSymbol: "[a-z0-9.]+"\)', mover):
-        problems.append("a mover shows its company's logo, and a plain icon (never letters) without one")
+    if re.search(r"Logo|\w*Image\(|Monogram", mover):
+        problems.append("a mover row draws a logo or an icon: the owner had it removed")
     if re.search(r"\b(Rectangle|RoundedRectangle|Capsule|ProgressView|GeometryReader)\(", mover):
         problems.append("a mover row draws a shape: the owner had the bar removed")
-    # "reduce the size of CRWV, PLUG,... and the % number down a bit" (owner 2026-12-18).
-    if re.findall(r"\.font\(([\w.]+)\)", mover) != ["AppTypography.bodySmallEmphasis", "AppTypography.bodySmall"]:
-        problems.append("the ticker and its % are the reason line's size, in bold")
     changed = _block(content, "private struct PortfolioDigestChangedRatingRow: View")
     if "ViewThatFits(in: .horizontal)" not in changed or ".portfolioDigestInset()" not in changed or \
             "nameAndMarks.fixedSize(horizontal: true" not in changed or \
@@ -862,7 +861,7 @@ def check_a_refresh_re_reads_the_digest(vm: str, section: str, host: str, screen
 
     if not re.search(r"\bvar digestRefreshToken: Int = 0\b", host):
         problems.append("PortfolioInsightsSection must carry the refresh token")
-    entries = _block(host, "private func cayAIEntries(")
+    entries = _block(host, "private func weeklySummary(")
     if "PortfolioDigestSection(portfolioId: digestId, refreshToken: digestRefreshToken)" not in entries:
         problems.append("the summary card is mounted without the refresh token")
 
@@ -959,6 +958,38 @@ def _font_of(source: str, text: str) -> str | None:
     """The AppTypography token of the one `Text(<text>)` in `source`; None when it is not there once."""
     found = re.findall(re.escape(f"Text({text})") + r"\s*\.font\(([\w.]+)\)", source)
     return found[0] if len(found) == 1 else None
+
+
+def check_the_mover_rows_match_the_portfolio_rows(content: str, row: str, label: str) -> list[str]:
+    """"the % on weekly top movers much be the same size as the % move of the portfolio card" and
+    "the ticker code ... the same size and font as on the portfolio" (owner 2026-12-18). Both fonts
+    are read from the portfolio row's own sources (`AssetRow`, `PriceChangeLabel`)."""
+    problems = []
+    mover = _block(content, "private struct PortfolioDigestMoverRow: View")
+    ticker = _font_of(row, "asset.ticker")
+    if ticker is None:
+        return ["the portfolio row's ticker font was not found"]
+    if _font_of(mover, "row.label") != ticker:
+        problems.append(f"the mover's ticker is {_font_of(mover, 'row.label')}, the portfolio row's is {ticker}")
+    # The day change: `AssetRow` asks for no size of its own, so it draws the label's default.
+    day = re.search(r"PriceChangeLabel\(\s*changePercent: asset\.changePercent,(.*?)\n\s*\)", row, flags=re.S)
+    if not day or "fontSize" in day.group(1):
+        problems.append("the portfolio row's % no longer uses PriceChangeLabel's default size")
+    if "var fontSize: CGFloat = PriceChangeLabel.dayChangeSize" not in label or \
+            not re.search(r"static func textFont\(size: CGFloat = PriceChangeLabel\.dayChangeSize\) -> Font \{\s*"
+                          r"\.system\(size: size, weight: \.semibold\)\s*\}", label) or \
+            not re.search(r"Text\(formattedChange\)\s*\.font\(Self\.textFont\(size: fontSize\)\)", label):
+        problems.append("PriceChangeLabel must draw its text with textFont, at dayChangeSize by default")
+    if not re.search(r"Text\(row\.value\)\s*\.font\(PriceChangeLabel\.textFont\(\)\)", mover):
+        problems.append("the mover's % must use the portfolio row's own % font")
+    if mover.count(".font(") != 3:
+        problems.append("a mover row has three texts: the ticker, the % and the reason")
+    return problems
+
+
+def test_the_mover_rows_match_the_portfolio_rows():
+    assert check_the_mover_rows_match_the_portfolio_rows(
+        _code(_CONTENT), _code(_ASSET_ROW), _code(_PRICE_CHANGE)) == []
 
 
 def check_the_rating_rows_match_the_snapshot_rows(content: str, card: str) -> list[str]:
@@ -1432,7 +1463,8 @@ def _resub(pattern: str, repl: str) -> Callable[[str], str]:
 
 
 def _run(check: str, models: str, vm: str, content: str, section: str, endpoint: str,
-         host: str = "", screen: str = "", tvm: str = "", card: str = "") -> list[str]:
+         host: str = "", screen: str = "", tvm: str = "", card: str = "", row: str = "",
+         pct: str = "") -> list[str]:
     srcs = {"PortfolioDigestModels.swift": models, "PortfolioDigestViewModel.swift": vm,
             "PortfolioDigestContentView.swift": content, "PortfolioDigestSection.swift": section}
     if check == "keys":
@@ -1491,6 +1523,8 @@ def _run(check: str, models: str, vm: str, content: str, section: str, endpoint:
         return check_a_capped_portfolio_is_promised_nothing(vm, section, models)
     if check == "layout":
         return check_the_approved_layout(content, models, section)
+    if check == "moverfont":
+        return check_the_mover_rows_match_the_portfolio_rows(content, row, pct)
     if check == "ratingfont":
         return check_the_rating_rows_match_the_snapshot_rows(content, card)
     if check == "retired":
@@ -1542,15 +1576,15 @@ _MUTATIONS = [
     ("disclaimer", "host", _sub(
         "                AnalysisDisclaimerText(text: Self.dataDisclaimerText(aiSummaryShown: aiSummaryShown))\n"
         "                    .frame(maxWidth: .infinity, alignment: .leading)\n", "")),
-    ("disclaimer", "host", _sub("                cayAIEntries(for: score)\n", "")),
+    ("disclaimer", "host", _sub("                weeklySummary(for: score)\n", "")),
     # the summary moved BELOW the Data Disclaimer
     ("disclaimer", "host", lambda src: _sub(
         "                    .frame(maxWidth: .infinity, alignment: .leading)\n            }\n"
         "            .padding(.horizontal, AppSpacing.lg)\n",
         "                    .frame(maxWidth: .infinity, alignment: .leading)\n"
-        "                cayAIEntries(for: score)\n            }\n"
+        "                weeklySummary(for: score)\n            }\n"
         "            .padding(.horizontal, AppSpacing.lg)\n")(
-            _sub("                cayAIEntries(for: score)\n\n", "")(src))),
+            _sub("                weeklySummary(for: score)\n\n", "")(src))),
     ("disclaimer", "host", _sub('+ "not personalized investment advice or a recommendation to buy or sell. "',
                                 '+ "a measure of your holdings. "')),
     ("disclaimer", "host", _sub("PortfolioDigestSection(portfolioId: digestId, refreshToken: digestRefreshToken)",
@@ -1596,8 +1630,8 @@ _MUTATIONS = [
     ("report", "vm", _sub("            if userInitiated {\n                AppActions", "            if true {\n                AppActions")),
     ("colour", "content", _sub("PortfolioDigestInk.mover(sign: row.renderedSign)",
                                "PortfolioDigestInk.mover(sign: row.value.hasPrefix(\"-\") ? -1 : 1)")),
-    ("colour", "content", _sub("                    Text(row.label)\n                        .foregroundColor(AppColors.textPrimary)",
-                               "                    Text(row.label)\n                        .foregroundColor(AppColors.gain)")),
+    ("colour", "content", _sub("                    .font(AppTypography.headingSmall)\n                    .foregroundColor(AppColors.textPrimary)",
+                               "                    .font(AppTypography.headingSmall)\n                    .foregroundColor(AppColors.gain)")),
     ("colour", "models", _sub("let tenths = (pct * 10).rounded(.toNearestOrAwayFromZero)", "let tenths = pct")),
     ("colour", "content", _sub("case .up: return AppColors.gain\n", "case .up: return AppColors.loss\n")),
     ("colour", "content", _sub("case .down: return AppColors.lossGraphic", "case .down: return AppColors.gainGraphic")),
@@ -1608,7 +1642,18 @@ _MUTATIONS = [
     ("colour", "content", _sub(".fill(mark <= step ? PortfolioDigestInk.mark(row.trend) : AppColors.borderStrong)",
                                ".fill(mark <= step ? AppColors.gainGraphic : AppColors.borderStrong)")),
     # The layout the owner approved (2026-12-18).
-    ("layout", "content", _sub(', fallbackSymbol: "building.2")', ")")),
+    ("layout", "content", _sub("                Text(row.label)\n                    .font(AppTypography.headingSmall)",
+                               "                CompanyLogoView(ticker: row.label, size: 36)\n"
+                               "                Text(row.label)\n                    .font(AppTypography.headingSmall)")),
+    # "the same size and font as on the portfolio" (2026-12-18): broken on either side.
+    ("moverfont", "content", _sub("Text(row.label)\n                    .font(AppTypography.headingSmall)",
+                                  "Text(row.label)\n                    .font(AppTypography.bodySmallEmphasis)")),
+    ("moverfont", "content", _sub(".font(PriceChangeLabel.textFont())", ".font(AppTypography.bodySmallEmphasis)")),
+    ("moverfont", "content", _sub(".font(PriceChangeLabel.textFont())", ".font(PriceChangeLabel.textFont(size: 14))")),
+    ("moverfont", "row", _resub(r"(Text\(asset\.ticker\)\s*\.font\()AppTypography\.headingSmall", r"\1AppTypography.heading")),
+    ("moverfont", "row", _sub("isKnown: asset.changeKnown\n", "isKnown: asset.changeKnown, fontSize: 15\n")),
+    ("moverfont", "pct", _sub("var fontSize: CGFloat = PriceChangeLabel.dayChangeSize", "var fontSize: CGFloat = 15")),
+    ("moverfont", "pct", _sub(".font(Self.textFont(size: fontSize))", ".font(.system(size: fontSize, weight: .bold))")),
     # "use the same font size as the snapshot" (2026-12-18).
     ("ratingfont", "content", _sub("static var name: Font { AppTypography.bodySmall }",
                                    "static var name: Font { AppTypography.bodySmallEmphasis }")),
@@ -1624,11 +1669,9 @@ _MUTATIONS = [
                                    "                .foregroundColor(AppColors.textSecondary)")),
     ("ratingfont", "card", _sub("Text(category.rawValue)\n                            .font(AppTypography.bodySmall)",
                                 "Text(category.rawValue)\n                            .font(AppTypography.body)")),
-    ("layout", "content", _sub("                .font(AppTypography.bodySmallEmphasis)\n                if let detail = row.detail {",
-                               "                .font(AppTypography.bodySmallEmphasis)\n                Capsule().frame(height: 3)\n"
-                               "                if let detail = row.detail {")),
-    ("layout", "content", _sub("                .font(AppTypography.bodySmallEmphasis)\n                if let detail = row.detail {",
-                               "                .font(AppTypography.bodyEmphasis)\n                if let detail = row.detail {")),
+    ("layout", "content", _sub("                    .fixedSize()\n            }\n            if let detail = row.detail {",
+                               "                    .fixedSize()\n            }\n            Capsule().frame(height: 3)\n"
+                               "            if let detail = row.detail {")),
     ("layout", "content", _sub("trailing: changes.periodText)", "trailing: nil)")),
     ("layout", "content", _sub("            VStack(alignment: .leading, spacing: AppSpacing.sm) {\n"
                                "                PortfolioDigestInsight(section: section)\n                if !rows.isEmpty {",
@@ -1845,7 +1888,7 @@ def test_each_guard_fails_on_its_mutation(check, file, mutate):
     texts = {"models": _code(_MODELS), "vm": _code(_VM), "content": _code(_CONTENT),
              "section": _code(_SECTION), "endpoint": _code(_ENDPOINT),
              "host": _code(_HOST), "screen": _code(_SCREEN), "tvm": _code(_TRACKING_VM),
-             "card": _code(_CARD)}
+             "card": _code(_CARD), "row": _code(_ASSET_ROW), "pct": _code(_PRICE_CHANGE)}
     assert _run(check, **texts) == [], f"{check} is red before the mutation"
     texts[file] = mutate(texts[file])
     assert _run(check, **texts), f"the {check} guard stayed green on its mutation"

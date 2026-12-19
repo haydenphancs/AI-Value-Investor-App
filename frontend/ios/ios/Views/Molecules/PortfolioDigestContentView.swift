@@ -36,9 +36,9 @@
 //
 //  Layout (owner 2026-12-18, "the UI is very boring" → the approved drawing):
 //    * Both open with their Insight in its own inset box, right under the title.
-//    * Movers: one row each — the company's logo (a plain icon when it has none, never letters:
-//      "why "CW" or "PL" here?"), the ticker and the % on one line, the reason under them. No bar
-//      ("seems not relate. we should remove it").
+//    * Movers: one row each — the ticker and the % on one line in the portfolio rows' own fonts,
+//      the reason under them. No logo ("remove the logo", the same day: those rows are just above)
+//      and no bar ("seems not relate. we should remove it").
 //    * Rating changes: every CHANGED rating is a full-width inset row with "Moderate → Solid" on
 //      its right, so one change or five always line up. The unchanged ones are one quiet line of
 //      names: their levels are the star rows just above.
@@ -286,35 +286,34 @@ private struct PortfolioDigestInsight: View {
     }
 }
 
-/// One mover: the logo, the ticker and its move on one line, the reason under them.
+/// One mover: the ticker and its move on one line, the reason under them. The portfolio's own rows
+/// sit just above this card, so the ticker and the % use THEIR fonts (`AssetRow`'s ticker,
+/// `PriceChangeLabel`'s day change; owner 2026-12-18: "the same size and font as on the portfolio").
 private struct PortfolioDigestMoverRow: View {
     let row: PortfolioDigestRowDTO
 
     var body: some View {
-        HStack(alignment: .top, spacing: AppSpacing.md) {
-            CompanyLogoView(ticker: row.ticker ?? row.label, size: 36, fallbackSymbol: "building.2")
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: AppSpacing.xxs) {
-                HStack(alignment: .firstTextBaseline, spacing: AppSpacing.sm) {
-                    Text(row.label)
-                        .foregroundColor(AppColors.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: AppSpacing.sm)
-                    Text(row.value)
-                        .foregroundColor(PortfolioDigestInk.mover(sign: row.renderedSign))
-                        .fixedSize()
-                }
-                // The reason line's own size, in bold (owner 2026-12-18: "down a bit").
-                .font(AppTypography.bodySmallEmphasis)
-                if let detail = row.detail {
-                    Text(detail)
-                        .font(AppTypography.bodySmall)
-                        .foregroundColor(AppColors.textSecondary)
-                        .lineSpacing(AppSpacing.xxs)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+        VStack(alignment: .leading, spacing: AppSpacing.xxs) {
+            HStack(alignment: .firstTextBaseline, spacing: AppSpacing.sm) {
+                Text(row.label)
+                    .font(AppTypography.headingSmall)
+                    .foregroundColor(AppColors.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: AppSpacing.sm)
+                Text(row.value)
+                    .font(PriceChangeLabel.textFont())
+                    .foregroundColor(PortfolioDigestInk.mover(sign: row.renderedSign))
+                    .fixedSize()
+            }
+            if let detail = row.detail {
+                Text(detail)
+                    .font(AppTypography.bodySmall)
+                    .foregroundColor(AppColors.textSecondary)
+                    .lineSpacing(AppSpacing.xxs)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 }

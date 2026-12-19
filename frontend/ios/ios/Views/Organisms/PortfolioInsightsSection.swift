@@ -150,9 +150,11 @@ struct PortfolioInsightsSection: View {
         } else if isGated {
             gatedHint
         } else if let score = score {
+            // The order is the owner's (2026-12-18): "weekly top movers, Snapshots, then
+            // diversification card". The first two are server reads that can be absent, so the
+            // Diversification card is first over the offline estimate.
             VStack(alignment: .trailing, spacing: AppSpacing.xs) {
-                DiversificationCard(score: score, coverageNote: coverageNote, hint: hint,
-                                    uncountedLine: uncountedLine)
+                weeklySummary(for: score)
 
                 // Never over the offline estimate: the ratings are a server read.
                 if let onLoadQuality, !score.isOfflineEstimate {
@@ -163,7 +165,11 @@ struct PortfolioInsightsSection: View {
                         .padding(.top, AppSpacing.xs)
                 }
 
-                cayAIEntries(for: score)
+                DiversificationCard(score: score, coverageNote: coverageNote, hint: hint,
+                                    uncountedLine: uncountedLine)
+                    .padding(.top, AppSpacing.xs)
+
+                askCayAI(for: score)
 
                 if onConfigureTapped != nil {
                     Button {
@@ -203,19 +209,23 @@ struct PortfolioInsightsSection: View {
         }
     }
 
-    /// The two Cay AI surfaces for the ACTIVE portfolio, both server reads, so never over the
-    /// offline estimate. Each is keyed `.id(portfolioId)`: a portfolio switch tears the old one
-    /// down (its ViewModel, its chat, any sheet it holds) and mounts a fresh one, so nothing of
-    /// one portfolio is ever shown under another. Neither gets padding of its own: the summary
-    /// card spaces itself like its siblings, and the entry collapses to zero size when it steps
-    /// aside, leaving no padded gap behind.
+    /// The weekly summary card ("Weekly Top Movers") for the ACTIVE portfolio: a server read, so
+    /// never over the offline estimate. Keyed `.id(portfolioId)`, like the Ask entry below: a
+    /// portfolio switch tears the old one down (its ViewModel, its chat, any sheet it holds) and
+    /// mounts a fresh one, so nothing of one portfolio is ever shown under another. It gets no
+    /// padding here: it spaces itself like its siblings, and draws nothing while it is hidden.
     @ViewBuilder
-    private func cayAIEntries(for score: DiversificationScore) -> some View {
+    private func weeklySummary(for score: DiversificationScore) -> some View {
         if let digestId = digestPortfolioId, !score.isOfflineEstimate {
             PortfolioDigestSection(portfolioId: digestId, refreshToken: digestRefreshToken)
                 .id(digestId)
         }
+    }
 
+    /// "Ask Cay AI about this portfolio", after the cards. No padding here either: the entry
+    /// collapses to zero size when it steps aside, leaving no padded gap behind.
+    @ViewBuilder
+    private func askCayAI(for score: DiversificationScore) -> some View {
         if let askId = Self.askCayAIEntryId(askCayAIPortfolioId, score: score) {
             PortfolioAskCayAIEntry(portfolioId: askId)
                 .id(askId)

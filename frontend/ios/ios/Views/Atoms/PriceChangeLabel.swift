@@ -18,11 +18,19 @@ struct PriceChangeLabel: View {
     /// pre-market / after-hours chip (`ExtendedSession.symbolName`). Direction then reads
     /// from the sign and the colour alone. Nil keeps the up/down arrow.
     var leadingSymbol: String? = nil
-    var fontSize: CGFloat = 13
+    /// The day change in a portfolio row: what a caller gets unless it asks for a size.
+    static let dayChangeSize: CGFloat = 13
+    var fontSize: CGFloat = PriceChangeLabel.dayChangeSize
     /// `false` when the caller's backend row said the move is UNKNOWN (`change_known`),
     /// in which case `changePercent` is the wire's non-Optional placeholder `0` and must
     /// not be read as "+0.00%". Renders exactly like a NaN: em dash, no arrow, neutral.
     var isKnown: Bool = true
+
+    /// The label's own text font, for a figure that must look like it but is not this label (the
+    /// weekly movers' % is the server's one-decimal text).
+    static func textFont(size: CGFloat = PriceChangeLabel.dayChangeSize) -> Font {
+        .system(size: size, weight: .semibold)
+    }
 
     /// Signed zero collapsed to +0. `-0.0` is the value any barely-negative move
     /// rounds to server-side, and it breaks BOTH readers below in opposite
@@ -77,7 +85,7 @@ struct PriceChangeLabel: View {
             }
 
             Text(formattedChange)
-                .font(.system(size: fontSize, weight: .semibold))
+                .font(Self.textFont(size: fontSize))
                 // One line, always. A dollar string is far longer than a percent, and at the
                 // largest Dynamic Type sizes a wrap here would change the row's intrinsic
                 // height — which AssetsListSection measures to size the whole List.

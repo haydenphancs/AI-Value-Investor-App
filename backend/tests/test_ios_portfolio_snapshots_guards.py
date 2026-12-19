@@ -772,9 +772,9 @@ _MUTATIONS: list[tuple[str, Path, Callable[[str], None], str, str]] = [
     ("section-claims-all-by-default", _SECTION, _check_section_mount,
      "var everyHoldingCounted: Bool = false", "var everyHoldingCounted: Bool = true"),
     ("earnings-card-back", _SECTION, _check_section_mount,
-     "                cayAIEntries(for: score)\n",
+     "                askCayAI(for: score)\n",
      "                HoldingsUpcomingEarningsCard(alerts: upcomingEarnings, onTap: nil)\n"
-     "                cayAIEntries(for: score)\n"),
+     "                askCayAI(for: score)\n"),
     ("auto-load-retries-failures", _CARD, _check_auto_load,
      "        phase == .idle\n", "        phase == .idle || phase == .failed\n"),
     ("auto-load-when-closed", _CARD, _check_auto_load,

@@ -50,6 +50,8 @@ from app.services.portfolio_lookthrough import (
 _REPO = Path(__file__).resolve().parents[2]
 _IOS = _REPO / "frontend/ios/ios"
 _CARD = _IOS / "Views/Molecules/DiversificationCard.swift"
+_SNAPSHOTS_CARD = _IOS / "Views/Molecules/PortfolioSnapshotsCard.swift"
+_DIGEST_SECTION = _IOS / "Views/Organisms/PortfolioDigestSection.swift"
 _LOOK = _IOS / "Views/Molecules/LookThroughSummaryView.swift"
 _SHEET = _IOS / "Views/Molecules/DiversificationMethodologySheet.swift"
 _SECTION = _IOS / "Views/Organisms/PortfolioInsightsSection.swift"
@@ -171,7 +173,7 @@ def _check_ask_entry_gate(section_raw: str) -> None:
         "the Ask entry id no longer needs BOTH the live-answer id and the score's own cue"
     )
     assert "return liveAnswerId" in gate
-    entries = _flat(_decl_body(code, "private func cayAIEntries("))
+    entries = _flat(_decl_body(code, "private func askCayAI("))
     assert "if let askId = Self.askCayAIEntryId(askCayAIPortfolioId, score: score) {" in entries, (
         "the Ask entry is mounted without the live-answer gate"
     )
@@ -213,7 +215,7 @@ def test_no_other_view_mounts_the_ask_entry():
 
 def _check_digest_mount(section_raw: str) -> None:
     code = _code_of(section_raw)
-    entries = _flat(_decl_body(code, "private func cayAIEntries("))
+    entries = _flat(_decl_body(code, "private func weeklySummary("))
     assert "if let digestId = digestPortfolioId, !score.isOfflineEstimate {" in entries, (
         "the summary card can mount over the offline estimate"
     )
@@ -236,8 +238,53 @@ def _check_entries_live_in_the_score_branch(section_raw: str) -> None:
     end = content.find("} else if isResolving {")
     assert -1 < start < end, "the section's branch order drifted — update this guard"
     branch = content[start:end]
-    assert "cayAIEntries(for: score)" in branch
-    assert content.count("cayAIEntries(") == 1, "the Cay AI surfaces are mounted outside the score branch"
+    for mount in ("weeklySummary(", "askCayAI("):
+        assert f"{mount}for: score)" in branch, f"{mount} is not mounted"
+        assert content.count(mount) == 1, "the Cay AI surfaces are mounted outside the score branch"
+
+
+def _check_card_order(section_raw: str) -> None:
+    """Owner 2026-12-18: "the order: weekly top movers, Snapshots, then diversification card". Then
+    the Ask entry, Edit holdings and the Data Disclaimer. Every card after the first keeps the same
+    gap (the host's xs plus the card's own xs)."""
+    content = _decl_body(_code_of(section_raw), "private var content: some View {")
+    branch = content[content.find("} else if let score = score {"):content.find("} else if isResolving {")]
+    parts = ("weeklySummary(for: score)", "PortfolioSnapshotsCard(", "DiversificationCard(",
+             "askCayAI(for: score)", "onConfigureTapped?()", "AnalysisDisclaimerText(")
+    at = [branch.find(part) for part in parts]
+    assert -1 not in at and at == sorted(at), f"the cards are out of order: {dict(zip(parts, at))}"
+    assert all(branch.count(part) == 1 for part in parts[:4]), "a card is drawn twice"
+    flat = _flat(branch)
+    assert "uncountedLine: uncountedLine) .padding(.top, AppSpacing.xs)" in flat, "the Diversification card lost its gap"
+    assert "startsExpanded: true) .padding(.top, AppSpacing.xs)" in flat, "the Snapshots card lost its gap"
+
+
+def test_the_three_cards_are_in_the_owners_order():
+    _check_card_order(_raw(_SECTION))
+
+
+def _check_title_style(anchor: str, what: str):
+    """Owner 2026-12-18: "Diversification" keeps the size and font of the "Snapshots" and "Weekly Top
+    Movers" titles. One check per card: the title's font, in that card's own file."""
+    def check(raw: str) -> None:
+        flat = _flat(_code_of(raw))
+        assert flat.count(anchor) == 1, f"the {what} title is not headingSmall like the other two card titles"
+    return check
+
+
+_check_diversification_title = _check_title_style(
+    'Text("Diversification") .font(AppTypography.headingSmall) .foregroundColor(AppColors.textPrimary)',
+    "Diversification")
+_check_snapshots_title = _check_title_style(
+    'Text("Snapshots") .font(AppTypography.headingSmall) .foregroundColor(AppColors.textPrimary)', "Snapshots")
+_check_movers_title = _check_title_style(
+    "title: PortfolioDigestCopy.title, trailing: week, titleFont: AppTypography.headingSmall,", "Weekly Top Movers")
+
+
+def test_the_three_card_titles_share_one_style():
+    _check_diversification_title(_raw(_CARD))
+    _check_snapshots_title(_raw(_SNAPSHOTS_CARD))
+    _check_movers_title(_raw(_DIGEST_SECTION))
 
 
 def _check_screen_passes_active_live_id(screen_raw: str) -> None:
@@ -701,7 +748,27 @@ _MUTATIONS: list[tuple[str, Path, Callable[[str], None], str, str]] = [
     ("screen-digest-no-refresh", _SCREEN, _check_screen_passes_active_live_id,
      "digestRefreshToken: viewModel.refreshGeneration,", "digestRefreshToken: 0,"),
     ("entries-in-empty-state", _SECTION, _check_entries_live_in_the_score_branch,
-     "} else if isResolving {", "} else if isResolving {\n                cayAIEntries(for: score)"),
+     "} else if isResolving {", "} else if isResolving {\n                weeklySummary(for: score)"),
+    ("ask-in-empty-state", _SECTION, _check_entries_live_in_the_score_branch,
+     "} else if isResolving {", "} else if isResolving {\n                askCayAI(for: score)"),
+    ("diversification-first-again", _SECTION, _check_card_order,
+     "                weeklySummary(for: score)\n\n",
+     "                DiversificationCard(score: score)\n\n                weeklySummary(for: score)\n\n"),
+    ("diversification-title-bigger", _CARD, _check_diversification_title,
+     'Text("Diversification")\n                    .font(AppTypography.headingSmall)',
+     'Text("Diversification")\n                    .font(AppTypography.heading)'),
+    ("snapshots-title-smaller", _SNAPSHOTS_CARD, _check_snapshots_title,
+     'Text("Snapshots")\n            .font(AppTypography.headingSmall)',
+     'Text("Snapshots")\n            .font(AppTypography.bodyEmphasis)'),
+    ("movers-title-smaller", _DIGEST_SECTION, _check_movers_title,
+     "            titleFont: AppTypography.headingSmall,\n", ""),
+    ("movers-after-snapshots", _SECTION, _check_card_order,
+     "                weeklySummary(for: score)\n\n", ""),
+    ("movers-twice", _SECTION, _check_card_order,
+     "                askCayAI(for: score)\n\n",
+     "                weeklySummary(for: score)\n\n                askCayAI(for: score)\n\n"),
+    ("diversification-gap", _SECTION, _check_card_order,
+     "uncountedLine: uncountedLine)\n                    .padding(.top, AppSpacing.xs)", "uncountedLine: uncountedLine)"),
     ("screen-digest-over-snapshot", _SCREEN, _check_screen_passes_active_live_id,
      "viewModel.canEditHoldings\n            ? viewModel.portfolioStore.activePortfolioId : nil",
      "viewModel.portfolioStore.activePortfolioId"),

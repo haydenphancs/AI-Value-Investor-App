@@ -68,6 +68,7 @@ _BACKEND = Path(__file__).resolve().parents[1]
 _TEMPLATE = _BACKEND / "app" / "templates" / "site" / "index.html"
 _LOGGER = "app.services.marketing.smart_link"
 
+_ICON = smart_link._DOWNLOAD_ICON
 _STORE = "https://apps.apple.com/us/app/caydex/id6759525689"
 _TOKEN = "118282305"
 _DAY = "2026-09-23"
@@ -2425,8 +2426,8 @@ def test_the_lifespan_guard_fails_on_each_mutant(mutate):
 
 # ── 7. the landing page ───────────────────────────────────────────────────────
 
-_CSP = ("default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; "
-        "form-action 'none'; frame-ancestors 'none'")
+_CSP = ("default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self'; "
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 _ABS_URL_ATTR_RE = re.compile(
     r"""\b(?:src|href|action|formaction|poster|data|srcset|xlink:href)\s*=\s*["']?\s*"""
     r"""((?:https?:)?//[^"'\s>]*)""",
@@ -2593,7 +2594,7 @@ def test_the_post_launch_page_carries_the_store_button_and_smart_banner(client, 
 
 def test_the_live_page_says_get_and_never_pre_order(client, launched):
     page = client.get("/").text
-    assert f'<a class="cta" href="{_WEBSITE_HREF}">Get Caydex for iPhone</a>' in page
+    assert f'<a class="cta" href="{_WEBSITE_HREF}">{_cta_markup("live")}</a>' in page
     assert "pre-order" not in page.lower()
 
 
@@ -2601,7 +2602,7 @@ def test_the_preorder_page_says_pre_order(client, launched, preorder):
     """At approval the owner publishes a PRE-ORDER page and sets the URL with the flag: the button
     says so. Same store link, same note, same banner — the flag changes words only."""
     page = client.get("/").text
-    assert (f'<a class="cta" href="{_WEBSITE_HREF}">Pre-order Caydex for iPhone</a>'
+    assert (f'<a class="cta" href="{_WEBSITE_HREF}">{_cta_markup("preorder")}</a>'
             '<p class="cta-note">Opens the App Store</p>') in page
     assert "Get Caydex" not in page and "Coming soon" not in page
     assert page.count('<meta name="apple-itunes-app" content="app-id=6759525689">') == 1
@@ -2617,7 +2618,7 @@ def test_the_button_goes_to_the_store_tagged_as_the_website(client, monkeypatch,
     monkeypatch.setattr(settings, "MARKETING_APP_STORE_URL", f"{_STORE}?l=en&mt=1")
     monkeypatch.setattr(settings, "MARKETING_APP_STORE_PREORDER", state == "preorder")
     page = client.get("/").text
-    m = re.search(rf'<a class="cta" href="([^"]+)">{re.escape(_STATE_CTA[state])}</a>', page)
+    m = re.search(rf'<a class="cta" href="([^"]+)">{re.escape(_cta_markup(state))}</a>', page)
     assert m and m.group(1) == _WEBSITE_HREF
     assert "apps.apple.com" not in page
     r = client.get(m.group(1), follow_redirects=False)
@@ -2664,13 +2665,27 @@ def test_a_store_url_without_an_id_gets_the_button_but_no_banner(client, monkeyp
     monkeypatch.setattr(settings, "MARKETING_APP_STORE_URL", "https://apps.apple.com/app/caydex")
     monkeypatch.setattr(settings, "MARKETING_APP_STORE_PREORDER", state == "preorder")
     page = client.get("/").text
-    assert f'<a class="cta" href="{_WEBSITE_HREF}">{_STATE_CTA[state]}</a>' in page
+    assert f'<a class="cta" href="{_WEBSITE_HREF}">{_cta_markup(state)}</a>' in page
     assert "apple-itunes-app" not in page
 
 
 #: Each store state's call to action, as a visitor reads it.
 _STATE_CTA = {"prelaunch": "Caydex for iPhone", "preorder": "Pre-order Caydex for iPhone",
               "live": "Get Caydex for iPhone"}
+
+
+def _cta_markup(state: str) -> str:
+    """The button's inner markup. The download icon is on the LIVE button only: before release there
+    is nothing to download."""
+    return (_ICON if state == "live" else "") + _STATE_CTA[state]
+
+
+def test_the_live_button_carries_a_silent_download_icon(client, launched):
+    """Owner 2026-12-19: "add the download icon too"."""
+    page = client.get("/").text
+    assert page.count(_ICON) == 2
+    # Decoration: a screen reader hears the label alone, and the icon follows the label's colour.
+    assert 'aria-hidden="true"' in _ICON and 'stroke="currentColor"' in _ICON and "<title" not in _ICON
 
 
 @pytest.mark.parametrize("state", ["prelaunch", "preorder", "live"])
@@ -2762,7 +2777,7 @@ def test_every_image_the_page_names_is_served_at_its_declared_size(client):
     import io
     from PIL import Image
     page = client.get("/").text
-    named = set(_SITE_SOURCES_RE.findall(page)) | {"/site/share.jpg"}
+    named = {n for n in _SITE_SOURCES_RE.findall(page) if not n.endswith(".woff2")} | {"/site/share.jpg"}
     assert named == {"/favicon.ico"} | {f"/site/{n}" for n in public_site.SITE_IMAGES}
     for path in named:
         r = client.get(path)
@@ -2788,10 +2803,56 @@ def test_every_image_the_page_names_is_served_at_its_declared_size(client):
 
 @pytest.mark.parametrize("name", [
     "index.html", "email_confirm.html", "favicon.ico", "SHARE.JPG", "..%2Findex.html",
-    "%2e%2e%2f%2e%2e%2fmain.py", "share.jpg%00", "img%2Fshare.jpg"])
+    "%2e%2e%2f%2e%2e%2fmain.py", "OFL-D-DIN.txt", "D-DIN.WOFF2", "share.jpg%00", "img%2Fshare.jpg"])
 def test_only_listed_images_are_served(client, name):
     r = client.get(f"/site/{name}")
     assert r.status_code == 404, name
+
+
+def test_every_font_the_page_names_is_ours_and_is_served(client):
+    """The CSP allows our own fonts only, so a name the server does not answer is silently a page in
+    the fallback font."""
+    page = client.get("/").text
+    faces = re.findall(r"@font-face \{([^}]*)\}", page)
+    used = {m.group(1) for f in faces for m in [re.search(r'url\("/site/([a-z-]+\.woff2)"\)', f)] if m}
+    assert used == set(public_site.SITE_FONTS) and len(faces) == len(used)
+    assert all("font-display: swap" in f for f in faces), "text must never wait for a font"
+    preloads = re.findall(r'<link rel="preload" href="/site/([^"]+)" as="font" type="font/woff2" crossorigin />', page)
+    assert preloads == ["bai-jamjuree.woff2"], "a preload without crossorigin downloads the font twice"
+    total = 0
+    for name in used:
+        r = client.get(f"/site/{name}")
+        assert r.status_code == 200 and r.headers["content-type"] == "font/woff2", name
+        assert r.headers["cache-control"] == "public, max-age=31536000, immutable"
+        assert r.content[:4] == b"wOF2", name
+        total += len(r.content)
+        head = client.head(f"/site/{name}")
+        assert head.status_code == 200 and head.content == b""
+    assert total < 80_000, f"the fonts are {total} bytes: too heavy for a phone"
+
+
+def test_the_fonts_ship_with_their_licences_and_d_din_is_unmodified():
+    """SIL OFL 1.1: the licence travels with the files, and a changed D-DIN may not keep its name."""
+    import hashlib
+    fonts = public_site._FONT_DIR
+    for name, owner in (("OFL-D-DIN.txt", "Datto Inc."), ("OFL-Bai-Jamjuree.txt", "Bai Jamjuree")):
+        text = (fonts / name).read_text(encoding="utf-8")
+        assert owner in text and "SIL OPEN FONT LICENSE Version 1.1" in text, name
+    assert {n: hashlib.sha256((fonts / n).read_bytes()).hexdigest() for n in ("d-din.woff2", "d-din-bold.woff2")} == {
+        "d-din.woff2": "41b210fad6e9eaa120e032bb945a2e4cf30dece4de3657ec0dc42732ba472740", "d-din-bold.woff2": "9007288706aafe9616f96be4e856fe91722056c40ea579bbfcd95993a6e82e34"}
+
+
+def test_a_missing_font_is_a_logged_404_and_is_not_remembered(client, monkeypatch, tmp_path, caplog):
+    public_site._read_font.cache_clear()
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(public_site, "_FONT_DIR", tmp_path)
+            caplog.set_level(logging.ERROR)
+            assert client.get("/site/d-din.woff2").status_code == 404
+            assert any("Site font d-din.woff2 could not be read" in rec.getMessage() for rec in caplog.records)
+        assert client.get("/site/d-din.woff2").status_code == 200
+    finally:
+        public_site._read_font.cache_clear()
 
 
 def test_a_missing_image_is_a_logged_404_and_is_not_remembered(client, monkeypatch, tmp_path, caplog):

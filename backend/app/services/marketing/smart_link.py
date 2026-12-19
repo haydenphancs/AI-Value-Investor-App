@@ -223,7 +223,11 @@ _PLACEHOLDER_RE = re.compile(r"\{\{(APP_STORE_CTA|SMART_BANNER)\}\}")
 #: mistyped MARKETING_APP_STORE_URL and "coming soon" would be false (review 2026-10-07, the same
 #: reason the captions' prelaunch value line makes no claim). The digest warns about the state.
 _PRELAUNCH_CTA = '<p class="cta cta-soon">Caydex for iPhone</p>'
-_LIVE_CTA_LABEL = "Get Caydex for iPhone"
+#: On the live button only: a pre-order or a label has nothing to download.
+_DOWNLOAD_ICON = ('<svg class="dl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" '
+                  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">'
+                  '<path d="M12 3v12M6.5 10 12 15.5 17.5 10M4 20.5h16"/></svg>')
+_LIVE_CTA_LABEL = f"{_DOWNLOAD_ICON}Get Caydex for iPhone"
 _PREORDER_CTA_LABEL = "Pre-order Caydex for iPhone"
 
 

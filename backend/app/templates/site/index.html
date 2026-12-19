@@ -7,10 +7,11 @@
   <meta name="description" content="Caydex is a free iPhone app that reads company filings, fundamentals and news, then explains what it found. Includes a library of investing lessons." />
   <meta name="robots" content="index,follow" />
   <meta name="color-scheme" content="dark" />
-  <meta name="theme-color" content="#0A0D14" />
+  <meta name="theme-color" content="#05070B" />
   <link rel="canonical" href="https://caydexinvest.com/" />
   <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="apple-touch-icon" href="/site/icon.png" />
+  <link rel="preload" href="/site/bai-jamjuree.woff2" as="font" type="font/woff2" crossorigin />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Caydex" />
   <meta property="og:title" content="Caydex: Stock Research App for iPhone" />
@@ -30,18 +31,25 @@
   -->
   <style>
     /* The look comes from the app icon: two brushed-metal brackets with a gap between them.
-       The phone stands in that gap. Tiles use the app's own surface colours. */
+       The phone stands in that gap. Type (owner 2026-12-19): Bai Jamjuree capitals for headlines,
+       D-DIN tracked capitals for short labels, the system font for everything people read. */
+    @font-face { font-family: "Bai Jamjuree"; font-weight: 600; font-display: swap; src: url("/site/bai-jamjuree.woff2") format("woff2"); }
+    @font-face { font-family: "D-DIN"; font-weight: 400; font-display: swap; src: url("/site/d-din.woff2") format("woff2"); }
+    @font-face { font-family: "D-DIN"; font-weight: 700; font-display: swap; src: url("/site/d-din-bold.woff2") format("woff2"); }
     :root {
-      --night: #0A0D14;
+      --night: #05070B;
       --page: #171B26;
-      --card: #141924;
-      --edge: #283044;
+      --card: #0B0F17;
+      --edge: #232B3A;
       --accent: #60A5FA;
       --ink-on-accent: #0A0D14;
       --text: #F7F8FB;
       --text-2: #B9C1D1;
       --text-3: #8F99AD;
+      --line: #7D879B;
       --gap: 20px;
+      --square: "Bai Jamjuree", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --din: "D-DIN", "DIN Alternate", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     }
     * { box-sizing: border-box; }
     html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; scroll-padding-top: 80px; }
@@ -55,7 +63,7 @@
     }
     h1, h2, h3, p, figure { margin: 0; }
     h3 { text-wrap: balance; }
-    h1, h2 { letter-spacing: -.028em; line-height: 1.04; font-weight: 700; text-wrap: balance; }
+    h1, h2 { font-family: var(--square); font-weight: 600; letter-spacing: .005em; line-height: 1.06; text-transform: uppercase; text-wrap: balance; }
     p { text-wrap: pretty; }
     .wrap { width: min(1160px, 100% - 40px); margin: 0 auto; }
     a:focus-visible { outline: 2px solid var(--text); outline-offset: 4px; border-radius: 6px; }
@@ -64,35 +72,38 @@
 
     .top {
       position: sticky; top: 0; z-index: 5;
-      background: rgba(10, 13, 20, .78);
+      background: rgba(5, 7, 11, .8);
       -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
       border-bottom: 1px solid rgba(255, 255, 255, .06);
     }
     .top .wrap { display: flex; align-items: center; justify-content: space-between; height: 60px; }
-    .brand { display: flex; align-items: center; gap: 11px; font-weight: 650; font-size: 1.1rem; letter-spacing: -.01em; }
+    .brand { display: flex; align-items: center; gap: 11px; font-family: var(--square); font-weight: 600; font-size: 1.1rem; letter-spacing: .06em; text-transform: uppercase; }
     .brand svg { width: 25px; height: 25px; }
-    .top nav { display: flex; gap: 28px; font-size: .94rem; }
+    .top nav { display: flex; gap: 28px; font: 400 .9rem/1.55 var(--din); letter-spacing: .16em; text-transform: uppercase; white-space: nowrap; }
     .top nav a { color: var(--text-2); text-decoration: none; padding: 10px 0; }
     .top nav a:hover { color: var(--text); }
 
     .hero { position: relative; padding: clamp(52px, 8vw, 92px) 0 0; text-align: center; overflow: clip; }
-    .hero h1 { font-size: clamp(2.9rem, 8.6vw, 6.2rem); }
+    .hero h1 { font-size: clamp(2.35rem, 6.6vw, 5rem); }
     .hero h1 em, .end h2 em { font-style: normal; color: var(--accent); }
     .hero .lede { margin: 22px auto 30px; max-width: 34em; font-size: clamp(1.06rem, 1.7vw, 1.24rem); color: var(--text-2); }
     .cta {
       display: inline-block;
       padding: 15px 28px;
-      border-radius: 999px;
+      border-radius: 4px;
       background: var(--accent);
       color: var(--ink-on-accent);
-      font-weight: 650;
+      font: 700 1rem/1.55 var(--din);
+      letter-spacing: .12em;
+      text-transform: uppercase;
       text-decoration: none;
       transition: background .2s, transform .2s;
     }
+    .cta .dl { width: 1.15em; height: 1.15em; margin-right: .7em; vertical-align: -.2em; }
     a.cta:hover { background: #8DBFFC; transform: translateY(-1px); }
-    a.cta:focus-visible { border-radius: 999px; }
+    a.cta:focus-visible { border-radius: 4px; }
     .cta-soon { background: transparent; color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
-    .cta-note { margin: 12px 0 0; font-size: .9rem; color: var(--text-3); }
+    .cta-note { margin: 14px 0 0; font: 400 .88rem/1.55 var(--din); letter-spacing: .16em; text-transform: uppercase; color: var(--text-2); }
 
     .stage { position: relative; display: flex; justify-content: center; margin-top: 60px; }
     .stage::before {
@@ -123,8 +134,9 @@
     .hero .phone img { border-radius: 47px 47px 0 0; }
 
     .tour { padding: clamp(72px, 10vw, 130px) 0 0; }
-    .tour > h2, .facts > h2 { font-size: clamp(2rem, 4.6vw, 3.3rem); max-width: 17em; }
-    .tour > p { margin: 16px 0 40px; max-width: 38em; color: var(--text-2); font-size: 1.1rem; }
+    .tour > h2, .facts > h2 { font-size: clamp(1.7rem, 4vw, 2.9rem); }
+    /* A headline, a hairline, a tracked line under it. */
+    .tour > p { margin: 22px 0 40px; padding-top: 18px; border-top: 1px solid var(--line); font: 400 clamp(.88rem, 1.5vw, 1.08rem)/1.6 var(--din); letter-spacing: .18em; text-transform: uppercase; color: var(--text-2); }
     .tiles { display: grid; grid-template-columns: repeat(12, 1fr); gap: var(--gap); }
     .tile {
       position: relative;
@@ -134,23 +146,19 @@
       padding: 36px 36px 0;
       overflow: hidden;
       overflow: clip; /* not a scroll container: the phones' view() must follow the page */
-      border-radius: 28px;
+      border-radius: 8px;
       border: 1px solid var(--edge);
-      background: radial-gradient(120% 70% at 50% 105%, var(--glow), transparent 72%), var(--card);
+      background: radial-gradient(110% 60% at 50% 108%, rgba(52, 104, 196, .34), transparent 72%), var(--card);
     }
     .tile.wide { grid-column: span 7; flex-direction: row; gap: 32px; }
     .tile.wide .words { flex: 1; min-width: 0; align-self: center; padding-bottom: 36px; }
-    .tile h2, .tile h3 { font-size: clamp(1.55rem, 2.5vw, 2.05rem); line-height: 1.1; letter-spacing: -.024em; font-weight: 700; }
+    .label { display: block; margin-bottom: 14px; font: 400 .88rem/1.4 var(--din); letter-spacing: .2em; text-transform: uppercase; color: #A9BCDD; }
+    .tile h3 { font-family: var(--square); font-weight: 600; font-size: clamp(1.45rem, 2.3vw, 1.9rem); line-height: 1.16; letter-spacing: -.005em; }
     .tile p { margin-top: 12px; color: var(--text-2); }
     .tile .phone { flex: none; width: 304px; align-self: flex-start; margin: 30px auto 0; }
     .tile.wide .phone { margin: 6px 0 0; }
     .tile .phone, .tile .phone img { border-radius: 48px; }
     .tile .phone img { border-radius: 42px; }
-    .blue { --glow: rgba(52, 104, 196, .5); }
-    .teal { --glow: rgba(14, 116, 128, .5); }
-    .violet { --glow: rgba(104, 74, 190, .48); }
-    .green { --glow: rgba(22, 120, 72, .46); }
-    .steel { --glow: rgba(96, 112, 146, .42); }
     .pair { grid-column: span 5; display: grid; gap: var(--gap); }
     .pair .tile { height: auto; padding: 32px 36px; justify-content: flex-end; }
     .pair .bubbles { display: grid; gap: 9px; margin-bottom: auto; padding-bottom: 26px; font-size: .95rem; }
@@ -162,16 +170,16 @@
     .switches i::after { content: ""; display: block; width: 19px; height: 19px; margin: 2px; border-radius: 50%; background: #F7F8FB; }
     .switches .on i { background: #2F7BE0; }
     .switches .on i::after { margin-left: 17px; }
-    .tour > .shots-note { margin-top: 22px; font-size: .9rem; color: var(--text-3); }
+    .tour > .shots-note { margin: 22px 0 0; padding: 0; border: 0; font: inherit; font-size: .9rem; letter-spacing: 0; text-transform: none; color: var(--text-3); }
 
     .facts { padding: clamp(80px, 11vw, 140px) 0 0; }
-    .facts dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 40px; margin: 40px 0 0; }
-    .facts dt { padding-top: 20px; border-top: 1px solid #4A556E; font-weight: 650; font-size: 1.15rem; letter-spacing: -.01em; }
+    .facts dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 40px; margin: 22px 0 0; padding-top: 26px; border-top: 1px solid var(--line); }
+    .facts dt { font-family: var(--square); font-weight: 600; font-size: 1.15rem; }
     .facts dd { margin: 10px 0 0; color: var(--text-2); }
 
     .end { position: relative; margin-top: clamp(84px, 11vw, 140px); padding: 110px 0 120px; text-align: center; overflow: clip;
       background: radial-gradient(60% 90% at 50% 100%, rgba(52, 104, 196, .42), transparent 75%); }
-    .end h2 { font-size: clamp(2.1rem, 5.4vw, 3.9rem); margin-bottom: 32px; }
+    .end h2 { font-size: clamp(1.8rem, 4vw, 2.9rem); margin-bottom: 32px; }
     .end .bracket { top: 50%; translate: 0 -50%; height: 350px; opacity: .9; }
     .end .bracket.l { right: calc(50% + 450px); }
     .end .bracket.r { left: calc(50% + 450px); }
@@ -192,7 +200,7 @@
     }
     @media (max-width: 700px) {
       .wrap { width: calc(100% - 32px); }
-      .top nav { gap: 20px; }
+      .top nav { gap: 16px; letter-spacing: .06em; }
       .stage { margin-top: 46px; }
       .hero .phone { width: min(270px, 66vw); }
       .bracket { height: 64vw; }
@@ -204,6 +212,12 @@
       .pair { grid-template-columns: 1fr; }
       .pair .tile { padding: 28px 24px; }
       .facts dl { grid-template-columns: 1fr; gap: 28px; }
+    }
+
+    @media (max-width: 360px) {
+      .brand { gap: 8px; font-size: 1rem; }
+      .top nav { gap: 12px; font-size: .82rem; letter-spacing: .03em; }
+      .cta { padding: 15px 20px; letter-spacing: .08em; }
     }
 
     /* Motion: the brackets part and the phone rises between them, once. Tiles lift as they arrive,
@@ -237,7 +251,7 @@
         <stop offset="0" stop-color="#1A202D"/><stop offset=".45" stop-color="#3C4558"/><stop offset=".8" stop-color="#8791A5"/><stop offset="1" stop-color="#DDE3EE"/>
       </linearGradient>
       <linearGradient id="dusk" x1="0" y1="0" x2="0" y2="1">
-        <stop offset=".1" stop-color="#0A0D14" stop-opacity="0"/><stop offset=".82" stop-color="#0A0D14" stop-opacity=".94"/>
+        <stop offset=".1" stop-color="#05070B" stop-opacity="0"/><stop offset=".82" stop-color="#05070B" stop-opacity=".94"/>
       </linearGradient>
       <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0" stop-color="#C9D3E6"/><stop offset=".75" stop-color="#60A5FA" stop-opacity=".25"/><stop offset="1" stop-color="#60A5FA" stop-opacity="0"/>
@@ -277,39 +291,44 @@
       <h2>Look inside the app</h2>
       <p>From today's market to the whole story behind one business.</p>
       <div class="tiles">
-        <article class="tile wide blue">
+        <article class="tile wide">
           <div class="words">
+            <span class="label">Research</span>
             <h3>One company, several ways to look at it</h3>
             <p>Pick a company and an analysis style. Read it through a quality view, a growth view
               and a value view, and see where they agree and where they do not.</p>
           </div>
           <span class="phone"><img src="/site/research.webp" width="640" height="1391" loading="lazy" alt="The research screen: pick a company and an analysis style" /></span>
         </article>
-        <article class="tile teal">
+        <article class="tile">
           <div class="words">
+            <span class="label">Updates</span>
             <h3>What changed, and why</h3>
             <p>When something moves, Caydex looks for the reason in the news, and shows its
               sources.</p>
           </div>
           <span class="phone"><img src="/site/updates.webp" width="640" height="1391" loading="lazy" alt="The updates screen: a short brief with its sources and a chart of news tone" /></span>
         </article>
-        <article class="tile violet">
+        <article class="tile">
           <div class="words">
+            <span class="label">Tracking</span>
             <h3>Follow the whales</h3>
             <p>See what large funds added and cut, taken from the reports they file.</p>
           </div>
           <span class="phone"><img src="/site/whales.webp" width="640" height="1391" loading="lazy" alt="The tracking screen: large funds and the changes they reported" /></span>
         </article>
-        <article class="tile wide green">
+        <article class="tile wide">
           <div class="words">
+            <span class="label">Portfolio</span>
             <h3>See where your portfolio is strong</h3>
             <p>Type in what you hold. Portfolio Insights rates it on profitability, growth, price,
               financial health and ownership, and shows how spread out it is.</p>
           </div>
           <span class="phone"><img src="/site/portfolio.webp" width="640" height="1391" loading="lazy" alt="The portfolio screen: a five-sided chart of ratings for profitability, growth, price, financial health and ownership" /></span>
         </article>
-        <article class="tile wide steel">
+        <article class="tile wide">
           <div class="words">
+            <span class="label">Learn</span>
             <h3>Learn how markets work</h3>
             <p>Original lessons, study guides and business stories. Lessons are read aloud, and the
               words light up as you follow.</p>
@@ -317,12 +336,12 @@
           <span class="phone"><img src="/site/learn.webp" width="640" height="1391" loading="lazy" alt="The learning screen: investing lessons and business stories" /></span>
         </article>
         <div class="pair">
-          <article class="tile blue">
+          <article class="tile">
             <div class="bubbles" aria-hidden="true"><span>How does this company make money?</span><span>What are the main risks?</span></div>
             <h3>Ask about any company</h3>
             <p>The assistant answers in as much or as little depth as you want, and shows what it used.</p>
           </article>
-          <article class="tile steel">
+          <article class="tile">
             <div class="switches" aria-hidden="true"><span class="on">Earnings results<i></i></span><span class="on">Price alerts<i></i></span><span>Topics you follow<i></i></span></div>
             <h3>Your list, your pace</h3>
             <p>Watchlists, portfolios you enter yourself, and alerts about what you track, with a

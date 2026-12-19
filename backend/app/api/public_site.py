@@ -58,9 +58,12 @@ _FAVICON = "favicon.ico"
 SITE_IMAGES: Dict[str, str] = {
     "icon.png": "image/png",
     "share.jpg": "image/jpeg",
-    "research.jpg": "image/jpeg",
-    "updates.jpg": "image/jpeg",
-    "learn.jpg": "image/jpeg",
+    "home.webp": "image/webp",
+    "research.webp": "image/webp",
+    "updates.webp": "image/webp",
+    "whales.webp": "image/webp",
+    "portfolio.webp": "image/webp",
+    "learn.webp": "image/webp",
 }
 _IMAGE_CACHE = "public, max-age=86400"
 _TEXT_CACHE = "public, max-age=3600"

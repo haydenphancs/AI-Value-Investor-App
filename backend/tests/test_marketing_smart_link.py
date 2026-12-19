@@ -2566,7 +2566,7 @@ def test_the_notification_claim_guard_is_not_vacuous(monkeypatch):
     """The sentence that shipped, hard-wrapped exactly as it was: a naive substring check
     passes on it, the normalised guard must not."""
     old = "notifications that stay off until you\n            turn them on."
-    src, n = re.subn(r"(<h2>Your list, your pace</h2>\s*<p>).*?(</p>)",
+    src, n = re.subn(r"(<h3>Your list, your pace</h3>\s*<p>).*?(</p>)",
                      lambda m: m.group(1) + "Watchlists, portfolios you enter yourself, and "
                      + old + m.group(2), _TEMPLATE.read_text(encoding="utf-8"), flags=re.S)
     assert n == 1, "sentinel: the card moved"
@@ -2699,8 +2699,10 @@ def test_the_visible_copy_passes_the_marketing_compliance_lists(client, monkeypa
 
 def test_the_compliance_harness_is_not_vacuous():
     """Anti-vacuity: the same harness must flag the things it exists to catch."""
-    page = _TEMPLATE.read_text(encoding="utf-8").replace(
-        "Research, not hype.",
+    source = _TEMPLATE.read_text(encoding="utf-8")
+    assert source.count("Research, <em>not hype.</em>") == 1, "sentinel: the headline moved"
+    page = source.replace(
+        "Research, <em>not hype.</em>",
         "Warren Buffett's top picks: the stock looks cheap, a 40% return.",
     )
     _, violations = _compliance_violations(page)
@@ -2708,9 +2710,10 @@ def test_the_compliance_harness_is_not_vacuous():
     assert {"person_named", "banned_phrase", "class_b_valuation", "return_figure"} <= codes, codes
 
 
-def test_the_template_has_each_placeholder_exactly_once():
+def test_the_template_has_its_placeholders_and_no_others():
     src = _TEMPLATE.read_text(encoding="utf-8")
-    assert src.count("{{APP_STORE_CTA}}") == 1
+    # Twice on purpose: under the headline and at the foot of a long page.
+    assert src.count("{{APP_STORE_CTA}}") == 2
     assert src.count("{{SMART_BANNER}}") == 1
     assert set(re.findall(r"\{\{([A-Z_]+)\}\}", src)) == {"APP_STORE_CTA", "SMART_BANNER"}
     # The banner slot must be inside <head> for Safari to read it.
@@ -2776,7 +2779,11 @@ def test_every_image_the_page_names_is_served_at_its_declared_size(client):
         assert head.status_code == 200 and head.content == b""
     # Every picture on the page is same-origin and described.
     imgs = re.findall(r"<img\b[^>]*>", page)
-    assert len(imgs) == 3 and all('src="/site/' in i and re.search(r'alt="[^"]{20,}"', i) for i in imgs)
+    # All six App Store screens, each once (owner 2026-12-18: "there are only 3 screen? we have more").
+    shown = re.findall(r'<img src="/site/([a-z]+)\.webp"', page)
+    assert sorted(shown) == ["home", "learn", "portfolio", "research", "updates", "whales"]
+    assert all(re.search(r' width="\d+" height="\d+"', i) for i in imgs), "a size stops the page jumping"
+    assert len(imgs) == 6 and all('src="/site/' in i and re.search(r'alt="[^"]{20,}"', i) for i in imgs)
 
 
 @pytest.mark.parametrize("name", [

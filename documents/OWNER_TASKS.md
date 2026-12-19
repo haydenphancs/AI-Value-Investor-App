@@ -119,8 +119,8 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 
 - [ ] **Getting found: website basics, App Store screenshots, rating request, share links (2026-12-18; PUSHED and deployed as 37acfe67).** Your "Start building". No switch, no migration.
   1. ✅ Done 2026-12-18: the robots file, the sitemap and the new landing page are live.
-  2. Cloudflare: add a `www` record and a redirect from `www.caydexinvest.com` to `caydexinvest.com`. Proxy ONLY `www`; never proxy or redirect `caydexinvest.com` itself (password AutoFill reads it).
-  3. Google Search Console: add `caydexinvest.com` and submit `/sitemap.xml`.
+  2. ✅ DONE 2026-12-18 (redirect tested). Keep it this way. Cloudflare: add a `www` record and a redirect from `www.caydexinvest.com` to `caydexinvest.com`. Proxy ONLY `www`; never proxy or redirect `caydexinvest.com` itself (password AutoFill reads it).
+  3. ✅ DONE 2026-12-18. Google Search Console: `caydexinvest.com` verified, sitemap submitted, home page indexing requested. Keep the `google-site-verification` TXT record.
   4. App Store Connect, with the next version: upload the six pictures in `documents/legal/screenshots/6.9-v3-headlines/`, in order, and set the new name, subtitle and keywords if you want them.
   5. Release an iOS build with it (the one AFTER 1.05): the rating request, and shares without prices.
   6. Watch App Store Connect > Analytics > Campaigns for `website` and `app_share` (Apple shows one from about five downloads).

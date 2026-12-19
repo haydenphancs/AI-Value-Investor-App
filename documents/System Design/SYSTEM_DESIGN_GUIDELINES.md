@@ -8502,7 +8502,7 @@ link (`AppInfo.downloadURL`) landed on it. `GET /` now serves a static, code-aut
 page (`app/templates/site/index.html`: no script, no external resource, a strict CSP, no
 market data, the disclaimer). Since 2026-12-18 it can be found and tracked: `app/api/public_site.py`
 serves the robots file, the sitemap, the icon and the page's own pictures (`GET /site/{name}`, a
-fixed list, sample data), the head carries a canonical address and link-preview tags, and the App
+fixed list, sample data: all six App Store screens), the head carries a canonical address and link-preview tags, and the App
 Store button goes through the smart link as `website`, a campaign of our own (`SITE_CAMPAIGNS`) that the early-tap
 table does not know. The iOS share link goes straight to the App Store as campaign `app_share`.
 `GET /go/{campaign}` is the smart link every CTA carries: a 302

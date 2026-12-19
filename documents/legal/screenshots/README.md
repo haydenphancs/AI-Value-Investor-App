@@ -5,7 +5,7 @@
 Six pictures: the `6.9-v2/` captures below with one headline each, same order, 1320 × 2868. Built, never edited
 by hand: `cd backend && ./venv/bin/python scripts/build_store_screenshots.py`. The headlines live in
 that script; `tests/test_store_screenshot_headlines.py` checks their words and the files. After a
-new capture, run it again, and run `scripts/build_site_images.py` too: the website shows three of
+new capture, run it again, and run `scripts/build_site_images.py` too: the website shows all six of
 these screens.
 
 ## The plain captures: `6.9-v2/` (version 1.01) — the source, in this order

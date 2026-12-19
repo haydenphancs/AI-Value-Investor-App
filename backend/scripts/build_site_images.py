@@ -28,12 +28,30 @@ EDGE = (0x2A, 0x31, 0x42)
 ACCENT = (0x60, 0xA5, 0xFA)
 WHITE = (255, 255, 255)
 SOFT = (0xC3, 0xC9, 0xD6)
-PHONE_SIZE = (520, 1130)
+PHONE_SIZE = (640, 1391)
+#: The camera cut-out, as fractions of the capture (the same place `build_store_screenshots.py` draws
+#: it). Some simulators leave it out of a capture; drawn here so the pictures match.
+CUTOUT = (472 / 1320, 42 / 2868, 848 / 1320, 152 / 2868)
+#: Page picture -> (capture, the share of its height that is kept). Home stops above the signals card:
+#: that card's headline is written for the app, where its limits are one tap away.
+SCREENS = {
+    "home": ("01-home", 0.612),
+    "updates": ("02-updates", 1.0),
+    "research": ("03-research", 1.0),
+    "whales": ("04-tracking", 1.0),
+    "portfolio": ("04b-portfolio", 1.0),
+    "learn": ("05-wiser", 1.0),
+}
 SHARE_SIZE = (1200, 630)
 
 
 def _phone(name: str, size: tuple[int, int] = PHONE_SIZE) -> Image.Image:
-    return Image.open(SHOTS / f"{name}.png").convert("RGB").resize(size, Image.Resampling.LANCZOS)
+    phone = Image.open(SHOTS / f"{name}.png").convert("RGB").resize(size, Image.Resampling.LANCZOS)
+    box = tuple(round(v * size[i % 2]) for i, v in enumerate(CUTOUT))
+    if phone.getpixel(((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)) != (0, 0, 0):
+        pill = (box[2] - box[0], box[3] - box[1])
+        phone.paste(Image.new("RGB", pill, (0, 0, 0)), box[:2], _rounded_mask(pill, pill[1] // 2))
+    return phone
 
 
 def _rounded_mask(size: tuple[int, int], radius: int) -> Image.Image:
@@ -66,8 +84,10 @@ def main() -> int:
         print(f"unknown argument {sys.argv[1]!r}: this script takes none", file=sys.stderr)
         return 2
     OUT.mkdir(parents=True, exist_ok=True)
-    for out_name, shot in (("research", "03-research"), ("updates", "02-updates"), ("learn", "05-wiser")):
-        _phone(shot).save(OUT / f"{out_name}.jpg", quality=82, optimize=True, progressive=True)
+    for out_name, (shot, keep) in SCREENS.items():
+        phone = _phone(shot)
+        phone.crop((0, 0, phone.width, round(phone.height * keep))).save(
+            OUT / f"{out_name}.webp", quality=84, method=6)
     _share_image().save(OUT / "share.jpg", quality=88, optimize=True)
     icon = Image.open(ICON).convert("RGB")
     icon.resize((180, 180), Image.Resampling.LANCZOS).save(OUT / "icon.png", optimize=True)

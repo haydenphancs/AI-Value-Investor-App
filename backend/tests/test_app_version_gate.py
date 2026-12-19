@@ -219,7 +219,7 @@ def test_a_dead_scene_does_not_leave_the_app_uncovered_and_the_lock_stays_quiet(
     assert "guard !isCovering else { return }" in _block(gate_swift, "func require()")
     assert "connectedScenes.contains" in _block(gate_swift, "var isCovering")
     assert "!AppUpdateGate.shared.isCovering" in _block(
-        _swift("Views/Screens/AppLockView.swift"), ".task {")
+        _swift("Views/Screens/AppLockView.swift"), "private func promptIfOwed() async")
 
 
 def test_the_probe_runs_once_per_foreground():

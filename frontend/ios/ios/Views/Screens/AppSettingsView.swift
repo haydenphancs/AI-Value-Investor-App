@@ -23,10 +23,16 @@ struct AppSettingsView: View {
 
     // Device-local (NOT synced): App Lock security state.
     @State private var appLockEnabled: Bool = AppLockManager.shared.isEnabled
+    @State private var isChangingAppLock = false
+
+    /// False once the user has left, when a local alert can no longer be seen.
+    @State private var isOnScreen = false
 
     @State private var showDeleteConfirmation = false
     /// "Confirm it's you" before the deletion (SEC-11): the sheet that gets the re-auth proof.
     @State private var showConfirmIdentity = false
+    /// The proof that sheet obtained, spent when the sheet has finished closing.
+    @State private var confirmedProof: String?
     /// "Sign out of all devices" (migration 214): its confirmation, in-flight guard and failure.
     @State private var showSignOutEverywhereConfirmation = false
     @State private var isSigningOutEverywhere = false
@@ -42,6 +48,9 @@ struct AppSettingsView: View {
     /// after it closes. See `openManageSubscription()`.
     @State private var isOpeningSubscriptions = false
     @State private var cacheSize = "Calculating..."
+    /// Only the newest count may write `cacheSize`: they run off the main thread and can finish
+    /// out of order, which put the size from before a Clear back on the row.
+    @State private var cacheSizeRequest = 0
     /// Set when the App Store subscriptions deep link cannot be opened (the Simulator has no
     /// App Store). An ALERT, not the global toast: `ToastView` is an `.overlay` on `RootView`
     /// and this screen sits inside the Account `.fullScreenCover`, so a toast raised from here
@@ -60,10 +69,10 @@ struct AppSettingsView: View {
     @StateObject private var personalizationConsent = PersonalizationConsentViewModel()
     @State private var showWithdrawAIConsentConfirmation = false
 
-    // `body` is split in two on purpose: as ONE modifier chain (content + the synced-row
-    // `.onChange` pushes + seven alerts) it exceeded the type checker's budget — "unable to
-    // type-check this expression in reasonable time" — once the per-row pushes were added.
-    // `settingsScreen` carries the content and its change handlers; `body` adds the alerts.
+    // `body` is split in two on purpose: as ONE modifier chain (content + the synced rows'
+    // change handlers + seven alerts) it exceeded the type checker's budget — "unable to
+    // type-check this expression in reasonable time".
+    // `settingsScreen` carries the content; `body` adds the alerts.
     var body: some View {
         accountActions(settingsScreen)
             .alert("No App Store", isPresented: $appStoreUnavailable) {
@@ -127,14 +136,21 @@ struct AppSettingsView: View {
                 // cannot stop it, and the user must be told how to.
                 Text("This action is permanent and cannot be undone. All your research reports, watchlists, and settings will be deleted.\n\nDeleting your account does not cancel a Pro or Max subscription billed by Apple. Cancel it first under Manage Subscription, or in Settings › your name › Subscriptions.\n\nA new account made with the same email, Apple ID or Google account within 90 days won't get the free welcome credits again.")
             }
-            .sheet(isPresented: $showConfirmIdentity) {
+            // The deletion starts once the sheet is GONE: an instant failure raised its alert
+            // while the sheet was still closing, when nothing can be presented. No proof, no
+            // deletion, so Cancel does nothing.
+            .sheet(isPresented: $showConfirmIdentity, onDismiss: {
+                guard let proof = confirmedProof else { return }
+                confirmedProof = nil
+                deleteAccount(reauthToken: proof)
+            }) {
                 ConfirmIdentityView(
                     viewModel: ConfirmIdentityViewModel(authService: appState.authService),
                     // Unknown (nil) shows the field: hiding it from a password account would leave
                     // only provider buttons that are not theirs.
                     showsPassword: appState.user.profile?.hasPassword != false,
                     accountEmail: appState.user.profile?.email ?? "",
-                    onConfirmed: { proof in deleteAccount(reauthToken: proof) }
+                    onConfirmed: { proof in confirmedProof = proof }
                 )
                 // A sheet does not inherit this screen's `\.appState` (ios-swiftui.md).
                 .environment(\.appState, appState)
@@ -215,46 +231,104 @@ struct AppSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(AppColors.background, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .onAppear { calculateCacheSize() }
+        .onAppear {
+            isOnScreen = true
+            calculateCacheSize()
+        }
         // The consent record is server-side, so it has to be fetched — the row must show
         // what the backend will actually honour, not a local guess.
         .task { await personalizationConsent.load() }
         // Sync general prefs to the backend when leaving (no-op for guests). A backstop now,
-        // not the only push — see the per-row `.onChange` pushes below.
-        .onDisappear { SettingsSyncManager.shared.push() }
-        // Every synced row PUSHES ON CHANGE, not only on leaving.
-        //
-        // These four are synced keys, and the next cold launch's hydrate overwrites any synced
-        // key the server does not already hold. With the push only in `.onDisappear`, a change
-        // made here and then backgrounded/killed before the screen closed never reached the
-        // server (and was never marked dirty), so the next launch put the old value back.
-        // `push()` marks the keys dirty durably BEFORE its PUT, so a kill mid-request replays.
-        //
-        // Tell the Research tab immediately. Its ViewModel is a `@StateObject` on a view
-        // `ContentView` mounts once for the whole app process, and this screen is a
-        // `fullScreenCover` above that tree — so nothing here rebuilds it and, without this
-        // post, the new analyst would not apply until the next cold launch.
-        .onChange(of: defaultPersona) { _, _ in
-            NotificationCenter.default.post(name: .caydexDefaultPersonaChanged, object: nil)
+        // not the only push — see "Synced rows" below. Sends nothing when nothing changed.
+        .onDisappear {
+            isOnScreen = false
             SettingsSyncManager.shared.push()
         }
-        // @AppStorage has already written the key; the live player only has to catch up.
-        // `adoptStoredPlaybackSpeed()` reads, never writes, so an unknown stored speed is
-        // played at the default without being recorded as a choice.
-        .onChange(of: playbackSpeedRaw) { _, _ in
-            AudioManager.shared.adoptStoredPlaybackSpeed()
-            SettingsSyncManager.shared.push()
-        }
-        .onChange(of: autoplayNext) { _, _ in SettingsSyncManager.shared.push() }
-        .onChange(of: hapticFeedback) { _, _ in SettingsSyncManager.shared.push() }
-        .onChange(of: appLockEnabled) { _, newValue in
-            // Ignore programmatic reverts (state already matches the manager).
-            guard newValue != AppLockManager.shared.isEnabled else { return }
-            Task {
-                let ok = await AppLockManager.shared.setEnabled(newValue)
-                if newValue && !ok { appLockEnabled = false }  // enable cancelled → revert
+    }
+
+    // MARK: - Synced rows
+    //
+    // Every synced row PUSHES ON CHANGE, not only on leaving: the next cold launch's hydrate
+    // overwrites any synced key the server does not already hold, so a change made here and then
+    // killed before the screen closed was put back. `push()` marks the keys dirty durably BEFORE
+    // its PUT, so a kill mid-request replays.
+    //
+    // In the SETTER, never in `.onChange`: a hydrate landing while this screen is open changes
+    // the same stored values, and reacting to that treated the server's answer as the user's
+    // choice (it replaced the analyst they had just picked by hand on Research).
+
+    private var defaultPersonaChoice: Binding<String> {
+        Binding(
+            // A key this build does not list (an old short name, a newer app's analyst) shows the
+            // analyst Research will really use. Display only: nothing is written back.
+            get: {
+                AnalysisPersona.allCases.contains { $0.key == defaultPersona }
+                    ? defaultPersona : AnalysisPersona.settingsDefault.key
+            },
+            set: { newValue in
+                guard newValue != defaultPersona else { return }
+                defaultPersona = newValue
+                // Tell the Research tab. Its ViewModel lives on a view `ContentView` mounts once
+                // for the whole process, and this screen is a cover above that tree, so nothing
+                // here rebuilds it: without this the new analyst waited for a relaunch.
+                NotificationCenter.default.post(name: .caydexDefaultPersonaChanged, object: nil)
+                SettingsSyncManager.shared.push()
             }
-        }
+        )
+    }
+
+    private var playbackSpeedChoice: Binding<Double> {
+        Binding(
+            get: { (PlaybackSpeed(rawValue: playbackSpeedRaw) ?? .normal).rawValue },
+            set: { newValue in
+                guard newValue != playbackSpeedRaw else { return }
+                playbackSpeedRaw = newValue
+                // The key is written; the live player only has to catch up.
+                AudioManager.shared.adoptStoredPlaybackSpeed()
+                SettingsSyncManager.shared.push()
+            }
+        )
+    }
+
+    private var autoplayNextChoice: Binding<Bool> {
+        Binding(
+            get: { autoplayNext },
+            set: { newValue in
+                guard newValue != autoplayNext else { return }
+                autoplayNext = newValue
+                SettingsSyncManager.shared.push()
+            }
+        )
+    }
+
+    private var hapticFeedbackChoice: Binding<Bool> {
+        Binding(
+            get: { hapticFeedback },
+            set: { newValue in
+                guard newValue != hapticFeedback else { return }
+                hapticFeedback = newValue
+                SettingsSyncManager.shared.push()
+            }
+        )
+    }
+
+    private var appLockChoice: Binding<Bool> {
+        Binding(
+            get: { appLockEnabled },
+            set: { newValue in
+                // One change at a time: a second tap before the Face ID sheet was up left the
+                // lock ON behind a switch that read Off.
+                guard !isChangingAppLock, newValue != appLockEnabled else { return }
+                isChangingAppLock = true
+                appLockEnabled = newValue
+                Task {
+                    await AppLockManager.shared.setEnabled(newValue)
+                    // Whatever happened (enabled, cancelled, refused), show what is in force.
+                    appLockEnabled = AppLockManager.shared.isEnabled
+                    isChangingAppLock = false
+                }
+            }
+        )
     }
 
     // MARK: - AI & Research
@@ -265,7 +339,7 @@ struct AppSettingsView: View {
                 title: "Default Analyst",
                 subtitle: "Pre-selected for new research",
                 options: AnalysisPersona.allCases.map { ($0.key, $0.compactName) },
-                selection: $defaultPersona
+                selection: defaultPersonaChoice
             )
 
             // The editor the consent row's copy has always pointed at. Until now these
@@ -292,41 +366,16 @@ struct AppSettingsView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(PlainButtonStyle())
-            // Re-read on return so the consent row's status reflects an edit made above.
-            .onDisappear { Task { await personalizationConsent.load() } }
 
             // Explicit, revocable opt-in. NOT a local @AppStorage toggle: the consent
             // record lives on the server (`user_investor_profile.consented_at`) because
             // that is what the backend actually checks before personalizing, and a
             // device-local flag would drift across devices and vanish on reinstall.
-            SettingsToggleRow(
-                title: "Personalized Explanations",
-                subtitle: personalizationConsent.statusText,
-                isOn: Binding(
-                    get: { personalizationConsent.isOn },
-                    // Not optimistic: the row reflects what the SERVER stored. A failed
-                    // grant that looked successful is the worst bug this switch could have.
-                    set: { newValue in
-                        Task { await personalizationConsent.setConsent(newValue) }
-                    }
-                )
+            PersonalizedExplanationsRow(
+                viewModel: personalizationConsent,
+                tier: appState.user.tier,
+                isSignedIn: appState.auth.status == .authenticated
             )
-            // Also disabled when the state is UNKNOWN. A failed load leaves `isOn` at its
-            // initial `false`, so leaving the switch live let the user act on a baseline
-            // that may be the opposite of what the server holds — toggling "on" for consent
-            // that is already granted, or "off" believing it was on. `statusText` says
-            // "Couldn't check" in that state; the control must match the sentence.
-            .disabled(
-                personalizationConsent.isSaving
-                    || personalizationConsent.isLoading
-                    || personalizationConsent.hasLoadFailed
-            )
-            // Retry is the only action that makes sense while the state is unknown.
-            .onTapGesture {
-                guard personalizationConsent.hasLoadFailed,
-                      !personalizationConsent.isLoading else { return }
-                Task { await personalizationConsent.load() }
-            }
         }
     }
 
@@ -338,13 +387,13 @@ struct AppSettingsView: View {
                 title: "Default Speed",
                 subtitle: "For book & lesson narration",
                 options: PlaybackSpeed.allCases.map { ($0.rawValue, $0.label) },
-                selection: $playbackSpeedRaw
+                selection: playbackSpeedChoice
             )
 
             SettingsToggleRow(
                 title: "Autoplay Next",
-                subtitle: "Continue to the next track automatically",
-                isOn: $autoplayNext
+                subtitle: "Move to the next lesson card when narration ends",
+                isOn: autoplayNextChoice
             )
         }
     }
@@ -411,8 +460,9 @@ struct AppSettingsView: View {
             SettingsToggleRow(
                 title: "App Lock",
                 subtitle: "Require \(AppLockManager.shared.biometryLabel) to open Caydex",
-                isOn: $appLockEnabled
+                isOn: appLockChoice
             )
+            .disabled(isChangingAppLock)
         }
     }
 
@@ -423,7 +473,7 @@ struct AppSettingsView: View {
             SettingsToggleRow(
                 title: "Haptic Feedback",
                 subtitle: "Vibrations for interactions",
-                isOn: $hapticFeedback
+                isOn: hapticFeedbackChoice
             )
 
             Button(action: { showClearCacheConfirmation = true }) {
@@ -751,61 +801,70 @@ struct AppSettingsView: View {
     /// * **One step down the type scale.** `bodySmall`, not `body` — a settings value is
     ///   secondary to the row it belongs to, and at equal size the eye cannot tell which is
     ///   which. This is a per-view repoint, not a token change (`project_typography_system`).
-    /// * **Top-aligned, not centred.** The title and the value's first line share a line, so a
-    ///   value that wraps grows downward instead of pushing the label off-centre.
-    /// * **Two lines, right-aligned, with a scale floor.** These names cannot truncate
-    ///   readably — "The Everyday Grow…" is useless — so they wrap, and `minimumScaleFactor`
-    ///   absorbs the rest at large Dynamic Type instead of clipping.
-    /// * **`layoutPriority` on the label** so the value never squeezes the title into wrapping;
-    ///   the value takes the leftover width. Deliberately not a fixed `maxWidth`, which would
-    ///   clip at accessibility sizes.
+    /// * **The whole row is the control**, like every other row here. Only the small value text
+    ///   used to open the menu: taps on the title did nothing.
+    /// * **Stacks when it does not fit.** These names cannot truncate readably ("The Everyday
+    ///   Grow…" is useless), so at larger text sizes the value moves under the title instead.
     private func settingsPickerRow<Value: Hashable>(
         title: String,
         subtitle: String,
         options: [(value: Value, label: String)],
         selection: Binding<Value>
     ) -> some View {
-        HStack(alignment: .top, spacing: AppSpacing.md) {
-            settingsLabel(title: title, subtitle: subtitle)
-                .layoutPriority(1)
-
-            Spacer(minLength: AppSpacing.sm)
-
-            Menu {
-                // `ForEach(options.indices)` rather than `id: \.value` — Swift has no key paths
-                // into tuples, so a labelled-tuple array cannot be iterated by member.
-                ForEach(options.indices, id: \.self) { index in
-                    let option = options[index]
-                    Button {
-                        selection.wrappedValue = option.value
-                    } label: {
-                        // The tick is what makes this read as a picker rather than a list of
-                        // actions — the stock Picker draws it for free and a Menu does not.
-                        if option.value == selection.wrappedValue {
-                            Label(option.label, systemImage: "checkmark")
-                        } else {
-                            Text(option.label)
-                        }
+        let current = options.first { $0.value == selection.wrappedValue }?.label ?? ""
+        return Menu {
+            // `ForEach(options.indices)` rather than `id: \.value` — Swift has no key paths
+            // into tuples, so a labelled-tuple array cannot be iterated by member.
+            ForEach(options.indices, id: \.self) { index in
+                let option = options[index]
+                Button {
+                    selection.wrappedValue = option.value
+                } label: {
+                    // The tick is what makes this read as a picker rather than a list of
+                    // actions — the stock Picker draws it for free and a Menu does not.
+                    if option.value == selection.wrappedValue {
+                        Label(option.label, systemImage: "checkmark")
+                    } else {
+                        Text(option.label)
                     }
                 }
-            } label: {
-                HStack(alignment: .firstTextBaseline, spacing: AppSpacing.xs) {
-                    Text(options.first { $0.value == selection.wrappedValue }?.label ?? "")
-                        .font(AppTypography.bodySmall)
-                        .multilineTextAlignment(.trailing)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(AppTypography.iconXS)
-                }
-                .foregroundColor(AppColors.primaryBlue)
             }
+        } label: {
+            ViewThatFits(in: .horizontal) {
+                // One gap only: the longest analyst name fits beside its title at the standard
+                // text size on a 390 pt phone with 3 pt to spare.
+                HStack(alignment: .top, spacing: 0) {
+                    settingsLabel(title: title, subtitle: subtitle)
+                    Spacer(minLength: AppSpacing.sm)
+                    pickerValue(current)
+                        .fixedSize()
+                }
+                VStack(alignment: .leading, spacing: AppSpacing.xs) {
+                    settingsLabel(title: title, subtitle: subtitle)
+                    pickerValue(current)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .multilineTextAlignment(.leading)
+            .padding(.horizontal, AppSpacing.lg)
+            .padding(.vertical, AppSpacing.md)
+            .background(AppColors.cardBackground)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, AppSpacing.lg)
-        .padding(.vertical, AppSpacing.md)
-        .background(AppColors.cardBackground)
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(current)
+        .accessibilityHint(subtitle)
+    }
+
+    private func pickerValue(_ label: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: AppSpacing.xs) {
+            Text(label)
+                .font(AppTypography.bodySmall)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(AppTypography.iconXS)
+        }
+        .foregroundColor(AppColors.primaryBlue)
     }
 
     @ViewBuilder
@@ -906,6 +965,8 @@ struct AppSettingsView: View {
     private static let log = Logger(subsystem: "com.phan.caydex", category: "settings")
 
     private func calculateCacheSize() {
+        cacheSizeRequest += 1
+        let request = cacheSizeRequest
         let cacheURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
         guard let cacheURL else {
             cacheSize = "Unable to calculate"
@@ -927,7 +988,10 @@ struct AppSettingsView: View {
             let formatter = ByteCountFormatter()
             formatter.countStyle = .file
             let formatted = formatter.string(fromByteCount: size)
-            DispatchQueue.main.async { cacheSize = formatted }
+            DispatchQueue.main.async {
+                guard request == cacheSizeRequest else { return }
+                cacheSize = formatted
+            }
         }
     }
 
@@ -948,7 +1012,6 @@ struct AppSettingsView: View {
         let trackingSnapshotPurge = TrackingSnapshotStore.shared.purgeCache()
         // The stock detail screen's per-ticker snapshots, on the same rule.
         let tickerSnapshotPurge = TickerDetailSnapshotStore.shared.purgeCache()
-        calculateCacheSize()
         Task {
             await homeSnapshotPurge?.value
             await updatesSnapshotPurge?.value
@@ -972,6 +1035,10 @@ struct AppSettingsView: View {
                 guard !Task.isCancelled else { return }
                 let appError = AppError.from(error)
                 Self.log.warning("sign-out-all failed: \(appError.analyticsCode, privacy: .public)")
+                guard isOnScreen else {
+                    AppActions.shared.reportMutationFailure(error, action: "sign out of all devices")
+                    return
+                }
                 signOutEverywhereError = appError.message
             }
         }
@@ -1003,8 +1070,119 @@ struct AppSettingsView: View {
                 // Revokes this device's Google grant, then signs out (SOC-04).
                 appState.signOutAfterAccountDeletion()
             } catch {
-                deleteError = AppError.from(error).message
+                let isUnconfirmed = Self.mayStillHaveDeleted(error)
+                if isUnconfirmed, await accountIsGone() {
+                    appState.signOutAfterAccountDeletion()
+                    return
+                }
+                // The alert belongs to this screen. After Back, the failure goes to the toast
+                // ProfileView (or the app) draws, or nobody would ever be told.
+                guard isOnScreen else {
+                    AppActions.shared.reportMutationFailure(error, action: "delete your account")
+                    return
+                }
+                deleteError = isUnconfirmed
+                    ? "The server didn't confirm the deletion, so your account may still be here. Check your connection, then try again in a minute."
+                    : AppError.from(error).message
             }
+        }
+    }
+
+    /// A request that timed out or lost its connection may still have been carried out.
+    private static func mayStillHaveDeleted(_ error: Error) -> Bool {
+        switch AppError.from(error) {
+        case .timeout, .noConnection: return true
+        default: return false
+        }
+    }
+
+    /// Ask the server once, so a deletion that worked is not reported as a failure. Only its
+    /// definite "no such account" counts; anything else leaves the answer open.
+    private func accountIsGone() async -> Bool {
+        do {
+            _ = try await appState.apiClient.request(
+                endpoint: .getCurrentUser, responseType: UserProfile.self
+            )
+            return false
+        } catch APIError.authError(let code, _) {
+            return code == "AUTH_ACCOUNT_NOT_FOUND"
+        } catch {
+            return false
+        }
+    }
+}
+
+// MARK: - Personalized Explanations Row
+
+/// The consent switch (`PersonalizationConsentViewModel`). Its record lives on the server, so the
+/// row draws a switch only once a position is known: the last answer this device was given, on
+/// the first frame, then the live one. It must never slide by itself.
+private struct PersonalizedExplanationsRow: View {
+    @ObservedObject var viewModel: PersonalizationConsentViewModel
+    let tier: UserTier
+    let isSignedIn: Bool
+
+    var body: some View {
+        Group {
+            if viewModel.phase == .failed {
+                // Retry is the only action that makes sense while the state is unknown, and the
+                // whole row is it.
+                Button { Task { await viewModel.load() } } label: { row }
+                    .buttonStyle(PlainButtonStyle())
+            } else {
+                row
+            }
+        }
+        // Upgrading or lapsing changes what the status line says, not the consent.
+        .onChange(of: tier) { _, _ in
+            guard isSignedIn else { return }
+            Task { await viewModel.load() }
+        }
+    }
+
+    private var row: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: AppSpacing.xxs) {
+                Text("Personalized Explanations")
+                    .font(AppTypography.body)
+                    .foregroundColor(AppColors.textPrimary)
+                Text(viewModel.statusText)
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.textMuted)
+            }
+            Spacer()
+            trailing
+                // The switch's own size, so the row does not jump when it replaces the spinner.
+                .frame(minWidth: 51, minHeight: 31)
+        }
+        .padding(.horizontal, AppSpacing.lg)
+        .padding(.vertical, AppSpacing.md)
+        .background(AppColors.cardBackground)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private var trailing: some View {
+        switch viewModel.phase {
+        case .checking:
+            ProgressView()
+                .controlSize(.small)
+                .tint(AppColors.textMuted)
+        case .failed:
+            Image(systemName: "arrow.clockwise")
+                .font(AppTypography.iconSmall)
+                .foregroundColor(AppColors.textMuted)
+        case .known:
+            Toggle("Personalized Explanations", isOn: Binding(
+                get: { viewModel.switchValue },
+                set: { viewModel.requestConsent($0) }
+            ))
+            .labelsHidden()
+            .tint(AppColors.primaryBlue)
+            // A new identity is drawn in place; only the reader's own tap slides the switch.
+            .id(viewModel.switchIdentity)
+            // Not `.disabled`: dimming it for each save is one more thing moving by itself.
+            .allowsHitTesting(!viewModel.isSaving)
         }
     }
 }
@@ -1027,7 +1205,7 @@ struct SettingsToggleRow: View {
                     .foregroundColor(AppColors.textMuted)
             }
             Spacer()
-            Toggle("", isOn: $isOn)
+            Toggle(title, isOn: $isOn)   // hidden below; VoiceOver reads it
                 .labelsHidden()
                 .tint(AppColors.primaryBlue)
         }

@@ -22,6 +22,7 @@ LearningGoal = Literal[
     "read_financials", "value_a_business", "understand_charts",
     "understand_macro", "follow_smart_money",
 ]
+ClearableField = Literal["experience_level", "explanation_style", "answer_depth"]
 FollowSignal = Literal["whales", "congress", "insiders", "earnings"]
 
 # Matches user_investor_profile_service.MAX_ARRAY_LENGTH. Not a product limit — the UI
@@ -47,6 +48,10 @@ class UpdateInvestorProfileRequest(BaseModel):
     # personalization. The feature must not apply a profile captured before that
     # disclosure existed, so this is recorded rather than inferred.
     accepted_personalization_terms: Optional[bool] = None
+    # Single-choice answers the reader un-selected. An omitted (or null) scalar means "not
+    # mentioned", so a clear needs its own signal. Older apps never send it; an older server
+    # ignores it.
+    cleared_fields: Optional[List[ClearableField]] = Field(default=None, max_length=_MAX_ITEMS)
 
 
 class InvestorProfileResponse(BaseModel):

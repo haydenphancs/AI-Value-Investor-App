@@ -387,3 +387,41 @@ def test_a_successful_read_back_is_returned_as_stored():
     fresh = _stored(explanation_style="technical")
     store = _Store([_stored(), fresh])
     assert store.upsert_profile("u1", {"explanation_style": "technical"}) == fresh
+
+
+# ── the chosen length survives the asset personas and the merge prompt (2026-12-19) ──────────
+
+@pytest.mark.parametrize("asset", sorted(ChatService._ASSET_PERSONAS))
+@pytest.mark.parametrize("depth", ["standard", "deep"])
+def test_an_asset_persona_does_not_countermand_a_longer_answer(monkeypatch, asset, depth):
+    monkeypatch.setattr(FLAG, True)
+    lens = resolve_reader_lens(_profile(answer_depth=depth, topics=["energy"]), "pro")
+    instr = _svc()._build_system_instruction("NORMAL", "X", asset_type=asset, reader_lens=lens)
+    persona = ChatService._ASSET_PERSONAS[asset]
+    assert persona not in instr or "concise" not in persona
+    assert "keep it concise" not in instr
+    for stump in (" ;", " ,", ",.", ";.", ", ."):
+        assert stump not in instr.split("Topics they follow")[0][-1500:], "the cut left a stump"
+
+
+@pytest.mark.parametrize("asset", sorted(ChatService._ASSET_PERSONAS))
+def test_the_default_asset_prompt_is_unchanged(monkeypatch, asset):
+    monkeypatch.setattr(FLAG, True)
+    brief = resolve_reader_lens(_profile(topics=["energy"]), "pro")
+    for lens in (None, brief):
+        assert ChatService._ASSET_PERSONAS[asset] in _svc()._build_system_instruction(
+            "NORMAL", "X", asset_type=asset, reader_lens=lens)
+
+
+def test_the_merge_prompt_leaves_the_length_to_the_readers_choice():
+    """Source order of the three shapes: the deep-dive one first, then a chosen length, then the
+    house one, whose words must not move."""
+    import inspect
+
+    src = inspect.getsource(ChatService.stream_synthesis)
+    block = src[src.index("shape = ("):src.index("synth_prompt = (")]
+    assert (block.index("if is_deep_dive else") < block.index("at the length ")
+            < block.index('if prep.get("answer_depth") in self._STYLE_LENGTH else')
+            < block.index("the 2-3 points that matter most across the lenses. "))
+    assert '"answer_depth": getattr(reader_lens, "answer_depth", None)' in Path(
+        inspect.getfile(ChatService)).read_text()

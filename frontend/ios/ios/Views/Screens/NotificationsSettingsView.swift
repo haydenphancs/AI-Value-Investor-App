@@ -235,9 +235,8 @@ struct NotificationsSettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: .caydexSettingsHydrated)) { _ in
             viewModel.load()
         }
-        // Belt and braces behind the ViewModel's per-change push. Not free: `push()` PUTs the
-        // whole blob whenever the session is authenticated and hydrated (it is a no-op only
-        // for a guest), so this costs one request even on a screen the user only read.
+        // Belt and braces behind the ViewModel's per-change push. Sends nothing when no setting
+        // is unsent.
         .onDisappear { viewModel.pushNow() }
     }
 

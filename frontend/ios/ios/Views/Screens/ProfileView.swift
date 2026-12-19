@@ -107,6 +107,7 @@ struct ProfileView: View {
             .onAppear {
                 viewModel.appState = appState
                 viewModel.loadData()
+                prefetchPersonalizationConsent()
             }
         }
         // Account is a `.fullScreenCover`, and the root's error toast / toast overlays are drawn
@@ -156,6 +157,7 @@ struct ProfileView: View {
             if newStatus == .authenticated {
                 showSignIn = false
                 viewModel.loadData()
+                prefetchPersonalizationConsent()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .caydexSettingsHydrated)) { _ in
@@ -163,6 +165,13 @@ struct ProfileView: View {
             // in the picker (otherwise it shows the pre-sign-in selection).
             viewModel.syncAppearanceFromStore()
         }
+    }
+
+    /// Settings is one tap from here. Asking now means its Personalized Explanations switch is
+    /// already in its real position on the first frame, even the first time it is opened.
+    private func prefetchPersonalizationConsent() {
+        guard appState.auth.status == .authenticated else { return }
+        Task { await PersonalizationConsentStore.shared.prefetchIfUnknown() }
     }
 
     // MARK: - Section 1: User Identity & Tier

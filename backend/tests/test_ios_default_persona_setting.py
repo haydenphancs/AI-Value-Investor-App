@@ -276,12 +276,20 @@ def test_the_change_notification_is_actually_posted():
     `.onDisappear`'s `push()` only syncs to the server, it tells this device nothing.
     """
     settings = _read(_APP_SETTINGS)
-    assert "onChange(of: defaultPersona)" in settings, (
-        "AppSettingsView does not react to the Default Analyst picker changing"
+    binding = _balanced(settings, "private var defaultPersonaChoice: Binding<String> {")
+    setter = binding[binding.index("set: { newValue in"):]
+    assert "guard newValue != defaultPersona else { return }" in setter, (
+        "re-picking the current analyst counts as a change and clears the manual pick"
     )
-    assert "caydexDefaultPersonaChanged" in settings, (
+    assert "post(name: .caydexDefaultPersonaChanged" in setter, (
         "AppSettingsView never posts the change notification, so nothing observes it"
     )
+    # Only the user's own choice: `.onChange` also fires when a hydrate rewrites the key.
+    assert settings.count("caydexDefaultPersonaChanged") == 1
+    assert "onChange(of: defaultPersona)" not in settings, (
+        "a hydrate landing while Settings is open counts as the user's choice again"
+    )
+    assert "selection: defaultPersonaChoice" in settings
 
 
 def test_the_notification_name_is_declared():
@@ -382,6 +390,10 @@ def test_the_resolver_never_returns_a_persona_outside_the_pool(vm):
         "static func settingsDefault(in candidates: [AnalysisPersona]) -> AnalysisPersona {",
     )
     assert "let pool =" in body, "the resolver no longer pins a single pool"
+    assert body.index("$0.key == storedKey") < body.index("$0.key == aliasKey"), (
+        "an old short key ('lynch') outranks an exact match, or no longer resolves"
+    )
+    assert "forPersonaToken($0)?.key" in body
     assert "allCases.first { $0.key == storedKey }" not in body, (
         "the resolver can escape the candidate pool again and return an unserved persona"
     )
@@ -399,6 +411,13 @@ def test_identity_change_re_derives_the_analyst(vm):
     assert "applyDefaultPersona(force: true)" in body, (
         "the previous account's analyst survives a sign-out / account switch"
     )
+    # …except the same account reconnecting, which keeps what its user picked by hand.
+    assert "if personaPickOwnerId == nil || personaPickOwnerId != account {" in body, (
+        "a reconnect of the same account drops the hand-picked analyst, or an unowned pick survives"
+    )
+    pick = _balanced(vm, "func selectPersona(_ persona: AnalysisPersona) {")
+    assert ("personaPickOwnerId = AppActions.shared.currentAccountId "
+            "?? AppActions.shared.restoringAccountId") in pick
 
 
 def test_app_state_has_no_second_persona_copy():

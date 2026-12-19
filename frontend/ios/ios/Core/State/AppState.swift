@@ -255,11 +255,15 @@ final class AppState {
     /// the credits would update while the tier badge, paywall highlighting, and
     /// `canGenerateResearch` all still said Free.
     func refreshEntitlement() async {
+        let identity = identityGeneration
         do {
-            applyProfile(try await apiClient.request(
+            let profile = try await apiClient.request(
                 endpoint: .getCurrentUser, responseType: UserProfile.self
-            ))
+            )
+            guard isStillSignedIn(as: identity) else { return }
+            applyProfile(profile)
         } catch {
+            guard isStillSignedIn(as: identity) else { return }
             // Release-visible. A stale tier after a purchase is a paid-for entitlement the user
             // cannot see, and a DEBUG-only print made that undiagnosable in production.
             Analytics.shared.track(.backgroundSyncFailed, [
@@ -271,6 +275,13 @@ final class AppState {
             #endif
         }
         await refreshCredits()
+    }
+
+    /// Whether the session a request was sent for is still the one on this device. A sign-out
+    /// does not cancel a request already on the wire, and a late answer re-applied the ended
+    /// account's email and plan, and bound the cleared on-device snapshots to it again.
+    private func isStillSignedIn(as identity: Int) -> Bool {
+        identity == identityGeneration && auth.status != .unauthenticated
     }
 
     /// Configure services - called from App entry point
@@ -810,8 +821,11 @@ final class AppState {
     /// "Set a Password" or "Change Password", so it must be re-read the moment that flips or
     /// the row keeps offering a flow the server now refuses.
     func refreshProfile() async {
+        let identity = identityGeneration
         do {
-            applyProfile(try await fetchCurrentUserNoRetry())
+            let profile = try await fetchCurrentUserNoRetry()
+            guard isStillSignedIn(as: identity) else { return }
+            applyProfile(profile)
         } catch {
             #if DEBUG
             print("ℹ️ [AppState] profile refresh failed: \(AppError.from(error).message)")
@@ -1755,6 +1769,9 @@ final class AppState {
         // The last diversification scale the server answered with (UserDefaults, device-wide):
         // it chooses which kept score may paint before the live one, so it ends with the session.
         TrackingScoringScale.clearForEndedSession()
+        // The last "Personalized Explanations" answer (UserDefaults, device-wide): the next
+        // account must not open Settings on this one's consent.
+        PersonalizationConsentStore.shared.clearForEndedSession()
         // The stock detail snapshots: per ticker, the ended account's last overview,
         // Financials, plan-shaped Holders and Analysis. Same rule: unbind and delete.
         TickerDetailSnapshotStore.shared.clearForEndedSession()

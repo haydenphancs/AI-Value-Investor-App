@@ -3,7 +3,7 @@
 //  ios
 //
 //  Full-screen cover shown while the app is locked (App Lock setting on). Auto-prompts
-//  for biometrics/passcode on appear; a manual "Unlock" button re-prompts if dismissed.
+//  for biometrics/passcode once per lock, when the app is in front; a manual "Unlock" button re-prompts if dismissed.
 //
 
 import SwiftUI
@@ -49,11 +49,21 @@ struct AppLockView: View {
             }
             .padding(AppSpacing.xl)
         }
-        .task {
-            // Under the update screen there is nothing to unlock; the button still works later.
-            guard !AppUpdateGate.shared.isCovering else { return }
-            await authenticate()
+        .task { await promptIfOwed() }
+        // The lock goes up while the app is in the BACKGROUND, where iOS shows no prompt, and
+        // this view is then already on screen when the user comes back.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            Task { await promptIfOwed() }
         }
+    }
+
+    private func promptIfOwed() async {
+        // Under the update screen there is nothing to unlock; the button still works later.
+        guard UIApplication.shared.applicationState != .background,
+              !AppUpdateGate.shared.isCovering,
+              !isAuthenticating,
+              appLock.takePendingPrompt() else { return }
+        await authenticate()
     }
 
     private func unlock() { Task { await authenticate() } }

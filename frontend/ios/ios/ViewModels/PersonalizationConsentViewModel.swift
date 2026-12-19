@@ -22,7 +22,12 @@ import Foundation
 @MainActor
 final class PersonalizationConsentViewModel: ObservableObject {
 
-    /// Whether the reader has consented (mirrors the server's `consented_at`).
+    /// What the row can show. The switch is drawn only for `.known`: an unknown consent must
+    /// look like neither On nor Off.
+    enum Phase: Equatable { case checking, known, failed }
+
+    /// Whether the reader has consented (mirrors the server's `consented_at`). Starts at the
+    /// last answer the server gave this device, so the switch is right on the first frame.
     @Published private(set) var isOn = false
     /// Whether Cay AI is ACTUALLY using it — consent AND an entitled tier AND a
     /// non-empty profile. Shown so a Free user is told the truth rather than being
@@ -39,6 +44,15 @@ final class PersonalizationConsentViewModel: ObservableObject {
     /// nothing to apply, and the copy must say so rather than accusing them of silence.
     @Published private(set) var wouldPersonalize = false
 
+    /// The position the reader just chose, while the server is being told. The switch stays
+    /// where their finger left it; `isOn` still changes only on the server's answer.
+    @Published private(set) var pendingValue: Bool?
+    /// Moves when `isOn` changes for any reason but the reader's tap. The row rebuilds its
+    /// switch on it, so the new position is simply drawn: no slide nobody asked for.
+    @Published private(set) var switchIdentity = 0
+    /// False until some answer, stored or live, has been seen.
+    @Published private(set) var isKnown = false
+
     @Published private(set) var isLoading = false
     @Published private(set) var isSaving = false
     @Published var errorMessage: String?
@@ -48,22 +62,42 @@ final class PersonalizationConsentViewModel: ObservableObject {
     @Published private(set) var hasLoadFailed = false
 
     private let apiClient: APIClient
+    private let store: PersonalizationConsentStore
+    private var storeObserver: AnyCancellable?
+    /// Only the newest load may settle `isLoading` / `hasLoadFailed`.
+    private var loadSeq = 0
 
-    init(apiClient: APIClient = .shared) {
+    init(apiClient: APIClient = .shared, store: PersonalizationConsentStore? = nil) {
+        let store = store ?? .shared
         self.apiClient = apiClient
+        self.store = store
+        // `$snapshot` replays its current value here, synchronously: the first frame has it.
+        storeObserver = store.$snapshot.sink { [weak self] in self?.adopt($0) }
     }
 
+    var phase: Phase {
+        if isLoading && (hasLoadFailed || !isKnown) { return .checking }
+        if hasLoadFailed { return .failed }
+        return isKnown ? .known : .checking
+    }
+
+    /// What the switch shows.
+    var switchValue: Bool { pendingValue ?? isOn }
+
     func load() async {
+        loadSeq += 1
+        let seq = loadSeq
         isLoading = true
-        defer { isLoading = false }
+        defer { if seq == loadSeq { isLoading = false } }
         do {
-            let dto = try await apiClient.request(
-                endpoint: .getMyInvestorProfile,
-                responseType: InvestorProfileDTO.self
-            )
-            apply(dto)
-            hasLoadFailed = false
+            try await read()
+            guard seq == loadSeq else { return }
+            // Overtaken by a write that then failed, with nothing stored: still unknown.
+            hasLoadFailed = !isKnown
+            errorMessage = nil
         } catch {
+            // The screen went away mid-request; it asks again when it returns.
+            guard !Task.isCancelled, seq == loadSeq else { return }
             // Read-only failure: leave the toggle in its last known state rather than
             // flipping it to a value the server never confirmed. Reported, not swallowed.
             hasLoadFailed = true
@@ -75,13 +109,33 @@ final class PersonalizationConsentViewModel: ObservableObject {
         }
     }
 
-    /// Grant or revoke. Not optimistic on purpose: this is a consent record, so the UI
+    /// The switch's setter. Records the choice in the same turn as the tap: through a `Task`
+    /// alone the getter would still answer the old value, and the switch would jump back
+    /// before the request even left.
+    func requestConsent(_ granted: Bool) {
+        guard !isSaving else { return }
+        isSaving = true
+        pendingValue = granted
+        Task { await send(granted) }
+    }
+
+    /// Grant or revoke. Not optimistic on purpose: this is a consent record, so `isOn`
     /// must show what the SERVER stored, never what we hoped it stored. A failed grant
     /// that looked successful would be the worst possible bug in this particular switch.
     func setConsent(_ granted: Bool) async {
         guard !isSaving else { return }
         isSaving = true
-        defer { isSaving = false }
+        pendingValue = granted
+        await send(granted)
+    }
+
+    private func send(_ granted: Bool) async {
+        errorMessage = nil
+        defer {
+            pendingValue = nil
+            isSaving = false
+        }
+        let token = store.beginWrite()
         do {
             let dto = try await apiClient.request(
                 endpoint: .updateMyInvestorProfile(
@@ -89,44 +143,68 @@ final class PersonalizationConsentViewModel: ObservableObject {
                 ),
                 responseType: InvestorProfileDTO.self
             )
-            apply(dto)
-            // Two literal call sites, not a ternary or a `let`: the analytics guard
-            // greps for `Analytics.shared.track(.someCase`, so an event name reached
-            // through a variable is invisible to it and the metric silently reads
-            // "nobody does this" instead of "not instrumented".
-            if granted {
-                Analytics.shared.track(.personalizationConsentGranted)
-            } else {
-                Analytics.shared.track(.personalizationConsentWithdrawn)
-            }
+            store.recordWrite(dto, token: token)
+            settleKnown()
         } catch {
-            errorMessage = AppError.from(error).message
-            Analytics.shared.track(.backgroundSyncFailed, [
-                "op": .string("personalization_consent_save"),
-                "code": .string(AppError.from(error).analyticsCode),
-            ])
-            // A user-initiated mutation that fails must SAY SO. `errorMessage` was set here
-            // and rendered nowhere, so a failed grant looked exactly like a UI glitch: the
-            // switch animated on, snapped back, and nothing was shown. auth.md §6 bans that
-            // pattern precisely because ~20 revert-and-say-nothing sites survived on it —
-            // and this one is a consent record, where "did that save?" is the whole question.
-            // Worse in reverse: a failed REVOKE leaves the user believing they withdrew
-            // consent while the server keeps personalizing.
-            AppActions.shared.reportMutationFailure(
-                error,
-                action: granted ? "turn on personalized explanations"
-                                : "turn off personalized explanations"
-            )
+            // A lost answer is not a refusal: the server may have stored it. Ask what it holds
+            // before saying anything, or a withdrawal that worked is reported as a failure.
+            let confirmed = (try? await read()) != nil
+            if confirmed { settleKnown() }
+            guard confirmed, isOn == granted else {
+                if !confirmed { hasLoadFailed = true }
+                errorMessage = AppError.from(error).message
+                Analytics.shared.track(.backgroundSyncFailed, [
+                    "op": .string("personalization_consent_save"),
+                    "code": .string(AppError.from(error).analyticsCode),
+                ])
+                // A user-initiated mutation that fails must SAY SO (auth.md §6). Worst in
+                // reverse: a failed REVOKE leaves the user believing they withdrew consent
+                // while the server keeps personalizing.
+                AppActions.shared.reportMutationFailure(
+                    error,
+                    action: granted ? "turn on personalized explanations"
+                                    : "turn off personalized explanations"
+                )
+                return
+            }
+        }
+        // Two literal call sites, not a ternary or a `let`: the analytics guard
+        // greps for `Analytics.shared.track(.someCase`, so an event name reached
+        // through a variable is invisible to it and the metric silently reads
+        // "nobody does this" instead of "not instrumented".
+        if granted {
+            Analytics.shared.track(.personalizationConsentGranted)
+        } else {
+            Analytics.shared.track(.personalizationConsentWithdrawn)
         }
     }
 
-    private func apply(_ dto: InvestorProfileDTO) {
-        isOn = dto.consentedAt != nil
-        isApplied = dto.applied
-        requiredTier = dto.requiredTier
-        hasPreferences = !dto.isEmpty
-        wouldPersonalize = dto.wouldPersonalize
-        hasLoadFailed = false
+    private func read() async throws {
+        let token = store.readToken()
+        let dto = try await apiClient.request(
+            endpoint: .getMyInvestorProfile,
+            responseType: InvestorProfileDTO.self
+        )
+        store.recordRead(dto, token: token)
+    }
+
+    /// A write (or its check) was answered: any load still in flight is older than it.
+    private func settleKnown() {
+        loadSeq += 1
+        isLoading = false
+        hasLoadFailed = !isKnown
+    }
+
+    private func adopt(_ snapshot: PersonalizationConsentStore.Snapshot?) {
+        let next = snapshot?.isOn ?? false
+        // Not the reader's own tap (or it is being undone): draw it in place, do not slide it.
+        if next != isOn, pendingValue != next { switchIdentity += 1 }
+        isOn = next
+        isApplied = snapshot?.isApplied ?? false
+        requiredTier = snapshot?.requiredTier
+        hasPreferences = snapshot?.hasPreferences ?? false
+        wouldPersonalize = snapshot?.wouldPersonalize ?? false
+        isKnown = snapshot != nil
     }
 
     /// Copy for the row's subtitle — honest about which of the four conditions is the
@@ -144,7 +222,9 @@ final class PersonalizationConsentViewModel: ObservableObject {
         // the server's `consented_at` was set and Cay AI was personalizing on the very next
         // turn. The type doc above says callers gating on `hasLoadFailed` must not guess;
         // this is the screen the user acts on, so it must not guess either.
+        if phase == .checking { return "Checking…" }
         if hasLoadFailed { return "Couldn't check — tap to retry" }
+        if pendingValue != nil { return "Saving…" }
         if !isOn { return "Off — answers are the same for everyone" }
         // "Stated nothing" and "stated things that change nothing" are DIFFERENT, and the
         // old copy answered both with the first. A reader who chose "Still learning" +

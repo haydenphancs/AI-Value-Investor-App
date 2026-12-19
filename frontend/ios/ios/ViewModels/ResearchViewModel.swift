@@ -28,6 +28,8 @@ class ResearchViewModel: ObservableObject {
     /// True once the user has tapped an analyst during THIS visit to the Research tab.
     /// Reset by `researchTabDidActivate()`, so a manual pick wins until they leave and return.
     private var personaManuallyChosen = false
+    /// The account that made that pick, so reconnecting the SAME account keeps it.
+    private var personaPickOwnerId: String?
     @Published var features: [AnalysisFeature] = AnalysisFeature.allFeatures
     /// Optional on purpose: nil = "not loaded yet / couldn't load". It used to
     /// default to a hardcoded 47-credit mock and STAY there when the fetch failed,
@@ -524,8 +526,14 @@ class ResearchViewModel: ObservableObject {
         // either. `SettingsSyncManager.clearLocalForEndedSession()` removes the stored key on
         // sign-out and the next account's `hydrate()` writes its own, so re-deriving here is
         // what keeps this ViewModel from rendering the previous user's choice. `force` because
-        // their manual pick is exactly what must not carry over.
-        applyDefaultPersona(force: true)
+        // their manual pick is exactly what must not carry over. The same account healing from a
+        // bad connection is not that: its pick stays, or the next Generate is charged for an
+        // analyst nobody chose.
+        if personaPickOwnerId == nil || personaPickOwnerId != account {
+            applyDefaultPersona(force: true)
+        } else {
+            applyDefaultPersona()
+        }
         // The persona filter tags, by the same re-derive: `discardDataForEndedSession()` removes
         // the stored tags when a session ends, so re-reading the store drops the ended account's
         // tags from this long-lived ViewModel too. A RE-READ, never `= []`: a transient-restore
@@ -1018,6 +1026,7 @@ class ResearchViewModel: ObservableObject {
     func selectPersona(_ persona: AnalysisPersona) {
         selectedPersona = persona
         personaManuallyChosen = true
+        personaPickOwnerId = AppActions.shared.currentAccountId ?? AppActions.shared.restoringAccountId
     }
 
     /// Re-read Settings → "Default Analyst" and adopt it.

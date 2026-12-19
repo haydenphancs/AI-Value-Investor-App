@@ -17,7 +17,8 @@
 //
 //  Edits are PARTIAL by design. `UpdateInvestorProfileBody` omits nil fields and the
 //  backend's `sanitize_updates` writes only the columns present, so saving this screen
-//  cannot clear a field it does not show.
+//  cannot clear a field it does not show. A single-choice answer the reader un-selected HERE
+//  is sent by name in `clearedFields`.
 //
 
 import Combine
@@ -38,39 +39,41 @@ final class InvestorPreferencesViewModel: ObservableObject {
     /// the empty in-memory state over a stored profile would clear it.
     @Published private(set) var isLoaded = false
     @Published private(set) var hasLoadFailed = false
-    @Published var errorMessage: String?
-    /// Set after a successful save so the view can confirm. Cleared on the next edit.
-    @Published var didSave = false
-
     private let apiClient: APIClient
-    /// Guards against a late `load()` overwriting a newer confirmed save — the same
-    /// generation-token pattern `ChatViewModel.seedGeneration` uses.
-    private var stateGeneration: UInt64 = 0
+    /// Every answer also refreshes the consent row in Settings, which shows the same profile.
+    private let consentStore: PersonalizationConsentStore
+    /// The single-choice answers the server holds, by wire name. One of these that is empty on
+    /// screen at Save time was un-selected by the reader.
+    private var answeredScalars: Set<String> = []
 
-    init(apiClient: APIClient = .shared) {
+    init(apiClient: APIClient = .shared, consentStore: PersonalizationConsentStore? = nil) {
         self.apiClient = apiClient
+        self.consentStore = consentStore ?? .shared
     }
 
     var canSave: Bool { isLoaded && !isSaving }
 
+    /// Fill the form once. Never again after that: `.task` re-runs when the screen re-appears,
+    /// and a second answer would replace the choices the reader has made but not saved.
     func load() async {
+        guard !isLoaded, !isLoading else { return }
         isLoading = true
-        let generation = stateGeneration
+        hasLoadFailed = false
         defer { isLoading = false }
+        let token = consentStore.readToken()
         do {
             let dto = try await apiClient.request(
                 endpoint: .getMyInvestorProfile,
                 responseType: InvestorProfileDTO.self
             )
-            // A save that landed while this read was in flight is NEWER. Applying the read
-            // would silently roll the reader's edit back to the pre-save server state.
-            guard generation == stateGeneration else { return }
+            consentStore.recordRead(dto, token: token)
             apply(dto)
-            hasLoadFailed = false
             isLoaded = true
         } catch {
+            guard !Task.isCancelled else { return }
+            // The screen draws its own "Couldn't load" state; an alert titled "Couldn't save"
+            // used to open on top of it.
             hasLoadFailed = true
-            errorMessage = AppError.from(error).message
             Analytics.shared.track(.backgroundSyncFailed, [
                 "op": .string("investor_preferences_load"),
                 "code": .string(AppError.from(error).analyticsCode),
@@ -78,11 +81,12 @@ final class InvestorPreferencesViewModel: ObservableObject {
         }
     }
 
-    func save() async {
-        guard canSave else { return }
+    /// True when the server stored the answers. On false the failure has been reported.
+    func save() async -> Bool {
+        guard canSave else { return false }
         isSaving = true
-        stateGeneration &+= 1
         defer { isSaving = false }
+        let token = consentStore.beginWrite()
         do {
             let dto = try await apiClient.request(
                 endpoint: .updateMyInvestorProfile(body: UpdateInvestorProfileBody(
@@ -90,19 +94,30 @@ final class InvestorPreferencesViewModel: ObservableObject {
                     explanationStyle: explanationStyle,
                     answerDepth: answerDepth,
                     topics: Array(topics),
-                    learningGoals: Array(learningGoals)
+                    learningGoals: Array(learningGoals),
+                    clearedFields: clearedFields
                 )),
                 responseType: InvestorProfileDTO.self
             )
+            consentStore.recordWrite(dto, token: token)
             apply(dto)
-            didSave = true
+            return true
         } catch {
-            errorMessage = AppError.from(error).message
             // A user-initiated mutation that fails must SAY SO (auth.md §6). These are the
             // reader's own answers; losing them silently is the failure this whole screen
-            // exists to prevent.
+            // exists to prevent. The form keeps them, and the screen stays open.
             AppActions.shared.reportMutationFailure(error, action: "save your learning preferences")
+            return false
         }
+    }
+
+    private var clearedFields: [String]? {
+        var cleared: [String] = []
+        if experienceLevel == nil { cleared.append("experience_level") }
+        if explanationStyle == nil { cleared.append("explanation_style") }
+        if answerDepth == nil { cleared.append("answer_depth") }
+        cleared = cleared.filter { answeredScalars.contains($0) }
+        return cleared.isEmpty ? nil : cleared
     }
 
     private func apply(_ dto: InvestorProfileDTO) {
@@ -111,6 +126,7 @@ final class InvestorPreferencesViewModel: ObservableObject {
         // which is exactly the confusion `answered_fields` was added to resolve — so
         // showing it as chosen would put words in their mouth.
         let answered = Set(dto.answeredFields)
+        answeredScalars = answered
         experienceLevel = answered.contains("experience_level") ? dto.experienceLevel : nil
         explanationStyle = answered.contains("explanation_style") ? dto.explanationStyle : nil
         answerDepth = answered.contains("answer_depth") ? dto.answerDepth : nil

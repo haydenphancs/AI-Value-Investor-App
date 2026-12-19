@@ -179,8 +179,11 @@ def would_personalize(profile: Any) -> bool:
 def is_empty_profile(profile: Any) -> bool:
     """True when the user has stated nothing.
 
-    'Nothing' means: no field was ever submitted (`answered_fields`) AND every array is
-    empty. It deliberately does NOT ask whether the stored values differ from the column
+    'Nothing' means: no SCALAR was ever submitted (`answered_fields`) AND every array is
+    empty. Presence counts only for a scalar, whose chosen default is invisible in the value
+    column. An array has no such ambiguity: the Settings editor always sends `topics: []`, so
+    counting its presence told a reader who saved a blank form that "your answers match our
+    defaults" (2026-12-19). It deliberately does NOT ask whether the stored values differ from the column
     defaults — that is `would_personalize`, and answering it here is what made a reader
     who chose "Still learning" + "A bit of both" read back as having said nothing at all.
 
@@ -196,7 +199,7 @@ def is_empty_profile(profile: Any) -> bool:
         return True
     answered = profile.get("answered_fields")
     if isinstance(answered, (list, tuple)) and any(
-        f in ANSWERABLE_FIELDS for f in answered if isinstance(f, str)
+        f in SCALAR_FIELDS for f in answered if isinstance(f, str)
     ):
         return False
 
@@ -314,6 +317,7 @@ class UserInvestorProfileService:
 
     def upsert_profile(
         self, user_id: str, raw: Dict[str, Any], *, consent: Optional[bool] = None,
+        cleared: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Write the profile and return the sanitized result.
 
@@ -326,9 +330,20 @@ class UserInvestorProfileService:
         # so omitting a field leaves the stored value alone on update and takes the
         # column DEFAULT on insert — which is what the API documents.
         payload = sanitize_updates(raw)
+        # An answered scalar the reader UN-answered. It cannot travel as a value: `None` already
+        # means "not mentioned", so without this the tap-to-clear in the Settings editor was
+        # silently ignored and the old answer came back. The column goes back to its default and
+        # the field leaves `answered_fields` below. A field both submitted and cleared keeps the
+        # submitted value.
+        clears = [
+            f for f in SCALAR_FIELDS if f in set(cleared or []) and f not in payload
+        ]
+        for field in clears:
+            payload[field] = DEFAULTS[field]
         payload["user_id"] = user_id
 
-        # UNION, never replace. A later partial write must not un-answer an earlier one:
+        # UNION, never replace (an explicit clear is the one subtraction). A later partial write
+        # must not un-answer an earlier one:
         # editing only `topics` in the Settings editor would otherwise erase the fact that
         # `experience_level` was answered during onboarding, and the reader would be told
         # again that they have stated nothing. Read-then-write rather than an RPC, matching
@@ -347,7 +362,15 @@ class UserInvestorProfileService:
             # On a failed read the union degrades to just this payload's fields — a later
             # edit re-adds the rest.
             existing = (before or {}).get("answered_fields") or []
-            payload["answered_fields"] = sorted(set(existing) | set(submitted))
+            payload["answered_fields"] = sorted(
+                (set(existing) | set(submitted)) - set(clears)
+            )
+        elif clears and before is not None:
+            # Clear-only write. With an unreadable prior row the column is left alone: writing a
+            # list built from nothing would un-answer every other field.
+            payload["answered_fields"] = sorted(
+                set(before.get("answered_fields") or []) - set(clears)
+            )
         # Matches every other service in the repo (iap_service, price_alert_service,
         # updates_insight_sweeper). PostgREST posts this as JSON, so Postgres casts the
         # STRING to timestamptz — the literal "now()" happens to parse too (verified on

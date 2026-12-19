@@ -93,7 +93,7 @@ def subscription_message(restore_result) -> str:
 
 @pytest.fixture
 def sweep_count(service) -> str:
-    return _braced_block(service, "mutating func count(_ purchase: PurchaseApplied) {")
+    return _braced_block(service, "mutating func count(_ purchase: PurchaseApplied, id: UInt64) {")
 
 
 def test_the_window_is_really_the_subscription_section(subscription_section):
@@ -197,12 +197,13 @@ def test_nothing_to_restore_requires_both_sweeps_to_be_empty(subscription_messag
     assert "No previous purchases found" in subscription_message, (
         "the empty-case copy is gone; if it was renamed, update this guard"
     )
-    assert re.search(r"var seen: Int \{ drained\.seen \+ restored\.seen \}", restore_result), (
+    assert re.search(r"var seen: Int \{ drained\.seenIDs\.union\(restored\.seenIDs\)\.count \}",
+                     restore_result), (
         "RestoreResult.seen is not derived from BOTH sweeps, so a consumable-only history "
         "still renders as 'nothing to restore'"
     )
-    assert re.search(r"var applied: Int \{ drained\.applied \+ restored\.applied \}",
-                     restore_result)
+    assert re.search(r"drained\.appliedIDs\.union\(restored\.appliedIDs\)", restore_result), (
+        "RestoreResult.applied is not the union of BOTH sweeps")
     empty = subscription_message.index("No previous purchases found")
     for guard in ("if applied > 0 {", "if seen > 0 {"):
         assert guard in subscription_message[:empty], (

@@ -128,10 +128,15 @@ def test_delete_forever_opens_the_confirm_step_not_the_deletion():
 
 def test_the_confirm_sheet_hands_its_proof_to_the_deletion():
     code = _code(_SETTINGS)
-    sheet = code[code.index(".sheet(isPresented: $showConfirmIdentity)"):]
+    sheet = code[code.index(".sheet(isPresented: $showConfirmIdentity"):]
     sheet = sheet[: sheet.index(".alert(")]
-    assert re.search(r"onConfirmed:\s*\{\s*proof\s+in\s+deleteAccount\(reauthToken:\s*proof\)\s*\}", sheet), (
+    assert re.search(r"onConfirmed:\s*\{\s*proof\s+in\s+confirmedProof\s*=\s*proof\s*\}", sheet), (
         "the confirm sheet no longer hands its proof to deleteAccount(reauthToken:)")
+    # Started from onDismiss, and only with a proof: Cancel closes the same sheet.
+    assert re.search(
+        r"onDismiss:\s*\{\s*guard let proof = confirmedProof else \{ return \}\s*"
+        r"confirmedProof = nil\s*deleteAccount\(reauthToken:\s*proof\)\s*\}", sheet), (
+        "closing the confirm sheet no longer hands its proof on, or deletes without one")
     assert re.search(r"\.environment\(\\\.appState,\s*appState\)", sheet), (
         "the confirm sheet lost its `\\.appState` re-injection (ios-swiftui.md: a sheet does not "
         "inherit it and silently gets a throwaway AppState)")
@@ -228,8 +233,11 @@ _MUTATIONS = [
      (("endpoint: .deleteAccount(reauthToken: reauthToken)", "endpoint: .deleteAccount(reauthToken: nil)"),),
      test_the_deletion_sends_the_proof, "no longer sends the re-authentication proof"),
     ("sheet-ignores-proof", _SETTINGS,
-     (("onConfirmed: { proof in deleteAccount(reauthToken: proof) }", "onConfirmed: { _ in }"),),
+     (("onConfirmed: { proof in confirmedProof = proof }", "onConfirmed: { _ in }"),),
      test_the_confirm_sheet_hands_its_proof_to_the_deletion, "no longer hands its proof"),
+    ("cancel-deletes", _SETTINGS,
+     (("guard let proof = confirmedProof else { return }", 'let proof = confirmedProof ?? ""'),),
+     test_the_confirm_sheet_hands_its_proof_to_the_deletion, "or deletes without one"),
     ("header-not-sent", _CLIENT,
      (('request.setValue(proof, forHTTPHeaderField: "X-Caydex-Reauth")', "_ = proof"),),
      test_the_client_sends_the_proof_header, "no longer sends the deletion proof"),

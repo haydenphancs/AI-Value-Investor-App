@@ -252,8 +252,9 @@ final class BuyCreditsViewModel: ObservableObject {
         let result = await store.syncAndRestore()
         let packs = result.drained
         let subs = result.restored
-        let seen = packs.seen + subs.seen
-        let applied = packs.applied + subs.applied
+        // Over both sweeps by transaction, so one purchase found twice is one purchase.
+        let seen = result.seen
+        let applied = result.applied
 
         if applied > 0 {
             let credits = packs.creditsGranted + subs.creditsGranted
@@ -268,7 +269,7 @@ final class BuyCreditsViewModel: ObservableObject {
             // every submission failed, and the message said "Nothing to restore" — telling a
             // user with an active subscription or an unapplied pack that they never bought
             // anything, and giving them no reason to contact support.
-            let err = AppError.from(packs.lastError ?? subs.lastError ?? StoreKitService.unexplainedSweepFailure)
+            let err = AppError.from(result.lastError ?? StoreKitService.unexplainedSweepFailure)
             restoreMessage = "We found \(seen) purchase\(seen == 1 ? "" : "s") but couldn't "
                 + "apply \(seen == 1 ? "it" : "them"): \(err.message)"
         } else if let syncError = result.syncError {
@@ -276,6 +277,8 @@ final class BuyCreditsViewModel: ObservableObject {
             // would be a guess, so say what actually happened.
             restoreMessage = "Couldn't check the App Store for your purchases: "
                 + AppError.from(syncError).message
+        } else if result.syncCancelled {
+            restoreMessage = StoreKitService.RestoreResult.cancelledMessage
         } else {
             restoreMessage = "Nothing to restore — this Apple Account has no unapplied purchases."
         }

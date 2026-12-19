@@ -268,7 +268,10 @@ struct AnalysisPersona: Identifiable, Hashable {
         // not on screen. That is worse than the arbitrary `mapped[0]` it replaced.
         let pool = candidates.isEmpty ? allCases : candidates
         let storedKey = UserDefaults.standard.string(forKey: defaultPersonaStorageKey)
+        // Builds before 2026-07-28 stored a short name ("lynch"); it still means that analyst.
+        let aliasKey = storedKey.flatMap { forPersonaToken($0)?.key }
         return pool.first { $0.key == storedKey }
+            ?? pool.first { $0.key == aliasKey }
             ?? pool.first { $0.key == warrenBuffett.key }
             ?? pool.first
             ?? warrenBuffett

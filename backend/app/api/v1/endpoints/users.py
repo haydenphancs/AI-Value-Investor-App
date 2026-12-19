@@ -430,6 +430,11 @@ def _profile_response(profile: dict, user: dict) -> InvestorProfileResponse:
     )
 
 
+#: The profile is never queued or synced by the app, so the shared SETTINGS_UNAVAILABLE copy
+#: ("They'll sync automatically") is false for it.
+_PROFILE_LOAD_FAILED = "We couldn't load your learning preferences right now. Please try again."
+
+
 @router.get("/me/investor-profile", response_model=InvestorProfileResponse)
 async def get_my_investor_profile(
     user: dict = Depends(get_profile_identity),
@@ -449,7 +454,11 @@ async def get_my_investor_profile(
             get_user_investor_profile_service().get_profile, user["id"],
         )
     except ProfileUnreadable as e:
-        return make_error_response(ErrorCode.SETTINGS_UNAVAILABLE, message=str(e))
+        return make_error_response(
+            ErrorCode.SETTINGS_UNAVAILABLE,
+            message=str(e),
+            user_message=_PROFILE_LOAD_FAILED,
+        )
     return _profile_response(profile, user)
 
 
@@ -476,6 +485,8 @@ async def update_my_investor_profile(
     # "field omitted" as "revoke", so every ordinary preference edit would silently
     # withdraw consent.
     consent = payload.pop("accepted_personalization_terms", None)
+    # Answers the reader un-selected: not a column, so it never travels as a value.
+    cleared = payload.pop("cleared_fields", None) or []
 
     # A body that says nothing writes nothing. `upsert_profile({})` used to INSERT a row
     # carrying only `user_id` + `updated_at`, which takes every column default — a phantom
@@ -487,19 +498,29 @@ async def update_my_investor_profile(
     #
     # A consent-only write is NOT empty and deliberately still creates the row: the consent
     # timestamp is the thing being recorded, and a reader may grant before stating anything.
-    if not payload and consent is None:
-        return _profile_response(
-            await asyncio.to_thread(get_user_investor_profile_service().get_profile, user["id"]),
-            user,
-        )
-
+    says_nothing = not payload and consent is None and not cleared
     try:
-        profile = await asyncio.to_thread(
-            get_user_investor_profile_service().upsert_profile,
-            user["id"], payload, consent=consent,
-        )
+        if says_nothing:
+            profile = await asyncio.to_thread(
+                get_user_investor_profile_service().get_profile, user["id"],
+            )
+        else:
+            profile = await asyncio.to_thread(
+                get_user_investor_profile_service().upsert_profile,
+                user["id"], payload, consent=consent, cleared=cleared,
+            )
     except ProfileUnreadable as e:
-        return make_error_response(ErrorCode.SETTINGS_UNAVAILABLE, message=str(e))
+        # Not SETTINGS_UNAVAILABLE's own copy ("couldn't load … they'll sync automatically"):
+        # nothing retries this write, and a reader who just WITHDREW consent must not be told
+        # it will land by itself.
+        return make_error_response(
+            ErrorCode.SETTINGS_UNAVAILABLE,
+            message=str(e),
+            user_message=(
+                _PROFILE_LOAD_FAILED if says_nothing
+                else "Your change wasn't saved. Please try again in a moment."
+            ),
+        )
     return _profile_response(profile, user)
 
 

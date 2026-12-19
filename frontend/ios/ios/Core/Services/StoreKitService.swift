@@ -304,16 +304,17 @@ final class StoreKitService: ObservableObject {
         // `currentEntitlements` is the source for restore: it holds only ACTIVE
         // entitlements, unlike `Transaction.all` which includes expired history.
         for await entitlement in Transaction.currentEntitlements {
-            result.seen += 1
+            let id = entitlement.unsafePayloadValue.id   // for counting only, never trusted
+            result.see(id)
             // `catch`, not `try?`. Swallowing here is what made "Restore Purchases" answer
             // "No previous purchases found for this Apple Account" to a user whose
             // entitlements Apple DID return but whose every submission failed — telling
             // someone with an active subscription that they never bought anything.
             do {
                 let applied = try await handle(verificationResult: entitlement, origin: "restore")
-                result.count(applied)
+                result.count(applied, id: id)
             } catch {
-                result.record(error, op: "iap_restore")
+                result.record(error, id: id, op: "iap_restore")
             }
         }
         return result
@@ -329,17 +330,27 @@ final class StoreKitService: ObservableObject {
         /// Account prompt. Shown ONLY when both sweeps came back empty: a sweep that found
         /// something is the real answer, and a sync hiccup next to it is noise.
         var syncError: Error?
+        /// The user dismissed the Apple Account prompt, so the App Store was never asked. With
+        /// nothing found on this device either, "no purchases" would be a claim nobody checked.
+        var syncCancelled = false
 
-        var seen: Int { drained.seen + restored.seen }
-        var applied: Int { drained.applied + restored.applied }
+        // By transaction, not by attempt: a renewal that was never recorded is in BOTH sweeps,
+        // so adding the two counts said "2 purchases" for one, and reported as failed a purchase
+        // the second sweep had just applied.
+        var seen: Int { drained.seenIDs.union(restored.seenIDs).count }
+        var applied: Int { appliedIDs.count }
+        private var appliedIDs: Set<UInt64> { drained.appliedIDs.union(restored.appliedIDs) }
         var creditsGranted: Int { drained.creditsGranted + restored.creditsGranted }
         var subscriptionsRestored: Int { drained.subscriptionsRestored + restored.subscriptionsRestored }
         var packReplays: Int { drained.packReplays + restored.packReplays }
         /// Transactions Apple handed us that the backend did not accept, across both sweeps.
-        var failed: Int { drained.failed + restored.failed }
+        var failed: Int { seen - applied }
         /// The most useful failure to show: the subscription sweep's first, matching the order
-        /// the restore copy has always used.
-        var lastError: Error? { restored.lastError ?? drained.lastError }
+        /// the restore copy has always used. Never one a later attempt put right.
+        var lastError: Error? {
+            let done = appliedIDs
+            return restored.lastError(excluding: done) ?? drained.lastError(excluding: done)
+        }
 
         /// " One purchase couldn't be applied yet: …" when ANY transaction failed while
         /// another succeeded, else "". A partial failure used to vanish whenever anything else
@@ -386,8 +397,12 @@ final class StoreKitService: ObservableObject {
                 return "Couldn't check the App Store for your purchases: "
                     + AppError.from(syncError).message
             }
+            if syncCancelled { return Self.cancelledMessage }
             return "No previous purchases found for this Apple Account."
         }
+
+        static let cancelledMessage =
+            "Restore was cancelled, so we couldn't check the App Store for your purchases."
     }
 
     /// The fallback error for a sweep that counted a failure but kept no error — which
@@ -408,12 +423,14 @@ final class StoreKitService: ObservableObject {
     /// `drainUnfinishedTransactions()` directly.
     func syncAndRestore() async -> RestoreResult {
         var syncError: Error?
+        var syncCancelled = false
         do {
             try await AppStore.sync()
         } catch StoreKit.StoreKitError.userCancelled {
             // The app module declares its own `StoreKitError`, so Apple's needs its module name.
             // The user dismissed the Apple Account prompt. Not a failure: the sweeps below still
             // read whatever this device already holds.
+            syncCancelled = true
             Self.log.info("AppStore.sync cancelled by the user; sweeping local transactions")
         } catch {
             // The error CASE is the diagnostic (networkError, systemError, notEntitled, …).
@@ -435,7 +452,8 @@ final class StoreKitService: ObservableObject {
         // means the entitlement sweep reads it as already recorded.
         let drained = await drainUnfinishedTransactions()
         let restored = await restorePurchases()
-        return RestoreResult(drained: drained, restored: restored, syncError: syncError)
+        return RestoreResult(drained: drained, restored: restored,
+                             syncError: syncError, syncCancelled: syncCancelled)
     }
 
     private static let log = Logger(subsystem: "com.phan.caydex", category: "storekit")
@@ -592,13 +610,14 @@ final class StoreKitService: ObservableObject {
         // that many concurrent `POST /billing/verify` calls at once.
         var result = SweepResult()
         for await unfinished in Transaction.unfinished {
-            result.seen += 1
+            let id = unfinished.unsafePayloadValue.id   // for counting only, never trusted
+            result.see(id)
             do {
                 let applied = try await handle(verificationResult: unfinished,
                                                origin: "unfinished")
-                result.count(applied)
+                result.count(applied, id: id)
             } catch {
-                result.record(error, op: "iap_drain_unfinished")
+                result.record(error, id: id, op: "iap_drain_unfinished")
             }
         }
         return result
@@ -611,10 +630,15 @@ final class StoreKitService: ObservableObject {
     /// them FAILED". The old code collapsed all three with `try?`, so a user whose purchases
     /// could not be applied was told "Nothing to restore" while their money sat unclaimed.
     struct SweepResult: Sendable {
-        /// Transactions Apple handed us.
-        var seen = 0
-        /// Of those, how many the backend accepted.
-        var applied = 0
+        /// Transactions Apple handed us, by id: one can come back from more than one sweep.
+        private(set) var seenIDs: Set<UInt64> = []
+        /// Of those, the ones the backend accepted.
+        private(set) var appliedIDs: Set<UInt64> = []
+        /// Every failure, oldest first.
+        private var failures: [(id: UInt64, error: Error)] = []
+
+        var seen: Int { seenIDs.count }
+        var applied: Int { appliedIDs.count }
         /// Credits actually added (0 for subscriptions, and 0 for a replay).
         var creditsGranted = 0
         /// Subscriptions the backend applied that leave the account on a PAID tier. A lapsed
@@ -624,7 +648,14 @@ final class StoreKitService: ObservableObject {
         /// Credit packs the backend had ALREADY recorded: accepted, 0 credits added.
         var packReplays = 0
         /// The last failure, for the user-facing message.
-        var lastError: Error?
+        var lastError: Error? { lastError(excluding: appliedIDs) }
+
+        /// The last failure of a transaction not in `done`.
+        func lastError(excluding done: Set<UInt64>) -> Error? {
+            failures.last { !done.contains($0.id) }?.error
+        }
+
+        mutating func see(_ id: UInt64) { seenIDs.insert(id) }
 
         /// True when Apple gave us transactions and NONE could be applied — the state that
         /// must never render as "nothing to restore".
@@ -635,8 +666,8 @@ final class StoreKitService: ObservableObject {
 
         /// Tally what the backend applied for ONE transaction. Classified from the verify
         /// response, never from the count alone (see `RestoreResult.subscriptionMessage`).
-        mutating func count(_ purchase: PurchaseApplied) {
-            applied += 1
+        mutating func count(_ purchase: PurchaseApplied, id: UInt64) {
+            appliedIDs.insert(id)
             creditsGranted += purchase.creditsGranted
             if purchase.isCreditPack {
                 if purchase.wasReplay && purchase.creditsGranted == 0 { packReplays += 1 }
@@ -647,8 +678,8 @@ final class StoreKitService: ObservableObject {
             }
         }
 
-        mutating func record(_ error: Error, op: String) {
-            lastError = error
+        mutating func record(_ error: Error, id: UInt64, op: String) {
+            failures.append((id, error))
             // Release-visible. `.claude/rules/auth.md` §6 bans `#if DEBUG`-only reporting on a
             // user-initiated path: a release build that says nothing is exactly how a whole
             // class of silent failures survived unnoticed.

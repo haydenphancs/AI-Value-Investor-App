@@ -661,3 +661,153 @@ def test_merging_drops_out_of_vocabulary_answered_fields():
     account = {"answered_fields": [], "topics": []}
     guest = {"answered_fields": ["risk_tolerance", "topics"], "topics": ["value"]}
     assert merge_profiles(account, guest)["answered_fields"] == ["topics"]
+
+
+# ── un-answering a question (`cleared_fields`, 2026-12-19) ────────────────────
+
+def _store(prior=None, *, read_fails=False):
+    """A service over one stored row; `seen["payload"]` is what the write sent."""
+    from app.services.user_investor_profile_service import UserInvestorProfileService
+
+    seen = {}
+
+    class _Table:
+        def upsert(self, payload, on_conflict=None):
+            seen["payload"] = dict(payload)
+            return self
+
+        def select(self, *a, **k):
+            if read_fails:
+                raise RuntimeError("edge 520")
+            return self
+
+        def eq(self, *a, **k): return self
+        def limit(self, *a, **k): return self
+        def execute(self): return type("R", (), {"data": [prior] if prior else []})()
+
+    class _SB:
+        def table(self, _n): return _Table()
+
+    return UserInvestorProfileService(supabase=_SB()), seen
+
+
+_PRIOR = {
+    "user_id": "u1", "experience_level": "experienced", "explanation_style": "technical",
+    "answer_depth": "deep", "topics": ["value"],
+    "answered_fields": ["answer_depth", "experience_level", "topics"],
+}
+
+
+def test_a_clear_resets_the_column_and_un_answers_only_that_question():
+    svc, seen = _store(_PRIOR)
+    svc.upsert_profile("u1", {}, cleared=["answer_depth"])
+    assert seen["payload"]["answer_depth"] == DEFAULTS["answer_depth"]
+    assert seen["payload"]["answered_fields"] == ["experience_level", "topics"]
+    assert "experience_level" not in seen["payload"], "an untouched answer was rewritten"
+    assert "consented_at" not in seen["payload"], "clearing an answer must not touch consent"
+
+
+def test_a_field_both_submitted_and_cleared_keeps_the_submitted_value():
+    svc, seen = _store(_PRIOR)
+    svc.upsert_profile("u1", {"answer_depth": "standard"}, cleared=["answer_depth"])
+    assert seen["payload"]["answer_depth"] == "standard"
+    assert "answer_depth" in seen["payload"]["answered_fields"]
+
+
+def test_a_submit_beside_a_clear_does_both():
+    svc, seen = _store(_PRIOR)
+    svc.upsert_profile("u1", {"topics": []}, cleared=["experience_level"])
+    assert seen["payload"]["answered_fields"] == ["answer_depth", "topics"]
+
+
+def test_a_clear_with_an_unreadable_prior_row_keeps_the_other_answers():
+    svc, seen = _store(_PRIOR, read_fails=True)
+    svc.upsert_profile("u1", {}, cleared=["answer_depth"])
+    assert seen["payload"]["answer_depth"] == DEFAULTS["answer_depth"]
+    assert "answered_fields" not in seen["payload"], "a list built from nothing un-answers the rest"
+
+
+@pytest.mark.parametrize("cleared", [None, [], ["topics"], ["nonsense", "user_id"]])
+def test_only_single_choice_answers_can_be_cleared(cleared):
+    svc, seen = _store(_PRIOR)
+    svc.upsert_profile("u1", {"topics": ["energy"]}, cleared=cleared)
+    assert seen["payload"]["topics"] == ["energy"]
+    assert not {"answer_depth", "experience_level", "explanation_style"} & set(seen["payload"])
+
+
+def test_saving_a_blank_form_is_still_an_empty_profile():
+    """The editor always sends its arrays, so their PRESENCE says nothing."""
+    blank = _answered({"topics": [], "learning_goals": [], "follow_signals": []},
+                      ["topics", "learning_goals", "follow_signals"])
+    assert is_empty_profile(blank)
+    # …and adding a topic, then removing it, lands in the same place.
+    assert not is_empty_profile(_answered({"topics": ["value"]}, ["topics"]))
+    assert is_empty_profile(_answered({"topics": []}, ["topics"]))
+
+
+# ── the endpoint ─────────────────────────────────────────────────────────────
+
+class _FakeProfileService:
+    def __init__(self, error=None):
+        self.error, self.calls = error, []
+
+    def _answer(self):
+        if self.error:
+            raise self.error
+        return sanitize_profile({})
+
+    def get_profile(self, user_id):
+        self.calls.append(("get",))
+        return self._answer()
+
+    def upsert_profile(self, user_id, raw, *, consent=None, cleared=None):
+        self.calls.append(("put", raw, consent, cleared))
+        return self._answer()
+
+
+def _client(monkeypatch, service):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.api.v1.endpoints import users
+
+    monkeypatch.setattr(users, "get_user_investor_profile_service", lambda: service)
+    app = FastAPI()
+    app.include_router(users.router, prefix="/users")
+    user = {"id": "u1", "tier": "pro"}
+    app.dependency_overrides[users.get_current_user] = lambda: user
+    return TestClient(app, raise_server_exceptions=False)
+
+
+def test_the_endpoint_passes_a_clear_only_write_through(monkeypatch):
+    svc = _FakeProfileService()
+    res = _client(monkeypatch, svc).put(
+        "/users/me/investor-profile", json={"cleared_fields": ["answer_depth"]})
+    assert res.status_code == 200, res.text
+    assert svc.calls == [("put", {}, None, ["answer_depth"])], (
+        "a clear-only body was treated as empty, or the signal leaked into the values")
+
+
+def test_an_unknown_cleared_field_is_refused(monkeypatch):
+    svc = _FakeProfileService()
+    res = _client(monkeypatch, svc).put(
+        "/users/me/investor-profile", json={"cleared_fields": ["consented_at"]})
+    assert res.status_code == 422 and not svc.calls
+
+
+@pytest.mark.parametrize("method,body", [
+    ("get", None), ("put", {}), ("put", {"accepted_personalization_terms": False}),
+])
+def test_a_store_failure_is_typed_and_never_promises_a_retry(monkeypatch, method, body):
+    from app.services.user_investor_profile_service import ProfileUnreadable
+
+    client = _client(monkeypatch, _FakeProfileService(ProfileUnreadable("down")))
+    kwargs = {} if body is None else {"json": body}
+    res = getattr(client, method)("/users/me/investor-profile", **kwargs)
+    payload = res.json()
+    assert res.status_code == 503, res.text
+    assert payload["error_code"] == "SETTINGS_UNAVAILABLE"
+    # Nothing retries this write: someone who just withdrew consent must not be told it will land.
+    assert "automatically" not in payload["user_message"]
+    if body:
+        assert "wasn't saved" in payload["user_message"]

@@ -1647,6 +1647,10 @@ enum APIEndpoint: Sendable {
             return 120 // 2 minutes for AI generation / inline PDF render
         case .getResearchReportPDF:
             return 60 // binary PDF download
+        case .deleteAccount:
+            // Purges every table, then revokes Apple's grant, then removes the sign-in. Cut off
+            // at 30 s, a deletion that was going to succeed read as a failure.
+            return 90
         case .sendChatMessage:
             return 60 // 1 minute for chat
         case .streamChatMessage:

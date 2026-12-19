@@ -57,7 +57,10 @@ struct ChangePasswordView: View {
     private enum Step { case form, requestCode, enterCode }
     private enum Field: Hashable { case currentPassword, code, newPassword, confirmPassword }
 
-    let mode: Mode
+    /// Fixed for the life of the screen. The caller derives it from `hasPassword`, which flips the
+    /// moment a first password is saved: as a plain `let`, "Set a Password" then congratulated
+    /// the user on changing one.
+    @State private var mode: Mode
 
     @Environment(\.appState) private var appState
     @Environment(\.dismiss) private var dismiss
@@ -99,7 +102,7 @@ struct ChangePasswordView: View {
     private static let rateLimitWaitCapSeconds = 3600
 
     init(mode: Mode = .change) {
-        self.mode = mode
+        _mode = State(initialValue: mode)
         _step = State(initialValue: mode == .set ? .requestCode : .form)
     }
 

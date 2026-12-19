@@ -237,6 +237,9 @@ nonisolated struct UpdateInvestorProfileBody: Encodable, Sendable {
     /// personalization. Recorded rather than inferred — the feature must not apply a
     /// profile captured before that disclosure existed.
     var acceptedPersonalizationTerms: Bool?
+    /// Single-choice answers the reader un-selected, by wire name. A nil scalar above is
+    /// omitted and means "not mentioned", so un-answering needs to be said explicitly.
+    var clearedFields: [String]?
 
     enum CodingKeys: String, CodingKey {
         case experienceLevel = "experience_level"
@@ -246,5 +249,6 @@ nonisolated struct UpdateInvestorProfileBody: Encodable, Sendable {
         case learningGoals = "learning_goals"
         case followSignals = "follow_signals"
         case acceptedPersonalizationTerms = "accepted_personalization_terms"
+        case clearedFields = "cleared_fields"
     }
 }

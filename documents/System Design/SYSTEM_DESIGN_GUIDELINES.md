@@ -6902,6 +6902,7 @@ onboarding / Settings editor          PUT /users/me/investor-profile   (.signInR
         │                                      │
         │                              sanitize_updates  → only submitted columns
         │                              answered_fields   → UNION, never replace
+        │                              cleared_fields    → the one subtraction (back to DEFAULT)
         ▼                                      ▼
   user_investor_profile  ── consent (consented_at) ──►  may_apply_profile()  4 arms, all fail-closed
    (no FK: rows written pre-wall)                       flag · tier · consent · non-empty render
@@ -6939,13 +6940,20 @@ defaults, which render nothing.
 | Wire field | Question | Source |
 |---|---|---|
 | `has_profile` | has a row ever been written | row existence |
-| `is_empty` | has the reader stated **nothing** | `answered_fields` empty AND arrays empty |
+| `is_empty` | has the reader stated **nothing** | no SCALAR in `answered_fields` AND arrays empty |
 | `would_personalize` | would their answers **change** output | `bool(render_profile_block(...))` |
 | `applied` | is it changing output **right now** | the four-arm gate |
 
 `answered_fields` (migration 134) records field PRESENCE, not value, which is the only way to tell
 "chose the default" from "never asked". It must be UNIONed on write and MERGED on guest-claim, or
-the distinction is lost at the next partial edit or at sign-up.
+the distinction is lost at the next partial edit or at sign-up. Only the three single-choice answers
+count towards `is_empty`: the Settings editor always sends its arrays, so their presence says nothing.
+Un-answering one travels as `cleared_fields` (a null scalar means "not mentioned"): the column returns
+to its default and the field leaves `answered_fields`.
+
+On iOS the consent switch shows only a position the server gave: `PersonalizationConsentStore` keeps
+the last answer for the first frame, the live read corrects it in place without animating, and an
+unknown position shows "Checking…" instead of a switch. The store is cleared when the session ends.
 
 ### 9c.4 Memory is derived, never extracted
 

@@ -15,7 +15,7 @@ import Foundation
 
 // MARK: - Preference value (bool | string | int | double)
 
-enum PreferenceValue: nonisolated Codable, Equatable, Sendable {
+enum PreferenceValue: nonisolated Codable, nonisolated Equatable, Sendable {
     case bool(Bool)
     case string(String)
     case int(Int)
@@ -41,6 +41,20 @@ enum PreferenceValue: nonisolated Codable, Equatable, Sendable {
         case .string(let s): try container.encode(s)
         case .int(let i): try container.encode(i)
         case .double(let d): try container.encode(d)
+        }
+    }
+
+    /// JSON has one number type: a stored 1.0 comes back as `1` and decodes as `.int`. Compared
+    /// by case, a playback speed of 1x or 2x looked changed forever and was pushed over a newer
+    /// speed from another device. A bool is never a number here.
+    nonisolated static func == (lhs: PreferenceValue, rhs: PreferenceValue) -> Bool {
+        switch (lhs, rhs) {
+        case (.bool(let a), .bool(let b)): return a == b
+        case (.string(let a), .string(let b)): return a == b
+        case (.int(let a), .int(let b)): return a == b
+        case (.double(let a), .double(let b)): return a == b
+        case (.int(let a), .double(let b)), (.double(let b), .int(let a)): return Double(a) == b
+        default: return false
         }
     }
 

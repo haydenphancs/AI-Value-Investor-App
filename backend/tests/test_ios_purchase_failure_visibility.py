@@ -752,7 +752,7 @@ def test_handle_throws_on_unverified_rather_than_returning_nil():
     three — the `Transaction.updates` listener, `restorePurchases()` and
     `drainUnfinishedTransactions()` — call `handle` in a loop and classify failures from
     `catch`. A non-throwing failure was therefore invisible to them: `seen` incremented,
-    `applied` did not, `record(_:op:)` was never reached, so `SweepResult.lastError` stayed
+    `applied` did not, `record(_:id:op:)` was never reached, so `SweepResult.lastError` stayed
     nil and `allFailed` was true with no error and NO analytics event — on a payment path,
     which `.claude/rules/auth.md` §6 bans outright.
 
@@ -785,7 +785,7 @@ def test_handle_throws_on_unverified_rather_than_returning_nil():
 def test_every_sweep_reports_the_failures_it_counts():
     """No sweep may produce `seen > 0, applied: 0` with nothing recorded anywhere.
 
-    `restorePurchases()` and `drainUnfinishedTransactions()` report via `record(_:op:)`, which
+    `restorePurchases()` and `drainUnfinishedTransactions()` report via `record(_:id:op:)`, which
     is what emits `.backgroundSyncFailed`. The `Transaction.updates` listener holds no
     `SweepResult`, so it must track analytics directly — it previously only `print`ed under
     `#if DEBUG`, meaning renewals and redeliveries failed silently in every release build.
@@ -797,7 +797,7 @@ def test_every_sweep_reports_the_failures_it_counts():
         ("func drainUnfinishedTransactions()", "iap_drain_unfinished"),
     ):
         body = _func_body(svc, func)
-        assert f'result.record(error, op: "{op}")' in body, (
+        assert f'result.record(error, id: id, op: "{op}")' in body, (
             f"{func} no longer records its failures — an all-failed sweep would render with a "
             f"nil lastError and emit no analytics"
         )

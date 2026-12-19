@@ -53,6 +53,11 @@ final class AppLockManager {
     /// Not `@ObservationIgnored`-sensitive — nothing observes it; it is pure UIKit plumbing.
     private var lockWindow: UIWindow?
 
+    /// One automatic unlock prompt is owed for the current lock. Spent by `takePendingPrompt()`:
+    /// the system sheet itself makes the app inactive and active again, so a prompt on every
+    /// activation would come straight back after a Cancel.
+    private var isPromptPending = false
+
     var isEnabled: Bool { UserDefaults.standard.bool(forKey: Self.enabledKey) }
 
     /// Whether the device can do biometrics OR passcode (else App Lock can't be offered).
@@ -63,7 +68,11 @@ final class AppLockManager {
     /// "Face ID" / "Touch ID" / "passcode" for UI copy.
     var biometryLabel: String {
         let ctx = LAContext()
-        _ = ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
+        // `biometryType` names the HARDWARE. With no face enrolled, or Face ID turned off for
+        // Caydex, the only thing ever shown is the passcode screen.
+        guard ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else {
+            return "passcode"
+        }
         switch ctx.biometryType {
         case .faceID: return "Face ID"
         case .touchID: return "Touch ID"
@@ -76,7 +85,10 @@ final class AppLockManager {
         // yet during `AppLockManager.shared` initialisation, so the window cannot be built here;
         // `syncLockWindow()` from `iosApp`'s launch task raises it. That call is idempotent, so
         // the cold-launch and background-return paths need no ordering agreement.
-        if isEnabled { isLocked = true }
+        if isEnabled {
+            isLocked = true
+            isPromptPending = true
+        }
     }
 
     // MARK: - The lock window
@@ -100,7 +112,16 @@ final class AppLockManager {
     }
 
     private func presentLockWindow() {
-        guard lockWindow == nil else { return }
+        if let window = lockWindow {
+            if let scene = window.windowScene,
+               UIApplication.shared.connectedScenes.contains(scene) { return }
+            // iOS disconnected that scene while the process stayed alive (narration playing in
+            // the background). The window covers nothing, and keeping it left the new scene open.
+            lockWindow = nil
+            window.isHidden = true
+            window.rootViewController = nil
+            window.windowScene = nil
+        }
         guard let scene = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene })
             .first(where: { $0.activationState != .background })
@@ -111,6 +132,8 @@ final class AppLockManager {
         // The lock is opaque by design: a transparent host would let the covered content show
         // through, which is the entire thing this exists to prevent.
         controller.view.backgroundColor = UIColor(AppColors.background)
+        // VoiceOver must not read or press what the lock covers.
+        controller.view.accessibilityViewIsModal = true
 
         let window = UIWindow(windowScene: scene)
         window.rootViewController = controller
@@ -118,6 +141,7 @@ final class AppLockManager {
         // highest documented level UIKit itself uses; +1 keeps us above a system alert raised by
         // the app, while staying below the OS-owned status/keyguard layers we cannot occupy.
         window.windowLevel = .alert + 1
+        window.accessibilityViewIsModal = true
         // The user's Light/Dark/System choice, stamped at creation. `AppearanceManager.apply()`
         // walks `windowScene.windows` and will keep it in step afterwards, but it only touches
         // windows that exist AT CALL TIME — so without this the lock screen would render in the
@@ -158,7 +182,16 @@ final class AppLockManager {
 
     /// Lock the app if the feature is enabled (call when the app backgrounds).
     func lockIfEnabled() {
-        if isEnabled { setLocked(true) }
+        guard isEnabled else { return }
+        // Also when already locked: each return to the app is owed one prompt.
+        isPromptPending = true
+        setLocked(true)
+    }
+
+    /// True once per lock: the caller shows the automatic prompt.
+    func takePendingPrompt() -> Bool {
+        defer { isPromptPending = false }
+        return isPromptPending
     }
 
     /// Prompt for biometrics/passcode; clears `isLocked` on success.

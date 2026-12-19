@@ -1339,6 +1339,8 @@ class ChatService:
             # The endpoint uses these to serve a cache hit without touching Gemini, and to
             # write the answer back after a successful stream.
             "is_deep_dive": is_deep_dive,
+            # The reader's chosen answer length (None = the house default), for the merge prompt.
+            "answer_depth": getattr(reader_lens, "answer_depth", None),
             "deep_dive_cached": cached_report,
             # The WRITE-side context: None unless the brief is safe to share for 24 h — see
             # `_deep_dive_cacheable`. The turn is still answered either way.
@@ -1774,9 +1776,14 @@ class ChatService:
         # "the 2-3 points that matter most" is a SECOND brevity rule, and on a deep dive it
         # contradicts the structured brief the system instruction just asked for. The two
         # instructions fighting is what produced a shapeless, half-length answer.
+        # The same contradiction for a reader who CHOSE a longer answer (Learning Preferences):
+        # the STYLE directive carries their length, so this prompt must not count points.
         shape = (
             "Follow the STYLE rules exactly, including the section structure."
             if is_deep_dive else
+            "Lead with the direct answer, then cover what matters across the lenses at the length "
+            "the STYLE rules set. Follow the STYLE rules."
+            if prep.get("answer_depth") in self._STYLE_LENGTH else
             "Lead with the direct answer, then the 2-3 points that matter most across the lenses. "
             "Follow the STYLE rules."
         )
@@ -4786,7 +4793,14 @@ class ChatService:
 
         # Add asset-specific persona
         if asset_type in self._ASSET_PERSONAS:
-            base += self._ASSET_PERSONAS[asset_type]
+            persona = self._ASSET_PERSONAS[asset_type]
+            # One length directive per turn (`_answer_style`). A reader who chose a longer answer
+            # had it countermanded here by the persona's "keep it concise". The default prompt
+            # stays byte-identical.
+            if not is_deep_dive and getattr(reader_lens, "answer_depth", None) in self._STYLE_LENGTH:
+                for brevity in ("; keep it concise", ", but keep it concise"):
+                    persona = persona.replace(brevity, "")
+            base += persona
 
         # L2b — the per-book METHOD VOICE for a Learn book chat.
         #

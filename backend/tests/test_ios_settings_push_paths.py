@@ -16,7 +16,8 @@ is what marks it dirty, durably, before its PUT) is reverted on the next launch,
      the sink only applies the rate; the store-to-live direction never writes.
   2. `AppSettingsView` (Default Analyst, Default Speed, Autoplay Next, Haptic Feedback) pushed
      only in `.onDisappear`, so a change made and then backgrounded/killed reverted. Now every
-     synced `@AppStorage` row pushes in its own `.onChange`.
+     synced `@AppStorage` row pushes in its own Binding setter (2026-12-19; `.onChange` also
+     fired when a hydrate rewrote the key, so the server's answer counted as a user's choice).
   3. `NotificationsSettingsView` loaded once and ignored `.caydexSettingsHydrated`, and the
      quiet-hours setters wrote BOTH ends from that stale copy — overwriting the account's other
      end. Now the screen reloads on hydrate and each setter writes only its own key.
@@ -31,10 +32,8 @@ is what marks it dirty, durably, before its PUT) is reverted on the next launch,
      synchronous push, after its write: free while un-hydrated (a deferral sends nothing), one
      cancel-and-replace PUT per change once hydrated — the same policy as AppSettingsView.
 
-Deliberately NOT done: a push in `iosApp`'s `.background` branch. `push()` PUTs the whole blob
-whenever the session is authenticated + hydrated (it is not a no-op when nothing differs), so a
-background push would be one request per backgrounding; the per-change pushes already mark keys
-dirty durably before any request, which is what survives a kill.
+Deliberately NOT done: a push in `iosApp`'s `.background` branch. The per-change pushes
+already mark keys dirty durably before any request, which is what survives a kill.
 
 Guard discipline (.claude/rules/testing.md §3): comments are stripped before every assertion,
 every check is bounded to the brace-balanced declaration it means, nothing is bounded by the token
@@ -52,8 +51,9 @@ Hand mutations run (each one KILLED — the named guard failed with its intended
   M6  AudioManager: `SettingsSyncManager.shared.push()` dropped from the user-path setter
   M7  AudioManager: `adoptStoredPlaybackSpeed()` writes the key back (fallback write-back)
   M8  AudioManager: the hydrate observer assigns `self.playbackSpeed` instead of adopting
-  M9  AppSettingsView: `.onChange(of: hapticFeedback)` closure emptied
-  M10 AppSettingsView: `.onChange(of: autoplayNext)` deleted
+  M9  AppSettingsView: the Haptic Feedback setter no longer pushes
+  M10 AppSettingsView: the Autoplay row binds to the @AppStorage key directly
+  M10b AppSettingsView: `.onChange(of: defaultPersona)` is back
   M11 AppSettingsView: Default Speed row assigns `AudioManager.shared.playbackSpeed` again
   M11b AppSettingsView: the same assignment ADDED beside the adopt call (direct-write check)
   M12 NotificationsSettingsView: the observer listens to the wrong notification
@@ -336,15 +336,19 @@ def test_app_settings_pushes_on_every_synced_row_change():
     }, f"the synced @AppStorage rows drifted: {synced_rows}"
 
     for key, name in synced_rows:
-        anchor = f".onChange(of: {name})"
-        assert anchor in settings, (
-            f"{name} ({key}) has no .onChange — a change made before the screen closes is "
-            f"reverted by the next launch's hydrate"
-        )
-        closure = _block_after(settings, anchor)
-        assert "SettingsSyncManager.shared.push()" in closure, (
-            f".onChange(of: {name}) does not push — the synced key {key} stays local-only"
-        )
+        # In the row's own Binding setter. `.onChange` also fires when a hydrate rewrites the key.
+        assert f".onChange(of: {name})" not in settings, (
+            f"{name} ({key}) reacts to a hydrate as if the user had changed it")
+        assert f"${name}" not in settings, (
+            f"a row binds straight to {name}, so its change is never pushed")
+        setters = [m.start() for m in re.finditer(r"set: \{ newValue in", settings)]
+        bodies = [_block_after(settings[i:], "set:") for i in setters]
+        mine = [b for b in bodies if f"{name} = newValue" in b]
+        assert len(mine) == 1, f"{name} ({key}) is not written by exactly one setter: {len(mine)}"
+        assert "SettingsSyncManager.shared.push()" in mine[0], (
+            f"the {name} setter does not push — the synced key {key} stays local-only")
+        assert mine[0].index(f"{name} = newValue") < mine[0].index("SettingsSyncManager.shared.push()"), (
+            f"the {name} setter pushes before it writes")
 
     assert "SettingsSyncManager.shared.push()" in _block_after(settings, ".onDisappear"), (
         "the onDisappear backstop push is gone"
@@ -352,7 +356,7 @@ def test_app_settings_pushes_on_every_synced_row_change():
 
 
 def test_the_default_speed_row_adopts_instead_of_assigning():
-    closure = _block_after(_code(_APP_SETTINGS), ".onChange(of: playbackSpeedRaw)")
+    closure = _block_after(_code(_APP_SETTINGS), "private var playbackSpeedChoice: Binding<Double>")
     assert "AudioManager.shared.adoptStoredPlaybackSpeed()" in closure, (
         "the Default Speed row no longer brings the live player in line with the stored speed"
     )
@@ -603,13 +607,17 @@ _MUTATIONS = [
      ".sink { [weak self] _ in self?.playbackSpeed = .normal }",
      test_only_the_user_setter_writes_the_speed_key_or_the_live_value,
      "playbackSpeed is assigned outside its two declared writers"),
-    ("M9", _APP_SETTINGS, ".onChange(of: hapticFeedback) { _, _ in SettingsSyncManager.shared.push() }",
-     ".onChange(of: hapticFeedback) { _, _ in }",
+    ("M9", _APP_SETTINGS,
+     "hapticFeedback = newValue\n                SettingsSyncManager.shared.push()",
+     "hapticFeedback = newValue", test_app_settings_pushes_on_every_synced_row_change,
+     "the hapticFeedback setter does not push"),
+    ("M10", _APP_SETTINGS, "isOn: autoplayNextChoice", "isOn: $autoplayNext",
      test_app_settings_pushes_on_every_synced_row_change,
-     ".onChange(of: hapticFeedback) does not push"),
-    ("M10", _APP_SETTINGS, ".onChange(of: autoplayNext) { _, _ in SettingsSyncManager.shared.push() }",
-     "", test_app_settings_pushes_on_every_synced_row_change,
-     'autoplayNext ("autoplay_next") has no .onChange'),
+     "a row binds straight to autoplayNext"),
+    ("M10b", _APP_SETTINGS, "    // MARK: - Synced rows",
+     "    var x: some View { EmptyView().onChange(of: defaultPersona) { _, _ in } }\n    // MARK: - Synced rows",
+     test_app_settings_pushes_on_every_synced_row_change,
+     "reacts to a hydrate as if the user had changed it"),
     ("M11", _APP_SETTINGS, "AudioManager.shared.adoptStoredPlaybackSpeed()",
      "AudioManager.shared.playbackSpeed = PlaybackSpeed(rawValue: playbackSpeedRaw) ?? .normal",
      test_the_default_speed_row_adopts_instead_of_assigning,

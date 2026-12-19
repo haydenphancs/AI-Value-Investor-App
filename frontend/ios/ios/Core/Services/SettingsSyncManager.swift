@@ -141,6 +141,7 @@ final class SettingsSyncManager {
         pushTask = nil
         cancelSyncRetry()
         redriveDepth = 0
+        lastHydratedAt = nil
         bumpLocalVersion()
         // The appearance override is applied to the window, not just stored, so re-apply the
         // now-default value or the previous user's Light/Dark choice stays on screen.
@@ -184,7 +185,7 @@ final class SettingsSyncManager {
             forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
         ) { _ in
             Task { @MainActor in
-                SettingsSyncManager.shared.resumeSyncIfNeeded(trigger: "foreground")
+                SettingsSyncManager.shared.resumeSyncIfNeeded(trigger: SettingsSyncManager.foregroundTrigger)
                 // The device may have crossed a timezone while we were backgrounded — a
                 // flight is exactly when quiet hours matter and exactly when nothing else
                 // would have written the new zone.
@@ -214,6 +215,11 @@ final class SettingsSyncManager {
         guard isAuthenticated else { return }   // guests and `.restoring` keep holding their keys
         if !hasHydrated {
             hydrate()                            // re-drives the push via `deferredPushPending`
+        } else if trigger == Self.foregroundTrigger, serverCopyIsOld {
+            // Another device may have changed a setting since this process last looked. An app
+            // kept warm for days never re-read the server, so its next PUT carried its old copy
+            // of every OTHER setting over the newer ones. Unsent edits replay over the answer.
+            hydrate()
         } else if deferredPushPending || !pendingKeys.isEmpty {
             #if DEBUG
             print("ℹ️ [Settings] resuming deferred push (\(trigger))")
@@ -221,6 +227,18 @@ final class SettingsSyncManager {
             push()
         }
         // Deliberately does NOT reset the retry ladder — see `scheduleSyncRetry`.
+    }
+
+    private static let foregroundTrigger = "foreground"
+    /// At most one re-read per this many seconds, so switching apps back and forth is free.
+    private static let foregroundRereadSeconds: TimeInterval = 60
+    /// When the server's blob was last read in this process.
+    private var lastHydratedAt: Date?
+
+    private var serverCopyIsOld: Bool {
+        guard let lastHydratedAt else { return true }
+        // `abs`: a clock set backwards must not stop the re-reads.
+        return abs(Date().timeIntervalSince(lastHydratedAt)) >= Self.foregroundRereadSeconds
     }
 
     private var isAuthenticated: Bool {
@@ -366,7 +384,9 @@ final class SettingsSyncManager {
                 // keys were gone and the NEXT hydrate overwrote the user's values with the stale
                 // server blob. Only a CONFIRMED push clears a key.
                 applyLocalOverrides(localOverrides)
+                claimDeviceTimezone(serverHolds: prefs["notify_timezone"])
                 hasHydrated = true   // safe to push now (server state is known)
+                lastHydratedAt = Date()
                 cancelSyncRetry()    // a success, and the only thing that resets the ladder
                 if deferredPushPending || !dirty.isEmpty {
                     deferredPushPending = false
@@ -495,12 +515,6 @@ final class SettingsSyncManager {
             hydrate()
             return
         }
-        // Overlay this build's known keys onto the last confirmed server blob, rather than
-        // letting a partial local snapshot define the whole row. The endpoint is a FULL
-        // REPLACE, so any key missing from this dictionary is deleted for every device —
-        // including keys a NEWER app version added and this one has never heard of.
-        var blob = lastServerBlob
-        for (key, value) in currentBlob() { blob[key] = value }
         // ⚠️ RECORD WHAT THIS PUT CARRIES **BEFORE** IT GOES OUT.
         //
         // Only the two DEFERRED paths above ever marked a key dirty, so on the ordinary
@@ -516,6 +530,22 @@ final class SettingsSyncManager {
         // jetsam between this line and the response replays the change on the next launch.
         // Costs nothing on success — the confirm-filter below drops every key the server took.
         pendingKeys.formUnion(changedKeysVsServer())
+        // Nothing this device changed is unsent: send nothing. Closing a settings screen also
+        // lands here, and a PUT that changes nothing still replaces the whole row, so it put
+        // this device's old copy back over whatever another device had saved since.
+        // `pendingKeys`, not the fresh diff: a value toggled and toggled back while its first
+        // PUT is in flight equals the confirmed blob but must still be sent.
+        let outbound = pendingKeys
+        guard !outbound.isEmpty else {
+            deferredPushPending = false
+            return
+        }
+        // Overlay ONLY those keys onto the last confirmed server blob, rather than letting a
+        // local snapshot define the whole row. The endpoint is a FULL REPLACE, so any key
+        // missing from this dictionary is deleted for every device — including keys a NEWER app
+        // version added and this one has never heard of.
+        var blob = lastServerBlob
+        for (key, value) in currentBlob() where outbound.contains(key) { blob[key] = value }
         // Same identity race the hydrate path guards: capture the epoch before the Task, so a
         // sign-out + sign-in that lands between here and the token being attached cannot PUT
         // account A's blob with account B's credential.
@@ -594,7 +624,16 @@ final class SettingsSyncManager {
     private func changedKeysVsServer() -> Set<String> {
         let local = currentBlob()
         let server = lastServerBlob
-        return Set(local.filter { key, value in server[key] != value }.keys)
+        return Set(local.filter { key, value in
+            server[key].map { Self.canonical($0, for: key) } != value
+        }.keys)
+    }
+
+    /// The server's value in the form `currentBlob()` gives this key: 0/1 is how an older row
+    /// spells a bool, and it is not a difference the user made.
+    private static func canonical(_ value: PreferenceValue, for key: String) -> PreferenceValue {
+        if kind(of: key) == .bool, case .int(let i) = value, i == 0 || i == 1 { return .bool(i == 1) }
+        return value
     }
 
     /// Remember that the local store has moved ahead of the server, and which keys moved.
@@ -636,6 +675,18 @@ final class SettingsSyncManager {
         pendingKeys.insert("notify_timezone")
         deferredPushPending = true
         push()   // self-gates on auth + hydration
+    }
+
+    /// A hydrate just showed which zone the server holds. `refreshDeviceTimezone()` compares only
+    /// with this device's own store, so it cannot see another device having replaced the zone, or
+    /// a sign-in after a sign-out cleared it: quiet hours then ran on the wrong clock. The caller
+    /// pushes when something is pending.
+    private func claimDeviceTimezone(serverHolds server: PreferenceValue?) {
+        let current = TimeZone.current.identifier
+        defaults.set(current, forKey: "notify_timezone")
+        guard server != .string(current) else { return }
+        pendingKeys.insert("notify_timezone")
+        deferredPushPending = true
     }
 
     // MARK: - Blob <-> UserDefaults

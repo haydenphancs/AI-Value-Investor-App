@@ -2461,7 +2461,7 @@ def _compliance_violations(page: str):
         for v in compliance.scan_text(field, value, allow_emoji=True):
             # EXEMPTION 2 — BRAND_TERMS stop the writer from authoring brand copy; this page IS
             # the brand's own page, so its name appears by design. Nothing else is exempt.
-            if v.code == "brand_mention" and v.detail == "caydex":
+            if v.code == "brand_mention" and v.detail in ("caydex", "cay ai"):
                 continue
             out.append(v.as_dict())
     return text, out
@@ -2701,6 +2701,8 @@ def test_the_visible_copy_passes_the_marketing_compliance_lists(client, monkeypa
     assert [s for s, cta in _STATE_CTA.items() if re.search(rf">\s*{re.escape(cta)}\s*<", page)] == [state], page
     assert _STATE_CTA[state] in text
     assert not violations, violations
+    # The assistant goes by its own name, in its own card only (owner 2026-12-19).
+    assert page.count("Cay AI") == 2 and "<h3>Ask Cay AI about any company</h3>" in page
     # The same lists over what a search engine, a link preview or a screen reader reads.
     hidden = _hidden_copy(page)
     assert len(hidden) >= 9, hidden

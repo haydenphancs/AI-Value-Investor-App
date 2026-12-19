@@ -16,17 +16,20 @@ struct CompanyLogoView: View {
     /// the ticker's first character — which is a DIGIT for a local listing ("2222.SR"), so a
     /// caller showing one passes the company's monogram instead.
     let fallbackText: String?
+    /// An SF Symbol the placeholder tile draws INSTEAD of letters. nil → the text above.
+    let fallbackSymbol: String?
     /// The logo this view loaded, held so it stays on screen even after the cache evicts it,
     /// and tagged with its symbol so a view reused for another ticker never draws the old logo.
     @State private var fetched: (symbol: String, image: UIImage)? = nil
 
     init(ticker: String, imageName: String? = nil, size: CGFloat = 40, gradientColors: [String]? = nil,
-         fallbackText: String? = nil) {
+         fallbackText: String? = nil, fallbackSymbol: String? = nil) {
         self.ticker = ticker
         self.imageName = imageName
         self.size = size
         self.gradientColors = gradientColors
         self.fallbackText = fallbackText
+        self.fallbackSymbol = fallbackSymbol
     }
 
     private var fallbackGradient: LinearGradient {
@@ -76,7 +79,13 @@ struct CompanyLogoView: View {
     }
 
     private var initialsView: some View {
-        Text(fallbackText ?? String(ticker.prefix(1)))
+        Group {
+            if let fallbackSymbol {
+                Image(systemName: fallbackSymbol)
+            } else {
+                Text(fallbackText ?? String(ticker.prefix(1)))
+            }
+        }
             .font(.system(size: size * 0.4, weight: .bold))
             .foregroundColor(initialsInk)
             .frame(width: size, height: size)

@@ -196,7 +196,7 @@ struct SnapshotsInfoSheet: View {
 
                             RatingExplanation(
                                 rating: "Soft",
-                                color: AppColors.alertOrange,
+                                color: AppColors.bearish,
                                 stars: 2,
                                 description: "Below-average performance, may require attention."
                             )

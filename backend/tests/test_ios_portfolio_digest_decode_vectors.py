@@ -1,4 +1,4 @@
-"""The iOS weekly-digest decoder replays 18 server answers, EXECUTED (2026-12-10; two-part 2026-12-12).
+"""The iOS weekly-digest decoder replays 31 server answers, EXECUTED (2026-12-10; two-part 2026-12-12).
 
 The digest card (`frontend/ios/ios/Models/PortfolioDigestModels.swift`) must never fail a decode
 on a malformed or newer answer: a failed decode is a blank card with no log. This file pipes the
@@ -7,7 +7,11 @@ out of `PortfolioDigestViewModel.swift`, into `xcrun swift -` with a harness tha
 vector in `tests/data/portfolio_digest_decode_vectors_v1.json` and prints one JSON line per case:
 the decoded status, the card state, the visible sections, every mover row's `changePct` and
 `renderedSign`, every Snapshot row's decoded `trend`, each visible section's drawn AI label
-(`shownAILabel`, 2026-12-12 review), and the lenient fields. Python compares each line with the structured `_WANT`
+(`shownAILabel`, 2026-12-12 review), the layout's groups (2026-12-18: what moved, what did not,
+what has nothing to compare; the old and new level; the footer and the week), the "Recent changes"
+part of the Snapshots card built from the same answer (`PortfolioRatingChanges`), each section's note
+(without the two grey lines the owner retired on 2026-12-18, which the live server sent until its
+deploy), and the lenient fields. Python compares each line with the structured `_WANT`
 table below.
 
 Pinned decisions:
@@ -31,10 +35,13 @@ import json
 import os
 import shutil
 import subprocess
+from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
+
+from app.services import portfolio_digest_facts as facts_mod
 
 _ROOT = Path(__file__).resolve().parents[2]
 _IOS = _ROOT / "frontend/ios/ios"
@@ -43,6 +50,8 @@ _VM = _IOS / "ViewModels/PortfolioDigestViewModel.swift"
 _VECTORS = Path(__file__).resolve().parent / "data/portfolio_digest_decode_vectors_v1.json"
 
 _DISPLAY_OPENER = "static func display(for response: PortfolioDigestResponseDTO,"
+
+_UNREAD_NOTE = "Not known yet: a rating was still loading or could not be read just now. Try again later."
 
 # name → what the decoded answer must say. `rows` = (ticker, changePct, renderedSign) of the
 # FIRST visible section's drawn rows. `display` = this build (consent v5) with the consent given;
@@ -56,8 +65,17 @@ _WANT: Dict[str, Dict[str, Any]] = {
         "status": "ready", "display": "ready", "visible": ["movers", "snapshots"],
         "rows": [["NVDA", 6.3, 1], ["MSFT", 0.04, 0], ["AAPL", -0.05, -1]],
         "trends": ["up", "down", "same", None, None, None],
-        "holdings_count": 6, "has_instant": True, "digest": True,
+        "holdings_count": 6, "generated_at": "2026-12-12T20:00:07+00:00", "digest": True,
         "ai_labels": ["Insight", "Insight"],
+        "subtitles": [None, "Since the week of Nov 16"],
+        # (name, old level, new level, marks filled): those that rose, then those that fell.
+        "changed": [["Profitability", "Soft", "Moderate", 3], ["Growth", "Solid", "Soft", 2]],
+        "unchanged": [["Price", "Soft"]],
+        "uncompared": ["Financial Health", "Insiders & Ownership", "Extra"], "shared_detail": None,
+        "listed": ["Financial Health", "Insiders & Ownership", "Extra"], "unmoved": "No change: Price",
+        # An older week compared with is named instead of the covered week.
+        "changes": {"period": "Since the week of Nov 16", "stale": None, "note": "Weighted by value."},
+        "footer": "6 holdings · Updated every Saturday", "week_line": "Nov 30 – Dec 4",
         # Top Movers (2026-12-13): the section's Insight is Cay AI's summary, drawn as sent.
         "texts": ["Chip stocks rose on data-center demand while the wider technology group was mixed.",
                   "The Profitability rating moved up from Soft to Moderate."],
@@ -66,7 +84,7 @@ _WANT: Dict[str, Dict[str, Any]] = {
     },
     "first_format_sections": {
         "status": "outdated", "display": "outdated", "visible": ["movers"],
-        "stale_reason": "format_changed", "trends": None,
+        "stale_reason": "format_changed", "trends": None, "changes": None,
     },
     "unknown_status": {
         "status": "unavailable", "raw_status": "brand_new_status", "display": "hidden",
@@ -85,10 +103,11 @@ _WANT: Dict[str, Dict[str, Any]] = {
     "null_change_pct": {"status": "ready", "first_row": ["NVDA", None, 0]},
     "string_change_pct": {"status": "ready", "first_row": ["NVDA", None, 0]},
     # A null / empty label: the movers (no text) carry none; the AI text keeps its label.
-    "fractional_generated_at": {"status": "ready", "has_instant": True,
+    "fractional_generated_at": {"status": "ready", "footer": "6 holdings · Updated every Saturday",
                                 "ai_labels": [None, "Insight"]},
     # A wrong-typed label decodes to nil, never a thrown decode.
     "bad_holdings_count": {"status": "ready", "display": "ready", "holdings_count": None,
+                           "subtitles": [None, None], "footer": "Updated every Saturday",
                            "ai_labels": [None, "Insight"]},
     "digest_wrong_type": {"status": "ready", "digest": False, "display": "unavailable"},
     "disabled": {"status": "disabled", "display": "hidden"},
@@ -105,6 +124,47 @@ _WANT: Dict[str, Dict[str, Any]] = {
     # (the app then writes this week's on the user's Allow).
     "outdated_new_week": {"status": "outdated", "display": "outdated", "stale_reason": "new_week",
                           "display_no_consent": "consentRequired(canGrantHere: true)"},
+    "nothing_to_compare": {"status": "ready", "display": "ready", "subtitles": [None], "ai_labels": [None],
+                           "changed": [], "unchanged": [], "uncompared": ["Profitability", "Growth", "Price"],
+                           "shared_detail": "No earlier rating to compare",
+                           "listed": [], "unmoved": "No earlier rating to compare",
+                           "changes": {"period": "Nov 30 – Dec 4", "stale": None, "note": None},
+                           "footer": "1 holding · Updated every Saturday"},
+    # The quiet line never repeats the Insight, and bare levels are never listed (2026-12-18).
+    "ratings_all_the_same": {"status": "ready", "changed": [], "listed": [], "unmoved": None,
+                             "texts": ["Every Snapshot point is at the same level as in the last summary."]},
+    "ratings_all_the_same_without_text": {"status": "ready", "changed": [], "listed": [],
+                                          "unmoved": "No rating changed level."},
+    "ratings_one_lost": {"status": "ready", "listed": ["Growth", "Price"],
+                         "unmoved": "No change: Profitability",
+                         "changes": {"period": "Nov 30 – Dec 4", "stale": None,
+                                     "note": "Not known yet: a rating was still loading."}},
+    "ratings_bare_levels_only": {"status": "ready", "listed": [],
+                                 "unmoved": "No earlier ratings to compare yet."},
+    "ratings_unread_that_week": {
+        "status": "outdated", "stale_reason": "holdings_changed", "listed": [], "unmoved": None,
+        "changes": {"period": "Nov 30 – Dec 4", "stale": "Written before your latest holdings change.",
+                    "note": "The rating changes couldn't be worked out for this week."}},
+    "ratings_none": {"status": "ready", "changes": None, "listed": [], "unmoved": None},
+    # The two grey lines of a server from before 2026-12-18 (owner: "remove it for me").
+    "old_server_lines": {"status": "ready", "notes": [None, None], "subtitles": [None, None],
+                         "changes": {"period": "Nov 30 – Dec 4", "stale": None, "note": None}},
+    "old_server_lines_with_more": {
+        "status": "outdated",
+        "notes": ["Not known (could not be read just now): PLUG. No weekly figure: SOLUSD.", _UNREAD_NOTE],
+        "subtitles": [None, "Since the week of Nov 9"],
+        "changes": {"period": "Since the week of Nov 9", "note": _UNREAD_NOTE,
+                    "stale": "Written before your latest holdings change."}},
+    "old_server_lines_no_week": {"status": "ready", "notes": [None, None], "week_line": None,
+                                 "changes": {"period": "Since the week of Nov 23", "stale": None, "note": None}},
+    "old_server_line_beside_a_subtitle": {"status": "ready", "notes": [None, None],
+                                          "subtitles": [None, "Since the week of Nov 2"]},
+    "old_server_lines_over_new_year": {"status": "ready", "notes": [None, None],
+                                       "changes": {"period": "Jan 4 – Jan 8", "stale": None, "note": None}},
+    "notes_that_only_look_alike": {
+        "status": "ready", "subtitles": [None, None],
+        "notes": ["Change from the opening price.  Moves are read for the 30 largest holdings.",
+                  "Compared with the summary for last week."]},
 }
 
 
@@ -176,7 +236,19 @@ for c in cases {
         if let d = r.digest {
             out["visible"] = d.visibleSections.map { $0.key }
             out["holdings_count"] = opt(d.holdingsCount)
-            out["has_instant"] = PortfolioDigestDates.instant(d.generatedAt) != nil
+            out["generated_at"] = opt(d.generatedAt)
+            out["subtitles"] = d.visibleSections.map { opt($0.subtitle) }
+            out["notes"] = d.visibleSections.map { opt($0.note) }
+            out["footer"] = d.footerText
+            out["week_line"] = opt(PortfolioDigestCopy.weekLine(r.week))
+            if let part = PortfolioRatingChanges(portfolioId: "p", digest: d,
+                                                 weekText: PortfolioDigestCopy.weekLine(r.week),
+                                                 staleReason: r.staleReason) {
+                out["changes"] = ["period": opt(part.periodText), "stale": opt(part.staleNote),
+                                  "note": opt(part.note)]
+            } else {
+                out["changes"] = NSNull()
+            }
             let rows = d.visibleSections.first?.shownRows ?? []
             out["rows"] = rows.map { [$0.ticker ?? "", opt($0.changePct), $0.renderedSign] as [Any] }
             out["ai_labels"] = d.visibleSections.map { opt($0.shownAILabel) }
@@ -184,6 +256,15 @@ for c in cases {
             out["details"] = rows.map { opt($0.detail) }
             if let snap = d.visibleSections.first(where: { $0.sectionKey == .snapshots }) {
                 out["trends"] = snap.shownRows.map { opt($0.trend?.rawValue) }
+                out["changed"] = snap.changedRows.map {
+                    [$0.label, opt($0.ratingChange?.before), opt($0.ratingChange?.after),
+                     opt($0.ratingChange?.afterStep)] as [Any]
+                }
+                out["unchanged"] = snap.unchangedRows.map { [$0.label, opt($0.ratingChange?.after)] as [Any] }
+                out["uncompared"] = snap.uncomparedRows.map { $0.label }
+                out["shared_detail"] = opt(snap.sharedUncomparedDetail)
+                out["listed"] = snap.listedUncomparedRows.map { $0.label }
+                out["unmoved"] = opt(snap.unmovedText)
             } else {
                 out["trends"] = NSNull()
             }
@@ -248,7 +329,7 @@ def _problems(got: Dict[str, Dict[str, Any]]) -> List[str]:
 
 def test_every_vector_has_a_structured_expectation():
     names = [v["name"] for v in _vectors()]
-    assert len(names) == len(set(names)) == 18
+    assert len(names) == len(set(names)) == 31
     assert set(names) == set(_WANT), sorted(set(names) ^ set(_WANT))
 
 
@@ -263,6 +344,26 @@ def test_the_models_file_is_foundation_only():
     imports = [ln.strip() for ln in _MODELS.read_text(encoding="utf-8").splitlines()
                if ln.startswith("import ")]
     assert imports == ["import Foundation", "import OSLog"], imports
+
+
+def test_the_server_drops_the_same_lines_from_the_same_answers():
+    """The app drops the two retired grey lines by the server's own rule: for every answer above
+    that pins a note, the server's clean-up gives exactly what the app is expected to show."""
+    checked = 0
+    for vector in _vectors():
+        want = _WANT[vector["name"]]
+        if "notes" not in want:
+            continue
+        answer = vector["json"]
+        week = date.fromisoformat(answer["week"]["start_date"]) if answer["week"] else None
+        movers, ratings = answer["digest"]["sections"]
+        subtitle, note = facts_mod.current_snapshot_compare(ratings["subtitle"], ratings["note"], week)
+        if ratings["subtitle"] is None:      # beside a subtitle the server leaves the note alone
+            assert [facts_mod.current_movers_note(movers["note"]), note] == want["notes"], vector["name"]
+        if "subtitles" in want:
+            assert subtitle == want["subtitles"][1], vector["name"]
+        checked += 1
+    assert checked == 6
 
 
 def test_the_comparator_flags_a_wrong_card_state_and_a_wrong_sign():

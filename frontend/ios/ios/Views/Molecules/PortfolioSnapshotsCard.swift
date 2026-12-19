@@ -18,6 +18,10 @@
 //  and the group-changed load button. An answer without the radar (a server from before it) is
 //  the failed state — never the old bars, never sample data.
 //
+//  Under the ratings, "Recent changes" (owner 2026-12-18: "move the Snapshot rating to the Snapshot
+//  card … below it, but still inside"): how the ratings moved between the last two weekly
+//  summaries (`PortfolioRatingChangesView`), while this portfolio has a summary on screen.
+//
 
 import SwiftUI
 
@@ -29,6 +33,8 @@ struct PortfolioSnapshotsCard: View {
     /// True only when the Diversification answer counted EVERY ticker (none "Not counted"): a
     /// stock with no quote never reaches the radar's own counts, so they alone can't say "all".
     var everyHoldingCounted: Bool = false
+    /// The weekly summary's rating changes; nil (no plan, no summary yet) draws nothing.
+    var changes: PortfolioRatingChanges? = nil
 
     @State private var isExpanded: Bool
     /// The star rows the user opened, by category.
@@ -37,11 +43,12 @@ struct PortfolioSnapshotsCard: View {
 
     init(quality: PortfolioQualityDTO?, phase: PortfolioQualityPhase,
          onLoad: (() -> Void)? = nil, everyHoldingCounted: Bool = false,
-         startsExpanded: Bool = false) {
+         changes: PortfolioRatingChanges? = nil, startsExpanded: Bool = false) {
         self.quality = quality
         self.phase = phase
         self.onLoad = onLoad
         self.everyHoldingCounted = everyHoldingCounted
+        self.changes = changes
         _isExpanded = State(initialValue: startsExpanded)
     }
 
@@ -55,6 +62,10 @@ struct PortfolioSnapshotsCard: View {
             header
             if isExpanded {
                 expandedContent
+                if let changes, Self.showsChanges(phase: phase) {
+                    PortfolioRatingChangesView(changes: changes)
+                        .padding(.top, AppSpacing.md)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -87,29 +98,66 @@ struct PortfolioSnapshotsCard: View {
                 onLoad?()
             }
         } label: {
-            HStack(alignment: .center, spacing: AppSpacing.sm) {
-                VStack(alignment: .leading, spacing: AppSpacing.xxs) {
-                    Text("Snapshots")
-                        .font(AppTypography.headingSmall)
-                        .foregroundColor(AppColors.textPrimary)
+            VStack(alignment: .leading, spacing: AppSpacing.xxs) {
+                titleText
+                HStack(alignment: .center, spacing: AppSpacing.sm) {
                     Text(Self.subtitleText(phase: phase, quality: quality,
                                            everyHoldingCounted: everyHoldingCounted))
                         .font(AppTypography.caption)
                         .foregroundColor(AppColors.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: AppSpacing.sm)
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(AppTypography.iconXS)
+                        .foregroundColor(AppColors.textMuted)
+                        .accessibilityHidden(true)
                 }
-                Spacer(minLength: AppSpacing.sm)
-                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                    .font(AppTypography.iconXS)
-                    .foregroundColor(AppColors.textMuted)
-                    .accessibilityHidden(true)
             }
+            .padding(.top, Self.infoTapInset)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(.isHeader)
         .accessibilityHint(isExpanded ? "Hides the portfolio Snapshots" : "Shows the portfolio Snapshots")
+        // VoiceOver reads the title first, then its info button.
+        .accessibilitySortPriority(1)
+        // The "i" is its own button ON TOP of the toggle, never inside it (owner 2026-12-18: "the
+        // same row with Snapshots"). An invisible copy of the title puts it right after the title
+        // at every text size.
+        .overlay(alignment: .topLeading) {
+            HStack(alignment: .center, spacing: AppSpacing.xs) {
+                titleText.hidden()
+                infoButton
+            }
+            .padding(.top, Self.infoTapInset)
+        }
+        .accessibilityElement(children: .contain)
+        // The top inset is room for the "i"'s tap area, taken back from the card's own padding.
+        .padding(.top, -Self.infoTapInset)
+    }
+
+    private var titleText: some View {
+        Text("Snapshots")
+            .font(AppTypography.headingSmall)
+            .foregroundColor(AppColors.textPrimary)
+    }
+
+    /// Grows the 16-point "i" to a 44-point tap area on every side.
+    private static let infoTapInset: CGFloat = 14
+
+    private var infoButton: some View {
+        Button {
+            showsInfo = true
+        } label: {
+            Image(systemName: "info.circle")
+                .font(AppTypography.iconSmall)
+                .foregroundColor(AppColors.textMuted)
+                .hitSlop(Self.infoTapInset)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("About portfolio Snapshots")
+        .accessibilityHint("Explains how the portfolio Snapshots are worked out")
     }
 
     @ViewBuilder
@@ -198,17 +246,6 @@ struct PortfolioSnapshotsCard: View {
                     retryButton(title: "Refresh")
                 }
             }
-            Button {
-                showsInfo = true
-            } label: {
-                Text("What's this?")
-                    .font(AppTypography.labelEmphasis)
-                    .foregroundColor(AppColors.primaryBlue)
-                    .frame(minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint("Explains how the portfolio Snapshots are worked out")
         }
     }
 
@@ -422,54 +459,19 @@ struct PortfolioSnapshotsCard: View {
         }
     }
 
+    /// The changes come from the weekly summary, not from this card's own read, so a failed read
+    /// keeps them; they wait while the ratings above are on their way (or a new group's are due).
+    static func showsChanges(phase: PortfolioQualityPhase) -> Bool {
+        switch phase {
+        case .loaded, .failed: return true
+        case .idle, .loading: return false
+        }
+    }
+
     static func pendingText(_ count: Int) -> String {
         count == 1
             ? "1 rating is still loading. Refresh in a moment to read it."
             : "\(count) ratings are still loading. Refresh in a moment to read them."
-    }
-}
-
-// MARK: - What's this?
-
-/// How the portfolio Snapshots are worked out. Descriptive only: what the numbers are, never
-/// what to do with them.
-struct PortfolioSnapshotsInfoSheet: View {
-    @Environment(\.dismiss) private var dismiss
-
-    static let paragraphs: [String] = [
-        "Each axis is the average of your stocks' own Snapshot ratings, weighted by value: the same 1-5 ratings each stock's detail screen shows. A holding worth twice as much counts twice as much.",
-        "A holding with no rating on an axis is left out of that axis's average. ETFs, funds and coins have no Snapshot rating. A rating that couldn't be read, or that rests on too little data (a Price rating that compares fewer than two multiples with peers, or an Insiders & Ownership rating read during a data outage), is left out too and shows as Not rated, even where the stock's own screen shows one. When you hold many stocks, your largest holdings are read, and the card says how much of the value they cover.",
-        "The level on each axis (High, Solid, Moderate, Soft or Low) is that average rounded to the nearest whole rating. Tap a row to see each holding's own rating.",
-        "Price compares each stock's valuation multiples, such as P/E, with its peers'. High means lower multiples than its peers. It is not a fair value and not a view on where a price is going.",
-        "These ratings describe your holdings. They are not personalized investment advice.",
-    ]
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: AppSpacing.lg) {
-                    ForEach(Array(Self.paragraphs.enumerated()), id: \.offset) { _, paragraph in
-                        Text(paragraph)
-                            .font(AppTypography.body)
-                            .foregroundColor(AppColors.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(AppSpacing.lg)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .background(AppColors.background)
-            .navigationTitle("Portfolio Snapshots")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") {
-                        dismiss()
-                    }
-                    .foregroundColor(AppColors.primaryBlue)
-                }
-            }
-        }
     }
 }
 
@@ -528,7 +530,8 @@ private enum PortfolioSnapshotsPreviewData {
 #Preview("Loaded") {
     ScrollView {
         PortfolioSnapshotsCard(quality: PortfolioSnapshotsPreviewData.answer(), phase: .loaded,
-                               onLoad: {}, everyHoldingCounted: true, startsExpanded: true)
+                               onLoad: {}, everyHoldingCounted: true,
+                               changes: PortfolioRatingChanges.sample, startsExpanded: true)
             .padding()
     }
     .background(AppColors.background)
@@ -554,8 +557,4 @@ private enum PortfolioSnapshotsPreviewData {
         .padding()
     }
     .background(AppColors.background)
-}
-
-#Preview("What's this?") {
-    PortfolioSnapshotsInfoSheet()
 }

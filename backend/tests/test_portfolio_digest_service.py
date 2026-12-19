@@ -82,7 +82,15 @@ _GOOD = {
         {"mover": "M2", "source": "U1", "effect": "down", "reason": _NVDA_REASON},
     ],
 }
-_INSIGHT_TEXT = f"{_SENTENCES['S1']} {_SENTENCES['S3']}"
+# What the card shows for a pick: "The Profitability rating moved up from Moderate to Solid." is
+# the Profitability row itself, so what that move says takes its place (owner 2026-12-18).
+_INSIGHT_TEXT = f"{_SENTENCES['S4']} {_SENTENCES['S3']}"
+
+
+def _shown_text(ids):
+    """The picked sentences as the card shows them."""
+    return " ".join(_SENTENCES["S4" if i == "S1" else i] for i in ids
+                    if not (i == "S1" and "S4" in ids))
 
 
 def _answer(**over):
@@ -398,7 +406,8 @@ async def test_a_generation_is_ready_with_the_two_sections_only(env):
         ("Financial Health", "Solid → Solid", "No change", "same"),
         ("Insiders & Ownership", "Moderate → Moderate", "No change", "same"),
     ]
-    assert "Compared with the summary for Nov 30 to Dec 4." in snaps.note
+    assert snaps.subtitle is None and snaps.note is None
+    assert movers.subtitle is None
     assert env.n("model") == 1 and env.n("claim") == 1
     assert env.calls["finish"] == [(_USER, 7, svc.OUTCOME_READY)]
     (row,) = [c[0] for c in env.calls["write_cache"]]
@@ -660,10 +669,14 @@ def test_the_restamp_drops_the_retired_snapshot_sentences_and_only_there():
     body = sch.DigestBodyResponse(headline="", holdings_count=2, generated_at="2026-12-12T15:00:00+00:00",
                                   disclaimer=PORTFOLIO_DIGEST_DISCLAIMER, sections=[movers, snaps])
     out = svc._with_current_copy(body)
-    assert out.sections[1].note == "Compared with the summary for Nov 30 to Dec 4."
+    # A body alone does not say which week it is, so the week it compares with is named.
+    assert out.sections[1].note is None and out.sections[1].subtitle == "Since the week of Nov 30"
+    dated = svc._with_current_copy(body, "2026-W50").sections[1]
+    assert (dated.subtitle, dated.note) == (None, None)
     assert out.sections[0] is movers                 # never touches another section's note
     assert body.sections[1].note == _OLD_SNAPSHOT_NOTE   # input untouched
-    assert out.sections[1].model_dump(exclude={"note"}) == snaps.model_dump(exclude={"note"})
+    assert out.sections[1].model_dump(exclude={"note", "subtitle"}) == snaps.model_dump(
+        exclude={"note", "subtitle"})
 
 
 def test_a_saved_note_with_only_retired_sentences_becomes_none():
@@ -679,8 +692,16 @@ def test_a_saved_note_with_only_retired_sentences_becomes_none():
 def _age_the_snapshot_note(env):
     for row in env.cache_rows:
         row["digest"] = dict(row["digest"], sections=[
-            dict(sec, note=_OLD_SNAPSHOT_NOTE) if sec.get("key") == "snapshots" else sec
+            dict(sec, note=_OLD_SNAPSHOT_NOTE, subtitle=None, text=_OLD_INSIGHT)
+            if sec.get("key") == "snapshots"
+            else dict(sec, note=_OLD_MOVERS_NOTE, subtitle=None)
             for sec in row["digest"]["sections"]])
+        for sec in row["digest"]["sections"]:
+            sec.pop("subtitle")                        # a row saved before the field existed
+
+
+_OLD_MOVERS_NOTE = "Change from the Fri, Dec 4 close to the Fri, Dec 11 close. No weekly figure: GLD."
+_OLD_INSIGHT = f"{_SENTENCES['S1']} {_SENTENCES['S3']}"
 
 
 @pytest.mark.asyncio
@@ -697,9 +718,26 @@ async def test_a_saved_old_note_is_served_without_the_retired_sentences_on_every
     reads.append(await svc.PortfolioDigestService().read_digest(_USER, _PID))
     assert [r.status for r in reads][-1] == sch.STATUS_OUTDATED
     for r in reads:
-        note = _section(r, "snapshots").note
-        assert note == "Compared with the summary for Nov 30 to Dec 4.", note
+        snaps, movers = _section(r, "snapshots"), _section(r, "movers")
+        assert (snaps.subtitle, snaps.note) == (None, None)
+        assert snaps.text == _INSIGHT_TEXT and snaps.ai_label == f.AI_LABEL
+        assert (movers.subtitle, movers.note) == (None, "No weekly figure: GLD.")
+        assert movers.text == _SUMMARY                 # the Insight is the Snapshot part's only
     assert env.n("model") == 1
+
+
+def test_a_saved_insight_that_only_repeats_the_rows_says_what_the_move_means():
+    rows = [sch.DigestRowResponse(label="Profitability", value="Moderate → Solid", detail="Up", trend="up")]
+    snaps = _old_section("snapshots", f.AI_LABEL).model_copy(update={"text": _SENTENCES["S1"], "rows": rows})
+    body = sch.DigestBodyResponse(headline="", holdings_count=2, generated_at="2026-12-12T15:00:00+00:00",
+                                  disclaimer=PORTFOLIO_DIGEST_DISCLAIMER, sections=[snaps])
+    (out,) = svc._with_current_copy(body).sections
+    assert out.text == _SENTENCES["S4"] and out.ai_label == f.AI_LABEL
+    # A section whose text goes away carries no label (never "Insight" over nothing).
+    import unittest.mock as mock
+    with mock.patch.object(svc.sentences_mod, "without_row_repeats", lambda text, rows: ""):
+        (bare,) = svc._with_current_copy(body).sections
+    assert bare.text == "" and bare.ai_label is None
 
 
 def _age_the_labels(env):
@@ -903,7 +941,7 @@ async def test_a_bad_reason_pick_is_re_asked_then_left_off_never_guessed(env, re
     btc = next(x for x in _section(r, "movers").rows if x.label == "BTCUSD")
     assert btc.detail is None
     # The insight that passed on the first answer is kept.
-    assert _section(r, "snapshots").text == _SENTENCES["S1"]
+    assert _section(r, "snapshots").text == _SENTENCES["S4"]
     (_, second) = [c[0] for c in env.calls["model"]]
     assert "Your previous answer broke these rules" in second
 
@@ -970,7 +1008,7 @@ async def test_a_v1_row_without_saved_points_is_skipped_for_an_older_one(env):
         _baseline_row(week="2026-W48"),
     ]
     r = await _generate()
-    assert "Compared with the summary for Nov 23 to Nov 27." in _section(r, "snapshots").note
+    assert _section(r, "snapshots").subtitle == "Since the week of Nov 23"
 
 
 @pytest.mark.asyncio
@@ -984,7 +1022,7 @@ async def test_a_failed_baseline_read_compares_nothing_and_keeps_the_row_briefly
     assert snaps.text == sent.NO_BASELINE_TEXT                 # never "no earlier summary"
     assert sent.FIRST_SUMMARY_TEXT not in r.model_dump_json()
     assert all(x.trend is None and x.detail == "Not compared just now" for x in snaps.rows)
-    assert "Compared with" not in snaps.note and "could not be read just now" in snaps.note
+    assert snaps.subtitle is None and "could not be read just now" in snaps.note
     assert _row_life(env) == svc.PARTIAL_CACHE_SECONDS
 
 
@@ -1143,7 +1181,7 @@ async def test_two_refused_picks_fall_back_to_codes_choice_never_to_model_text(e
     assert "PICK_FALLBACK" in caplog.text
     default = sent.default_pick(sent.build_catalogue(_env_facts(env)))
     assert default == ["S1", "S3", "S4"]
-    assert _section(r, "snapshots").text == " ".join(_SENTENCES[i] for i in default)
+    assert _section(r, "snapshots").text == _shown_text(default) == f"{_SENTENCES['S3']} {_SENTENCES['S4']}"
     assert "Low" not in r.model_dump_json()
 
 
@@ -1165,7 +1203,7 @@ async def test_a_re_ask_that_fails_keeps_the_first_answers_parts_briefly(env, ca
     assert rows["BTCUSD"].detail == _BTC_REASON and rows["NVDA"].detail == _NVDA_REASON
     assert _section(r, "movers").text == _SUMMARY
     default = sent.default_pick(sent.build_catalogue(_env_facts(env)))
-    assert _section(r, "snapshots").text == " ".join(_SENTENCES[i] for i in default)
+    assert _section(r, "snapshots").text == _shown_text(default) == f"{_SENTENCES['S3']} {_SENTENCES['S4']}"
     assert "re-ask failed" in caplog.text
     assert _row_life(env) == svc.PARTIAL_CACHE_SECONDS     # an outage, not a fact of the week
 
@@ -1244,7 +1282,7 @@ async def test_no_time_for_the_re_ask_keeps_codes_choice(env, monkeypatch):
     monkeypatch.setattr(svc, "_remaining", remaining)
     r = await _generate()
     assert r.status == sch.STATUS_READY and env.n("model") == 1
-    assert _section(r, "snapshots").text.startswith(_SENTENCES["S1"])
+    assert _section(r, "snapshots").text == f"{_SENTENCES['S3']} {_SENTENCES['S4']}"   # code's pick
     btc = next(x for x in _section(r, "movers").rows if x.label == "BTCUSD")
     assert btc.detail == _BTC_REASON          # the reasons part passed on the first answer
     # 2026-12-13 review: a re-ask that never ran is an outage, never a fact of the week.
@@ -1358,8 +1396,9 @@ def test_the_prompt_version_moved_for_the_two_part_digest():
     # 14 / 12 (2026-12-13 review, round 3): holding names from company names, sentence-ended
     # headlines, datelines cut — a p14.f11 row reads `outdated`.
     # 15 / 12 (2026-12-13, owner "2-3 sentences or even 4"): the summary's length in the task.
-    assert svc.PROMPT_VERSION == 15 and f.FACTS_VERSION == 13
-    assert svc.DIGEST_VERSION.startswith("p15.f13.")
+    # 15 / 14 (2026-12-18): the two comparison notes are gone; the task did not change.
+    assert svc.PROMPT_VERSION == 15 and f.FACTS_VERSION == 14
+    assert svc.DIGEST_VERSION.startswith("p15.f14.")
 
 
 def test_the_digest_reads_the_radar_with_its_failed_builds():

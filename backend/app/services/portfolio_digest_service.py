@@ -88,8 +88,9 @@ only the time that is left):
      `PARTIAL_CACHE_SECONDS` only, so a write after that hour builds it again (one of the week's
      attempts). An insight-only fallback is kept for the week: its sentences are code's and true.
 
-Every cached body is served with TODAY's `PORTFOLIO_DIGEST_DISCLAIMER` and TODAY's AI label
-(`_with_current_copy` on both read-back paths): code-owned text is never frozen into a stored row.
+Every cached body is served with TODAY's `PORTFOLIO_DIGEST_DISCLAIMER`, AI label, subtitles and
+notes (`_with_current_copy` on both read-back paths): code-owned text is never frozen into a
+stored row.
 
 Never sent to the model: a dollar amount, a share count, the portfolio name or any free text
 the phone supplied (see `portfolio_digest_facts`). Sent: tickers, each holding's sector and
@@ -474,9 +475,11 @@ def current_week() -> facts_mod.CoveredWeek:
     return facts_mod.covered_week(_now())
 
 
-def _with_current_copy(body: DigestBodyResponse) -> DigestBodyResponse:
-    """The body with TODAY's code-owned text: the disclaimer (2026-12-10 review), the AI label and
-    the Snapshot note. A stored digest keeps the text it was generated with, and `DIGEST_VERSION`
+def _with_current_copy(body: DigestBodyResponse,
+                       week_label: Optional[str] = None) -> DigestBodyResponse:
+    """The body with TODAY's code-owned text: the disclaimer (2026-12-10 review), the AI label,
+    the subtitles and the notes. `week_label` is the week the summary was written for (None when
+    unknown). A stored digest keeps the text it was generated with, and `DIGEST_VERSION`
     cannot fix that (an `outdated` answer still serves the old body), so EVERY read-back — the
     memory tier and each cache row, on GET (ready and outdated) and on the POST cache hit — is
     re-stamped here.
@@ -487,26 +490,37 @@ def _with_current_copy(body: DigestBodyResponse) -> DigestBodyResponse:
     label "Cay AI Insight") is served as "Insight".
     The Snapshot note (owner 2026-12-13: "i still see "Each point is the value-weighted
     average…"?") — the retired method and coverage sentences are dropped from a saved note
-    (`facts_mod.current_snapshot_note`); the rest of it is kept as written."""
+    (`facts_mod.current_snapshot_note`); the rest of it is kept as written.
+    The comparison and the repeats (owner 2026-12-18) — the two notes saying what a section
+    compares are dropped (a comparison with an older week than the one before keeps a `subtitle`,
+    `facts_mod.current_snapshot_compare`), and a sentence the rows already show leaves the
+    Snapshot Insight (`sentences_mod.without_row_repeats`)."""
     update: Dict[str, Any] = {}
     if body.disclaimer != PORTFOLIO_DIGEST_DISCLAIMER:
         update["disclaimer"] = PORTFOLIO_DIGEST_DISCLAIMER
-    sections = [_section_with_current_copy(sec) for sec in body.sections]
+    week = facts_mod.week_monday(week_label)
+    sections = [_section_with_current_copy(sec, week) for sec in body.sections]
     if any(new is not old for new, old in zip(sections, body.sections)):
         update["sections"] = sections
     return body.model_copy(update=update) if update else body
 
 
-def _section_with_current_copy(sec: DigestSectionResponse) -> DigestSectionResponse:
-    """One section with today's AI label and (Snapshot ratings only) today's note; the same
-    object when nothing changes."""
-    update: Dict[str, Any] = {}
-    if sec.ai_label and sec.ai_label != facts_mod.AI_LABEL:
-        update["ai_label"] = facts_mod.AI_LABEL
-    if sec.key == facts_mod.SECTION_SNAPSHOTS:
-        note = facts_mod.current_snapshot_note(sec.note)
-        if note != sec.note:
-            update["note"] = note
+def _section_with_current_copy(sec: DigestSectionResponse,
+                               week: Optional[date]) -> DigestSectionResponse:
+    """One section with today's AI label, subtitle, note and (Snapshot ratings only) Insight
+    text; the same object when nothing changes. `week` is the saved summary's own Monday."""
+    subtitle, note, text = sec.subtitle, sec.note, sec.text
+    if sec.key == facts_mod.SECTION_MOVERS:
+        note = facts_mod.current_movers_note(note)
+    elif sec.key == facts_mod.SECTION_SNAPSHOTS:
+        subtitle, note = facts_mod.current_snapshot_compare(
+            subtitle, facts_mod.current_snapshot_note(note), week)
+        text = sentences_mod.without_row_repeats(text, sec.rows)
+    label = facts_mod.AI_LABEL if sec.ai_label else sec.ai_label
+    if sec.key == facts_mod.SECTION_SNAPSHOTS and sec.text and not text:
+        label = None   # the label marks the text; with none left there is nothing to mark
+    current = {"ai_label": label, "subtitle": subtitle, "note": note, "text": text}
+    update = {k: v for k, v in current.items() if v != getattr(sec, k)}
     return sec.model_copy(update=update) if update else sec
 
 
@@ -944,7 +958,7 @@ def _body_of(row: Dict[str, Any]) -> Optional[DigestBodyResponse]:
                            "(week=%s): %s: %s", row.get("week_label"), type(e).__name__, e)
             return None
     try:
-        return _with_current_copy(DigestBodyResponse.model_validate(digest))
+        return _with_current_copy(DigestBodyResponse.model_validate(digest), row.get("week_label"))
     except Exception as e:  # noqa: BLE001 — an unreadable row is skipped, never served
         logger.warning("[portfolio_digest] skipping an unreadable cache row: %s: %s",
                        type(e).__name__, e)
@@ -2095,8 +2109,9 @@ def _assemble(facts: facts_mod.DigestFacts, catalogue: sentences_mod.Catalogue,
                 "rows": rows, "text": text,
                 "ai_label": facts_mod.AI_LABEL if ok and (ai or text) else None})
         elif key == SECTION_SNAPSHOTS and facts.section_has_data(key):
-            text = sentences_mod.picks_to_text(catalogue, sentences_mod.with_required(
-                catalogue, answer.get(facts_mod.FIELD_INSIGHT) or []))
+            text = sentences_mod.without_row_repeats(
+                sentences_mod.picks_to_text(catalogue, sentences_mod.with_required(
+                    catalogue, answer.get(facts_mod.FIELD_INSIGHT) or [])), section.rows)
             section = section.model_copy(update={
                 "text": text, "ai_label": facts_mod.AI_LABEL if text else None})
         sections.append(section)

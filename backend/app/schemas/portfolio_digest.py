@@ -33,7 +33,12 @@ the decode of the whole response:
 Two sections (owner 2026-12-12, "only keep those two"): ``movers`` ("Top Movers" since
 2026-12-13: this week's largest moves, each row's ``detail`` the reason, ``text`` a short
 summary) and ``snapshots`` (the five Snapshot points against the previous summary, ``value``
-"Soft → Moderate", ``trend`` up / down / same).
+"Soft → Moderate", ``trend`` up / down / same). iOS draws them in TWO cards under its own titles
+(owner 2026-12-18): the movers as "Weekly Top Movers", the snapshots as "Recent changes" inside the
+Snapshots card, each with the covered week beside its title. The snapshots ``subtitle`` is set only
+when the comparison is with an older week than the one before ("Since the week of Nov 16") and is
+drawn instead of that week; the movers have none. iOS draws a moved point from ``value``: its two
+level names around " → ".
 
 Words: CODE writes the snapshots section's sentences, and the AI only picks, by id, which make
 its ``text``; every one has passed the advice scan (``portfolio_ai_compliance``). Owner
@@ -128,6 +133,7 @@ class DigestSectionResponse(BaseModel):
 
     key: str                            # one of SECTION_KEYS; iOS skips an unknown key
     title: str                          # code-owned heading
+    subtitle: Optional[str] = None      # code-owned: the older week compared with (snapshots)
     status: str                         # "ok" | "empty" | "unavailable"
     text: str = ""                      # the section's Insight; "" when there is none
     rows: List[DigestRowResponse] = []

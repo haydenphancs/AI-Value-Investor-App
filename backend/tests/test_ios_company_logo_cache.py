@@ -77,7 +77,8 @@ _FMP_PATH = "financialmodelingprep.com/"
 # (`logoURL` / `logoUrl` / `logo_url`, which the backend fills from the FMP profile `image`).
 _LOGO_URL = re.compile(r"(?i)logo_?url|" + re.escape(_CDN))
 _INIT = ("ticker: String, imageName: String? = nil, size: CGFloat = 40, "
-         "gradientColors: [String]? = nil, fallbackText: String? = nil")
+         "gradientColors: [String]? = nil, fallbackText: String? = nil, "
+         "fallbackSymbol: String? = nil")
 # The old `AsyncImage` `.success` chip, modifier for modifier.
 _CHIP = [
     "Image(uiImage: logo)",
@@ -311,6 +312,9 @@ def test_atom_init_and_visuals_are_unchanged():
     initials = _decl(atom, "private var initialsView: some View", "CompanyLogoView.initialsView")
     assert "Text(fallbackText ?? String(ticker.prefix(1)))" in initials, (
         "the initials placeholder drifted: it must stay `Text(fallbackText ?? String(ticker.prefix(1)))`")
+    # 2026-12-18 (the weekly summary's movers: never letters): an icon ONLY for a caller that asks.
+    assert re.search(r"if let fallbackSymbol \{\s*Image\(systemName: fallbackSymbol\)\s*\} else \{\s*Text\(", initials), (
+        "the placeholder icon must replace the letters only when a caller passes fallbackSymbol")
 
     colours = set(re.findall(r"AppColors\.(\w+)", atom))
     n_color = len(re.findall(r"(?<![\w.])Color\(", atom))
@@ -849,7 +853,7 @@ _MUTATIONS = [
      test_atom_fills_the_cache_from_a_task_keyed_on_the_symbol,
      "CompanyLogoView reaches `URLSession` itself"),
     # ── atom: init and visuals ──
-    (_ATOM, "fallbackText: String? = nil) {", "placeholder: String? = nil) {",
+    (_ATOM, "fallbackSymbol: String? = nil) {", "placeholder: String? = nil) {",
      test_atom_init_and_visuals_are_unchanged, "CompanyLogoView's init labels changed"),
     (_ATOM, ".padding(size * 0.16)", ".padding(size * 0.1)",
      test_atom_init_and_visuals_are_unchanged, "the logo chip drifted"),
@@ -861,6 +865,8 @@ _MUTATIONS = [
      test_atom_init_and_visuals_are_unchanged, "a second remote-logo draw bypasses the remoteLogo(_:) chip"),
     (_ATOM, "Text(fallbackText ?? String(ticker.prefix(1)))", "Text(String(ticker.prefix(1)))",
      test_atom_init_and_visuals_are_unchanged, "the initials placeholder drifted"),
+    (_ATOM, "if let fallbackSymbol {", "if let fallbackSymbol, fallbackText == nil {",
+     test_atom_init_and_visuals_are_unchanged, "the placeholder icon must replace the letters only"),
     (_ATOM, ".foregroundColor(initialsInk)", ".foregroundColor(AppColors.primaryBlue)",
      test_atom_init_and_visuals_are_unchanged, "CompanyLogoView gained a colour"),
     # ── cache: isolation, read, bound ──

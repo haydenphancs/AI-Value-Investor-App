@@ -41,8 +41,8 @@ _KEYS = {
         "generated_at": (str, False), "disclaimer": (str, False),
     },
     sch.DigestSectionResponse: {
-        "key": (str, False), "title": (str, False), "status": (str, False), "text": (str, False),
-        "rows": (list, False), "note": (str, True), "ai_label": (str, True),
+        "key": (str, False), "title": (str, False), "subtitle": (str, True),
+        "status": (str, False), "text": (str, False), "rows": (list, False), "note": (str, True), "ai_label": (str, True),
     },
     sch.DigestRowResponse: {
         "label": (str, False), "value": (str, False), "detail": (str, True), "ticker": (str, True),
@@ -146,6 +146,7 @@ def test_a_full_digest_carries_every_row_form_and_validates():
         ("CCC", "0.0%", None, None),          # a flat week has nothing to explain
     ]
     assert movers["title"] == "Top Movers" and movers["ai_label"] == "Insight"
+    assert movers["subtitle"] is None and snaps["subtitle"] is None    # the week before: not said
     assert movers["text"].startswith("Technology stocks fell") and snaps["ai_label"] == "Insight"
     trends = {r["label"]: (r["value"], r["detail"], r["trend"]) for r in snaps["rows"]}
     assert trends["Profitability"] == ("Moderate → Solid", "Up", "up")

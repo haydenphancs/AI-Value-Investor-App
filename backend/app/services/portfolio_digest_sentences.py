@@ -34,6 +34,10 @@ The kinds, in catalogue order:
   unknown    "Some ratings could not be read just now, so those points are not compared."
   baseline   "The last summary could not be read just now, so no point is compared."
 
+The model still picks `change` sentences (what moved first, then why), but the card does not show
+them: each moved point is its own row there ("Moderate → Solid"), so `without_row_repeats` drops
+the sentence that says the same and puts that point's `meaning` in its place (owner 2026-12-18).
+
 "Every Snapshot point is at the same level …" is said only when ALL five points were compared and
 none moved; otherwise the points that stayed are named. The first / no_points / baseline line,
 when there is one, always leads the AI Insight (`with_required`): it is what the rows' missing
@@ -47,10 +51,11 @@ never shown.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from app.schemas.portfolio_digest import TREND_DOWN, TREND_SAME, TREND_UP
+from app.schemas.portfolio_digest import TREND_DOWN, TREND_SAME, TREND_UP, DigestRowResponse
 from app.services import portfolio_digest_facts as facts_mod
 from app.services.portfolio_ai_compliance import scan_digest_fields, violation_codes
 
@@ -283,3 +288,34 @@ def picks_to_text(catalogue: Catalogue, ids: Sequence[str]) -> str:
     """The AI Insight: the picked sentences, in the given order, joined by spaces."""
     index = by_id(catalogue)
     return " ".join(index[i].text for i in ids if i in index)
+
+
+_AXIS_OF_LABEL: Dict[str, str] = {label: key for key, label in facts_mod.SNAPSHOT_AXES}
+_LEVEL_WORDS = "|".join(facts_mod.LEVEL_NAMES.values())
+# `change_text`'s moved wording, exactly (a test runs every point and level through both).
+_MOVED_SENTENCE_RE = re.compile(
+    "The (" + "|".join(re.escape(label) for label in _AXIS_OF_LABEL) + ") rating moved (up|down) "
+    f"from (?:{_LEVEL_WORDS}) to (?:{_LEVEL_WORDS})\\.")
+
+
+def without_row_repeats(text: str, rows: Sequence[DigestRowResponse]) -> str:
+    """The AI Insight without the sentences its own rows already show (owner 2026-12-18): "The
+    Growth rating moved up from Moderate to Solid." is the Growth row, so the sentence is replaced
+    by what that move says (`MEANINGS`), or dropped when the text already says it. A sentence with
+    no moved row for it stays. One for one, so the Insight never grows past its picks. Pure; also
+    run on a saved summary's text."""
+    shown = {(row.label, row.trend) for row in rows if row.trend in _MOVED}
+    said = text
+
+    def swap(m: "re.Match[str]") -> str:
+        nonlocal said
+        trend = TREND_UP if m.group(2) == "up" else TREND_DOWN
+        if (m.group(1), trend) not in shown:
+            return m.group(0)
+        meaning = MEANINGS.get((_AXIS_OF_LABEL[m.group(1)], trend), "")
+        if not meaning or meaning in said:
+            return ""
+        said += meaning
+        return meaning
+
+    return re.sub(r"\s+", " ", _MOVED_SENTENCE_RE.sub(swap, text)).strip()

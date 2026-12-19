@@ -16,6 +16,7 @@
           {
             "key": "movers",
             "title": "Top Movers",
+            "subtitle": null,
             "status": "ok",
             "text": "Chip stocks rose on data-center demand while the wider technology group was mixed.",
             "rows": [
@@ -41,12 +42,13 @@
                 "change_pct": -0.05
               }
             ],
-            "note": "Change from close to close.",
+            "note": null,
             "ai_label": "Insight"
           },
           {
             "key": "snapshots",
             "title": "Snapshot ratings",
+            "subtitle": "  Since the week of Nov 16 ",
             "status": "ok",
             "text": "The Profitability rating moved up from Soft to Moderate.",
             "rows": [
@@ -908,6 +910,7 @@
           {
             "key": "movers",
             "title": "Top Movers",
+            "subtitle": 7,
             "status": "ok",
             "text": "",
             "rows": [
@@ -939,6 +942,7 @@
           {
             "key": "snapshots",
             "title": "Snapshot ratings",
+            "subtitle": 7,
             "status": "ok",
             "text": "The Profitability rating moved up from Soft to Moderate.",
             "rows": [
@@ -1408,5 +1412,645 @@
       "required_tier": null,
       "min_consent_version": null
     }
+  },
+  {
+    "name": "nothing_to_compare",
+    "json": {
+      "status": "ready",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "",
+        "sections": [
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "subtitle": null,
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "Profitability",
+                "value": "Solid",
+                "detail": "No earlier rating to compare",
+                "trend": null
+              },
+              {
+                "label": "Growth",
+                "value": "Moderate",
+                "detail": "No earlier rating to compare",
+                "trend": null
+              },
+              {
+                "label": "Price",
+                "value": "Soft",
+                "detail": "No earlier rating to compare",
+                "trend": null
+              }
+            ],
+            "note": null,
+            "ai_label": null
+          }
+        ],
+        "holdings_count": 1,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": null
+      }
+    },
+    "expect": "no subtitle; three uncompared rows that share one line, drawn once, with no bare level listed"
+  },
+  {
+    "name": "ratings_all_the_same",
+    "json": {
+      "status": "ready",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "",
+        "sections": [
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "subtitle": null,
+            "status": "ok",
+            "text": "Every Snapshot point is at the same level as in the last summary.",
+            "rows": [
+              {
+                "label": "Profitability",
+                "value": "Solid → Solid",
+                "detail": "No change",
+                "trend": "same"
+              },
+              {
+                "label": "Growth",
+                "value": "Moderate → Moderate",
+                "detail": "No change",
+                "trend": "same"
+              }
+            ],
+            "note": null,
+            "ai_label": "Insight"
+          }
+        ],
+        "holdings_count": 1,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": null
+      }
+    },
+    "expect": "nothing moved: the Insight says it, so no line repeats it"
+  },
+  {
+    "name": "ratings_all_the_same_without_text",
+    "json": {
+      "status": "ready",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "",
+        "sections": [
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "subtitle": null,
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "Profitability",
+                "value": "Solid → Solid",
+                "detail": "No change",
+                "trend": "same"
+              },
+              {
+                "label": "Growth",
+                "value": "Moderate → Moderate",
+                "detail": "No change",
+                "trend": "same"
+              }
+            ],
+            "note": null,
+            "ai_label": null
+          }
+        ],
+        "holdings_count": 1,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": null
+      }
+    },
+    "expect": "nothing moved and no Insight: one line says so"
+  },
+  {
+    "name": "ratings_one_lost",
+    "json": {
+      "status": "ready",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "",
+        "sections": [
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "subtitle": null,
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "Growth",
+                "value": "Not rated",
+                "detail": "Was Moderate",
+                "trend": null
+              },
+              {
+                "label": "Price",
+                "value": "Not known yet",
+                "detail": null,
+                "trend": null
+              },
+              {
+                "label": "Profitability",
+                "value": "Solid → Solid",
+                "detail": "No change",
+                "trend": "same"
+              }
+            ],
+            "note": "Not known yet: a rating was still loading.",
+            "ai_label": null
+          }
+        ],
+        "holdings_count": 1,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": null
+      }
+    },
+    "expect": "a lost rating and an unread one are listed beside the unchanged name"
+  },
+  {
+    "name": "ratings_bare_levels_only",
+    "json": {
+      "status": "ready",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "",
+        "sections": [
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "subtitle": null,
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "Growth",
+                "value": "Not known yet",
+                "detail": null,
+                "trend": null
+              },
+              {
+                "label": "Price",
+                "value": "Solid",
+                "detail": null,
+                "trend": null
+              }
+            ],
+            "note": null,
+            "ai_label": null
+          }
+        ],
+        "holdings_count": 1,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": null
+      }
+    },
+    "expect": "bare levels are never listed (the star rows show them); one line says there is nothing to compare"
+  },
+  {
+    "name": "ratings_unread_that_week",
+    "json": {
+      "status": "outdated",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "",
+        "sections": [
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "subtitle": null,
+            "status": "unavailable",
+            "text": "",
+            "rows": [],
+            "note": "The ratings could not be read just now. Try again later.",
+            "ai_label": null
+          }
+        ],
+        "holdings_count": 1,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": null
+      },
+      "stale_reason": "holdings_changed"
+    },
+    "expect": "unavailable: the app's own line, never 'just now' under live rows; the holdings note shows"
+  },
+  {
+    "name": "ratings_none",
+    "json": {
+      "status": "ready",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "",
+        "sections": [
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "subtitle": null,
+            "status": "empty",
+            "text": "",
+            "rows": [],
+            "note": "None of the largest holdings has a Snapshot rating to show.",
+            "ai_label": null
+          }
+        ],
+        "holdings_count": 1,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": null
+      }
+    },
+    "expect": "no rating at all: no Recent changes part"
+  },
+  {
+    "name": "old_server_lines",
+    "json": {
+      "status": "ready",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "",
+        "sections": [
+          {
+            "key": "movers",
+            "title": "Top Movers",
+            "subtitle": null,
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "CRWV",
+                "value": "-15.0%",
+                "detail": null,
+                "ticker": "CRWV",
+                "change_pct": -15.0
+              }
+            ],
+            "note": "Change from the Fri, Nov 27 close to the Fri, Dec 4 close.",
+            "ai_label": null
+          },
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "subtitle": null,
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "Growth",
+                "value": "Moderate → Solid",
+                "detail": "Up",
+                "trend": "up"
+              }
+            ],
+            "note": "Compared with the summary for Nov 23 to Nov 27.",
+            "ai_label": null
+          }
+        ],
+        "holdings_count": 1,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": null
+      }
+    },
+    "expect": "the live server's two grey lines (retired 2026-12-18) are dropped; the week before needs no label"
+  },
+  {
+    "name": "old_server_lines_with_more",
+    "json": {
+      "status": "outdated",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "",
+        "sections": [
+          {
+            "key": "movers",
+            "title": "Top Movers",
+            "subtitle": null,
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "CRWV",
+                "value": "-15.0%",
+                "detail": null,
+                "ticker": "CRWV",
+                "change_pct": -15.0
+              }
+            ],
+            "note": "Change from the Fri, Nov 27 close to the Fri, Dec 4 close. Not known (could not be read just now): PLUG. No weekly figure: SOLUSD.",
+            "ai_label": null
+          },
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "subtitle": null,
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "Growth",
+                "value": "Moderate → Solid",
+                "detail": "Up",
+                "trend": "up"
+              }
+            ],
+            "note": "Compared with the summary for Nov 9 to Nov 13. Not known yet: a rating was still loading or could not be read just now. Try again later.",
+            "ai_label": null
+          }
+        ],
+        "holdings_count": 1,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": null
+      },
+      "stale_reason": "holdings_changed"
+    },
+    "expect": "only those sentences go; an older week keeps its name"
+  },
+  {
+    "name": "old_server_lines_no_week",
+    "json": {
+      "status": "ready",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": null,
+      "digest": {
+        "headline": "",
+        "sections": [
+          {
+            "key": "movers",
+            "title": "Top Movers",
+            "subtitle": null,
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "CRWV",
+                "value": "-15.0%",
+                "detail": null,
+                "ticker": "CRWV",
+                "change_pct": -15.0
+              }
+            ],
+            "note": "Change from the Fri, Nov 27 close to the Fri, Dec 4 close.",
+            "ai_label": null
+          },
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "subtitle": null,
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "Growth",
+                "value": "Moderate → Solid",
+                "detail": "Up",
+                "trend": "up"
+              }
+            ],
+            "note": "Compared with the summary for Nov 23 to Nov 27.",
+            "ai_label": null
+          }
+        ],
+        "holdings_count": 1,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": null
+      }
+    },
+    "expect": "the week is unreadable: the compared week is named, never assumed"
+  },
+  {
+    "name": "old_server_line_beside_a_subtitle",
+    "json": {
+      "status": "ready",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "",
+        "sections": [
+          {
+            "key": "movers",
+            "title": "Top Movers",
+            "subtitle": null,
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "CRWV",
+                "value": "-15.0%",
+                "detail": null,
+                "ticker": "CRWV",
+                "change_pct": -15.0
+              }
+            ],
+            "note": null,
+            "ai_label": null
+          },
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "subtitle": "Since the week of Nov 2",
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "Growth",
+                "value": "Moderate → Solid",
+                "detail": "Up",
+                "trend": "up"
+              }
+            ],
+            "note": "Compared with the summary for Nov 9 to Nov 13.",
+            "ai_label": null
+          }
+        ],
+        "holdings_count": 1,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": null
+      }
+    },
+    "expect": "a server subtitle wins, the line still goes"
+  },
+  {
+    "name": "old_server_lines_over_new_year",
+    "json": {
+      "status": "ready",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2027-W01",
+        "start_date": "2027-01-04",
+        "end_date": "2027-01-08",
+        "flips_at": "2027-01-16T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "",
+        "sections": [
+          {
+            "key": "movers",
+            "title": "Top Movers",
+            "subtitle": null,
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "CRWV",
+                "value": "-15.0%",
+                "detail": null,
+                "ticker": "CRWV",
+                "change_pct": -15.0
+              }
+            ],
+            "note": "Change from the Thu, Dec 31 close to the Fri, Jan 8 close.",
+            "ai_label": null
+          },
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "subtitle": null,
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "Growth",
+                "value": "Moderate → Solid",
+                "detail": "Up",
+                "trend": "up"
+              }
+            ],
+            "note": "Compared with the summary for Dec 28 to Jan 1.",
+            "ai_label": null
+          }
+        ],
+        "holdings_count": 1,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": null
+      }
+    },
+    "expect": "the week before across New Year"
+  },
+  {
+    "name": "notes_that_only_look_alike",
+    "json": {
+      "status": "ready",
+      "portfolio_id": "0b8f6a52-1c1e-4d7e-9a51-1f1f6c2b9a10",
+      "week": {
+        "label": "2026-W49",
+        "start_date": "2026-11-30",
+        "end_date": "2026-12-04",
+        "flips_at": "2026-12-12T05:00:00+00:00"
+      },
+      "digest": {
+        "headline": "",
+        "sections": [
+          {
+            "key": "movers",
+            "title": "Top Movers",
+            "subtitle": null,
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "CRWV",
+                "value": "-15.0%",
+                "detail": null,
+                "ticker": "CRWV",
+                "change_pct": -15.0
+              }
+            ],
+            "note": "Change from the opening price.  Moves are read for the 30 largest holdings.",
+            "ai_label": null
+          },
+          {
+            "key": "snapshots",
+            "title": "Snapshot ratings",
+            "subtitle": null,
+            "status": "ok",
+            "text": "",
+            "rows": [
+              {
+                "label": "Growth",
+                "value": "Moderate → Solid",
+                "detail": "Up",
+                "trend": "up"
+              }
+            ],
+            "note": "Compared with the summary for last week.",
+            "ai_label": null
+          }
+        ],
+        "holdings_count": 1,
+        "generated_at": "2026-12-12T20:00:07+00:00",
+        "disclaimer": null
+      }
+    },
+    "expect": "any other text is kept as sent"
   }
 ]

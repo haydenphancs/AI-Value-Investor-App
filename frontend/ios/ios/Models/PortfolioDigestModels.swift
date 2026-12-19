@@ -37,9 +37,13 @@
 //      gets `insightLabel` over its text).
 //    * `headline` — "" since the two-part summary (an empty one is hidden); an older cached
 //      body may still carry one.
-//    * `title`, `note`, `disclaimer` — code-owned server text. The `disclaimer` is decoded but
-//      not drawn by the summary card: the Insights section's Data Disclaimer sits right under
-//      it (owner 2026-12-13, "we already have it below it").
+//    * a section's `subtitle` — the older week the ratings were compared with ("Since the week of
+//      Nov 16"), drawn instead of the covered week; nil when it is simply the week before.
+//    * `title`, `note`, `disclaimer` — code-owned server text. The `title` is decoded but not drawn
+//      (owner 2026-12-18: "use one title only" — the movers sit under the card's own "Weekly Top
+//      Movers", the ratings under the Snapshots card's "Recent changes"); nor is the `disclaimer`:
+//      the Insights section's Data Disclaimer sits under both cards (owner 2026-12-13, "we already
+//      have it below it").
 //    * Colour — a mover's ONLY from the sign of `change_pct` as rendered to one decimal
 //      (`PortfolioDigestRowDTO.renderedSign`); a Snapshot point's ONLY from its `trend`
 //      (`PortfolioDigestTrend`). Through the gain / loss TEXT tokens; never from `value`.
@@ -175,15 +179,16 @@ nonisolated private struct LossyDigestElement<Wrapped: Decodable>: Decodable {
 /// The digest's dates. A date-only value ("YYYY-MM-DD") is parsed AND printed in one zone
 /// (UTC), so it never shifts by a day on a phone west or east of New York.
 nonisolated enum PortfolioDigestDates {
-    /// "Nov 30" for "2026-11-30"; nil when unreadable.
-    static func dayText(_ isoDay: String?) -> String? {
+    /// "Nov 30" for "2026-11-30"; nil when unreadable. `daysBefore` counts back from that day.
+    static func dayText(_ isoDay: String?, daysBefore: Int = 0) -> String? {
         guard let isoDay, isoDay.count == 10 else { return nil }
         let parser = DateFormatter()
         parser.locale = Locale(identifier: "en_US_POSIX")
         parser.calendar = Calendar(identifier: .gregorian)
         parser.timeZone = TimeZone(identifier: "UTC")
         parser.dateFormat = "yyyy-MM-dd"
-        guard let date = parser.date(from: isoDay) else { return nil }
+        guard let day = parser.date(from: isoDay) else { return nil }
+        let date: Date = day.addingTimeInterval(TimeInterval(-daysBefore) * 86_400)
         let printer = DateFormatter()
         printer.locale = Locale(identifier: "en_US_POSIX")
         printer.calendar = Calendar(identifier: .gregorian)
@@ -191,30 +196,52 @@ nonisolated enum PortfolioDigestDates {
         printer.dateFormat = "MMM d"
         return printer.string(from: date)
     }
-
-    /// The server's ISO-8601 instant ("2026-12-12T20:00:07+00:00", whole seconds, UTC).
-    static func instant(_ raw: String?) -> Date? {
-        guard let raw, !raw.isEmpty else { return nil }
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        if let date = f.date(from: raw) { return date }
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f.date(from: raw)
-    }
-
-    /// "Dec 12" for an instant, on the phone's own calendar day (it is when the user's
-    /// summary was written, not a market time).
-    static func writtenDayText(_ date: Date) -> String {
-        let printer = DateFormatter()
-        printer.locale = Locale(identifier: "en_US_POSIX")
-        printer.calendar = Calendar(identifier: .gregorian)
-        printer.timeZone = TimeZone.current
-        printer.dateFormat = "MMM d"
-        return printer.string(from: date)
-    }
 }
 
 // MARK: - DTOs
+
+/// The two grey lines the owner retired on 2026-12-18: "Change from the Fri, Dec 4 close to the Fri,
+/// Dec 11 close." and "Compared with the summary for Nov 30 to Dec 4.". A server from before that
+/// day still sends them inside a section's `note`, so the app drops them too, by the server's own
+/// rule (`current_movers_note` / `current_snapshot_compare` in portfolio_digest_facts.py): those
+/// exact sentences only, and every other word of the note is kept.
+nonisolated enum PortfolioDigestRetiredNote {
+    private static let day: String = "[A-Z][a-z]{2} [0-9]{1,2}"
+    private static let moversLine: String =
+        "Change from the [A-Z][a-z]{2}, \(day) close to the [A-Z][a-z]{2}, \(day) close\\."
+    private static let comparedLine: String = "Compared with the summary for \(day) to \(day)\\."
+
+    /// The movers' note without its line.
+    static func movers(_ note: String?) -> String? {
+        split(note, at: moversLine).rest
+    }
+
+    /// The ratings' subtitle and note without their line. Ratings compared with an OLDER week than
+    /// the one before `week` (a missed summary) keep that fact as "Since the week of Nov 16".
+    static func ratings(subtitle: String?, note: String?,
+                        week: PortfolioDigestWeekDTO?) -> (subtitle: String?, note: String?) {
+        let parts = split(note, at: comparedLine)
+        guard subtitle == nil, let line = parts.line,
+              let dayRange = line.range(of: day, options: .regularExpression) else {
+            return (subtitle, parts.rest)
+        }
+        let compared: String = String(line[dayRange])
+        let weekBefore: String? = PortfolioDigestDates.dayText(week?.startDate, daysBefore: 7)
+        return (compared == weekBefore ? nil : "Since the week of " + compared, parts.rest)
+    }
+
+    /// The note without the first match of `pattern`, and that match. An untouched note is returned
+    /// as it came; nil when nothing is left of it.
+    private static func split(_ note: String?, at pattern: String) -> (rest: String?, line: String?) {
+        guard let note, let found = note.range(of: pattern, options: .regularExpression) else {
+            return (note, nil)
+        }
+        let words: [Substring] = note.replacingCharacters(in: found, with: " ")
+            .split(whereSeparator: \.isWhitespace)
+        let rest: String = words.joined(separator: " ")
+        return (rest.isEmpty ? nil : rest, String(note[found]))
+    }
+}
 
 /// `DigestWeekResponse`: the covered week (the last COMPLETED Monday-Friday week, ET).
 nonisolated struct PortfolioDigestWeekDTO: Decodable, Sendable, Equatable {
@@ -250,6 +277,31 @@ nonisolated struct PortfolioDigestWeekDTO: Decodable, Sendable, Equatable {
         guard let start = PortfolioDigestDates.dayText(startDate),
               let end = PortfolioDigestDates.dayText(endDate) else { return nil }
         return "\(start) – \(end)"
+    }
+}
+
+/// A Snapshot row's two levels, split out of the server's own "Moderate → Solid". For LAYOUT
+/// only (the old level is drawn quiet, the new one inked): the direction is the row's `trend`.
+nonisolated struct PortfolioDigestRatingChange: Sendable, Equatable {
+    let before: String
+    let after: String
+
+    /// The server's five level names (`LEVEL_NAMES`), weakest first.
+    static let levelNames: [String] = ["Low", "Soft", "Moderate", "Solid", "High"]
+
+    /// nil unless the value is exactly two non-empty levels around one arrow.
+    init?(value: String) {
+        let parts: [String] = value.components(separatedBy: "→").map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
+        before = parts[0]
+        after = parts[1]
+    }
+
+    /// 1...5 for the new level; nil for a name this build does not know (no marks are drawn).
+    var afterStep: Int? {
+        Self.levelNames.firstIndex(of: after).map { $0 + 1 }
     }
 }
 
@@ -292,6 +344,9 @@ nonisolated struct PortfolioDigestRowDTO: Decodable, Sendable, Equatable {
         trend = DigestDecoding.text(c, .trend).flatMap { PortfolioDigestTrend(rawValue: $0.lowercased()) }
     }
 
+    /// The two levels of a Snapshot row ("Moderate → Solid"), or nil for any other value.
+    var ratingChange: PortfolioDigestRatingChange? { PortfolioDigestRatingChange(value: value) }
+
     /// +1 / −1 / 0: the sign of `changePct` as RENDERED to one decimal, half away from zero —
     /// the server's `rendered_sign`, so a row reading "0.0%" is never painted as a gain or a
     /// loss. The mover colour comes ONLY from this; never from `value` or any model text.
@@ -311,6 +366,9 @@ nonisolated struct PortfolioDigestSectionDTO: Decodable, Sendable, Equatable {
     /// The raw wire key. `sectionKey` is nil for a key this build does not know.
     let key: String
     let title: String
+    /// The older week the ratings were compared with ("Since the week of Nov 16"); nil when that is
+    /// simply the week before, when nothing is compared, and on the movers.
+    let subtitle: String?
     let status: PortfolioDigestSectionStatus
     /// The section's Insight (movers: Cay AI's checked summary; snapshots: code-written
     /// sentences Cay AI picked); "" when the section has none.
@@ -323,14 +381,15 @@ nonisolated struct PortfolioDigestSectionDTO: Decodable, Sendable, Equatable {
     let aiLabel: String?
 
     enum CodingKeys: String, CodingKey {
-        case key, title, status, text, rows, note
+        case key, title, subtitle, status, text, rows, note
         case aiLabel = "ai_label"
     }
 
-    init(key: String, title: String, status: PortfolioDigestSectionStatus, text: String,
-         rows: [PortfolioDigestRowDTO], note: String?, aiLabel: String? = nil) {
+    init(key: String, title: String, subtitle: String? = nil, status: PortfolioDigestSectionStatus,
+         text: String, rows: [PortfolioDigestRowDTO], note: String?, aiLabel: String? = nil) {
         self.key = key
         self.title = title
+        self.subtitle = subtitle
         self.status = status
         self.text = text
         self.rows = rows
@@ -344,6 +403,7 @@ nonisolated struct PortfolioDigestSectionDTO: Decodable, Sendable, Equatable {
         key = rawKey.lowercased()
         let knownKey = PortfolioDigestSectionKey(rawValue: rawKey.lowercased())
         title = DigestDecoding.text(c, .title) ?? knownKey?.fallbackTitle ?? ""
+        subtitle = DigestDecoding.text(c, .subtitle)
         status = PortfolioDigestSectionStatus(wire: DigestDecoding.lenient(c, String.self, .status))
         text = DigestDecoding.text(c, .text) ?? ""
         rows = DigestDecoding.lossyArray(c, PortfolioDigestRowDTO.self, .rows)
@@ -353,8 +413,73 @@ nonisolated struct PortfolioDigestSectionDTO: Decodable, Sendable, Equatable {
 
     var sectionKey: PortfolioDigestSectionKey? { PortfolioDigestSectionKey(rawValue: key) }
 
+    /// This section without the grey lines retired on 2026-12-18 (`PortfolioDigestRetiredNote`).
+    /// `week` is the summary's own week.
+    func withoutRetiredLines(week: PortfolioDigestWeekDTO?) -> PortfolioDigestSectionDTO {
+        var shownSubtitle: String? = subtitle
+        var shownNote: String? = note
+        switch sectionKey {
+        case .movers:
+            shownNote = PortfolioDigestRetiredNote.movers(note)
+        case .snapshots:
+            (shownSubtitle, shownNote) = PortfolioDigestRetiredNote.ratings(
+                subtitle: subtitle, note: note, week: week)
+        case nil:
+            break
+        }
+        return PortfolioDigestSectionDTO(key: key, title: title, subtitle: shownSubtitle, status: status,
+                                         text: text, rows: rows, note: shownNote, aiLabel: aiLabel)
+    }
+
     /// Rows are drawn only for an `ok` section (an empty / unavailable one has none to show).
     var shownRows: [PortfolioDigestRowDTO] { status == .ok ? rows : [] }
+
+    /// Snapshot rows that moved since the last summary: those that rose, then those that fell,
+    /// each in the server's order.
+    var changedRows: [PortfolioDigestRowDTO] {
+        shownRows.filter { $0.trend == .up } + shownRows.filter { $0.trend == .down }
+    }
+
+    /// Snapshot rows compared and unchanged.
+    var unchangedRows: [PortfolioDigestRowDTO] { shownRows.filter { $0.trend == .same } }
+
+    /// Snapshot rows with nothing to compare (a first summary, "Not rated", "Not known yet").
+    var uncomparedRows: [PortfolioDigestRowDTO] { shownRows.filter { $0.trend == nil } }
+
+    /// The one line every rating repeats when none has an earlier level ("No earlier rating to
+    /// compare"); nil when anything WAS compared, or the lines differ.
+    var sharedUncomparedDetail: String? {
+        let rows: [PortfolioDigestRowDTO] = uncomparedRows
+        guard rows.count > 1, rows.count == shownRows.count, let first = rows[0].detail,
+              rows.allSatisfy({ $0.detail == first }) else { return nil }
+        return first
+    }
+
+    /// The uncompared ratings worth a row of their own: all of them beside compared ones; with
+    /// nothing compared, only those that say something of their own ("Not rated", "Was Moderate").
+    /// Bare levels are never listed: the star rows above already show them.
+    var listedUncomparedRows: [PortfolioDigestRowDTO] {
+        let rows: [PortfolioDigestRowDTO] = uncomparedRows
+        if rows.count < shownRows.count { return rows }
+        return sharedUncomparedDetail == nil ? rows.filter { $0.detail != nil } : []
+    }
+
+    /// The quiet line for the ratings that did not move: their names beside a change or a listed
+    /// row ("No change: Profitability, Price"). With nothing moved the Insight says so; without an
+    /// Insight this line does.
+    var unmovedText: String? {
+        let names: [String] = unchangedRows.map(\.label)
+        let hasOtherRows: Bool = !changedRows.isEmpty || !listedUncomparedRows.isEmpty
+        if hasOtherRows {
+            return names.isEmpty ? nil : PortfolioDigestCopy.unchanged + ": " + names.joined(separator: ", ")
+        }
+        guard !shownRows.isEmpty, shownText == nil else { return nil }
+        if !names.isEmpty { return PortfolioDigestCopy.nothingChanged }
+        return sharedUncomparedDetail ?? PortfolioDigestCopy.nothingToCompare
+    }
+
+    /// Anything to draw at all: the Insight, a row or the note.
+    var hasContent: Bool { shownAILabel != nil || !shownRows.isEmpty || note != nil }
 
     /// The text is drawn only for an `ok` section; the server sends "" otherwise.
     var shownText: String? { status == .ok && !text.isEmpty ? text : nil }
@@ -375,7 +500,7 @@ nonisolated struct PortfolioDigestBodyDTO: Decodable, Sendable, Equatable {
     let headline: String
     let sections: [PortfolioDigestSectionDTO]
     let holdingsCount: Int?
-    /// ISO-8601 UTC, decoded as a String (whole seconds today).
+    /// ISO-8601 UTC, decoded as a String (whole seconds today). Not drawn since 2026-12-18.
     let generatedAt: String?
     /// Code-owned server disclaimer (`PORTFOLIO_DIGEST_DISCLAIMER`); decoded, not drawn (the
     /// host's Data Disclaimer covers the card).
@@ -405,21 +530,28 @@ nonisolated struct PortfolioDigestBodyDTO: Decodable, Sendable, Equatable {
         disclaimer = DigestDecoding.text(c, .disclaimer)
     }
 
+    /// This summary without the grey lines retired on 2026-12-18 (`PortfolioDigestRetiredNote`).
+    func withoutRetiredLines(week: PortfolioDigestWeekDTO?) -> PortfolioDigestBodyDTO {
+        PortfolioDigestBodyDTO(headline: headline, sections: sections.map { $0.withoutRetiredLines(week: week) },
+                               holdingsCount: holdingsCount, generatedAt: generatedAt, disclaimer: disclaimer)
+    }
+
     /// The sections this build draws: known keys only, in the server's order.
     var visibleSections: [PortfolioDigestSectionDTO] {
         sections.filter { $0.sectionKey != nil }
     }
 
-    /// "12 holdings · Written Dec 12", or whichever half is known; nil when neither is.
-    var footerText: String? {
-        var parts: [String] = []
-        if let count = holdingsCount, count > 0 {
-            parts.append(count == 1 ? "1 holding" : "\(count) holdings")
-        }
-        if let date = PortfolioDigestDates.instant(generatedAt) {
-            parts.append("Written \(PortfolioDigestDates.writtenDayText(date))")
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    /// The first section with this key.
+    func section(_ key: PortfolioDigestSectionKey) -> PortfolioDigestSectionDTO? {
+        sections.first { $0.sectionKey == key }
+    }
+
+    /// "12 holdings · Updated every Saturday" (owner 2026-12-18: no "Written Dec 13", which read
+    /// as if the summary were written more than once a week).
+    var footerText: String {
+        guard let count = holdingsCount, count > 0 else { return PortfolioDigestCopy.cadence }
+        let holdings: String = count == 1 ? "1 holding" : "\(count) holdings"
+        return holdings + " · " + PortfolioDigestCopy.cadence
     }
 
     /// True when the card draws anything Cay AI wrote or chose: an older body's headline, or a
@@ -430,6 +562,41 @@ nonisolated struct PortfolioDigestBodyDTO: Decodable, Sendable, Equatable {
 
     /// True when there is anything to draw besides the footer.
     var hasContent: Bool { !headline.isEmpty || !visibleSections.isEmpty }
+}
+
+/// The "Recent changes" part of the Snapshots card: the summary's rating changes, with the
+/// portfolio they belong to (the host draws them only for the portfolio on screen).
+nonisolated struct PortfolioRatingChanges: Sendable, Equatable {
+    let portfolioId: String
+    let section: PortfolioDigestSectionDTO
+    /// The summary's week, "Dec 7 – Dec 11".
+    let weekText: String?
+    let staleReason: PortfolioDigestStaleReason?
+
+    /// nil when the summary has nothing to say about the ratings: no such section, or one with no
+    /// rating at all (`empty`: the card above says that itself).
+    init?(portfolioId: String, digest: PortfolioDigestBodyDTO, weekText: String?,
+          staleReason: PortfolioDigestStaleReason?) {
+        guard let section = digest.section(.snapshots), section.status != .empty else { return nil }
+        self.portfolioId = portfolioId
+        self.section = section
+        self.weekText = weekText
+        self.staleReason = staleReason
+    }
+
+    /// Beside the title: the covered week, or the older week the ratings were compared with.
+    var periodText: String? { section.subtitle ?? weekText }
+
+    /// The star rows above are for today's holdings; these changes are not.
+    var staleNote: String? {
+        staleReason == .holdingsChanged ? PortfolioDigestCopy.staleHoldingsChanged : nil
+    }
+
+    /// The server's note. For ratings it could not read on Saturday, the app's own line: "could not
+    /// be read just now" would sit under star rows that were.
+    var note: String? {
+        section.status == .unavailable ? PortfolioDigestCopy.changesUnavailable : section.note
+    }
 }
 
 /// `PortfolioDigestResponse`: the body of both routes.
@@ -493,8 +660,10 @@ nonisolated struct PortfolioDigestResponseDTO: Decodable, Sendable, Equatable {
             }
         }
         portfolioId = DigestDecoding.text(c, .portfolioId)
-        week = DigestDecoding.lenient(c, PortfolioDigestWeekDTO.self, .week)
-        digest = DigestDecoding.lenient(c, PortfolioDigestBodyDTO.self, .digest)
+        let summaryWeek: PortfolioDigestWeekDTO? = DigestDecoding.lenient(c, PortfolioDigestWeekDTO.self, .week)
+        week = summaryWeek
+        digest = DigestDecoding.lenient(c, PortfolioDigestBodyDTO.self, .digest)?
+            .withoutRetiredLines(week: summaryWeek)
         staleReason = DigestDecoding.text(c, .staleReason).flatMap {
             PortfolioDigestStaleReason(rawValue: $0.lowercased())
         }
@@ -553,7 +722,11 @@ nonisolated enum PortfolioDigestDisplay: Equatable, Sendable {
 /// Every string the card owns. Plain and descriptive: it says what the summary is and what
 /// happened, never what anyone should do with a holding.
 nonisolated enum PortfolioDigestCopy {
-    static let title = "Weekly Summary"
+    /// The card's one title (owner 2026-12-18: "use one title only … like Weekly top movers?").
+    static let title = "Weekly Top Movers"
+    /// The rating changes, inside the Snapshots card (owner 2026-12-18: "recent changed or
+    /// something").
+    static let changesTitle = "Recent changes"
     static let byline = "Cay AI"
     /// Beside the spark icon (owner 2026-12-13: "the spark icon and "Insight" only"): over an
     /// older cached body's headline.
@@ -565,6 +738,20 @@ nonisolated enum PortfolioDigestCopy {
     /// own. Never shown without one: a Free user, a locked card or the switched-off feature
     /// sees the Data Disclaimer as before.
     static let aiMayContainErrors = "AI-written parts may contain errors."
+
+    /// The footer's second half: the server writes one summary a week, on Saturday morning.
+    static let cadence = "Updated every Saturday"
+    /// Before the names of the ratings that did not move.
+    static let unchanged = "No change"
+    /// Nothing moved, and there is no Insight to say so.
+    static let nothingChanged = "No rating changed level."
+    /// No earlier rating, and no Insight to say so.
+    static let nothingToCompare = "No earlier ratings to compare yet."
+    static let changesUnavailable = "The rating changes couldn't be worked out for this week."
+    /// A summary with no movers part.
+    static let noMovers = "No top movers to show for this week."
+    /// Over the ratings one of the two summaries could not rate.
+    static let notCompared = "Not compared"
 
     static let checking = "Checking for this week's summary…"
     static let working = "Writing this week's summary…"
@@ -587,8 +774,8 @@ nonisolated enum PortfolioDigestCopy {
     static let unavailable = "The summary couldn't be loaded just now."
     static let retry = "Retry"
 
-    static let lockedTitle = "Weekly Summary"
-    static let lockedMessage = "A weekly Cay AI summary of this portfolio is part of Pro and Max."
+    static let lockedTitle = title
+    static let lockedMessage = "This portfolio's top movers and rating changes each week, explained by Cay AI, are part of Pro and Max."
 
     static let consentNeeded = "The weekly summary uses the updated Cay AI data permission."
     static let allowCayAI = "Allow Cay AI"
@@ -605,11 +792,8 @@ nonisolated enum PortfolioDigestCopy {
         }
     }
 
-    /// "Week of Nov 30 – Dec 4", or nil when the week is unreadable.
-    static func weekLine(_ week: PortfolioDigestWeekDTO?) -> String? {
-        guard let range = week?.rangeText else { return nil }
-        return "Week of \(range)"
-    }
+    /// "Nov 30 – Dec 4", beside the card's title; nil when the week is unreadable.
+    static func weekLine(_ week: PortfolioDigestWeekDTO?) -> String? { week?.rangeText }
 }
 
 // MARK: - Samples (previews)
@@ -652,8 +836,7 @@ extension PortfolioDigestResponseDTO {
         sections.append(PortfolioDigestSectionDTO(
             key: "movers", title: "Top Movers", status: .ok,
             text: "Chip stocks rose on data-center demand while the wider technology group slipped, pulling AAPL lower.",
-            rows: moverRows,
-            note: "Change from the Fri, Nov 27 close to the Fri, Dec 4 close.",
+            rows: moverRows, note: nil,
             aiLabel: "Insight"
         ))
         var snapshotRows: [PortfolioDigestRowDTO] = []
@@ -668,9 +851,9 @@ extension PortfolioDigestResponseDTO {
         snapshotRows.append(PortfolioDigestRowDTO(label: "Insiders & Ownership", value: "Not known yet"))
         sections.append(PortfolioDigestSectionDTO(
             key: "snapshots", title: "Snapshot ratings", status: .ok,
-            text: "The Profitability rating moved up from Soft to Moderate. NVDA's Profitability rating moved from Moderate to Solid.",
+            text: "NVDA's Profitability rating moved from Moderate to Solid.",
             rows: snapshotRows,
-            note: "Weighted by value. Compared with the summary for Nov 23 to Nov 27.",
+            note: "Not known yet: a rating was still loading or could not be read just now. Try again later.",
             aiLabel: "Insight"
         ))
         return PortfolioDigestBodyDTO(
@@ -679,5 +862,12 @@ extension PortfolioDigestResponseDTO {
             generatedAt: "2026-12-12T20:00:07+00:00",
             disclaimer: "Educational only, not a recommendation; may contain errors."
         )
+    }
+}
+
+extension PortfolioRatingChanges {
+    static var sample: PortfolioRatingChanges? {
+        PortfolioRatingChanges(portfolioId: "sample-portfolio", digest: PortfolioDigestResponseDTO.sampleBody,
+                               weekText: PortfolioDigestResponseDTO.sampleWeek.rangeText, staleReason: nil)
     }
 }

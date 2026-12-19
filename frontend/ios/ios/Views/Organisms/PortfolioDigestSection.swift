@@ -2,8 +2,10 @@
 //  PortfolioDigestSection.swift
 //  ios
 //
-//  Organism: the weekly Cay AI summary card for ONE portfolio (Pro / Max; built switched off
-//  until counsel approves — the server answers `disabled` and this renders nothing).
+//  Organism: the weekly Cay AI summary card for ONE portfolio, titled "Weekly Top Movers" (Pro /
+//  Max; built switched off until counsel approves — the server answers `disabled` and this renders
+//  nothing). The summary's other half, the rating changes, is drawn by the Snapshots card: this
+//  view hands it up (`PortfolioRatingChangesKey`; owner 2026-12-18).
 //
 //  Placement (the Holdings tab, `PortfolioInsightsSection`): `PortfolioDigestSection(portfolioId:
 //  refreshToken:)` with the ACTIVE portfolio's id and the screen's pull-to-refresh count (a
@@ -68,6 +70,7 @@ struct PortfolioDigestSection: View {
             Color.clear.frame(height: 0)
             stateView
         }
+        .preference(key: PortfolioRatingChangesKey.self, value: viewModel.ratingChanges(for: portfolioId))
         .task(id: loadKey) {
             guard loadsOnAppear else { return }
             await viewModel.load(portfolioId: portfolioId)
@@ -173,7 +176,8 @@ struct PortfolioDigestSection: View {
 
     // MARK: - Building blocks
 
-    /// The card every visible state sits in: title, the covered week, then the state's content.
+    /// The card every visible state sits in: the title with the covered week on its right, then
+    /// the state's content.
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: AppSpacing.md) {
             header
@@ -186,17 +190,12 @@ struct PortfolioDigestSection: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.xxs) {
-            Text(PortfolioDigestCopy.title)
-                .font(AppTypography.headingSmall)
-                .foregroundColor(AppColors.textPrimary)
-                .accessibilityAddTraits(.isHeader)
-            if let week = viewModel.weekLine(for: portfolioId) {
-                Text(week)
-                    .font(AppTypography.caption)
-                    .foregroundColor(AppColors.textMuted)
-            }
-        }
+        let week: String? = viewModel.weekLine(for: portfolioId)
+        return PortfolioDigestHeading(
+            title: PortfolioDigestCopy.title, trailing: week,
+            titleFont: AppTypography.headingSmall,
+            trailingSpoken: week.map { "Week of \($0)" }
+        )
     }
 
     private func noticeText(_ text: String) -> some View {

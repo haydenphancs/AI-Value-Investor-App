@@ -93,7 +93,11 @@ from app.utils.market_hours import ET, is_trading_day, previous_trading_day
 # 13 (2026-12-13, owner: remove "each point is the value...", "we already have it above"): the
 # Snapshot ratings note no longer repeats the method or the coverage, which the Snapshots card
 # just above draws; it keeps the week it compares with and the not-known notes.
-FACTS_VERSION = 13
+# 14 (2026-12-18, owner "why we have compared with the summary for Nov 30 to Dec 4?"): the "Change
+# from the …" and "Compared with the summary for …" notes are gone. The app draws the covered week
+# beside both titles; only a comparison with an OLDER week than the one before says so, in the
+# snapshots section's `subtitle` ("Since the week of Nov 16").
+FACTS_VERSION = 14
 
 # Mirrors `portfolio_insights_service.MIN_HOLDINGS` (a test pins the two equal): below it
 # the insights answer is None and there is nothing to describe.
@@ -463,9 +467,15 @@ def fmt_weekday(d: date) -> str:
     return d.strftime("%a")
 
 
-def fmt_week(monday: date, friday: date) -> str:
-    """'Nov 30 to Dec 4' — a covered week, as the notes name it."""
-    return f"{monday.strftime('%b')} {monday.day} to {friday.strftime('%b')} {friday.day}"
+def snapshots_subtitle(baseline_monday: Optional[date], week: Optional[date]) -> Optional[str]:
+    """The week the Snapshot points are compared with, by its Monday ("Since the week of Nov 16"),
+    when that is NOT simply the week before the covered one (`week`, its Monday): a missed week.
+    None for the week before (the app draws the covered week itself) and when nothing is compared."""
+    if baseline_monday is None:
+        return None
+    if week is not None and baseline_monday == week - timedelta(days=7):
+        return None
+    return f"Since the week of {baseline_monday.strftime('%b')} {baseline_monday.day}"
 
 
 def week_monday(label: Any) -> Optional[date]:
@@ -1565,12 +1575,7 @@ def _movers(moves: Sequence[WeeklyMove], weights: Mapping[str, float], week: Cov
     if status == SECTION_UNAVAILABLE:
         notes.append("Not known: the weekly closes could not be read just now.")
     else:
-        if week.last_session is not None:
-            notes.append(
-                f"Change from the {fmt_day(week.prev_session)} close to the "
-                f"{fmt_day(week.last_session)} close."
-            )
-        else:
+        if week.last_session is None:
             notes.append("The market had no session in the covered week.")
         if any(m.source == SOURCE_COINGECKO for m in shown_moves):
             notes.append(
@@ -1583,6 +1588,8 @@ def _movers(moves: Sequence[WeeklyMove], weights: Mapping[str, float], week: Cov
             notes.append(f"No weekly figure: {_list_tickers(no_figure)}.")
         if not_checked:
             notes.append(f"Moves are read for the {MOVES_MAX_SYMBOLS} largest holdings.")
+        if status == SECTION_EMPTY and not notes:
+            notes.append("No weekly figure to show.")   # never a bare title
 
     # Only movers with a source: each gets exactly one reasons entry. No source name, no day,
     # no weight: the written line may name none of them.
@@ -1909,6 +1916,42 @@ _RETIRED_SNAPSHOT_NOTE_RES: Tuple[re.Pattern, ...] = (
     re.compile(r"Ratings cover \d+(?:\.\d+)?% of the portfolio's value\."),
 )
 
+# The two notes retired on 2026-12-18 (FACTS_VERSION 14), as a saved summary still carries them.
+# Exact code-owned wordings only, like the ones above.
+_OLD_MOVERS_NOTE_RE = re.compile(
+    r"Change from the [A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2} close to the "
+    r"[A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2} close\.")
+_OLD_COMPARED_NOTE_RE = re.compile(
+    r"Compared with the summary for ([A-Z][a-z]{2} \d{1,2}) to [A-Z][a-z]{2} \d{1,2}\.")
+
+
+def _without(note: str, sentence: str) -> Optional[str]:
+    return re.sub(r"\s+", " ", note.replace(sentence, "", 1)).strip() or None
+
+
+def current_movers_note(note: Optional[str]) -> Optional[str]:
+    """A saved Top Movers note without the retired "Change from the Fri, Dec 4 close to the Fri,
+    Dec 11 close." sentence; None when nothing is left, unchanged without it. Pure."""
+    m = _OLD_MOVERS_NOTE_RE.search(note) if isinstance(note, str) else None
+    return note if m is None else _without(note, m.group(0))
+
+
+def current_snapshot_compare(subtitle: Optional[str], note: Optional[str],
+                             week: Optional[date]) -> Tuple[Optional[str], Optional[str]]:
+    """(subtitle, note) of a saved Snapshot ratings section, as today's code words them: the old
+    "Compared with the summary for Nov 30 to Dec 4." note goes. When that Monday is the one before
+    `week` (the saved summary's own Monday; None when unknown) nothing replaces it; otherwise the
+    subtitle says "Since the week of Nov 30". Without such a note, unchanged. Pure."""
+    m = _OLD_COMPARED_NOTE_RE.search(note) if isinstance(note, str) and not subtitle else None
+    if m is None:
+        return subtitle, note
+    before = week - timedelta(days=7) if week is not None else None
+    if before is not None and m.group(1) == f"{before.strftime('%b')} {before.day}":
+        new = None
+    else:
+        new = f"Since the week of {m.group(1)}"
+    return new, _without(note, m.group(0))
+
 
 def current_snapshot_note(note: Optional[str]) -> Optional[str]:
     """A saved Snapshot ratings note without the retired method and coverage sentences; None when
@@ -1926,7 +1969,7 @@ def current_snapshot_note(note: Optional[str]) -> Optional[str]:
 
 
 def _snapshots(read: Optional[SnapshotRead], read_failed: bool, baseline: Optional[Baseline],
-               changes: Sequence[AxisChange]) -> DigestSectionResponse:
+               changes: Sequence[AxisChange], week: CoveredWeek) -> DigestSectionResponse:
     title = SECTION_TITLES[SECTION_SNAPSHOTS]
     if read is None:
         if read_failed:
@@ -1942,20 +1985,22 @@ def _snapshots(read: Optional[SnapshotRead], read_failed: bool, baseline: Option
             note="None of the largest holdings has a Snapshot rating to show. ETFs, funds and "
                  "coins have no Snapshot rating.")
     # The method and the coverage are NOT repeated here (owner 2026-12-13: "we already have it
-    # above"): the Snapshots card just above the summary draws both, and its "What's this?" sheet
-    # explains the averaging. Only what that card cannot say stays: the week compared with and
-    # the not-known states.
+    # above"): the Snapshots card, which shows this section, draws both, and its info sheet explains
+    # the averaging. Only the not-known states stay.
     notes: List[str] = []
-    if baseline is not None and baseline.monday is not None:
-        notes.append("Compared with the summary for "
-                     f"{fmt_week(baseline.monday, baseline.monday + timedelta(days=4))}.")
     if any(c.state == STATE_UNKNOWN for c in changes):
         notes.append("Not known yet: a rating was still loading or could not be read just now. "
                      "Try again later.")
     if any(c.state == STATE_NO_BASELINE for c in changes):
         notes.append("The last summary could not be read just now, so nothing is compared. "
                      "Try again later.")
+    # Only over rows that ARE compared: with every point new, unread or unrated, "Since the week
+    # of Nov 16" would sit over bare levels.
+    compared = any(c.state in (TREND_UP, TREND_DOWN, TREND_SAME)
+                   or (c.state == STATE_NOT_RATED and c.then_level) for c in changes)
     return DigestSectionResponse(key=SECTION_SNAPSHOTS, title=title, status=SECTION_OK,
+                                 subtitle=(snapshots_subtitle(baseline.monday, week.monday)
+                                           if baseline is not None and compared else None),
                                  rows=[_snapshot_row(c) for c in changes],
                                  note=" ".join(notes) or None)
 
@@ -2064,7 +2109,7 @@ def build_facts(
     directions.update(holding_aliases(shown, held_list, names))
     changes = snapshot_changes(snapshot, None if baseline_failed else baseline, baseline_failed,
                                had_earlier=had_earlier and not baseline_failed)
-    snapshots_section = _snapshots(snapshot, snapshot_failed, baseline, changes)
+    snapshots_section = _snapshots(snapshot, snapshot_failed, baseline, changes, week)
 
     spans: List[str] = list(held_list)
     spans.extend(SNAPSHOT_LABELS.values())

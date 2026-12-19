@@ -37,9 +37,15 @@ What is pinned, and why each one matters:
   a refresh is a GET for the ACTIVE portfolio, never a generate.
 * **No unattended spinner**: every path that ends with no read scheduled rests through
   `restingPhase`, so a `generating` answer whose follow-up read failed offers "Check again".
-* **Colour**: a mover's ink comes only from `renderedSign` (the sign of `change_pct` at one
-  decimal), a Snapshot point's only from its decoded `trend` (up = gain, down = loss) — never
-  from the value text, the detail line or the model's picks.
+* **Colour**: one place decides it (`PortfolioDigestInk`): a mover's ink comes only from
+  `renderedSign` (the sign of `change_pct` at one decimal), a Snapshot point's (its arrow, level
+  marks and new level) only from its decoded `trend` (up = gain, down = loss) — never from the
+  value text, the detail line or the model's picks.
+* **Layout** (the drawing the owner approved 2026-12-18, then split over two cards): "Weekly Top
+  Movers" = company logos, or a plain icon and never letters, no mover bar, "Updated every
+  Saturday", never "Written Dec 13"; "Recent changes" in the Snapshots card = each changed rating a
+  full-width row, the unchanged ones one line. They travel up through `PortfolioRatingChangesKey`,
+  behind the same isolation gate as the card.
 * **Failures are loud**: the user-initiated POST reports through `reportMutationFailure`; no
   `try?`, no `print(`.
 * **Copy**: no advice wording in any string this feature owns; the server's `message` is never
@@ -58,6 +64,8 @@ from typing import Callable
 import pytest
 
 from app.schemas import portfolio_digest as schema
+from app.services import portfolio_digest_facts as facts_mod
+from app.services.portfolio_digest_facts import LEVEL_NAMES
 from app.services.portfolio_digest_service import IOS_GENERATE_TIMEOUT_SECONDS
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -68,6 +76,7 @@ _CONTENT = _IOS / "Views/Molecules/PortfolioDigestContentView.swift"
 _SECTION = _IOS / "Views/Organisms/PortfolioDigestSection.swift"
 _ENDPOINT = _IOS / "Core/Services/APIEndpoint.swift"
 _FEATURE_FILES = (_MODELS, _VM, _CONTENT, _SECTION)
+_CARD = _IOS / "Views/Molecules/PortfolioSnapshotsCard.swift"     # draws the rating changes
 # The refresh chain's hosts (review b2 #9).
 _HOST = _IOS / "Views/Organisms/PortfolioInsightsSection.swift"
 _SCREEN = _IOS / "Views/Screens/TrackingView.swift"
@@ -429,30 +438,39 @@ def check_generate_failure_is_reported(vm: str) -> list[str]:
 
 def check_mover_colour_comes_only_from_the_sign(content: str, models: str,
                                                 section: str) -> list[str]:
+    """Gain / loss is decided in ONE place, `PortfolioDigestInk`, whose functions take a sign or a
+    trend and nothing else — so no value text, reason or Insight can pick a colour — and every
+    call hands it the row's own `renderedSign` / `trend`."""
     problems = []
-    color = _block(content, "private var valueColor: Color")
-    by_sign = color[color.find("case .bySign:"):color.find("case .byTrend:")]
-    by_trend = color[color.find("case .byTrend:"):]
-    if "case .bySign:" not in color or "row.renderedSign" not in by_sign:
-        problems.append("the mover ink must come from row.renderedSign")
-    if "case .byTrend:" not in color or "switch row.trend" not in by_trend:
-        problems.append("the Snapshot point ink must come from row.trend")
-    if not re.search(r"case \.up: return AppColors\.gain\b", by_trend) or \
-            not re.search(r"case \.down: return AppColors\.loss\b", by_trend):
-        problems.append("a Snapshot point that moved up is gain ink, down is loss ink")
-    ink = _block(content, "init(_ key: PortfolioDigestSectionKey?)")
-    if not re.search(r"case \.movers: self = \.bySign", ink) or \
-            not re.search(r"case \.snapshots: self = \.byTrend", ink):
-        problems.append("movers are inked by sign, snapshots by trend")
-    for banned in (r"row\.(value|label|detail|changePct)\b", r"\.text\b", r"\bheadline\b",
-                   r"hasPrefix", r"contains\(", r"\bsection\b"):
-        if re.search(banned, color):
-            problems.append(f"valueColor reads `{banned}`: colour comes only from the sign")
-    outside = content.replace(color, "")
-    if re.search(r"AppColors\.(gain|loss)\b", outside):
-        problems.append("gain / loss ink appears outside valueColor")
-    if re.search(r"AppColors\.(gain|loss)\b", section):
+    ink = _block(content, "private enum PortfolioDigestInk")
+    mover = _block(ink, "static func mover(sign: Int) -> Color")
+    rating = _block(ink, "static func rating(_ trend: PortfolioDigestTrend?) -> Color")
+    mark = _block(ink, "static func mark(_ trend: PortfolioDigestTrend?) -> Color")
+    if ink.count("static func ") != 3:
+        problems.append("PortfolioDigestInk has exactly mover(sign:), rating(_:) and mark(_:)")
+    if not re.search(r"if sign > 0 \{ return AppColors\.gain \}", mover) or \
+            not re.search(r"if sign < 0 \{ return AppColors\.loss \}", mover):
+        problems.append("a mover above zero is gain ink, below zero loss ink")
+    if not re.search(r"\}\s*return AppColors\.textPrimary\s*\}?\s*$", mover.strip()):
+        problems.append("a flat mover is plain ink")
+    for name, body, up, down in (("rating", rating, "gain", "loss"),
+                                 ("mark", mark, "gainGraphic", "lossGraphic")):
+        if "switch trend" not in body or \
+                not re.search(rf"case \.up: return AppColors\.{up}\b", body) or \
+                not re.search(rf"case \.down: return AppColors\.{down}\b", body):
+            problems.append(f"{name}: a Snapshot point that moved up is gain, down is loss")
+    outside = content.replace(ink, "")
+    if re.search(r"AppColors\.(gain|loss)", outside):
+        problems.append("gain / loss ink appears outside PortfolioDigestInk")
+    if re.search(r"AppColors\.(gain|loss)", section):
         problems.append("the section colours something gain / loss itself")
+    calls = re.findall(r"PortfolioDigestInk\.(\w+)\(([^()]*)\)", outside)
+    want = {("mover", "sign: row.renderedSign"), ("rating", "row.trend"), ("mark", "row.trend")}
+    if set(calls) != want:
+        problems.append(f"the ink is asked with something other than the row's sign / trend: {calls}")
+    arrow = re.search(r"Image\(systemName: ([^)]*)\)", _block(content, "private var nameAndMarks"))
+    if not arrow or arrow.group(1) != 'row.trend == .down ? "arrow.down" : "arrow.up"':
+        problems.append("a changed rating's arrow follows its trend")
     row = _block(models, "struct PortfolioDigestRowDTO")
     if not re.search(r"trend = DigestDecoding\.text\(c, \.trend\)", row):
         problems.append("the trend is decoded from the wire `trend` only")
@@ -461,6 +479,191 @@ def check_mover_colour_comes_only_from_the_sign(content: str, models: str,
         problems.append("renderedSign must read change_pct only")
     if ".toNearestOrAwayFromZero" not in sign or "* 10" not in sign:
         problems.append("renderedSign must round to one decimal, half away from zero (0.0% = flat)")
+    return problems
+
+
+def check_the_approved_layout(content: str, models: str, section: str) -> list[str]:
+    """The drawing the owner approved on 2026-12-18, split over two cards the same day ("move the
+    Snapshot rating to the Snapshot card"; "use one title only"): real company logos with a plain
+    icon (never letters) when there is none, no mover bar, changed ratings as full-width rows, the
+    unchanged ones as one quiet line, one title per card with the week beside it, and a footer that
+    says when the next summary comes instead of "Written Dec 13"."""
+    problems = []
+    host = _block(content, "struct PortfolioDigestContentView: View")
+    # "use one title only": the card's header is the title, so the movers' part draws none.
+    if "PortfolioDigestHeading(" in host or "section.title" in content or "section.subtitle" in content:
+        problems.append("the movers card has ONE title: its own header's")
+    if ".snapshots" in host or "PortfolioDigestChangedRatingRow" in host:
+        problems.append("the rating changes are drawn in the Snapshots card, not under the movers")
+    movers = _block(host, "private var movers: some View")
+    order = [movers.find(s) for s in ("digest.section(.movers)", "PortfolioDigestInsight(section: section)",
+                                      "PortfolioDigestMoverRow(row: row)", "section.note",
+                                      "PortfolioDigestCopy.noMovers")]
+    if -1 in order or order != sorted(order):
+        problems.append("the movers are the Insight, the rows, then the note — and a line when there are none")
+    changes = _block(content, "struct PortfolioRatingChangesView: View")
+    order = [changes.find(s) for s in (
+        "PortfolioDigestHeading(title: PortfolioDigestCopy.changesTitle, trailing: changes.periodText)",
+        "changes.staleNote", "PortfolioDigestInsight(section: section)",
+        "section.changedRows.enumerated()", "PortfolioDigestChangedRatingRow(row: row)",
+        "section.unmovedText", "PortfolioDigestUncomparedList(rows: uncompared)", "changes.note")]
+    if -1 in order or order != sorted(order):
+        problems.append("Recent changes: title and week, the Insight, the changed rows, the unmoved line, "
+                        "the uncompared, then the note")
+    if "section.listedUncomparedRows" not in changes:
+        problems.append("a rating with nothing to compare is listed only when it adds something")
+    if len(re.findall(r"PortfolioDigestInsight\(section: section\)", content)) != 2:
+        problems.append("each part draws its Insight once")
+    mover = _block(content, "private struct PortfolioDigestMoverRow: View")
+    if not re.search(r'CompanyLogoView\(ticker: row\.ticker \?\? row\.label, size: 36, '
+                     r'fallbackSymbol: "[a-z0-9.]+"\)', mover):
+        problems.append("a mover shows its company's logo, and a plain icon (never letters) without one")
+    if re.search(r"\b(Rectangle|RoundedRectangle|Capsule|ProgressView|GeometryReader)\(", mover):
+        problems.append("a mover row draws a shape: the owner had the bar removed")
+    # "reduce the size of CRWV, PLUG,... and the % number down a bit" (owner 2026-12-18).
+    if re.findall(r"\.font\(([\w.]+)\)", mover) != ["AppTypography.bodySmallEmphasis", "AppTypography.bodySmall"]:
+        problems.append("the ticker and its % are the reason line's size, in bold")
+    changed = _block(content, "private struct PortfolioDigestChangedRatingRow: View")
+    if "ViewThatFits(in: .horizontal)" not in changed or ".portfolioDigestInset()" not in changed or \
+            "nameAndMarks.fixedSize(horizontal: true" not in changed or \
+            "levels.fixedSize(horizontal: true" not in changed:
+        problems.append("a changed rating is a full-width inset row that stacks when it does not fit")
+    inset = _block(content, "func portfolioDigestInset() -> some View")
+    if ".frame(maxWidth: .infinity, alignment: .leading)" not in inset or \
+            ".fill(AppColors.cardBackgroundLight)" not in inset:
+        problems.append("the inset is the full width on cardBackgroundLight")
+    dto = _block(models, "struct PortfolioDigestSectionDTO")
+    for prop, rule in (("var changedRows", r"trend == \.up \} \+ shownRows\.filter \{ \$0\.trend == \.down"),
+                       ("var unchangedRows", r"shownRows\.filter \{ \$0\.trend == \.same \}"),
+                       ("var uncomparedRows", r"shownRows\.filter \{ \$0\.trend == nil \}")):
+        if not re.search(rule, _block(dto, prop)):
+            problems.append(f"{prop} no longer reads the trend")
+    listed = _block(dto, "var listedUncomparedRows")
+    if not re.search(r"if rows\.count < shownRows\.count \{ return rows \}", listed) or \
+            not re.search(r"sharedUncomparedDetail == nil \? rows\.filter \{ \$0\.detail != nil \} : \[\]", listed):
+        problems.append("bare levels are never listed: the star rows above already show them")
+    unmoved = _block(dto, "var unmovedText")
+    if "unchangedRows.map(\\.label)" not in unmoved or "guard !shownRows.isEmpty, shownText == nil" not in unmoved:
+        problems.append("the unmoved line names the unchanged ratings, and never repeats the Insight")
+    changed_dto = _block(models, "struct PortfolioRatingChanges")
+    if "var periodText: String? { section.subtitle ?? weekText }" not in changed_dto:
+        problems.append("the title names the covered week, or the OLDER week the ratings were compared with")
+    if "section.status != .empty" not in changed_dto:
+        problems.append("nothing is drawn when no rating exists: the card above says so")
+    if "subtitle = DigestDecoding.text(c, .subtitle)" not in _block(dto, "init(from decoder: Decoder)"):
+        problems.append("subtitle must be decoded leniently")
+    change = _block(models, "struct PortfolioDigestRatingChange")
+    names = re.search(r"static let levelNames: \[String\] = \[([^\]]*)\]", change)
+    want = [LEVEL_NAMES[n] for n in range(1, 6)]
+    if not names or re.findall(r'"([^"]*)"', names.group(1)) != want:
+        problems.append(f"the level names must be the server's, weakest first: {want}")
+    footer = _block(models, "var footerText: String")
+    if "PortfolioDigestCopy.cadence" not in footer or "generatedAt" in footer:
+        problems.append("the footer says when the next summary comes, never when this one was written")
+    copy = _block(models, "enum PortfolioDigestCopy")
+    if 'static let cadence = "Updated every Saturday"' not in copy:
+        problems.append("the footer says the card is updated every Saturday")
+    if 'static let title = "Weekly Top Movers"' not in copy or \
+            'static let changesTitle = "Recent changes"' not in copy or \
+            "static let lockedTitle = title" not in copy:
+        problems.append("the two titles are the owner's (2026-12-18), the locked card's included")
+    week = re.search(r"static func weekLine\(_ week: PortfolioDigestWeekDTO\?\) -> String\? "
+                     r"\{ week\?\.rangeText \}", copy)
+    if not week:
+        problems.append("the week beside the title is the dates alone")
+    header = _block(section, "private var header: some View")
+    if "PortfolioDigestHeading(" not in header or "trailing: week" not in header or \
+            "viewModel.weekLine(for: portfolioId)" not in header:
+        problems.append("the card's title carries the covered week on its right")
+    return problems
+
+
+def check_the_rating_changes_reach_the_snapshots_card(content: str, vm: str, section: str, host: str,
+                                                      card: str) -> list[str]:
+    """The rating changes come from the summary card's ViewModel (one read, one isolation gate) and
+    are drawn by the Snapshots card: the summary hands them up through a preference, the host keeps
+    them only for the portfolio on screen, and they leave with the branch that wrote them."""
+    problems = []
+    key = _block(content, "struct PortfolioRatingChangesKey: PreferenceKey")
+    if "static let defaultValue: PortfolioRatingChanges? = nil" not in key or \
+            "value = value ?? nextValue()" not in key:
+        problems.append("no summary drawn = no changes")
+    read = _block(vm, "func ratingChanges(for portfolioId: String) -> PortfolioRatingChanges?")
+    gate = read.find("guard isShowing(portfolioId) else { return nil }")
+    if gate < 0 or read.find("onScreen()") < gate:
+        problems.append("ratingChanges(for:) must pass the isolation gate before it reads an answer")
+    if "PortfolioDigestCopy.weekLine(shown.answer?.week)" not in read:
+        problems.append("the changes carry the DRAWN answer's week")
+    if not re.search(r"case \.ready\(let digest\):.*?case \.outdated\(let digest, let reason\):.*?"
+                     r"staleReason: reason\).*?default:\s*return nil", read, flags=re.S):
+        problems.append("only a summary on screen has changes to hand up")
+    if not re.search(r"\.preference\(key: PortfolioRatingChangesKey\.self, "
+                     r"value: viewModel\.ratingChanges\(for: portfolioId\)\)",
+                     _block(section, "var body: some View")):
+        problems.append("the summary card must hand its rating changes up")
+    if "@State private var ratingChanges: PortfolioRatingChanges? = nil" not in host:
+        problems.append("the host starts with no changes")
+    if "guard let published, published.portfolioId == portfolioId else { return nil }" not in \
+            _block(host, "static func ratingChanges("):
+        problems.append("one portfolio's changes may never be drawn under another")
+    if "changes: Self.ratingChanges(ratingChanges, for: digestPortfolioId)," not in host:
+        problems.append("the Snapshots card must get the changes through the portfolio check")
+    if ".onPreferenceChange(PortfolioRatingChangesKey.self) { ratingChanges = $0 }" not in \
+            _block(host, "} else if let score = score {"):
+        problems.append("the host must listen on the scored branch")
+    if not re.search(r"if !visible \{[^}]*\bratingChanges = nil\b[^}]*\}", _block(host, "var body: some View")):
+        problems.append("the changes must leave with the scored branch")
+    writes = [w.strip() for w in re.findall(r"(?<![\w.])ratingChanges\s*=(?!=)\s*([^\n]*)", host)]
+    if sorted(writes) != ["$0 }", "nil"]:
+        problems.append(f"ratingChanges is written outside the listener and the reset: {writes!r}")
+    drawn = _block(card, "var body: some View")
+    if not re.search(r"if isExpanded \{\s*expandedContent\s*"
+                     r"if let changes, Self\.showsChanges\(phase: phase\) \{\s*"
+                     r"PortfolioRatingChangesView\(changes: changes\)\s*"
+                     r"\.padding\(\.top, AppSpacing\.(?:md|lg|xl)\)\s*\}\s*\}", drawn):
+        problems.append("Recent changes sit under the ratings, inside the open card, clearly apart")
+    shows = _block(card, "static func showsChanges(phase: PortfolioQualityPhase) -> Bool")
+    if not re.search(r"case \.loaded, \.failed: return true\s*case \.idle, \.loading: return false", shows):
+        problems.append("the changes wait while the ratings above are on their way")
+    if len(re.findall(r"\bPortfolioRatingChangesView\(", content + section + host + card)) != 1:
+        problems.append("the changes are drawn once")
+    return problems
+
+
+def check_the_retired_lines_are_dropped(models: str) -> list[str]:
+    """Owner 2026-12-18: "still have the "change from the Fri,..." and "compared with the..." remove
+    it for me". The server stopped sending both, but the app drops them too, so an older server (or
+    an answer it cached) cannot bring them back. Same two sentences as the server's own clean-up."""
+    problems = []
+    digest = _block(models, "struct PortfolioDigestResponseDTO: Decodable, Sendable, Equatable")
+    if not re.search(r"digest = DigestDecoding\.lenient\(c, PortfolioDigestBodyDTO\.self, \.digest\)\?"
+                     r"\s*\.withoutRetiredLines\(week: summaryWeek\)", digest):
+        problems.append("every decoded answer must pass through withoutRetiredLines(week:)")
+    if not re.search(r"let summaryWeek: PortfolioDigestWeekDTO\? = DigestDecoding\.lenient\("
+                     r"c, PortfolioDigestWeekDTO\.self, \.week\)\s*week = summaryWeek", digest):
+        problems.append("the clean-up reads the summary's own week")
+    body = _block(models, "struct PortfolioDigestBodyDTO: Decodable, Sendable, Equatable")
+    if "sections: sections.map { $0.withoutRetiredLines(week: week) }" not in body:
+        problems.append("every section is cleaned")
+    section = _block(_block(models, "struct PortfolioDigestSectionDTO: Decodable, Sendable, Equatable"),
+                     "func withoutRetiredLines(week: PortfolioDigestWeekDTO?) -> PortfolioDigestSectionDTO")
+    if not re.search(r"case \.movers:\s*shownNote = PortfolioDigestRetiredNote\.movers\(note\)", section):
+        problems.append("the movers' line must go")
+    if not re.search(r"case \.snapshots:\s*\(shownSubtitle, shownNote\) = PortfolioDigestRetiredNote\.ratings\(",
+                     section):
+        problems.append("the ratings' line must go")
+    if "subtitle: shownSubtitle" not in section or "note: shownNote" not in section:
+        problems.append("the cleaned subtitle and note must be the ones kept")
+    rule = _block(models, "enum PortfolioDigestRetiredNote")
+    if 'compared == weekBefore ? nil : "Since the week of " + compared' not in rule or \
+            "dayText(week?.startDate, daysBefore: 7)" not in rule:
+        problems.append("an older compared week keeps its name; the week before needs none")
+    literals = dict(re.findall(r'private static let (\w+): String =\s*"([^"\n]*)"', rule))
+    for name, theirs in (("moversLine", facts_mod._OLD_MOVERS_NOTE_RE),
+                         ("comparedLine", facts_mod._OLD_COMPARED_NOTE_RE)):
+        ours = literals.get(name, "").replace("\\(day)", literals.get("day", "")).replace("\\\\", "\\")
+        if ours.replace("[0-9]", "\\d") != re.sub(r"[()]", "", theirs.pattern):
+            problems.append(f"{name} differs from the server's: {ours!r}")
     return problems
 
 
@@ -748,6 +951,58 @@ def test_mover_colour_comes_only_from_the_sign():
         _code(_CONTENT), _code(_MODELS), _code(_SECTION)) == []
 
 
+def test_the_approved_layout():
+    assert check_the_approved_layout(_code(_CONTENT), _code(_MODELS), _code(_SECTION)) == []
+
+
+def _font_of(source: str, text: str) -> str | None:
+    """The AppTypography token of the one `Text(<text>)` in `source`; None when it is not there once."""
+    found = re.findall(re.escape(f"Text({text})") + r"\s*\.font\(([\w.]+)\)", source)
+    return found[0] if len(found) == 1 else None
+
+
+def check_the_rating_rows_match_the_snapshot_rows(content: str, card: str) -> list[str]:
+    """"use the same font size as the snapshot. for both growth,... and moderate->solid, and the
+    other" (owner 2026-12-18): every rating row under Recent changes uses the fonts of the Snapshot
+    rows above it, read from that card's own source."""
+    problems = []
+    fonts = _block(content, "private enum PortfolioDigestRatingFont")
+    tokens = dict(re.findall(r"static var (\w+): Font \{ (AppTypography\.\w+) \}", fonts))
+    name, level = _font_of(card, "category.rawValue"), _font_of(card, "Self.axisRatingText(axis)")
+    if name is None or level is None:
+        return ["the Snapshot row's name or level font was not found"]
+    if tokens.get("name") != name:
+        problems.append(f"the rating name is {tokens.get('name')}, the Snapshot row's is {name}")
+    if tokens.get("level") != level:
+        problems.append(f"the rating level is {tokens.get('level')}, the Snapshot row's is {level}")
+    # The old level is the same size, not bold: the new one is the rating that counts.
+    if f"{tokens.get('oldLevel')}Emphasis" != level:
+        problems.append("the old level is the Snapshot level's size, regular weight")
+    for struct, want in (
+            ("PortfolioDigestChangedRatingRow", {"row.label": "name", "change.before": "oldLevel",
+                                                 '"→"': "oldLevel", "change.after": "level", "row.value": "level"}),
+            ("PortfolioDigestUncomparedList", {"row.label": "name", "row.value": "level"})):
+        block = _block(content, f"private struct {struct}: View")
+        for text, role in want.items():
+            if _font_of(block, text) != f"PortfolioDigestRatingFont.{role}":
+                problems.append(f"{struct}: {text} does not use the {role} font")
+    return problems
+
+
+def test_the_rating_rows_match_the_snapshot_rows():
+    assert check_the_rating_rows_match_the_snapshot_rows(_code(_CONTENT), _code(_CARD)) == []
+
+
+def test_the_rating_changes_reach_the_snapshots_card():
+    assert check_the_rating_changes_reach_the_snapshots_card(
+        _without_previews(_code(_CONTENT)), _code(_VM), _without_previews(_code(_SECTION)),
+        _without_previews(_code(_HOST)), _without_previews(_code(_CARD))) == []
+
+
+def test_the_retired_lines_are_dropped():
+    assert check_the_retired_lines_are_dropped(_code(_MODELS)) == []
+
+
 def test_no_silent_failure():
     assert check_no_silent_failure(_sources()) == []
 
@@ -787,15 +1042,20 @@ def check_ai_labels_are_drawn(content: str, models: str) -> list[str]:
     draws it over each section, and an older body without one keeps "Insight" over its text —
     never AI-chosen text with no label."""
     problems = []
-    block = _block(content, "private struct PortfolioDigestSectionBlock: View")
-    drawn = re.search(r"if let label = section\.shownAILabel \{\s*AIInsightLabel\(\s*text: label,",
-                      block)
-    if not drawn:
-        problems.append("the section block must draw AIInsightLabel(text: label) from section.shownAILabel")
-    if "PortfolioDigestCopy.insightLabel" in block:
-        problems.append("the section block must not draw a fixed label over the server's own")
-    if drawn and "section.shownText" in block and block.index("section.shownText") < drawn.start():
-        problems.append("the label must sit above the AI text")
+    box = _block(content, "private struct PortfolioDigestInsight: View")
+    if not re.search(r"if let label = section\.shownAILabel \{\s*"
+                     r"box\(label: label, text: section\.shownText\)\s*\}", _block(box, "var body: some View")):
+        problems.append("the Insight must be drawn from section.shownAILabel")
+    if "PortfolioDigestCopy.insightLabel" in content:
+        problems.append("the views must not draw a fixed label over the server's own")
+    if len(re.findall(r"\bsection\.(?:shownText|text)\b", content)) != 1:
+        problems.append("a section's text is drawn only inside its labelled Insight box")
+    if not re.search(r"AIInsightLabel\(\s*text: label,", _block(box, "private func mark(_ label: String)")):
+        problems.append("the Insight's mark is AIInsightLabel(text: label)")
+    body = _block(box, "private func box(label: String, text: String?)")
+    if body.count("mark(label)\n") != 2 or not re.search(r"\{\s*mark\(label\)\s*Text\(text\)", body) or \
+            not re.search(r"\} else \{\s*mark\(label\)\s*\}", body):
+        problems.append("the label must sit above the AI text, and stay when there is no text")
     dto = _block(models, "struct PortfolioDigestSectionDTO")
     decoder = _block(dto, "init(from decoder: Decoder)")
     if "aiLabel = DigestDecoding.text(c, .aiLabel)" not in decoder:
@@ -1016,9 +1276,9 @@ def check_the_kept_summary_is_this_portfolios(vm: str) -> list[str]:
         problems.append("over \"couldn't be loaded\" / \"still being written\" the kept summary is drawn, "
                         "and it is the answer on screen")
     if vm.count("keptSummaryDisplay()") != 2 or vm.count("phaseDisplay()") != 2 or \
-            vm.count("onScreen()") != 3:
-        problems.append("phaseDisplay() / keptSummaryDisplay() are reached only through onScreen(), "
-                        "and onScreen() only behind display(for:) / weekLine(for:)'s gate")
+            vm.count("onScreen()") != 4:
+        problems.append("phaseDisplay() / keptSummaryDisplay() are reached only through onScreen(), and "
+                        "onScreen() only behind display(for:) / weekLine(for:) / ratingChanges(for:)'s gate")
     if not re.search(r"case \.working:\s*return \(state, response\?\.status == \.generating \? response : nil\)",
                      screen):
         problems.append("the write's spinner shows a week line only for its own generating answer "
@@ -1055,7 +1315,7 @@ def check_the_ai_line_resets_off_the_scored_branch(host: str) -> list[str]:
         problems.append("content's first branches no longer match showsScoredBranch")
     body = _block(host, "var body: some View")
     if not re.search(r"\.onChange\(of: showsScoredBranch\) \{ _, visible in\s*"
-                     r"if !visible \{ aiSummaryShown = false \}\s*\}", body):
+                     r"if !visible \{\s*aiSummaryShown = false\s*ratingChanges = nil\s*\}\s*\}", body):
         problems.append("the body must reset aiSummaryShown when the scored branch goes away")
     branch = _block(host, "} else if let score = score {")
     if "showsScoredBranch" in branch:
@@ -1063,7 +1323,7 @@ def check_the_ai_line_resets_off_the_scored_branch(host: str) -> list[str]:
     if re.search(r"\.onDisappear\b", host):
         problems.append(".onDisappear fires on a tab switch: it would drop the AI line under a shown summary")
     writes = re.findall(r"(?<![\w.])aiSummaryShown\s*=(?!=)\s*([^\n]*)", host)
-    if sorted(w.strip() for w in writes) != ["$0 }", "false }"]:
+    if sorted(w.strip() for w in writes) != ["$0 }", "false"]:
         problems.append(f"aiSummaryShown is written outside the listener and the reset: {writes!r}")
     return problems
 
@@ -1172,7 +1432,7 @@ def _resub(pattern: str, repl: str) -> Callable[[str], str]:
 
 
 def _run(check: str, models: str, vm: str, content: str, section: str, endpoint: str,
-         host: str = "", screen: str = "", tvm: str = "") -> list[str]:
+         host: str = "", screen: str = "", tvm: str = "", card: str = "") -> list[str]:
     srcs = {"PortfolioDigestModels.swift": models, "PortfolioDigestViewModel.swift": vm,
             "PortfolioDigestContentView.swift": content, "PortfolioDigestSection.swift": section}
     if check == "keys":
@@ -1229,6 +1489,16 @@ def _run(check: str, models: str, vm: str, content: str, section: str, endpoint:
         return check_the_kept_summary_is_this_portfolios(vm)
     if check == "capped":
         return check_a_capped_portfolio_is_promised_nothing(vm, section, models)
+    if check == "layout":
+        return check_the_approved_layout(content, models, section)
+    if check == "ratingfont":
+        return check_the_rating_rows_match_the_snapshot_rows(content, card)
+    if check == "retired":
+        return check_the_retired_lines_are_dropped(models)
+    if check == "changes":
+        return check_the_rating_changes_reach_the_snapshots_card(
+            _without_previews(content), vm, _without_previews(section), _without_previews(host),
+            _without_previews(card))
     if check == "aireset":
         return check_the_ai_line_resets_off_the_scored_branch(host)
     raise AssertionError(check)
@@ -1266,9 +1536,9 @@ _MUTATIONS = [
     ("status", "models", _resub(r"let wire: String\? = DigestDecoding\.text\(c, \.status\)\n\s*let decodedStatus = PortfolioDigestStatus\(wire: wire\)",
                                 "let wire: String? = nil\n        let decodedStatus = try c.decode(PortfolioDigestStatus.self, forKey: .status)")),
     ("status", "models", _sub("let generatedAt: String?", "let generatedAt: Date?")),
-    ("disclaimer", "content", _sub("            if let footerText = digest.footerText {",
+    ("disclaimer", "content", _sub("            Text(digest.footerText)",
                                    "            AnalysisDisclaimerText.aiGenerated\n"
-                                   "            if let footerText = digest.footerText {")),
+                                   "            Text(digest.footerText)")),
     ("disclaimer", "host", _sub(
         "                AnalysisDisclaimerText(text: Self.dataDisclaimerText(aiSummaryShown: aiSummaryShown))\n"
         "                    .frame(maxWidth: .infinity, alignment: .leading)\n", "")),
@@ -1324,13 +1594,99 @@ _MUTATIONS = [
     ("reads", "section", _sub("var body: some View {", "var body: some View {\n        let _: APIEndpoint = .generatePortfolioDigest(id: portfolioId)")),
     ("report", "vm", _sub("            AppActions.shared.reportMutationFailure(\n", "            AppActions.shared.reportMutationFailureLater(\n")),
     ("report", "vm", _sub("            if userInitiated {\n                AppActions", "            if true {\n                AppActions")),
-    ("colour", "content", _sub("let sign: Int = row.renderedSign", "let sign: Int = row.value.hasPrefix(\"-\") ? -1 : 1")),
-    ("colour", "content", _sub(".foregroundColor(AppColors.textPrimary)\n                    .fixedSize(horizontal: false, vertical: true)\n                if let detail",
-                               ".foregroundColor(AppColors.gain)\n                    .fixedSize(horizontal: false, vertical: true)\n                if let detail")),
+    ("colour", "content", _sub("PortfolioDigestInk.mover(sign: row.renderedSign)",
+                               "PortfolioDigestInk.mover(sign: row.value.hasPrefix(\"-\") ? -1 : 1)")),
+    ("colour", "content", _sub("                    Text(row.label)\n                        .foregroundColor(AppColors.textPrimary)",
+                               "                    Text(row.label)\n                        .foregroundColor(AppColors.gain)")),
     ("colour", "models", _sub("let tenths = (pct * 10).rounded(.toNearestOrAwayFromZero)", "let tenths = pct")),
-    ("colour", "content", _sub("case .up: return AppColors.gain", "case .up: return AppColors.loss")),
-    ("colour", "content", _sub("switch row.trend {", "switch PortfolioDigestTrend(rawValue: (row.detail ?? \"\").lowercased()) {")),
-    ("colour", "content", _sub("case .snapshots: self = .byTrend", "case .snapshots: self = .plain")),
+    ("colour", "content", _sub("case .up: return AppColors.gain\n", "case .up: return AppColors.loss\n")),
+    ("colour", "content", _sub("case .down: return AppColors.lossGraphic", "case .down: return AppColors.gainGraphic")),
+    ("colour", "content", _sub("if sign < 0 { return AppColors.loss }", "if sign < 0 { return AppColors.gain }")),
+    ("colour", "content", _sub("PortfolioDigestInk.rating(row.trend)",
+                               "PortfolioDigestInk.rating(PortfolioDigestTrend(rawValue: (row.detail ?? \"\").lowercased()))")),
+    ("colour", "content", _sub('row.trend == .down ? "arrow.down" : "arrow.up"', 'row.trend == .down ? "arrow.up" : "arrow.down"')),
+    ("colour", "content", _sub(".fill(mark <= step ? PortfolioDigestInk.mark(row.trend) : AppColors.borderStrong)",
+                               ".fill(mark <= step ? AppColors.gainGraphic : AppColors.borderStrong)")),
+    # The layout the owner approved (2026-12-18).
+    ("layout", "content", _sub(', fallbackSymbol: "building.2")', ")")),
+    # "use the same font size as the snapshot" (2026-12-18).
+    ("ratingfont", "content", _sub("static var name: Font { AppTypography.bodySmall }",
+                                   "static var name: Font { AppTypography.bodySmallEmphasis }")),
+    ("ratingfont", "content", _sub("static var level: Font { AppTypography.captionEmphasis }",
+                                   "static var level: Font { AppTypography.bodySmallEmphasis }")),
+    ("ratingfont", "content", _sub("static var oldLevel: Font { AppTypography.caption }",
+                                   "static var oldLevel: Font { AppTypography.bodySmall }")),
+    ("ratingfont", "content", _sub("Text(change.after)\n                    .font(PortfolioDigestRatingFont.level)",
+                                   "Text(change.after)\n                    .font(AppTypography.bodySmallEmphasis)")),
+    ("ratingfont", "content", _sub("Text(row.value)\n                .font(PortfolioDigestRatingFont.level)\n"
+                                   "                .foregroundColor(AppColors.textSecondary)",
+                                   "Text(row.value)\n                .font(AppTypography.bodySmall)\n"
+                                   "                .foregroundColor(AppColors.textSecondary)")),
+    ("ratingfont", "card", _sub("Text(category.rawValue)\n                            .font(AppTypography.bodySmall)",
+                                "Text(category.rawValue)\n                            .font(AppTypography.body)")),
+    ("layout", "content", _sub("                .font(AppTypography.bodySmallEmphasis)\n                if let detail = row.detail {",
+                               "                .font(AppTypography.bodySmallEmphasis)\n                Capsule().frame(height: 3)\n"
+                               "                if let detail = row.detail {")),
+    ("layout", "content", _sub("                .font(AppTypography.bodySmallEmphasis)\n                if let detail = row.detail {",
+                               "                .font(AppTypography.bodyEmphasis)\n                if let detail = row.detail {")),
+    ("layout", "content", _sub("trailing: changes.periodText)", "trailing: nil)")),
+    ("layout", "content", _sub("            VStack(alignment: .leading, spacing: AppSpacing.sm) {\n"
+                               "                PortfolioDigestInsight(section: section)\n                if !rows.isEmpty {",
+                               "            VStack(alignment: .leading, spacing: AppSpacing.sm) {\n"
+                               "                PortfolioDigestHeading(title: section.title, trailing: section.subtitle)\n"
+                               "                PortfolioDigestInsight(section: section)\n                if !rows.isEmpty {")),
+    ("layout", "content", _sub("                PortfolioDigestInsight(section: section)\n                if !rows.isEmpty {",
+                               "                if !rows.isEmpty {")),
+    ("layout", "content", _sub("            PortfolioDigestInsight(section: section)\n            ForEach(",
+                               "            ForEach(")),
+    ("layout", "content", _sub("            if let rest = section.unmovedText {", "            if let rest = section.note {")),
+    ("layout", "content", _sub("            PortfolioDigestQuietText(PortfolioDigestCopy.noMovers)\n", "            EmptyView()\n")),
+    ("layout", "content", _sub("= section.listedUncomparedRows", "= section.uncomparedRows")),
+    ("layout", "models", _sub("if rows.count < shownRows.count { return rows }", "if !rows.isEmpty { return rows }")),
+    ("layout", "models", _sub("guard !shownRows.isEmpty, shownText == nil else { return nil }",
+                              "guard !shownRows.isEmpty else { return nil }")),
+    ("layout", "models", _sub("{ section.subtitle ?? weekText }", "{ weekText }")),
+    ("layout", "models", _sub(", section.status != .empty else { return nil }", " else { return nil }")),
+    ("layout", "models", _sub('static let title = "Weekly Top Movers"', 'static let title = "Weekly Summary"')),
+    ("layout", "models", _sub("static let lockedTitle = title", 'static let lockedTitle = "Weekly Summary"')),
+    # The rating changes' way from the summary card to the Snapshots card (2026-12-18).
+    ("changes", "vm", _resub(r"(func ratingChanges\(for portfolioId: String\) -> PortfolioRatingChanges\? \{\s*)"
+                             r"guard isShowing\(portfolioId\) else \{ return nil \}\n", r"\1")),
+    ("changes", "vm", _sub("PortfolioDigestCopy.weekLine(shown.answer?.week)", "PortfolioDigestCopy.weekLine(response?.week)")),
+    ("changes", "vm", _sub("staleReason: reason)", "staleReason: nil)")),
+    ("changes", "section", _sub("        .preference(key: PortfolioRatingChangesKey.self, value: viewModel.ratingChanges(for: portfolioId))\n", "")),
+    ("changes", "host", _sub("guard let published, published.portfolioId == portfolioId else { return nil }",
+                             "guard let published else { return nil }")),
+    ("changes", "host", _sub("changes: Self.ratingChanges(ratingChanges, for: digestPortfolioId),", "changes: ratingChanges,")),
+    ("changes", "host", _sub("            .onPreferenceChange(PortfolioRatingChangesKey.self) { ratingChanges = $0 }\n", "")),
+    ("changes", "host", _sub("                ratingChanges = nil\n", "")),
+    ("changes", "content", _sub("value = value ?? nextValue()", "value = nextValue()")),
+    ("retired", "models", _resub(r"\?\s*\.withoutRetiredLines\(week: summaryWeek\)", "")),
+    ("retired", "models", _sub(".withoutRetiredLines(week: summaryWeek)", ".withoutRetiredLines(week: nil)")),
+    ("retired", "models", _sub("sections: sections.map { $0.withoutRetiredLines(week: week) }", "sections: sections")),
+    ("retired", "models", _sub("shownNote = PortfolioDigestRetiredNote.movers(note)", "shownNote = note")),
+    ("retired", "models", _sub("rows: rows, note: shownNote, aiLabel: aiLabel)", "rows: rows, note: note, aiLabel: aiLabel)")),
+    ("retired", "models", _sub("daysBefore: 7)", "daysBefore: 0)")),
+    ("retired", "models", _sub('"Compared with the summary for ', '"Compared with the week of ')),
+    ("retired", "models", _sub('"Change from the [A-Z]', '"Change since the [A-Z]')),
+    ("retired", "models", _sub('compared == weekBefore ? nil : "Since the week of " + compared', "nil")),
+    ("changes", "card", _sub("if let changes, Self.showsChanges(phase: phase) {", "if let changes {")),
+    ("changes", "card", _sub("                        .padding(.top, AppSpacing.md)\n                }\n            }\n",
+                             "                }\n            }\n")),
+    ("changes", "card", _sub("case .loaded, .failed: return true", "case .loaded: return true\n        case .failed: return false")),
+    ("changes", "card", _sub("            if isExpanded {\n                expandedContent\n", "            if isExpanded { expandedContent }\n            if phase != .loading {\n")),
+    ("layout", "content", _sub("nameAndMarks.fixedSize(horizontal: true, vertical: false)", "nameAndMarks")),
+    ("layout", "content", _sub("            .frame(maxWidth: .infinity, alignment: .leading)\n            .background(",
+                               "            .background(")),
+    ("layout", "models", _sub("shownRows.filter { $0.trend == nil }", "shownRows.filter { $0.trend != .same }")),
+    ("layout", "models", _sub("shownRows.filter { $0.trend == .up } + ", "")),
+    ("layout", "models", _sub("        subtitle = DigestDecoding.text(c, .subtitle)\n", "        subtitle = nil\n")),
+    ("layout", "models", _sub('["Low", "Soft", "Moderate", "Solid", "High"]', '["Weak", "Soft", "Average", "Solid", "High"]')),
+    ("layout", "models", _sub('return holdings + " · " + PortfolioDigestCopy.cadence',
+                              'return holdings + " · Written " + (generatedAt ?? "")')),
+    ("layout", "models", _sub('static let cadence = "Updated every Saturday"', 'static let cadence = "Updated weekly"')),
+    ("layout", "models", _sub("-> String? { week?.rangeText }", '-> String? { week?.rangeText.map { "Week of " + $0 } }')),
+    ("layout", "section", _sub("title: PortfolioDigestCopy.title, trailing: week,", "title: PortfolioDigestCopy.title, trailing: nil,")),
     ("colour", "models", _sub("trend = DigestDecoding.text(c, .trend)", "trend = DigestDecoding.text(c, .detail)")),
     ("silent", "vm", _sub("let answer = try await apiClient.request(\n                endpoint: .getPortfolioDigest",
                           "let answer = try? await apiClient.request(\n                endpoint: .getPortfolioDigest")),
@@ -1400,12 +1756,12 @@ _MUTATIONS = [
     ("capped", "section", _sub("card { noticeText(PortfolioDigestCopy.noSummaryThisWeek) }",
                                "card { retryNotice(PortfolioDigestCopy.noSummaryThisWeek, title: PortfolioDigestCopy.retry) }")),
     # Finding 3: the AI line must leave with the branch that wrote it — never on a tab switch.
-    ("aireset", "host", _resub(r"\.onChange\(of: showsScoredBranch\) \{ _, visible in\s*if !visible \{ aiSummaryShown = false \}\s*\}\n",
+    ("aireset", "host", _resub(r"\.onChange\(of: showsScoredBranch\) \{ _, visible in\s*if !visible \{[^}]*\}\s*\}\n",
                                "")),
-    ("aireset", "host", _resub(r"\.onChange\(of: showsScoredBranch\) \{ _, visible in\s*if !visible \{ aiSummaryShown = false \}\s*\}",
+    ("aireset", "host", _resub(r"\.onChange\(of: showsScoredBranch\) \{ _, visible in\s*if !visible \{[^}]*\}\s*\}",
                                ".onDisappear { aiSummaryShown = false }")),
     ("aireset", "host", _sub("isEnabled && !isGated && score != nil", "isEnabled && score != nil")),
-    ("aireset", "host", _sub("if !visible { aiSummaryShown = false }", "if visible { aiSummaryShown = false }")),
+    ("aireset", "host", _sub("if !visible {\n", "if visible {\n")),
     ("aireset", "host", _sub("            .onPreferenceChange(PortfolioDigestAIShownKey.self) { aiSummaryShown = $0 }\n",
                              "            .onPreferenceChange(PortfolioDigestAIShownKey.self) { aiSummaryShown = $0 }\n"
                              "            .onChange(of: showsScoredBranch) { _, visible in if !visible { aiSummaryShown = false } }\n")),
@@ -1464,8 +1820,10 @@ _MUTATIONS = [
                                         "        isRefreshing = true\n        refreshGeneration &+= 1\n        await loadData()\n")(
                                             _sub("        refreshGeneration &+= 1\n", "")(src))),
     ("ailabel", "content", _sub("if let label = section.shownAILabel {", "if let label = section.aiLabel {")),
-    ("ailabel", "content", _sub("text: label,", "text: PortfolioDigestCopy.insightLabel,")),
-    ("ailabel", "content", _resub(r"if let label = section\.shownAILabel \{.*?\n            \}\n", "")),
+    ("ailabel", "content", _sub("            text: label,\n", "            text: PortfolioDigestCopy.insightLabel,\n")),
+    ("ailabel", "content", _sub("box(label: label, text: section.shownText)", "Text(section.shownText ?? \"\")")),
+    ("ailabel", "content", _sub("                mark(label)\n                Text(text)", "                Text(text)")),
+    ("ailabel", "content", _resub(r"\} else \{\s*mark\(label\)\s*\}", "}")),
     ("ailabel", "models", _sub("aiLabel = DigestDecoding.text(c, .aiLabel)", "aiLabel = nil")),
     ("ailabel", "models", _sub("return shownText == nil ? nil : PortfolioDigestCopy.insightLabel", "return nil")),
     ("ailabel", "models", _sub("guard status == .ok else { return nil }\n        if let label",
@@ -1486,7 +1844,8 @@ _MUTATIONS = [
 def test_each_guard_fails_on_its_mutation(check, file, mutate):
     texts = {"models": _code(_MODELS), "vm": _code(_VM), "content": _code(_CONTENT),
              "section": _code(_SECTION), "endpoint": _code(_ENDPOINT),
-             "host": _code(_HOST), "screen": _code(_SCREEN), "tvm": _code(_TRACKING_VM)}
+             "host": _code(_HOST), "screen": _code(_SCREEN), "tvm": _code(_TRACKING_VM),
+             "card": _code(_CARD)}
     assert _run(check, **texts) == [], f"{check} is red before the mutation"
     texts[file] = mutate(texts[file])
     assert _run(check, **texts), f"the {check} guard stayed green on its mutation"

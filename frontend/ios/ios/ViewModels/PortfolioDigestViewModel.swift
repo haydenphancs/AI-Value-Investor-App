@@ -275,6 +275,24 @@ final class PortfolioDigestViewModel: ObservableObject {
         return PortfolioDigestCopy.weekLine(onScreen().answer?.week)
     }
 
+    /// The rating changes of the summary on screen, for the Snapshots card ("Recent changes"), or
+    /// nil while this card draws no summary. Same gate and same answer as the card itself.
+    func ratingChanges(for portfolioId: String) -> PortfolioRatingChanges? {
+        guard isShowing(portfolioId) else { return nil }
+        let shown = onScreen()
+        let week: String? = PortfolioDigestCopy.weekLine(shown.answer?.week)
+        switch shown.display {
+        case .ready(let digest):
+            return PortfolioRatingChanges(portfolioId: portfolioId, digest: digest, weekText: week,
+                                          staleReason: nil)
+        case .outdated(let digest, let reason):
+            return PortfolioRatingChanges(portfolioId: portfolioId, digest: digest, weekText: week,
+                                          staleReason: reason)
+        default:
+            return nil
+        }
+    }
+
     /// The section's `.task(id:)` key: a change in any part re-reads. The active portfolio and
     /// its holdings come from `PortfolioStore` (re-published through `objectWillChange`).
     ///

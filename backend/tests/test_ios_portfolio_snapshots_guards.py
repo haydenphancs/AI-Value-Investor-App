@@ -36,6 +36,8 @@ import pytest
 _REPO = Path(__file__).resolve().parents[2]
 _IOS = _REPO / "frontend/ios/ios"
 _CARD = _IOS / "Views/Molecules/PortfolioSnapshotsCard.swift"
+_SHEET = _IOS / "Views/Molecules/PortfolioSnapshotsInfoSheet.swift"
+_STOCK_SHEET = _IOS / "Views/Organisms/TickerDetailSnapshotsSection.swift"
 _ATOM = _IOS / "Views/Atoms/RadarChartView.swift"
 _RADAR = _IOS / "Views/Molecules/SnapshotRadarChart.swift"
 _MODELS = _IOS / "Models/TrackingModels.swift"
@@ -219,7 +221,8 @@ def _check_subtitle(card_raw: str) -> None:
         "'All' is said for a capped answer, or while a ticker is 'Not counted'"
     )
     assert "var everyHoldingCounted: Bool = false" in code, "the card defaults to claiming 'All'"
-    assert "everyHoldingCounted: Bool = false, startsExpanded: Bool = false" in _flat(code)
+    assert ("everyHoldingCounted: Bool = false, changes: PortfolioRatingChanges? = nil, "
+            "startsExpanded: Bool = false") in _flat(code)
     assert "if quality.considered >= 2, quality.considered < quality.scored {" in sub
     assert sub.count("allStocksSubtitle") == 1, "a second path to 'All'"
     assert 'static let allStocksSubtitle = "All your stocks\' Snapshot ratings, weighted by value"' in code
@@ -523,7 +526,8 @@ def _check_section_mount(section_raw: str) -> None:
     assert (
         "if let onLoadQuality, !score.isOfflineEstimate { "
         "PortfolioSnapshotsCard(quality: quality, phase: qualityPhase, onLoad: onLoadQuality, "
-        "everyHoldingCounted: everyHoldingCounted, startsExpanded: true)"
+        "everyHoldingCounted: everyHoldingCounted, "
+        "changes: Self.ratingChanges(ratingChanges, for: digestPortfolioId), startsExpanded: true)"
     ) in content, (
         "the Snapshots card is not mounted open where the quality mix was (never over the estimate)"
     )
@@ -564,12 +568,80 @@ def _check_copy(card_raw: str) -> None:
     copy = " ".join(_literals(_code_of(card_raw)))
     for anchor in ("Snapshots", "Your stocks' Snapshot ratings, weighted by value",
                    "All your stocks' Snapshot ratings, weighted by value", "largest holdings' Snapshot ratings",
-                   "Price compares",
-                   "High means lower multiples than its peers", "not personalized investment advice",
                    "Couldn't load the Snapshots."):
         assert anchor in copy, f"{anchor!r} left the card — update this scan"
     hits = sorted({m.group(0) for m in _ADVICE.finditer(copy)})
     assert not hits, f"advice or valuation-verdict wording on the Snapshots card: {hits}"
+
+
+def _check_info_button(card_raw: str) -> None:
+    """Owner 2026-12-18: "i want the "What's this?" become a "i" information, the same row with
+    Snapshots. you can move the "^" down a bit." The "i" sits ON TOP of the toggle (a button
+    inside a button's label never gets its own tap), with a 44-point tap area."""
+    code = _code_of(card_raw)
+    assert "What's this?" not in " ".join(_literals(code)), "the old bottom link is back"
+    header = _decl_body(code, "private var header: some View")
+    toggle = _decl_body(header, "label: {")
+    overlay = _decl_body(header, ".overlay(alignment: .topLeading) {")
+    assert "infoButton" in overlay and "infoButton" not in toggle, \
+        "the \"i\" must be its own button over the toggle, never inside its label"
+    assert re.search(r"titleText\.hidden\(\)\s*infoButton", overlay), \
+        "an invisible copy of the title keeps the \"i\" right after it at every text size"
+    assert header.index("} label: {") < header.index(".overlay(alignment: .topLeading)")
+    row = _decl_body(toggle, "HStack(alignment: .center, spacing: AppSpacing.sm) {")
+    assert toggle.index("titleText") < toggle.index("HStack("), "the title is above the subtitle row"
+    assert "Self.subtitleText(" in row and "chevron.up" in row, "the chevron sits on the subtitle's row"
+    assert header.count("Self.infoTapInset") == 3 and ".padding(.top, -Self.infoTapInset)" in header, \
+        "the header makes room for the tap area and takes it back from the card's padding"
+    info = _decl_body(code, "private var infoButton: some View")
+    assert "showsInfo = true" in info and 'Image(systemName: "info.circle")' in info
+    assert ".hitSlop(Self.infoTapInset)" in info and '.accessibilityLabel("About portfolio Snapshots")' in info
+    inset = re.search(r"static let infoTapInset: CGFloat = (\d+)", code)
+    assert inset and 16 + 2 * int(inset.group(1)) >= 44, "the \"i\" needs a 44-point tap area"
+    assert code.count("showsInfo = true") == 1, "the sheet opens from the \"i\" alone"
+
+
+# The five levels by the server's band, strongest first, and the lowest average that reaches each
+# (`portfolio_insights_service._axis_level`: the weighted average, rounded half up).
+_LEVEL_FLOORS = (("excellent", 5), ("strong", 4), ("average", 3), ("weak", 2), ("poor", 1))
+
+
+def _check_sheet(sheet_raw: str) -> None:
+    """"About portfolio Snapshots": descriptive only, every level's range the one the server uses,
+    the five ratings in the card's order."""
+    from app.services.portfolio_insights_service import _axis_level
+
+    code = _code_of(sheet_raw)
+    copy = " ".join(_literals(code))
+    for anchor in ("About portfolio Snapshots", "weighted by value", "lower multiples than its peers",
+                   "It is not a fair value", "ETFs, funds and coins have no Snapshot rating",
+                   "Recent changes shows which ratings moved between your last two weekly summaries",
+                   "Not personalized investment advice"):
+        assert anchor in copy, f"{anchor!r} left the info sheet"
+    hits = sorted({m.group(0) for m in _ADVICE.finditer(copy)})
+    assert not hits, f"advice or valuation-verdict wording in the info sheet: {hits}"
+    order = re.findall(r"^\s*\(\.(\w+), \"", code, flags=re.M)
+    card_order = re.search(r"static let rowOrder: \[SnapshotCategory\] = \[(.*?)\]", _code_of(_raw(_CARD)), flags=re.S)
+    assert card_order, "the card's rowOrder moved — update this scan"
+    assert order[:5] == re.findall(r"\.(\w+)", card_order.group(1)), f"ratings out of the card's order: {order[:5]}"
+    assert order[5:] == [name for name, _ in _LEVEL_FLOORS], f"levels out of order: {order[5:]}"
+    for name, band in _LEVEL_FLOORS:
+        text = re.search(rf'\(\.{name}, "([^"]*)"\)', code).group(1)
+        floor = band - 0.5
+        if band > 1:
+            assert _axis_level(floor) == band and _axis_level(floor - 0.01) == band - 1
+            assert str(floor) in text, f"{name} starts at an average of {floor}: {text!r}"
+        if band < 5:
+            assert str(band + 0.5) in text and "under" in text, f"{name} ends just under {band + 0.5}: {text!r}"
+
+
+def _check_soft_is_red(stock_raw: str) -> None:
+    """The stock screen's sheet painted Soft orange while every row paints it red (owner-approved
+    2026-12-18); both sheets now agree with the rows."""
+    code = _code_of(stock_raw)
+    soft = re.search(r'rating: "Soft",\s*color: AppColors\.(\w+),', code)
+    low = re.search(r'rating: "Low",\s*color: AppColors\.(\w+),', code)
+    assert soft and low and soft.group(1) == low.group(1) == "bearish"
 
 
 def test_the_card_mounts_where_the_quality_mix_was():
@@ -582,6 +654,18 @@ def test_the_card_follows_the_theming_rules():
 
 def test_the_card_copy_is_descriptive_only():
     _check_copy(_raw(_CARD))
+
+
+def test_the_info_button_sits_beside_the_title():
+    _check_info_button(_raw(_CARD))
+
+
+def test_the_info_sheet_matches_the_server_and_the_card():
+    _check_sheet(_raw(_SHEET))
+
+
+def test_soft_reads_red_on_the_stock_sheet_too():
+    _check_soft_is_red(_raw(_STOCK_SHEET))
 
 
 def test_the_advice_scan_is_not_vacuous():
@@ -683,8 +767,8 @@ _MUTATIONS: list[tuple[str, Path, Callable[[str], None], str, str]] = [
      "PortfolioSnapshotsCard(quality: quality, phase: qualityPhase, onLoad: onLoadQuality,",
      "PortfolioQualityMixCard(quality: quality, phase: qualityPhase, onLoad: onLoadQuality,"),
     ("section-starts-closed", _SECTION, _check_section_mount,
-     "everyHoldingCounted: everyHoldingCounted,\n                                           startsExpanded: true)",
-     "everyHoldingCounted: everyHoldingCounted)"),
+     "for: digestPortfolioId),\n                                           startsExpanded: true)",
+     "for: digestPortfolioId))"),
     ("section-claims-all-by-default", _SECTION, _check_section_mount,
      "var everyHoldingCounted: Bool = false", "var everyHoldingCounted: Bool = true"),
     ("earnings-card-back", _SECTION, _check_section_mount,
@@ -727,10 +811,25 @@ _MUTATIONS: list[tuple[str, Path, Callable[[str], None], str, str]] = [
     ("card-sheet-survives-a-deep-link", _CARD, _check_card_theming,
      "            showsInfo = false\n", "            _ = showsInfo\n"),
     ("advice-copy", _CARD, _check_copy,
-     '"These ratings describe your holdings. They are not personalized investment advice."',
-     '"These ratings describe your holdings. You should buy the cheap ones. Not personalized investment advice."'),
-    ("valuation-verdict-copy", _CARD, _check_copy,
+     '"All your stocks\' Snapshot ratings, weighted by value"',
+     '"All your stocks\' Snapshot ratings, weighted by value. You should buy the cheap ones."'),
+    ("sheet-advice-copy", _SHEET, _check_sheet, "For education only. ", "For education only. You should buy the cheap ones. "),
+    ("sheet-valuation-verdict-copy", _SHEET, _check_sheet,
      "High means lower multiples than its peers.", "High means lower multiples than its peers, so it looks undervalued."),
+    ("sheet-wrong-level-floor", _SHEET, _check_sheet, "average 3.5 to just under 4.5.", "average 3.4 to just under 4.5."),
+    ("sheet-ratings-out-of-order", _SHEET, _check_sheet, "(.growth, ", "(.price, "),
+    ("sheet-levels-out-of-order", _SHEET, _check_sheet, "(.weak, ", "(.poor, "),
+    ("info-back-at-the-bottom", _CARD, _check_info_button, '.accessibilityLabel("About portfolio Snapshots")',
+     '.accessibilityLabel("What\'s this?")'),
+    ("info-inside-the-toggle", _CARD, _check_info_button,
+     "            VStack(alignment: .leading, spacing: AppSpacing.xxs) {\n                titleText\n",
+     "            VStack(alignment: .leading, spacing: AppSpacing.xxs) {\n                HStack { titleText; infoButton }\n"),
+    ("info-without-its-tap-area", _CARD, _check_info_button, "                .hitSlop(Self.infoTapInset)\n", ""),
+    ("info-tap-area-too-small", _CARD, _check_info_button, "infoTapInset: CGFloat = 14", "infoTapInset: CGFloat = 6"),
+    ("info-dead", _CARD, _check_info_button, "            showsInfo = true\n", "            showsInfo = false\n"),
+    ("soft-orange-again", _STOCK_SHEET, _check_soft_is_red,
+     'rating: "Soft",\n                                color: AppColors.bearish,',
+     'rating: "Soft",\n                                color: AppColors.alertOrange,'),
 ]
 
 

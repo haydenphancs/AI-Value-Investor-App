@@ -14,7 +14,7 @@ import logging
 
 import pytest
 
-from app.schemas.portfolio_digest import TREND_DOWN, TREND_SAME, TREND_UP
+from app.schemas.portfolio_digest import TREND_DOWN, TREND_SAME, TREND_UP, DigestRowResponse
 from app.services import portfolio_digest_facts as f
 from app.services import portfolio_digest_sentences as s
 from app.services.portfolio_ai_compliance import scan_digest_fields
@@ -294,3 +294,59 @@ def test_the_meanings_say_what_each_rating_measures():
     up = s.MEANINGS[("ownership", TREND_UP)]
     assert "how much insiders and institutions own" in up and "past year" not in up
     assert "against their sectors" not in s.MEANINGS[("health", TREND_UP)]
+
+
+# ── the AI Insight never repeats a row (owner 2026-12-18: the changed ratings are their own rows) ──
+
+
+def _row(key, state, then, now):
+    return f._snapshot_row(_ch(key, state, then, now))
+
+
+def test_every_moved_sentence_becomes_what_the_move_says():
+    """Every point and pair of levels through the writer AND the reader of that sentence."""
+    seen = 0
+    for key, (a, b) in itertools.product(_KEYS, itertools.permutations(range(1, 6), 2)):
+        state = TREND_UP if b > a else TREND_DOWN
+        text = s.change_text(_ch(key, state, a, b))
+        assert s.without_row_repeats(text, [_row(key, state, a, b)]) == s.MEANINGS[(key, state)]
+        seen += 1
+    assert seen == len(_KEYS) * 20
+
+
+def test_a_meaning_already_picked_is_not_said_twice():
+    moved, meaning = s.change_text(_ch("growth", TREND_UP, 3, 4)), s.MEANINGS[("growth", TREND_UP)]
+    driver = "NVDA's Growth rating moved from Moderate to Solid."
+    rows = [_row("growth", TREND_UP, 3, 4)]
+    assert s.without_row_repeats(f"{moved} {driver} {meaning}", rows) == f"{driver} {meaning}"
+    assert s.without_row_repeats(f"{moved} {driver}", rows) == f"{meaning} {driver}"
+    assert s.without_row_repeats(f"{moved} {moved}", rows) == meaning
+
+
+def test_three_moved_points_keep_one_line_each():
+    moves = [("profitability", TREND_UP, 3, 4), ("price", TREND_DOWN, 4, 3), ("ownership", TREND_UP, 2, 3)]
+    text = " ".join(s.change_text(_ch(*m)) for m in moves)
+    assert s.without_row_repeats(text, [_row(*m) for m in moves]) == " ".join(
+        s.MEANINGS[(k, t)] for k, t, _, _ in moves)
+
+
+def test_a_sentence_its_rows_do_not_show_stays():
+    text = s.change_text(_ch("growth", TREND_UP, 3, 4))
+    for rows in ([], [_row("growth", TREND_SAME, 4, 4)], [_row("growth", TREND_DOWN, 4, 3)],
+                 [_row("price", TREND_UP, 3, 4)],
+                 [DigestRowResponse(label="Growth", value="Solid", trend=None)]):
+        assert s.without_row_repeats(text, rows) == text
+    gone = s.change_text(_ch("growth", f.STATE_NOT_RATED, 2, 0))
+    assert s.without_row_repeats(gone, [_row("growth", f.STATE_NOT_RATED, 2, 0)]) == gone
+
+
+def test_every_other_sentence_passes_through():
+    changes = [_ch("growth", TREND_UP, 2, 3, [
+                   f.Driver(f.DRIVER_RATING, "NVDA", 2, 4), f.Driver(f.DRIVER_ADDED, "MSFT", 0, 4)]),
+               _ch("price", f.STATE_UNKNOWN), _ch("health", f.STATE_FIRST, 0, 3)] + [
+        _ch(k, TREND_SAME, 3, 3) for k in ("profitability", "ownership")]
+    rows = [f._snapshot_row(c) for c in changes]
+    for x in s.build_catalogue(_facts(changes)):
+        got = s.without_row_repeats(x.text, rows)
+        assert got == (s.MEANINGS[("growth", TREND_UP)] if x.kind == s.KIND_CHANGE else x.text)
+    assert s.without_row_repeats("", rows) == ""

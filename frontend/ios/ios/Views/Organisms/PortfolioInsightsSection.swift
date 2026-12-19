@@ -70,6 +70,18 @@ struct PortfolioInsightsSection: View {
     /// `.onPreferenceChange`, and reset to false when that branch goes away
     /// (`showsScoredBranch`): a listener that is no longer on screen never reports false.
     @State private var aiSummaryShown: Bool = false
+    /// The weekly summary's rating changes, handed up by the summary card
+    /// (`PortfolioRatingChangesKey`) and drawn at the foot of the Snapshots card. Dropped with the
+    /// scored branch like `aiSummaryShown`, and drawn only through `ratingChanges(_:for:)`.
+    @State private var ratingChanges: PortfolioRatingChanges? = nil
+
+    /// The handed-up changes, only while they are about the portfolio whose summary is mounted: a
+    /// switch can draw one frame before the new portfolio's card reports.
+    static func ratingChanges(_ published: PortfolioRatingChanges?,
+                              for portfolioId: String?) -> PortfolioRatingChanges? {
+        guard let published, published.portfolioId == portfolioId else { return nil }
+        return published
+    }
 
     /// True while `content` draws the scored branch — the only place the summary card, and so
     /// `PortfolioDigestAIShownKey`, lives. Mirrors `content`'s first three conditions.
@@ -124,7 +136,10 @@ struct PortfolioInsightsSection: View {
         // Not `.onDisappear`: that also fires on a tab switch or a push, while the summary is
         // still the one on screen.
         .onChange(of: showsScoredBranch) { _, visible in
-            if !visible { aiSummaryShown = false }
+            if !visible {
+                aiSummaryShown = false
+                ratingChanges = nil
+            }
         }
     }
 
@@ -143,6 +158,7 @@ struct PortfolioInsightsSection: View {
                 if let onLoadQuality, !score.isOfflineEstimate {
                     PortfolioSnapshotsCard(quality: quality, phase: qualityPhase, onLoad: onLoadQuality,
                                            everyHoldingCounted: everyHoldingCounted,
+                                           changes: Self.ratingChanges(ratingChanges, for: digestPortfolioId),
                                            startsExpanded: true)
                         .padding(.top, AppSpacing.xs)
                 }
@@ -174,6 +190,7 @@ struct PortfolioInsightsSection: View {
             }
             .padding(.horizontal, AppSpacing.lg)
             .onPreferenceChange(PortfolioDigestAIShownKey.self) { aiSummaryShown = $0 }
+            .onPreferenceChange(PortfolioRatingChangesKey.self) { ratingChanges = $0 }
         } else if isResolving {
             resolvingState
         } else if didFail {

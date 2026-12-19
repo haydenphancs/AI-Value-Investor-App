@@ -438,7 +438,7 @@ def test_movers_show_figures_and_name_the_ones_without():
     assert all(r.detail is None for r in s.rows)          # the reason line is `_assemble`'s
     assert s.rows[1].change_pct == pytest.approx(-4.31)
     assert "No weekly figure: JNJ." in s.note
-    assert "Fri, Dec 4 close to the Fri, Dec 11 close" in s.note
+    assert s.subtitle is None and "Change from" not in s.note
     assert "CoinGecko daily close, Fri, Dec 4 to Fri, Dec 11" in s.note
     assert "Reasons come from" not in s.note             # owner 2026-12-13: "meaningless"
 
@@ -990,7 +990,7 @@ def test_the_rows_read_from_and_to_with_a_trend():
         ("Financial Health", "Solid → Solid", "No change", "same"),
         ("Insiders & Ownership", "Moderate → Moderate", "No change", "same"),
     ]
-    assert s.note == "Compared with the summary for Nov 30 to Dec 4."
+    assert s.subtitle is None and s.note is None       # the app draws the covered week itself
 
 
 def test_the_note_never_repeats_the_method_or_the_coverage_the_card_above_draws():
@@ -1026,6 +1026,88 @@ def test_the_owners_saved_note_keeps_only_the_week_compared_with():
 def test_every_coverage_figure_the_old_code_could_print_is_dropped(cover):
     old = f"{_OLD_METHOD} Ratings cover {cover} of the portfolio's value."
     assert f.current_snapshot_note(old) is None
+
+
+# ── what a section compares (owner 2026-12-18: "why we have compared with the summary for Nov 30
+# to Dec 4? i thought it's for 1 week"): only a comparison with an OLDER week says so ─────────
+
+
+def test_the_movers_never_say_what_they_are_measured_between():
+    for week in (f.covered_week(_et(2026, 12, 12, 10)), f.covered_week(_et(2026, 12, 26, 10))):
+        s = _facts(week=week).sections["movers"]
+        assert s.status == SECTION_OK and s.subtitle is None
+        assert "Change from" not in (s.note or "")
+    coin = _facts(week=week, moves=[f.WeeklyMove("BTCUSD", 7.5, f.SOURCE_COINGECKO)]).sections["movers"]
+    assert coin.subtitle is None and "CoinGecko daily close" in coin.note     # its source stays
+
+
+def test_a_movers_section_without_rows_has_no_subtitle_and_never_a_bare_title():
+    empty = _facts(moves=[]).sections["movers"]
+    assert empty.status == SECTION_EMPTY and empty.subtitle is None and empty.note
+    down = _facts(moves=[f.WeeklyMove("AAPL", None, reason=f.REASON_READ_FAILED)]).sections["movers"]
+    assert down.status == SECTION_UNAVAILABLE and down.subtitle is None and down.note
+
+
+@pytest.mark.parametrize("baseline_week, want", [
+    ("2026-W49", None),                                      # the week before: nothing to say
+    ("2026-W47", "Since the week of Nov 16"),                # a missed week says which one
+    ("2025-W50", "Since the week of Dec 8"),
+])
+def test_the_snapshots_subtitle_names_the_week_it_compares_with(baseline_week, want):
+    s = _facts(baseline=_base(baseline_week)).sections["snapshots"]
+    assert s.subtitle == want and "Compared with" not in (s.note or "")
+
+
+def test_the_week_before_is_the_week_before_across_new_year():
+    assert f.snapshots_subtitle(date(2026, 12, 28), date(2027, 1, 4)) is None
+    assert f.snapshots_subtitle(date(2026, 12, 21), date(2027, 1, 4)) == "Since the week of Dec 21"
+    assert f.snapshots_subtitle(None, date(2027, 1, 4)) is None
+    assert f.snapshots_subtitle(date(2026, 12, 28), None) == "Since the week of Dec 28"
+
+
+def test_nothing_compared_has_no_subtitle():
+    old = _base("2026-W47")
+    for facts in (_facts(baseline=None), _facts(baseline=None, baseline_failed=True),
+                  _facts(baseline=old, baseline_failed=True), _facts(baseline=old, snapshot=None),
+                  _facts(snapshot=None, snapshot_failed=True)):
+        assert facts.sections["snapshots"].subtitle is None
+    q = _quality()
+    for axis in q["axes"]:
+        axis["pending"] = 1                                  # every point still loading
+    loading = _facts(baseline=old, snapshot=f.read_snapshot(q, _HELD)).sections["snapshots"]
+    assert loading.subtitle is None and "Not known yet" in loading.note
+
+
+def test_a_rating_that_was_lost_is_still_compared_with_the_last_summary():
+    """"Not rated, was Moderate" says what the last summary had, so the section names it even
+    when no other point could be read."""
+    q = _quality(growth=(0, 0))
+    for axis in q["axes"]:
+        axis["pending"] = 0 if axis["key"] == "growth" else 1
+    s = _facts(baseline=_base("2026-W47"), snapshot=f.read_snapshot(q, _HELD)).sections["snapshots"]
+    assert {r.label: r.detail for r in s.rows if r.detail} == {"Growth": "Was Moderate"}
+    assert s.subtitle == "Since the week of Nov 16"
+
+
+def test_a_saved_movers_note_loses_the_retired_sentence():
+    coin = "Crypto: CoinGecko daily close, Fri, Dec 4 to Fri, Dec 11 (UTC day)."
+    old = "Change from the Fri, Dec 4 close to the Fri, Dec 11 close."
+    assert f.current_movers_note(f"{old} {coin}") == coin
+    assert f.current_movers_note(old) is None
+    assert f.current_movers_note("Change from the Wed, Nov 25 close to the Fri, Dec 4 close.") is None
+    for note in (None, "", coin, "Change from the close.", 7):
+        assert f.current_movers_note(note) == note
+
+
+def test_a_saved_compared_note_goes_or_names_an_older_week():
+    old, rest = "Compared with the summary for Nov 30 to Dec 4.", "Not known yet: a rating was still loading."
+    week = date(2026, 12, 7)
+    assert f.current_snapshot_compare(None, old, week) == (None, None)
+    assert f.current_snapshot_compare(None, f"{old} {rest}", week) == (None, rest)
+    for other in (date(2026, 12, 14), date(2026, 11, 30), None):   # not the week after, or unknown
+        assert f.current_snapshot_compare(None, old, other) == ("Since the week of Nov 30", None)
+    for sub, note in ((None, None), (None, rest), ("Since the week of Nov 16", old), (None, 7)):
+        assert f.current_snapshot_compare(sub, note, week) == (sub, note)
 
 
 def test_the_not_known_lines_are_kept_as_written():
@@ -2085,14 +2167,13 @@ def test_movers_notes_say_only_what_happened():
     s = _facts().sections["movers"]
     assert "largest holdings" not in s.note                 # nothing was left unchecked
     one = _facts(moves=[f.WeeklyMove("AAPL", 1.2, f.SOURCE_FMP)]).sections["movers"]
-    assert "CoinGecko" not in one.note                      # no coin shown
+    assert "CoinGecko" not in (one.note or "")              # no coin shown
     none = _facts(moves=[]).sections["movers"]
     assert none.status == SECTION_EMPTY and not none.note.startswith("Not known")
 
 
 def test_snapshot_notes_say_only_what_happened():
-    note = _facts().sections["snapshots"].note
-    assert "Not known yet" not in note and "could not be read" not in note
+    assert _facts().sections["snapshots"].note is None
 
 
 def test_held_lists_every_holding_once_in_order():

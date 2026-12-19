@@ -354,6 +354,9 @@ struct HomeDashboardView: View {
                             // swallowed (that is `.onTapGesture`'s doing, not this closure's).
                             expandedCardIDs: $expandedScannerIDs
                         )
+                        #if DEBUG
+                        .id(StoreShotHomeScroll.anchor)
+                        #endif
                     }
 
                     if !data.signals.isEmpty {
@@ -431,6 +434,9 @@ struct HomeDashboardView: View {
                 collapseExpandedScanner()
             }
         }
+        #if DEBUG
+        .modifier(StoreShotHomeScroll())
+        #endif
         .refreshable {
             await viewModel.refresh()
         }

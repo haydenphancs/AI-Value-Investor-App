@@ -222,6 +222,9 @@ def _shots() -> List[Tuple[str, str, str]]:
     return out
 
 
+SITE_SHOT = ("home-signals", "home", "1")
+
+
 def _home_tabs() -> List[Tuple[str, str]]:
     """(case name, raw value) of every `HomeTab` case, in declaration order: the tab bar's order."""
     models = _strip_comments((_IOS / "ios" / "Models" / "HomeModels.swift").read_text(encoding="utf-8"))
@@ -241,8 +244,10 @@ def test_the_shots_follow_the_apps_tab_bar_order():
     # Tracking has a second picture, right after its first: Portfolio Insights (owner, 2026-12-18).
     extra = ("04b-portfolio", "tracking", "1")
     assert shots.index(extra) == [name for name, _, _ in shots].index("04-tracking") + 1
-    assert sorted(shots) == shots, "the files must sort in the order they are shown"
+    assert sorted(shots[:-1]) == shots[:-1], "the files must sort in the order they are shown"
     shots.remove(extra)
+    # The website's own picture is the last shot and goes to its own folder.
+    assert shots.pop() == SITE_SHOT
     assert [tab for _, tab, _ in shots] == [raw.lower() for _, raw in tabs], (
         f"shots {[(name, tab) for name, tab, _ in shots]} do not follow the tab bar {tabs}"
     )
@@ -341,6 +346,7 @@ def _fixture_tickers() -> set:
     src = _strip_comments(_FIXTURE_FILE.read_text(encoding="utf-8"))
     tickers = set(re.findall(r'symbol: "([A-Z0-9.\-]+)"', src))
     tickers |= set(re.findall(r'pulseItem\("[^"]*", "([A-Z0-9.\-]+)"', src))
+    tickers |= set(re.findall(r'openSignal\("[a-z]+", "([A-Z0-9.\-]+)"', src))
     tickers |= set(re.findall(r'entry\(\d+, "([A-Z0-9.\-]+)"', src))
     return tickers
 
@@ -408,6 +414,30 @@ def test_sample_follows_are_never_saved_over_the_accounts_own():
     service = next((_IOS / "ios").rglob("WhaleService.swift"))
     save = _block_after(_strip_comments(service.read_text(encoding="utf-8")), "private func saveFollowedWhales()")
     assert save.index("if StoreScreenshotMode.isOn { return }") < save.index("UserDefaults.standard.set(")
+
+
+# ── The website's Home picture (owner, 2026-12-19: "from daily scanners to below") ──────────
+
+def test_the_open_signals_are_only_ever_the_websites_picture():
+    """The App Store's Home keeps the locked signals; the website's opens them on invented
+    companies, in sample mode only, and is written outside the App Store set."""
+    mode = " ".join(_strip_comments(_MODE_FILE.read_text(encoding="utf-8")).split())
+    assert ('static let showsHomeSignals: Bool = isOn && '
+            'ProcessInfo.processInfo.environment["CAYDEX_STORE_SHOT_HOME"]?.lowercased() == "signals"') in mode
+    script = _SCRIPT.read_text(encoding="utf-8")
+    assert script.count("CAYDEX_STORE_SHOT_HOME") == 1
+    assert 'OUT="$SITE_OUT" SIMCTL_CHILD_CAYDEX_STORE_SHOT_HOME=signals \\\nshot home-signals  home    1 ' in script
+    assert "documents/legal/screenshots/website" in script
+    src = _strip_comments(_FIXTURE_FILE.read_text(encoding="utf-8"))
+    assert "signals: StoreScreenshotMode.showsHomeSignals ? openSignals : MockHomeRepository.lockedSignals" in src
+    rows = re.findall(r'openSignal\("([a-z]+)", "([A-Z]+)"', src)
+    assert [kind for kind, _ in rows] == ["congress", "whale", "earnings", "ceo"]
+    assert {symbol for _, symbol in rows} <= _VERIFIED_FICTIONAL
+    # The titles are the live card's own, so the picture never advertises a row the app lacks.
+    home = _strip_comments((_IOS / "ios" / "Core" / "Repositories" / "HomeRepository.swift").read_text(encoding="utf-8"))
+    live = _block_after(home, "private static func mapSignals(")
+    titles = re.findall(r'openSignal\([^)]*?"([A-Z][A-Za-z]+ [A-Za-z]+)", "', src)
+    assert len(titles) == 4 and all(f'title: "{title}"' in live for title in titles), titles
 
 
 # ── The Portfolio Insights shot (owner, 2026-12-18: "turn it on, we need it") ───────────────

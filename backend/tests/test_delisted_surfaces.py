@@ -67,6 +67,13 @@ def listing_fmp(monkeypatch):
     return f
 
 
+@pytest.fixture(autouse=True)
+def _no_stored_closes(monkeypatch):
+    """A profile quote looks its plain previous close up (`PriceService.with_plain_change`).
+    None is stored here, so FMP's own change stays, and no test reaches Supabase."""
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+
+
 @pytest_asyncio.fixture(autouse=True)
 async def _drain_background_loads():
     yield

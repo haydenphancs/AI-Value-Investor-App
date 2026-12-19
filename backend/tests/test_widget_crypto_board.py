@@ -50,6 +50,13 @@ ET = ZoneInfo("America/New_York")
 
 
 @pytest.fixture(autouse=True)
+def _no_stored_closes(monkeypatch):
+    """A profile quote looks its plain previous close up (`PriceService.with_plain_change`).
+    None is stored here, so FMP's own change stays, and no test reaches Supabase."""
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+
+
+@pytest.fixture(autouse=True)
 def _fresh_state(monkeypatch):
     """The board, the quote cache and the in-flight map are process-wide."""
     ps._reset_crypto_board()

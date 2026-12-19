@@ -121,6 +121,7 @@ def test_finite_rejects_every_non_number(value, expected):
 
 @pytest.mark.asyncio
 async def test_single_quote_carries_change_and_derives_previous_close(monkeypatch):
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
     _install(monkeypatch, _FakeFMP(profiles={"AAPL": {
         "symbol": "AAPL", "companyName": "Apple Inc.", "price": 319.97,
         "change": -8.24, "changePercentage": -2.51059, "volume": 39_606_884,

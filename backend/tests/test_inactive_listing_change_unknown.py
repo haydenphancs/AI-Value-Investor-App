@@ -54,6 +54,13 @@ OBK_PROFILE: Dict[str, Any] = {
 
 
 @pytest.fixture(autouse=True)
+def _no_stored_closes(monkeypatch):
+    """A profile quote looks its plain previous close up (`PriceService.with_plain_change`).
+    None is stored here, so FMP's own change stays, and no test reaches Supabase."""
+    monkeypatch.setattr(PriceService, "_select_closes", staticmethod(lambda syms: []))
+
+
+@pytest.fixture(autouse=True)
 def _clear_caches():
     # A cold `session_pricing` registry: nothing proves these symbols trade, so the flag
     # decides (the registry override is pinned in test_session_pricing.py).

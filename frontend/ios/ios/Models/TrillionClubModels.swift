@@ -1420,8 +1420,29 @@ nonisolated extension ClubStake {
         return ownershipBasis.map { "\(pct) \($0)" } ?? pct
     }
 
-    /// "Private · 25% as-converted" under the name.
-    var rowKindLine: String { [kindText, extraFigureText].compactMap { $0 }.joined(separator: " · ") }
+    /// The special stock an off-13F stake holds, lifted out of "Marvell Technology (convertible
+    /// preferred)". nil when the name carries no such note.
+    private var specialStock: (name: String, stock: String)? {
+        guard kind == .usListedOff13F, investeeName.hasSuffix(")"),
+              let open = investeeName.lastIndex(of: "(") else { return nil }
+        let name = investeeName[..<open].trimmingCharacters(in: .whitespaces)
+        let stock = investeeName[investeeName.index(after: open)...].dropLast()
+            .trimmingCharacters(in: .whitespaces)
+        let isSpecial = ["preferred", "warrant"].contains { stock.lowercased().contains($0) }
+        guard !name.isEmpty, isSpecial else { return nil }
+        return (name, stock)
+    }
+
+    /// The row's name: the company alone; the special stock is said on the line under it.
+    var rowName: String { specialStock?.name ?? investeeName }
+
+    /// "Private · 25% as-converted" under the name, or "Convertible preferred, not regular shares".
+    var rowKindLine: String { [rowKind, extraFigureText].compactMap { $0 }.joined(separator: " · ") }
+
+    private var rowKind: String {
+        guard let stock = specialStock?.stock else { return kindText }
+        return stock.prefix(1).uppercased() + stock.dropFirst() + ", not regular shares"
+    }
 
     var percentText: String? { TrillionClubFormat.ownership(ownershipPct) }
 

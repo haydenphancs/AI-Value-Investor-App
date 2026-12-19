@@ -1235,6 +1235,21 @@ check("source.date_once", stakeRowOf(#"{"investee_name": "X", "kind": "private",
       "NVIDIA 10-Q (quarter ended Jul 26, 2026)")
 check("source.date_added", stakeRowOf(#"{"investee_name": "X", "kind": "private", "as_of": "2026-07-26", "source_title": "NVIDIA 10-Q"}"#)?.sourceLine,
       "NVIDIA 10-Q, Jul 26, 2026")
+for (raw, kind, name, line) in [
+    ("Marvell Technology (convertible preferred)", "us_listed_off_13f", "Marvell Technology", "Convertible preferred, not regular shares"),
+    ("Corning (pre-funded warrant)", "us_listed_off_13f", "Corning", "Pre-funded warrant, not regular shares"),
+    ("Occidental Petroleum (preferred and warrants)", "us_listed_off_13f", "Occidental Petroleum", "Preferred and warrants, not regular shares"),
+    ("TeraWulf", "us_listed_off_13f", "TeraWulf", "U.S.-listed"),
+    ("Acme (Korea)", "us_listed_off_13f", "Acme (Korea)", "U.S.-listed"),
+    ("(preferred)", "us_listed_off_13f", "(preferred)", "U.S.-listed"),
+    ("Acme ()", "us_listed_off_13f", "Acme ()", "U.S.-listed"),
+    ("Acme )", "us_listed_off_13f", "Acme )", "U.S.-listed"),
+    ("Oura (preferred)", "private", "Oura (preferred)", "Private"),
+] {
+    let s = stakeRowOf(#"{"investee_name": "\#(raw)", "kind": "\#(kind)", "as_of": "2026-07-26", "source_title": "S"}"#)
+    check("special.name \(raw)", s?.rowName, name)
+    check("special.line \(raw)", s?.rowKindLine, line)
+}
 check("groups.one_sized_no_lead", detail(#"{"company": {"slug": "m", "name": "M", "card_kind": "non_us"}, "stakes": [{"investee_name": "A", "kind": "private", "disclosed_value": 5, "value_basis": "invested", "as_of": "2026-06-30", "source_title": "S"}]}"#)?.largestDisclosedStake?.investeeName, nil)
 // A hero photo is https or nothing.
 for (raw, want) in [("https://x.supabase.co/a.jpg", true), ("http://x.supabase.co/a.jpg", false), ("", false), ("file:///etc", false)] {

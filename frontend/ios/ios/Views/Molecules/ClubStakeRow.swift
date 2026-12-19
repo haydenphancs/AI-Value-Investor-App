@@ -61,7 +61,7 @@ struct ClubStakeRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .top, spacing: AppSpacing.sm) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(stake.investeeName)
+                        Text(stake.rowName)
                             .font(AppTypography.bodyEmphasis)
                             .foregroundColor(AppColors.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -72,8 +72,8 @@ struct ClubStakeRow: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     if !dynamicTypeSize.isAccessibilitySize {
+                        // Its own width, never a fixed column: the name gets what is left.
                         figure(.trailing)
-                            .frame(maxWidth: 110, alignment: .trailing)
                     }
                 }
                 if dynamicTypeSize.isAccessibilitySize { figure(.leading) }

@@ -132,7 +132,23 @@ def test_section_is_a_plain_non_looping_row():
 
 @pytest.mark.parametrize("path", VIEW_FILES, ids=lambda p: p.name)
 def test_no_layout_trap_in_any_club_view(path):
-    assert layout_violations(_src(path)) == [], path.name
+    src = _src(path)
+    if path == DETAIL:
+        src = _without_fold_scroll(src)
+    assert layout_violations(src) == [], path.name
+
+
+def _without_fold_scroll(detail_src: str) -> str:
+    """The detail may scroll programmatically ONCE: back to the title of a list the reader
+    just folded (section 9). Any second reader or scrollTo still trips the trap."""
+    src = _replace_once(detail_src, "ScrollViewReader { proxy in", "Group {")
+    return _replace_once(src, "proxy.scrollTo(list, anchor:", "noop(list, anchor:")
+
+
+def test_the_fold_scroll_exemption_covers_only_itself():
+    src = _src(DETAIL)
+    extra = src.replace("foldedList = nil", "foldedList = nil; proxy.scrollTo(0)", 1)
+    assert layout_violations(_without_fold_scroll(extra)) != []
 
 
 @pytest.mark.parametrize("mutation", [
@@ -1169,7 +1185,7 @@ def stake_row_violations(row_src: str) -> List[str]:
     row = type_body(_code(row_src), "ClubStakeRow")
     content = _closure_after(row, "private var content: some View")
     out = []
-    for text in ("Text(stake.rowKindLine)", "Text(stake.sourceLine)"):
+    for text in ("Text(stake.rowName)", "Text(stake.rowKindLine)", "Text(stake.sourceLine)"):
         if text not in content:
             out.append(f"the stake row lost {text}")
     stale = re.search(r"if let (\w+) = stake\.staleText \{", content)
@@ -1194,6 +1210,7 @@ def test_a_stake_row_says_what_it_is():
 def test_stake_row_guard_fires():
     src = _src(STAKE_ROW)
     for old, new in [
+        ("Text(stake.rowName)", "Text(stake.investeeName)"),
         ("Text(stake.rowKindLine)", "Text(stake.figureText ?? \"\")"),
         ("Text(stake.sourceLine)", "EmptyView()"),
         ("if let stale = stake.staleText {", "if let stale = Optional<String>.none {"),
@@ -1280,3 +1297,44 @@ def test_locked_rows_are_placeholders_drawn_from_the_count():
     row = _closure_after(_code(_src(ROW)), "var body: some View")
     arm = _closure_after(row, "if isLocked")
     assert ".blur(" in arm and ".accessibilityHidden(true)" in arm
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════
+# 9. A list that opens also folds back (owner, 2026-12-18: "i can't turn it back")
+# ══════════════════════════════════════════════════════════════════════════════════════
+
+
+def fold_violations(detail_src: str) -> List[str]:
+    out = []
+    detail = type_body(_code(detail_src), "TrillionClubDetailView")
+    fold = _closure_after(detail, "private func foldRow(")
+    if not re.search(r"if isOpen \{\s*openLists\.remove\(list\)\s*foldedList = list\s*\}", fold):
+        out.append("an open list cannot be folded back")
+    for name, anchor, title in (("holdings", "private func holdingsSection(", ".id(list)"),
+                                ("stakes and notes", "private func stakesSection(", ".id(title)")):
+        body = _closure_after(detail, anchor)
+        if not re.search(r"if folds \{\s*foldRow\(", body):
+            out.append(f"the {name} list loses its fold row once open")
+        if title not in body:
+            out.append(f"the {name} title is not a scroll target")
+    if "proxy.scrollTo(list," not in _closure_after(detail, ".onChange(of: foldedList)"):
+        out.append("folding a list leaves the reader further down the page")
+    return out
+
+
+def test_every_list_that_opens_folds_back():
+    assert fold_violations(_src(DETAIL)) == []
+    assert '"Show less"' in DETAIL.read_text(encoding="utf-8")
+
+
+def test_fold_guard_fires():
+    src = _src(DETAIL)
+    for old, new in [
+        ("openLists.remove(list)", "openLists.insert(list)"),
+        ("foldRow(\"See all \\(all.count) holdings\"", "Text(\"See all \\(all.count) holdings\""),
+        ("foldRow(stakes.count == 1", "Text(stakes.count == 1"),
+        (".id(title)", ""),
+        (".id(list)", ""),
+        ("proxy.scrollTo(list, anchor: UnitPoint(x: 0, y: 0.16))", "()"),
+    ]:
+        assert fold_violations(_replace_once(src, old, new)), old

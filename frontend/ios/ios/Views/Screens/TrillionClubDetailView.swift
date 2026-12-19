@@ -42,6 +42,9 @@ struct TrillionClubDetailView: View {
 
     /// Lists the reader opened past their first few rows, by title.
     @State private var openLists: Set<String> = []
+    /// The list just folded: the screen scrolls back to its title, since the rows that vanish
+    /// would otherwise leave the reader somewhere further down.
+    @State private var foldedList: String?
     /// A tapped holding or stake with a U.S. ticker → the full TickerDetailView.
     @State private var selectedTicker: MarketTicker?
     @State private var profileTarget: TrillionClubProfileTarget?
@@ -115,16 +118,24 @@ struct TrillionClubDetailView: View {
     @ViewBuilder
     private var content: some View {
         if let detail = viewModel.detail {
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: AppSpacing.xl) {
-                    hero(detail)
-                    sections(detail)
-                        .padding(.horizontal, AppSpacing.lg)
+            ScrollViewReader { proxy in
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: AppSpacing.xl) {
+                        hero(detail)
+                        sections(detail)
+                            .padding(.horizontal, AppSpacing.lg)
+                    }
                 }
-            }
-            .ignoresSafeArea(edges: .top)   // the photo bleeds under the status bar
-            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > Self.heroHeight - 120 } action: { _, past in
-                isPastHero = past
+                .ignoresSafeArea(edges: .top)   // the photo bleeds under the status bar
+                .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > Self.heroHeight - 120 } action: { _, past in
+                    isPastHero = past
+                }
+                .onChange(of: foldedList) { _, list in
+                    guard let list else { return }
+                    // Below the floating buttons, not under them.
+                    withAnimation { proxy.scrollTo(list, anchor: UnitPoint(x: 0, y: 0.16)) }
+                    foldedList = nil
+                }
             }
         } else if let error = viewModel.errorMessage, !viewModel.isLoading {
             errorState(error)
@@ -322,10 +333,11 @@ struct TrillionClubDetailView: View {
         let list = "holdings"
         let all = detail.holdings
         let shown = openLists.contains(list) ? all : Array(all.prefix(Self.holdingsLimit))
-        let hasMore = shown.count < all.count
+        let folds = all.count > Self.holdingsLimit
         return VStack(alignment: .leading, spacing: AppSpacing.md) {
             VStack(alignment: .leading, spacing: AppSpacing.xxs) {
                 sectionTitle(detail.holdingsTitle)
+                    .id(list)
                 // A 13F is a quarter-end snapshot, weeks old by the time it is filed.
                 if let asOf = detail.company.holdingsAsOfLine {
                     Text(asOf)
@@ -340,12 +352,12 @@ struct TrillionClubDetailView: View {
                 listCard {
                     ForEach(Array(shown.enumerated()), id: \.element.id) { pair in
                         positionRow(pair.element)
-                        if pair.offset < shown.count - 1 || hasMore || detail.lockedHoldingsText != nil {
+                        if pair.offset < shown.count - 1 || folds || detail.lockedHoldingsText != nil {
                             rowDivider
                         }
                     }
-                    if hasMore {
-                        seeAllRow("See all \(all.count) holdings", list: list)
+                    if folds {
+                        foldRow("See all \(all.count) holdings", list: list)
                     }
                     if let locked = detail.lockedHoldingsText {
                         lockedHoldingsRow(locked, count: detail.lockedHoldingsCount)
@@ -422,20 +434,21 @@ struct TrillionClubDetailView: View {
     private func stakesSection(_ title: String, _ stakes: [ClubStake], limit: Int, noun: String) -> some View {
         if !stakes.isEmpty {
             // Hiding one row behind a button saves nothing, so a list one over its limit opens.
-            let isOpen = openLists.contains(title) || (limit > 0 && stakes.count <= limit + 1)
-            let shown = isOpen ? stakes : Array(stakes.prefix(limit))
+            let folds = limit == 0 || stakes.count > limit + 1
+            let shown = !folds || openLists.contains(title) ? stakes : Array(stakes.prefix(limit))
             VStack(alignment: .leading, spacing: AppSpacing.md) {
                 sectionTitle(title)
+                    .id(title)
                 listCard {
                     ForEach(Array(shown.enumerated()), id: \.element.id) { pair in
                         stakeRow(pair.element)
-                        if pair.offset < shown.count - 1 || shown.count < stakes.count {
+                        if pair.offset < shown.count - 1 || folds {
                             rowDivider
                         }
                     }
-                    if shown.count < stakes.count {
-                        seeAllRow(stakes.count == 1 ? "See 1 note" : "See all \(stakes.count) \(noun)",
-                                  list: title)
+                    if folds {
+                        foldRow(stakes.count == 1 ? "See 1 note" : "See all \(stakes.count) \(noun)",
+                                list: title)
                     }
                 }
             }
@@ -460,15 +473,22 @@ struct TrillionClubDetailView: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func seeAllRow(_ title: String, list: String) -> some View {
-        Button {
-            openLists.insert(list)
+    /// The last row of a long list: opens it, and folds it back once open.
+    private func foldRow(_ openTitle: String, list: String) -> some View {
+        let isOpen = openLists.contains(list)
+        return Button {
+            if isOpen {
+                openLists.remove(list)
+                foldedList = list
+            } else {
+                openLists.insert(list)
+            }
         } label: {
             HStack {
-                Text(title)
+                Text(isOpen ? "Show less" : openTitle)
                     .font(AppTypography.labelEmphasis)
                 Spacer(minLength: AppSpacing.sm)
-                Image(systemName: "chevron.down")
+                Image(systemName: isOpen ? "chevron.up" : "chevron.down")
                     .font(AppTypography.iconXS)
                     .accessibilityHidden(true)
             }

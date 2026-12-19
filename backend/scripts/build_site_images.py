@@ -14,20 +14,22 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 BACKEND = Path(__file__).resolve().parents[1]
 REPO = BACKEND.parent
 SHOTS = REPO / "documents/legal/screenshots/6.9-v2"
 ICON = REPO / "frontend/ios/ios/Assets.xcassets/AppIcon.appiconset/Frame 40 (2).jpg"
-FONT = BACKEND / "marketing/assets/fonts/Inter-Bold.ttf"
+FONTS = BACKEND / "app/templates/site/fonts"  # the page's own type
 OUT = BACKEND / "app/templates/site/img"
 
-PAGE = (0x17, 0x1B, 0x26)
-EDGE = (0x2A, 0x31, 0x42)
+NIGHT = (0x05, 0x07, 0x0B)
+GLOW = (0x34, 0x68, 0xC4)
+EDGE = (0x59, 0x62, 0x7A)
+LINE = (0x7D, 0x87, 0x9B)
 ACCENT = (0x60, 0xA5, 0xFA)
 WHITE = (255, 255, 255)
-SOFT = (0xC3, 0xC9, 0xD6)
+SOFT = (0xB9, 0xC1, 0xD1)
 PHONE_SIZE = (640, 1391)
 #: The camera cut-out, as fractions of the capture (the same place `build_store_screenshots.py` draws
 #: it). Some simulators leave it out of a capture; drawn here so the pictures match.
@@ -60,21 +62,39 @@ def _rounded_mask(size: tuple[int, int], radius: int) -> Image.Image:
     return big.resize(size, Image.Resampling.LANCZOS)
 
 
+def _font(name: str, size: int) -> ImageFont.FreeTypeFont:
+    return ImageFont.truetype(str(FONTS / f"{name}.woff2"), size)
+
+
+def _tracked(draw: ImageDraw.ImageDraw, xy: tuple[float, float], text: str, font, fill, gap: float) -> float:
+    """Letter-spaced text on a baseline; returns where it ends. Pillow has no tracking of its own."""
+    x, y = xy
+    for ch in text:
+        draw.text((x, y), ch, font=font, fill=fill, anchor="ls")
+        x += font.getlength(ch) + gap
+    return x - gap
+
+
 def _share_image() -> Image.Image:
-    """1200x630, the size link previews expect. The headline is the site's own."""
-    img = Image.new("RGB", SHARE_SIZE, PAGE)
+    """1200x630, the size link previews expect, in the page's own look and words."""
+    img = Image.new("RGB", SHARE_SIZE, NIGHT)
+    # Pillow's gradient is still bright at the middle of each side: fade to nothing BEFORE the edge.
+    glow = ImageOps.invert(Image.radial_gradient("L")).resize((1100, 900), Image.Resampling.LANCZOS)
+    img.paste(Image.new("RGB", glow.size, GLOW), (390, 0), glow.point(lambda v: round(110 * (max(0, v - 80) / 175) ** 1.3)))
     draw = ImageDraw.Draw(img)
-    icon = Image.open(ICON).convert("RGB").resize((96, 96), Image.Resampling.LANCZOS)
-    img.paste(icon, (80, 88), _rounded_mask(icon.size, 22))
-    draw.text((200, 136), "Caydex", font=ImageFont.truetype(str(FONT), 46), fill=WHITE, anchor="lm")
-    head = ImageFont.truetype(str(FONT), 76)
-    draw.text((80, 250), "Research,", font=head, fill=WHITE)
-    draw.text((80, 338), "not hype.", font=head, fill=ACCENT)
-    draw.text((80, 470), "Company research for real investors", font=ImageFont.truetype(str(FONT), 30),
-              fill=SOFT)
+    icon = Image.open(ICON).convert("RGB").resize((84, 84), Image.Resampling.LANCZOS)
+    img.paste(icon, (72, 76), _rounded_mask(icon.size, 19))
+    _tracked(draw, (178, 133), "CAYDEX", _font("bai-jamjuree", 44), WHITE, 3)
+    head = _font("bai-jamjuree", 98)
+    draw.text((68, 314), "RESEARCH,", font=head, fill=WHITE, anchor="ls")
+    draw.text((68, 416), "NOT HYPE.", font=head, fill=ACCENT, anchor="ls")
+    draw.line((72, 468, 684, 468), fill=LINE, width=2)
+    end = _tracked(draw, (72, 524), "COMPANY RESEARCH FOR REAL INVESTORS", _font("d-din", 27), SOFT, 3.2)
+    if end > 700:
+        raise ValueError(f"the line under the headline ends at {end:.0f}, under the phone")
     phone = _phone("03-research", (360, 782))
-    x, y = 760, 70
-    draw.rounded_rectangle((x - 4, y - 4, x + 363, y + 785), 46, fill=EDGE)
+    x, y = 768, 70
+    draw.rounded_rectangle((x - 5, y - 5, x + 364, y + 786), 47, fill=EDGE)
     img.paste(phone, (x, y), _rounded_mask(phone.size, 42))
     return img
 

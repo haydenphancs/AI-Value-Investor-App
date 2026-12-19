@@ -49,7 +49,11 @@ struct AppLockView: View {
             }
             .padding(AppSpacing.xl)
         }
-        .task { await authenticate() }
+        .task {
+            // Under the update screen there is nothing to unlock; the button still works later.
+            guard !AppUpdateGate.shared.isCovering else { return }
+            await authenticate()
+        }
     }
 
     private func unlock() { Task { await authenticate() } }

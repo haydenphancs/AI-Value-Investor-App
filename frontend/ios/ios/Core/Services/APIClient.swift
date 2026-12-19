@@ -728,6 +728,7 @@ actor APIClient {
         guard let http = response as? HTTPURLResponse else {
             throw APIError.unknown(message: "Invalid response type")
         }
+        Self.noteMinimumVersion(http)
         guard (200...299).contains(http.statusCode) else {
             if isDebugLoggingEnabled {
                 print("❌ SSE stream \(http.statusCode) from \(http.url?.path ?? "")")
@@ -797,6 +798,48 @@ actor APIClient {
             // Partial body — `try?` on the decode below handles it.
         }
         return raw
+    }
+
+    // MARK: - Minimum app version
+
+    /// Raise the "Update Caydex" screen when a response says this version is too old. Only ever
+    /// raises: an ordinary response without the header may come from a cache, so it proves nothing.
+    private static func noteMinimumVersion(_ response: HTTPURLResponse) {
+        guard AppUpdateGate.isUpdateRequired(
+            minimum: response.value(forHTTPHeaderField: AppUpdateGate.minimumVersionHeader),
+            current: Bundle.main.appVersion
+        ) else { return }
+        Task { @MainActor in AppUpdateGate.shared.require() }
+    }
+
+    /// Ask the server whether this version is still allowed, on launch and each foreground.
+    ///
+    /// `/health/live`: no credential, no database, not an `/api/v1` route, so it answers for a
+    /// signed-out user too. A 200 without the header also takes the screen down again. Any failure
+    /// leaves things as they are; the app must never be blocked by an unreachable server.
+    func checkMinimumVersion() async {
+        var request = URLRequest(url: currentBaseURL.appendingPathComponent("health/live"),
+                                 cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
+                                 timeoutInterval: 10)
+        request.setValue(Bundle.main.appVersion, forHTTPHeaderField: "X-App-Version")
+        do {
+            let (_, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return }
+            let required = AppUpdateGate.isUpdateRequired(
+                minimum: http.value(forHTTPHeaderField: AppUpdateGate.minimumVersionHeader),
+                current: Bundle.main.appVersion
+            )
+            await MainActor.run {
+                if required {
+                    AppUpdateGate.shared.require()
+                } else {
+                    AppUpdateGate.shared.clear()
+                }
+            }
+        } catch {
+            Logger(subsystem: "com.phan.caydex", category: "AppUpdateGate")
+                .info("Version check skipped: \(String(describing: type(of: error)), privacy: .public)")
+        }
     }
 
     // MARK: - Failover
@@ -1059,6 +1102,7 @@ actor APIClient {
     // MARK: - Response Validation
 
     private func validateResponse(_ response: HTTPURLResponse, data: Data) throws {
+        Self.noteMinimumVersion(response)
         switch response.statusCode {
         case 200...299:
             return // Success

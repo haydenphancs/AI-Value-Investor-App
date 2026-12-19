@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, List, Mapping, Optional
 
 from app.config import settings
+from app.core.app_version_gate import AppVersionGateMiddleware, log_gate_at_startup
 from app.database import check_supabase_health, close_health_client, get_supabase
 from app.api.v1.api import api_router
 from app.integrations.coingecko import close_coingecko_client
@@ -309,6 +310,7 @@ async def lifespan(app: FastAPI):
     problem = _web_concurrency_problem(os.environ)
     if problem:
         logger.error("STARTUP: %s", problem)
+    log_gate_at_startup()
 
     # The two FMP-derived universe files. They are read by four services plus three
     # scheduled jobs, and every one of those degrades to `[]` on a miss — so an absent file
@@ -2551,6 +2553,8 @@ if _cors_wildcard and settings.ENVIRONMENT == "production":
         'the value MUST be a JSON array (ALLOWED_ORIGINS=["https://example.com"]); a bare '
         "or comma-separated string raises SettingsError at import and the app will not boot."
     )
+# Innermost (registered first), so a refusal still gets the security headers and a request-log line.
+app.add_middleware(AppVersionGateMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.ALLOWED_ORIGINS,

@@ -727,6 +727,12 @@ class Settings(BaseSettings):
     #      needing a rollback.
     PUSH_DRY_RUN: bool = False
 
+    # The oldest App Store version the API still serves, e.g. "1.05" ("" = no minimum). Older apps
+    # must update: 1.05 (19) and later show the "Update Caydex" screen, 1.0-1.04 show a message
+    # where a screen fails to load (app/core/app_version_gate.py). ⚠️ Raise it only once that version
+    # can be DOWNLOADED from the App Store, or everyone below it is locked out. Unreadable = off.
+    MIN_SUPPORTED_APP_VERSION: str = ""
+
     # `main.py` skips EVERY background task when ENVIRONMENT == "development" (Railway
     # owns them), which means no notification sender can be exercised locally at all.
     # This spawns ONLY the notification loops in local dev, leaving the FMP-heavy

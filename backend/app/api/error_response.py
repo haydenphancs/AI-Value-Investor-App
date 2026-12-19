@@ -47,6 +47,9 @@ class ErrorCode(str, Enum):
     TICKER_NOT_FOUND = "TICKER_NOT_FOUND"
     INVALID_PERSONA = "INVALID_PERSONA"
     INVALID_INPUT = "INVALID_INPUT"
+    # The caller's app version is below `MIN_SUPPORTED_APP_VERSION` (app.core.app_version_gate).
+    # Never retryable: only installing the update clears it.
+    APP_UPDATE_REQUIRED = "APP_UPDATE_REQUIRED"
     # An Emerging Frontiers theme slug that isn't an active `trending_themes` row
     # (e.g. a card deleted between a dashboard load and the tap).
     THEME_NOT_FOUND = "THEME_NOT_FOUND"
@@ -455,6 +458,11 @@ class ErrorCode(str, Enum):
 
 # Default user-facing copy per code. Endpoints can override per-call.
 _USER_MESSAGES: Dict[ErrorCode, str] = {
+    # Versions 1.0-1.04 show this sentence beside a "Try Again" button, so it must say what to do.
+    ErrorCode.APP_UPDATE_REQUIRED: (
+        "This version of Caydex is no longer supported. "
+        "Please update Caydex in the App Store to continue."
+    ),
     # Marketing worker API — no human reads these; the strings are for the worker's log.
     ErrorCode.MARKETING_NOT_FOUND: "Marketing run or asset not found.",
     ErrorCode.MARKETING_ASSET_MISSING: (
@@ -734,6 +742,7 @@ _USER_MESSAGES: Dict[ErrorCode, str] = {
 
 # Suggested user action per code (optional, shown as a button label / hint).
 _DEFAULT_ACTIONS: Dict[ErrorCode, str] = {
+    ErrorCode.APP_UPDATE_REQUIRED: "update_app",
     ErrorCode.EMAIL_NOT_CONFIRMED: "confirm_email",
     # fix_input: the user is looking at the code field; the cure is a different (newer) code.
     # NOT sign_in (they are mid-flow, often signed out by design) and NOT retry_later (the same
@@ -825,6 +834,7 @@ _DEFAULT_ACTIONS: Dict[ErrorCode, str] = {
 
 # Default HTTP status per code (endpoints may override).
 _DEFAULT_STATUS: Dict[ErrorCode, int] = {
+    ErrorCode.APP_UPDATE_REQUIRED: 403,
     ErrorCode.EMAIL_NOT_CONFIRMED: 403,
     # 400, not GoTrue's own 403: a 401/403 here would reach iOS's auth handling for a typo.
     ErrorCode.AUTH_CODE_INVALID: 400,

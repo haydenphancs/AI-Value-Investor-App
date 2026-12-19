@@ -548,7 +548,7 @@ def test_every_real_table_the_doc_mentions_is_curated() -> None:
 # compensating value. Both frontend/ios/ios_structure.txt and iOS_ARCHITECTURE_GUIDE.md proved
 # that — every one of their file counts had drifted 20-70% before this pass.
 EXPECTED = {
-    "middleware_registered": 5,   # CORS, GZip, _security_headers, cap_json_body, add_process_time  (§8.3, §10)
+    "middleware_registered": 6,   # AppVersionGateMiddleware, CORS, GZip, _security_headers, cap_json_body, add_process_time  (§8.3, §10)
     "integrations": 20,           # app/integrations/*.py excluding __init__     (§2)
 }
 
@@ -558,7 +558,7 @@ def test_middleware_count_matches_the_doc() -> None:
     n = len(re.findall(r"app\.add_middleware\(", src)) + len(re.findall(r"@app\.middleware\(", src))
     assert n == EXPECTED["middleware_registered"], (
         f"§10 says the middleware stack is exactly {EXPECTED['middleware_registered']} entries "
-        f"(CORS, GZip, cap_json_body, add_process_time); main.py now registers {n}. "
+        f"(AppVersionGateMiddleware, CORS, GZip, _security_headers, cap_json_body, add_process_time); main.py now registers {n}. "
         f"If that is intentional, update §10 and this number together."
     )
 

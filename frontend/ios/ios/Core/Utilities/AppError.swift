@@ -203,6 +203,10 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
     // API errors (from backend)
     case apiError(code: String, message: String)
 
+    /// The server no longer serves this app version (APP_UPDATE_REQUIRED). `AppUpdateGate` covers
+    /// the app on the same response; this keeps what is underneath from offering a retry.
+    case appUpdateRequired(message: String)
+
     // Generic
     case unknown(message: String)
 
@@ -235,6 +239,7 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
         case .aiConsentRequired: return "ai_consent_required"
         case .portfolioChatUnavailable: return "portfolio_chat_unavailable"
         case .portfolioDigestScheduleUnavailable: return "portfolio_digest_schedule_unavailable"
+        case .appUpdateRequired: return "app_update_required"
         case .apiError(let code, _): return "api_\(code)"
         case .unknown: return "unknown"
         }
@@ -294,6 +299,8 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
             return "Not Available"
         case .portfolioDigestScheduleUnavailable:
             return "Couldn't Save Setting"
+        case .appUpdateRequired:
+            return "Update Caydex"
         case .apiError:
             return "Error"
         case .unknown:
@@ -393,6 +400,8 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
             // Human units (IOS-AUTH-04): the credential routes refuse for 15 minutes to an
             // hour, and "Please wait 3600 seconds" is not something a person can act on.
             return "Please wait \(Self.waitPhrase(seconds: seconds)) before trying again."
+        case .appUpdateRequired(let message):
+            return message
         case .apiError(_, let msg):
             return msg
         case .unknown(let msg):
@@ -490,6 +499,9 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
         // honest affordance is to wait, as for a rate limit.
         case .portfolioDigestScheduleUnavailable:
             return .waitAndRetry
+        // NOT .retry: only installing the update clears it.
+        case .appUpdateRequired:
+            return .goBack
         case .apiError, .unknown:
             return .retry
         // Never rendered — nothing surfaces a cancellation, so no action is ever offered.
@@ -752,6 +764,10 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
             // `.apiError` "offers no action"; it replaced that copy with the generic
             // "technical difficulties" alert. The `.authError` arm above documents the
             // same decision.
+            // This app version is below the server's minimum.
+            if code == "APP_UPDATE_REQUIRED" {
+                return .appUpdateRequired(message: message)
+            }
             // A PLAN gate (403), not a balance one. Kept distinct from the credits branch
             // above because the two send the user to different places: credits → Buy
             // Credits, this → the plan sheet. Buying credits never unlocks a follow slot.
@@ -1233,6 +1249,7 @@ extension AppError {
         case .emailConfirmedSignInFailed: return "email_confirmed_sign_in_failed"
         case .insufficientCredits: return "insufficient_credits"
         case .planUpgradeRequired: return "plan_upgrade_required"
+        case .appUpdateRequired:   return "app_update_required"
         case .notFound:            return "not_found"
         case .validationFailed:    return "validation_failed"
         case .rateLimited:         return "rate_limited"

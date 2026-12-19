@@ -293,7 +293,12 @@ struct iosApp: App {
 
                     // Re-probe localhost vs Railway each time app comes to foreground.
                     // Handles: started/stopped localhost while app was backgrounded.
-                    Task { await ServerEnvironmentManager.shared.resolve() }
+                    // Then ask that server whether this app version is still allowed (forced update).
+                    // Here only, not in the launch `.task` too: this also fires on a cold launch.
+                    Task {
+                        await ServerEnvironmentManager.shared.resolve()
+                        await APIClient.shared.checkMinimumVersion()
+                    }
                     // Second healing trigger. Covers the common real-world case the network
                     // monitor misses: the app was suspended (so no path callback fired) and the
                     // user returns with working connectivity. No-ops unless a stored credential

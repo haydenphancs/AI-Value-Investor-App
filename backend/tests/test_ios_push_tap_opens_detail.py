@@ -182,6 +182,12 @@ def test_a_tap_takes_down_whatever_is_open_before_presenting():
     assert "appState.dismissAllPresentations()" in body, (
         "the tap no longer takes down what is on screen — the detail waits for a manual close"
     )
+    collapse = re.search(r"if AudioManager\.shared\.showFullScreenPlayer \{\s*"
+                         r"AudioManager\.shared\.collapsePlayer\(\)\s*\}", body)
+    assert collapse and collapse.start() < body.index("let present"), (
+        "the expanded audio player is no longer collapsed first: every cover draws it, so it lands "
+        "over the report or ticker the push opened"
+    )
     teardown = body.index("appState.dismissAllPresentations()")
     wait = body.index("waitUntilNothingPresented()")
     last_present = body.rindex("present()")

@@ -67,6 +67,7 @@ from app.services.chat_security import (
     neutralize_fences,
     normalize_text,
     sanitize_symbol,
+    strip_trailing_disclaimer,
     strip_web_caveat,
 )
 # Ask Cay AI's live web search: the ONE per-turn decision, the gate, what round 1 must call, and
@@ -3047,6 +3048,10 @@ class ChatService:
             )
             return []
 
+    # The longest one optional flash-lite helper (query rewrite, rerank, history summary) may hold
+    # the answer. Each has a fallback; unbounded, the client's retry ladder runs for minutes.
+    _HELPER_TIMEOUT_SECONDS = 10.0
+
     # ── RAG retrieval (Phase 4: query-rewrite → RETRIEVAL_QUERY embed → wider search → LLM-rerank) ──
 
     _REWRITE_PRONOUNS = frozenset({
@@ -3079,14 +3084,14 @@ class ChatService:
                 "keyword-rich, and do NOT answer it.\n\n"
                 f"CONVERSATION:\n{convo}\n\nLATEST QUESTION: {user_message}\n\nStandalone search query:"
             )
-            res = await self.gemini.generate_text(
+            res = await asyncio.wait_for(self.gemini.generate_text(
                 prompt, model_name="gemini-2.5-flash-lite",
                 # Blast-radius cap, same as the answer path. These are internal
                 # helpers whose output should be a rewritten query or a few
                 # bullets — the ceiling only ever binds when something has gone
                 # wrong, and an uncapped runaway here is spend with no reader.
                 max_output_tokens=settings.CHAT_MAX_OUTPUT_TOKENS,
-            )
+            ), timeout=self._HELPER_TIMEOUT_SECONDS)
             rewritten = (res.get("text") or "").strip().strip('"').strip()
             return rewritten if 0 < len(rewritten) <= 400 else user_message
         except Exception as e:
@@ -3107,7 +3112,10 @@ class ChatService:
                 f"Return the indices of the {top_k} passages MOST relevant to answering the query, "
                 'best first, as JSON: {"indices": [numbers]}.'
             )
-            res = await self.gemini.generate_json(prompt, model_name="gemini-2.5-flash-lite")
+            res = await asyncio.wait_for(
+                self.gemini.generate_json(prompt, model_name="gemini-2.5-flash-lite"),
+                timeout=self._HELPER_TIMEOUT_SECONDS,
+            )
             text = res.get("text") or ""
             if not text.strip():
                 logger.warning(
@@ -4991,11 +4999,24 @@ class ChatService:
     _RECENT_TURNS = 6  # last N messages kept verbatim; older ones roll into a summary
 
     _LAST_ASSISTANT_CAP = 4000
+    _LAST_ASSISTANT_HEAD = 1500
+    _OMITTED_MIDDLE = "\n[... middle of this answer omitted ...]\n"
+
+    @classmethod
+    def _trim_last_answer(cls, content: str) -> str:
+        """An over-long last answer keeps its OPENING and its END, within `_LAST_ASSISTANT_CAP`.
+        The end is what "Continue your answer" resumes from (a head-only cut made the model
+        rewrite text the user had already read and paid for) and where a deep-dive brief's
+        closing "What to watch" section sits."""
+        if len(content) <= cls._LAST_ASSISTANT_CAP:
+            return content
+        tail = cls._LAST_ASSISTANT_CAP - cls._LAST_ASSISTANT_HEAD - len(cls._OMITTED_MIDDLE)
+        return content[:cls._LAST_ASSISTANT_HEAD] + cls._OMITTED_MIDDLE + content[-tail:]
 
     @classmethod
     def _fmt_turns(cls, msgs: List[Dict], cap: int = 500) -> str:
         """Older turns are capped at `cap`; the LAST assistant message keeps up to
-        `_LAST_ASSISTANT_CAP` chars. A deep-dive brief is ~10-14k chars with a mandated
+        `_LAST_ASSISTANT_CAP` chars (`_trim_last_answer`). A deep-dive brief is ~10-14k chars with a mandated
         trailing "What to watch" section, and the 500-char cap showed the follow-up turn only
         its first bold sentence — the model then answered questions about a brief it could
         not see."""
@@ -5006,17 +5027,18 @@ class ChatService:
                 break
         lines = []
         for i, m in enumerate(msgs):
-            limit = cls._LAST_ASSISTANT_CAP if i == last_assistant and cap <= cls._LAST_ASSISTANT_CAP else cap
             content = m.get("content") or ""
             if m.get("role") != "user" and isinstance(content, str):
-                # The code-authored web-results caveat is OURS, not the model's: fed back as
+                # The code-authored web-results caveat and legal line are OURS, not the model's: fed back as
                 # history it would be echoed (the model copies closing lines it sees) and, on a
                 # cut answer, it would make the half answer the Continue chip resumes read as
                 # finished. `finalize_answer_notes` re-attaches it only where it is earned.
-                content = strip_web_caveat(content)
-            lines.append(
-                f"{'User' if m.get('role') == 'user' else 'Assistant'}: {content[:limit]}"
-            )
+                content = strip_trailing_disclaimer(strip_web_caveat(content))
+            if i == last_assistant and cap <= cls._LAST_ASSISTANT_CAP:
+                content = cls._trim_last_answer(content)
+            else:
+                content = content[:cap]
+            lines.append(f"{'User' if m.get('role') == 'user' else 'Assistant'}: {content}")
         return "\n".join(lines)
 
     @staticmethod
@@ -5143,14 +5165,14 @@ class ChatService:
                     "not drop a goal or number just because it is older. No preamble.\n\n"
                     + carried + self._fmt_turns(older, cap=400)
                 )
-                res = await self.gemini.generate_text(
+                res = await asyncio.wait_for(self.gemini.generate_text(
                 prompt, model_name="gemini-2.5-flash-lite",
                 # Blast-radius cap, same as the answer path. These are internal
                 # helpers whose output should be a rewritten query or a few
                 # bullets — the ceiling only ever binds when something has gone
                 # wrong, and an uncapped runaway here is spend with no reader.
                 max_output_tokens=settings.CHAT_MAX_OUTPUT_TOKENS,
-            )
+            ), timeout=self._HELPER_TIMEOUT_SECONDS)
                 summary = (res.get("text") or "").strip()
                 if summary:
                     await asyncio.to_thread(

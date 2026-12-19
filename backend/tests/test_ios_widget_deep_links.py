@@ -656,6 +656,11 @@ def test_present_tears_down_then_opens_a_ticker_destination():
     )
     assert ".report(" not in body, "a deep link must never reach a report (the paid surface)"
     assert "ModalPresentationProbe.isAnythingPresented" in body
+    assert _squash(body).startswith(_squash(
+        "{ if AudioManager.shared.showFullScreenPlayer { AudioManager.shared.collapsePlayer() }")), (
+        "the expanded audio player is no longer collapsed first: every cover draws it, so it lands "
+        "over the ticker the tap opened"
+    )
     teardown = body.index("appState.dismissAllPresentations()")
     wait = body.index("waitUntilNothingPresented()")
     last = body.rindex("openedPushDestination = destination")
@@ -972,8 +977,8 @@ _PRESENTATIONS = ("sheet", "fullScreenCover", "popover", "alert", "confirmationD
                   "narratedCoreReader")
 # Modifiers that take a `$binding` and present nothing: a focus binding, and the Alerts inbox's
 # row builder (`NotificationInboxSection.rows`), whose bindings are the selection that
-# `AlertsTabContent` presents and resets itself.
-_NOT_PRESENTATIONS: frozenset[str] = frozenset({"focused", "rows"})
+# `AlertsTabContent` presents and resets itself. `gesture`: a drag's `.updating($isDragActive)`.
+_NOT_PRESENTATIONS: frozenset[str] = frozenset({"focused", "rows", "gesture", "updating"})
 
 
 def _call_args(src: str, open_paren: int) -> str:
@@ -1853,9 +1858,12 @@ _MUTATIONS: list[tuple[str, Path, Callable[[str], str], str, str]] = [
      _resub(r"(case \.updatesMarket:\s*)openUpdatesMarket\(\)", r"\1appState.isAIChatPresented = true"),
      "test_present_dispatches_every_destination_exhaustively", "presentDeepLink no longer"),
     ("collapse-inverted", _CONTENT,
-     _replace("        if AudioManager.shared.showFullScreenPlayer {\n            AudioManager.shared.collapsePlayer()",
-              "        if !AudioManager.shared.showFullScreenPlayer {\n            AudioManager.shared.collapsePlayer()"),
+     _resub(r"(private func openUpdatesMarket\(\) \{\n        if )AudioManager\.shared\.showFullScreenPlayer",
+            r"\1!AudioManager.shared.showFullScreenPlayer"),
      "test_a_market_link_tears_down_then_opens_updates_on_the_market_chip", "no longer runs"),
+    ("ticker-keeps-the-expanded-player", _CONTENT,
+     _resub(r"(private func presentTickerLink\(.*?)            AudioManager\.shared\.collapsePlayer\(\)\n", r"\1"),
+     "test_present_tears_down_then_opens_a_ticker_destination", "over the ticker"),
     ("collapse-after-the-wait", _CONTENT,
      _resub(r"        if AudioManager\.shared\.showFullScreenPlayer \{\n            AudioManager\.shared\.collapsePlayer\(\)\n        \}\n"
             r"        let open = \{\n",

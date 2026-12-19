@@ -17,6 +17,8 @@ struct FullScreenAudioPlayer: View {
     var onNavigateToCore: ((NarratedCoreRoute) -> Void)? = nil
 
     @State private var dragOffset: CGFloat = 0
+    /// True only while a finger is down; see `GlobalMiniPlayer.isDragActive`.
+    @GestureState private var isDragActive = false
     @State private var showSpeedPicker: Bool = false
     @State private var showSleepTimer: Bool = false
     @State private var showShareSheet: Bool = false
@@ -111,6 +113,7 @@ struct FullScreenAudioPlayer: View {
             .offset(y: dragOffset)
             .gesture(
                 DragGesture()
+                    .updating($isDragActive) { _, active, _ in active = true }
                     .onChanged { value in
                         // Only allow downward drag
                         if value.translation.height > 0 {
@@ -127,7 +130,17 @@ struct FullScreenAudioPlayer: View {
                         }
                     }
             )
+            // A drag the system cancelled. Position only: collapsing is `onEnded`'s decision.
+            .onChange(of: isDragActive) { _, active in
+                guard !active, dragOffset != 0 else { return }
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                    dragOffset = 0
+                }
+            }
         }
+        // A layer, not a presentation, so VoiceOver has to be told the screen behind is covered.
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape) { audioManager.collapsePlayer() }
         // Span the full window in every host so the gradient reaches all edges. Content clears the
         // status bar / home indicator through the window insets read above.
         .ignoresSafeArea()
@@ -351,6 +364,10 @@ struct FullScreenAudioPlayer: View {
                 progress: audioManager.progress,
                 onSeek: { progress in
                     audioManager.seekToProgress(progress)
+                },
+                spokenValue: "\(audioManager.formattedCurrentTime) of \(audioManager.formattedDuration)",
+                onStep: { seconds in
+                    audioManager.seekBy(seconds)
                 }
             )
             .padding(.horizontal, AppSpacing.xl)
@@ -370,7 +387,24 @@ struct FullScreenAudioPlayer: View {
                     .monospacedDigit()
             }
             .padding(.horizontal, AppSpacing.xl)
+
+            // Why the audio stopped. The disc below shows the retry arrow at the same time.
+            if let message = audioManager.playbackErrorMessage {
+                Text(message)
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .padding(.horizontal, AppSpacing.xl)
+            }
         }
+    }
+
+    /// Same three states as `PlayPauseCircle`: retry after a failure, pause whenever a tap would
+    /// pause (buffering included), play otherwise.
+    private var transportGlyph: String {
+        if audioManager.playbackErrorMessage != nil { return "arrow.clockwise" }
+        return audioManager.showsPauseControl ? "pause.fill" : "play.fill"
     }
 
     // MARK: - Main Controls Section
@@ -388,6 +422,7 @@ struct FullScreenAudioPlayer: View {
                 .frame(width: 56, height: 56)
             }
             .buttonStyle(PlainButtonStyle())
+            .accessibilityLabel("Skip back 15 seconds")
 
             // Play/Pause
             Button(action: {
@@ -398,13 +433,14 @@ struct FullScreenAudioPlayer: View {
                         .fill(AppColors.textPrimary)
                         .frame(width: 72, height: 72)
 
-                    Image(systemName: audioManager.isPlaying ? "pause.fill" : "play.fill")
+                    Image(systemName: transportGlyph)
                         .font(AppTypography.iconXL).fontWeight(.bold)
                         .foregroundColor(AppColors.background)
-                        .offset(x: audioManager.isPlaying ? 0 : 2)
+                        .offset(x: transportGlyph == "play.fill" ? 2 : 0)
                 }
             }
             .buttonStyle(PlainButtonStyle())
+            .accessibilityLabel(audioManager.transportLabel)
 
             // Skip forward 15s
             Button(action: {
@@ -418,6 +454,7 @@ struct FullScreenAudioPlayer: View {
                 .frame(width: 56, height: 56)
             }
             .buttonStyle(PlainButtonStyle())
+            .accessibilityLabel("Skip forward 15 seconds")
         }
     }
 
@@ -503,8 +540,15 @@ struct FullScreenAudioPlayer: View {
 struct AudioProgressSlider: View {
     let progress: Double
     var onSeek: ((Double) -> Void)?
+    /// What VoiceOver reads: the bar itself is only shapes, so it was never announced.
+    var spokenValue: String = ""
+    /// A VoiceOver swipe up / down: move by this many seconds.
+    var onStep: ((TimeInterval) -> Void)?
 
     @State private var isDragging: Bool = false
+    /// True only while a finger is down. A drag the system cancelled never reaches `onEnded`, and
+    /// the bar then stayed frozen at the dragged spot while the audio played on.
+    @GestureState private var isTouching = false
     @State private var dragProgress: Double = 0
 
     private var displayProgress: Double {
@@ -513,6 +557,8 @@ struct AudioProgressSlider: View {
 
     var body: some View {
         GeometryReader { geometry in
+            // Never 0: a zero width (a collapsing layout) made the division below NaN.
+            let width = max(1, geometry.size.width)
             ZStack(alignment: .leading) {
                 // Track background
                 Capsule()
@@ -536,19 +582,34 @@ struct AudioProgressSlider: View {
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($isTouching) { _, touching, _ in touching = true }
                     .onChanged { value in
                         isDragging = true
-                        let newProgress = max(0, min(1, value.location.x / geometry.size.width))
+                        let newProgress = max(0, min(1, value.location.x / width))
                         dragProgress = newProgress
                     }
                     .onEnded { value in
-                        let finalProgress = max(0, min(1, value.location.x / geometry.size.width))
+                        let finalProgress = max(0, min(1, value.location.x / width))
                         onSeek?(finalProgress)
                         isDragging = false
                     }
             )
+            // Never seeks: a cancelled scrub goes back to the live position.
+            .onChange(of: isTouching) { _, touching in
+                if !touching { isDragging = false }
+            }
         }
         .frame(height: 20)
+        .accessibilityElement()
+        .accessibilityLabel("Playback position")
+        .accessibilityValue(spokenValue)
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: onStep?(15)
+            case .decrement: onStep?(-15)
+            @unknown default: break
+            }
+        }
     }
 }
 

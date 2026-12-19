@@ -386,7 +386,7 @@ def _check_foreground(view: str) -> None:
     body = _flat(view)
     at = body.index("UIApplication.didBecomeActiveNotification")
     hook = body[at:at + 260]
-    assert "viewModel.expireSnapshotIfStale() guard isActiveTab else { return } viewModel.refreshPortfolioCardsIfDue() }" in hook, (
+    assert "viewModel.expireSnapshotIfStale() guard isActiveTab else { return } viewModel.refreshPortfolioCardsIfDue() viewModel.refreshWhalesIfDue() }" in hook, (
         "coming back to the app no longer refreshes the cards, or refreshes them behind another tab"
     )
 

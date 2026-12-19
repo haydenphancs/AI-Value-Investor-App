@@ -12,7 +12,8 @@ These tests pin the share-based diff and the congressional guards that came with
 import pytest
 
 import scripts.hydrate_whales as hw
-from scripts.hydrate_whales import WhaleHydrator, _generate_trade_summary
+from app.services._whale_common import generate_trade_summary as _generate_trade_summary
+from scripts.hydrate_whales import WhaleHydrator
 
 
 def _h():
@@ -124,60 +125,20 @@ def _n(n):
 
 
 @pytest.mark.parametrize(
-    "buys,sells,expected",
+    "buys,sells,net_action,expected",
     [
-        (1, 0, "Pure buying activity with 1 position"),   # was "Heavy accumulation with 1 buys"
-        (0, 1, "Pure selling activity with 1 position"),
-        (3, 0, "Pure buying activity with 3 positions"),
-        (0, 3, "Pure selling activity with 3 positions"),
-        (4, 1, "Heavy accumulation with 4 buys"),
-        (1, 4, "Significant reduction with 4 sells"),
-        (2, 2, "Portfolio rebalancing"),
-        (0, 0, "Portfolio rebalancing"),
+        (1, 0, "BOUGHT", "Pure buying activity with 1 position"),   # was "Heavy accumulation with 1 buys"
+        (0, 1, "SOLD", "Pure selling activity with 1 position"),
+        (3, 0, "BOUGHT", "Pure buying activity with 3 positions"),
+        (0, 3, "SOLD", "Pure selling activity with 3 positions"),
+        (4, 1, "BOUGHT", "Heavy accumulation with 4 buys"),
+        (1, 4, "SOLD", "Significant reduction with 4 sells"),
+        (2, 2, "BOUGHT", "Portfolio rebalancing"),
+        (0, 0, "BOUGHT", "Portfolio rebalancing"),
     ],
 )
-def test_trade_summary_branches(buys, sells, expected):
-    assert _generate_trade_summary(_n(buys), _n(sells), "BOUGHT") == expected
-
-
-# ── Risk profile: no dead branch, no missing-data bias ───────────────────────
-
-
-def test_very_high_turnover_reaches_the_most_aggressive_branch():
-    """`turnover > 0.75` sat AFTER `turnover > 0.50`, so it was unreachable and the
-    most aggressive filers scored the same as merely active ones."""
-    h = _h()
-    holdings = [{"ticker": f"T{i}", "allocation": 10} for i in range(10)]
-    # Two sectors (+10 concentration) so the two turnover scores land either side of
-    # the aggressive/very_aggressive band rather than both inside "aggressive".
-    sectors = [{"name": "Technology", "allocation": 60},
-               {"name": "Healthcare", "allocation": 40}]
-    hot = h._compute_risk_profile(holdings, sectors, None, {"turnover": 0.9})
-    warm = h._compute_risk_profile(holdings, sectors, None, {"turnover": 0.6})
-    assert hot == "very_aggressive", hot
-    assert warm == "aggressive", warm
-
-
-def test_missing_holding_period_does_not_bias_toward_aggressive():
-    """`perf.get("averageHoldingPeriod", 0)` turned ABSENT into 0 -> `< 3` -> "+10
-    short-term trader", so a whale with no data was pushed toward 'aggressive'."""
-    h = _h()
-    holdings = [{"ticker": f"T{i}", "allocation": 10} for i in range(10)]
-    absent = h._compute_risk_profile(holdings, [], None, {"turnover": 0.3})
-    explicit_zero = h._compute_risk_profile(
-        holdings, [], None, {"averageHoldingPeriod": 0.0, "turnover": 0.3}
-    )
-    # An explicit 0 IS evidence of a very short holding period; an absent key is not.
-    assert absent != explicit_zero
-
-
-def test_null_holding_period_does_not_raise():
-    """`None > 20` raises TypeError."""
-    h = _h()
-    holdings = [{"ticker": "T", "allocation": 100}]
-    assert h._compute_risk_profile(
-        holdings, [], None, {"averageHoldingPeriod": None}
-    )
+def test_trade_summary_branches(buys, sells, net_action, expected):
+    assert _generate_trade_summary(_n(buys), _n(sells), net_action) == expected
 
 
 # ── Congressional: never fabricate a dollar figure or a direction ────────────
@@ -197,7 +158,7 @@ def test_unparseable_bucket_does_not_become_eight_thousand_dollars():
     )
     trades = [t for g in groups for t in g["trades"]]
     assert trades, "the trade must still be recorded"
-    assert trades[0]["amount"] == 0.0
+    assert trades[0]["amount"] == 75_000_000.0      # open-ended: 1.5x its floor, never $8,000
     # ...and the honest bucket string is kept for display.
     assert trades[0]["amount_range"] == "$50,000,000+"
 

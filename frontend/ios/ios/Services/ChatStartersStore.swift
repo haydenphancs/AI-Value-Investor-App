@@ -30,15 +30,28 @@ final class ChatStartersStore {
     /// The ET day `remote` was computed for. The refetch key — see `prefetch()`.
     private(set) var remoteTradingDate: String = ""
 
+    /// The device's own ET day when `remote` was requested. See `isRemoteCurrent`.
+    private var remoteRequestedDay: String = ""
+
+    /// Whether `remote` is about TODAY. Its chips say "today" ("Why is X up 15% today?"), so
+    /// yesterday's set is a false statement, not a stale convenience.
+    ///
+    /// Either date may match: on a device with a wrong clock the server's date never equals
+    /// ours, and asking for that one alone would hide the live chips from that user for good.
+    private var isRemoteCurrent: Bool {
+        let today = Self.currentETDate()
+        return remoteTradingDate == today || remoteRequestedDay == today
+    }
+
     private let apiClient: APIClient
     private let log = Logger(subsystem: "com.phan.caydex", category: "chat-starters")
 
     private var prefetchTask: Task<Void, Never>?
     private var lastAttemptAt: Date?
 
-    /// Floor between attempts. Without it a rollover with a failing backend — or a device
-    /// whose clock disagrees with ours about the date — would refetch on every screen
-    /// appearance for as long as the disagreement lasted.
+    /// Floor between attempts while today's set is on screen. Without it a device whose clock
+    /// disagrees with ours about the date, or a server still answering its fallback, would
+    /// refetch on every screen appearance for as long as that lasted.
     private static let minimumRetryInterval: TimeInterval = 300
 
     init(apiClient: APIClient = .shared) {
@@ -53,7 +66,7 @@ final class ChatStartersStore {
     /// offline or signed-out launch still shows a set that changes daily rather than the
     /// five frozen strings this feature replaced.
     var globalStarters: [String] {
-        if let remote, !remote.globalStarters.isEmpty {
+        if let remote, !remote.globalStarters.isEmpty, isRemoteCurrent {
             return dedupe(remote.globalStarters.map(\.text))
         }
         return dedupe(
@@ -96,11 +109,14 @@ final class ChatStartersStore {
     /// is what makes six call sites cost one request per day rather than six per launch.
     func prefetch() async {
         let today = Self.currentETDate()
-        if remote != nil && remoteTradingDate == today { return }
+        if let remote, remoteTradingDate == today, !remote.isFallback { return }
 
+        // Only while what we hold is today's: after a rollover there is nothing worth waiting
+        // on, so a failed first fetch of the new day is retried on the next open, as on a cold
+        // launch.
         if let last = lastAttemptAt,
            Date().timeIntervalSince(last) < Self.minimumRetryInterval,
-           remote != nil {
+           remote != nil, isRemoteCurrent {
             return
         }
 
@@ -137,6 +153,7 @@ final class ChatStartersStore {
             // timezone, a wrong clock — adopting the server's is what stops `prefetch`
             // deciding it is still stale and refetching on every appearance.
             remoteTradingDate = payload.tradingDate.isEmpty ? day : payload.tradingDate
+            remoteRequestedDay = day
         } catch {
             let appError = AppError.from(error)
             // Non-fatal by design: the bundled catalogue covers this. Logged rather than
@@ -154,6 +171,7 @@ final class ChatStartersStore {
         prefetchTask = nil
         remote = nil
         remoteTradingDate = ""
+        remoteRequestedDay = ""
         lastAttemptAt = nil
     }
 

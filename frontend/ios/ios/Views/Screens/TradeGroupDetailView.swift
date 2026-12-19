@@ -12,6 +12,8 @@ import SwiftUI
 struct TradeGroupDetailView: View {
     @StateObject private var viewModel: TradeGroupDetailViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.appState) private var appState
+    @State private var showPaywall = false
 
     /// Production path — fetches the real trade group from the backend.
     init(activity: WhaleTradeGroupActivity, whaleName: String) {
@@ -21,11 +23,19 @@ struct TradeGroupDetailView: View {
         ))
     }
 
-    /// Preview / offline path — renders a fully-built trade group as-is.
-    init(tradeGroup: WhaleTradeGroup, whaleName: String) {
+    /// From a profile — renders the group it already holds. Previews pass no `whaleId`, and
+    /// then nothing is fetched.
+    init(
+        tradeGroup: WhaleTradeGroup,
+        whaleId: String? = nil,
+        whaleName: String,
+        isCongressionalWhale: Bool? = nil
+    ) {
         _viewModel = StateObject(wrappedValue: TradeGroupDetailViewModel(
             tradeGroup: tradeGroup,
-            whaleName: whaleName
+            whaleId: whaleId,
+            whaleName: whaleName,
+            isCongressionalWhale: isCongressionalWhale
         ))
     }
 
@@ -67,27 +77,30 @@ struct TradeGroupDetailView: View {
                                 .foregroundColor(AppColors.textSecondary)
                                 .multilineTextAlignment(.center)
 
-                            // Suppressed for a PLAN refusal: the same request cannot
-                            // succeed on this plan, so offering Retry is offering a
-                            // button that is guaranteed to fail the same way.
-                            if !viewModel.isPlanLocked {
-                            Button {
-                                Task { await viewModel.loadTradeGroup() }
-                            } label: {
-                                Text("Retry")
-                                    .font(AppTypography.bodySmallEmphasis)
-                                    .foregroundColor(AppColors.textOnAccent)
-                                    .padding(.horizontal, AppSpacing.lg)
-                                    .padding(.vertical, AppSpacing.sm)
-                                    .background(AppColors.primaryFill)
-                                    .cornerRadius(AppCornerRadius.pill)
-                            }
-                            .buttonStyle(.plain)
+                            // No Retry for a PLAN refusal or a filing that is gone: the
+                            // same request is guaranteed to fail the same way. The plan one
+                            // gets the step that does help.
+                            if viewModel.isPlanLocked {
+                                actionPill("See Plans") { showPaywall = true }
+                            } else if viewModel.canRetry {
+                                actionPill("Retry") {
+                                    Task { await viewModel.loadTradeGroup() }
+                                }
                             }
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, AppSpacing.xxl)
                     } else {
+                        // A refresh that failed with trades on screen. Not when the filing is
+                        // gone: what is shown here was really disclosed.
+                        if let error = viewModel.loadError, viewModel.canRetry {
+                            InlineRetryNotice(
+                                message: "\(error) Showing the last loaded trades.",
+                                retryTitle: "Retry",
+                                onRetry: { Task { await viewModel.loadTradeGroup() } }
+                            )
+                        }
+
                         // Filter Tabs. When the trade list is truncated to the
                         // top-N by value, a type's zero count doesn't mean the
                         // whale made none of it (small-value ones were omitted),
@@ -105,23 +118,22 @@ struct TradeGroupDetailView: View {
                         }
 
                         // Trade count label
-                        if viewModel.tradeGroup.tradeCount > viewModel.tradeGroup.trades.count {
-                            Text("Showing top \(viewModel.tradeGroup.trades.count) of \(viewModel.tradeGroup.tradeCount) trades by value")
-                                .font(AppTypography.caption)
-                                .foregroundColor(AppColors.textMuted)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        } else {
-                            Text("Showing all \(viewModel.tradeGroup.tradeCount) trades")
+                        if let countLabel = viewModel.countLabel {
+                            Text(countLabel)
                                 .font(AppTypography.caption)
                                 .foregroundColor(AppColors.textMuted)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
                         // Trade Cards
-                        VStack(spacing: AppSpacing.md) {
-                            ForEach(viewModel.filteredTrades) { trade in
+                        //
+                        // Lazy: a member's filing can hold hundreds of rows. Keyed by position:
+                        // one ticker can appear many times, and the rows never reorder.
+                        LazyVStack(spacing: AppSpacing.md) {
+                            ForEach(Array(viewModel.filteredTrades.enumerated()), id: \.offset) { _, trade in
                                 TradeDetailCard(
                                     trade: trade,
+                                    whaleIsCongressional: viewModel.showsCongressionalTrades,
                                     onTap: { viewModel.viewTrade(trade) }
                                 )
                             }
@@ -149,7 +161,7 @@ struct TradeGroupDetailView: View {
                 .padding(.horizontal, AppSpacing.lg)
             }
             .refreshable {
-                await viewModel.loadTradeGroup()
+                await viewModel.refresh()
             }
             // Pushed in the Tracking tab, under the root's floating mini player.
             .miniPlayerSafeArea()
@@ -161,7 +173,7 @@ struct TradeGroupDetailView: View {
             }
 
             ToolbarItem(placement: .principal) {
-                Text(viewModel.tradeGroup.formattedDateFull)
+                Text(viewModel.headerDate)
                     .font(AppTypography.bodySmall)
                     .foregroundColor(AppColors.textSecondary)
             }
@@ -169,6 +181,31 @@ struct TradeGroupDetailView: View {
         .navigationDestination(item: $viewModel.selectedAssetNavigation) { selection in
             AssetDetailRouter(selection: selection)
         }
+        // A sheet inherits neither appState key, and PaywallView reads the custom one.
+        .sheet(isPresented: $showPaywall) {
+            PaywallView(context: .whaleDetail)
+                .environment(\.appState, appState)
+        }
+        // A tap on a push or widget opens behind a sheet that stays up.
+        .onPresentationReset { showPaywall = false }
+        // Bought from this screen or anywhere else: the refusal no longer holds.
+        .onChange(of: appState.entitlementGeneration) {
+            guard viewModel.isPlanLocked else { return }
+            Task { await viewModel.loadTradeGroup() }
+        }
+    }
+
+    private func actionPill(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(AppTypography.bodySmallEmphasis)
+                .foregroundColor(AppColors.textOnAccent)
+                .padding(.horizontal, AppSpacing.lg)
+                .padding(.vertical, AppSpacing.sm)
+                .background(AppColors.primaryFill)
+                .cornerRadius(AppCornerRadius.pill)
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -272,7 +309,18 @@ struct TradeGroupInsightsCard: View {
 // MARK: - Trade Detail Card
 struct TradeDetailCard: View {
     let trade: WhaleTrade
+    /// A row alone cannot always say: a member's trade with no bucket and no date looks like a
+    /// 13F row, and its amount is then a midpoint guess.
+    var whaleIsCongressional: Bool = false
     var onTap: (() -> Void)?
+
+    private var tradedDate: String? {
+        trade.tradedDateLabel(whaleIsCongressional: whaleIsCongressional)
+    }
+
+    private var amount: String? {
+        trade.displayAmount(whaleIsCongressional: whaleIsCongressional)
+    }
 
     var body: some View {
         Button {
@@ -288,6 +336,18 @@ struct TradeDetailCard: View {
                         .font(AppTypography.bodyEmphasis)
                         .foregroundColor(AppColors.textPrimary)
 
+                    if let instrument = trade.instrumentLabel {
+                        Text(instrument)
+                            .font(AppTypography.caption)
+                            .foregroundColor(AppColors.textSecondary)
+                    }
+
+                    if let tradedDate {
+                        Text(tradedDate)
+                            .font(AppTypography.caption)
+                            .foregroundColor(AppColors.textMuted)
+                    }
+
                     if trade.previousAllocation != 0 || trade.newAllocation != 0 {
                         AllocationChangeText(allocationChange: trade.formattedAllocationChange)
                     }
@@ -300,9 +360,12 @@ struct TradeDetailCard: View {
                 VStack(alignment: .trailing, spacing: AppSpacing.xs) {
                     TradeActionBadge(action: trade.action)
 
-                    Text(trade.displayAmount)
-                        .font(AppTypography.bodyEmphasis)
-                        .foregroundColor(AppColors.textPrimary)
+                    if let amount {
+                        Text(amount)
+                            .font(AppTypography.bodyEmphasis)
+                            .foregroundColor(AppColors.textPrimary)
+                            .multilineTextAlignment(.trailing)
+                    }
                 }
             }
             .padding(AppSpacing.lg)

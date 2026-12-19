@@ -33,6 +33,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -41,8 +43,15 @@ from app.utils.postgrest_paging import fetch_all_rows
 from app.config import settings
 from app.database import get_supabase
 from app.integrations.fmp import get_fmp_client
-from app.services.notification_kinds import KIND_PRICE_ALERT, ticker_route
+from app.integrations.fmp_entitlements import is_blocked_symbol
+from app.services.notification_kinds import (
+    KIND_PRICE_ALERT,
+    KIND_PRICE_ALERT_SPLIT,
+    ticker_route,
+)
 from app.services.price_alert_engine import (
+    KIND_ABOVE,
+    KIND_BELOW,
     KIND_PERCENT,
     VALID_KINDS,
     VALID_REPEAT_MODES,
@@ -51,9 +60,28 @@ from app.services.price_alert_engine import (
     finite_percent,
     finite_price,
 )
+from app.services.price_alert_splits import (
+    HOLD,
+    SPLIT,
+    Verdict,
+    convert_price,
+    could_be_a_split,
+    judge,
+    read_bars,
+    read_on,
+    split_name,
+    without_series,
+)
+from app.services.push_dispatch_service import (
+    OUTCOME_CAP_REACHED,
+    OUTCOME_CLAIMED,
+    OUTCOME_DUPLICATE,
+    OUTCOME_PREFERENCE_OFF,
+    OUTCOME_SENT,
+)
 from app.services.push_dispatch_service import TABLE as NOTIFICATION_LEDGER
 from app.services.push_dispatch_service import get_push_dispatch_service, trading_date_et
-from app.utils.market_hours import session_phase
+from app.utils.market_hours import session_phase, session_trading_date
 from app.services.asset_class import uses_coingecko_price
 from app.services.listing_status_service import get_delisted_many, peek_delisted
 from app.services.price_service import price_source, session_change_percent
@@ -71,6 +99,40 @@ MAX_UNIVERSE = 500
 
 # Bound on rules loaded per cycle.
 MAX_RULES = 5_000
+
+# How long a single-symbol quote asked for by the split check is kept.
+_SINGLE_QUOTE_SECONDS = 600.0
+
+# Dispatcher outcomes that mean "the user was deliberately not told": the only ones that
+# may advance a fired rule's baseline without recording a trigger.
+_SUPPRESSED_OUTCOMES = frozenset({OUTCOME_PREFERENCE_OFF, OUTCOME_CAP_REACHED})
+# Outcomes with a ledger row behind them: the alert is in the inbox, so the fire is spent.
+_CLAIMED_OUTCOMES = frozenset({OUTCOME_SENT, OUTCOME_CLAIMED, OUTCOME_DUPLICATE})
+
+
+def format_alert_price(price: float) -> str:
+    """"$1,234.50" from $1 up; below it up to 6 significant digits, never fewer than two
+    decimals and never scientific ("$0.50", "$0.0042", "$0.00002").
+
+    Two fixed decimals announced a SHIB alert as "above $0.00". Mirrored by iOS
+    `PriceAlertDTO.thresholdLabel`, so the push and the rule's row name one number.
+    """
+    if not 0 < price < 1:
+        return f"${price:,.2f}"
+    places = min(max(5 - math.floor(math.log10(price)), 2), 18)
+    whole, _, decimals = f"{price:.{places}f}".partition(".")
+    return f"${whole}.{decimals.rstrip('0').ljust(2, '0')}"
+
+
+def _format_move(move: float, threshold: float) -> str:
+    """The move's size to one decimal, with more only where rounding would print a figure
+    below the threshold it just passed."""
+    size = abs(move)
+    for places in (1, 2, 3):
+        text = f"{size:.{places}f}"
+        if float(text) >= threshold:
+            return text
+    return f"{size:g}"
 
 
 def _trigger_count(rule: dict) -> int:
@@ -109,17 +171,26 @@ class PriceAlertService:
     # ── CRUD ─────────────────────────────────────────────────────────
 
     def list_for_user(self, user_id: str, ticker: Optional[str] = None) -> List[dict]:
+        """EVERY active rule, then the newest switched-off ones, each newest first.
+
+        Only the off rows are bounded. Bounding the mix by date alone dropped an older
+        active rule out of the app while it kept sending pushes nobody could turn off.
+        """
         try:
             query = (
                 self.supabase.table(TABLE)
                 .select("*")
                 .eq("user_id", user_id)
+                .order("is_active", desc=True)
                 .order("created_at", desc=True)
-                .limit(settings.PRICE_ALERT_MAX_PER_USER * 2)
+                .limit(1000)
             )
             if ticker:
                 query = query.eq("ticker", ticker.upper())
-            return query.execute().data or []
+            rows = query.execute().data or []
+            active = [r for r in rows if r.get("is_active")]
+            off = [r for r in rows if not r.get("is_active")]
+            return active + off[:settings.PRICE_ALERT_MAX_PER_USER * 2]
         except Exception as e:
             logger.error(
                 "price alerts: list failed for user=%s (%s: %s)",
@@ -138,6 +209,63 @@ class PriceAlertService:
         if ticker:
             query = query.eq("ticker", ticker.upper())
         return len(query.execute().data or [])
+
+    def get_for_user(self, user_id: str, alert_id: str) -> Optional[dict]:
+        """One rule, or None when the id is not this user's. Scoped like `update`."""
+        try:
+            rows = (
+                self.supabase.table(TABLE)
+                .select("*")
+                .eq("id", alert_id)
+                .eq("user_id", user_id)
+                .limit(1)
+                .execute()
+                .data
+                or []
+            )
+            return rows[0] if rows else None
+        except Exception as e:
+            logger.error(
+                "price alerts: read failed for user=%s id=%s (%s: %s)",
+                user_id, alert_id, type(e).__name__, e, exc_info=True,
+            )
+            raise PriceAlertUnavailable(str(e)) from e
+
+    def _require_activatable(self, user_id: str, symbol: str) -> None:
+        """Refuse a rule that could never fire, or one past the caps on ACTIVE rules.
+
+        One gate for both ways a rule becomes active (create and re-enable), so switching
+        fired rules back on cannot walk past a limit the create door enforces.
+        """
+        # Indexes, commodity codes and FX pairs: outside the FMP licence, and CoinGecko
+        # has no price for them either, so every cycle would hold with `no_price`.
+        if is_blocked_symbol(symbol) and not uses_coingecko_price(symbol):
+            logger.info(
+                "price alerts: refused for user=%s: no live price source for %s",
+                user_id, symbol,
+            )
+            raise PriceAlertInvalid(
+                f"Price alerts aren't available for {symbol}. "
+                "We don't have a live price to watch for it."
+            )
+        try:
+            if self._count_for_user(user_id) >= settings.PRICE_ALERT_MAX_PER_USER:
+                raise PriceAlertLimitReached(
+                    f"You can track up to {settings.PRICE_ALERT_MAX_PER_USER} price alerts."
+                )
+            if self._count_for_user(user_id, symbol) >= settings.PRICE_ALERT_MAX_PER_TICKER_PER_USER:
+                raise PriceAlertLimitReached(
+                    f"You can track up to {settings.PRICE_ALERT_MAX_PER_TICKER_PER_USER} "
+                    f"alerts per ticker."
+                )
+        except PriceAlertLimitReached:
+            raise
+        except Exception as e:
+            logger.error(
+                "price alerts: quota check failed for user=%s (%s: %s)",
+                user_id, type(e).__name__, e, exc_info=True,
+            )
+            raise PriceAlertUnavailable(str(e)) from e
 
     def create(
         self,
@@ -178,24 +306,7 @@ class PriceAlertService:
         if kind == KIND_PERCENT and limit > 100:
             raise PriceAlertInvalid("Percent moves above 100% aren't supported.")
 
-        try:
-            if self._count_for_user(user_id) >= settings.PRICE_ALERT_MAX_PER_USER:
-                raise PriceAlertLimitReached(
-                    f"You can track up to {settings.PRICE_ALERT_MAX_PER_USER} price alerts."
-                )
-            if self._count_for_user(user_id, symbol) >= settings.PRICE_ALERT_MAX_PER_TICKER_PER_USER:
-                raise PriceAlertLimitReached(
-                    f"You can track up to {settings.PRICE_ALERT_MAX_PER_TICKER_PER_USER} "
-                    f"alerts per ticker."
-                )
-        except PriceAlertLimitReached:
-            raise
-        except Exception as e:
-            logger.error(
-                "price alerts: quota check failed for user=%s (%s: %s)",
-                user_id, type(e).__name__, e, exc_info=True,
-            )
-            raise PriceAlertUnavailable(str(e)) from e
+        self._require_activatable(user_id, symbol)
 
         row = {
             "user_id": user_id,
@@ -219,8 +330,19 @@ class PriceAlertService:
             )
             raise PriceAlertUnavailable(str(e)) from e
 
-    def update(self, user_id: str, alert_id: str, patch: Dict[str, Any]) -> Optional[dict]:
+    def update(
+        self,
+        user_id: str,
+        alert_id: str,
+        patch: Dict[str, Any],
+        seed_price: Optional[float] = None,
+    ) -> Optional[dict]:
         """Patch a rule. Returns None when the id is not this user's.
+
+        `seed_price` is the live quote, and it becomes the new baseline whenever the old
+        one is dropped (a new threshold, or a rule switched back on) — load-bearing for the
+        same reason as in `create`: with none, the next cycle only seeds, so a gap over the
+        next open is never a crossing. None keeps that behaviour.
 
         ⚠️ SCOPED ON user_id IN ADDITION TO id. Filtering on `id` alone is a textbook
         IDOR — one user editing another's alerts — and because the backend holds the
@@ -240,7 +362,7 @@ class PriceAlertService:
                 # `last_price` was measured against a different line, and leaving the
                 # latch down would keep a re-armed rule silent.
                 clean["armed"] = True
-                clean["last_price"] = None
+                clean["last_price"] = finite_price(seed_price)
             elif key == "repeat_mode":
                 if value not in VALID_REPEAT_MODES:
                     raise PriceAlertInvalid(f"Unknown repeat mode {value!r}.")
@@ -251,12 +373,25 @@ class PriceAlertService:
                     # Re-enabling a fired one-shot rule must re-arm it, or it would be
                     # active and permanently silent.
                     clean["armed"] = True
-                    clean["last_price"] = None
+                    clean["last_price"] = finite_price(seed_price)
             else:
                 clean["note"] = (value or None)
 
         if not clean:
             raise PriceAlertInvalid("Nothing to update.")
+
+        if clean.get("is_active"):
+            row = self.get_for_user(user_id, alert_id)
+            if row is None:
+                return None
+            if not row.get("is_active", True):
+                self._require_activatable(user_id, str(row.get("ticker") or "").upper())
+            elif "threshold" not in clean:
+                # Already on: nothing to re-arm, and replacing the baseline here would
+                # swallow a crossing the next cycle is about to see.
+                clean.pop("armed")
+                clean.pop("last_price")
+
         clean["updated_at"] = datetime.now(timezone.utc).isoformat()
 
         try:
@@ -342,7 +477,7 @@ class PriceAlertService:
             return fetch_all_rows(
                 lambda: self.supabase.table(TABLE)
                 .select("id, user_id, ticker, asset_type, kind, threshold, repeat_mode, "
-                        "armed, last_price, trigger_count")
+                        "armed, last_price, trigger_count, updated_at, created_at")
                 .eq("is_active", True)
                 .in_("ticker", tickers),
                 order_by="id",
@@ -384,24 +519,40 @@ class PriceAlertService:
             )
 
     @staticmethod
-    def fire_copy(rule: dict, price: float, decision: AlertDecision) -> Tuple[str, str]:
+    def fire_copy(
+        rule: dict, price: float, decision: AlertDecision, change_percent: Any = None,
+    ) -> Tuple[str, str]:
         """Copy for a fired alert.
 
         Purely factual — the user set this threshold themselves, so restating it and the
         current price is the entire useful content. No suggestion about what to do next.
+
+        A percent rule states the REAL move and its direction (`change_percent`), never the
+        threshold as if it were the move: "moved 5%" was sent for a 12.3% fall.
         """
         symbol = str(rule.get("ticker") or "").upper()
         kind = rule.get("kind")
         threshold = finite_price(rule.get("threshold")) or 0.0
         if kind == KIND_PERCENT:
+            move = finite_percent(change_percent)
+            if not move:
+                return (
+                    f"{symbol} moved {threshold:g}%",
+                    f"{symbol} is at {format_alert_price(price)} — past your {threshold:g}% alert.",
+                )
+            # CoinGecko's change is a rolling 24-hour figure, not the session's.
+            window = "in 24 hours" if uses_coingecko_price(symbol) else "today"
             return (
-                f"{symbol} moved {threshold:g}%",
-                f"{symbol} is at ${price:,.2f} — past your {threshold:g}% alert.",
+                f"{symbol} is {'up' if move > 0 else 'down'} "
+                f"{_format_move(move, threshold)}% {window}",
+                # A percent rule can fire on a quote with no usable price.
+                (f"Now {format_alert_price(price)} — past" if price > 0 else "Past")
+                + f" your {threshold:g}% alert.",
             )
         direction = "above" if kind == "price_above" else "below"
         return (
-            f"{symbol} is {direction} ${threshold:,.2f}",
-            f"{symbol} is trading at ${price:,.2f}.",
+            f"{symbol} is {direction} {format_alert_price(threshold)}",
+            f"{symbol} is trading at {format_alert_price(price)}.",
         )
 
     def dedup_key(self, rule: dict, repeat_mode: str) -> str:
@@ -434,11 +585,9 @@ class PriceAlertService:
     def _was_claimed(self, user_id: str, dedup_key: str) -> Optional[bool]:
         """Did the dispatcher write a ledger row for this key? None = could not tell.
 
-        `notify_users` returns only how many pushes APNs accepted, so 0 covers both "the
-        alert is in the inbox" (no device, dry run, APNs rejected, a concurrent instance
-        claimed it) and "it was suppressed". The dispatcher writes NO row for exactly two
-        verdicts — `preference_off` and `cap_reached` (SYSTEM_DESIGN_GUIDELINES §11.6) —
-        so the row's presence is the documented line between the two.
+        Only for a dispatch that reported no outcome. A row means the alert is in the inbox
+        and the fire is spent. NO row proves nothing: a suppressed alert and one whose claim
+        failed on a database error both leave none, so the caller holds on it.
         """
         try:
             rows = (
@@ -486,6 +635,177 @@ class PriceAlertService:
             )
         self._paused_tickers = frozenset((before - scope) | now_paused)
 
+    # ── stock splits ─────────────────────────────────────────────────
+
+    async def _split_verdicts(
+        self, rules: List[dict], by_symbol: Dict[str, Dict[str, Any]],
+    ) -> Dict[str, Verdict]:
+        """{rule id: verdict} for the price-level rules whose price jumped like a split since the
+        last reading (`price_alert_splits`). A rule that is absent did not. Never raises: a rule
+        that could not be judged is held, never evaluated against two share counts."""
+        jumped: List[Tuple[dict, str, float, float]] = []
+        for rule in rules:
+            symbol = str(rule.get("ticker") or "").upper()
+            quote = by_symbol.get(symbol) or {}
+            last, price = finite_price(rule.get("last_price")), finite_price(quote.get("price"))
+            if (rule.get("kind") in (KIND_ABOVE, KIND_BELOW) and last is not None
+                    and price is not None and not uses_coingecko_price(symbol)
+                    and could_be_a_split(last, price, finite_price(quote.get("previousClose")))):
+                jumped.append((rule, symbol, last, price))
+        before: Dict[str, Verdict] = getattr(self, "_last_verdicts", {})
+        if not jumped:
+            self._last_verdicts = {}
+            return {}
+        try:
+            session = session_trading_date()
+            seen: Dict[str, Any] = {}
+            for rule, symbol, _last, _price in jumped:
+                day = read_on(rule, session)
+                seen[symbol] = min(day, seen.get(symbol, day))
+            closes = {s: await self._previous_close(s, by_symbol[s]) for s in seen}
+            series = await read_bars(seen, session)
+            out: Dict[str, Verdict] = {}
+            for rule, symbol, last, price in jumped:
+                bars = series.get(symbol)
+                out[str(rule.get("id"))] = verdict = (
+                    without_series(symbol, last, closes[symbol]) if bars is None else judge(
+                        last=last, price=price, previous_close=closes[symbol], bars=bars,
+                        seen_on=read_on(rule, session), session=session))
+                if verdict != before.get(str(rule.get("id"))):      # once, not every minute
+                    logger.info(
+                        "price alerts: id=%s %s jumped %.6g -> %.6g (previous close %s): %s (%s)",
+                        rule.get("id"), symbol, last, price, closes[symbol], verdict.kind,
+                        verdict.why,
+                    )
+            self._last_verdicts = out
+            return out
+        except Exception as e:
+            logger.exception(
+                "price alerts: split check failed for %d rule(s) (%s: %s) — holding them",
+                len(jumped), type(e).__name__, e,
+            )
+            return {str(r.get("id")): Verdict(HOLD, why="check_failed") for r, *_ in jumped}
+
+    async def _previous_close(self, symbol: str, quote: Dict[str, Any]) -> Optional[float]:
+        """The quote's previous close, else the single-symbol quote's when its price is on the
+        same share count. A stock with no stored close has none on the batch row."""
+        known = finite_price(quote.get("previousClose"))
+        if known is not None:
+            return known
+        # One call per ticker per 10 minutes: a held rule asks every cycle.
+        asked: Dict[str, Tuple[float, Optional[dict]]] = self.__dict__.setdefault("_single", {})
+        at, single = asked.get(symbol, (0.0, None))
+        if not at or time.monotonic() - at > _SINGLE_QUOTE_SECONDS:
+            try:
+                single = await price_source(self).get_quote(symbol)
+            except Exception as e:
+                logger.warning("price alerts: previous close of %s unavailable (%s: %s)",
+                               symbol, type(e).__name__, e)
+                single = None
+            asked.pop(symbol, None)
+            asked[symbol] = (time.monotonic(), single)
+            while len(asked) > MAX_UNIVERSE:
+                asked.pop(next(iter(asked)))
+        single_price = finite_price((single or {}).get("price"))
+        price = finite_price(quote.get("price"))
+        if not single_price or not price or not 0.85 <= single_price / price <= 1 / 0.85:
+            return None
+        return finite_price(single.get("previousClose"))
+
+    @staticmethod
+    def split_copy(symbol: str, moved: List[Tuple[dict, float]], multiplier: float) -> Tuple[str, str]:
+        """The notice for the rules of one user a split moved: ``moved`` = (rule, its new line)."""
+        name = split_name(multiplier)
+        title = f"{symbol} split {name}" if name else f"{symbol} had a stock split"
+
+        def _side(rule: dict) -> str:
+            return "above" if rule.get("kind") == KIND_ABOVE else "below"
+
+        def _line(rule: dict) -> str:
+            return format_alert_price(finite_price(rule.get("threshold")) or 0.0)
+
+        if len(moved) == 1:
+            rule, new = moved[0]
+            return title, (f"Your alert moved from {_side(rule)} {_line(rule)} to "
+                           f"{_side(rule)} {format_alert_price(new)}.")
+        parts = "; ".join(f"{_side(r)} {_line(r)} is now {format_alert_price(n)}" for r, n in moved)
+        return title, f"Your {len(moved)} alerts moved with it: {parts}."
+
+    async def _apply_split(self, rules: List[dict], verdict: Verdict, dispatcher: Any) -> int:
+        """Convert one user's rules on one ticker to the new share count and tell them once.
+        Returns how many moved.
+
+        The notice goes FIRST, under a key that is the same every time, and an unrecorded one holds
+        the rules: converting first and losing the notice would change what the user typed without
+        a word. A conversion that then fails is made again next cycle, and the key keeps the
+        notice single.
+        """
+        symbol, user = str(rules[0].get("ticker") or "").upper(), str(rules[0]["user_id"])
+        moved = [(r, convert_price(finite_price(r["threshold"]), verdict.multiplier))
+                 for r in rules if finite_price(r.get("threshold"))]
+        if not moved:
+            return 0
+        key = f"pa-split:{symbol}:{verdict.since}:{verdict.multiplier:.6g}"
+        title, body = self.split_copy(symbol, moved, verdict.multiplier)
+        outcomes: Dict[str, str] = {}
+        delivered = await dispatcher.notify_users(
+            [user], kind=KIND_PRICE_ALERT_SPLIT, title=title, body=body, dedup_key=key,
+            route=ticker_route(KIND_PRICE_ALERT_SPLIT, symbol,
+                               asset_type=str(rules[0].get("asset_type") or "stock")),
+            outcomes=outcomes,
+        )
+        outcome = outcomes.get(user)
+        told = bool(delivered) or outcome in _CLAIMED_OUTCOMES or outcome in _SUPPRESSED_OUTCOMES
+        if not told and outcome is None:
+            told = bool(await asyncio.to_thread(self._was_claimed, user, key))
+        if not told:
+            logger.warning(
+                "price alerts: split notice for user=%s %s was not recorded (outcome=%s) — its "
+                "rules wait for the next cycle", user, symbol, outcome,
+            )
+            return 0
+        done = [await asyncio.to_thread(self._convert_rule, r, new, verdict) for r, new in moved]
+        return sum(done)
+
+    def _convert_rule(self, rule: dict, threshold: float, verdict: Verdict) -> bool:
+        """Write one converted rule. Fenced on the line it was computed from, so a second instance
+        or an edit made meanwhile is never converted again."""
+        now = datetime.now(timezone.utc).isoformat()
+        for line in (threshold, threshold * (1 + 1e-6)):
+            # The second try is for a twin: the user already has a rule at the new line (UNIQUE on
+            # user, ticker, kind, threshold). The nudge is far below what any screen shows.
+            try:
+                rows = (
+                    self.supabase.table(TABLE)
+                    .update({
+                        "threshold": line,
+                        "last_price": finite_price(rule["last_price"]) / verdict.multiplier,
+                        "last_evaluated_at": now,
+                        "updated_at": now,
+                    })
+                    .eq("id", rule["id"])
+                    .eq("threshold", rule["threshold"])
+                    .execute()
+                    .data
+                )
+            except Exception as e:
+                if getattr(e, "code", None) == "23505" or "duplicate key" in str(e).lower():
+                    continue
+                logger.warning(
+                    "price alerts: split conversion failed for id=%s %s (%s: %s) — tried again "
+                    "next cycle", rule.get("id"), rule.get("ticker"), type(e).__name__, e,
+                )
+                return False
+            logger.info(
+                "price alerts: id=%s %s converted for a split (x%.6g): %s -> %.6g%s",
+                rule.get("id"), rule.get("ticker"), verdict.multiplier, rule["threshold"], line,
+                "" if rows else " (already changed, left alone)",
+            )
+            return bool(rows)
+        logger.warning("price alerts: id=%s %s could not be converted for a split: both lines are "
+                       "taken", rule.get("id"), rule.get("ticker"))
+        return False
+
     async def evaluate_once(self, *, only_round_the_clock: bool = False) -> Dict[str, int]:
         """One evaluation cycle. Never raises.
 
@@ -496,7 +816,9 @@ class PriceAlertService:
         keeps its exact previous behaviour and stays independent of wall-clock time.
         """
         # `paused`: rules skipped because their ticker is a CONFIRMED delisting (below).
-        stats = {"tickers": 0, "rules": 0, "fired": 0, "sent": 0, "paused": 0}
+        # `held` / `converted`: price rules a possible / a confirmed stock split kept from firing.
+        stats = {"tickers": 0, "rules": 0, "fired": 0, "sent": 0, "paused": 0,
+                 "held": 0, "converted": 0}
 
         tickers = await asyncio.to_thread(self._active_universe, only_round_the_clock)
         if only_round_the_clock:
@@ -548,11 +870,29 @@ class PriceAlertService:
         stats["rules"] = len(rules)
         dispatcher = get_push_dispatch_service()
 
+        # ── SPLITS, before any rule is evaluated: a split never fires a price rule.
+        verdicts = await self._split_verdicts(
+            [r for r in rules if str(r.get("ticker") or "").upper() not in paused], by_symbol)
+        splits: Dict[Tuple[Any, ...], List[dict]] = {}
+        for rule in rules:
+            verdict = verdicts.get(str(rule.get("id")))
+            if verdict is not None and verdict.kind == SPLIT:
+                splits.setdefault(
+                    (rule["user_id"], str(rule["ticker"]).upper(), verdict), []).append(rule)
+        for (_user, _symbol, verdict), same in splits.items():
+            stats["converted"] += await self._apply_split(same, verdict, dispatcher)
+
         for rule in rules:
             symbol = str(rule.get("ticker") or "").upper()
             if symbol in paused:
                 stats["paused"] += 1
                 continue                  # no quote, no decision, no state write
+            verdict = verdicts.get(str(rule.get("id")))
+            if verdict is not None and verdict.kind in (HOLD, SPLIT):
+                # Held: no state write, so the next cycle judges the same jump again. Converted:
+                # evaluated on its new line from the next cycle.
+                stats["held"] += verdict.kind == HOLD
+                continue
             quote = by_symbol.get(symbol)
             # A ticker missing from the bulk response (delisted mid-session, halted, or
             # simply not returned) yields no observation. `evaluate_alert` holds the
@@ -576,7 +916,10 @@ class PriceAlertService:
             )
 
             if not decision.fire:
-                await asyncio.to_thread(self._persist, rule, decision)
+                # Nothing was read, so nothing is written: `updated_at` dates the last reading,
+                # and the split check needs to know how old that is.
+                if decision.reason != "no_price":
+                    await asyncio.to_thread(self._persist, rule, decision)
                 continue
             stats["fired"] += 1
 
@@ -588,7 +931,10 @@ class PriceAlertService:
             # and no inbox row to show for it.
             key = self.dedup_key(rule, rule.get("repeat_mode") or "once")
             price = finite_price((quote or {}).get("price")) or 0.0
-            title, body = self.fire_copy(rule, price, decision)
+            title, body = self.fire_copy(
+                rule, price, decision, session_change_percent(quote)
+            )
+            outcomes: Dict[str, str] = {}
             delivered = await dispatcher.notify_users(
                 [rule["user_id"]],
                 kind=KIND_PRICE_ALERT,
@@ -607,15 +953,25 @@ class PriceAlertService:
                     # rule that fired rather than just the ticker.
                     "alert_id": str(rule.get("id") or ""),
                 },
+                outcomes=outcomes,
             )
             stats["sent"] += delivered
 
-            claimed: Optional[bool] = True if delivered else await asyncio.to_thread(
-                self._was_claimed, str(rule["user_id"]), key
-            )
-            if claimed is None:
-                # Unknown. Write nothing: the next cycle sees the same crossing and
-                # re-dispatches under the SAME key, which the claim makes harmless.
+            outcome = outcomes.get(rule["user_id"])
+            claimed = bool(delivered) or outcome in _CLAIMED_OUTCOMES
+            if not claimed and outcome is None:
+                claimed = bool(await asyncio.to_thread(
+                    self._was_claimed, str(rule["user_id"]), key
+                ))
+            if not claimed and outcome not in _SUPPRESSED_OUTCOMES:
+                # A failed claim, or no answer at all. Write nothing: the next cycle sees
+                # the same crossing and re-dispatches under the SAME key, which the claim
+                # makes harmless. Advancing the baseline here lost the crossing for good.
+                logger.warning(
+                    "price alerts: id=%s user=%s key=%s fired (%s) but was not recorded "
+                    "(outcome=%s) — holding the rule's state so the next cycle retries",
+                    rule.get("id"), rule.get("user_id"), key, decision.reason, outcome,
+                )
                 continue
             if not claimed:
                 # Suppressed (preference off or daily cap). Keep the rule live: advance
@@ -633,7 +989,7 @@ class PriceAlertService:
                 )
             await asyncio.to_thread(self._persist, rule, decision)
 
-        if stats["fired"]:
+        if stats["fired"] or stats["converted"]:
             logger.info("price alerts: %s", stats)
         return stats
 

@@ -14,7 +14,7 @@ struct MoneyMoveArticleDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var audioManager: AudioManager
     @ObservedObject private var bookmarks = MoneyMoveBookmarkStore.shared
-    @State private var audioCompletionCancellable: AnyCancellable?
+    @ObservedObject private var entitlement = LearnAudioEntitlement.shared
     @State private var isFollowing: Bool = false
     @State private var showShareSheet: Bool = false
     @State private var scrollOffset: CGFloat = 0
@@ -53,10 +53,57 @@ struct MoneyMoveArticleDetailView: View {
         bookmarks.toggle(slug: shown.slug)
     }
 
+    /// Names this article's narration across refreshes. The UUID only for a placeholder, which has
+    /// no slug (and no narration).
+    private var narrationKey: String { shown.slug.isEmpty ? shown.id.uuidString : shown.slug }
+
+    /// Fetch the narration this article should have and does not: the plan was bought while it was
+    /// open (a locked account's copy arrives without the URL). Without this the button read
+    /// "Listen Now" and did nothing until the article was closed and opened again.
+    ///
+    /// Takes only the audio parts, onto the article already on screen: its `id` is the scroll view's
+    /// identity, so a wholesale swap would throw the reader back to the top. Never starts playing.
+    private func loadNarrationIfMissing() async {
+        let slug = shown.slug
+        guard entitlement.isUnlocked, !slug.isEmpty, shown.hasAudioVersion,
+              (shown.audioUrl ?? "").isEmpty else { return }
+        let store = MoneyMovesContentStore.shared
+        var fresh = store.article(forSlug: slug)
+        // Twice: the first refresh can join a request sent while the account was still locked.
+        for _ in 0..<2 where (fresh?.audioUrl ?? "").isEmpty {
+            await store.forceRefresh()
+            guard !Task.isCancelled else { return }
+            fresh = store.article(forSlug: slug)
+        }
+        // Still this article? A Related Articles tap may have swapped it during the request.
+        guard shown.slug == slug else { return }
+        if !adoptNarration(from: fresh) {
+            print("[MoneyMoveArticleDetailView] no narration URL for \(slug) after a refresh")
+        }
+    }
+
+    /// Returns false when `fresh` has no narration to take.
+    @discardableResult
+    private func adoptNarration(from fresh: MoneyMoveArticle?) -> Bool {
+        guard let fresh, let url = fresh.audioUrl, !url.isEmpty else { return false }
+        var updated = shown
+        updated.hasAudioVersion = true
+        updated.audioUrl = url
+        updated.audioDurationSeconds = fresh.audioDurationSeconds ?? updated.audioDurationSeconds
+        // The timings ride on the sections. Only while the text is the same article text.
+        if fresh.sections.map(\.title) == updated.sections.map(\.title) {
+            updated.sections = fresh.sections
+        }
+        current = updated
+        return true
+    }
+
     /// Convert article to AudioEpisode for playback
     private var audioEpisode: AudioEpisode {
         AudioEpisode(
-            id: "article-\(shown.id)",
+            // The SLUG, not `shown.id`: that UUID is minted on every decode, so after a content
+            // refresh the article being narrated was no longer recognised as playing.
+            id: "article-\(narrationKey)",
             title: shown.title,
             subtitle: shown.subtitle,
             artworkGradientColors: shown.heroGradientColors,
@@ -64,7 +111,7 @@ struct MoneyMoveArticleDetailView: View {
             duration: TimeInterval(shown.audioDurationSeconds ?? shown.readTimeMinutes * 60),
             category: .moneyMoves,
             authorName: shown.author.name,
-            sourceId: shown.id.uuidString,
+            sourceId: narrationKey,
             audioUrl: shown.audioUrl
         )
     }
@@ -246,9 +293,11 @@ struct MoneyMoveArticleDetailView: View {
                         let text = aiInputText.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !text.isEmpty else { return }
                         aiInputText = ""
-                        // Backend fetches the article by slug — no client context string.
+                        // The backend grounds on its own copy of the article, by slug. The text
+                        // sent here is used only when it has none.
                         chatViewModel.startNewConversation(
                             firstMessage: text,
+                            context: shown.groundingText,
                             contextType: .moneyMovesArticle,
                             referenceId: shown.slug
                         )
@@ -262,19 +311,19 @@ struct MoneyMoveArticleDetailView: View {
         .globalAudioOverlay(token: compactToken)
         .navigationBarHidden(true)
         .aiChatCover(isPresented: $showAIChat, viewModel: chatViewModel)
-        .onAppear {
-            // Finishing the narration also completes the article.
-            audioCompletionCancellable = audioManager.playbackDidComplete
-                .receive(on: DispatchQueue.main)
-                .sink { completed in
-                    if completed.id == audioEpisode.id {
-                        MoneyMovesProgressStore.shared.markCompleted(slug: shown.slug)
-                    }
-                }
+        // Finishing the narration also completes the article, wherever the listener is by then:
+        // `LearnListeningRecorder`.
+        .task(id: "\(shown.slug)|\(entitlement.isUnlocked)") { await loadNarrationIfMissing() }
+        .onReceive(MoneyMovesContentStore.shared.$revision.dropFirst().receive(on: RunLoop.main)) { _ in
+            // The server's articles landed after this one was opened from the bundled copy, which
+            // never carries narration. `receive(on:)`: the articles are in place before this reads.
+            guard (shown.audioUrl ?? "").isEmpty, !shown.slug.isEmpty else { return }
+            adoptNarration(from: MoneyMovesContentStore.shared.article(forSlug: shown.slug))
         }
-        .onDisappear {
-            audioCompletionCancellable?.cancel()
-            audioCompletionCancellable = nil
+        // A Listen tap found no URL (and said so): fetch it, so the next tap plays.
+        .onReceive(audioManager.narrationWasMissing) { episode in
+            guard episode.id == audioEpisode.id else { return }
+            Task { await loadNarrationIfMissing() }
         }
         .sheet(isPresented: $showShareSheet) {
             ShareSheet(items: ShareContent.items("\(shown.title)\n\(shown.subtitle)"))
@@ -284,6 +333,8 @@ struct MoneyMoveArticleDetailView: View {
         // each screen because these are fullScreenCovers — a modifier on the presenter
         // does not reach them.
         .learnAudioPaywall()
+        // A refused play raised from inside this cover is drawn behind it otherwise.
+        .errorPresentationHost()
     }
 
     // MARK: - Mini Header

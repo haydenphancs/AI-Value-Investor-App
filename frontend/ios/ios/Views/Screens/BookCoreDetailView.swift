@@ -19,7 +19,13 @@ struct BookCoreDetailView: View {
 
     // Completion tracking — real, persisted progress (local cache + backend sync).
     @ObservedObject private var progress = BookProgressStore.shared
-    @State private var audioCompletionCancellable: AnyCancellable?
+
+    /// The last playhead the reader followed, in a box: it changes on every tick and draws nothing.
+    private final class FollowState {
+        var last: (time: Double, seekEpoch: UInt64)?
+        nonisolated deinit {}
+    }
+    @State private var follow = FollowState()
 
     /// True while the whole-book finale is up. It also FREEZES the reader's content — see the
     /// guards in navigateToNextCore / navigateToPreviousCore / jumpReadingToCore.
@@ -149,7 +155,10 @@ struct BookCoreDetailView: View {
     private var activeReadAlongSection: Int? {
         guard let t = readAlongActiveTime else { return nil }
         return readAlongBySection
-            .filter { _, block in block.sentences.contains { t >= $0.start && t < $0.end } }
+            // The HIGHLIGHT's rule, sticky through the pause between two sentences. The strict
+            // `start <= t < end` test went nil in each of those pauses (2,448 in the shipped table),
+            // so the next sentence counted as a new section and scrolled the page back to it.
+            .filter { _, block in ReadAlongText.activeIndex(block.sentences, t) != nil }
             .keys.min()
     }
 
@@ -250,12 +259,20 @@ struct BookCoreDetailView: View {
                     .padding(.horizontal, AppSpacing.lg)
                     .padding(.top, AppSpacing.xxl)
 
-                    // Victory Button - Complete & Continue
-                    CoreCompletionButton(
-                        isCompleted: isCurrentCoreCompleted,
-                        hasNextCore: hasNextCore,
-                        onComplete: handleCoreCompletion
-                    )
+                    // Complete & Continue, or where to go from a core already completed.
+                    CoreCompletionButton(step: completionStep) {
+                        switch completionStep {
+                        case .completeAndContinue, .complete, .finishBook:
+                            handleCoreCompletion()
+                        case .nextCore:
+                            navigateToNextCore()
+                        case .goToCore(let number):
+                            jumpReadingToCore(number)
+                        case .backToTop:
+                            beginProgrammaticScroll(pinTop: true, settleAfter: 0.35)
+                            scrollToTop(scrollProxy)
+                        }
+                    }
                     .padding(.horizontal, AppSpacing.lg)
                     .padding(.top, AppSpacing.xxl)
 
@@ -378,20 +395,9 @@ struct BookCoreDetailView: View {
             // Load the book narration when view appears (paused), unless already active
             ensureBookEpisodeLoaded()
 
-            // When the single book file finishes, the final core is done.
-            audioCompletionCancellable = audioManager.playbackDidComplete
-                .receive(on: DispatchQueue.main)
-                .sink { [self] completedEpisode in
-                    if completedEpisode.id == book.audioEpisode.id {
-                        autoCompleteFinalCore()
-                    }
-                }
-
             // The book's LAST remaining core was just completed — by the button, by the narration
             // reaching the end of the file, or by the narration playing through it. The store
-            // raises this from the one place all three write, so it doesn't matter which view
-            // performed the write (BookDetailView drives markListenedThrough on the same ticks we
-            // do, in an order SwiftUI doesn't define). Assigning to a single cancellable rather
+            // raises this from the one place all three write. Assigning to a single cancellable rather
             // than a Set is deliberate: .onAppear can fire more than once, and reassignment
             // cancels the previous subscription, so a double-appear can't double-subscribe.
             bookFinishedCancellable = progress.didFinishBook
@@ -402,9 +408,6 @@ struct BookCoreDetailView: View {
                 }
         }
         .onDisappear {
-            // Cancel audio completion subscription
-            audioCompletionCancellable?.cancel()
-            audioCompletionCancellable = nil
             bookFinishedCancellable?.cancel()
             bookFinishedCancellable = nil
         }
@@ -418,17 +421,23 @@ struct BookCoreDetailView: View {
             // without dragging `.globalAudioOverlay` / `.aiChatCover` scope with it.
             ensureBookEpisodeLoaded()
         }
-        .onChange(of: audioManager.currentTime) { oldTime, newTime in
-            // Auto-complete cores as the narration plays through them (no button tap needed).
-            autoCompleteListenedCores(from: oldTime, to: newTime)
-            // Follow the audio: if it leaves the core we're viewing, open the next one.
-            autoAdvanceReading(from: oldTime, to: newTime)
+        .onChange(of: audioManager.currentTime) { _, newTime in
+            // Follow the audio: if it leaves the core we're viewing, open the one it is in.
+            autoAdvanceReading(to: newTime)
+        }
+        // Listening completes cores app-wide (`LearnListeningRecorder`); here that is only felt.
+        .onReceive(LearnListeningRecorder.shared.didCompleteCores) { event in
+            guard event.curriculumOrder == book.curriculumOrder,
+                  LearnListeningRecorder.shared.claimFeedback(for: event) else { return }
+            Haptics.success()
         }
         // Narration is Pro/Max: the audio ENGINE refuses a locked episode and asks for
         // an upgrade, so this presenter is what turns that into the plan sheet. Needed on
         // each screen because these are fullScreenCovers — a modifier on the presenter
         // does not reach them.
         .learnAudioPaywall()
+        // A failed play raised from inside this cover is drawn behind it otherwise.
+        .errorPresentationHost()
     }
 
     // MARK: - Whole-book finale
@@ -564,56 +573,55 @@ struct BookCoreDetailView: View {
         scrollOffset = newOffset
     }
 
-    // MARK: - Audio-driven Completion
+    // MARK: - Following the narration
 
-    /// Mark cores complete as the narration plays past them. No-op when this book isn't the active
-    /// audio, or on seeks (markListenedThrough guards continuity). Fires a success haptic per core.
-    private func autoCompleteListenedCores(from old: Double, to new: Double) {
-        guard audioManager.currentEpisode?.id == book.audioEpisode.id,
-              let info = book.bookAudioInfo else { return }
-        var newly: [Int] = []
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-            newly = progress.markListenedThrough(
-                order: book.curriculumOrder, from: old, to: new,
-                coreStarts: info.coreStartSeconds, totalSeconds: info.totalSeconds,
-                seekEpoch: audioManager.seekEpoch, bookCores: coreNumbers)
-        }
-        if !newly.isEmpty {
-            Haptics.success()
-        }
-    }
-
-    /// While playing, if the narration crosses out of the core currently on screen, advance the
-    /// reading view to the next core so the highlight keeps following the voice.
+    /// While playing, if the narration crosses out of the core currently on screen, move the reading
+    /// view to the core it is now in so the highlight keeps following the voice.
     ///
-    /// It ONLY advances when the playhead leaves the core being viewed — so if the learner has
-    /// navigated elsewhere (another core, or any other screen) it never snaps them back. It resumes
-    /// naturally: once the playhead reaches whatever core they're on, the highlight shows, and when
-    /// it then passes that core, auto-advance picks up again.
-    private func autoAdvanceReading(from old: Double, to new: Double) {
-        guard audioManager.isPlaying,
-              audioManager.currentEpisode?.id == book.audioEpisode.id,
-              let info = book.bookAudioInfo,
-              new > old, new - old < 2.0 else { return }
+    /// ONLY when the playhead was inside the core on screen and left it by PLAYING: a learner who has
+    /// navigated elsewhere is never snapped back, and a scrub or a skip never turns the page.
+    /// "By playing" is `seekEpoch`, not a small step: with the phone locked the ticks are merged into
+    /// one long step, and the old 2-second limit then left the reader behind for good.
+    private func autoAdvanceReading(to new: Double) {
+        guard audioManager.currentEpisode?.id == book.audioEpisode.id,
+              let info = book.bookAudioInfo else {
+            follow.last = nil
+            return
+        }
+        let previous = follow.last
+        follow.last = (new, audioManager.seekEpoch)
+        // Not `isPlaying`: the merged step can arrive after a pause (the sleep timer, a headphone
+        // press), and the baseline above has already moved past the boundary by then.
+        guard let previous,
+              previous.seekEpoch == audioManager.seekEpoch, new > previous.time else { return }
+
         let shown = currentContent.chapterNumber
         // End of the core on screen == start of the next core. nil => it's the last core.
-        guard let nextStart = info.coreStartSeconds[shown + 1].map(Double.init) else { return }
-        if old < nextStart, nextStart <= new {
-            navigateToNextCore()
-        }
-    }
-
-    /// The book file played to the very end → mark the last core complete.
-    private func autoCompleteFinalCore() {
-        guard let last = allCores.last,
-              !progress.isCompleted(order: book.curriculumOrder, core: last.number) else { return }
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-            progress.markCompleted(order: book.curriculumOrder, core: last.number, bookCores: coreNumbers)
-        }
-        Haptics.success()
+        guard let start = info.coreStartSeconds[shown].map(Double.init),
+              let nextStart = info.coreStartSeconds[shown + 1].map(Double.init),
+              previous.time >= start - 0.5, previous.time < nextStart, nextStart <= new else { return }
+        let narrated = info.coreStartSeconds.filter { Double($0.value) <= new }
+            .max { $0.value < $1.value }?.key
+        jumpReadingToCore(narrated ?? shown + 1)
     }
 
     // MARK: - Completion Handling
+
+    /// What the button at the end of the core does now. Every case does something: a completed core
+    /// used to draw an enabled "Review Again" whose tap did nothing.
+    private var completionStep: CoreCompletionStep {
+        let order = book.curriculumOrder
+        let missing = coreNumbers.filter { !progress.isCompleted(order: order, core: $0) }
+        guard isCurrentCoreCompleted else {
+            if missing == [currentContent.chapterNumber] { return .finishBook }
+            return hasNextCore ? .completeAndContinue : .complete
+        }
+        if hasNextCore { return .nextCore }
+        // The last core is done and the guide is not: name the one that is missing.
+        if let gap = missing.first { return .goToCore(gap) }
+        return .backToTop
+    }
+
     private func handleCoreCompletion() {
         // Don't re-complete if already done
         guard !isCurrentCoreCompleted else { return }
@@ -753,13 +761,25 @@ private struct CoreDetailHeaderSection: View {
         return TimeInterval(book.bookAudioInfo?.totalSeconds ?? Int(coreStart))
     }
 
-    // "This core" is playing when the book narration is the active episode, it's playing, and the
-    // playhead sits within this core's [start, nextStart) window.
-    private var isThisCoreAudioPlaying: Bool {
-        guard let current = audioManager.currentEpisode,
-              current.id == bookEpisode.id, audioManager.isPlaying else { return false }
+    /// The book's narration is loaded and its playhead sits within this core's [start, nextStart).
+    private var isPlayheadInThisCore: Bool {
+        guard audioManager.currentEpisode?.id == bookEpisode.id else { return false }
         let t = audioManager.currentTime
         return t >= coreStart - 0.5 && t < coreEnd
+    }
+
+    /// This core is playing or buffering, so a tap pauses it.
+    private var isThisCoreAudioPlaying: Bool {
+        isPlayheadInThisCore && audioManager.showsPauseControl
+    }
+
+    /// Paused part-way through this core: Play carries on from the playhead. Not at the very end,
+    /// where the finished narration is also `.paused` and "resuming" starts the whole book again.
+    private var canResumeInPlace: Bool {
+        isPlayheadInThisCore
+            && audioManager.hasActiveEpisode
+            && audioManager.playbackState == .paused
+            && audioManager.currentTime < audioManager.duration - 0.5
     }
 
     var body: some View {
@@ -790,6 +810,7 @@ private struct CoreDetailHeaderSection: View {
                     }
                 }
                 .buttonStyle(PlainButtonStyle())
+                .accessibilityLabel(isThisCoreAudioPlaying ? "Pause narration" : "Play this core")
             }
 
             // Chapter title
@@ -807,8 +828,9 @@ private struct CoreDetailHeaderSection: View {
     }
 
     private func handleDirectPlay() {
-        if isThisCoreAudioPlaying {
-            // Pause if this core is currently playing
+        if isThisCoreAudioPlaying || canResumeInPlace {
+            // Pause, or carry on from where it was paused. Starting this core over is what `play`
+            // below does, and it used to happen after every pause.
             audioManager.togglePlayPause()
             return
         }
@@ -818,17 +840,23 @@ private struct CoreDetailHeaderSection: View {
         guard !entitlement.refuseIfLocked(bookEpisode) else { return }
         guard !isPreparingAudio else { return }
         isPreparingAudio = true
+        // After a failure inside this core, carry on from where it stopped.
+        let failedHere = isPlayheadInThisCore && audioManager.playbackErrorMessage != nil
+        let startAt = failedHere ? audioManager.currentTime : coreStart
+        let generation = audioManager.playbackGeneration
         Task {
             defer { isPreparingAudio = false }
             do {
                 let episode = try await book.playableAudioEpisode()
+                guard !audioManager.hasMovedOn(since: generation, from: episode) else { return }
                 // Play the whole-book narration, seeking to this core's start offset
-                audioManager.play(episode, startAt: coreStart)
+                audioManager.play(episode, startAt: startAt)
             } catch LibraryBook.PlayableAudioFailure.notNarrated {
                 // No narration for this book — nothing to report.
             } catch {
                 // Same reasoning as BookDetailView.handlePlayTapped: a user-initiated tap that
-                // fails must not revert in silence.
+                // fails must not revert in silence, unless something else is playing by now.
+                guard !audioManager.hasMovedOn(since: generation, from: bookEpisode) else { return }
                 AppActions.shared.reportMutationFailure(error, action: "play book narration")
             }
         }
@@ -1260,22 +1288,57 @@ private struct CoreDetailMiniHeader: View {
 }
 
 // MARK: - Completion Button
+
+/// What the button at the end of a core offers (`BookCoreDetailView.completionStep`).
+private enum CoreCompletionStep: Equatable {
+    case completeAndContinue
+    case complete
+    case finishBook
+    case nextCore
+    case goToCore(Int)
+    case backToTop
+
+    var title: String {
+        switch self {
+        case .completeAndContinue: return "Complete & Continue"
+        case .complete: return "Complete"
+        case .finishBook: return "Finish Guide"
+        case .nextCore: return "Next Core"
+        case .goToCore(let number): return "Go to Core \(number)"
+        case .backToTop: return "Back to Top"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .completeAndContinue, .nextCore, .goToCore: return "arrow.right"
+        case .complete, .finishBook: return "checkmark"
+        case .backToTop: return "arrow.up"
+        }
+    }
+
+    /// This core is already done: the button is a way onward, drawn quieter.
+    var isCompleted: Bool {
+        switch self {
+        case .completeAndContinue, .complete, .finishBook: return false
+        case .nextCore, .goToCore, .backToTop: return true
+        }
+    }
+}
+
 private struct CoreCompletionButton: View {
-    let isCompleted: Bool
-    let hasNextCore: Bool
-    let onComplete: () -> Void
+    let step: CoreCompletionStep
+    let onTap: () -> Void
+
+    private var isCompleted: Bool { step.isCompleted }
 
     var body: some View {
-        Button(action: {
-            if !isCompleted {
-                onComplete()
-            }
-        }) {
+        Button(action: onTap) {
             HStack(spacing: AppSpacing.md) {
-                Text(isCompleted ? "Review Again" : "Complete & Continue")
+                Text(step.title)
                     .font(AppTypography.bodyEmphasis)
 
-                Image(systemName: isCompleted ? "arrow.counterclockwise" : "arrow.right")
+                Image(systemName: step.icon)
                     .font(AppTypography.iconSmall).fontWeight(.semibold)
             }
             .foregroundColor(isCompleted ? AppColors.textSecondary : AppColors.textOnAccent)
@@ -1294,7 +1357,7 @@ private struct CoreCompletionButton: View {
             )
         }
         .buttonStyle(PlainButtonStyle())
-        .animation(.easeInOut(duration: 0.25), value: isCompleted)
+        .animation(.easeInOut(duration: 0.25), value: step)
     }
 }
 

@@ -88,6 +88,8 @@ class _Q:
             if self.db.fail_ledger_read:
                 raise RuntimeError("ledger unreachable")
             return SimpleNamespace(data=[r for r in self.db.ledger if self._match(r)])
+        if self.name == "price_alerts" and self.op == "select":
+            return SimpleNamespace(data=[dict(r) for r in self.db.rules.values() if self._match(r)])
         if self.name == "price_alerts" and self.op == "update":
             if self.db.fail_state_write:
                 raise RuntimeError("state write lost")
@@ -102,23 +104,31 @@ class _Q:
 
 
 class _Dispatcher:
-    """`notify_users` with the real ledger contract. `verdict` is what `decide` answers."""
+    """`notify_users` with the real ledger contract. `verdict` is what `decide` answers.
 
-    def __init__(self, db, verdict="ok"):
-        self.db, self.verdict = db, verdict
+    `outcomes` is filled per user as the real dispatcher fills it; `reports=False` is a
+    dispatcher that returned without saying what became of the alert."""
+
+    def __init__(self, db, verdict="ok", reports=True):
+        self.db, self.verdict, self.reports = db, verdict, reports
         self.keys = []
 
-    async def notify_users(self, users, *, dedup_key, **kw):
+    async def notify_users(self, users, *, dedup_key, outcomes=None, **kw):
+        said = outcomes if outcomes is not None and self.reports else {}
         sent = 0
         for uid in users:
             key = dedup_key(uid) if callable(dedup_key) else dedup_key
             self.keys.append(key)
-            if self.verdict in ("cap_reached", "preference_off"):
+            if self.verdict in ("cap_reached", "preference_off", "claim_failed", "error"):
+                said[uid] = self.verdict
                 continue                                   # no claim, no row
             if not self.db.claim(uid, key):
-                continue                                   # duplicate
+                said[uid] = "duplicate"
+                continue
             if self.verdict in ("no_device", "dry_run"):
+                said[uid] = "claimed"
                 continue                                   # row written, nothing delivered
+            said[uid] = "sent"
             sent += 1
         return sent
 
@@ -271,12 +281,13 @@ async def test_a_capped_percent_once_rule_stays_active():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reports", [True, False])
 @pytest.mark.parametrize("verdict", ["no_device", "dry_run"])
-async def test_a_claimed_but_undelivered_fire_still_consumes_the_rule(verdict):
+async def test_a_claimed_but_undelivered_fire_still_consumes_the_rule(verdict, reports):
     """Negative control for the discriminator: `notify_users` returns 0 here too, but the
     alert IS in the inbox — the ledger row says so — so the one-shot rule is spent."""
     db = _DB(_rule())
-    stats = await _cycle(_svc(db), db, _Dispatcher(db, verdict), 255.0)
+    stats = await _cycle(_svc(db), db, _Dispatcher(db, verdict, reports), 255.0)
     assert stats["sent"] == 0 and len(db.ledger) == 1
     assert db.rule["is_active"] is False and db.rule["trigger_count"] == 1
     assert db.rule["armed"] is False
@@ -290,7 +301,7 @@ async def test_an_unreadable_ledger_holds_the_whole_state_for_a_retry():
     svc = _svc(db)
     db.fail_ledger_read = True
     before = dict(db.rule)
-    stats = await _cycle(svc, db, _Dispatcher(db, "cap_reached"), 255.0)
+    stats = await _cycle(svc, db, _Dispatcher(db, "cap_reached", reports=False), 255.0)
     assert stats["fired"] == 1
     assert db.rule == before and db.state_writes == 0
 
@@ -299,6 +310,120 @@ async def test_an_unreadable_ledger_holds_the_whole_state_for_a_retry():
     assert (await _cycle(svc, db, dispatcher, 255.0))["sent"] == 1
     assert dispatcher.keys == [f"pa:{ALERT_ID}"]
     assert db.rule["is_active"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verdict,reports", [
+    ("claim_failed", True), ("error", True),
+    ("cap_reached", False),                  # no outcome at all and no ledger row
+    ("some_new_outcome", True),
+])
+async def test_a_failed_claim_holds_the_rule_and_the_next_cycle_delivers(verdict, reports):
+    """One dropped INSERT used to read as "suppressed": the baseline moved past the line
+    and the crossing was lost for good, with no push and no inbox row."""
+    db = _DB(_rule())
+    svc, dispatcher = _svc(db), _Dispatcher(db, verdict, reports)
+    if verdict == "some_new_outcome":
+        async def notify_users(users, *, dedup_key, outcomes=None, **kw):
+            outcomes[users[0]] = verdict
+            return 0
+        dispatcher = SimpleNamespace(notify_users=notify_users)
+    before = dict(db.rule)
+    stats = await _cycle(svc, db, dispatcher, 255.0)
+    assert stats["fired"] == 1 and stats["sent"] == 0
+    assert db.rule == before and db.state_writes == 0
+
+    healthy = _Dispatcher(db)
+    assert (await _cycle(svc, db, healthy, 256.0))["sent"] == 1
+    assert healthy.keys == [f"pa:{ALERT_ID}"]
+    assert db.rule["is_active"] is False and db.rule["trigger_count"] == 1
+
+
+class _DeadLedger:
+    """Every INSERT into the ledger fails; reads answer "no row"."""
+
+    def table(self, name):
+        return self
+
+    def insert(self, row):
+        self.writing = True
+        return self
+
+    def __getattr__(self, name):
+        return lambda *a, **k: self
+
+    def execute(self):
+        if self.__dict__.pop("writing", False):
+            raise TimeoutError("insert")
+        return SimpleNamespace(data=[])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken,held", [("claim", True), ("recipients", True), ("muted", False)])
+async def test_the_real_dispatcher_tells_a_failed_claim_from_a_muted_alert(
+    monkeypatch, broken, held,
+):
+    """The two halves joined: the names the dispatcher reports are the ones read here."""
+    import app.services.push_dispatch_service as pds
+
+    dispatcher = object.__new__(pds.PushDispatchService)
+    dispatcher.supabase = _DeadLedger()
+    monkeypatch.setattr(pds.PushDispatchService, "push", SimpleNamespace(enabled=True))
+    monkeypatch.setattr(dispatcher, "resolve_route_asset_type", lambda *a: None)
+
+    def recipients(users, *a):
+        if broken == "recipients":
+            raise TimeoutError("prefs")
+        return {}
+
+    monkeypatch.setattr(dispatcher, "resolve_recipients", recipients)
+    monkeypatch.setattr(dispatcher, "decide", lambda *a: pds.Decision(
+        user_id=USER, send=broken != "muted", reason="preference_off:notify_price_alerts"))
+    db = _DB(_rule())
+    stats = await _cycle(_svc(db), db, dispatcher, 255.0)
+    assert stats["fired"] == 1 and stats["sent"] == 0
+    assert db.rule["last_price"] == (240.0 if held else 255.0)
+    assert db.rule["is_active"] is True and db.rule["trigger_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_suppression_is_believed_without_a_ledger_read():
+    db = _DB(_rule())
+    db.fail_ledger_read = True
+    await _cycle(_svc(db), db, _Dispatcher(db, "cap_reached"), 255.0)
+    assert db.rule["last_price"] == 255.0 and db.rule["trigger_count"] == 0
+
+
+# ── 2b. a re-enabled rule starts from a live price ────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_seeded_re_enable_fires_on_a_gap_over_the_next_open():
+    db = _DB(_rule(is_active=False, armed=False, last_price=255.0, trigger_count=1))
+    svc, dispatcher = _svc(db), _Dispatcher(db)
+    svc.update(USER, ALERT_ID, {"is_active": True}, seed_price=249.0)
+    assert db.rule["last_price"] == 249.0 and db.rule["armed"] is True
+    assert (await _cycle(svc, db, dispatcher, 262.0))["sent"] == 1
+
+
+def test_a_seed_past_the_new_line_stays_silent_and_garbage_seeds_nothing():
+    for seed, want in ((260.0, 260.0), (math.nan, None), (0, None), ("x", None), (None, None)):
+        db = _DB(_rule(last_price=1.0))
+        _svc(db).update(USER, ALERT_ID, {"threshold": 250}, seed_price=seed)
+        assert db.rule["last_price"] == want
+
+
+def test_turning_on_a_rule_that_is_already_on_keeps_its_baseline_and_latch():
+    """A seed written here would swallow the crossing the next cycle is about to see."""
+    db = _DB(_rule(last_price=240.0, armed=False))
+    _svc(db).update(USER, ALERT_ID, {"is_active": True}, seed_price=255.0)
+    assert db.rule["last_price"] == 240.0 and db.rule["armed"] is False
+
+
+def test_another_users_rule_is_not_re_enabled():
+    db = _DB(_rule(is_active=False))
+    assert _svc(db).update("u2", ALERT_ID, {"is_active": True}, seed_price=1.0) is None
+    assert db.rule["is_active"] is False and db.state_writes == 0
 
 
 @pytest.mark.asyncio

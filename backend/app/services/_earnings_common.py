@@ -33,9 +33,11 @@ def parse_fmp_timing(fmp_time: Optional[str]) -> str:
     FMP returns a free-form string like ``"bmo"``, ``"BMO"``,
     ``"before market"``, ``"amc"``, ``"AMC"``, ``"after market close"``,
     ``"dmh"``, or blank. We collapse every variant to one of four tokens
-    so the alert and the Financials Earnings section always agree.
+    so the alert and the Financials Earnings section always agree. A value
+    that is not a string is unspecified, never a crash: one such row used to
+    fail the whole market-wide pass.
     """
-    raw = (fmp_time or "").strip().lower()
+    raw = fmp_time.strip().lower() if isinstance(fmp_time, str) else ""
     if not raw:
         return UNSPECIFIED
     if "bmo" in raw or "before" in raw:

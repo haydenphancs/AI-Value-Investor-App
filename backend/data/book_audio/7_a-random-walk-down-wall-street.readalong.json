@@ -406,16 +406,6 @@
         ]
       },
       {
-        "isHeading": true,
-        "sentences": [
-          {
-            "text": "[Getty Images]",
-            "start": 353.1464068573707,
-            "end": 353.9864487192266
-          }
-        ]
-      },
-      {
         "isHeading": false,
         "sentences": [
           {
@@ -968,16 +958,6 @@
             "text": "\"If it were a real $100 bill, someone would have already picked it up.\"",
             "start": 897.6335457326722,
             "end": 901.5937546154657
-          }
-        ]
-      },
-      {
-        "isHeading": true,
-        "sentences": [
-          {
-            "text": "[image]",
-            "start": 902.0737799345923,
-            "end": 902.4738010338643
           }
         ]
       },

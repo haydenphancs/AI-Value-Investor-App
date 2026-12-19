@@ -61,3 +61,6 @@ class ChatStartersResponse(BaseModel):
     trading_date: str = ""
     global_starters: List[ChatStarterResponse] = []
     detail_starters: DetailStarterSetResponse = DetailStarterSetResponse()
+    # True when today's set was not built in time and this is the standing one. iOS shows it but
+    # asks again, instead of keeping it for the whole day.
+    is_fallback: bool = False

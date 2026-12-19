@@ -97,8 +97,18 @@ def test_preference_keys_are_unique_across_kinds():
     would otherwise be arbitrary, and 'arbitrary' means delivering under the wrong cap,
     thread and interruption level. The registry raises at IMPORT on a duplicate; this
     proves the guard is real rather than only documented."""
-    keys = [k.preference_key for k in NOTIFICATION_KINDS.values()]
+    keys = [k.preference_key for k in NOTIFICATION_KINDS.values() if k.owns_preference]
     assert len(keys) == len(set(keys))
+
+
+def test_a_borrowed_preference_key_resolves_to_its_owner():
+    """The split notice goes with the price-alert toggle, without taking the key over."""
+    borrowers = {k.key: k for k in NOTIFICATION_KINDS.values() if not k.owns_preference}
+    assert set(borrowers) == {"price_alert_split"}
+    notice, owner = borrowers["price_alert_split"], get_kind("price_alert")
+    assert kind_for_preference_key(notice.preference_key) == owner.key
+    assert (notice.default_on, notice.category) == (owner.default_on, owner.category)
+    assert notice.respects_quiet_hours and notice.interruption_level == "active"
 
 
 def test_an_unknown_kind_raises_rather_than_defaulting():

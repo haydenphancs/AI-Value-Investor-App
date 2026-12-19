@@ -103,6 +103,50 @@ def test_no_unguarded_int_conversion_of_a_double():
     )
 
 
+# `Int(x.rounded())` in the layers that hold decoded values, with no finite + magnitude check in
+# sight, that were read one by one (2026-12-19). "bounded": the operand cannot be huge.
+# "DEBT": a huge served value still traps there; fix it and delete the entry. Never add a DEBT one.
+_ROUNDED_TRIAGED = {
+    ("Models/ChartViewport.swift", "Int((left - 0.5).rounded(.down))"): "bounded: screen geometry",
+    ("Models/ChartViewport.swift", "Int((left + w.visibleCount + 0.5).rounded(.up))"): "bounded: geometry",
+    ("Models/ChatConversationModels.swift", "Int((Double(elapsedMs ?? 0) / 1000).rounded())"): "bounded: an Int / 1000",
+    ("Models/FairValueModels.swift", "Int((days / 30.44).rounded())"): "bounded: two parsed dates",
+    ("Models/FairValueModels.swift", "Int((Double(months) / 12).rounded())"): "bounded: an Int / 12",
+    ("Models/FairValueModels.swift", "Int(abs(gap).rounded())"): "DEBT: a near-zero estimate",
+    ("Models/TickerDetailModels.swift", "Int(abs(gap).rounded())"): "DEBT: a near-zero price",
+    ("Models/ResearchModels.swift", "Int(score.rounded())"): "DEBT: overall_score",
+    ("Models/TickerReportModels.swift", "Int(score.rounded())"): "DEBT: the report score",
+    ("Models/TrillionClubModels.swift", "Int(size.rounded())"): "bounded: guarded <= 1000 above",
+    ("Models/TrillionClubModels.swift", "Int((fraction * 100).rounded())"): "bounded: guarded <= 1.0005",
+    ("Services/JourneyContentStore.swift", "Int((seconds / 60.0).rounded(.up))"): "bounded: a word count",
+}
+_ROUNDED = re.compile(r"\bInt\((?:\((?:[^()]|\([^()]*\))*\)|[\w.$]+(?:\([^()]*\))?)\.rounded\([^()]*\)\)")
+
+
+def test_no_unguarded_int_conversion_of_a_rounded_double():
+    """`Int(d.rounded())` traps exactly like `Int(d)`, and the pattern above cannot see it: the
+    Money Moves decoder crashed on `1e30` through this form while that test was green."""
+    offenders, seen = [], set()
+    for p in _swift_files():
+        rel = p.relative_to(_IOS).as_posix()
+        if not rel.startswith(("Models/", "Services/", "Core/Repositories/")):
+            continue
+        lines = _stripped(p).splitlines()
+        for i, line in enumerate(lines):
+            for m in _ROUNDED.finditer(line):
+                window = "\n".join(lines[max(0, i - 8): i + 1])
+                if "isFinite" in window and re.search(r"magnitude|\bmin\(|abs\(\w+\) <", window):
+                    continue
+                seen.add((rel, m.group(0)))
+                if (rel, m.group(0)) not in _ROUNDED_TRIAGED:
+                    offenders.append(f"{rel}:{i + 1}  {m.group(0)}")
+    assert offenders == [], (
+        "Int(x.rounded()) TRAPS on NaN, infinity and anything outside Int64. Guard it with "
+        f"isFinite AND a magnitude bound: {offenders}"
+    )
+    assert len(seen) >= 5, "the pattern stopped matching — this guard has gone vacuous"
+
+
 @pytest.mark.parametrize("name", [
     "Views/Screens/TrackingView.swift",
     "Models/MoneyMovesContentModels.swift",

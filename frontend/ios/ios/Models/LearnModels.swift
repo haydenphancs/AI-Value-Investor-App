@@ -470,7 +470,10 @@ struct LibraryBook: Identifiable {
     }
 
     var formattedReadTime: String {
-        "\(readTimeMinutes) min"
+        // The table generated from the shipped text wins: the hand-typed `readTimeMinutes` went
+        // stale on every book (book 9 said 43 min for a 24-minute guide).
+        let minutes: Int = Self.readMinutesByOrder[curriculumOrder] ?? readTimeMinutes
+        return "\(minutes) min"
     }
 
     var formattedViewCount: String {
@@ -1109,6 +1112,12 @@ extension LibraryBook {
     func studyGuideContext(_ mode: BookGroundingMode = .overview, maxChars: Int = 4000) -> String {
         let cores = BookCoreChapter.listsByOrder[curriculumOrder] ?? coreChapters
 
+        // A `.passage` chat carries the whole core on screen, so it has its own, larger budget.
+        let budget: Int = {
+            if case .passage = mode { return max(maxChars, CoreChapterContent.groundingContextBudget) }
+            return maxChars
+        }()
+
         // Deliberately says "reference notes", not "Caydex study guide": the agent reads this
         // and used to echo the label back in every reply. Attribution belongs in the grounding
         // chip and the source pill, not in the prose. The second sentence still has to say
@@ -1174,13 +1183,13 @@ extension LibraryBook {
                 trailer,
             ]
             rendered = parts.compactMap { $0 }.joined(separator: "\n\n")
-            if rendered.count <= maxChars { return rendered }
+            if rendered.count <= budget { return rendered }
         }
 
         // Everything expendable is gone and it is still over budget: cut the outline, never
         // the header or the trailer, and say that we did.
         let floor = [header, passageBlock, trailer].compactMap { $0 }.joined(separator: "\n\n")
-        guard rendered.count > maxChars else { return rendered }
-        return String(floor.prefix(maxChars))
+        guard rendered.count > budget else { return rendered }
+        return String(floor.prefix(budget))
     }
 }

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from pathlib import Path
 from typing import Dict, List
 
@@ -45,6 +46,9 @@ _SIGN_TIMEOUT_SECONDS = 10.0
 # signing is really down: ERROR, which is what reaches Sentry and Discord.
 _FAILURES_BEFORE_ERROR = 2
 _consecutive_failures = 0
+# `time.monotonic()` of the last failure counted. Requests that were already waiting then failed off
+# the SAME mint, so they are one failure, not several in a row.
+_last_failure_counted_at = 0.0
 
 
 def _load_catalog() -> Dict[int, str]:
@@ -99,7 +103,7 @@ async def get_books_audio(*, unlocked: bool, tier_required: str | None) -> Books
     URL on the wire to fall back to — the client treats a missing order as "no narration"
     and refuses playback, which is the safe direction.
     """
-    global _consecutive_failures
+    global _consecutive_failures, _last_failure_counted_at
     if not unlocked:
         return BooksAudioResponse(books=[], audio_locked=True, tier_required=tier_required)
 
@@ -117,6 +121,7 @@ async def get_books_audio(*, unlocked: bool, tier_required: str | None) -> Books
         )
 
     pairs = [(_BUCKET, object_path) for object_path in BOOK_AUDIO_CATALOG.values()]
+    arrived = time.monotonic()
     signed = await sign_many(
         pairs, allowed={BOOK_BUCKET}, timeout_seconds=_SIGN_TIMEOUT_SECONDS,
     )
@@ -136,9 +141,12 @@ async def get_books_audio(*, unlocked: bool, tier_required: str | None) -> Books
         # Every book failed to sign while the catalog is non-empty — that is an outage, not
         # an empty library, and the two must not look identical on the wire (see
         # `BooksAudioResponse.temporarily_unavailable`).
-        _consecutive_failures += 1
+        is_new_failure = arrived >= _last_failure_counted_at
+        if is_new_failure:
+            _consecutive_failures += 1
+            _last_failure_counted_at = time.monotonic()
         logger.log(
-            logging.ERROR if _consecutive_failures >= _FAILURES_BEFORE_ERROR
+            logging.ERROR if is_new_failure and _consecutive_failures >= _FAILURES_BEFORE_ERROR
             else logging.WARNING,
             "book_audio_service: signed 0 of %d book objects (%d in a row) — returning "
             "temporarily_unavailable so the client keeps its cached URLs",

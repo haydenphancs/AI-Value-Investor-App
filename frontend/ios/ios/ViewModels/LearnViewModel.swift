@@ -47,6 +47,13 @@ class LearnViewModel: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.rebuildJourney() }
             .store(in: &cancellables)
+        // ...and whenever the server's lesson catalog lands, which can differ from the compiled one.
+        // `receive(on:)` as above: `@Published` emits before the new value is stored.
+        JourneyContentStore.shared.$revision
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.rebuildJourney() }
+            .store(in: &cancellables)
         // The Journey store decodes its bundled lessons off the main thread, so the build above
         // can predate them (no content-derived minutes yet). Rebuild once they are in.
         Task { [weak self] in
@@ -78,8 +85,7 @@ class LearnViewModel: ObservableObject {
     func loadMockData() {
         // No artificial delay and no loading scrim. The old 300 ms "simulated network delay"
         // ran on a hidden tab at launch; now that this runs on the tab's first activation it
-        // would flash `LoadingOverlay` over a screen the user just opened. `refresh()` still
-        // raises `isLoading` itself, and the task below lowers it.
+        // would flash `LoadingOverlay` over a screen the user just opened.
         // Journey progress is NOT loaded here — it's derived live from the shared completion
         // store via rebuildJourney() (see init).
         Task { [weak self] in
@@ -94,11 +100,20 @@ class LearnViewModel: ObservableObject {
         }
     }
 
+    /// Pull-to-refresh. `forceRefresh`, not `prefetch`: the stores latch after their first load, so
+    /// a prefetch here sent nothing and a newly published piece never appeared before a relaunch.
+    /// No `isLoading`: the system's refresh spinner is already on screen.
     func refresh() async {
-        isLoading = true
-        try? await Task.sleep(nanoseconds: 800_000_000)
+        let moneyMovesStore = MoneyMovesContentStore.shared
+        let journeyStore = JourneyContentStore.shared
+        async let moneyMovesContent: Void = moneyMovesStore.forceRefresh()
+        async let journeyContent: Void = journeyStore.forceRefresh()
+        _ = await (moneyMovesContent, journeyContent)
         loadMockData()
         rebuildJourney()
+        await JourneyProgressStore.shared.hydrate()
+        await MoneyMovesProgressStore.shared.hydrate()
+        await BookmarkStore.shared.hydrate()
     }
 
     /// Upgrade the Money Moves row to fresh backend content. First paint is the bundled catalog
@@ -109,15 +124,22 @@ class LearnViewModel: ObservableObject {
         loadMoneyMoves()
     }
 
+    /// Fetch the server's lesson catalog for the journey card (once per session, in the store).
+    /// The `$revision` subscription in `init` rebuilds the card when it lands.
+    func prefetchJourney() async {
+        await JourneyContentStore.shared.prefetch()
+    }
+
     // MARK: - Journey Progress (shared with the full-screen journey)
 
     /// Rebuild the Learn-tab journey card from the shared completion store over the lesson
-    /// catalog (InvestorJourneyData.sampleData). The card tracks the *current level* — the one
-    /// holding the global next-incomplete lesson — so its lit badge advances Foundation →
-    /// Analyst → … as levels finish. Mirrors the full-screen journey so both always agree.
+    /// catalog (`JourneyContentStore.catalogLevels()`: the server's, else the compiled one). The
+    /// card tracks the *current level* — the one holding the global next-incomplete lesson — so
+    /// its lit badge advances Foundation → Analyst → … as levels finish. Mirrors the full-screen
+    /// journey so both always agree.
     private func rebuildJourney() {
         let completed = JourneyProgressStore.shared.completedTitles
-        let levels = InvestorJourneyData.sampleData.levels
+        let levels = JourneyContentStore.shared.catalogLevels()
 
         // Current level = first level with an unfinished lesson; if all done, the final level.
         let activeLevel = levels.first { level in
@@ -179,12 +201,12 @@ class LearnViewModel: ObservableObject {
 
     // MARK: - Private Loaders
     private func loadMoneyMoves() {
-        // Authored catalog (backend → bundled, via MoneyMovesContentStore) first; fill the rest
-        // with not-yet-authored sample placeholders so the row is never empty. Adding an article
-        // server-side makes its card appear here with no app update. Mirrors MoneyMovesDetailView.
-        var cards = MoneyMovesContentStore.shared.cards()
-        let authoredTitles = Set(cards.map { $0.title })
-        cards += MoneyMove.sampleData.filter { !authoredTitles.contains($0.title) }
+        // Authored catalog (backend → bundled, via MoneyMovesContentStore). Adding an article
+        // server-side makes its card appear here with no app update. The sample cards stand in
+        // ONLY when nothing decoded at all: filling them in by title brought a renamed article's
+        // old card back beside the new one. Mirrors MoneyMovesDetailView.
+        let authored = MoneyMovesContentStore.shared.cards()
+        let cards = authored.isEmpty ? MoneyMove.sampleData : authored
         moneyMoves = Self.newestFirst(cards)
     }
 

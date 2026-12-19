@@ -14,6 +14,7 @@
 //
 
 import Foundation
+import Combine
 
 // MARK: - Backend DTOs (GET /api/v1/learn/journey)
 //
@@ -218,8 +219,12 @@ nonisolated private struct JourneyBundleCard: Decodable, Sendable {
 // MARK: - Store
 
 @MainActor
-final class JourneyContentStore {
+final class JourneyContentStore: ObservableObject {
     static let shared = JourneyContentStore()
+
+    /// Bumped each time a backend load replaced lessons or the catalog, so the Learn tab's card
+    /// can rebuild. Everything it covers is already swapped when it fires.
+    @Published private(set) var revision = 0
 
     private var bundledByTitle: [String: [LessonTopicCard]] = [:]
     private var remoteByTitle: [String: [LessonTopicCard]] = [:]
@@ -308,24 +313,27 @@ final class JourneyContentStore {
             await inFlight.value
             return
         }
-        let task = Task { await self.loadRemote() }
+        let task = Task {
+            await self.loadRemote()
+            // Cleared HERE, not after the await below: a joiner that resumed first found the finished
+            // request still in the slot, joined it, and its `forceRefresh()` fetched nothing.
+            self.prefetchTask = nil
+        }
         prefetchTask = task
         await task.value
-        prefetchTask = nil
     }
 
     /// Re-fetch even though this session already has content.
     ///
-    /// **Expiry** is now the only reason, and it is enough: card audio URLs are signed and
-    /// finite-lived, while `didPrefetch` never ages out. A long-lived session would otherwise
-    /// hold expired URLs and fall through to on-device TTS — the robotic voice — for the rest
-    /// of the run, with no way back but a relaunch.
+    /// Two reasons. **Expiry**: card audio URLs are signed and finite-lived, while `didPrefetch`
+    /// never ages out, so a long-lived session would hold expired URLs and fall through to
+    /// on-device TTS — the robotic voice — with no way back but a relaunch (`AIVoiceManager`'s
+    /// one-shot recovery after a clip fails to load). And **pull to refresh**, on the Wiser tab and
+    /// the Journey screen, where `prefetch()` does nothing once it has succeeded.
     ///
     /// The entitlement reason is gone: Journey narration is free on every tier, so the first
     /// fetch is already complete for everybody and there is no locked→unlocked transition to
     /// recover from. `LearnAudioEntitlement` no longer calls this.
-    ///
-    /// Called from `AIVoiceManager`'s one-shot recovery after a clip fails to load.
     func forceRefresh() async {
         didPrefetch = false
         await prefetch()
@@ -354,6 +362,29 @@ final class JourneyContentStore {
     /// Server-authored lesson catalog, ordered. Empty until a successful fetch, which is the
     /// signal for the journey builder to fall back to the bundled `InvestorJourneyData`.
     private(set) var remoteCatalog: [JourneyCatalogEntry] = []
+
+    /// The lesson catalog to render: the SERVER's when it has one, the compiled set otherwise
+    /// (first launch, offline, a failed fetch). ONE implementation for the Learn tab's card and
+    /// the full Journey screen: reading the compiled list on one of them left its card stuck on a
+    /// lesson the server had retitled. Statuses are placeholders; each caller derives its own.
+    func catalogLevels() -> [LevelProgress] {
+        let remote = remoteCatalog
+        guard !remote.isEmpty else { return InvestorJourneyData.sampleData.levels }
+
+        // The declared level order, not whatever order the server happened to send.
+        return JourneyLevel.allCases.compactMap { level -> LevelProgress? in
+            let lessons: [Lesson] = remote.filter { $0.level == level }.map { entry in
+                Lesson(
+                    title: entry.title,
+                    description: entry.description,
+                    durationMinutes: entry.durationMinutes,
+                    status: .notStarted,
+                    category: entry.category
+                )
+            }
+            return lessons.isEmpty ? nil : LevelProgress(level: level, lessons: lessons)
+        }
+    }
 
     /// Map one API lesson onto a catalog entry. Returns nil only when the level is unusable —
     /// without a level there is no place in the journey to put it.
@@ -411,26 +442,35 @@ final class JourneyContentStore {
                     )
                 }
             }
-            remoteByTitle = loaded
             // Ordered the way the journey renders: by level, then the server's sort_order, then
             // title so ties are deterministic across launches (Swift's sort is not stable).
-            remoteCatalog = catalog.sorted {
+            let ordered = catalog.sorted {
                 ($0.level.rawValue, $0.sortOrder, $0.title) < ($1.level.rawValue, $1.sortOrder, $1.title)
             }
+            // A repeated title keeps its first row: title is the key for progress AND for the
+            // lesson rows' ForEach, and `public.lessons` has no UNIQUE on it.
+            var seenTitles: Set<String> = []
+            let uniqueCatalog = ordered.filter { seenTitles.insert($0.title).inserted }
+            // An EMPTY half (a cold backend cache degraded to `lessons: []`, every lesson dropped
+            // on decode) never replaces what is loaded: the rest of the session would lose its
+            // narration. A metadata-only response still applies its catalog.
+            if !loaded.isEmpty { remoteByTitle = loaded }
+            if !uniqueCatalog.isEmpty { remoteCatalog = uniqueCatalog }
             // Latch ONLY on content that actually landed. A successful-but-empty response (cold
             // backend cache degraded to `lessons: []`, every lesson dropped on decode) used to latch
             // the flag anyway and freeze the whole session on text-only bundled lessons with no
             // retry — a durable outage from one unlucky request.
             didPrefetch = !loaded.isEmpty
             if loaded.isEmpty {
-                print("[JourneyContentStore] remote returned 0 usable lessons — staying on bundled content, will retry on the next prefetch.")
+                print("[JourneyContentStore] remote returned 0 usable lessons — keeping the content already loaded, will retry on the next prefetch.")
             }
+            if !loaded.isEmpty || !uniqueCatalog.isEmpty { revision += 1 }
         } catch {
             // Stay on bundled content; never block the screen on a network hiccup. But surface the
             // failure loudly + legibly: a DECODE failure here is backend↔iOS contract drift that
             // silently hides just-published content, so it must be diagnosable — not a bare swallow.
             let appError = AppError.from(error)
-            print("[JourneyContentStore] remote fetch failed [\(appError.title)]: \(appError.message) — raw: \(error). Falling back to bundled content.")
+            print("[JourneyContentStore] remote fetch failed [\(appError.title)]: \(appError.message) — raw: \(error). Keeping the content already loaded.")
         }
     }
 

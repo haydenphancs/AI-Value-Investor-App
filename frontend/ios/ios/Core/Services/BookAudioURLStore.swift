@@ -38,6 +38,9 @@ final class BookAudioURLStore: ObservableObject {
     @Published private(set) var audioLocked: Bool = false
 
     private var inFlight: Task<Void, Never>?
+    /// Bumped by `reset()`. A request that outlives the session that sent it must neither write
+    /// that session's signed URLs back nor clear the next session's `inFlight`.
+    private var epoch = 0
     /// Signatures live 24h server-side and are reused for 6h, so re-fetching more often than
     /// this is pure waste. A failed fetch does NOT set this, so it retries immediately.
     private var lastLoadedAt: Date?
@@ -71,6 +74,7 @@ final class BookAudioURLStore: ObservableObject {
     /// Clear everything on sign-out / downgrade. A signed URL minted for the previous
     /// account must not survive into the next one on the same device.
     func reset() {
+        epoch &+= 1
         inFlight?.cancel()
         inFlight = nil
         urls = [:]
@@ -89,18 +93,21 @@ final class BookAudioURLStore: ObservableObject {
             await inFlight.value
             return
         }
-        let task = Task { await self.fetch() }
+        let started = epoch
+        let task = Task { await self.fetch(epoch: started) }
         inFlight = task
         await task.value
-        inFlight = nil
+        if started == epoch { inFlight = nil }
     }
 
-    private func fetch() async {
+    private func fetch(epoch started: Int) async {
         do {
             let response = try await APIClient.shared.request(
                 endpoint: .getBooksAudio,
                 responseType: BooksAudioResponse.self
             )
+            // Cancellation alone is not enough: a response that had already arrived still lands.
+            guard started == epoch else { return }
             var next: [Int: String] = [:]
             for book in response.books where !book.audioURL.isEmpty {
                 next[book.curriculumOrder] = book.audioURL
@@ -131,6 +138,7 @@ final class BookAudioURLStore: ObservableObject {
             // Non-fatal and deliberately quiet in the UI — the play site turns a nil URL into
             // the normal "no narration" path. Logged because a failure here looks to the user
             // exactly like a book that was never narrated.
+            guard started == epoch else { return }
             let appError = AppError.from(error)
             print("[BookAudioURLStore] fetch failed [\(appError.title)]: \(appError.message) — raw: \(error)")
             lastLoadedAt = nil

@@ -27,20 +27,29 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.database import get_supabase
 from app.integrations.fmp import get_fmp_client
 from app.services._insider_common import (
+    _display_name,
     classify_for_alerts,
     is_equity_line,
-    normalize_insider_name,
+    supersede_form4_amendments,
 )
 from app.services._whale_common import (
     format_amount_range,
     format_amount_short,
     parse_congress_amount_bounds,
+)
+from app.services._whale_congress import ALERT_MAX_AGE_DAYS
+from app.services._whale_row_rules import (
+    collapse_redated_twins,
+    drop_redated_repeats,
+    iso_day,
+    is_late_backfill_row,
 )
 from app.services.notification_jobs import JOB_SMART_MONEY, claimed_job, last_cursor
 from app.services.notification_kinds import (
@@ -52,6 +61,9 @@ from app.services.notification_kinds import (
 )
 from app.services.push_dispatch_service import (
     MAX_RECIPIENTS_PER_SCOPE,
+    OUTCOME_CLAIMED,
+    OUTCOME_SENT,
+    claim_failures,
     get_push_dispatch_service,
 )
 from app.services.updates_materiality import finite
@@ -77,9 +89,9 @@ INSIDER_CONCURRENCY = 5
 # days; beyond that the market has priced it.
 INSIDER_LOOKBACK_DAYS = 3
 
-# Disclosure floor for CONGRESSIONAL rows, measured on `disclosure_date` (the day the
-# PTR became public), falling back to the transaction `date` for rows that predate
-# migration 076. 13F rows are NOT measured against this: their `date` is a QUARTER END,
+# Floor for CONGRESSIONAL rows that predate migration 076, measured on the transaction
+# `date`. A row with a `disclosure_date` (the day the PTR became public) is measured on that,
+# against the tighter `ALERT_MAX_AGE_DAYS`. 13F rows are NOT measured against this: their `date` is a QUARTER END,
 # gated by quarter instead — see `_thirteen_f_floor` and `_recent_whale_rows`.
 WHALE_TRADE_MAX_AGE_DAYS = 45
 # Pages of 1,000 `whale_trades` rows one run will evaluate. The read is in `created_at`
@@ -89,9 +101,11 @@ WHALE_TRADE_MAX_AGE_DAYS = 45
 # pages is far above it). See `_capped_cursor` for why the cursor must move at all.
 WHALE_PHASE_MAX_PAGES = 10
 
-# Ceiling on distinct notifications per phase, before per-user caps. A heavy filing day
-# must not turn into a fan-out storm; the per-user `smart_money` cap of 3 is the
-# backstop, but the work itself is what this bounds.
+# Ceiling on distinct notifications per phase (per KIND in the whale phase), before
+# per-user caps. A heavy filing day must not turn into a fan-out storm; the per-user
+# `smart_money` cap of 3 is the backstop, but the work itself is what this bounds. Only an
+# event that reached someone spends it: a claimed duplicate, a switched-off category or a
+# filing nobody follows must not push out one that would have been told.
 MAX_EVENTS_PER_PHASE = 40
 
 
@@ -112,29 +126,29 @@ def _filing_date(tx: Dict[str, Any]) -> Optional[str]:
     return raw if len(raw) == 10 else None
 
 
-def notable_insider_trade(
-    trades: Any, *, cutoff: str
-) -> Optional[Tuple[str, str, str, float]]:
-    """The single most notable informative Form 4 for one ticker.
+def _insider_decisions(trades: Any, *, cutoff: str) -> List[Tuple[str, str, str, float]]:
+    """Every informative decision at or above the dollar floor, as
+    `(filing_date, insider_name, action_word, dollars)`: one per (insider, filing date,
+    direction), however many rows it was filed in.
 
-    Returns `(filing_date, insider_name, action_word, dollars)` or None.
-
-    One notification per ticker, not one per filing. A CFO selling in four tranches
-    files four rows for one decision, and four banners for one decision is precisely how
-    an app trains people to disable its notifications.
+    A Form 4/A repeats its original's lines, so it is collapsed first: summed into one
+    bucket, a $60K purchase re-filed the same day read as $120K. Equity lines only, and
+    BEFORE the collapse (`tracking_service`'s order), so a warrant-only 4/A can never be
+    taken for a correction of a stock line. Lenient (`strict=False`): an unlabeled or
+    unusual equity label still notifies.
 
     Every arithmetic input goes through `finite()`: FMP emits NaN/Infinity JSON tokens on
     thin names, and NaN silently answers False for every comparison — which would
     disable the `>= MIN_INSIDER_AMOUNT` gate rather than trip it.
     """
     if not isinstance(trades, list):
-        return None
-
-    # Aggregate by (insider, filing date, direction): one decision, however many rows.
+        return []
+    equity = [
+        tx for tx in trades
+        if isinstance(tx, dict) and is_equity_line(tx.get("securityName"), strict=False)
+    ]
     buckets: Dict[Tuple[str, str, str], float] = {}
-    for tx in trades:
-        if not isinstance(tx, dict):
-            continue
+    for tx in supersede_form4_amendments(equity):
         filed = _filing_date(tx)
         if not filed or filed < cutoff:
             continue
@@ -143,25 +157,49 @@ def notable_insider_trade(
             # Option exercises, tax withholding, composite S+OE sales — mechanical
             # events that carry no sentiment. Same filter the Holders tab applies.
             continue
-        if not is_equity_line(tx.get("securityName"), strict=False):
-            # A purchase of preferred shares, notes or warrants is not "bought the
-            # stock". Lenient: an unlabeled or unusual equity label still notifies.
-            continue
         shares = finite(tx.get("securitiesTransacted"))
         price = finite(tx.get("price"))
         if shares is None or price is None or shares <= 0 or price <= 0:
             continue
-        name = normalize_insider_name(tx.get("reportingName")) or "An insider"
+        raw_name = tx.get("reportingName")
+        name = _display_name(raw_name if isinstance(raw_name, str) else None)
         key = (name, filed, action)
         buckets[key] = buckets.get(key, 0.0) + shares * price
+    return [
+        (filed, name, action, dollars)
+        for (name, filed, action), dollars in buckets.items()
+        if dollars >= MIN_INSIDER_AMOUNT
+    ]
 
-    best: Optional[Tuple[str, str, str, float]] = None
-    for (name, filed, action), dollars in buckets.items():
-        if dollars < MIN_INSIDER_AMOUNT:
-            continue
-        if best is None or dollars > best[3]:
-            best = (filed, name, action, dollars)
-    return best
+
+def notable_insider_trade(
+    trades: Any, *, cutoff: str
+) -> Optional[Tuple[str, str, str, float]]:
+    """The single most notable informative Form 4 for one ticker.
+
+    Returns `(filing_date, insider_name, action_word, dollars)` or None.
+
+    One notification per decision, not one per filing. A CFO selling in four tranches
+    files four rows for one decision, and four banners for one decision is precisely how
+    an app trains people to disable its notifications.
+    """
+    return max(_insider_decisions(trades, cutoff=cutoff), key=lambda d: d[3], default=None)
+
+
+def notable_insider_trades_by_day(
+    trades: Any, *, cutoff: str
+) -> List[Tuple[str, str, str, float]]:
+    """The most notable decision of EACH filing day in the window, newest day first.
+
+    Judged per day because the window is re-read on every run: the single best over all of
+    it let a $50M sale told on Monday hide Tuesday's $2M purchase until the sale aged out.
+    """
+    best: Dict[str, Tuple[str, str, str, float]] = {}
+    for decision in _insider_decisions(trades, cutoff=cutoff):
+        day = decision[0]
+        if day not in best or decision[3] > best[day][3]:
+            best[day] = decision
+    return [best[day] for day in sorted(best, reverse=True)]
 
 
 def insider_copy(symbol: str, name: str, action: str, dollars: float) -> Tuple[str, str]:
@@ -173,6 +211,8 @@ def insider_copy(symbol: str, name: str, action: str, dollars: float) -> Tuple[s
     the thing to avoid.
     """
     verb = "bought" if action == "bought" else "sold"
+    if not name or name == "Insider":       # `normalize_insider_name`'s blank-name answer
+        name = "An insider"
     return (
         f"Insider activity in {symbol}",
         f"{name} {verb} {format_amount_short(dollars)} of {symbol}.",
@@ -225,26 +265,45 @@ async def _run_insider_phase(now: datetime) -> int:
                     symbol, type(e).__name__, e,
                 )
                 return None
-            return symbol, notable_insider_trade(trades, cutoff=cutoff)
+            return symbol, notable_insider_trades_by_day(trades, cutoff=cutoff)
 
     found = await asyncio.gather(*[_one(t) for t in tickers], return_exceptions=True)
 
     candidates: List[Tuple[str, Tuple[str, str, str, float]]] = []
-    for item in found:
-        if isinstance(item, Exception) or item is None:
+    for ticker, item in zip(tickers, found):
+        if isinstance(item, Exception):
+            logger.warning(
+                "smart money: insider rows for %s could not be read (%s: %s)",
+                ticker, type(item).__name__, item,
+            )
             continue
-        symbol, best = item
-        if best is not None:
-            candidates.append((symbol, best))
+        if item is None:
+            continue
+        symbol, events = item
+        candidates.extend((symbol, event) for event in events)
 
-    # Largest first, so a bounded run keeps the most notable events.
-    candidates.sort(key=lambda c: c[1][3], reverse=True)
+    # Newest filing day first, then largest: the window is re-read for three more days, so
+    # the per-user cap and this run's budget belong to what was filed last.
+    candidates.sort(key=lambda c: (c[1][0], c[1][3]), reverse=True)
 
-    sent = 0
-    for symbol, (filed, name, action, dollars) in candidates[:MAX_EVENTS_PER_PHASE]:
+    dispatcher = get_push_dispatch_service()
+    sent = told = 0
+    for i, (symbol, (filed, name, action, dollars)) in enumerate(candidates):
+        if told >= MAX_EVENTS_PER_PHASE:
+            logger.warning(
+                "smart money: insider event budget (%d) spent — %d candidate event(s) left "
+                "for the next run, first %s filed %s",
+                MAX_EVENTS_PER_PHASE, len(candidates) - i, symbol, filed,
+            )
+            break
         title, body = insider_copy(symbol, name, action, dollars)
-        sent += await get_push_dispatch_service().notify_watchers(
-            ticker=symbol,
+        # `notify_watchers`' audience, read here because its one collapse id per ticker per day
+        # would let an older filing's banner, sent second, replace the newest one's.
+        holders = await asyncio.to_thread(dispatcher.portfolio_holders_of, symbol)
+        if not holders:
+            continue
+        delivered = await dispatcher.notify_users(
+            holders,
             title=title,
             body=body,
             # Filing date + normalized name + direction: an amendment that changes the
@@ -252,8 +311,11 @@ async def _run_insider_phase(now: datetime) -> int:
             # re-run on the same day cannot.
             dedup_key=f"insider:{symbol}:{filed}:{name}:{action}",
             kind=KIND_INSIDER_TRADE,
-            data=ticker_route(KIND_INSIDER_TRADE, symbol),
+            route=ticker_route(KIND_INSIDER_TRADE, symbol),
+            collapse_id=f"{KIND_INSIDER_TRADE}:{symbol}:{filed}",
         )
+        sent += delivered
+        told += delivered > 0
     return sent
 
 
@@ -315,7 +377,9 @@ def _recent_whale_rows(rows: Any, *, cutoff_date: str) -> List[Dict[str, Any]]:
       * **Congress** — `date` is the TRANSACTION date; the news is the DISCLOSURE. A PTR
         filed at the 45-day legal limit (or late, which is common) was dropped on its
         transaction date while the Home congress card showed it. Gated on
-        `disclosure_date`, falling back to `date` for rows written before migration 076.
+        `disclosure_date` (`ALERT_MAX_AGE_DAYS`, the Tracking card's window: an older one is a
+        first hydration or a history backfill), falling back to `date`, 45 days, for rows
+        written before migration 076.
 
     ⚠️ AND THE PARENTHESES ARE LOAD-BEARING:
 
@@ -333,9 +397,9 @@ def _recent_whale_rows(rows: Any, *, cutoff_date: str) -> List[Dict[str, Any]]:
     if not isinstance(rows, list):
         return []
     try:
-        quarter_floor = _thirteen_f_floor(
-            date.fromisoformat(str(cutoff_date)[:10]) + timedelta(days=WHALE_TRADE_MAX_AGE_DAYS)
-        )
+        run_day = date.fromisoformat(str(cutoff_date)[:10]) + timedelta(days=WHALE_TRADE_MAX_AGE_DAYS)
+        quarter_floor = _thirteen_f_floor(run_day)
+        disclosure_floor = (run_day - timedelta(days=ALERT_MAX_AGE_DAYS)).isoformat()
     except (TypeError, ValueError) as e:
         # Internal input, so this is a bug, not data. Fall back to the strictest floor
         # (the old behaviour) rather than to none, and say so.
@@ -344,13 +408,15 @@ def _recent_whale_rows(rows: Any, *, cutoff_date: str) -> List[Dict[str, Any]]:
             cutoff_date, type(e).__name__, e,
         )
         quarter_floor = str(cutoff_date)
+        disclosure_floor = str(cutoff_date)
     keep: List[Dict[str, Any]] = []
     for row in rows:
         if not isinstance(row, dict):
             continue
         if _is_congress_row(row):
-            when = str(row.get("disclosure_date") or row.get("date") or "")[:10]
-            floor = cutoff_date
+            disclosed = str(row.get("disclosure_date") or "")[:10]
+            when = disclosed or str(row.get("date") or "")[:10]
+            floor = disclosure_floor if disclosed else cutoff_date
         else:
             when = str(row.get("date") or "")[:10]
             floor = quarter_floor
@@ -380,9 +446,10 @@ def whale_copy(
     whale_name: str,
     action: str,
     tickers: List[str],
-    amount_label: str,
+    amount_label: Optional[str],
     *,
     in_portfolio: bool = True,
+    partial: bool = False,
 ) -> Tuple[str, str]:
     """Rolled-up copy for one whale's activity, worded for ONE reader variant.
 
@@ -394,17 +461,26 @@ def whale_copy(
     describe what THIS reader is told about: for a follower whose ACTIVE portfolio holds some
     of the filing, only those tickers and the amount over only those (see
     `_run_whale_phase`); for any other follower, the whole filing, and `in_portfolio=False`
-    — "in your portfolio" would be false for them.
+    — "in your portfolio" would be false for them. `amount_label` None = the amount is not
+    known (`_amount_label`), and the body then names none. `partial`: only the filing's
+    largest moves are stored, so for the whole-filing reader neither a count nor the amount
+    may read as the filing's total.
     """
     verb = "bought" if action == "bought" else "sold"
     shown = ", ".join(tickers[:3])
     more = f" +{len(tickers) - 3} more" if len(tickers) > 3 else ""
-    if in_portfolio:
+    if partial and not in_portfolio:
+        more = ""
+    if not amount_label:
+        body = _NO_AMOUNT_IN_PORTFOLIO if in_portfolio else _NO_AMOUNT
+    elif in_portfolio:
         # "in your portfolio", NOT "stocks you follow" — the second reads as an
         # instruction to follow the investor, which is exactly the framing to avoid on a
         # surface FINRA/SEC treat as a supervised digital-engagement practice. Informational:
         # the ACTIVE portfolio holds these tickers, which is all it says.
         body = f"{_IN_PORTFOLIO_HEAD}{amount_label}{_IN_PORTFOLIO_TAIL}"
+    elif partial:
+        body = f"Largest disclosed moves total {amount_label}."
     else:
         body = f"New disclosed activity totalling {amount_label}."
     return f"{whale_name} {verb} {shown}{more}", body
@@ -412,6 +488,8 @@ def whale_copy(
 
 _IN_PORTFOLIO_HEAD = "Disclosed activity totalling "
 _IN_PORTFOLIO_TAIL = " in your portfolio."
+_NO_AMOUNT_IN_PORTFOLIO = "Newly disclosed activity in your portfolio."
+_NO_AMOUNT = "New disclosed activity."
 
 
 def whale_body_without_portfolio(body: Any) -> Optional[str]:
@@ -421,10 +499,53 @@ def whale_body_without_portfolio(body: Any) -> Optional[str]:
     title still names exactly the tickers the amount covers, so only the claim goes."""
     if not isinstance(body, str):
         return None
+    if body == _NO_AMOUNT_IN_PORTFOLIO:
+        return _NO_AMOUNT
     if not (body.startswith(_IN_PORTFOLIO_HEAD) and body.endswith(_IN_PORTFOLIO_TAIL)):
         return None
     amount = body[len(_IN_PORTFOLIO_HEAD): -len(_IN_PORTFOLIO_TAIL)]
     return f"New disclosed activity totalling {amount}." if amount.strip() else None
+
+
+def _filing_is_cut(row: Dict[str, Any], stored: Dict[Any, int]) -> bool:
+    """Whether a 13F row's filing had more moves than the rows read for it. The hydrators keep
+    only the largest 50 of what can be thousands. Unknown counts → False."""
+    group = row.get("whale_trade_groups")
+    count = finite(group.get("trade_count")) if isinstance(group, dict) else None
+    group_id = row.get("trade_group_id")
+    return count is not None and group_id is not None and count > stored.get(group_id, 0)
+
+
+def _earlier_congress_rows(
+    supabase: Any, rows: List[Dict[str, Any]], since: datetime
+) -> List[Dict[str, Any]]:
+    """The congressional rows already evaluated that a fresh row could be a re-dated copy of
+    (`drop_redated_repeats`). Empty on a failed read: a possible repeat beats a lost filing."""
+    fresh = [r for r in rows if r.get("amount_range") and r.get("whale_id")]
+    days = [d for d in (iso_day(r.get("disclosure_date")) for r in fresh) if d is not None]
+    if not days:
+        return []
+    whale_ids = sorted({str(r["whale_id"]) for r in fresh})
+    floor = (min(days) - timedelta(days=1)).isoformat()
+    try:
+        return fetch_all_rows(
+            lambda: supabase.table("whale_trades")
+            .select(
+                "id, whale_id, ticker, action, amount_range, date, disclosure_date, created_at"
+            )
+            .in_("whale_id", whale_ids)
+            .gte("disclosure_date", floor)
+            .lte("created_at", since.isoformat()),
+            order_by="id",
+            what="smart money: earlier congressional rows",
+        )
+    except Exception as e:
+        logger.warning(
+            "smart money: earlier congressional rows read failed (%s: %s) — a filing FMP "
+            "re-dated may be announced twice this run",
+            type(e).__name__, e,
+        )
+        return []
 
 
 def _ranked_tickers(per_ticker: Dict[str, Dict[str, Any]]) -> List[str]:
@@ -437,11 +558,15 @@ def _ranked_tickers(per_ticker: Dict[str, Dict[str, Any]]) -> List[str]:
     return sorted(per_ticker, key=lambda t: (-per_ticker[t]["low"], t))
 
 
-def _amount_label(per_ticker: Dict[str, Dict[str, Any]], tickers: List[str]) -> str:
-    """The summed range over `tickers` ONLY — never the whole filing's total."""
+def _amount_label(per_ticker: Dict[str, Dict[str, Any]], tickers: List[str]) -> Optional[str]:
+    """The summed range over `tickers` ONLY — never the whole filing's total. None when no
+    amount is known: an unreadable bucket means "we don't know", never $0. A partly known
+    total is open-ended ("$1K+"), because what was read is only a floor."""
     low = sum(per_ticker[t]["low"] for t in tickers)
     high = sum(per_ticker[t]["high"] for t in tickers)
     open_ended = any(per_ticker[t]["open_ended"] for t in tickers)
+    if low < 1:
+        return None
     return format_amount_range(low, None if open_ended else max(high, low))
 
 
@@ -481,7 +606,8 @@ def _whale_audience_variants(
 def whale_dedup_key(whale_id: Any, action: str, latest_date: str, tickers: List[str]) -> str:
     """Dedup key for one (whale, direction) roll-up.
 
-    Carries a digest of the TICKER SET. The key used to be `whale:{id}:{action}:{date}`
+    Carries a digest of the TICKER SET: the whole roll-up's, never one reader's share of it,
+    or a held cursor's re-read re-notifies everyone whose portfolio changed since. The key used to be `whale:{id}:{action}:{date}`
     alone, so a second filing whose newest trade shares a date with an earlier one (a
     senator's second PTR: NVDA on 09-12 notified Monday, AAPL on 09-12 filed Wednesday)
     collided and was dropped for every user. Trade-off: a retry after a PARTIAL failure,
@@ -534,7 +660,8 @@ async def _run_whale_phase(now: datetime, cursor: Optional[datetime]) -> Tuple[i
                 .select(
                     "id, ticker, company_name, action, amount, amount_range, date, "
                     "disclosure_date, created_at, whale_id, "
-                    "whales(name, firm_name, data_source)"
+                    "whales(name, firm_name, data_source), "
+                    "trade_group_id, whale_trade_groups(trade_count, created_at)"
                 )
                 .gt("created_at", since.isoformat())
                 .order("created_at"),
@@ -570,8 +697,20 @@ async def _run_whale_phase(now: datetime, cursor: Optional[datetime]) -> Tuple[i
     else:
         next_cursor = _max_created_at(raw, since)
     rows = _recent_whale_rows(raw, cutoff_date=cutoff_date)
+    # Added to a filing stored, and announced, days ago: a repair, not news. The cursor above
+    # moved past the raw rows, so they are never read again.
+    late = sum(1 for row in rows if is_late_backfill_row(row))
+    if late:
+        logger.info("smart money: %d late-added whale row(s) not announced", late)
+        rows = [row for row in rows if not is_late_backfill_row(row)]
+    rows = collapse_redated_twins(rows)
+    earlier = await asyncio.to_thread(_earlier_congress_rows, supabase, rows, since)
+    rows = drop_redated_repeats(rows, earlier)
     if not rows:
         return 0, next_cursor
+    stored_per_filing = Counter(
+        row.get("trade_group_id") for row in raw if isinstance(row, dict)
+    )
 
     # Roll up per (whale, direction). One filing = one notification.
     groups: Dict[Tuple[str, str], Dict[str, Any]] = {}
@@ -598,11 +737,14 @@ async def _run_whale_phase(now: datetime, cursor: Optional[datetime]) -> Tuple[i
             # ticker → its OWN summed bounds, so each reader is told the amount over the
             # tickers THEY watch rather than the whole filing's total.
             "tickers": {},
+            "partial": False,    # 13F: the filing has more moves than the rows we store
             "low": 0.0,          # the whole roll-up's low bound — event ordering only
             "latest_date": "",
             "rows": [],          # its raw rows — where to hold the cursor on a failure
         })
         group["rows"].append(row)
+        if kind == KIND_WHALE_13F and _filing_is_cut(row, stored_per_filing):
+            group["partial"] = True
         bounds = group["tickers"].setdefault(
             ticker, {"low": 0.0, "high": 0.0, "open_ended": False}
         )
@@ -613,13 +755,14 @@ async def _run_whale_phase(now: datetime, cursor: Optional[datetime]) -> Tuple[i
             # Congressional: an honest STOCK Act RANGE. Never collapse this into a
             # precise figure — the disclosure genuinely does not contain one.
             low, high = parse_congress_amount_bounds(amount_range)
-            low = finite(low) or 0.0
+            low, high = finite(low) or 0.0, finite(high)
             bounds["low"] += low
             group["low"] += low
-            if high is None:
+            # No readable high = "Over $X", or a bucket the parser could not read (0, 0).
+            if not high:
                 bounds["open_ended"] = True
             else:
-                bounds["high"] += finite(high) or 0.0
+                bounds["high"] += high
         else:
             # 13F: an exact point. Summing it as low == high keeps the range machinery
             # honest when a group somehow mixes both.
@@ -627,12 +770,18 @@ async def _run_whale_phase(now: datetime, cursor: Optional[datetime]) -> Tuple[i
             bounds["low"] += amount
             bounds["high"] += amount
             group["low"] += amount
+            if amount <= 0:
+                bounds["open_ended"] = True      # a missing amount, not a $0 trade
 
     ordered = sorted(groups.items(), key=lambda kv: kv[1]["low"], reverse=True)
 
     dispatcher = get_push_dispatch_service()
     sent = 0
-    for (whale_id, action), group in ordered[:MAX_EVENTS_PER_PHASE]:
+    # One budget PER KIND: a deadline night's 13F groups (largest dollars, category off by
+    # default) used to fill one shared budget and drop every congressional filing.
+    told: Dict[str, int] = {}
+    cut: List[Dict[str, Any]] = []
+    for (whale_id, action), group in ordered:
         per_ticker = group["tickers"]
         ranked = _ranked_tickers(per_ticker)
         # The audience is this whale's FOLLOWERS and no one else (owner, 2026-12-03: "for
@@ -657,6 +806,9 @@ async def _run_whale_phase(now: datetime, cursor: Optional[datetime]) -> Tuple[i
             next_cursor = min(next_cursor, held_at)
             continue
         if not followers:
+            continue
+        if told.get(group["kind"], 0) >= MAX_EVENTS_PER_PHASE:
+            cut.append(group)
             continue
         # Which of the filing's tickers each follower's ACTIVE portfolio holds — the
         # WORDING only ("in your portfolio" vs the whole filing), never who is told. A
@@ -689,27 +841,56 @@ async def _run_whale_phase(now: datetime, cursor: Optional[datetime]) -> Tuple[i
         # One notification per follower, worded for THAT follower: one whose active
         # portfolio holds some of the filing is told about those tickers and the amount
         # over only those, and routed to the largest of them; any other follower gets the
-        # whole filing WITHOUT "in your portfolio", which would be false for them. Each variant has
-        # its own key (the reader's ticker set), so a retry of the same data re-derives
-        # the same keys and the claim absorbs it.
+        # whole filing WITHOUT "in your portfolio", which would be false for them. Every variant
+        # shares the filing's ONE key (the claim is per user), so a re-read is absorbed
+        # whatever the reader's portfolio holds by then.
+        reached = False
+        outcomes: Dict[str, str] = {}
         for subset, users in _whale_audience_variants(ranked, held, followers):
             shown = list(subset) or ranked
             title, body = whale_copy(
                 group["name"], action, shown, _amount_label(per_ticker, shown),
-                in_portfolio=bool(subset),
+                in_portfolio=bool(subset), partial=group["partial"],
             )
-            sent += await dispatcher.notify_users(
+            delivered = await dispatcher.notify_users(
                 users,
                 kind=group["kind"],
                 title=title,
                 body=body,
-                dedup_key=whale_dedup_key(whale_id, action, group["latest_date"], shown),
+                dedup_key=whale_dedup_key(whale_id, action, group["latest_date"], ranked),
                 # `whale_id` rides along so the client can offer the investor's profile,
                 # not just the ticker, and so the quiet-hours wake can re-check the follow
                 # (`flush_deferred`).
                 route=ticker_route(group["kind"], shown[0], whale_id=whale_id),
+                outcomes=outcomes,
             )
+            sent += delivered
+            reached = reached or delivered > 0
+        if reached or any(o in (OUTCOME_SENT, OUTCOME_CLAIMED) for o in outcomes.values()):
+            told[group["kind"]] = told.get(group["kind"], 0) + 1
+        # A claim that never landed left its follower untold, with no row: the same loss as a
+        # failed follower read, held the same way.
+        unclaimed = claim_failures(outcomes)
+        if unclaimed:
+            held_at = _cursor_below(group["rows"], since)
+            logger.error(
+                "smart_money: whale %s (%s): %d follower claim(s) failed — the cursor is held "
+                "at %s so the filing is read again next run",
+                whale_id, group["kind"], unclaimed, held_at.isoformat(),
+            )
+            next_cursor = min(next_cursor, held_at)
 
+    if cut:
+        # Held under what was cut, or the filing is lost for good. The next run gets past the
+        # ones sent today: an already-claimed filing spends no budget.
+        held_at = _cursor_below([row for group in cut for row in group["rows"]], since)
+        next_cursor = min(next_cursor, held_at)
+        logger.warning(
+            "smart_money: event budget (%d per kind) spent — %d followed filing(s) not sent "
+            "(%s); the cursor is held at %s so they are read again next run",
+            MAX_EVENTS_PER_PHASE, len(cut), ", ".join(g["name"] for g in cut[:5]),
+            held_at.isoformat(),
+        )
     return sent, next_cursor
 
 

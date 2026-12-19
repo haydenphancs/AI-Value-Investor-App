@@ -404,7 +404,7 @@ async def test_a_floor_jumper_gets_the_reserve_move_mode_and_its_alert(monkeypat
     await stub.run_sweep(refresh_news=False)
     assert seen["FLRX"]["jumping"] is True and stub.claims["FLRX"] is True
     assert stub.generated["FLRX"]["move"].basis == "floor"
-    assert stub.notified == [("FLRX", JUMP_FLOOR, {"headline": "h"})]
+    assert stub.notified == [("FLRX", JUMP_FLOOR, None)]
     assert JUMP_FLOOR in mod._CATALYST_TIERS
 
     # Capped: the decoupled alert (6b) still carries the floor band.

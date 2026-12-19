@@ -31,20 +31,13 @@ struct EducationBookCard: View {
 
                 // Book details
                 VStack(alignment: .leading, spacing: AppSpacing.sm) {
-                    // Title and rating
-                    HStack(alignment: .top) {
-                        Text(book.title)
-                            .font(AppTypography.headingSmall)
-                            .foregroundColor(AppColors.textPrimary)
-                            .lineLimit(2)
-
-                        Spacer()
-
-                        // Bookmark toggle (replaces the old star rating)
-                        BookmarkButton(isBookmarked: isBookmarked, size: 18) {
-                            onToggleBookmark?()
-                        }
-                    }
+                    // Title, clear of the bookmark
+                    Text(book.title)
+                        .font(AppTypography.headingSmall)
+                        .foregroundColor(AppColors.textPrimary)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.trailing, BookmarkButton.reservedWidth(size: 18))
 
                     // Author
                     Text(book.author)
@@ -69,6 +62,12 @@ struct EducationBookCard: View {
                         Text(book.formattedPublished)
                             .font(AppTypography.caption)
                             .foregroundColor(AppColors.textMuted)
+                    }
+                }
+                // Bookmark toggle (replaces the old star rating)
+                .overlay(alignment: .topTrailing) {
+                    BookmarkButton(isBookmarked: isBookmarked, size: 18) {
+                        onToggleBookmark?()
                     }
                 }
             }

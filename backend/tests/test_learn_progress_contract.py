@@ -35,6 +35,7 @@ from app.api.v1.endpoints.learn import (
     remove_book_bookmark,
     uncomplete_learn_item,
 )
+from app.schemas.bookmarks import BookmarkRequest
 from app.schemas.learn_progress import CompleteLearnItemRequest, LearnProgressResponse
 
 USER = {"id": "11111111-1111-1111-1111-111111111111"}
@@ -316,3 +317,26 @@ def test_bookmark_ordering_is_requested_from_postgres_not_left_to_row_order():
     _run(get_book_bookmarks(user=USER, supabase=sb))
 
     assert len(sb.orders) >= 2, f"expected a total order, got {sb.orders}"
+
+
+@pytest.mark.parametrize("write", [
+    lambda sb: complete_learn_item(
+        content_type="money_move", request=CompleteLearnItemRequest(key="slug-a"),
+        user=USER, supabase=sb),
+    lambda sb: add_book_bookmark(request=BookmarkRequest(book_key="Book A"), user=USER, supabase=sb),
+], ids=["progress", "bookmark"])
+def test_a_failed_add_is_an_error_even_when_the_read_still_works(write):
+    """The upsert raises but the select succeeds without the key. That 200 told the iOS store the
+    server holds the item, so a later hydrate could drop it and no retry was ever counted."""
+    class _WriteFails(_FakeSupabase):
+        def table(self, name):
+            query = super().table(name)
+
+            def upsert(_payload, **_k):
+                raise RuntimeError("write failed")
+
+            query.upsert = upsert
+            return query
+
+    resp = _run(write(_WriteFails(rows=[{"item_key": "something-else"}])))
+    assert getattr(resp, "status_code", 200) >= 400

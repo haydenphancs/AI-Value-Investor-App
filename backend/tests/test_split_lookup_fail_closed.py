@@ -261,7 +261,7 @@ def test_the_hydrator_never_skips_on_a_null_hash():
     src = (Path(__file__).resolve().parents[1] / "scripts/hydrate_whales.py").read_text()
     code = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith("#"))
     assert re.search(
-        r'if raw_hash is not None and existing\.data\[0\]\.get\("raw_hash"\) == raw_hash:', code
+        r'raw_hash is not None\s+and existing\.data\[0\]\.get\("raw_hash"\) == raw_hash\s', code
     ), "a degraded (NULL) hash compared equal to a degraded existing row → skipped forever"
 
 

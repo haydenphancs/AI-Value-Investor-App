@@ -152,12 +152,15 @@ def test_a_bad_restatement_would_flip_the_SIGN_not_just_the_size():
 
 # ── Source guard: no local re-implementation ─────────────────────────────────────────
 def test_both_whale_writers_use_the_shared_rule():
+    """One diff, one restatement (2026-12-19): neither writer carries any of it."""
     import app.services.whale_service as ws
     import scripts.hydrate_whales as hw
-    from app.services import _whale_common as wc
+    from app.services import _whale_13f_diff as diff, _whale_common as wc
 
-    assert ws.restate_prev_shares_for_split is wc.restate_prev_shares_for_split
-    assert hw.restate_prev_shares_for_split is wc.restate_prev_shares_for_split
+    assert diff.restate_prev_shares_confirmed is wc.restate_prev_shares_confirmed
+    for writer in (ws, hw):
+        assert writer.diff_13f_quarters is diff.diff_13f_quarters
+        assert not hasattr(writer, "restate_prev_shares_for_split")
 
 
 def test_neither_writer_still_computes_the_midpoint_inline():
@@ -227,11 +230,13 @@ def test_both_whale_writers_apply_the_magnitude_backstop():
     as it existed. This writer populates `whale_trades`, which feeds user alerts.
     """
     for rel in ("app/services/whale_service.py", "scripts/hydrate_whales.py"):
-        code = _stripped(rel)
-        assert "is_implausible_share_flow(" in code, (
-            f"{rel} imports the magnitude backstop but never calls it — an unnameable "
-            f"corporate action goes straight into a written trade"
-        )
+        assert "return diff_13f_quarters(" in _stripped(rel), f"{rel} left the shared diff"
+    code = _stripped("app/services/_whale_13f_diff.py")
+    code = code[code.index("def diff_13f_quarters("):code.index("def take_flows(")]
+    assert "is_implausible_share_flow(" in code, (
+        "the shared diff imports the magnitude backstop but never calls it — an unnameable "
+        "corporate action goes straight into a written trade"
+    )
 
 
 def test_neither_writer_suppresses_on_magnitude_alone():
@@ -242,8 +247,7 @@ def test_neither_writer_suppresses_on_magnitude_alone():
     an AGGREGATE across every holder, not for one position. Doubling or halving a single
     holding is an ordinary conviction trade.
     """
-    for rel in ("app/services/whale_service.py", "scripts/hydrate_whales.py",
-                "app/services/holders_service.py"):
+    for rel in ("app/services/_whale_13f_diff.py", "app/services/holders_service.py"):
         code = _stripped(rel)
         i = code.index("is_implausible_share_flow(")
         # the condition must mention the gate on the same statement
@@ -317,12 +321,16 @@ def test_the_request_path_caps_its_suspect_fan_out():
         if not line.lstrip().startswith("#")
     )
 
-    assert re.search(r"suspects\s*=\s*suspects\[:\s*_MAX_SPLIT_LOOKUPS\s*\]", code), (
-        "the suspect list must be truncated to _MAX_SPLIT_LOOKUPS where it is built"
+    assert re.search(r"suspects\s*=\s*suspects\[:\s*cap\s*\]", code), (
+        "the suspect list must be truncated to the cap where it is built"
     )
-    assert re.search(r"len\(suspects\)\s*>\s*_MAX_SPLIT_LOOKUPS", code), (
+    assert re.search(r"len\(suspects\)\s*>\s*cap\b", code), (
         "the overflow must be detected so it can be logged, not silently truncated"
     )
+    assert "cap = _MAX_SPLIT_LOOKUPS if max_lookups is None else" in code, (
+        "without an explicit `max_lookups` the shared cap must apply"
+    )
+    assert "max_lookups" not in whale, "a user request must not raise the cap"
 
 
 def test_the_hydrator_still_caps_too():
@@ -333,7 +341,7 @@ def test_the_hydrator_still_caps_too():
     cap reaches it through `resolve_13f_split_adjustments` — pinned where the list is
     built by `test_the_request_path_caps_its_suspect_fan_out` above, and end to end on the
     hydrator by `test_hydrate_whales_splits_characterisation.py`
-    (`test_suspects_over_the_cap_keep_their_raw_diff`). Pin the call, brace-bound to
+    (`test_the_smallest_suspects_over_the_cap_are_withheld`). Pin the call, brace-bound to
     `_process_13f`, and that no private cap came back beside it.
     """
     import inspect
@@ -351,6 +359,7 @@ def test_the_hydrator_still_caps_too():
     assert "MAX_SPLIT_LOOKUPS" not in module, (
         "the hydrator carries its own cap again — one cap, in the shared block"
     )
+    assert "max_lookups=NIGHTLY_SPLIT_LOOKUP_CAP" in fn, "the nightly sweep's cap is gone"
 
 
 # ── The Holders tab knows its basis; it must NOT use the ambiguity resolver ──────────

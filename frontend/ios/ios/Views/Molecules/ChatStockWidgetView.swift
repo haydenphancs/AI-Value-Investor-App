@@ -160,6 +160,9 @@ struct ChatStockWidgetView: View {
 
             Spacer()
         }
+        // A sub-cent price carries up to 10 decimals: shrink the row rather than wrap it.
+        .lineLimit(1)
+        .minimumScaleFactor(0.5)
     }
 
     // MARK: - Chart (native Charts framework)
@@ -254,13 +257,25 @@ struct ChatStockWidgetView: View {
         case 5...:     digits = 0
         case 0.05...:  digits = 2
         case 0.005...: digits = 3
-        default:       digits = 4
+        default:       digits = subCentDigits(span: span)
         }
         return String(format: "$%.\(digits)f", price)
     }
 
+    /// The same rule below half a cent: one more decimal per power of ten the span shrinks. A flat
+    /// 4 labelled every gridline of a $0.00001 coin "$0.0000". 10 is `asPriceLevel`'s own cap.
+    private static func subCentDigits(span: Double) -> Int {
+        var digits = 4
+        var smallestSpan = 0.0005
+        while span < smallestSpan && digits < 10 {
+            digits += 1
+            smallestSpan /= 10
+        }
+        return digits
+    }
+
     private static func priceString(_ value: Double) -> String {
-        String(format: "$%.2f", value)
+        value.asPriceLevelCurrency
     }
 
     /// `closes` is already filtered to finite, strictly-positive values by `chartPoints`.

@@ -91,8 +91,10 @@ struct AlertDetailView: View {
     /// Per ITEM, not one action for the card: a roll-up spans several tickers ("AAPL, CRM and 2
     /// more"), so a single button at the bottom could only ever mean one of them.
     @ViewBuilder
-    private func destinationRows(for ticker: String) -> some View {
-        ForEach(AlertDestination.destinations(forRollupItem: ticker, in: alert)) { destination in
+    private func destinationRows(for ticker: String, isCongress: Bool = false) -> some View {
+        ForEach(
+            AlertDestination.destinations(forRollupItem: ticker, in: alert, isCongress: isCongress)
+        ) { destination in
             AlertDestinationRow(destination: destination) {
                 onOpen(destination)
             }
@@ -181,7 +183,7 @@ struct AlertDetailView: View {
                         leadWhaleRow(name: lead, firm: item.leadWhaleFirm, whaleId: item.leadWhaleId)
                     }
                     detailRow(label: "Amount", value: item.amount)
-                    destinationRows(for: item.ticker)
+                    destinationRows(for: item.ticker, isCongress: item.isCongress)
                 }
             }
         }

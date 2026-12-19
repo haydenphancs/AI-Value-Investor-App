@@ -30,37 +30,60 @@ struct CoreChapterContent: Identifiable {
         "Core \(chapterNumber)"
     }
 
+    /// The whole chat `context` of an in-reader chat: header, this core, a titles-only outline and
+    /// the trailer. Larger than the book-overview budget because the core itself is in it, and
+    /// under the server's 8,000, past which the request is a 422 the app cannot decode.
+    static let groundingContextBudget: Int = 7400
+
     /// A plain-text rendering of the chapter body, capped, for grounding the AI chat on the PASSAGE
     /// the user is actually reading. The reader renders the full sections, but the chat otherwise
     /// only receives a "title/author/core N" pointer — so it can't reason about the on-screen content
     /// unless the model already knows the book. This strips styling and concatenates each section's
     /// title + text (all section content types) so "explain this part" / "what does this mean?" works.
-    func plainTextForGrounding(maxChars: Int = 2600) -> String {
-        var out: [String] = []
-        for section in sections {
-            if let t = section.title, !t.isEmpty { out.append(t + ":") }
-            switch section.content {
-            case .text(let s):
-                if !s.isEmpty { out.append(s) }
-            case .richText(let a):
-                let s = String(a.characters)
-                if !s.isEmpty { out.append(s) }
-            case .quote(let q):
-                out.append("\"\(q.text)\"" + (q.author.isEmpty ? "" : " — \(q.author)"))
-            case .assetList(let items):
-                out.append(contentsOf: items.map { "\($0.title): \($0.description)" })
-            case .actionPlan(let steps):
-                out.append(contentsOf: steps.map { "\($0.title): \($0.description)" })
-            case .bulletPoints(let bullets):
-                out.append(contentsOf: bullets.map { $0.text })
-            case .callout(let c):
-                out.append((c.title.isEmpty ? "" : "\(c.title): ") + c.text)
-            }
-        }
-        let joined = out.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+    ///
+    /// The cap clears every authored core (the longest is about 5,900 characters). At 2,600 it cut
+    /// the closing Action Plan off most of them, and the model told the reader that the plan on
+    /// their own screen was not there. A longer core ends on a whole section and says it was cut.
+    func plainTextForGrounding(maxChars: Int = 6200) -> String {
+        let blocks: [String] = sections.map { Self.groundingText($0) }.filter { !$0.isEmpty }
+        let joined = blocks.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         guard joined.count > maxChars else { return joined }
-        let idx = joined.index(joined.startIndex, offsetBy: maxChars)
-        return String(joined[..<idx]) + "…"
+
+        let note = "\n(The rest of this core is not included in these notes.)"
+        let room: Int = max(0, maxChars - note.count)
+        var kept = ""
+        for block in blocks {
+            let next: String = kept.isEmpty ? block : kept + " " + block
+            if next.count > room { break }
+            kept = next
+        }
+        // One section longer than the whole cap: a cut inside it beats sending nothing.
+        if kept.isEmpty { kept = String(joined.prefix(room)) }
+        return kept + note
+    }
+
+    /// One section as plain text: its title, then everything it says.
+    private static func groundingText(_ section: CoreChapterSection) -> String {
+        var out: [String] = []
+        if let t = section.title, !t.isEmpty { out.append(t + ":") }
+        switch section.content {
+        case .text(let s):
+            if !s.isEmpty { out.append(s) }
+        case .richText(let a):
+            let s = String(a.characters)
+            if !s.isEmpty { out.append(s) }
+        case .quote(let q):
+            out.append("\"\(q.text)\"" + (q.author.isEmpty ? "" : " — \(q.author)"))
+        case .assetList(let items):
+            out.append(contentsOf: items.map { "\($0.title): \($0.description)" })
+        case .actionPlan(let steps):
+            out.append(contentsOf: steps.map { "\($0.title): \($0.description)" })
+        case .bulletPoints(let bullets):
+            out.append(contentsOf: bullets.map { $0.text })
+        case .callout(let c):
+            out.append((c.title.isEmpty ? "" : "\(c.title): ") + c.text)
+        }
+        return out.joined(separator: " ")
     }
 }
 

@@ -82,6 +82,24 @@ def normalize_insider_name(raw: Optional[str]) -> str:
     return f"{first_middle_titled} {last_titled}".strip() or "Insider"
 
 
+# A name that is an entity, not a person: `normalize_insider_name` reorders "LAST FIRST", which
+# turns "Magnetar Financial LLC" into "Financial Llc Magnetar". (Not "co": a surname token.)
+_ENTITY_RE = re.compile(
+    r"\b(?:llc|l\.l\.c|lp|l\.p|llp|inc|corp|corporation|company|fund|funds|trust|partners"
+    r"|partnership|holdings|capital|management|ltd|limited|group|advisors|advisers|investments"
+    r"|associates|foundation|bank|plc|gmbh|n\.v|s\.a)\b",
+    re.I,
+)
+
+
+def _display_name(raw: Any) -> str:
+    """A person's name as 'First Middle Last'; an entity's (LLC, fund, trust…) as filed."""
+    if isinstance(raw, str) and _ENTITY_RE.search(raw):
+        text = " ".join(raw.split())
+        return text.title() if text.isupper() else text
+    return normalize_insider_name(raw)
+
+
 # ── The ONE Form 4 code table (2026-10-08) ─────────────────────────────────────────
 #
 # `classify_insider_transaction` (the Holders tab, the report, alerts) and

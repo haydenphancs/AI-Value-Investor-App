@@ -44,6 +44,26 @@ enum LessonNarrationPolicy {
         case restartCard    // unmute; narrate the current card from its start
     }
 
+    // MARK: - Timing
+
+    /// The beat between a finished card and the next one.
+    static let advanceDelayAfterClip: TimeInterval = 1.5
+    /// How long a card with nothing to say stays up.
+    static let advanceDelayForSilentCard: TimeInterval = 2.0
+    /// How long the audio session is kept after a clip FINISHES. Must outlast both delays above:
+    /// at 1.2 s the app handed the session back before the next card took it again, so the
+    /// learner's own music came in for a moment between every two cards.
+    static let sessionReleaseAfterClip: TimeInterval = 3.0
+    /// How long it is kept after the lesson is closed or a card is swiped away.
+    static let sessionReleaseAfterStop: TimeInterval = 1.2
+
+    /// Whether a finished card may ARM the auto-advance at all. `autoplayNext` is Settings →
+    /// Playback → "Autoplay Next", read when the card finishes. Asked at the arming, not at the
+    /// firing, so the pause glyph never shows for an advance that will not come.
+    static func shouldArmAutoAdvance(autoplayNext: Bool, muted: Bool) -> Bool {
+        autoplayNext && !muted
+    }
+
     static func cardStart(muted: Bool) -> CardStart {
         muted ? .silent : .narrate
     }

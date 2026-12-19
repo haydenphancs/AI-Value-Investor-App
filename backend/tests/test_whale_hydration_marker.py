@@ -344,7 +344,8 @@ def _hydration_job_body() -> str:
 def test_full_hydration_uses_the_durable_claim():
     body = _hydration_job_body()
     assert re.search(r"claimed_scheduled_job\(\s*JOB_WHALE_HYDRATION_FULL\b", body)
-    assert "run.success = True" in body
+    # An outage sweep is not a success: the claim is released so the day is retried.
+    assert "run.success = outage is None" in body
 
 
 def test_full_hydration_claim_outlasts_the_sweep():

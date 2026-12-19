@@ -1803,7 +1803,7 @@
         ]
       },
       {
-        "isHeading": true,
+        "isHeading": false,
         "sentences": [
           {
             "text": "Now, the \"Nifty Fifty\" has been replaced by the \"AI Super Cycle.\"",
@@ -2350,7 +2350,7 @@
         "isHeading": true,
         "sentences": [
           {
-            "text": "The \"Fee\" Audit (ETFDetailView)",
+            "text": "The \"Fee\" Audit",
             "start": 2104.497456342669,
             "end": 2107.2776853377263
           }

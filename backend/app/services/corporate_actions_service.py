@@ -826,6 +826,27 @@ class CorporateActionsService:
             closes=_rows_by_date(legs[1], "adjClose", "close", "price"),
         )
 
+    async def get_daily_basis_or_none(
+        self, symbol: str, from_date: str, to_date: str
+    ) -> Optional[List[Tuple[str, float, float]]]:
+        """``(date, close as it traded, close on today's share count)`` per session, oldest first;
+        ``None`` when it could not be read. Two price-series calls and no cache: the one caller
+        (`price_alert_splits`) asks rarely and keeps its own memo.
+
+        For a caller that must not depend on WHICH day a split is dated: measured 2026-12-19, the
+        traded closes OLDER than the last session before a split can be divided twice (ZYN, WFF), so
+        the derived events carry the split on two days. The newest session whose two closes differ
+        was right for all four splits measured."""
+        sym = (symbol or "").strip().upper()
+        if not sym or is_blocked_symbol(sym):
+            return []
+        legs = await self._price_legs(sym, from_date, to_date, "split")
+        if legs is None:
+            return None
+        adjusted = _rows_by_date(legs[0], "close", "adjClose", "price")
+        raw = _rows_by_date(legs[1], "adjClose", "close", "price")
+        return [(d, raw[d], adjusted[d]) for d in sorted(set(raw) & set(adjusted))]
+
     # ── Supabase tier ───────────────────────────────────────────────────────────────
     # ONLY closed windows are stored. A closed window's factors are immutable: FMP
     # restates its adjusted series after every corporate action, so `f[d]` for an old date

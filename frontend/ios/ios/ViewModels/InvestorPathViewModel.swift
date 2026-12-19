@@ -21,9 +21,11 @@ class InvestorJourneyViewModel: ObservableObject {
 
     // MARK: - Progress State
     /// Completion is owned by the shared `JourneyProgressStore` (single source of truth shared
-    /// with the Learn-tab card). This VM reads it at its explicit rebuild points; it does not
-    /// observe the store, so an open lesson story is never disturbed mid-lesson.
+    /// with the Learn-tab card). This VM reads it at its explicit rebuild points, plus when the
+    /// store changes with no story open (see `init`), so an open lesson story is never disturbed
+    /// mid-lesson.
     private var progress: JourneyProgressStore { .shared }
+    private var cancellables = Set<AnyCancellable>()
 
     // MARK: - Computed Properties
     var totalLessonsCompleted: Int {
@@ -38,29 +40,21 @@ class InvestorJourneyViewModel: ObservableObject {
         journeyData?.levels ?? []
     }
 
-    var nextLessonId: UUID? {
-        // Find the first incomplete lesson across all levels
-        for level in levels {
-            if let firstIncomplete = level.firstIncompleteLessonId {
-                return firstIncomplete
-            }
-        }
-        return nil
-    }
-
-    var nextLessonLevelId: UUID? {
-        // Find the level containing the first incomplete lesson
-        for level in levels {
-            if level.firstIncompleteLessonId != nil {
-                return level.id
-            }
-        }
-        return nil
-    }
-
     // MARK: - Initialization
     init() {
         loadData()
+        // Progress can finish syncing after this screen's last rebuild, which left a returning
+        // learner on "0 completed". `receive(on:)` because @Published emits before the new value
+        // is stored, and the rebuild reads the store. An open story is skipped: closing it rebuilds.
+        JourneyProgressStore.shared.$completedTitles
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, !self.showLessonStory else { return }
+                self.rebuildJourney()
+            }
+            .store(in: &cancellables)
     }
 
     // MARK: - Data Loading
@@ -84,11 +78,11 @@ class InvestorJourneyViewModel: ObservableObject {
         }
     }
 
+    /// Pull to refresh. `forceRefresh`, not `prefetch`, which does nothing once a load succeeded.
+    /// No `isLoading`: it draws a full-screen overlay on top of the system's refresh spinner.
     func refresh() async {
-        isLoading = true
-        await JourneyContentStore.shared.prefetch()
+        await JourneyContentStore.shared.forceRefresh()
         rebuildJourney()
-        isLoading = false
     }
 
     // MARK: - Actions
@@ -335,41 +329,11 @@ class InvestorJourneyViewModel: ObservableObject {
     /// Single source of truth for the screen: the static lesson catalog overlaid with real
     /// per-lesson durations (computed from content) and completion status (from persistence).
     /// Exactly one not-yet-completed lesson is flagged `.upNext` — the global next lesson.
-    /// The lesson catalog to render: the SERVER's when it has one, the bundled set otherwise.
-    ///
-    /// The journey's structure used to come exclusively from the hardcoded
-    /// `InvestorJourneyData.sampleData`, while `JourneyContentStore` only ever contributed card
-    /// bodies keyed by title. So a lesson seeded to Supabase — through the documented
-    /// author → generate → align → seed pipeline — was fetched, decoded, and cached, and then
-    /// never appeared: no level owned it. Journey content could not ship without an app update,
-    /// which is exactly the property `.claude/rules/learn-content.md` says must hold (and which
-    /// Money Moves already has).
-    ///
-    /// Bundled remains the offline fallback, same as Money Moves: an empty remote catalog (first
-    /// launch, offline, a failed fetch) renders the shipped journey unchanged.
-    private func catalogLevels() -> [LevelProgress] {
-        let remote = JourneyContentStore.shared.remoteCatalog
-        guard !remote.isEmpty else { return InvestorJourneyData.sampleData.levels }
-
-        // Preserve the declared level order rather than whatever the server happened to send.
-        return JourneyLevel.allCases.compactMap { level in
-            let lessons = remote.filter { $0.level == level }.map { entry in
-                Lesson(
-                    title: entry.title,
-                    description: entry.description,
-                    durationMinutes: entry.durationMinutes,
-                    status: .notStarted,   // real status is assigned by the caller
-                    category: entry.category
-                )
-            }
-            return lessons.isEmpty ? nil : LevelProgress(level: level, lessons: lessons)
-        }
-    }
-
+    /// The catalog itself, server or bundled, is `JourneyContentStore.catalogLevels()`.
     private func buildJourneyData() -> InvestorJourneyData {
         var assignedUpNext = false
         let completedSet = progress.completedTitles
-        let builtLevels: [LevelProgress] = catalogLevels().map { base in
+        let builtLevels: [LevelProgress] = JourneyContentStore.shared.catalogLevels().map { base in
             let lessons: [Lesson] = base.lessons.map { lesson in
                 let status: LessonStatus
                 if completedSet.contains(lesson.title) {

@@ -239,7 +239,7 @@ async def _sb_exec(_query, *a, **k):
     return _Resp([])
 
 
-def _live(monkeypatch, listed, extracts=None):
+def _live(monkeypatch, listed, extracts=None, cik="0001374170", tables=None):
     """Drive the live profile path. Returns (fmp, actions, snapshot, sync kwargs+args)."""
     synced: Dict[str, Any] = {}
 
@@ -253,30 +253,34 @@ def _live(monkeypatch, listed, extracts=None):
 
     monkeypatch.setattr(WhaleService, "_enrich_from_profiles", _enrich)
     monkeypatch.setattr(WhaleService, "_sync_to_whale_tables", _sync)
-    monkeypatch.setattr(wsvc, "get_supabase", lambda: _MemSB())
-    monkeypatch.setattr(wsvc, "sb_exec", _sb_exec)
+    monkeypatch.setattr(wsvc, "get_supabase", lambda: _MemSB(tables))
+
+    async def _exec(query):
+        return query.execute() if query.verb == "select" else _Resp([])
+    monkeypatch.setattr(wsvc, "sb_exec", _exec if tables else _sb_exec)
     wsvc._filing_dates_cache.clear()
     svc = WhaleService.__new__(WhaleService)
     svc.fmp = _FMP(listed, extracts)
     svc.corporate_actions = _Actions()
     try:
-        snap = asyncio.run(svc._process_13f_path("w1", "0001374170"))
+        snap = asyncio.run(svc._process_13f_path("w1", cik))
     finally:
         wsvc._filing_dates_cache.clear()
     return svc.fmp, svc.corporate_actions, snap, synced
 
 
-def _nightly(monkeypatch, listed, extracts=None):
+def _nightly(monkeypatch, listed, extracts=None, cik="0001374170", tables=None):
     """Drive the hydrator's `_process_13f`. Returns (fmp, actions, raw result)."""
     monkeypatch.setattr(hw, "FMP_SEMAPHORE", asyncio.Semaphore(5))
     h = hw.WhaleHydrator.__new__(hw.WhaleHydrator)
     h.fmp = _FMP(listed, extracts)
     h.corporate_actions = _Actions()
-    out = asyncio.run(h._process_13f("w1", "0001374170"))
+    h.sb = _MemSB(tables)
+    out = asyncio.run(h._process_13f("w1", cik))
     return h.fmp, h.corporate_actions, out
 
 
-def _hydrate(monkeypatch, listed, extracts=None):
+def _hydrate(monkeypatch, listed, extracts=None, tables=None):
     """Drive the hydrator's `_hydrate_one` end to end; returns the snapshot `_persist` got."""
     from app.services._whale_common import AnnualReturn, RETURN_OK, SOURCE_STOCK
 
@@ -284,7 +288,7 @@ def _hydrate(monkeypatch, listed, extracts=None):
     h = hw.WhaleHydrator.__new__(hw.WhaleHydrator)
     h.fmp = _FMP(listed, extracts)
     h.corporate_actions = _Actions()
-    h.sb = _MemSB()
+    h.sb = _MemSB(tables)
     h.force, h.dry_run = False, False
     h._profile_cache, h._sector_profile_calls = {}, 0
     h.stats = {"processed": 0, "skipped": 0, "failed": 0, "errors": 0, "no_data": 0,
@@ -299,17 +303,16 @@ def _hydrate(monkeypatch, listed, extracts=None):
 
     async def _persist(self, whale_id, snapshot, annual_return, risk_profile=None,
                        associated_ticker=None, *, prune_stale_trades=False, **_):
-        persisted.update(snapshot=snapshot, prune_stale_trades=prune_stale_trades)
+        persisted.update(snapshot=snapshot, risk_profile=risk_profile, prune_stale_trades=prune_stale_trades, **_)
 
     async def _ai(self, *a, **k):
-        persisted["ai_called"] = True
-        return {"action": "Accumulating", "primaryFocus": "x", "secondaryAction": "y",
-                "secondaryFocus": "z"}, "model text"
+        persisted.update(ai_called=True, ai_kwargs=k)
+        return "model text"
 
     monkeypatch.setattr(hw.WhaleHydrator, "_enrich_logos", _logos)
     monkeypatch.setattr(hw.WhaleHydrator, "_compute_ytd_return", _ytd)
     monkeypatch.setattr(hw.WhaleHydrator, "_persist", _persist)
-    monkeypatch.setattr(hw.WhaleHydrator, "_generate_ai_summaries", _ai)
+    monkeypatch.setattr(hw.WhaleHydrator, "_generate_ai_sentiment", _ai)
     whale = {"id": "w1", "name": "Norges Bank", "data_source": "13f", "cik": "0001374170"}
     asyncio.run(h._hydrate_one(whale))
     return h, persisted
@@ -615,7 +618,7 @@ def test_a_live_clear_failure_is_logged_not_raised(monkeypatch, caplog):
     assert any("stale 13F trade group clear failed" in r.getMessage() for r in caplog.records)
 
 
-def _hydrator_persist(monkeypatch, sb, *, prune, groups=()):
+def _hydrator_persist(monkeypatch, sb, *, prune, groups=(), **extra):
     from types import SimpleNamespace
     from app.services._whale_common import AnnualReturn, RETURN_OK, SOURCE_STOCK
     from app.utils import supabase_errors as se
@@ -629,6 +632,7 @@ def _hydrator_persist(monkeypatch, sb, *, prune, groups=()):
         "whale_id": "w1", "filing_period": "2026-Q2", "filing_date": "2026-06-30",
         "total_value": 1.0, "behavior_summary": {}, "sentiment_text": "", "raw_hash": "h",
         "holdings_data": [], "sector_data": [], "trade_group": None, "trade_groups": list(groups),
+        **extra,
     }
     ret = AnnualReturn(value=1.0, window_years=1, source=SOURCE_STOCK, status=RETURN_OK)
     asyncio.run(h._persist("w1", snapshot, ret, prune_stale_trades=prune))
@@ -639,7 +643,7 @@ def test_the_hydrator_clears_a_13f_quarter_with_no_group(monkeypatch):
     sb = _hydrator_persist(monkeypatch, _MemSB(_stored_state()), prune=True)
     assert {g["id"] for g in sb.tables["whale_trade_groups"]} == {"g0", "g2"}
     assert {t["id"] for t in sb.tables["whale_trades"]} == {"t3", "t4"}
-    assert ("whale_filing_snapshots", "update") not in sb.ops      # nothing failed: hash kept
+    assert ("whale_filing_snapshots", "update") in sb.ops      # nothing failed: hash stamped
 
 
 def test_the_hydrator_never_clears_for_congress(monkeypatch):
@@ -660,8 +664,178 @@ def test_the_hydrator_does_not_clear_a_quarter_that_wrote_a_group(monkeypatch):
     assert calls == []
 
 
-def test_a_failed_hydrator_clear_resets_the_hash_so_the_next_run_retries(monkeypatch):
+def test_a_failed_hydrator_clear_withholds_the_hash_so_the_next_run_retries(monkeypatch):
     sb = _MemSB(_stored_state())
     sb.fail_on.add(("whale_trades", "delete"))
     sb = _hydrator_persist(monkeypatch, sb, prune=True)
-    assert ("whale_filing_snapshots", "update") in sb.ops          # 5b: raw_hash → NULL
+    assert ("whale_filing_snapshots", "update") not in sb.ops      # 5b: never stamped
+
+
+def test_a_failed_snapshot_write_never_marks_the_old_row_as_final(monkeypatch):
+    """The hash is stamped after every table landed. With the snapshot itself not written, the
+    stamp made the OLD degraded row the final answer for the quarter."""
+    *_, good = _live(monkeypatch, ADJACENT_LIST)
+    assert good["raw_hash"]
+
+    async def _exec(query, *a, **k):
+        if getattr(query, "verb", "") == "upsert" and query.table == "whale_filing_snapshots":
+            raise RuntimeError("520")
+        return _Resp([])
+    monkeypatch.setitem(globals(), "_sb_exec", _exec)
+    *_, synced = _live(monkeypatch, ADJACENT_LIST)
+    assert synced["raw_hash"] is None
+
+
+async def _no_answer(self, t, from_date=None, to_date=None):
+    return None
+
+
+#: Never a June quarter "months ago" by the real clock: these two set the window themselves.
+@pytest.mark.parametrize("days, stored, final", [
+    (-1, [{"raw_hash": None}], True),
+    (-1, [{"raw_hash": "v5"}], False),      # the first failure (a version bump re-derives them all)
+    (-1, [], False),                         # a fund added late
+    (10 ** 6, [{"raw_hash": None}], False)])  # still inside the window
+def test_a_lookup_that_never_answers_stops_holding_the_filing_open(monkeypatch, days, stored, final):
+    """A stock FMP has no prices for failed every night: no hash, a rebuild every night, and its
+    stored trade (right or wrong) kept for good. One bad night is not that."""
+    from app.services import thirteen_f_splits as tfs
+    monkeypatch.setattr(tfs, "SPLIT_RETRY_DAYS", days)
+    monkeypatch.setattr(_Actions, "get_split_rows", _no_answer)
+    rows = {"whale_filing_snapshots": [
+        {"id": "s", "whale_id": "w1", "filing_period": "2026-Q2", **r} for r in stored]}
+    extracts = {Q2_26: [_row("AAPL", 200_000_000, 10_000_000), _row("MSFT", 9_000_000, 90_000)],
+                Q1_26: [_row("AAPL", 200_000_000, 1_000_000)]}
+    *_, night = _nightly(monkeypatch, ADJACENT_LIST, extracts, tables=rows)
+    # The change it could not check is withheld either way; only the waiting ends.
+    assert night["withheld"] == ["AAPL"] and _trades(night["trade_group"]) == [("MSFT", "BOUGHT", "New")]
+    assert bool(night["raw_hash"]) is final and night["unchecked_tickers"] == ([] if final else ["AAPL"])
+    assert night["keep_stored_group"] is not final
+    if stored and stored[0]["raw_hash"]:
+        return                                # the live path serves a finished row and builds nothing
+    *_, live = _live(monkeypatch, ADJACENT_LIST, extracts, tables=rows)
+    assert live["raw_hash"] == night["raw_hash"]
+    assert live["unchecked_tickers"] == (set() if final else {"AAPL"})
+
+
+def test_an_unreadable_store_keeps_the_filing_open(monkeypatch):
+    from app.services import thirteen_f_splits as tfs
+    monkeypatch.setattr(tfs, "SPLIT_RETRY_DAYS", -1)
+    h = hw.WhaleHydrator.__new__(hw.WhaleHydrator)
+    h.sb = _MemSB({"whale_filing_snapshots": [
+        {"id": "s", "whale_id": "w1", "filing_period": "2026-Q2", "raw_hash": None}]})
+    assert asyncio.run(h._left_open_before("w1", "2026-Q2")) is True
+    assert asyncio.run(h._left_open_before("w1", "2026-Q1")) is False
+    h.sb.fail_on.add(("whale_filing_snapshots", "select"))
+    assert asyncio.run(h._left_open_before("w1", "2026-Q2")) is False
+
+
+def test_a_quarter_whose_every_change_was_withheld_is_not_called_stable(monkeypatch):
+    """No trade group because a split could not be looked up is "not known": both writers said
+    "stable positioning with no significant changes"."""
+    async def _down(self, t, from_date=None, to_date=None):
+        return None
+    monkeypatch.setattr(_Actions, "get_split_rows", _down)
+    extracts = {Q2_26: [_row("AAPL", 200_000_000, 10_000_000)],
+                Q1_26: [_row("AAPL", 200_000_000, 1_000_000)]}
+    *_, live = _live(monkeypatch, ADJACENT_LIST, extracts)
+    assert live["trade_groups"] == [] and live["raw_hash"] is None
+    *_, night = _nightly(monkeypatch, ADJACENT_LIST, extracts)
+    assert night["trade_group"] is None and night["withheld"] == ["AAPL"]
+    # What is stored for it stays until a lookup answers: cleared, it came back as news.
+    assert live["clear_13f_group_date"] is None and live["unchecked_tickers"] == {"AAPL"}
+    assert night["keep_stored_group"] is True and night["unchecked_tickers"] == ["AAPL"]
+    _h, stored = _hydrate(monkeypatch, ADJACENT_LIST, extracts)
+    assert stored["ai_kwargs"]["unconfirmed"] is True
+    for behavior in (live["behavior"], stored["snapshot"]["behavior_summary"]):
+        assert (behavior["action"], behavior["primaryFocus"]) == (
+            "Holding", "its disclosed positions")
+    assert "could not be confirmed" in live["sentiment"] and "stable" not in live["sentiment"]
+
+
+def test_the_hydrator_keeps_the_group_of_a_night_whose_lookups_failed(monkeypatch):
+    sb = _hydrator_persist(
+        monkeypatch, _MemSB(_stored_state()), prune=True, keep_stored_group=True, raw_hash=None)
+    assert len(sb.tables["whale_trade_groups"]) == 3 and len(sb.tables["whale_trades"]) == 5
+
+
+@pytest.mark.parametrize("stored_date, suppressed", [("2026-06-30", True), ("2026-03-31", False)])
+def test_a_group_kept_through_a_bad_night_is_not_announced_again(monkeypatch, stored_date, suppressed):
+    """The bad night's snapshot has no trade group; the table still has the announced one."""
+    _h, out = _hydrate(monkeypatch, ADJACENT_LIST, tables={
+        "whale_filing_snapshots": [{"id": "s", "whale_id": "w1", "filing_period": "2026-Q2",
+                                    "raw_hash": None, "trade_group": None}],
+        "whale_trade_groups": [{"id": "g", "whale_id": "w1", "date": stored_date}]})
+    assert out["snapshot"]["trade_group"] and out["suppress_alert"] is suppressed
+
+
+_BUSY = [{"date": "2026-06-30", "turnoverAlternateBuy": 60, "turnoverAlternateSell": 55}]
+
+
+@pytest.mark.parametrize("days, finished", [(10 ** 6, False), (-1, True)])
+def test_a_quarter_whose_badge_could_not_be_read_is_asked_again(monkeypatch, days, finished):
+    """Stamped as finished, it kept the old badge until the fund's next filing."""
+    from app.services import thirteen_f_splits as tfs
+    monkeypatch.setattr(tfs, "SPLIT_RETRY_DAYS", days)
+    _h, out = _hydrate(monkeypatch, ADJACENT_LIST)                  # FMP's rows come back empty
+    assert out["snapshot"]["risk_unread"] is True
+    assert bool(out["snapshot"]["raw_hash"]) is finished
+
+
+@pytest.mark.parametrize("listed, perf, label, unread", [
+    (ADJACENT_LIST, _BUSY, "very_aggressive", False),
+    (ADJACENT_LIST, [], None, True),              # FMP did not answer: the stored badge stays
+    (GAP_LIST, _BUSY, None, False),               # a quarter not compared has no label
+    (GAP_LIST, [], None, False),
+])
+def test_hydrate_one_reads_the_risk_badge_from_the_performance_rows(
+        monkeypatch, listed, perf, label, unread):
+    async def _rows(self, cik):
+        return copy.deepcopy(perf)
+    monkeypatch.setattr(_FMP, "get_institutional_performance", _rows)
+    _h, out = _hydrate(monkeypatch, listed)
+    assert out["risk_profile"] == label and out["snapshot"]["risk_unread"] is unread
+
+
+def test_neither_writer_compares_pershings_hand_over_quarter(monkeypatch):
+    """2026-Q2 is the new filer's first full book; its 2026-Q1 held Howard Hughes alone, so the
+    diff reads the whole portfolio as new positions."""
+    extracts = {Q2_26: EXTRACTS[Q2_26], Q1_26: [_row("HHH", 630_000_000, 9_000_000)]}
+    *_, synced = _live(monkeypatch, ADJACENT_LIST, extracts, cik="0002026053")
+    *_, night = _nightly(monkeypatch, ADJACENT_LIST, extracts, cik="0002026053")
+    assert synced["trade_groups"] == [] and night["trade_group"] is None and night["uncompared"]
+    *_, other = _nightly(monkeypatch, ADJACENT_LIST, extracts)           # any other filer is compared
+    assert "New" in {t["trade_type"] for t in other["trade_group"]["trades"]}
+
+
+def _no_symbol(rows):
+    return [{**r, "symbol": None} for r in rows]
+
+
+def _no_figures(rows):
+    return [{**r, "shares": None, "sharesNumber": None, "value": float("nan")} for r in rows]
+
+
+@pytest.mark.parametrize("quarter", [Q2_26, Q1_26])
+@pytest.mark.parametrize("damage", [_no_symbol, _no_figures, lambda rows: [None] * len(rows)])
+def test_an_unreadable_extract_is_never_an_empty_book(monkeypatch, quarter, damage):
+    """Read as zero positions, the current one sold the whole book and the previous one made
+    all of it "New"; both were stamped as the final answer."""
+    extracts = {**EXTRACTS, quarter: damage(EXTRACTS[quarter])}
+    with pytest.raises(RuntimeError, match="unreadable"):
+        _live(monkeypatch, ADJACENT_LIST, extracts)
+    assert _nightly(monkeypatch, ADJACENT_LIST, extracts)[-1] is None
+
+
+def test_an_unreadable_dates_row_never_clears_a_group(monkeypatch):
+    """It may be the very quarter before: the gap is not a fact yet."""
+    rows = _dates(Q2_26, Q4_25) + [{"date": None, "year": None, "quarter": None}]
+    monkeypatch.setitem(globals(), "_dates", lambda *a: rows)
+    *_, live = _live(monkeypatch, GAP_LIST)
+    assert live["clear_13f_group_date"] is None and live["raw_hash"] is None
+    *_, night = _nightly(monkeypatch, GAP_LIST)
+    assert night["keep_stored_group"] is True and night["raw_hash"] is None
+    # A row for a quarter that has not ended says nothing about the one before.
+    rows[-1] = {"date": "2099-03-31", "year": 2099, "quarter": 1}
+    *_, live = _live(monkeypatch, GAP_LIST)
+    assert live["clear_13f_group_date"] == "2026-06-30" and live["raw_hash"]

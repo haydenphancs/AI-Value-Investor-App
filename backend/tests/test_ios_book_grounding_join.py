@@ -127,12 +127,14 @@ def test_the_scan_is_not_vacuous():
 #
 # `LibraryBook.studyGuideContext` has a degradation ladder, so an oversized digest can
 # never 422 — but a ladder that fires is a ladder that silently drops content the reader
-# asked for. Measured from the real Swift catalogue: the worst overview is ~2.9k and the
-# worst passage ~3.4k against a 4,000 budget. These pin that headroom, so a book authored
-# with far more cores fails HERE rather than quietly losing half its outline in the reader.
+# asked for. Measured from the real Swift catalogue: the worst overview is ~2.9k against a
+# 4,000 budget and the worst passage ~6.8k against 7,400. These pin that headroom, so a book
+# authored with far more cores fails HERE rather than quietly losing half its outline in the
+# reader.
 
-_CLIENT_BUDGET = 4000          # studyGuideContext's default maxChars
-_PASSAGE_CAP = 2600            # CoreChapterContent.plainTextForGrounding default
+_CLIENT_BUDGET = 4000          # studyGuideContext's default maxChars (the overview)
+_PASSAGE_CAP = 6200            # CoreChapterContent.plainTextForGrounding default
+_PASSAGE_BUDGET = 7400         # CoreChapterContent.groundingContextBudget (the in-reader chat)
 _HEADER_TRAILER_ALLOWANCE = 400
 _HIGHLIGHTS_ALLOWANCE = 500    # 4 key highlights, only in .overview
 
@@ -194,9 +196,100 @@ def test_the_passage_digest_fits_without_degrading(order: int):
         + _PASSAGE_CAP
         + _HEADER_TRAILER_ALLOWANCE
     )
-    assert size <= _CLIENT_BUDGET, (
-        f"book {order}'s passage digest is ~{size} chars against a {_CLIENT_BUDGET} budget"
+    assert size <= _PASSAGE_BUDGET, (
+        f"book {order}'s passage digest is ~{size} chars against a {_PASSAGE_BUDGET} budget"
     )
+
+
+_CORE_DECL = re.compile(r"cores\[(\d+)\]\s*=\s*CoreChapterContent\(")
+_STRING = re.compile(r'"((?:[^"\\]|\\.)*)"')
+
+
+def _swift_string(raw: str) -> str:
+    raw = re.sub(r"\\u\{([0-9A-Fa-f]+)\}", lambda m: chr(int(m.group(1), 16)), raw)
+    return re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t"}.get(m.group(1), m.group(1)), raw)
+
+
+def _authored_core_sizes() -> list[tuple[str, int, int]]:
+    """(chapter title, upper bound on the core's grounding text, offset of its action plan).
+
+    Every string literal of the sections plus the separators the renderer adds, which can only
+    OVERSTATE what `plainTextForGrounding` joins. The offset is -1 with no action plan.
+    """
+    src = _src(_BOOKS_CONTENT)   # not comment-stripped: prose holds "//" only inside literals
+    starts = [m.start() for m in _CORE_DECL.finditer(src)]
+    out = []
+    for at, end in zip(starts, starts[1:] + [len(src)]):
+        block = src[at:end]
+        title = re.search(r'chapterTitle:\s*"((?:[^"\\]|\\.)*)"', block).group(1)
+        sections = block[block.index("sections:"):block.index("audioDurationSeconds:")]
+        plan = sections.find(".actionPlan([")
+        size, plan_at = 0, -1
+        for m in _STRING.finditer(sections):
+            if plan != -1 and plan_at == -1 and m.start() > plan:
+                plan_at = size
+            size += len(_swift_string(m.group(1))) + 4
+        out.append((title, size, plan_at))
+    return out
+
+
+def test_no_authored_core_is_cut():
+    """The reader's chat is grounded on the core ON SCREEN. At 2,600 characters most cores lost
+    their closing Action Plan, and the model told the reader it was not there."""
+    sizes = _authored_core_sizes()
+    assert len(sizes) >= 90, "the core scan has drifted"
+    # Anti-vacuity: the old cap really did cut these, plans included.
+    assert sum(size > 2600 for _, size, _ in sizes) >= 50
+    assert sum(plan > 2600 for _, _, plan in sizes) >= 20
+    too_long = [(title, size) for title, size, _ in sizes if size > _PASSAGE_CAP]
+    assert not too_long, f"cores longer than the {_PASSAGE_CAP}-char passage cap: {too_long}"
+
+
+def test_the_passage_budget_is_inside_both_server_limits():
+    """Past the request model's hard maximum the answer is a 422 iOS cannot map; past the
+    sanitizer's cap the server cuts the text AGAIN, starting with the trailer."""
+    from app.config import settings
+    from app.schemas.chat import SendChatMessageRequest
+    from app.services.chat_security import sanitize_context
+
+    assert _PASSAGE_BUDGET < settings.CHAT_MESSAGE_HARD_MAX
+    assert _PASSAGE_BUDGET < settings.CHAT_CONTEXT_MAX_CHARS
+    # Worst case for the sanitizer: NFKC turns every "…" into three characters.
+    text = "a" * (_PASSAGE_BUDGET - 60) + "…" * 40 + " the trailer"
+    req = SendChatMessageRequest(message="How do I do step 2?", context=text, context_type="BOOK")
+    assert sanitize_context(req.context).endswith("the trailer")
+
+
+def _swift_block(src: str, header: str) -> str:
+    at = src.index(header)
+    depth = 0
+    for i in range(src.index("{", at), len(src)):
+        depth += {"{": 1, "}": -1}.get(src[i], 0)
+        if depth == 0:
+            return src[src.index("{", at): i + 1]
+    raise AssertionError(f"unbalanced braces after {header!r}")
+
+
+def test_a_core_past_the_cap_ends_on_a_section_and_says_so():
+    """A silent mid-sentence cut reads as the end of the core, which is how the plan came to
+    be 'not there'."""
+    detail = _strip_comments(_src(_IOS / "Models/BookCoreDetailModels.swift"))
+    body = _swift_block(detail, "func plainTextForGrounding(")
+    assert "guard joined.count > maxChars else { return joined }" in body
+    assert re.search(r"if next\.count > room \{ break \}", body), "no longer cuts between sections"
+    assert "maxChars - note.count" in body, "the note must fit INSIDE the cap"
+    assert "return kept + note" in body
+    assert "not included" in body
+
+
+def test_the_reader_context_uses_the_passage_budget():
+    """`studyGuideContext` must give a `.passage` chat its own budget: under the overview's
+    4,000 a full core falls through the whole ladder to a blind `prefix`, which drops the
+    outline and the trailer ("do not quote the book")."""
+    body = _swift_block(_strip_comments(_src(_LEARN_MODELS)), "func studyGuideContext(")
+    assert "CoreChapterContent.groundingContextBudget" in body
+    assert re.search(r"if rendered\.count <= budget\b", body)
+    assert re.search(r"floor\.prefix\(budget\)", body)
 
 
 def test_the_budget_constants_match_the_swift_source():
@@ -207,3 +300,5 @@ def test_the_budget_constants_match_the_swift_source():
     detail = _strip_comments(_src(_IOS / "Models/BookCoreDetailModels.swift"))
     d = re.search(r"func plainTextForGrounding\(maxChars:\s*Int\s*=\s*(\d+)\)", detail)
     assert d and int(d.group(1)) == _PASSAGE_CAP
+    b = re.search(r"static let groundingContextBudget:\s*Int\s*=\s*(\d+)", detail)
+    assert b and int(b.group(1)) == _PASSAGE_BUDGET

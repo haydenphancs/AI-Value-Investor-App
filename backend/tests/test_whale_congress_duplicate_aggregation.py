@@ -271,8 +271,10 @@ def test_both_writers_share_one_identity_function():
     import scripts.hydrate_whales as hw
     from app.services import _whale_common as wc
 
-    assert hw.dedupe_congress_trades is wc.dedupe_congress_trades
-    assert ws.dedupe_congress_trades is wc.dedupe_congress_trades
+    from app.services import _whale_congress as cg
+    assert cg.dedupe_congress_trades is wc.dedupe_congress_trades
+    assert hw.build_congress_book is cg.build_congress_book
+    assert ws.build_congress_book is cg.build_congress_book
     assert hw.congressional_raw_hash is wc.congressional_raw_hash
     assert ws.congressional_raw_hash is wc.congressional_raw_hash
 
@@ -283,8 +285,16 @@ def test_both_writers_share_one_trade_summary():
     import scripts.hydrate_whales as hw
     from app.services import _whale_common as wc
 
-    assert hw._generate_trade_summary is wc.generate_trade_summary
-    assert ws.generate_trade_summary is wc.generate_trade_summary
+    from app.services import _whale_13f_diff as diff, _whale_congress as congress
+
+    # The writers hold no summary of their own: each kind of filing has ONE derivation, both
+    # writers use it, and both derivations write the same sentence.
+    assert diff.generate_trade_summary is wc.generate_trade_summary
+    assert congress.generate_trade_summary is wc.generate_trade_summary
+    for writer in (hw, ws):
+        assert writer.diff_13f_quarters is diff.diff_13f_quarters
+        assert writer.build_congress_book is congress.build_congress_book
+        assert not hasattr(writer, "generate_trade_summary")
 
 
 def test_hydration_path_can_emit_all_four_trade_types():
@@ -294,11 +304,12 @@ def test_hydration_path_can_emit_all_four_trade_types():
         _t("AAPL", "Purchase", txn="2026-01-01"),
         _t("AAPL", "Purchase", txn="2026-02-01"),
         _t("MSFT", "Purchase", txn="2026-01-05"),
-        _t("MSFT", "Sale", txn="2026-03-01"),
+        _t("MSFT", "Sale (Full)", txn="2026-03-01"),
+        _t("AAPL", "Sale (Partial)", txn="2026-03-02"),
     ]
     _, groups = _h()._aggregate_congressional(rows, "2026-08-21")
     kinds = {tr["trade_type"] for g in groups for tr in g["trades"]}
-    assert {"New", "Increased", "Closed"} <= kinds, f"only got {kinds}"
+    assert {"New", "Increased", "Closed", "Decreased"} == kinds, f"only got {kinds}"
 
 
 # ─────────────────────────────────────────────────────────────────────────────

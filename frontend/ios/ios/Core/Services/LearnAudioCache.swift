@@ -53,7 +53,9 @@ final class LearnAudioCache {
 
     private let directory: URL
     /// Object paths with a download in flight, so a burst of play/warm calls fetches once.
-    private var inFlight: Set<String> = []
+    private var inFlight: [String: (id: UUID, task: URLSessionDownloadTask)] = [:]
+    /// Bumped by `purgeAll()`. A download started before a purge must not land after it.
+    private var purgeGeneration = 0
     /// Object paths already revalidated this session — one HEAD per asset per run, so scrubbing
     /// and replaying don't spam the origin.
     private var revalidated: Set<String> = []
@@ -156,10 +158,13 @@ final class LearnAudioCache {
     /// more than it saves.
     func warm(_ remote: URL) {
         guard let key = Self.objectPath(for: remote) else { return }
-        guard !inFlight.contains(key) else { return }
+        guard inFlight[key] == nil else { return }
         let file = fileURL(for: key)
         guard !FileManager.default.fileExists(atPath: file.path) else { return }
-        inFlight.insert(key)
+        // Both captured by the completion: a purge (Clear Cache, sign-out) must also cover a file
+        // that is still on its way, and a newer warm of the same clip must not be mistaken for it.
+        let id = UUID()
+        let generation = purgeGeneration
 
         let task = URLSession.shared.downloadTask(with: remote) { [weak self] tmp, response, error in
             // MUST move the temp file here, synchronously — URLSession deletes it the moment
@@ -167,10 +172,18 @@ final class LearnAudioCache {
             let stored = Self.persist(tmp: tmp, response: response, error: error, to: file, key: key)
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.inFlight.remove(key)
-                if stored { self.trimToBudget() }
+                let superseded = self.inFlight[key].map { $0.id != id } ?? false
+                if !superseded { self.inFlight[key] = nil }
+                guard stored else { return }
+                guard generation == self.purgeGeneration else {
+                    // Already finished when the purge cancelled it, so it landed afterwards.
+                    if !superseded { try? FileManager.default.removeItem(at: file) }
+                    return
+                }
+                self.trimToBudget()
             }
         }
+        inFlight[key] = (id: id, task: task)
         task.resume()
     }
 
@@ -181,6 +194,8 @@ final class LearnAudioCache {
         tmp: URL?, response: URLResponse?, error: Error?, to file: URL, key: String
     ) -> Bool {
         if let error {
+            // `purgeAll()` cancels what is in flight. Expected, not a failing warm.
+            if (error as? URLError)?.code == .cancelled { return false }
             // Non-fatal by design — playback already streamed fine. Logged so a persistently
             // failing warm is visible rather than silently costing full egress forever.
             print("⚠️ [LearnAudioCache] warm failed for \(key): \(type(of: error)): \(error.localizedDescription)")
@@ -225,8 +240,11 @@ final class LearnAudioCache {
     /// with a freshly-minted URL. That retry goes back through `cachedFile(for:)` — so without
     /// this, a corrupt or truncated local file would be handed straight back to the player on
     /// every attempt and that asset would be permanently unplayable, with re-signing unable to
-    /// help. Invalidating first makes the retry a real retry. A no-op when nothing is cached,
-    /// which is the common case (the asset was streaming and the signature really had expired).
+    /// help. Invalidating first makes the retry a real retry.
+    ///
+    /// Call it ONLY when the item that failed was playing the local file. Calling it for a failed
+    /// STREAM is not a no-op once the warm has landed: it deleted the complete copy that had just
+    /// been downloaded, right when the connection dropped.
     func invalidate(_ remote: URL) {
         guard let key = Self.objectPath(for: remote) else { return }
         // Let a re-downloaded mirror be revalidated again later in this same session.
@@ -273,8 +291,15 @@ final class LearnAudioCache {
         }
     }
 
-    /// Drop every cached clip. Used by Settings → Clear Cache.
+    /// Drop every cached clip, including the ones still downloading. Used by Settings → Clear
+    /// Cache and when a session ends: a paid book finishing its download a moment later must not
+    /// reappear on disk for the next account, or undo the clear.
     func purgeAll() {
+        // BEFORE the directory listing, whose failure returns early.
+        purgeGeneration &+= 1
+        for entry in inFlight.values { entry.task.cancel() }
+        inFlight.removeAll()
+        revalidated.removeAll()
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles

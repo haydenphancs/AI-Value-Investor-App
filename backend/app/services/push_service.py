@@ -77,6 +77,9 @@ class PushOutcome(NamedTuple):
     attempted: int
     accepted: int
     failures: Tuple[str, ...] = ()
+    #: Nothing reached any device, none of it ambiguous, and at least one device failed for a
+    #: passing reason (429 / 500 / 503 / never connected): another try cannot buzz twice.
+    retryable: bool = False
 
     @property
     def partial(self) -> bool:
@@ -89,6 +92,17 @@ class PushOutcome(NamedTuple):
 
 # APNs allows a provider token up to 60 min old; refresh a little early.
 _TOKEN_TTL_SECONDS = 50 * 60
+
+# Alert sends. A short connect bound: devices and recipients go in series, so an unreachable
+# APNs stalls every later one in the fan-out.
+_ALERT_TIMEOUT = httpx.Timeout(10.0, connect=3.0)
+#: One more try per device, and only when APNs definitely did not take the push. A read timeout
+#: or a dropped connection is ambiguous, and a second buzz cannot be taken back.
+_ALERT_ATTEMPTS = 2
+_ALERT_RETRY_SECONDS = 0.5
+_ALERT_RETRY_AFTER_MAX_SECONDS = 3.0
+_NOT_TAKEN_STATUS = frozenset({429, 500, 503})
+_NOT_TAKEN_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 _HOSTS = {
     "production": "https://api.push.apple.com",
@@ -106,6 +120,17 @@ BANNER_BODY_LIMIT = 180
 # generation from putting a novel in an inbox row. Generous on purpose — the whole point is
 # that the detail screen can show the reason in full.
 LEDGER_BODY_LIMIT = 1000
+
+
+def _retry_delay(resp: Any = None) -> float:
+    """Pure: APNs' `Retry-After` in seconds, capped, else the default pause."""
+    try:
+        asked = float((getattr(resp, "headers", None) or {}).get("retry-after"))
+    except (TypeError, ValueError):
+        return _ALERT_RETRY_SECONDS
+    if not asked >= 0:  # negative or NaN
+        return _ALERT_RETRY_SECONDS
+    return min(asked, _ALERT_RETRY_AFTER_MAX_SECONDS)
 
 
 def truncate_for_banner(text: str, limit: int = BANNER_BODY_LIMIT) -> str:
@@ -531,6 +556,8 @@ class PushService:
         attempted = 0
         # Per-device outcomes, kept so a PARTIAL delivery reaches the ledger. See PushOutcome.
         failures: List[str] = []
+        not_taken = 0       # devices whose last try definitely never reached APNs' acceptance
+        ambiguous = False   # a try APNs may have accepted
 
         def _label(device: dict) -> str:
             """Identify a device in an error string WITHOUT logging its token.
@@ -542,27 +569,44 @@ class PushService:
             return f"{env} …{str(device.get('token') or '')[-6:]}"
 
         try:
-            async with httpx.AsyncClient(http2=True, timeout=httpx.Timeout(10.0)) as client:
+            async with httpx.AsyncClient(http2=True, timeout=_ALERT_TIMEOUT) as client:
                 for device in devices:
                     token = device["token"]
                     attempted += 1
                     host = host_for_environment(device.get("environment"), settings.APNS_ENV)
                     try:
-                        resp = await client.post(
-                            f"{host}/3/device/{token}",
-                            headers=headers,
-                            json=payload,
-                        )
+                        for attempt in range(1, _ALERT_ATTEMPTS + 1):
+                            try:
+                                resp = await client.post(
+                                    f"{host}/3/device/{token}",
+                                    headers=headers,
+                                    json=payload,
+                                )
+                            except _NOT_TAKEN_ERRORS:
+                                if attempt == _ALERT_ATTEMPTS:
+                                    raise
+                                await asyncio.sleep(_retry_delay())
+                                continue
+                            if (resp.status_code not in _NOT_TAKEN_STATUS
+                                    or attempt == _ALERT_ATTEMPTS):
+                                break
+                            await asyncio.sleep(_retry_delay(resp))
                     except Exception as e:
                         logger.warning(
                             "APNs POST failed for token …%s (%s: %s)",
                             token[-8:], type(e).__name__, e,
                         )
                         failures.append(f"{_label(device)}: transport {type(e).__name__}")
+                        if isinstance(e, _NOT_TAKEN_ERRORS):
+                            not_taken += 1
+                        else:
+                            ambiguous = True
                         continue
                     if resp.status_code == 200:
                         accepted += 1
                         continue
+                    if resp.status_code in _NOT_TAKEN_STATUS:
+                        not_taken += 1
 
                     # APNs states the machine-readable cause in `reason`; the raw body is
                     # noise in a 500-char ledger column.
@@ -609,7 +653,11 @@ class PushService:
                 "Push send to user=%s failed (%s: %s)", user_id, type(e).__name__, e
             )
             failures.append(f"send aborted: {type(e).__name__}")
-        return PushOutcome(attempted=attempted, accepted=accepted, failures=tuple(failures))
+            ambiguous = True
+        return PushOutcome(
+            attempted=attempted, accepted=accepted, failures=tuple(failures),
+            retryable=accepted == 0 and not_taken > 0 and not ambiguous,
+        )
 
     # ── WidgetKit push wakes ──────────────────────────────────────────────────────────
 

@@ -213,7 +213,7 @@ def _assert_the_square_plays_and_holds_opens(square: str) -> None:
     view = _block_after(square, "struct ChatBarAudioControl: View")
     body = _block_after(view, "var body: some View")
     assert "if audioManager.hasActiveEpisode" in body, "the square must show only while an episode is active"
-    assert "PlayPauseCircle(isPlaying: audioManager.isPlaying)" in body, (
+    assert "PlayPauseCircle(isPlaying: audioManager.showsPauseControl," in body, (
         "the square must hold the mini player's disc (`PlayPauseCircle`)")
     tap = _block_after(body, ".onTapGesture")
     hold = _block_after(body, ".onLongPressGesture(minimumDuration:")
@@ -229,7 +229,7 @@ def _assert_every_player_shares_the_disc(mini: str, circle: str) -> None:
     disc = _block_after(circle, "struct PlayPauseCircle: View")
     assert ".fill(AppColors.primaryFill)" in disc and "pause.fill" in disc and "play.fill" in disc
     button = _block_after(mini, "private var playPauseButton: some View")
-    assert "PlayPauseCircle(isPlaying: audioManager.isPlaying)" in button, (
+    assert "PlayPauseCircle(isPlaying: audioManager.showsPauseControl," in button, (
         "the mini player stopped drawing the shared disc — the square and the pill would drift "
         "from it")
     assert "Circle()" not in button, "the mini player draws its own disc again"
@@ -350,7 +350,8 @@ _MUTATIONS = [
      "                        audioManager.expandPlayer()\n                    }\n                    .accessibilityElement",
      "                    }\n                    .accessibilityElement"),
     ("mini-player-own-disc", "players-share-the-disc", "mini",
-     "            PlayPauseCircle(isPlaying: audioManager.isPlaying)\n",
+     "            PlayPauseCircle(isPlaying: audioManager.showsPauseControl,\n"
+     "                            showsRetry: audioManager.playbackErrorMessage != nil)\n",
      "            Circle().fill(AppColors.primaryFill).frame(width: 44, height: 44)\n"),
     ("chat-bar-keeps-square", "chat-pill-in-top-bar", "chat",
      "                showsAudioControl: false\n", ""),

@@ -246,6 +246,9 @@ class NotificationKind:
     # (`earnings_live_sender.instead_at_wake`), and is otherwise deleted rather than ended, because
     # these kinds share their key (`PushDispatchService.flush_deferred`).
     night_hold_by_default: bool = False
+    # False for a kind that follows ANOTHER kind's toggle (`price_alert_split` goes with
+    # `notify_price_alerts`). `kind_for_preference_key` then resolves the key to its owner.
+    owns_preference: bool = True
 
     def __post_init__(self) -> None:
         # Fail at IMPORT, not at send time. A typo'd level would otherwise surface as a
@@ -334,6 +337,7 @@ KIND_INSIDER_TRADE = "insider_trade"
 KIND_WHALE_13F = "whale_13f"
 KIND_CONGRESS_TRADE = "congress_trade"
 KIND_PRICE_ALERT = "price_alert"
+KIND_PRICE_ALERT_SPLIT = "price_alert_split"
 KIND_PROFILE_MATCH = "profile_match"
 
 
@@ -556,6 +560,24 @@ NOTIFICATION_KINDS: Dict[str, NotificationKind] = {
             # fires again, so nothing is lost by letting this one expire.
             expiration_hours=4,
         ),
+        # "NVDA split 3-for-1. Your alert moved from $150 to $50." (owner, 2026-12-19: "Convert
+        # and tell them"). A notice about a rule the user typed, so it follows the same toggle and
+        # cap, but nothing in it is urgent: no Focus piercing, and it waits out quiet hours.
+        NotificationKind(
+            key=KIND_PRICE_ALERT_SPLIT,
+            preference_key="notify_price_alerts",
+            master_preference_key=None,
+            default_on=True,
+            category=CATEGORY_PRICE_ALERT,
+            interruption_level=LEVEL_ACTIVE,
+            thread_id="price_alert",
+            respects_quiet_hours=True,
+            route_kind="ticker",
+            audience=AUDIENCE_EXPLICIT,
+            label="Price alert moved by a split",
+            expiration_hours=24,
+            owns_preference=False,
+        ),
         # Signals in a topic or feed the reader told us they follow.
         #
         # `default_on=False` is REQUIRED, not stylistic. Every other kind here is
@@ -640,6 +662,8 @@ DELIVERY_PREFERENCE_DEFAULTS: Dict[str, bool] = {
 # notification delivered under the wrong cap, thread and interruption level.
 _KIND_BY_PREFERENCE_KEY: Dict[str, str] = {}
 for _k in NOTIFICATION_KINDS.values():
+    if not _k.owns_preference:
+        continue
     if _k.preference_key in _KIND_BY_PREFERENCE_KEY:
         raise ValueError(
             f"two notification kinds share preference_key {_k.preference_key!r}: "
@@ -647,7 +671,14 @@ for _k in NOTIFICATION_KINDS.values():
             f"kind_for_preference_key() would be arbitrary."
         )
     _KIND_BY_PREFERENCE_KEY[_k.preference_key] = _k.key
-del _k
+for _k in NOTIFICATION_KINDS.values():
+    _owner = NOTIFICATION_KINDS.get(_KIND_BY_PREFERENCE_KEY.get(_k.preference_key, ""))
+    if _owner is None or _owner.default_on != _k.default_on:
+        raise ValueError(
+            f"notification kind {_k.key!r} borrows preference_key {_k.preference_key!r}, which "
+            f"no kind owns with the same default"
+        )
+del _k, _owner
 
 
 # ── Lookups ──────────────────────────────────────────────────────────────────

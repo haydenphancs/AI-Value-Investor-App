@@ -1744,10 +1744,9 @@ THIRTEEN_F_FILERS: Mapping[str, Optional[str]] = {
 #: Batch 1 (2026-10-15): a registry 13F CIK whose holdings are now filed under ANOTHER EDGAR CIK →
 #: that successor. The marketing adapter reads the successor's filing dates, builds and diffs its
 #: 13F, keys the ledger on it (a post under the old key also counts as posted) and names it from
-#: `THIRTEEN_F_FILERS[successor]`; the curated ORDER of `data/whale_registry.json` still comes from
-#: the old CIK. One hop, never a chain (tested). The whales table, the registry file and the in-app
-#: whale profile keep the old CIK — the profile goes stale until the whale feature follows (an
-#: owner task, outside the marketing engine).
+#: `THIRTEEN_F_FILERS[successor]`. One hop, never a chain (tested). Since 2026-12-19 the registry file
+#: names the successor itself; the entry stays for the whales table, which keeps the old CIK until the
+#: registry sync runs, and `_registry_order` places both at the row's position.
 THIRTEEN_F_SUCCESSORS: Mapping[str, str] = {
     "0001336528": "0002026053",                           # Pershing Square Capital → PERSHING SQUARE INC.
 }
@@ -1768,11 +1767,18 @@ THIRTEEN_F_SUCCESSOR_SINCE: Mapping[str, str] = {
 }
 
 
+def predecessor_of(cik: Any) -> Optional[str]:
+    """The old CIK whose holdings ``cik`` now files (`THIRTEEN_F_SUCCESSORS` read backwards), else None."""
+    return next((old for old, new in THIRTEEN_F_SUCCESSORS.items() if new == cik), None)
+
+
 def successor_transition(registry_cik: Any, period: Any) -> bool:
     """Would ``period``'s 13F, read from the successor of ``registry_cik`` (`THIRTEEN_F_SUCCESSORS`), be
     diffed against a quarter before the successor's first full book (`THIRTEEN_F_SUCCESSOR_SINCE`)? False
     for a registry CIK with no successor (it is its own filer). True — fail closed — for a successor with
-    no since entry or an unreadable one, and for a malformed ``period``."""
+    no since entry or an unreadable one, and for a malformed ``period``. The successor's own CIK is judged
+    as the CIK it succeeded."""
+    registry_cik = predecessor_of(registry_cik) or registry_cik
     if registry_cik not in THIRTEEN_F_SUCCESSORS:
         return False
     since = THIRTEEN_F_SUCCESSOR_SINCE.get(registry_cik)
@@ -4667,6 +4673,7 @@ __all__ = [
     "region_key", "is_region_name", "takes_region_article",
     # Batch 1 (2026-10-15): 13F successor filers and the lead filers read first
     "THIRTEEN_F_SUCCESSORS", "THIRTEEN_F_LEAD_FILERS", "THIRTEEN_F_SUCCESSOR_SINCE", "successor_transition",
+    "predecessor_of",
     # Batch 1 (2026-10-15): a descriptive stake name takes "the" in running text
     "DESCRIPTIVE_NAME_HEADS", "STAKE_NAME_ARTICLE_MAX_CHARS", "takes_name_article",
     # review of 2026-10-16: the printed surprise, the quarter's shape, the EPS basis, NASDAQ preferred lines and

@@ -36,6 +36,11 @@ struct PriceAlertsSheet: View {
     /// 16 production users had a device token.
     @State private var permission: UNAuthorizationStatus = .notDetermined
 
+    /// Settings → Notifications → "My Price Alerts". Off means the server sends nothing for any
+    /// rule here, so the sheet has to say so. `@AppStorage` redraws when a settings sync lands.
+    @AppStorage("notify_price_alerts") private var priceAlertsEnabled: Bool =
+        NotificationsSettingsView.preferenceDefaults["notify_price_alerts"] ?? true
+
     /// The ticker is CONFIRMED delisted (delisting Phase 2, owner 2026-11-13): its price no
     /// longer moves, so a new alert could never fire and the server refuses one. The add form
     /// gives way to a notice saying so; existing rules stay listed, shown paused by their rows.
@@ -63,7 +68,14 @@ struct PriceAlertsSheet: View {
                         if permission == .denied {
                             NotificationPermissionBanner(status: permission) {}
                         }
-                        createSection
+                        if hasNoLivePrice {
+                            noLivePriceNotice
+                        } else {
+                            if !priceAlertsEnabled {
+                                preferenceOffNotice
+                            }
+                            createSection
+                        }
                         existingSection
                     }
                     .padding(.horizontal, AppSpacing.lg)
@@ -114,6 +126,33 @@ struct PriceAlertsSheet: View {
         // `.notDetermined` and the denial warning never appeared. Caught on the simulator.
         await PushNotificationManager.shared.requestAuthorizationResult()
         await refreshPermission()
+    }
+
+    /// An index or commodity has no live quote for the server to watch, and it refuses the rule.
+    private var hasNoLivePrice: Bool {
+        PriceAlertDTO.hasNoLivePrice(ticker: viewModel.ticker, assetType: viewModel.assetType)
+    }
+
+    private var noLivePriceNotice: some View {
+        InlineRetryNotice(message: "Price alerts aren't available for indexes and commodities. "
+                              + "You can set one on any stock, ETF or crypto.",
+                          systemImage: "bell.slash", iconColor: AppColors.textMuted)
+    }
+
+    private var preferenceOffNotice: some View {
+        InlineRetryNotice(message: "My Price Alerts is off in your notification settings, "
+                              + "so these alerts won't reach you.",
+                          systemImage: "bell.slash",
+                          retryTitle: "Turn On",
+                          onRetry: turnOnPriceAlerts)
+    }
+
+    /// The settings screen's own path (`NotificationSettingsViewModel.setToggle`): write, then
+    /// push in the same step. Writing alone would clear the notice while the server still
+    /// suppresses the alerts.
+    private func turnOnPriceAlerts() {
+        UserDefaults.standard.set(true, forKey: "notify_price_alerts")
+        SettingsSyncManager.shared.push()
     }
 
     /// The add form, or — for a delisted ticker — the notice that takes its place.
@@ -217,6 +256,11 @@ struct PriceAlertsSheet: View {
                      + "Remove one to add another.")
                     .font(AppTypography.caption)
                     .foregroundColor(AppColors.caution)
+            } else if viewModel.atAccountCap {
+                Text("You have \(viewModel.maxPerUser) active alerts, the most an account can have. "
+                     + "Turn one off or delete it to add another.")
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.caution)
             }
         }
         .padding(AppSpacing.lg)
@@ -289,6 +333,10 @@ struct PriceAlertsSheet: View {
 
 #Preview {
     PriceAlertsSheet(ticker: "AAPL")
+}
+
+#Preview("Index") {
+    PriceAlertsSheet(ticker: "^GSPC", assetType: "index")
 }
 
 #Preview("Delisted") {

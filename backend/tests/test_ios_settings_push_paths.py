@@ -654,8 +654,8 @@ _MUTATIONS = [
     ("M17", _VOICE, "newPlayer.defaultRate = Self.narrationRate()", "",
      test_play_clip_sets_default_rate_from_the_stored_speed,
      "playClip no longer sets defaultRate"),
-    ("M18", _VOICE, "newPlayer.defaultRate = Self.narrationRate()\n        newPlayer.play()",
-     "newPlayer.play()\n        newPlayer.defaultRate = Self.narrationRate()",
+    ("M18", _VOICE, "newPlayer.defaultRate = Self.narrationRate()\n        guard activateAudioSession()",
+     "newPlayer.play()\n        newPlayer.defaultRate = Self.narrationRate()\n        guard activateAudioSession()",
      test_play_clip_sets_default_rate_from_the_stored_speed,
      "defaultRate is set after play()"),
     ("M19", _VOICE, 'let stored = UserDefaults.standard.object(forKey: "playback_speed") as? Double\n'

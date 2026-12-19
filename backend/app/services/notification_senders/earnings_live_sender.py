@@ -130,9 +130,8 @@ failed read a round however many reports wait. The ticker then goes behind every
 until a read of it works (`_went_back`), so one whose read keeps failing holds back nobody, and
 two of them take turns. By ticker, never by report: the read is the ticker's, and a report dated
 twice must stay in date order to go out under its first date. A failed read of who holds a
-neighbouring key is the same. A failed claim or device read after those reads comes back as a
-count like any other, so it does use up the key; only a failed claim leaves `earnings_result`
-the daily pass.
+neighbouring key is the same, and so is a failed claim: users already claimed are skipped by the
+retry. A failed device read is not a failure here: the row is parked for the next flush.
 
 A RESULT FMP CHANGES (owner, 2026-11-20: "Fix inbox text"). FMP can restate a report after its
 push went out: FRO's first answer on 2026-11-20 said revenue beat by 31% and EPS by 10%, and two

@@ -65,8 +65,8 @@ struct NotificationPermissionBanner: View {
                 icon: "bell.slash.fill",
                 tint: AppColors.caution,
                 title: "Notifications are off for Caydex",
-                message: "iOS is blocking every alert below. Turn them back on in Settings — "
-                       + "the choices you make here are saved either way.",
+                message: "iOS is blocking every alert below. Turn them back on in Settings. "
+                       + "Your saved choices are kept.",
                 buttonTitle: "Open Settings",
                 action: openSystemSettings
             )

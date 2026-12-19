@@ -24,8 +24,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set
 
 from app.database import get_supabase
 from app.utils.postgrest_paging import fetch_all_rows
@@ -39,6 +39,11 @@ logger = logging.getLogger(__name__)
 # One notification per reader per run, and the category cap is 1/day on top. This is a
 # derived alert; a digest of one is the honest size.
 _MAX_MATCHES = 3
+
+# How long a ticker already sent as a reader's lead stays out of their alerts. The cards are
+# slow (the whale card is each fund's latest 13F, unchanged for weeks), so the same leader
+# otherwise sent the same sentence every evening.
+_LEAD_REPEAT_DAYS = 14
 
 # Ceiling on the audience scanned in a single pass. A backstop against a runaway table,
 # not a product limit — logged when it bites, per the "no silent caps" rule.
@@ -186,6 +191,42 @@ def _tiers_for(user_ids: Sequence[str], failures: Optional[List[int]] = None) ->
     return out
 
 
+def _recent_leads(
+    user_ids: Sequence[str], now: datetime, failures: Set[str],
+) -> Dict[str, Set[str]]:
+    """user_id → tickers this alert already led with in the last `_LEAD_REPEAT_DAYS`, from
+    the inbox ledger. `failures` receives every reader of a chunk whose read FAILED: they
+    are skipped and the day stays open, because "nothing sent yet" would repeat the alert."""
+    ids = [u for u in dict.fromkeys(user_ids) if u]
+    since = (now - timedelta(days=_LEAD_REPEAT_DAYS)).isoformat()
+    out: Dict[str, Set[str]] = {}
+    for start in range(0, len(ids), _TIER_BATCH):
+        chunk = ids[start:start + _TIER_BATCH]
+        try:
+            rows = fetch_all_rows(
+                lambda: get_supabase().table("notification_events")
+                .select("id, user_id, route")
+                .eq("kind", KIND_PROFILE_MATCH)
+                .in_("user_id", chunk)
+                .gte("claimed_at", since),
+                order_by="id",
+                what="profile match: recent leads",
+            )
+        except Exception as e:
+            logger.warning(
+                "profile match: recent-lead read failed for %d reader(s) (%s: %s) — not "
+                "sent this pass", len(chunk), type(e).__name__, e,
+            )
+            failures.update(chunk)
+            continue
+        for row in rows:
+            route = row.get("route") if isinstance(row.get("route"), dict) else {}
+            ticker = str(route.get("ticker") or "").strip().upper()
+            if row.get("user_id") and ticker:
+                out.setdefault(row["user_id"], set()).add(ticker)
+    return out
+
+
 def _sector_map(symbols: Sequence[str]) -> Dict[str, Optional[str]]:
     """ticker → sector from EXISTING caches only. Never raises → {}.
 
@@ -265,6 +306,7 @@ async def run_profile_match_notifications(now: Optional[datetime] = None) -> int
         # Imported here, not at module scope: push_dispatch_service pulls in the
         # notification stack and importing it at load time risks a cycle.
         from app.services.push_dispatch_service import (
+            claim_failures,
             get_push_dispatch_service,
             trading_date_et,
         )
@@ -276,6 +318,14 @@ async def run_profile_match_notifications(now: Optional[datetime] = None) -> int
         # market, caps are a property of the user).
         day = trading_date_et()
         sent = 0
+        unread: Set[str] = set()
+        outcomes: Dict[str, str] = {}
+        led = await asyncio.to_thread(
+            _recent_leads,
+            [p["user_id"] for p in profiles
+             if p.get("user_id") and signals_unlocked(tiers.get(p["user_id"], "free"))],
+            now, unread,
+        )
 
         for profile in profiles:
             user_id = profile.get("user_id")
@@ -284,7 +334,14 @@ async def run_profile_match_notifications(now: Optional[datetime] = None) -> int
             # Leak prevention, not packaging — see the module header.
             if not signals_unlocked(tiers.get(user_id, "free")):
                 continue
-            matches = match_profile(profile, signals, sectors, limit=_MAX_MATCHES)
+            if user_id in unread:
+                continue
+            # Dropped AFTER the limit: past it, a static card would feed a new name from
+            # further down its list every evening.
+            matches = [
+                m for m in match_profile(profile, signals, sectors, limit=_MAX_MATCHES)
+                if m.symbol not in led.get(user_id, ())
+            ]
             if not matches:
                 continue
             lead = matches[0]
@@ -298,13 +355,25 @@ async def run_profile_match_notifications(now: Optional[datetime] = None) -> int
                 dedup_key=f"{KIND_PROFILE_MATCH}:{day}:{user_id}",
                 route=ticker_route(KIND_PROFILE_MATCH, lead.symbol),
                 now=now,
+                outcomes=outcomes,
             )
 
         run.notified = sent
-        # A failed tier chunk skipped readers who may be paid: leave the day OPEN so the
+        # A failed tier (or recent-lead) chunk skipped readers who may be owed one: leave the day OPEN so the
         # next hourly wake retries them. Readers already notified are protected by the
         # per-user-per-day dedup key, so the retry cannot double-send.
-        run.success = not tier_failures
+        unclaimed = claim_failures(outcomes)
+        run.success = not tier_failures and not unread and not unclaimed
+        if unclaimed:
+            logger.warning(
+                "profile match: %d claim(s) failed, nothing sent to them — the day stays open "
+                "for a retry", unclaimed,
+            )
+        if unread:
+            logger.warning(
+                "profile match: %d reader(s) skipped on a failed recent-lead read — the day "
+                "stays open for a retry", len(unread),
+            )
         if tier_failures:
             logger.warning(
                 "profile match: %d reader(s) skipped on a failed tier read — the day stays "

@@ -17,6 +17,7 @@ enum BookDetailTab: String, CaseIterable {
 // MARK: - Book Detail View
 struct BookDetailView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.appState) private var appState
     @EnvironmentObject private var audioManager: AudioManager
     @ObservedObject private var progress = BookProgressStore.shared
     @ObservedObject private var bookmarks = BookmarkStore.shared
@@ -177,32 +178,24 @@ struct BookDetailView: View {
                     playerTargetCore = nil
                 })
                 .environmentObject(AudioManager.shared)
+                .environment(appState)
+                .environment(\.appState, appState)
             }
         }
-        .onChange(of: audioManager.currentTime) { oldTime, newTime in
-            // Auto-complete cores (the numbered badges) as the narration plays through them, so the
-            // learner doesn't have to tap "Complete & Continue" while listening.
-            guard audioManager.currentEpisode?.id == book.audioEpisode.id,
-                  let info = book.bookAudioInfo else { return }
-            var newly: [Int] = []
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                // The roster matters here as much as in the reader: this view and the reader race
-                // for the same tick, and whichever wins performs the write that can finish the book.
-                newly = progress.markListenedThrough(
-                    order: book.curriculumOrder, from: oldTime, to: newTime,
-                    coreStarts: info.coreStartSeconds, totalSeconds: info.totalSeconds,
-                    seekEpoch: audioManager.seekEpoch,
-                    bookCores: book.coreChapters.map(\.number))
-            }
-            if !newly.isEmpty {
-                Haptics.success()
-            }
+        // Cores complete themselves as the narration plays past them, whether or not this screen is
+        // open (`LearnListeningRecorder`); here that is only felt.
+        .onReceive(LearnListeningRecorder.shared.didCompleteCores) { event in
+            guard event.curriculumOrder == book.curriculumOrder,
+                  LearnListeningRecorder.shared.claimFeedback(for: event) else { return }
+            Haptics.success()
         }
         // Narration is Pro/Max: the audio ENGINE refuses a locked episode and asks for
         // an upgrade, so this presenter is what turns that into the plan sheet. Needed on
         // each screen because these are fullScreenCovers — a modifier on the presenter
         // does not reach them.
         .learnAudioPaywall()
+        // A failed play or bookmark raised from inside this cover is drawn behind it otherwise.
+        .errorPresentationHost()
     }
 }
 
@@ -383,16 +376,19 @@ private struct BookDetailListenRow: View {
     /// button and swallows repeat taps.
     @State private var isPreparingAudio = false
 
-    // Check if this is the current book being played (any core)
-    private var isCurrentBookPlaying: Bool {
-        guard let currentEpisode = audioManager.currentEpisode else { return false }
-        return currentEpisode.sourceId == book.id.uuidString && audioManager.isPlaying
+    /// This book's narration is playing or buffering, so a tap pauses it. Both, or the button shows
+    /// Play while a tap cancels the start.
+    private var showsPause: Bool {
+        audioManager.currentEpisode?.id == bookAudioEpisode.id && audioManager.showsPauseControl
     }
 
-    // Check if this book's narration is currently playing (one file for the whole book)
-    private var isResumeCorePlaying: Bool {
-        guard let currentEpisode = audioManager.currentEpisode else { return false }
-        return currentEpisode.id == bookAudioEpisode.id && audioManager.isPlaying
+    /// This book is paused part-way: Play carries on from the playhead. A narration that reached its
+    /// end is also `.paused`, and "resuming" that one would start the whole book again.
+    private var canResumeInPlace: Bool {
+        audioManager.currentEpisode?.id == bookAudioEpisode.id
+            && audioManager.hasActiveEpisode
+            && audioManager.playbackState == .paused
+            && audioManager.currentTime < audioManager.duration - 0.5
     }
 
     // User has progress if they've completed at least one core.
@@ -422,8 +418,10 @@ private struct BookDetailListenRow: View {
 
     // Button label based on state
     private var buttonLabel: String {
-        if isResumeCorePlaying {
+        if showsPause {
             return "Now Playing"
+        } else if canResumeInPlace {
+            return "Resume"
         } else if isMastered {
             return "Listen Again"
         } else if hasProgress {
@@ -454,10 +452,10 @@ private struct BookDetailListenRow: View {
                                 .tint(AppColors.background)
                         } else {
                             Image(systemName: entitlement.isLocked(bookAudioEpisode)
-                                  ? "lock.fill" : (isResumeCorePlaying ? "pause.fill" : "play.fill"))
+                                  ? "lock.fill" : (showsPause ? "pause.fill" : "play.fill"))
                                 .font(AppTypography.iconMedium).fontWeight(.bold)
                                 .foregroundColor(AppColors.background)
-                                .offset(x: isResumeCorePlaying ? 0 : 2)
+                                .offset(x: showsPause ? 0 : 2)
                         }
                     }
 
@@ -490,15 +488,17 @@ private struct BookDetailListenRow: View {
                             .foregroundColor(AppColors.textSecondary)
                     }
 
-                    // Views
-                    HStack(spacing: AppSpacing.xs) {
-                        Image(systemName: "eye")
-                            .font(AppTypography.iconXS).fontWeight(.medium)
-                            .foregroundColor(AppColors.textMuted)
+                    // Views. There is no count yet, and an eye beside nothing reads as a glitch.
+                    if !book.formattedViewCount.isEmpty {
+                        HStack(spacing: AppSpacing.xs) {
+                            Image(systemName: "eye")
+                                .font(AppTypography.iconXS).fontWeight(.medium)
+                                .foregroundColor(AppColors.textMuted)
 
-                        Text(book.formattedViewCount)
-                            .font(AppTypography.caption)
-                            .foregroundColor(AppColors.textSecondary)
+                            Text(book.formattedViewCount)
+                                .font(AppTypography.caption)
+                                .foregroundColor(AppColors.textSecondary)
+                        }
                     }
                 }
 
@@ -513,7 +513,7 @@ private struct BookDetailListenRow: View {
     }
 
     private func handlePlayTapped() {
-        if isResumeCorePlaying {
+        if showsPause || canResumeInPlace {
             audioManager.togglePlayPause()
             return
         }
@@ -523,6 +523,11 @@ private struct BookDetailListenRow: View {
         guard !entitlement.refuseIfLocked(bookAudioEpisode) else { return }
         guard !isPreparingAudio else { return }
         isPreparingAudio = true
+        // After a failure, carry on from where it stopped.
+        let failedHere = audioManager.currentEpisode?.id == bookAudioEpisode.id
+            && audioManager.playbackErrorMessage != nil
+        let startAt = failedHere ? audioManager.currentTime : resumeStartSeconds
+        let generation = audioManager.playbackGeneration
         Task {
             defer { isPreparingAudio = false }
             do {
@@ -530,14 +535,17 @@ private struct BookDetailListenRow: View {
                 // taps before the prefetch lands waits one request rather than hitting
                 // `AudioManager.isMissingNarration`'s hard refuse.
                 let episode = try await book.playableAudioEpisode()
-                audioManager.play(episode, startAt: resumeStartSeconds)
+                guard !audioManager.hasMovedOn(since: generation, from: episode) else { return }
+                audioManager.play(episode, startAt: startAt)
             } catch LibraryBook.PlayableAudioFailure.notNarrated {
                 // Nothing to play and nothing broken — the Listen row shouldn't have been
                 // tappable. Silent by design.
             } catch {
                 // A user-initiated action that failed: say so. A bare `return` here left the
                 // spinner reverting to a play glyph with no toast, no log, no retry — the
-                // silent-revert pattern auth.md §6 exists to ban.
+                // silent-revert pattern auth.md §6 exists to ban. Not when they have already
+                // started something else: that failure is no longer about anything on screen.
+                guard !audioManager.hasMovedOn(since: generation, from: bookAudioEpisode) else { return }
                 AppActions.shared.reportMutationFailure(error, action: "play book narration")
             }
         }
@@ -658,6 +666,7 @@ private struct BookDetailAuthorCard: View {
 
 // MARK: - Core Content
 private struct BookDetailCoreContent: View {
+    @Environment(\.appState) private var appState
     let book: LibraryBook
     /// Raised once the reader's whole-book finale has closed the reader — asks the BOOK to close too.
     var onBookFinished: (() -> Void)?
@@ -709,6 +718,8 @@ private struct BookDetailCoreContent: View {
                     selectedChapter = nil
                 })
                 .environmentObject(AudioManager.shared)
+                .environment(appState)
+                .environment(\.appState, appState)
             }
         }
     }

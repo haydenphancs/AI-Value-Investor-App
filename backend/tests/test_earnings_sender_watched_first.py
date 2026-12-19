@@ -266,3 +266,14 @@ def test_the_ranked_clamp_counts_the_raw_rows_not_the_cleaned_list(monkeypatch, 
     with caplog.at_level("WARNING"):
         assert es._watched_tickers_ranked() == ["AAPL"]
     assert [r for r in caplog.records if "clamp" in r.getMessage()]
+
+
+def test_both_selectors_read_the_watched_rows_only():
+    """An unwatched company's malformed row must not be able to stop the pass."""
+    import inspect
+    import re
+
+    code = re.sub(r"#.*", "", inspect.getsource(es.run_earnings_notifications))
+    assert "select_upcoming(watched_rows, today)" in code
+    assert "select_results(watched_rows, today" in code
+    assert "watched_rows = [row for row in rows if _symbol(row) in watched]" in code

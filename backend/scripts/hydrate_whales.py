@@ -20,6 +20,8 @@ Usage:
     python -m scripts.hydrate_whales --whale-id X # Single whale
     python -m scripts.hydrate_whales --force       # Skip hash dedup
     python -m scripts.hydrate_whales --dry-run     # No DB writes
+    python -m scripts.hydrate_whales --rederive-13f [--period 2025-Q4] [--whale-id X] [--dry-run]
+                                                   # OLDER stored 13F quarters, by hand only
 """
 
 import asyncio
@@ -31,14 +33,15 @@ import os
 import re
 import sys
 import time
-from datetime import datetime, timedelta
-from typing import Set, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Tuple
+from datetime import datetime, timedelta, timezone
+from typing import Set, Any, Awaitable, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 # Ensure backend app package is importable
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from app.config import settings  # noqa: E402
 from app.database import get_supabase  # noqa: E402
+from app.utils.supabase_async import sb_exec  # noqa: E402
 from app.utils.supabase_errors import (  # noqa: E402
     is_transient_supabase_error,
     retry_idempotent_sync,
@@ -71,40 +74,66 @@ from app.services.whale_service import (  # noqa: E402
     _prune_stale_13f_trades,
     # …and its whole-group twin, for a quarter whose derivation writes no group.
     _clear_13f_trade_group,
+    # One writer per whale at a time, shared with the live profile build.
+    whale_write_lock,
+    _whale_trade_row,
+)
+from app.services._whale_congress import (  # noqa: E402
+    MAX_HOLDINGS as CONGRESS_MAX_HOLDINGS,
+    apply_congress_sync,
+    build_congress_book,
+    pin_to_stored_dates,
+    plan_congress_sync,
+    read_stored_filings,
+    trade_kinds,
 )
 from app.services.corporate_actions_service import corporate_actions_source  # noqa: E402
 # The 13F split block is CALLED, never re-implemented: the same helper
 # `whale_service._process_13f_path` and the Trillion-Dollar Club builder run. This
 # script carried its own inline copy until 2026-09-24, and a second copy of this logic is
 # what let the 13F diff paths drift apart in the first place (`_whale_common`).
-from app.services.thirteen_f_splits import resolve_13f_split_adjustments  # noqa: E402
+from app.services.thirteen_f_splits import (  # noqa: E402
+    NIGHTLY_SPLIT_LOOKUP_CAP,
+    SPLIT_RETRY_DAYS,
+    split_retries_over,
+    resolve_13f_split_adjustments,
+)
+# The 13F diff, and every sentence said about it: one implementation for both writers.
+from app.services._whale_13f_diff import (  # noqa: E402
+    STORED_TRADES,
+    align_13f_symbols,
+    apply_company_names,
+    diff_13f_quarters,
+    log_unnamed_13f_value,
+    disclosed_side,
+    rule_based_sentiment,
+    side_counts,
+    readable_13f_book,
+    take_flows,
+    trade_phrases,
+    traded_behavior,
+)
 from app.services._whale_common import (  # noqa: E402
-    SPLIT_SUPPRESS,
-    restate_prev_shares_for_split,
-    is_implausible_share_flow,
-    congress_trade_identity,
-    generate_trade_summary as _generate_trade_summary,
-    positions_word as _positions,
-    dedupe_congress_trades,
+    CONGRESS_MAX_GROUPS,
     congressional_raw_hash,
-    parse_congress_amount_dollars,
     parse_congress_amount_bounds,
     sum_amount_bounds,
     format_amount_range,
     snapshot_db_row,
-    calc_13f_trade_dollars,
-    thirteen_f_book_value,
+    format_amount_short,
+    thirteen_f_dates_row_quarter,
     thirteen_f_holdings,
     thirteen_f_raw_hash,
-    thirteen_f_share_positions,
     thirteen_f_share_rows,
+    full_book_13f_dates,
     select_13f_comparison,
+    unconfirmed_sector,
     uncompared_13f_behavior,
     uncompared_13f_sentiment,
-    resolve_congress_action,
     # The sector donut: the SHARE holdings' company-profile sectors (v5, 2026-12-10).
     SECTOR_OTHER,
     SECTOR_UNRESOLVED_MAX_PCT,
+    has_fund_flags,
     profile_sector,
     sector_classify_prefix,
     sectors_from_holdings,
@@ -115,6 +144,7 @@ from app.services._whale_common import (  # noqa: E402
     compute_13f_cagr,
     compute_ticker_cagr,
     return_label_for,
+    risk_profile_13f,
     unavailable_return_label,
     RETURN_UNAVAILABLE,
     RETURN_INSUFFICIENT,
@@ -133,7 +163,7 @@ class _ThrottledCorporateActions:
     """The corporate-actions seam with every call AWAITED under the caller's throttle.
 
     `resolve_13f_split_adjustments` fans out two calls per split suspect (up to
-    2 × MAX_SPLIT_LOOKUPS per whale), each a pair of price-series fetches on a cold cache.
+    2 × NIGHTLY_SPLIT_LOOKUP_CAP per whale), each a pair of price-series fetches on a cold cache.
     The request path runs that unthrottled; this sweep walks EVERY whale and has always
     bounded it with `FMP_SEMAPHORE`, like its other FMP reads — so it hands the shared
     helper this wrapper rather than the bare seam.
@@ -186,6 +216,27 @@ SECTOR_PROFILE_RUN_BUDGET = 3000
 # ── Hydration Engine ─────────────────────────────────────────────────
 
 
+# Share of the roster that may fail before a sweep counts as an outage and is retried. Not
+# zero: one filer with a permanently failing CIK must not cost three full sweeps a day.
+SWEEP_OUTAGE_SHARE = 0.20
+
+
+def sweep_outage(stats: Mapping[str, int]) -> Optional[str]:
+    """Why a finished sweep must NOT count as today's run, or None when it may.
+
+    An upstream outage leaves every whale `upstream_failed` with nothing raised, so the day
+    was recorded as done and never retried. Unchanged data (everything `skipped`) is a
+    success; so is an empty roster."""
+    roster = int(stats.get("roster") or 0)
+    failed = int(stats.get("errors") or 0) + int(stats.get("upstream_failed") or 0)
+    if roster <= 0 or failed / roster <= SWEEP_OUTAGE_SHARE:
+        return None
+    return (
+        f"{failed} of {roster} whales failed (errors={stats.get('errors', 0)}, "
+        f"upstream_failed={stats.get('upstream_failed', 0)})"
+    )
+
+
 class WhaleHydrator:
     """Core engine that pre-computes whale profile data."""
 
@@ -229,13 +280,14 @@ class WhaleHydrator:
         ran". A returned copy, not the live dict, so a caller cannot mutate run state.
         """
         if whale_id:
-            result = (
-                self.sb.table("whales").select("*").eq("id", whale_id).execute()
+            result = await sb_exec(
+                self.sb.table("whales").select("*").eq("id", whale_id)
             )
         else:
-            result = self.sb.table("whales").select("*").execute()
+            result = await sb_exec(self.sb.table("whales").select("*"))
 
         whales = result.data or []
+        self.stats["roster"] = len(whales)
         logger.info("Starting hydration for %d whale(s)...", len(whales))
 
         for whale in whales:
@@ -337,7 +389,8 @@ class WhaleHydrator:
                     )
                     try:
                         # RETRY-SAFE: PK-keyed UPDATE, fixed payload.
-                        retry_idempotent_sync(
+                        await asyncio.to_thread(
+                            retry_idempotent_sync,
                             lambda: self.sb.table("whales").update({
                                 "ytd_return": result.value,
                                 "return_source": result.source,
@@ -386,7 +439,6 @@ class WhaleHydrator:
         is_congress = raw.get("is_congress", False)
         total_value = raw["total_value"]
         raw_hash = raw["raw_hash"]
-        perf_data = raw.get("perf_data", {})
         perf_data_list = raw.get("perf_data_list", [])
         filing_period = raw["filing_period"]
         filing_date = raw["filing_date"]
@@ -397,21 +449,35 @@ class WhaleHydrator:
         # group (alert) or a re-derivation of one already announced (no alert, step 8).
         existing_logo_cache: Dict[str, Any] = {}
         existing_group_date: Optional[str] = None
-        existing = (
+        existing = await sb_exec(
             self.sb.table("whale_filing_snapshots")
             .select("raw_hash, logo_cache, trade_group")
             .eq("whale_id", whale_id)
             .eq("filing_period", filing_period)
-            .execute()
         )
         if existing.data:
             stored_group = existing.data[0].get("trade_group")
             if isinstance(stored_group, dict) and stored_group.get("date"):
                 existing_group_date = str(stored_group["date"])
+            elif primary_group and not is_congress:
+                # The last run wrote no group (every change withheld, or a gap) but may have
+                # kept the one already announced: ask the table before calling this news.
+                kept = await sb_exec(
+                    self.sb.table("whale_trade_groups").select("date")
+                    .eq("whale_id", whale_id).eq("date", primary_group["date"]).limit(1))
+                if kept.data:
+                    existing_group_date = str(primary_group["date"])
             if not self.force:
                 # A NULL hash on either side is never "unchanged": it marks a degraded
                 # derivation (a failed split lookup, or a failed denorm write below).
-                if raw_hash is not None and existing.data[0].get("raw_hash") == raw_hash:
+                # Nor is a whale this job never finished: a live profile build stores the
+                # same hash without `last_hydrated_at`, and skipping on it left a newly
+                # added investor as "No filings on record" until their next quarter.
+                if (
+                    raw_hash is not None
+                    and existing.data[0].get("raw_hash") == raw_hash
+                    and whale.get("last_hydrated_at")
+                ):
                     logger.info("  Skipping %s — data unchanged", name)
                     self.stats["skipped"] += 1
                     return
@@ -423,26 +489,51 @@ class WhaleHydrator:
         # Step 3: Calculate change_percent — never against a quarter that was not compared:
         # an empty previous book makes every holding's change its whole weight ("+12.3%"
         # on everything), where the live profile path leaves 0.0.
-        if uncompared is None:
+        if uncompared is None and not is_congress:
             holdings = self._calculate_change_percent(holdings, prev_holdings)
+
+        congress_book = raw.get("congress_book")
+        full_holdings = holdings
+        if is_congress:
+            holdings = holdings[:CONGRESS_MAX_HOLDINGS]
 
         # Step 4: Enrich logos (batch)
         holdings, logo_cache = await self._enrich_logos(
             holdings, existing_logo_cache
         )
 
+        # Step 4b: company names, for the rows the profile shows and for the trades (built
+        # before any name was known: every stored 13F trade was named by its ticker).
+        trade_flows = take_flows(primary_group)
+        traded_profiles: Dict[str, Dict[str, Any]] = {}
+        if data_source == "13f":
+            traded = primary_group["trades"] if primary_group else []
+            traded_profiles = await self._known_profiles(
+                [h["ticker"] for h in holdings[:30]] + [t["ticker"] for t in traded]
+            )
+            names = {t: p.get("companyName") for t, p in traded_profiles.items()}
+            apply_company_names(holdings, names)
+            apply_company_names(traded, names)
+
         # Step 5: Sectors. 13F: the SHARE holdings' profile sectors — never FMP's
         # holder-industry-breakdown, which weights put/call rows at their underlying's
         # notional (Scion's PLTR / NVDA puts drew "Technology 79.5%" over a stock book of
-        # MOH / LULU / SLM). Politicians: their traded tickers' profile sectors.
-        if data_source == "13f":
+        # MOH / LULU / SLM). Politicians: the same rules over their WHOLE derived book — the
+        # 30 rows kept for display are ~40% of an active member's, and a donut over them
+        # added up to 40%.
+        sector_map: Dict[str, Optional[str]] = {}
+        if data_source == "13f" or is_congress:
             carried: Dict[str, str] = {}
             if existing.data and not self.force:
-                carried = self._carried_sectors(whale_id, filing_period)
+                carried = await asyncio.to_thread(
+                    self._carried_sectors, whale_id, filing_period,
+                )
             sector_map, prefix, sources = await self._resolve_13f_sector_map(
-                holdings, carried
+                full_holdings, carried
             )
-            sectors, unresolved_pct = sectors_from_holdings(holdings, sector_map, prefix)
+            sectors, unresolved_pct = sectors_from_holdings(
+                full_holdings, sector_map, prefix,
+            )
             stamp_holding_sectors(holdings, sector_map)
             other_pct = next(
                 (s["allocation"] for s in sectors if s.get("name") == SECTOR_OTHER), 0.0
@@ -465,9 +556,6 @@ class WhaleHydrator:
                 )
                 sectors = []
                 raw_hash = None
-        elif data_source in ("congressional_house", "congressional_senate"):
-            if not sectors:
-                sectors = await self._enrich_sectors(holdings)
 
         # Step 6: AI summaries (parallel). None for a quarter that was not compared: the
         # model would be told "no recent trades" and answer "stable positioning" — a claim
@@ -477,17 +565,38 @@ class WhaleHydrator:
             behavior = uncompared_13f_behavior(sectors)
             sentiment = uncompared_13f_sentiment(holdings, sectors, uncompared)
         else:
-            behavior, sentiment = await self._generate_ai_summaries(
-                name, holdings, primary_group, sectors, is_congress=is_congress
+            # A closed position is in no current holding, so its sector comes from the stored
+            # profiles read above (only when the profile says it is not a fund).
+            # A politician's focus is tickers only: their amounts are ranges.
+            unconfirmed = bool(raw.get("withheld")) and not primary_group
+            behavior = uncompared_13f_behavior(sectors) if unconfirmed else traded_behavior(
+                primary_group,
+                None if is_congress else {
+                    **{t: profile_sector(p) for t, p in traded_profiles.items()
+                       if has_fund_flags(p)},
+                    **sector_map,
+                },
+                flows=trade_flows,
+            )
+            sentiment = await self._generate_ai_sentiment(
+                name, holdings, primary_group, sectors, is_congress=is_congress,
+                unconfirmed=unconfirmed,
             )
 
         # Step 7: Compute ytd_return + risk profile
         annual_return = await self._compute_ytd_return(
             whale_id, total_value, perf_data_list, whale=whale
         )
-        risk_profile = self._compute_risk_profile(
-            holdings, sectors, primary_group, perf_data
+        # 13F only, and only for a quarter that was compared. A politician's disclosures are
+        # ranges for single trades, never a whole book: nothing to read a risk level from.
+        risk_profile = None if is_congress or uncompared is not None else risk_profile_13f(
+            perf_data_list, filing_date,
+            max((_finite_float(h.get("allocation")) for h in full_holdings), default=0.0),
         )
+
+        risk_unread = data_source == "13f" and uncompared is None and not perf_data_list
+        if risk_unread and not split_retries_over(filing_date):
+            raw_hash = None       # the badge is still to be read: not a finished quarter
 
         # Step 8: Persist
         snapshot = {
@@ -499,6 +608,12 @@ class WhaleHydrator:
             "sector_data": sectors,
             "trade_group": primary_group,   # backward-compat (most recent)
             "trade_groups": trade_groups,   # full per-filing timeline
+            "congress_book": congress_book,  # politicians: what `_persist` syncs from
+            # 13F, in memory only: what a failed lookup must not delete (`_persist_sync` 5, 5a).
+            "unchecked_tickers": raw.get("unchecked_tickers") or [],
+            "keep_stored_group": bool(raw.get("keep_stored_group")),
+            # In memory only: FMP's performance rows did not come, so the badge stays as it is.
+            "risk_unread": risk_unread,
             "behavior_summary": behavior,
             "sentiment_text": sentiment,
             "raw_hash": raw_hash,
@@ -509,9 +624,8 @@ class WhaleHydrator:
             await self._persist(
                 whale_id, snapshot, annual_return, risk_profile,
                 associated_ticker=whale.get("associated_ticker"),
-                # 13F only: one group per quarter carrying the complete trade list. Two
-                # PTRs disclosed on one date share a congressional group, so pruning
-                # after the second would delete the first's rows.
+                # 13F only: one group per quarter. Politicians prune through their own plan
+                # (`_whale_congress.plan_congress_sync`).
                 prune_stale_trades=not is_congress,
                 # 13F only: a re-derivation of a group ALREADY stored for this quarter (a
                 # derivation-version bump, a degraded retry, `--force`) is not news, so it
@@ -545,7 +659,7 @@ class WhaleHydrator:
         # only (`select_13f_comparison`, the live profile path's rule too). The most recent
         # EARLIER filing used to stand in for it, so a quarter FMP does not list (Norges
         # Bank's confidential Q1 2026) booked six months of changes as Q2 trades.
-        selection = select_13f_comparison(filing_dates)
+        selection = select_13f_comparison(full_book_13f_dates(cik, filing_dates))
         if selection is None:
             logger.warning(
                 "  13F filing dates for CIK %s name no usable quarter (%d row(s))",
@@ -601,7 +715,7 @@ class WhaleHydrator:
         current_raw = results[0] if not isinstance(results[0], BaseException) else []
         prev_raw = results[1] if not isinstance(results[1], BaseException) else []
         perf_data_list = results[2] if not isinstance(results[2], BaseException) else []
-        perf_data = perf_data_list[0] if perf_data_list else {}
+        perf_data_list = full_book_13f_dates(cik, perf_data_list)     # same rows, by quarter
 
         for idx, r in enumerate(results):
             if isinstance(r, BaseException):
@@ -628,6 +742,20 @@ class WhaleHydrator:
             )
             return None
 
+        # One symbol per security across the two quarters, before anything reads them. The
+        # hash below stays on the rows as FMP served them.
+        log_ctx = f"whale_id={whale_id} cik={cik} period={period}"
+        filed_current, filed_previous = current_raw, prev_raw
+        current_raw, prev_raw = align_13f_symbols(current_raw, prev_raw, log_ctx=log_ctx)
+        if not (readable_13f_book(current_raw) and readable_13f_book(prev_raw)):
+            # The same abort as an empty extract: the stored snapshot stays.
+            logger.error(
+                "  13F extract unreadable (%s): share rows without a symbol or a share count — "
+                "aborting this whale rather than reading them as an empty book", log_ctx,
+            )
+            return None
+        log_unnamed_13f_value(current_raw, log_ctx=log_ctx)
+
         # Build holdings
         holdings = self._build_13f_holdings(current_raw)
         prev_holdings = self._build_13f_holdings(prev_raw)
@@ -648,6 +776,7 @@ class WhaleHydrator:
         # `tests/test_hydrate_whales_splits_characterisation.py`.
         # Only a COMPARED quarter is diffed — and so only it needs the split block.
         trade_group: Optional[Dict[str, Any]] = None
+        withheld: List[str] = []
         lookup_failed_tickers: Set[str] = set()
         if prev_entry:
             prev_end = _quarter_end_date(prev_entry[0], prev_entry[1])
@@ -659,19 +788,34 @@ class WhaleHydrator:
                 thirteen_f_share_rows(current_raw), thirteen_f_share_rows(prev_raw), prev_end, curr_end,
                 actions=_ThrottledCorporateActions(corporate_actions_source(self), _throttled),
                 log_ctx=f"whale_id={whale_id} cik={cik} period={period}",
+                by_dollars=True, max_lookups=NIGHTLY_SPLIT_LOOKUP_CAP,
             )
 
             # Diff quarters for trade group
             trade_group = self._diff_quarters(
                 current_raw, prev_raw, filing_date, total_value, split_ratios,
-                unclassified_tickers,
+                unclassified_tickers, withheld=withheld, lookup_failed=lookup_failed_tickers,
             )
+            if lookup_failed_tickers and split_retries_over(curr_end) and (
+                await self._left_open_before(whale_id, period)
+            ):
+                logger.warning(
+                    "13F splits (%s): %d lookup(s) failed again after %d days (%s) — final: their "
+                    "changes stay withheld and the filing is closed",
+                    log_ctx, len(lookup_failed_tickers), SPLIT_RETRY_DAYS,
+                    ", ".join(sorted(lookup_failed_tickers)[:10]),
+                )
+                lookup_failed_tickers = set()
+        # Not known YET: their stored trades stay until a lookup answers.
+        unchecked = lookup_failed_tickers.intersection(withheld)
+        # A dates row that could not be read may be the quarter before: no group is cleared.
+        dates_unread = not selection.compared and bool(selection.unread_rows)
 
         # Raw filing + `THIRTEEN_F_DIFF_VERSION` + what it was compared with: a diff fix, or
         # FMP listing the adjacent quarter later, re-derives already-stored quarters in the
         # next sweep (the hydrator skips only on an EQUAL hash).
         raw_hash: Optional[str] = thirteen_f_raw_hash(
-            current_raw, basis=selection.basis, previous_raw=prev_raw,
+            filed_current, basis=selection.basis, previous_raw=filed_previous,
         )
         if lookup_failed_tickers:
             # DEGRADED, not final: rows were withheld because a lookup FAILED. Hashing
@@ -685,6 +829,8 @@ class WhaleHydrator:
                 ", ".join(sorted(lookup_failed_tickers)[:10]),
             )
             raw_hash = None
+        if dates_unread:
+            raw_hash = None
 
         return {
             "holdings": holdings,
@@ -693,14 +839,253 @@ class WhaleHydrator:
             "trade_group": trade_group,
             "total_value": total_value,
             "raw_hash": raw_hash,
-            "perf_data": perf_data if isinstance(perf_data, dict) else {},
             "perf_data_list": perf_data_list if isinstance(perf_data_list, list) else [],
             "filing_period": period,
             "filing_date": filing_date,
             # None when the quarter WAS compared; else the selection the "not compared"
             # summaries name (no change_percent, no model call — `_hydrate_one`).
             "uncompared": None if selection.compared else selection,
+            # Tickers whose change could not be checked: with no trade group, "not known".
+            "withheld": withheld,
+            "unchecked_tickers": sorted(unchecked),
+            "keep_stored_group": bool(unchecked) or dates_unread,
         }
+
+    async def _left_open_before(self, whale_id: str, period: str) -> bool:
+        """True when an earlier run already stored this quarter without a `raw_hash`. Only then
+        is a failed lookup a stock nobody can price: one bad night on an old quarter (a version
+        bump re-derives them all) must not close it. Unreadable → False, so it stays open."""
+        try:
+            rows = (await sb_exec(
+                self.sb.table("whale_filing_snapshots").select("raw_hash")
+                .eq("whale_id", whale_id).eq("filing_period", period).limit(1)
+            )).data or []
+        except Exception as e:
+            logger.warning("  Could not read whether %s %s was left open: %s: %s",
+                           whale_id, period, type(e).__name__, e)
+            return False
+        return bool(rows) and rows[0].get("raw_hash") is None
+
+    # ── Older 13F quarters (by hand) ─────────────────────────────────
+
+    async def rederive_older_13f(
+        self, whale_id: Optional[str] = None, period: Optional[str] = None,
+    ) -> Dict[str, int]:
+        """Re-derive the 13F trade groups of quarters OLDER than each filer's latest, with
+        today's diff. The sweep only ever writes the latest quarter, so a group an older diff
+        got wrong (a split booked as a purchase, a quarter diffed across a gap) stays in the
+        profile's timeline for good. Run by hand (``--rederive-13f``), never by a schedule.
+
+        Writes the group's row and its trades, nothing else: no snapshot, holdings, text,
+        return or alert. A quarter is left exactly as it is unless BOTH its filings were read
+        and no split lookup failed; a group is deleted only when FMP's own list says the
+        quarter has no adjacent one to compare with. Surviving trades keep their
+        ``created_at`` (the push cursor). Cost: one dates call per fund, two extracts per
+        quarter (one shared with its neighbour), and the split lookups."""
+        query = self.sb.table("whales").select("id, name, cik, data_source").eq(
+            "data_source", "13f")
+        if whale_id:
+            query = query.eq("id", whale_id)
+        whales = [w for w in (await sb_exec(query)).data or [] if w.get("cik")]
+        done = {"rewritten": 0, "cleared": 0, "left": 0, "errors": 0}
+        for whale in whales:
+            try:
+                await self._rederive_older_for(whale, period, done)
+            except Exception as e:
+                done["errors"] += 1
+                logger.error(
+                    "  Older 13F quarters of %s (whale_id=%s) FAILED: %s: %s",
+                    whale.get("name"), whale["id"], type(e).__name__, e, exc_info=True,
+                )
+        logger.info(
+            "Older 13F quarters%s: %d rewritten, %d cleared, %d left as they were, %d failure(s)",
+            " (dry run)" if self.dry_run else "", done["rewritten"], done["cleared"],
+            done["left"], done["errors"],
+        )
+        return done
+
+    async def _rederive_older_for(
+        self, whale: Dict[str, Any], period: Optional[str], done: Dict[str, int],
+    ) -> None:
+        whale_id, cik, name = str(whale["id"]), whale["cik"], whale.get("name")
+        async with FMP_SEMAPHORE:
+            filing_dates = full_book_13f_dates(
+                cik, await self.fmp.get_institutional_filing_dates(cik, strict=True))
+        listed: Dict[str, Tuple[int, int]] = {}
+        rows_by_quarter: List[Tuple[Tuple[int, int], Any]] = []
+        for row in filing_dates or []:
+            parsed = thirteen_f_dates_row_quarter(row)
+            if parsed is None:
+                continue
+            rows_by_quarter.append((parsed[0], row))
+            listed[_quarter_end_date(*parsed[0])] = parsed[0]
+            if parsed[1]:
+                listed[parsed[1]] = parsed[0]
+        latest = select_13f_comparison(filing_dates)
+        if latest is None:
+            logger.warning("  %s: FMP lists no usable 13F quarter — nothing done", name)
+            return
+
+        groups = (await sb_exec(
+            self.sb.table("whale_trade_groups").select("id, date").eq("whale_id", whale_id)
+            .order("date", desc=True)
+        )).data or []
+        extracts: Dict[Tuple[int, int], List[Dict]] = {}
+
+        async def _extract(yq: Tuple[int, int]) -> List[Dict]:
+            if yq not in extracts:
+                async with FMP_SEMAPHORE:
+                    extracts[yq] = await self.fmp.get_institutional_holdings(
+                        cik, yq[0], yq[1], strict=True)
+            return extracts[yq]
+
+        rewritten: Set[str] = set()
+        try:
+            await self._rederive_groups(
+                whale, groups, listed, rows_by_quarter, latest, period, _extract, done, rewritten)
+        finally:
+            # Also after a failure: the quarters already corrected must not stay hidden behind
+            # the stored profile for a day.
+            if rewritten:
+                await asyncio.to_thread(self._drop_stored_profile, whale_id)
+
+    async def _rederive_groups(
+        self, whale: Dict[str, Any], groups: List[Dict[str, Any]],
+        listed: Mapping[str, Tuple[int, int]], rows_by_quarter: List[Tuple[Tuple[int, int], Any]],
+        latest: Any, period: Optional[str],
+        _extract: Callable[[Tuple[int, int]], Awaitable[List[Dict]]],
+        done: Dict[str, int], rewritten: Set[str],
+    ) -> None:
+        """`_rederive_older_for`'s loop. A quarter whose write fails is counted and logged, and
+        the next one is still done; ``rewritten`` gets each group BEFORE its write, which can
+        fail with the trades already in place."""
+        whale_id, cik, name = str(whale["id"]), whale["cik"], whale.get("name")
+
+        async def _write(label: str, write: Callable[..., Any], *args: Any) -> bool:
+            rewritten.add(label)
+            try:
+                await asyncio.to_thread(write, whale_id, *args)
+                return True
+            except Exception as e:
+                done["errors"] += 1
+                logger.error("  %s (whale_id=%s): write FAILED — run again: %s: %s",
+                             label, whale_id, type(e).__name__, e, exc_info=True)
+                return False
+
+        for group in groups:
+            group_date = str(group.get("date") or "")[:10]
+            yq = listed.get(group_date)
+            label = f"{name} {group_date}"
+            if yq is not None and yq >= latest.latest:
+                continue                      # the nightly sweep's own quarter
+            if period and (yq is None or f"{yq[0]}-Q{yq[1]}" != period):
+                continue
+            selection = None if yq is None else select_13f_comparison(
+                [row for quarter, row in rows_by_quarter if quarter <= yq])
+            if selection is None or selection.latest != yq:
+                done["left"] += 1
+                logger.warning("  %s: not a quarter FMP lists — left as it is", label)
+                continue
+            log_ctx = f"rederive whale_id={whale_id} cik={cik} period={selection.period}"
+
+            if selection.previous is None and latest.unread_rows:
+                done["left"] += 1
+                logger.warning("  %s: no adjacent previous quarter, but %d dates row(s) could not "
+                               "be read — left as it is", label, latest.unread_rows)
+                continue
+            if selection.previous is None:
+                logger.info(
+                    "  %s: no adjacent previous quarter (%s) — %s", label, selection.comparison,
+                    "would clear" if self.dry_run else "clearing its group")
+                if self.dry_run or await _write(label, self._drop_older_group, str(group["id"])):
+                    done["cleared"] += 1
+                continue
+
+            try:
+                current_raw, prev_raw = await _extract(yq), await _extract(selection.previous)
+            except Exception as e:
+                done["left"] += 1
+                logger.warning("  %s: filings unreadable — left as it is: %s: %s",
+                               label, type(e).__name__, e)
+                continue
+            if not current_raw or not prev_raw:
+                done["left"] += 1
+                logger.warning("  %s: FMP returned an empty filing — left as it is", label)
+                continue
+            current_raw, prev_raw = align_13f_symbols(current_raw, prev_raw, log_ctx=log_ctx)
+            if not (readable_13f_book(current_raw) and readable_13f_book(prev_raw)):
+                done["left"] += 1
+                logger.warning("  %s: share rows without a symbol or a share count — left as it "
+                               "is", label)
+                continue
+
+            async def _throttled(coro):
+                async with FMP_SEMAPHORE:
+                    return await coro
+
+            # Asked twice: an answer is kept, so the second round repeats only the failures. A
+            # few that fail both times are stocks FMP has no prices for, and would block the
+            # quarter for good; many are an outage.
+            for _round in range(2):
+                ratios, unclassified, failed = await resolve_13f_split_adjustments(
+                    thirteen_f_share_rows(current_raw), thirteen_f_share_rows(prev_raw),
+                    _quarter_end_date(*selection.previous), _quarter_end_date(*yq),
+                    actions=_ThrottledCorporateActions(corporate_actions_source(self), _throttled),
+                    log_ctx=log_ctx, by_dollars=True, max_lookups=NIGHTLY_SPLIT_LOOKUP_CAP,
+                )
+                if not failed:
+                    break
+            if len(failed) * 50 > len(current_raw):
+                done["left"] += 1
+                logger.warning("  %s: %d split lookup(s) failed — left as it is, run again",
+                               label, len(failed))
+                continue
+            if failed:
+                logger.warning("  %s: no split answer for %s — their changes are withheld",
+                               label, ", ".join(sorted(failed)))
+            total = sum(h["value"] for h in self._build_13f_holdings(current_raw))
+            trade_group = self._diff_quarters(
+                current_raw, prev_raw, group_date, total, ratios, unclassified,
+                lookup_failed=failed)
+            take_flows(trade_group)
+            if not trade_group:
+                done["left"] += 1
+                logger.warning("  %s: the diff found no trade at all — left as it is", label)
+                continue
+            profiles = await self._known_profiles([t["ticker"] for t in trade_group["trades"]])
+            apply_company_names(
+                trade_group["trades"], {t: p.get("companyName") for t, p in profiles.items()})
+            logger.info(
+                "  %s: %s %s, %d trades — %s%s", label, trade_group["net_action"],
+                format_amount_short(trade_group["net_amount"]), trade_group["trade_count"],
+                "; ".join(trade_group["insights"][:2]), " (dry run)" if self.dry_run else "",
+            )
+            if self.dry_run or await _write(
+                label, self._write_older_group, str(group["id"]), trade_group
+            ):
+                done["rewritten"] += 1
+
+    def _write_older_group(
+        self, whale_id: str, group_id: str, trade_group: Dict[str, Any],
+    ) -> int:
+        """The trades first, then the group's own figures. SYNCHRONOUS — call in a thread."""
+        trades = trade_group["trades"][:STORED_TRADES]
+        self._upsert_trades(self.sb, whale_id, group_id, trades)
+        pruned = _prune_stale_13f_trades(self.sb, group_id, trades)
+        self.sb.table("whale_trade_groups").update({
+            key: trade_group[key]
+            for key in ("trade_count", "net_action", "net_amount", "summary", "insights")
+        }).eq("id", group_id).eq("whale_id", whale_id).execute()
+        logger.info("  whale_id=%s group=%s: written, %d stale trade(s) removed",
+                    whale_id, group_id, pruned)
+        return pruned
+
+    def _drop_older_group(self, whale_id: str, group_id: str) -> None:
+        """Trades, then the group. `_clear_13f_trade_group` also switches off the whale's
+        banner, which describes its LATEST quarter. SYNCHRONOUS — call in a thread."""
+        _prune_stale_13f_trades(self.sb, group_id, [])
+        self.sb.table("whale_trade_groups").delete().eq("id", group_id).eq(
+            "whale_id", whale_id).execute()
 
     # ── Congressional Processing ─────────────────────────────────────
 
@@ -708,7 +1093,7 @@ class WhaleHydrator:
         self, whale_id: str, fmp_name: str, chamber: str
     ) -> Optional[Dict[str, Any]]:
         """Fetch and aggregate congressional trading data."""
-        now = datetime.now()
+        now = datetime.now(timezone.utc)
         period = now.strftime("%Y-%m")
 
         try:
@@ -737,36 +1122,21 @@ class WhaleHydrator:
         if not raw_trades:
             return None
 
-        holdings, trade_groups = self._aggregate_congressional(
-            raw_trades, now.strftime("%Y-%m-%d")
+        book = build_congress_book(
+            raw_trades, now.strftime("%Y-%m-%d"),
+            feed_floor=getattr(self.fmp, "congress_feed_floor", {}).get(chamber),
         )
-        total_value = sum(h.get("value", 0) for h in holdings)
-
-        # Load previous snapshot for change_percent
-        prev_snap = (
-            self.sb.table("whale_filing_snapshots")
-            .select("holdings_data")
-            .eq("whale_id", whale_id)
-            .neq("filing_period", period)
-            .order("processed_at", desc=True)
-            .limit(1)
-            .execute()
-        )
-        prev_holdings = (
-            prev_snap.data[0]["holdings_data"] if prev_snap.data else []
-        )
-
-        raw_hash = congressional_raw_hash(raw_trades)
-
         return {
-            "holdings": holdings,
-            "prev_holdings": prev_holdings,
+            # The FULL book: the sector donut covers all of it. `_hydrate_one` stores the
+            # largest CONGRESS_MAX_HOLDINGS. `change_percent` is already on each row — what
+            # the newest filing changed, never a comparison with last month's snapshot.
+            "holdings": book.holdings,
             "sectors": [],  # Filled later in step 5
-            "trade_groups": trade_groups,
+            "trade_groups": book.trade_groups[:CONGRESS_MAX_GROUPS],
+            "congress_book": book,
             "is_congress": True,
-            "total_value": total_value,
-            "raw_hash": raw_hash,
-            "perf_data": {},
+            "total_value": book.total_value,
+            "raw_hash": congressional_raw_hash(raw_trades),
             "filing_period": period,
             "filing_date": now.strftime("%Y-%m-%d"),
         }
@@ -791,221 +1161,12 @@ class WhaleHydrator:
     def _aggregate_congressional(
         self, raw_trades: List[Dict], as_of_date: str
     ) -> Tuple[List[Dict], List[Dict]]:
-        """Aggregate congressional trades into holdings + per-filing groups.
+        """``(holdings, trade_groups)`` of one member's raw feed rows.
 
-        Groups by ``disclosureDate`` (STOCK Act filing), NOT by ``now`` — so
-        each group is dated by when it became public and is stable/de-dupable
-        across hydration runs (the old ``date=as_of_date`` stamp created a new
-        "today" group on every daily/6-hourly run → the fake Today/Yesterday
-        timeline). Each trade preserves its STOCK Act range string + parsed
-        bounds so the UI shows honest ranges instead of midpoints.
-        """
-        trades = []
-        holdings_accum: Dict[str, Dict] = {}
-
-        # Deduped HERE rather than at the call site: tests and any future caller hand
-        # this method a raw list straight from the feed, and a duplicate silently
-        # deletes a position (see `_whale_common.dedupe_congress_trades`).
-        raw_trades = dedupe_congress_trades(raw_trades)
-
-        for t in raw_trades:
-            symbol = (t.get("symbol") or "").upper().strip()
-            if not symbol or symbol in ("--", "N/A"):
-                continue
-
-            # Unknown type → SKIP, never a defaulted "BOUGHT". See
-            # `_whale_common.resolve_congress_action`: the badge and the net sum are
-            # both hard directional claims, so guessing states something false rather
-            # than degrading.
-            action = resolve_congress_action(t.get("type"))
-            if action is None:
-                logger.warning(
-                    "  Skipping congressional trade with unrecognised type=%r "
-                    "(symbol=%s) — refusing to guess a direction",
-                    t.get("type"), symbol,
-                )
-                continue
-            amount_str = t.get("amount") or "$1,001 - $15,000"
-            # NO `or 8_000`. An unparseable bucket parses to 0.0, and `0.0 or 8_000`
-            # replaced a real "we don't know" with a fabricated $8,000 that was then
-            # persisted to `whale_trades.amount` and summed into the group net —
-            # understating a large disclosure by orders of magnitude and making
-            # `net_amount` contradict `net_amount_range`. The raw bucket string is kept
-            # on the trade, so the UI still shows the honest range.
-            # `whale_service._aggregate_congressional_trades` already does this; the two
-            # paths disagreeing is what made the same filing render two different totals.
-            amount = parse_congress_amount_dollars(amount_str)
-            amount_low, amount_high = parse_congress_amount_bounds(amount_str)
-            tx_date = (
-                t.get("transactionDate")
-                or t.get("transaction_date")
-                or as_of_date
-            )
-            disclosure_date = (
-                t.get("disclosureDate")
-                or t.get("disclosure_date")
-                or t.get("dateRecieved")
-                or t.get("dateReceived")
-                or tx_date
-            )
-            name = (
-                t.get("assetDescription")
-                or t.get("asset_description")
-                or symbol
-            )
-
-            # Provisional. The real New/Closed classification needs chronological
-            # order and a running position, which is applied in one pass below —
-            # this loop walks the feed, not time.
-            trade_type = "Increased" if action == "BOUGHT" else "Decreased"
-
-            trades.append({
-                "ticker": symbol,
-                "company_name": name,
-                "action": action,
-                "trade_type": trade_type,
-                "amount": amount,
-                "amount_range": amount_str,
-                "amount_low": amount_low,
-                "amount_high": amount_high,
-                "previous_allocation": 0,
-                "new_allocation": 0,
-                "date": tx_date,
-                "disclosure_date": disclosure_date,
-            })
-
-            if symbol not in holdings_accum:
-                holdings_accum[symbol] = {
-                    "ticker": symbol,
-                    "company_name": name,
-                    "value": 0,
-                    "allocation": 0,
-                    "change_percent": 0.0,
-                    "logo_url": None,
-                }
-            # Value is NOT accumulated here — feed order is not chronological, and a
-            # signed running total lets a pre-baseline sale go negative. It is computed
-            # in the clamped chronological walk below.
-
-        # ── Classify New / Closed ────────────────────────────────────────
-        # Previously this method only ever emitted "Increased"/"Decreased", so for the
-        # entire congressional cohort `New` and `Closed` were unreachable — and because
-        # politicians re-hydrate every 6 hours, THIS path is almost always the last
-        # writer. The consequences were user-visible: the New and Closed filter tabs on
-        # Trade Group Detail counted zero forever, the "New positions:" insight never
-        # rendered, and `_maybe_generate_alert`'s `new_positions >= 5` branch could
-        # never fire for any politician.
-        #
-        # Walk oldest → newest with a running position per ticker, matching the
-        # semantics `whale_service._aggregate_congressional_trades` already uses:
-        # first buy into a flat position is New; a sale that takes it to zero is Closed.
-        running: Dict[str, float] = {}
-        for t in sorted(trades, key=lambda x: (x.get("date") or "", x.get("ticker") or "")):
-            held = running.get(t["ticker"], 0.0)
-            if t["action"] == "BOUGHT":
-                t["trade_type"] = "New" if held <= 0 else "Increased"
-                running[t["ticker"]] = held + t["amount"]
-            else:
-                after = held - t["amount"]
-                # ⚠️ CLAMP AT ZERO — this is not a rounding nicety, it is the whole
-                # model. The STOCK Act gives no pre-disclosure baseline, so a member
-                # routinely sells a position they held before anything we can see. A
-                # signed running total goes deeply negative there and NEVER recovers,
-                # so every later re-purchase is netted away and `value > 0` then DELETES
-                # the position outright.
-                #
-                # Measured on Nancy Pelosi 2026-08-21: she sold $3,000,000 of GOOGL
-                # (pre-baseline) then bought back $1,125,001. Flat accumulation left her
-                # at -$1,875,000, so GOOGL — plus AMZN, NVDA and AAPL — were dropped
-                # from her stored profile entirely: $2,975,003 of a $9,983,006 portfolio,
-                # and the allocations of the survivors were inflated by the missing
-                # denominator. `whale_service` has always clamped (its docstring:
-                # "Sales exceeding known holdings clamp to zero"); this path did not.
-                running[t["ticker"]] = max(after, 0.0)
-                t["trade_type"] = "Closed" if after <= 0 else "Decreased"
-
-        for _sym, _val in running.items():
-            if _sym in holdings_accum:
-                holdings_accum[_sym]["value"] = _val
-
-        # Positive positions only
-        holdings = [h for h in holdings_accum.values() if h["value"] > 0]
-        total = sum(h["value"] for h in holdings) or 1
-        for h in holdings:
-            h["allocation"] = round(h["value"] / total * 100, 2)
-        # Ticker breaks the tie DETERMINISTICALLY. STOCK Act buckets collapse to a
-        # handful of midpoints — 21 of Gottheimer's positions share $8,000.50 — so with
-        # value alone the `[:30]` cap kept an arbitrary subset and the two writers
-        # picked DIFFERENT positions for the same member.
-        holdings.sort(key=lambda x: (-x["value"], x["ticker"]))
-
-        # Group trades by disclosure filing → one group per disclosure date
-        by_disclosure: Dict[str, List[Dict]] = {}
-        for t in trades:
-            key = t.get("disclosure_date") or t.get("date") or as_of_date
-            by_disclosure.setdefault(key, []).append(t)
-
-        trade_groups: List[Dict] = []
-        for disclosure_date, filing_trades in by_disclosure.items():
-            total_bought = sum(
-                t["amount"] for t in filing_trades if t["action"] == "BOUGHT"
-            )
-            total_sold = sum(
-                t["amount"] for t in filing_trades if t["action"] == "SOLD"
-            )
-            net_dollar = total_bought - total_sold
-            net_action = "BOUGHT" if net_dollar >= 0 else "SOLD"
-
-            buys = [t for t in filing_trades if t["action"] == "BOUGHT"]
-            sells = [t for t in filing_trades if t["action"] == "SOLD"]
-            summary = _generate_trade_summary(buys, sells, net_action)
-
-            direction_bounds = [
-                (t.get("amount_low", 0.0), t.get("amount_high", 0.0))
-                for t in filing_trades
-                if t["action"] == net_action
-            ]
-            net_amount_range = (
-                format_amount_range(*sum_amount_bounds(direction_bounds))
-                if direction_bounds
-                else None
-            )
-
-            # Congress insights use the disclosed RANGE — never a precise dollar.
-            insights = []
-            if net_amount_range:
-                verb = "buying" if net_action == "BOUGHT" else "selling"
-                insights.append(
-                    f"Net {verb} of {net_amount_range} (disclosed range)"
-                )
-            new_tickers = [
-                t["ticker"] for t in filing_trades if t["trade_type"] == "New"
-            ][:3]
-            if new_tickers:
-                insights.append(f"New positions: {', '.join(new_tickers)}")
-            insights = insights[:4]
-
-            transaction_date = max(
-                (t.get("date", "") for t in filing_trades), default=""
-            )
-
-            trade_groups.append({
-                "date": disclosure_date,
-                "disclosure_date": disclosure_date,
-                "transaction_date": transaction_date,
-                "trade_count": len(filing_trades),
-                "net_action": net_action,
-                "net_amount": abs(net_dollar),
-                "net_amount_range": net_amount_range,
-                "summary": summary,
-                "insights": insights,
-                "trades": sorted(
-                    filing_trades, key=lambda t: t["amount"], reverse=True
-                )[:50],
-            })
-
-        trade_groups.sort(key=lambda g: g["date"], reverse=True)
-        return holdings[:30], trade_groups[:12]
+        The derivation is `_whale_congress.build_congress_book`, the one
+        `whale_service._aggregate_congressional_trades` returns too."""
+        book = build_congress_book(raw_trades, as_of_date)
+        return book.holdings[:CONGRESS_MAX_HOLDINGS], book.trade_groups[:CONGRESS_MAX_GROUPS]
 
     # ── Quarter Diffing (13F) ────────────────────────────────────────
 
@@ -1017,196 +1178,16 @@ class WhaleHydrator:
         total_current_value: float,
         split_ratios: Optional[Dict[str, float]] = None,
         unclassified_tickers: Optional[Set[str]] = None,
+        withheld: Optional[List[str]] = None,
+        lookup_failed: Optional[Iterable[str]] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Diff two 13F snapshots to compute trades.
-
-        ``split_ratios`` maps ticker → the product of stock-split ratios effective
-        between the two filing dates. Without it a 10:1 split reads as a 9x share
-        increase at a 1/10th price and fabricates a huge BOUGHT. Mirrors
-        `whale_service._diff_quarters`, which has carried this for a while — the two
-        implementations diverging is the exact reason this one was diffing dollar value
-        while the other diffed shares.
-        """
-        split_ratios = split_ratios or {}
-        if not current_raw:
-            return None
-
-        # SHARE positions, one per symbol — the SAME helper `whale_service._diff_quarters`
-        # reads (put/call and principal rows dropped, per-manager rows summed, a 13F-HR/A
-        # replacing its original). Last-row-wins by symbol let an option position or one
-        # manager's slice overwrite the stock's own share count.
-        current_map = thirteen_f_share_positions(current_raw)
-        prev_map = thirteen_f_share_positions(previous_raw)
-
-        # Allocation denominators are the SHARE books, as the holdings' allocations are
-        # (`thirteen_f_holdings`): the previous quarter's here, the current one passed in as
-        # the holdings' total. Every row's value used to count, option notional included.
-        prev_total = thirteen_f_book_value(prev_map)
-
-        if not current_map:
-            return None
-
-        trades = []
-        total_bought = 0.0
-        total_sold = 0.0
-
-        for ticker in set(current_map) | set(prev_map):
-            curr = current_map.get(ticker)
-            prev = prev_map.get(ticker)
-            curr_val = curr["value"] if curr else 0
-            prev_val = prev["value"] if prev else 0
-            curr_shares = curr["shares"] if curr else 0
-            prev_shares = prev["shares"] if prev else 0
-
-            # Restate the PRIOR share count into post-split terms — via the ONE shared
-            # implementation. This copy previously had IDENTICAL bodies on its `if` and
-            # `elif`, so its "three-way test" was really a two-way one wearing a comment
-            # that claimed parity with whale_service. The effect was that an ambiguous
-            # split+flow quarter got restated on an unverified premise, which
-            # `calc_13f_trade_dollars` then amplified into a WRONG-SIGN trade — a holder
-            # who bought reported as a seller, and on a reverse split a large BOUGHT
-            # fabricated from nothing.
-            if curr and prev:
-                _restated = restate_prev_shares_for_split(
-                    prev_shares, curr_shares, split_ratios.get(ticker, 1.0)
-                )
-                if _restated is SPLIT_SUPPRESS:
-                    continue
-                prev_shares = _restated
-
-                # Magnitude backstop. `is_implausible_share_flow` was imported at the top of
-                # this file and NEVER CALLED — so this writer, which populates
-                # `whale_trades` and therefore user alerts, had no protection at all against
-                # a corporate action the classifier could not name (a reverse split outside
-                # its range). `whale_service._diff_quarters` has had the guard; this one did
-                # not, and nothing asserted the difference.
-                #
-                # GATED on that condition rather than on magnitude alone: ungated, a >=50%
-                # threshold drops 10.1% of real 13F holder rows — measured over 1,000 rows
-                # across 10 mega-caps — including ordinary conviction trades such as
-                # Citadel +212% in XOM and UBS -62%.
-                if ticker in (unclassified_tickers or set()) and is_implausible_share_flow(
-                    curr_shares - prev_shares, curr_shares
-                ):
-                    logger.warning(
-                        "  implausible share flow for %s alongside an unclassified "
-                        "corporate action — suppressing rather than writing a trade", ticker,
-                    )
-                    continue
-
-            # ⚠️ SHARES at an implied price — NOT `curr_val - prev_val`.
-            #
-            # A 13F reports positions, not transactions, and the reported VALUE moves
-            # with the share price. Diffing value therefore books pure price
-            # appreciation as a trade: a holder who did nothing while a stock rose 20%
-            # was written to `whale_trades` as BOUGHT/Increased for the entire gain,
-            # and a holder who SOLD into a rally could come out looking like a buyer.
-            # `calc_13f_trade_dollars` exists precisely to strip that out, and
-            # `whale_service._diff_quarters` and `holders_service` already use it — so
-            # the same whale got a different answer depending on which path last wrote.
-            #
-            # It returns (None, 0.0) when the move is below the noise floor or when no
-            # implied price can be derived, which subsumes the old `abs(diff) < 1000`
-            # filter. New and Closed positions are handled below, where there is only
-            # one side and the position's own value IS the trade.
-            action_hint, amount_hint = calc_13f_trade_dollars(
-                curr_shares=curr_shares,
-                curr_value=curr_val,
-                prev_shares=prev_shares,
-                prev_value=prev_val,
-            )
-            both_sides = curr is not None and prev is not None
-            if both_sides and action_hint is None:
-                continue
-            if not both_sides and max(curr_val, prev_val) < 1000:
-                continue
-
-            prev_alloc = (
-                (prev_val / prev_total * 100)
-                if prev_total > 0 and prev_val > 0
-                else 0
-            )
-            new_alloc = (
-                (curr_val / total_current_value * 100)
-                if total_current_value > 0 and curr_val > 0
-                else 0
-            )
-            name = (curr or prev)["name"]
-
-            if prev is None and curr is not None:
-                trade = {
-                    "ticker": ticker, "company_name": name,
-                    "action": "BOUGHT", "trade_type": "New",
-                    "amount": curr_val,
-                    "previous_allocation": 0,
-                    "new_allocation": round(new_alloc, 2),
-                    "date": filing_date,
-                }
-                total_bought += curr_val
-            elif curr is None and prev is not None:
-                trade = {
-                    "ticker": ticker, "company_name": name,
-                    "action": "SOLD", "trade_type": "Closed",
-                    "amount": prev_val,
-                    "previous_allocation": round(prev_alloc, 2),
-                    "new_allocation": 0,
-                    "date": filing_date,
-                }
-                total_sold += prev_val
-            elif action_hint == "BOUGHT":
-                trade = {
-                    "ticker": ticker, "company_name": name,
-                    "action": "BOUGHT", "trade_type": "Increased",
-                    "amount": amount_hint,
-                    "previous_allocation": round(prev_alloc, 2),
-                    "new_allocation": round(new_alloc, 2),
-                    "date": filing_date,
-                }
-                total_bought += amount_hint
-            else:
-                trade = {
-                    "ticker": ticker, "company_name": name,
-                    "action": "SOLD", "trade_type": "Decreased",
-                    "amount": amount_hint,
-                    "previous_allocation": round(prev_alloc, 2),
-                    "new_allocation": round(new_alloc, 2),
-                    "date": filing_date,
-                }
-                total_sold += amount_hint
-
-            trades.append(trade)
-
-        if not trades:
-            return None
-
-        trades.sort(key=lambda t: t["amount"], reverse=True)
-        net_dollar = total_bought - total_sold
-        net_action = "BOUGHT" if net_dollar >= 0 else "SOLD"
-
-        buys = [t for t in trades if t["action"] == "BOUGHT"]
-        sells = [t for t in trades if t["action"] == "SOLD"]
-        new_count = sum(1 for t in trades if t["trade_type"] == "New")
-        closed_count = sum(1 for t in trades if t["trade_type"] == "Closed")
-
-        summary = _generate_trade_summary(buys, sells, net_action)
-        insights = _generate_trade_insights(trades, total_bought, total_sold)
-
-        if new_count:
-            top_new = [t["ticker"] for t in trades if t["trade_type"] == "New"][:3]
-            insights.append(f"New positions: {', '.join(top_new)}")
-        if closed_count:
-            top_closed = [t["ticker"] for t in trades if t["trade_type"] == "Closed"][:3]
-            insights.append(f"Exited: {', '.join(top_closed)}")
-
-        return {
-            "date": filing_date,
-            "trade_count": len(trades),
-            "net_action": net_action,
-            "net_amount": abs(net_dollar),
-            "summary": summary,
-            "insights": insights[:4],
-            "trades": trades[:50],
-        }
+        """One quarter's trades — `_whale_13f_diff.diff_13f_quarters`, the implementation
+        `whale_service._diff_quarters` returns too."""
+        return diff_13f_quarters(
+            current_raw, previous_raw, filing_date, total_current_value,
+            split_ratios, unclassified_tickers, log_ctx=f"nightly {filing_date}",
+            withheld=withheld, lookup_failed=lookup_failed,
+        )
 
     # ── Sector Builders ──────────────────────────────────────────────
 
@@ -1242,6 +1223,9 @@ class WhaleHydrator:
         on the stored holdings → this run's in-memory profiles (the logo pass fetched every
         holding of a new quarter) → `company_profile_cache` (read only, any age: a sector
         does not go stale in a week) → FMP `/profile`, charged to SECTOR_PROFILE_RUN_BUDGET.
+        A stored profile that does not say whether it is a fund (`has_fund_flags`) is only the
+        LAST resort, for a ticker FMP did not answer, and never with "Financial Services", which
+        is what it calls SPY (`unconfirmed_sector`).
 
         An FMP batch with no failure that returns no profile for a ticker → "Other" (FMP
         has none, e.g. a CUSIP-style symbol). A batch during which the client counted a
@@ -1267,35 +1251,35 @@ class WhaleHydrator:
             else:
                 missing.append(t)
 
+        unflagged: Dict[str, str] = {}
         if missing:
             for i in range(0, len(missing), 100):
                 chunk = missing[i: i + 100]
                 try:
-                    res = (
-                        self.sb.table("company_profile_cache")
-                        .select("ticker, profile_json")
-                        .in_("ticker", chunk)
-                        .execute()
-                    )
+                    res = await asyncio.to_thread(self._read_profile_rows, chunk)
                 except Exception as e:
                     logger.warning(
                         "  company_profile_cache read failed for %d ticker(s) — trying FMP: "
                         "%s: %s", len(chunk), type(e).__name__, e,
                     )
                     continue
-                for row in res.data or []:
+                for row in res:
                     t = row.get("ticker")
                     sector = profile_sector(row.get("profile_json"))
-                    if t in chunk and sector is not None and t not in out:
-                        out[t] = sector
-                        sources["table"] += 1
+                    if t not in chunk or sector is None or t in out:
+                        continue
+                    if not has_fund_flags(row.get("profile_json")):
+                        unflagged[t] = sector
+                        continue
+                    out[t] = sector
+                    sources["table"] += 1
 
         still = [t for t in missing if t not in out]
         for i in range(0, len(still), FMP_BATCH_SIZE):
             batch = still[i: i + FMP_BATCH_SIZE]
             if self._sector_profile_calls + len(batch) > SECTOR_PROFILE_RUN_BUDGET:
                 for t in batch:
-                    out[t] = None
+                    out[t] = unconfirmed_sector(unflagged.get(t))
                 sources["over_budget"] += len(batch)
                 continue
             self._sector_profile_calls += len(batch)
@@ -1326,12 +1310,46 @@ class WhaleHydrator:
                     out[t] = profile_sector(profile) or SECTOR_OTHER
                     sources["fmp"] += 1
                 elif failed:
-                    out[t] = None
+                    out[t] = unconfirmed_sector(unflagged.get(t))
                     sources["failed"] += 1
                 else:
-                    out[t] = SECTOR_OTHER
+                    out[t] = unconfirmed_sector(unflagged.get(t)) or SECTOR_OTHER
                     sources["fmp"] += 1
         return out, prefix, sources
+
+    def _read_profile_rows(self, tickers: List[str]) -> List[Dict[str, Any]]:
+        """`company_profile_cache` rows for up to 100 tickers. SYNCHRONOUS — call in a thread."""
+        res = (
+            self.sb.table("company_profile_cache")
+            .select("ticker, profile_json")
+            .in_("ticker", tickers)
+            .execute()
+        )
+        return [row for row in res.data or [] if isinstance(row, dict)]
+
+    async def _known_profiles(self, tickers: List[str]) -> Dict[str, Dict[str, Any]]:
+        """The profiles already at hand for these tickers: this run's, then the stored ones.
+        Never an FMP call — it only improves a name, or names a closed position's sector."""
+        wanted = list(dict.fromkeys(t for t in tickers if t))
+        found = {
+            t: self._profile_cache[t] for t in wanted
+            if isinstance(self._profile_cache.get(t), dict)
+        }
+        missing = [t for t in wanted if t not in found]
+        for i in range(0, len(missing), 100):
+            chunk = missing[i: i + 100]
+            try:
+                rows = await asyncio.to_thread(self._read_profile_rows, chunk)
+            except Exception as e:
+                logger.warning(
+                    "  company_profile_cache name read failed for %d ticker(s) — issuer names "
+                    "kept as filed: %s: %s", len(chunk), type(e).__name__, e,
+                )
+                continue
+            for row in rows:
+                if row.get("ticker") in chunk and isinstance(row.get("profile_json"), dict):
+                    found[row["ticker"]] = row["profile_json"]
+        return found
 
     # ── Enrichment: change_percent ───────────────────────────────────
 
@@ -1373,7 +1391,6 @@ class WhaleHydrator:
                 for p in profiles:
                     sym = (p.get("symbol") or "").upper()
                     image = p.get("image") or p.get("logo") or None
-                    sector = p.get("sector") or None
                     if sym:
                         logo_cache[sym] = image
                         # Also cache profile data for sector enrichment
@@ -1396,162 +1413,32 @@ class WhaleHydrator:
 
         return holdings, logo_cache
 
-    # ── Enrichment: Sectors for Politicians ──────────────────────────
-
-    async def _enrich_sectors(
-        self, holdings: List[Dict]
-    ) -> List[Dict[str, Any]]:
-        """Look up sectors from company profiles for congressional holdings."""
-
-        # Fetch profiles for tickers not yet cached
-        uncached = [
-            h["ticker"]
-            for h in holdings
-            if h["ticker"] and h["ticker"] not in self._profile_cache
-        ]
-
-        for i in range(0, len(uncached), FMP_BATCH_SIZE):
-            batch = uncached[i: i + FMP_BATCH_SIZE]
-            try:
-                async with FMP_SEMAPHORE:
-                    profiles = await self.fmp.get_company_profiles_batch(batch)
-                for p in profiles:
-                    sym = (p.get("symbol") or "").upper()
-                    if sym:
-                        self._profile_cache[sym] = p
-            except Exception as e:
-                logger.warning("  Sector profile batch failed: %s", e)
-
-        # The shared donut rules (`sectors_from_holdings`): a placeholder / ETF / unknown
-        # label is "Other", "Other" is the last slice, nothing is cut off.
-        sector_map: Dict[str, Optional[str]] = {
-            h["ticker"]: profile_sector(self._profile_cache.get(h["ticker"])) or SECTOR_OTHER
-            for h in holdings if h.get("ticker")
-        }
-        sectors, _ = sectors_from_holdings(holdings, sector_map, prefix=[])
-        return sectors
-
     # ── AI Summaries ─────────────────────────────────────────────────
 
-    async def _generate_ai_summaries(
+    async def _generate_ai_sentiment(
         self,
         whale_name: str,
         holdings: List[Dict],
         trade_group: Optional[Dict],
         sectors: List[Dict],
         is_congress: bool = False,
-    ) -> Tuple[Dict, str]:
-        """Generate behavior + sentiment via Gemini in parallel."""
-        behavior_task = self._ai_behavior(
-            whale_name, holdings, trade_group, sectors, is_congress
-        )
-        sentiment_task = self._ai_sentiment(
-            whale_name, holdings, trade_group, sectors, is_congress
-        )
-
-        results = await asyncio.gather(
-            behavior_task, sentiment_task, return_exceptions=True
-        )
-
-        behavior = results[0]
-        sentiment = results[1]
-
-        if isinstance(behavior, BaseException):
+        unconfirmed: bool = False,
+    ) -> str:
+        """The summary paragraph: the model's, or the rule-based one when it fails."""
+        try:
+            text = await self._ai_sentiment(
+                whale_name, holdings, trade_group, sectors, is_congress, unconfirmed
+            )
+            if text:
+                return text
+            logger.warning("  Gemini returned an empty summary for %s — using the fallback", whale_name)
+        except Exception as e:
             logger.warning(
-                "  Gemini behavior failed for %s, using fallback: %s",
-                whale_name, behavior,
+                "  Gemini summary failed for %s, using the fallback: %s: %s",
+                whale_name, type(e).__name__, e,
             )
-            behavior = _fallback_behavior(trade_group, sectors)
-
-        if isinstance(sentiment, BaseException):
-            logger.warning(
-                "  Gemini sentiment failed for %s, using fallback: %s",
-                whale_name, sentiment,
-            )
-            sentiment = _fallback_sentiment(
-                holdings, trade_group, sectors, is_congress
-            )
-
-        return behavior, sentiment
-
-    async def _ai_behavior(
-        self,
-        whale_name: str,
-        holdings: List[Dict],
-        trade_group: Optional[Dict],
-        sectors: List[Dict],
-        is_congress: bool = False,
-    ) -> Dict[str, str]:
-        """Gemini JSON generation for behavior summary."""
-        top_holdings_str = ", ".join(
-            f"{h['ticker']} ({h.get('allocation', 0):.1f}%)"
-            for h in holdings[:10]
-        )
-        top_sectors_str = _sector_prompt_text(sectors)
-
-        trade_info = "No recent trades recorded."
-        if trade_group:
-            buys = sum(
-                1 for t in trade_group.get("trades", [])
-                if t["action"] == "BOUGHT"
-            )
-            sells = sum(
-                1 for t in trade_group.get("trades", [])
-                if t["action"] == "SOLD"
-            )
-            if is_congress:
-                # Congress: direction + range only, NEVER a precise dollar sum.
-                rng = trade_group.get("net_amount_range")
-                amount_txt = f" ({rng})" if rng else ""
-                trade_info = (
-                    f"{trade_group['trade_count']} disclosed trades: "
-                    f"{buys} buys, {sells} sells. "
-                    f"Net direction: {trade_group['net_action']}{amount_txt}"
-                )
-            else:
-                trade_info = (
-                    f"{trade_group['trade_count']} trades: "
-                    f"{buys} buys, {sells} sells. "
-                    f"Net: {trade_group['net_action']} "
-                    f"${trade_group.get('net_amount', 0):,.0f}"
-                )
-
-        prompt = (
-            f"Analyze the recent investment behavior of {whale_name}.\n\n"
-            f"Top Holdings: {top_holdings_str}\n"
-            f"Sector Exposure: {top_sectors_str}\n"
-            + ("" if is_congress else f"{_SECTOR_SCOPE_NOTE}\n")
-            + f"Recent Trading: {trade_info}\n\n"
-            "Return a JSON object with exactly these 4 string fields:\n"
-            '- "action": Present-tense verb phrase (e.g. "Accumulating", '
-            '"Reducing", "Rebalancing")\n'
-            '- "primaryFocus": What they focus on, 2-5 words lowercase '
-            '(e.g. "technology stocks")\n'
-            '- "secondaryAction": Secondary verb phrase '
-            '(e.g. "Holding", "Trimming")\n'
-            '- "secondaryFocus": Secondary area, 2-5 words lowercase '
-            '(e.g. "core financial positions")\n\n'
-            f"Be specific to {whale_name}'s actual data."
-        )
-
-        system = _IDENTITY_RULE + (
-            "You are a financial analyst summarizing institutional investor "
-            "behavior. Return only valid JSON matching the schema. Be concise."
-        )
-
-        async with GEMINI_SEMAPHORE:
-            result = await self.gemini.generate_json(
-                prompt=prompt, system_instruction=system
-            )
-
-        parsed = json.loads(result["text"])
-
-        # Validate required keys
-        required = {"action", "primaryFocus", "secondaryAction", "secondaryFocus"}
-        if not required.issubset(parsed.keys()):
-            raise ValueError(f"Missing keys in behavior JSON: {parsed.keys()}")
-
-        return parsed
+        return rule_based_sentiment(
+            holdings, trade_group, sectors, is_congress, unconfirmed=unconfirmed)
 
     async def _ai_sentiment(
         self,
@@ -1560,75 +1447,84 @@ class WhaleHydrator:
         trade_group: Optional[Dict],
         sectors: List[Dict],
         is_congress: bool = False,
+        unconfirmed: bool = False,
     ) -> str:
         """Gemini text generation for sentiment paragraph."""
-        top_holdings_str = ", ".join(
-            f"{h['ticker']} ({h.get('allocation', 0):.1f}%)"
-            for h in holdings[:10]
-        )
-        top_sectors_str = _sector_prompt_text(sectors)
-
-        trade_info = "No significant recent trading activity."
-        if trade_group:
-            trades = trade_group.get("trades", [])
-            top_buys = [
-                t["ticker"] for t in trades if t["action"] == "BOUGHT"
-            ][:3]
-            top_sells = [
-                t["ticker"] for t in trades if t["action"] == "SOLD"
-            ][:3]
-            if is_congress:
-                # Congress: NO precise dollar amount — only direction + range.
-                rng = trade_group.get("net_amount_range")
-                amount_txt = f" ({rng})" if rng else ""
-                trade_info = (
-                    f"Latest disclosure: {trade_group['trade_count']} trades, "
-                    f"net {trade_group['net_action'].lower()}{amount_txt}. "
-                )
-            else:
-                trade_info = (
-                    f"Recent filing: {trade_group['trade_count']} trades, "
-                    f"net {trade_group['net_action'].lower()} "
-                    f"${trade_group.get('net_amount', 0):,.0f}. "
-                )
-            if top_buys:
-                trade_info += f"Top buys: {', '.join(top_buys)}. "
-            if top_sells:
-                trade_info += f"Top sells: {', '.join(top_sells)}. "
+        buys, sells = side_counts(trade_group)
 
         if is_congress:
+            # The latest disclosure ONLY. A politician's holdings and sectors are rebuilt from
+            # years of disclosures; under "Recently Traded" they made one WBD sale read as
+            # trading in ten stocks.
+            trade_info = "No recent trades disclosed."
+            if trade_group:
+                # Each side with its own range: the group's range is one side's total, and
+                # under "net bought" it read as the difference between the two.
+                trade_info = (
+                    f"{trade_group['trade_count']} trades: {buys} purchases, {sells} sales."
+                )
+                for label, action, n in (
+                    ("Purchases", "BOUGHT", buys), ("Sales", "SOLD", sells)
+                ):
+                    if n:
+                        trade_info += "\n- " + disclosed_side(
+                            trade_group, action, label, both=bool(buys and sells))
             prompt = (
-                f"Write a 2-3 sentence summary of the recent disclosed trading "
-                f"activity of {whale_name}.\n\n"
-                f"Disclosed Data:\n"
-                f"- Recently Traded: {top_holdings_str}\n"
-                f"- Sector Exposure: {top_sectors_str}\n"
+                f"Write a 2-3 sentence summary of the latest trading disclosure of "
+                f"{whale_name}.\n\n"
+                f"The latest disclosure:\n"
                 f"- {trade_info}\n\n"
                 "Requirements:\n"
                 "- These are congressional STOCK Act disclosures reported ONLY "
                 "as dollar RANGES, on a 30-45 day lag. NEVER state a precise "
                 "dollar figure — say 'a range of' or use the provided range.\n"
-                "- Describe only the disclosed direction (net buying/selling) "
-                "and the tickers/sectors listed above.\n"
+                "- Describe only the disclosed direction (buying or selling) "
+                "and the tickers listed above, each on the side it is listed under. One marked "
+                "Options, Bond or Crypto must be called that, never shares or stock. These trades are the whole of what is known: "
+                "say nothing about what is held, opened or closed.\n"
                 "- Do NOT infer motive, strategy, sentiment, or investment "
                 "thesis (no 'profit-taking', 'cautious stance', 'conviction', "
                 "etc.). Stick strictly to what was disclosed.\n"
-                "- Third person, present tense, under 55 words.\n"
-                "- Only reference the tickers and sectors provided above."
+                "- Third person, past tense, under 55 words.\n"
+                "- Only reference the tickers provided above."
             )
         else:
+            top_holdings_str = ", ".join(
+                f"{h['ticker']} ({h.get('allocation', 0):.1f}%)" for h in holdings[:10]
+            ) or "none (the filing reports no share positions)"
+            trade_info = (
+                "Changes against the previous quarter could not be confirmed. Say nothing "
+                "about whether the portfolio changed." if unconfirmed
+                else "No share changes against the previous quarter."
+            )
+            if trade_group:
+                trade_info = (
+                    f"Changes since the previous quarter: {trade_group['trade_count']} "
+                    f"({buys} increased or new, {sells} reduced or closed), "
+                    f"net {str(trade_group['net_action']).lower()} "
+                    f"{format_amount_short(_finite_float(trade_group.get('net_amount')))}."
+                )
+                # Each ticker with WHAT happened to it: given bare tickers, the model wrote
+                # "completely exiting GOOGL" over a position still held.
+                for label, action in (("Top buys", "BOUGHT"), ("Top sells", "SOLD")):
+                    phrases = trade_phrases(trade_group, action, 3)
+                    if phrases:
+                        trade_info += f"\n- {label}: {', '.join(phrases)}"
             prompt = (
                 f"Write a 2-3 sentence investment sentiment summary for "
                 f"{whale_name}.\n\n"
                 f"Portfolio Data:\n"
                 f"- Top Holdings: {top_holdings_str}\n"
-                f"- Sector Exposure: {top_sectors_str}\n"
+                f"- Sector Exposure: {_sector_prompt_text(sectors)}\n"
                 f"- {_SECTOR_SCOPE_NOTE}\n"
                 f"- {trade_info}\n\n"
                 "Requirements:\n"
                 "- Describe overall investment posture\n"
                 "- Mention specific sectors or holdings being emphasized\n"
                 "- Note any notable strategy shifts\n"
+                "- Say 'exited' or 'closed' ONLY of a position marked fully closed, and "
+                "'initiated', 'opened' or 'new' ONLY of one marked new position; the others were "
+                "added to or reduced, and are still held\n"
                 "- Third person, present tense, under 60 words\n"
                 "- Be specific to the actual data"
             )
@@ -1648,95 +1544,6 @@ class WhaleHydrator:
         return result["text"].strip()
 
     # ── ytd_return ───────────────────────────────────────────────────
-
-    def _compute_risk_profile(
-        self,
-        holdings: List[Dict],
-        sectors: List[Dict],
-        trade_group: Optional[Dict],
-        perf_data: Optional[Dict] = None,
-    ) -> str:
-        """Compute risk profile from holdings patterns and FMP performance data.
-
-        Uses turnover rate, holding period, and sector tilt to classify
-        investors. Concentration alone does not equal risk — Buffett is
-        concentrated but very conservative.
-        """
-        score = 50  # Start at moderate
-        perf = perf_data or {}
-
-        # 1. Turnover rate — key risk signal
-        # FMP provides `turnover` directly (0-1 range, 0 = buy-and-hold)
-        turnover = perf.get("turnover", None)
-        if turnover is not None:
-            # ⚠️ Ordered MOST-EXTREME FIRST. The old order tested `> 0.50` before
-            # `> 0.75`, so the `+25` branch was unreachable dead code and the most
-            # aggressive traders in the registry scored identically to merely active
-            # ones — a risk badge shown to the user as fact.
-            if turnover > 0.75:
-                score += 25  # Very high turnover = very aggressive
-            elif turnover > 0.50:
-                score += 15  # High turnover = aggressive
-            elif turnover < 0.10:
-                score -= 20  # Very low turnover = conservative buy-and-hold
-            elif turnover < 0.25:
-                score -= 10
-        elif trade_group:
-            # Fallback: estimate turnover from trade count
-            trade_count = trade_group.get("trade_count", 0)
-            holdings_count = len(holdings) or 1
-            est_turnover = trade_count / holdings_count
-            if est_turnover > 0.5:
-                score += 15
-            elif est_turnover < 0.1:
-                score -= 10
-
-        # 2. Average holding period — long hold = conservative
-        # `_finite_float(..., default=None)`-style handling: FMP frequently omits this
-        # field, and the old `perf.get("averageHoldingPeriod", 0)` turned ABSENT into
-        # 0 → `< 3` → "+10 short-term trader". Every whale with no holding-period data
-        # was therefore biased toward "aggressive" on the strength of a missing key.
-        # A present-but-null value additionally raised TypeError on `None > 20`.
-        raw_hold = perf.get("averageHoldingPeriod")
-        try:
-            avg_hold = float(raw_hold) if raw_hold is not None else None
-        except (TypeError, ValueError):
-            avg_hold = None
-        if avg_hold is None or not math.isfinite(avg_hold):
-            pass                      # no evidence → no adjustment, in either direction
-        elif avg_hold > 20:
-            score -= 15  # Very long-term holder
-        elif avg_hold > 10:
-            score -= 5
-        elif avg_hold < 3:
-            score += 10  # Short-term trader
-
-        # 3. Sector diversity (only if we have data)
-        if sectors:
-            num_sectors = len(sectors)
-            if num_sectors <= 2:
-                score += 10
-            elif num_sectors >= 6:
-                score -= 5
-
-            # Growth vs value tilt
-            growth_sectors = {"Technology", "Consumer Cyclical", "Communication Services"}
-            growth_weight = sum(
-                s.get("allocation", 0) for s in sectors
-                if s.get("name") in growth_sectors
-            )
-            if growth_weight > 60:
-                score += 10
-
-        # Map score to label
-        if score <= 30:
-            return "conservative"
-        elif score <= 55:
-            return "moderate"
-        elif score <= 75:
-            return "aggressive"
-        else:
-            return "very_aggressive"
 
     async def _compute_ytd_return(
         self,
@@ -1786,7 +1593,38 @@ class WhaleHydrator:
         prune_stale_trades: bool = False,
         suppress_alert: bool = False,
     ):
-        """Write to snapshot cache + denormalized tables.
+        """Write to snapshot cache + denormalized tables, OFF the event loop.
+
+        The body is one synchronous unit (its retry rules need that) and takes 5-7 s of
+        Supabase round-trips, during which the API this job shares a process with answered
+        nobody. The per-whale lock keeps a live profile build from interleaving its own
+        delete-then-insert of the same holdings and sector rows."""
+        async with whale_write_lock(whale_id):
+            await asyncio.to_thread(
+                self._persist_sync, whale_id, snapshot, annual_return, risk_profile,
+                associated_ticker, prune_stale_trades=prune_stale_trades,
+                suppress_alert=suppress_alert,
+            )
+        # The web process also keeps the assembled profile in memory for an hour. Imported
+        # here: the CLI runs this file with no web app behind it. The order matters: a build
+        # that started on the old rows refuses to store its profile once the generation has
+        # moved, so the row is deleted AFTER that, or a half-updated one stays for 24 h.
+        from app.services.whale_service import invalidate_whale_profile
+        invalidate_whale_profile(whale_id)
+        await asyncio.to_thread(self._drop_stored_profile, whale_id)
+
+    def _persist_sync(
+        self,
+        whale_id: str,
+        snapshot: Dict[str, Any],
+        annual_return: AnnualReturn,
+        risk_profile: Optional[str] = None,
+        associated_ticker: Optional[str] = None,
+        *,
+        prune_stale_trades: bool = False,
+        suppress_alert: bool = False,
+    ) -> None:
+        """The write path of `_persist`. SYNCHRONOUS — call it only through a thread.
 
         ``suppress_alert``: this derivation re-states a trade group already stored for the
         quarter, so step 6 posts no "Large whale move" banner (`_hydrate_one` decides).
@@ -1798,26 +1636,48 @@ class WhaleHydrator:
         """
         sb = self.sb
 
-        # 0. Invalidate whale_profile_cache so stale assembled JSON is cleared
-        try:
-            sb.table("whale_profile_cache").delete().eq(
-                "whale_id", whale_id
-            ).execute()
-        except Exception as exc:
-            # NOT silent. A failed delete leaves the STALE assembled profile serving as
-            # though the hydration never ran — the one outcome this call exists to prevent,
-            # and the hardest to spot because everything else in the run reports success.
-            logger.warning(
-                "whale_profile_cache invalidation failed for whale_id=%s (%s: %s) — the "
-                "stale assembled profile will keep serving until its own TTL expires",
-                whale_id, type(exc).__name__, exc,
-            )
+        # 0. Invalidate whale_profile_cache so stale assembled JSON is cleared (`_persist`
+        # does it again once every row is written).
+        self._drop_stored_profile(whale_id)
+
+        # 0a. Politicians: read what is stored, and put the derivation on the dates each
+        # filing is already stored under BEFORE anything is written.
+        congress_plan = None
+        congress_read_failed = False
+        book = snapshot.get("congress_book")
+        if book is not None:
+            try:
+                stored = read_stored_filings(sb, whale_id)
+                book = pin_to_stored_dates(book, stored)
+                congress_plan = plan_congress_sync(book, stored)
+                groups = book.trade_groups[:CONGRESS_MAX_GROUPS]
+                snapshot = {
+                    **snapshot,
+                    "congress_book": book,
+                    "trade_groups": groups,
+                    "trade_group": groups[0] if groups else None,
+                }
+            except Exception as e:
+                # Never plan from a failed read as "nothing stored": that would re-insert
+                # every re-dated filing and push it again. 5b resets the hash.
+                congress_read_failed = True
+                logger.warning(
+                    "  Stored trades unreadable for whale_id=%s — trade groups left as they "
+                    "are, no alert, raw_hash reset for the next run: %s: %s",
+                    whale_id, type(e).__name__, e,
+                )
 
         # 1. Upsert snapshot.
         # `trade_groups` is NOT a column — it lives only in-memory (synced to the
         # whale_trade_groups table in step 5). Sending it would make PostgREST
         # reject the whole row (PGRST204) and silently kill the snapshot cache.
+        #
+        # WITHOUT its raw_hash: that is the "this quarter is stored" mark the next sweep skips
+        # on, so it is written last (5b). A deploy, a crash or an OOM between here and there
+        # leaves None, and the next sweep repairs the whale instead of skipping it.
         snapshot_ok = False
+        raw_hash = snapshot.get("raw_hash")
+        snapshot = {**snapshot, "raw_hash": None}
         try:
             # RETRY-SAFE: a true UPSERT on the whale_id,filing_period unique key, with
             # a fixed payload (snapshot_db_row is a pure key-filter — no now(), no
@@ -1848,6 +1708,7 @@ class WhaleHydrator:
         # (last_hydrated_at) if the snapshot actually persisted — otherwise the
         # serve path would see last_hydrated_at, find no snapshot, and re-run the
         # full FMP fan-out on every view.
+        denorm_ok = not congress_read_failed
         try:
             whale_update: Dict[str, Any] = {
                 "portfolio_value": snapshot["total_value"],
@@ -1884,7 +1745,10 @@ class WhaleHydrator:
                     # captioning that zero as a CAGR.
                     else unavailable_return_label(annual_return.status)
                 )
-            if risk_profile:
+            # None = nothing to read a level from (a politician, a quarter not compared, a new
+            # filer), which must clear an older label: the column is nullable and the app hides
+            # the badge. Only an unreadable FMP keeps the stored one.
+            if not snapshot.get("risk_unread"):
                 whale_update["risk_profile"] = risk_profile
             # RETRY-SAFE: PK-keyed UPDATE with a fixed payload — absorbing, so a
             # replay after a lost ack lands on the same row values.
@@ -1896,18 +1760,16 @@ class WhaleHydrator:
                 logger=logger,
             )
         except Exception as e:
+            denorm_ok = False
             _transient = is_transient_supabase_error(e)
             (logger.warning if _transient else logger.error)(
                 "  Failed to update whale record: %s: %s",
                 type(e).__name__, e, exc_info=not _transient,
             )
 
-        # Track whether the denormalized writes (steps 3–5) all succeeded. The
-        # dedup skip in _hydrate_one keys on raw_hash; if a denorm write fails
-        # here after the snapshot upsert stamped raw_hash, the next run would
-        # match the hash and skip ("data unchanged"), never repairing the
-        # partially-written tables. We reset raw_hash below if any step failed.
-        denorm_ok = True
+        # `denorm_ok` tracks whether every denormalized write (steps 2–5) succeeded. The
+        # dedup skip in _hydrate_one keys on raw_hash, so 5b stamps it only then: a stored
+        # hash on partly written tables reads as "data unchanged" and is never repaired.
 
         # 3. Replace holdings
         #
@@ -2023,7 +1885,28 @@ class WhaleHydrator:
         if not groups:
             single = snapshot.get("trade_group")
             groups = [single] if single else []
-        for tg in groups:
+        if congress_plan is not None:
+            # Politicians: one plan over every stored filing — repair, add, and remove what
+            # a re-dated or amended filing left behind. EVERY trade of a filing is stored:
+            # the old top-50 cut was unstable among equal ranges, so each sweep added new
+            # rows to an announced filing and pushed it again.
+            try:
+                done = apply_congress_sync(sb, whale_id, congress_plan, self._trade_row)
+                logger.info(
+                    "  Politician trades synced whale_id=%s: %d group(s), %d trade row(s) "
+                    "written; %d stale trade(s), %d stale group(s) removed",
+                    whale_id, done["groups"], done["trades"],
+                    done["deleted_trades"], done["deleted_groups"],
+                )
+            except Exception as e:
+                denorm_ok = False
+                suppress_alert = True
+                _transient = is_transient_supabase_error(e)
+                (logger.warning if _transient else logger.error)(
+                    "  Failed to sync politician trades whale_id=%s: %s: %s",
+                    whale_id, type(e).__name__, e, exc_info=not _transient,
+                )
+        for tg in [] if book is not None else groups:
             if not tg or not tg.get("date"):
                 continue
             try:
@@ -2072,7 +1955,8 @@ class WhaleHydrator:
                 self._upsert_trades(sb, whale_id, tg_id, trades)
                 if prune_stale_trades and trades:
                     try:
-                        pruned = _prune_stale_13f_trades(sb, tg_id, trades)
+                        pruned = _prune_stale_13f_trades(
+                            sb, tg_id, trades, snapshot.get("unchecked_tickers") or ())
                         if pruned:
                             logger.info(
                                 "  Pruned %d stale 13F trade(s) whale_id=%s date=%s",
@@ -2099,7 +1983,7 @@ class WhaleHydrator:
         # only (`_clear_13f_trade_group`) — 13F only, like the prune; a failure resets the
         # hash in 5b so the next run retries instead of skipping the quarter.
         if prune_stale_trades and not any(tg and tg.get("date") for tg in groups) \
-                and snapshot.get("filing_date"):
+                and snapshot.get("filing_date") and not snapshot.get("keep_stored_group"):
             try:
                 cleared, cleared_trades = _clear_13f_trade_group(
                     sb, whale_id, str(snapshot["filing_date"])
@@ -2119,44 +2003,39 @@ class WhaleHydrator:
                     type(clear_err).__name__, clear_err,
                 )
 
-        # 5b. If any denormalized write failed, clear the snapshot's raw_hash so
-        # the next scheduled run re-attempts the sync instead of matching the
-        # hash and skipping ("data unchanged"). The snapshot JSONB stays intact,
-        # so the profile still serves; only the dedup key is reset.
+        # 5b. Everything landed: stamp the hash, so the next sweep may skip this whale. After
+        # a failed write it stays None and the next run re-derives; the snapshot JSONB is
+        # intact either way, so the profile still serves.
         if snapshot_ok and not denorm_ok:
+            logger.warning(
+                "  raw_hash withheld for whale_id=%s period=%s — a denormalized write "
+                "failed; the next run will repair it.", whale_id, snapshot.get("filing_period"),
+            )
+        elif snapshot_ok and raw_hash:
             try:
-                # RETRY-SAFE: key-scoped UPDATE to a constant. Worth retrying because
-                # this write IS the self-heal signal — losing it to the same blip that
-                # broke the denorm write leaves the partial state hash-skipped
-                # indefinitely.
+                # RETRY-SAFE: key-scoped UPDATE to a constant.
                 retry_idempotent_sync(
                     lambda: sb.table("whale_filing_snapshots").update(
-                        {"raw_hash": None}
+                        {"raw_hash": raw_hash}
                     ).eq("whale_id", whale_id).eq(
                         "filing_period", snapshot["filing_period"]
                     ).execute(),
-                    what=f"raw_hash reset whale_id={whale_id}",
+                    what=f"raw_hash stamp whale_id={whale_id}",
                     logger=logger,
                 )
-                logger.warning(
-                    "  Reset raw_hash for whale_id=%s period=%s — a denormalized "
-                    "write failed; next run will repair.",
-                    whale_id, snapshot.get("filing_period"),
-                )
             except Exception as e:
-                # Genuinely worth an ERROR even when transient: the repair signal is
-                # lost, so the partial denorm state will be hash-skipped until the
-                # snapshot content itself changes.
-                logger.error(
-                    "  Failed to reset raw_hash for whale_id=%s period=%s — partial "
-                    "denormalized state will be SKIPPED by the hash dedup next run: "
-                    "%s: %s",
-                    whale_id, snapshot.get("filing_period"),
-                    type(e).__name__, e, exc_info=True,
+                logger.warning(
+                    "  raw_hash not stamped for whale_id=%s period=%s — the next run repeats "
+                    "this whale: %s: %s",
+                    whale_id, snapshot.get("filing_period"), type(e).__name__, e,
                 )
 
         # 6. Generate alert if significant activity detected — never for a group that was
-        # already stored (and so already announced) for this quarter.
+        # already stored (and so already announced) for this quarter. For a politician, only
+        # when the newest filing is not stored yet under its date or a day beside it, and
+        # was disclosed in the last two weeks (`plan_congress_sync`).
+        if book is not None and not (congress_plan and congress_plan.newest_is_new):
+            suppress_alert = True
         if suppress_alert:
             logger.info(
                 "  whale_id=%s period=%s: trade group re-derived, not new — no alert",
@@ -2164,6 +2043,21 @@ class WhaleHydrator:
             )
         else:
             self._maybe_generate_alert(whale_id, snapshot)
+
+    def _drop_stored_profile(self, whale_id: str) -> None:
+        try:
+            self.sb.table("whale_profile_cache").delete().eq(
+                "whale_id", whale_id
+            ).execute()
+        except Exception as exc:
+            # NOT silent. A failed delete leaves the STALE assembled profile serving as
+            # though the hydration never ran — the one outcome this call exists to prevent,
+            # and the hardest to spot because everything else in the run reports success.
+            logger.warning(
+                "whale_profile_cache invalidation failed for whale_id=%s (%s: %s) — the "
+                "stale assembled profile will keep serving until its own TTL expires",
+                whale_id, type(exc).__name__, exc,
+            )
 
     @staticmethod
     def _upsert_trades(
@@ -2247,22 +2141,7 @@ class WhaleHydrator:
     @staticmethod
     def _trade_row(whale_id: str, tg_id: str, trade: Dict[str, Any]) -> Dict[str, Any]:
         """One `whale_trades` row. Shared by the bulk writer and its fallback."""
-        return {
-            "whale_id": whale_id,
-            "trade_group_id": tg_id,
-            "ticker": trade["ticker"],
-            "company_name": trade.get("company_name", trade["ticker"]),
-            "action": trade["action"],
-            "trade_type": trade["trade_type"],
-            "amount": trade["amount"],
-            # Congress STOCK Act range + disclosure date (None for 13F).
-            # Requires migration #076 columns.
-            "amount_range": trade.get("amount_range"),
-            "disclosure_date": trade.get("disclosure_date"),
-            "previous_allocation": trade.get("previous_allocation"),
-            "new_allocation": trade.get("new_allocation"),
-            "date": trade.get("date", ""),
-        }
+        return _whale_trade_row(whale_id, tg_id, trade)
 
     def _maybe_generate_alert(
         self, whale_id: str, snapshot: Dict[str, Any]
@@ -2272,48 +2151,67 @@ class WhaleHydrator:
         if not tg:
             return
 
-        trades = tg.get("trades", [])
-        net_amount = abs(tg.get("net_amount", 0))
-        trade_count = tg.get("trade_count", 0)
+        trades = [t for t in (tg.get("trades") or []) if isinstance(t, dict)]
+        net_amount = abs(_finite_float(tg.get("net_amount")))
+        trade_count = int(_finite_float(tg.get("trade_count")))
         net_action = tg.get("net_action", "BOUGHT")
+        new_rows = [t for t in trades if t.get("trade_type") == "New"]
+        # A 13F group stores its 50 largest trades but counts all of them.
+        new_positions = int(_finite_float(tg.get("new_count"))) or len(new_rows)
+
+        is_congress = snapshot.get("congress_book") is not None or any(
+            t.get("amount_range") for t in trades
+        )
+        # Five first purchases of $1,001–$15,000 are not a large move, and a politician's "new"
+        # only means new within the feed we hold: that rule is for funds.
+        many_new = new_positions >= 5 and not is_congress
 
         # Thresholds for alert generation
         # Institutional: >$500M move or 5+ new positions
         # Congressional: >$1M move
-        new_positions = sum(1 for t in trades if t.get("trade_type") == "New")
         should_alert = (
             net_amount >= 500_000_000
-            or new_positions >= 5
+            or many_new
             or (net_amount >= 1_000_000 and trade_count >= 3)
         )
         if not should_alert:
             return
 
-        # Find the biggest trade for ticker reference
-        biggest = max(trades, key=lambda t: abs(t.get("amount", 0)), default=None)
-        ticker = biggest.get("ticker") if biggest else None
+        def _size(rows: List[Dict[str, Any]], total: Optional[float] = None) -> Optional[str]:
+            """What these trades add up to: the disclosed RANGE for a politician (never a
+            midpoint), dollars for a 13F. None when it cannot be stated."""
+            if is_congress:
+                bounds = [parse_congress_amount_bounds(t.get("amount_range")) for t in rows]
+                low, high = sum_amount_bounds(bounds)
+                return format_amount_range(low, high) if high is None or high > 0 else None
+            value = total if total else sum(_finite_float(t.get("amount")) for t in rows)
+            return _format_amount(value, "").lstrip("+-") if value > 0 else None
 
-        # Build alert text. Congress groups carry a summed STOCK Act range
-        # (net_amount_range); NEVER show them a fabricated precise midpoint $.
-        action_word = "bought" if net_action == "BOUGHT" else "sold"
-        net_amount_range = tg.get("net_amount_range")  # congress-only; None for 13F
-        if net_amount_range:
-            amount_str = net_amount_range
-        elif net_amount >= 1_000_000_000:
-            amount_str = f"${net_amount / 1_000_000_000:.1f}B"
-        elif net_amount >= 1_000_000:
-            amount_str = f"${net_amount / 1_000_000:.0f}M"
-        else:
-            amount_str = f"${net_amount / 1_000:,.0f}K"
+        # The largest trade IN THE NET DIRECTION, with its OWN amount. The filing's whole net
+        # used to be attached to the largest trade of either side: "Just sold $1B in NVDA"
+        # over an NVDA purchase.
+        lead = max(
+            (t for t in trades if t.get("action") == net_action),
+            key=lambda t: _finite_float(t.get("amount")), default=None,
+        )
+        ticker = lead.get("ticker") if lead else None
 
-        title = f"Large whale move detected"
-        if new_positions >= 5:
+        title = "Large whale move detected"
+        if many_new:
+            size = _size(new_rows, _finite_float(tg.get("new_total")))
+            description = f"Disclosed {new_positions} new positions"
+            if size:
+                description += f" worth {size} in total"
+        elif lead:
+            size = _size([lead])
+            # Options, a bond or a coin must not read as the stock.
+            kinds = trade_kinds(lead.get("company_name")) if is_congress else None
             description = (
-                f"Opened {new_positions} new positions worth {amount_str} total"
+                f"Disclosed {'buying' if net_action == 'BOUGHT' else 'selling'} "
+                f"{f'{size} of ' if size else ''}{ticker}{f' ({kinds})' if kinds else ''}"
             )
         else:
-            ticker_text = f" in {ticker}" if ticker else ""
-            description = f"Just {action_word} {amount_str}{ticker_text}"
+            return
 
         try:
             # Expire old alerts for this whale
@@ -2322,7 +2220,6 @@ class WhaleHydrator:
             ).eq("whale_id", whale_id).eq("is_active", True).execute()
 
             # Insert new alert with 7-day expiry
-            from datetime import timezone
             self.sb.table("whale_alerts").insert({
                 "whale_id": whale_id,
                 "title": title,
@@ -2365,6 +2262,12 @@ def _activity_signals(snapshot: Dict[str, Any]) -> Dict[str, Any]:
         if g and g.get("date") and _ISO_DATE_RE.match(str(g.get("date")))
     ]
 
+    # A politician's newest disclosure of ANYTHING in the feed, so "no trades disclosed
+    # since …" is never said over a filing whose rows carry no ticker.
+    feed_dates = getattr(snapshot.get("congress_book"), "feed_dates", None)
+    if feed_dates:
+        dates.append(max(feed_dates))
+
     out: Dict[str, Any] = {}
     if dates:
         out["last_activity_date"] = max(dates)
@@ -2372,22 +2275,6 @@ def _activity_signals(snapshot: Dict[str, Any]) -> Dict[str, Any]:
     if isinstance(period, str) and _QUARTER_PERIOD_RE.match(period.strip()):
         out["last_filing_period"] = period.strip()
     return out
-
-
-def _generate_trade_insights(
-    trades: List[Dict], total_bought: float, total_sold: float
-) -> List[str]:
-    """Generate insight strings for a trade group."""
-    insights = []
-    if total_bought > 0:
-        insights.append(
-            f"Net accumulating with {_format_amount(total_bought, 'BOUGHT')} in buying"
-        )
-    if total_sold > 0:
-        insights.append(
-            f"Trimmed {_format_amount(total_sold, 'SOLD')} in positions"
-        )
-    return insights[:4]
 
 
 # Told to the model on every 13F summary: the donut is the STOCK book only, so a fund whose
@@ -2407,95 +2294,6 @@ def _sector_prompt_text(sectors: Any) -> str:
         for s in sectors if isinstance(s, dict)
     }
     return ", ".join(f"{n} ({float(weights.get(n) or 0):.1f}%)" for n in names)
-
-
-def _fallback_behavior(
-    trade_group: Optional[Dict], sectors: List[Dict]
-) -> Dict[str, str]:
-    """Rule-based fallback when Gemini fails."""
-    named = top_named_sectors(sectors, 2)
-    top_sector = named[0] if named else "various sectors"
-    second = named[1] if len(named) > 1 else "core positions"
-
-    if not trade_group:
-        return {
-            "action": "Holding",
-            "primaryFocus": "existing positions",
-            "secondaryAction": "Maintaining",
-            "secondaryFocus": "portfolio allocation",
-        }
-
-    buys = [t for t in trade_group.get("trades", []) if t["action"] == "BOUGHT"]
-    sells = [t for t in trade_group.get("trades", []) if t["action"] == "SOLD"]
-
-    if len(buys) > len(sells):
-        return {
-            "action": "Accumulating",
-            "primaryFocus": f"{top_sector.lower()} stocks",
-            "secondaryAction": "Holding",
-            "secondaryFocus": f"core {second.lower()} positions",
-        }
-    elif len(sells) > len(buys):
-        return {
-            "action": "Reducing",
-            "primaryFocus": f"exposure to {top_sector.lower()}",
-            "secondaryAction": "Maintaining",
-            "secondaryFocus": f"{second.lower()} allocations",
-        }
-    return {
-        "action": "Rebalancing",
-        "primaryFocus": "across sectors",
-        "secondaryAction": "Adjusting",
-        "secondaryFocus": "position sizes",
-    }
-
-
-def _fallback_sentiment(
-    holdings: List[Dict],
-    trade_group: Optional[Dict],
-    sectors: List[Dict],
-    is_congress: bool = False,
-) -> str:
-    """Rule-based fallback when Gemini fails.
-
-    For congress, dollar figures are STOCK Act ranges disclosed on a lag, so
-    never state a precise net amount — describe direction + range instead.
-    """
-    top_tickers = ", ".join(h["ticker"] for h in holdings[:5])
-    named = top_named_sectors(sectors, 1)
-    top_sector = named[0] if named else "various sectors"
-
-    if trade_group:
-        activity = trade_group.get("summary", "active rebalancing")
-        net_action = trade_group.get("net_action", "BOUGHT")
-
-        if is_congress:
-            direction = "net buying" if net_action == "BOUGHT" else "net selling"
-            rng = trade_group.get("net_amount_range")
-            amount_text = f" ({rng})" if rng else ""
-            return (
-                f"Recent disclosures show {direction}{amount_text} across "
-                f"positions in {top_tickers}. Amounts are STOCK Act ranges "
-                f"disclosed on a 30-45 day lag. Activity summary: {activity}."
-            )
-
-        net_amount = trade_group.get("net_amount", 0)
-        action_text = (
-            f"net buying of {_format_amount(net_amount, net_action)}"
-            if net_action == "BOUGHT"
-            else f"net selling of {_format_amount(net_amount, net_action)}"
-        )
-        return (
-            f"Portfolio concentrated in {top_sector} with top positions "
-            f"in {top_tickers}. Recent filing shows {action_text}. "
-            f"Activity summary: {activity}."
-        )
-
-    return (
-        f"Portfolio concentrated in {top_sector} with top positions "
-        f"in {top_tickers}. Recent activity shows stable positioning "
-        f"with no significant changes."
-    )
 
 
 # ── CLI Entry Point ──────────────────────────────────────────────────
@@ -2522,7 +2320,20 @@ async def main():
         action="store_true",
         help="Fetch and compute only — no database writes",
     )
+    parser.add_argument(
+        "--rederive-13f",
+        action="store_true",
+        help="Re-derive the trade groups of OLDER stored 13F quarters, and nothing else",
+    )
+    parser.add_argument(
+        "--period",
+        type=str,
+        default=None,
+        help="With --rederive-13f: one quarter only, e.g. 2025-Q4",
+    )
     args = parser.parse_args()
+    if args.period and not (args.rederive_13f and re.fullmatch(r"\d{4}-Q[1-4]", args.period)):
+        parser.error("--period takes a quarter like 2025-Q4 and needs --rederive-13f")
 
     fmp = FMPClient()
     gemini = GeminiClient()
@@ -2534,7 +2345,10 @@ async def main():
     )
 
     try:
-        await hydrator.run(whale_id=args.whale_id)
+        if args.rederive_13f:
+            await hydrator.rederive_older_13f(whale_id=args.whale_id, period=args.period)
+        else:
+            await hydrator.run(whale_id=args.whale_id)
     finally:
         await fmp.close()
 

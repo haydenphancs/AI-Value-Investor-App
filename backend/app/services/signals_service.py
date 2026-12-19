@@ -183,10 +183,12 @@ _CONGRESS_FEED_ROWS = 1000               # rows fetched per chamber (card AND dr
 # Whale
 _WHALE_MIN_FUNDS = 2                     # a "funds loading up" headline needs > 1 fund
 # "Adding" is a SHARE increase in the fund's LATEST 13F: a `whale_trades` BOUGHT row of type
-# New or Increased (shares_change × implied price, `_whale_common.calc_13f_trade_dollars`).
+# New or Increased (shares_change × implied price, `_whale_common.calc_13f_trade_dollars`),
+# or the same increase from the filing's full list when its snapshot has one (`_with_full_adds`).
 # It used to be `whale_holdings.change_percent > 0`, which is the change in the stock's
 # portfolio WEIGHT — a rally alone, or the rest of the book shrinking, counted as buying.
 _WHALE_ADD_TRADE_TYPES = frozenset({"New", "Increased"})
+_SNAPSHOT_PAGE_SIZE = 25                  # snapshots per page: one full list can hold 2,000 rows
 # Which quarter a fund must have filed to count: `latest_filed_13f_quarter` with the 45-day
 # statutory lag PLUS this grace. The deadline flips that quarter on the deadline day itself,
 # but a fund filing ON the deadline is only hydrated by the next daily sweep — without the
@@ -697,6 +699,49 @@ def _latest_quarter_adds(
             "a SOLD row in one 13F group (a stale row from an older derivation): %s",
             len(contradictory), ", ".join(sorted(contradictory)[:_EARNINGS_LOG_SAMPLE]),
         )
+    return out
+
+
+def _with_full_adds(
+    chosen: Dict[str, Tuple[str, str]],
+    trades: Any,
+    full: Dict[str, List[Dict[str, Any]]],
+    *,
+    only: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """``trades`` with each fund's rows replaced by its FULL list of share increases.
+
+    ``whale_trades`` stores a filing's 50 largest trades. Counted from those, "N funds
+    adding" missed every increase outside a big fund's top 50, and the ranking with it. The
+    filing's snapshot holds them all (``trade_group.adds``); a fund whose snapshot has no
+    such list (written before it existed) keeps its stored rows. Weight and company name
+    still come from the stored row when the trade is among the 50. ``only``: one symbol."""
+    rows = [t for t in (trades if isinstance(trades, list) else ()) if isinstance(t, dict)]
+    covered = {gid: owner for gid, owner in chosen.items() if owner[0] in full}
+    if not covered:
+        return rows
+    stored: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    out: List[Dict[str, Any]] = []
+    for t in rows:
+        gid = str(t.get("trade_group_id") or "")
+        if gid not in covered:
+            out.append(t)
+        elif str(t.get("action") or "").strip().upper() == "BOUGHT":
+            stored.setdefault((gid, _canonical_symbol(t.get("ticker"))), t)
+    for gid, (wid, day) in covered.items():
+        for add in full[wid]:
+            if not isinstance(add, dict):
+                continue
+            sym = _canonical_symbol(add.get("ticker"))
+            if only is not None and sym != only:
+                continue
+            row = stored.get((gid, sym), {})
+            out.append({
+                "trade_group_id": gid, "whale_id": wid, "date": day, "ticker": sym,
+                "action": "BOUGHT", "trade_type": str(add.get("type")), "amount": add.get("amount"),
+                "new_allocation": row.get("new_allocation"),
+                "company_name": row.get("company_name"),
+            })
     return out
 
 
@@ -1278,6 +1323,10 @@ class SignalsService:
     # Per-(kind, ticker) drill-down cache + dedup.
     _detail_cache: Dict[str, Tuple[float, SignalTickerDetailResponse]] = {}
     _detail_inflight: Dict[str, asyncio.Future] = {}
+    # (chosen filings, read at, whale_id → its full list of increases) — `_read_full_adds`.
+    _full_adds_memo: Optional[
+        Tuple[Tuple[Tuple[str, str], ...], float, Dict[str, List[Dict[str, Any]]]]
+    ] = None
 
     def __init__(self) -> None:
         self.fmp: FMPClient = get_fmp_client()
@@ -1696,7 +1745,10 @@ class SignalsService:
                     what="signals: latest-quarter 13F trades",
                 )
             )
-            adds = _latest_quarter_adds(roster, chosen, trades)
+            adds = _latest_quarter_adds(
+                roster, chosen,
+                _with_full_adds(chosen, trades, self._read_full_adds(sb, chosen, fresh=True)),
+            )
 
             names: Dict[str, str] = {}
             holdings = (
@@ -2085,6 +2137,47 @@ class SignalsService:
             price=price, market_cap=market_cap, as_of_date=as_of, holders=holders,
         )
 
+    @classmethod
+    def _read_full_adds(
+        cls, sb: Any, chosen: Dict[str, Tuple[str, str]], *, fresh: bool = False
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """``whale_id → every share increase of that fund's chosen 13F`` from its stored
+        filing snapshot, for the funds whose snapshot carries the list. SYNC; a failed read
+        raises, like every other read behind this card.
+
+        Kept ``_DETAIL_TTL_SECONDS`` per set of chosen filings, for the drill-downs: a big
+        fund's list runs to thousands of rows and each needs one ticker out of all of them.
+        The card build (``fresh``) always reads."""
+        key = tuple(sorted(chosen.values()))
+        held = cls._full_adds_memo
+        if not fresh and held is not None and held[0] == key and (
+            0 <= time.time() - held[1] < _DETAIL_TTL_SECONDS
+        ):
+            return held[2]
+        periods = sorted({
+            f"{q[0]}-Q{q[1]}" for q in (_quarter_of(day) for _, day in key) if q is not None
+        })
+        rows = fetch_all_rows(
+            lambda: sb.table("whale_filing_snapshots")
+            .select(
+                "id, whale_id, group_date:trade_group->>date, adds:trade_group->adds"
+            )
+            .in_("whale_id", sorted({wid for wid, _ in key}))
+            .in_("filing_period", periods),
+            order_by="id",
+            what="signals: full 13F share increases",
+            page_size=_SNAPSHOT_PAGE_SIZE,
+        )
+        dates = dict(key)
+        full = {
+            str(r["whale_id"]): r["adds"]
+            for r in rows
+            if isinstance(r, dict) and isinstance(r.get("adds"), list)
+            and r.get("group_date") and str(r["group_date"])[:10] == dates.get(str(r.get("whale_id")))
+        }
+        cls._full_adds_memo = (key, time.time(), full)
+        return full
+
     def _detail_whale_rows(
         self, sym: str, *, now: Optional[datetime] = None
     ) -> Tuple[List[SignalHolderResponse], Optional[str]]:
@@ -2157,7 +2250,10 @@ class SignalsService:
                     what="signals: latest-quarter 13F trades for this ticker",
                 )
             )
-            funds = _latest_quarter_adds(roster, chosen, trades).get(sym, {})
+            funds = _latest_quarter_adds(
+                roster, chosen,
+                _with_full_adds(chosen, trades, self._read_full_adds(sb, chosen), only=sym),
+            ).get(sym, {})
 
             rows: List[SignalHolderResponse] = []
             for add in funds.values():
@@ -2243,7 +2339,12 @@ class SignalsService:
             low, high = parse_congress_amount_bounds(row.get("amount") or "")
             amount_range = format_amount_range(low, high) if (low or high) else None
             entries.append(SignalHolderResponse(
-                whale_id=reg.get((buy.chamber, _norm_name(buy.name))),
+                # The House feed names Crenshaw "Daniel" and his `office` "Dan Crenshaw", the
+                # registry's name. Full names only, both times: never the surname alone.
+                whale_id=(
+                    reg.get((buy.chamber, _norm_name(buy.name)))
+                    or reg.get((buy.chamber, _norm_name(row.get("office"))))
+                ),
                 name=buy.name,
                 subtitle=_congress_role(str(row.get("district") or "").strip(), buy.chamber),
                 transaction_date=tdate or None,

@@ -99,6 +99,7 @@ from app.services.notification_kinds import (
 from app.services.push_dispatch_service import WatcherLookupFailed, get_push_dispatch_service
 from app.services.updates_materiality import finite
 from app.utils.market_hours import ET, next_trading_day, previous_trading_day
+from app.utils.period_labels import _MONTHS_SHORT
 
 logger = logging.getLogger(__name__)
 
@@ -188,8 +189,17 @@ def select_upcoming(
     De-duplicated by symbol: FMP can carry two rows for one company across a
     reschedule, and two banners for one earnings date is exactly the noise that gets an
     app's notifications switched off.
+
+    A symbol whose row dated today or yesterday already carries a real EPS has reported: its
+    row for tomorrow is the one FMP left behind on a reschedule (`neighbouring_result_keys`).
+    Read through `eps_row_per_report`, so an unfilled row of zeros or a revenue-only
+    pre-announcement silences nothing.
     """
     tomorrow = today + timedelta(days=1)
+    reported = {
+        sym for (sym, day), row in eps_row_per_report(rows, today).items()
+        if row is not None and in_result_window(day, today)
+    }
     out: List[Tuple[str, str, str]] = []
     seen: set[str] = set()
     for row in rows:
@@ -203,6 +213,12 @@ def select_upcoming(
         if row_date != tomorrow:
             continue
         seen.add(sym)
+        if sym in reported:
+            logger.info(
+                "earnings notifications: %s has a row for %s but reported today or yesterday — "
+                "a leftover of a reschedule, not announced as upcoming", sym, when,
+            )
+            continue
         out.append((sym, when, parse_fmp_timing(row.get("time"))))
     return out
 
@@ -463,16 +479,24 @@ def _live_record_reader(folded: Mapping[date, Mapping[str, Optional[Dict[str, An
     return read
 
 
-def upcoming_copy(symbol: str, timing: str) -> Tuple[str, str]:
-    """Title/body for a "reports soon" notification.
+_WEEKDAYS_SHORT = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+def upcoming_copy(symbol: str, when: str, timing: str) -> Tuple[str, str]:
+    """Title/body for a "reports soon" notification, `when` being the report's `YYYY-MM-DD`.
+
+    The DATE, never "tomorrow": quiet hours can hold the row until the report day, and the
+    inbox keeps it for weeks.
 
     Informational, never directive. FINRA and the SEC name push notifications explicitly
     as a digital-engagement practice under supervision, so the copy states the fact and
     stops — no "position yourself", no "don't miss it".
     """
+    day = date.fromisoformat(when)
+    on = f"{_WEEKDAYS_SHORT[day.weekday()]}, {_MONTHS_SHORT[day.month - 1]} {day.day}"
     sentence = timing_sentence(timing)
-    when = f"tomorrow {sentence}" if sentence else "tomorrow"
-    return f"{symbol} reports earnings", f"{symbol} is scheduled to report {when}."
+    on = f"{on}, {sentence}" if sentence else on
+    return f"{symbol} reports earnings", f"{symbol} is scheduled to report {on}."
 
 
 def result_copy(symbol: str, surprise: float) -> Tuple[str, str]:
@@ -710,10 +734,11 @@ async def run_earnings_notifications(now: Optional[datetime] = None) -> Dict[str
         # Filtering to the watched set first makes the cap bite only when more than
         # MAX_SYMBOLS_PER_PASS *watched* companies report on the same day.
         watched = await asyncio.to_thread(_watched_tickers)
-        upcoming_all = _only_watched(select_upcoming(rows, today), watched)
-        # Judged on the watched rows alone: the same picks, and what it logs about a report is
-        # about one someone can be told of.
-        results_all = select_results([row for row in rows if _symbol(row) in watched], today,
+        # Both judged on the watched rows alone: the same picks, what they log about a report is
+        # about one someone can be told of, and an unwatched company's odd row stops nothing.
+        watched_rows = [row for row in rows if _symbol(row) in watched]
+        upcoming_all = _only_watched(select_upcoming(watched_rows, today), watched)
+        results_all = select_results(watched_rows, today,
                                      record=_live_record_reader(folded, now))
         upcoming = upcoming_all[:MAX_SYMBOLS_PER_PASS]
         results = results_all[:MAX_SYMBOLS_PER_PASS]
@@ -730,7 +755,7 @@ async def run_earnings_notifications(now: Optional[datetime] = None) -> Dict[str
         # one told from hearing twice. Stamped done, the day would leave that ticker untold, and
         # an after-close report is out of `in_result_window` before the next day's pass.
         unread: List[Tuple[str, str, str, WatcherLookupFailed]] = []
-        sends = ([(KIND_EARNINGS_UPCOMING, symbol, when, upcoming_copy(symbol, timing))
+        sends = ([(KIND_EARNINGS_UPCOMING, symbol, when, upcoming_copy(symbol, when, timing))
                   for symbol, when, timing in upcoming]
                  + [(KIND_EARNINGS_RESULT, symbol, when, result_copy(symbol, surprise))
                     for symbol, when, surprise in results])

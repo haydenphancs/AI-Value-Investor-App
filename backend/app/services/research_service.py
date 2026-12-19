@@ -45,6 +45,7 @@ from app.services.ticker_report_cache import (
     upsert_cached_report,
     _normalize_key,
 )
+from app.utils.supabase_errors import retry_idempotent_sync
 
 logger = logging.getLogger(__name__)
 
@@ -564,8 +565,22 @@ class ResearchService:
                     .in_("status", ["pending", "processing"])
                     .execute()
                 )
-            result = await asyncio.to_thread(_write_completion)
-            if not result.data:
+            try:
+                landed = bool((await asyncio.to_thread(_write_completion)).data)
+            except Exception as e:
+                # The UPDATE can commit and only its reply be lost. Raising then left the
+                # user charged for a report nobody told them about: no push, no PDF.
+                if not await asyncio.to_thread(
+                    self._completion_landed, report_id, update_data["completed_at"],
+                ):
+                    raise
+                logger.warning(
+                    "Report %s: the completion write raised (%s: %s) but the row holds it — "
+                    "delivering (ticker=%s persona=%s)",
+                    report_id, type(e).__name__, e, ticker, persona_key,
+                )
+                landed = True
+            if not landed:
                 # The sweep already claimed + refunded this report. Do NOT
                 # deliver (no cache seed) — the user was made whole; dropping the
                 # result is the correct outcome.
@@ -657,6 +672,38 @@ class ResearchService:
                 )),
             )
             raise
+
+    def _completion_landed(self, report_id: str, completed_at: str) -> bool:
+        """Whether THIS worker's completion write is in the row (sync; call via
+        `asyncio.to_thread`): completed, not refunded, and stamped with the `completed_at` it
+        sent. A failed read answers False, so the caller re-raises as it always did."""
+        try:
+            rows = retry_idempotent_sync(
+                lambda: self.supabase.table("research_reports")
+                .select("status, is_refunded, completed_at")
+                .eq("id", report_id)
+                .limit(1)
+                .execute()
+                .data,
+                what=f"completion re-read of report {report_id}",
+                logger=logger,
+            )
+            row = rows[0] if isinstance(rows, list) and rows else None
+            if not isinstance(row, dict):
+                return False
+            return (
+                row.get("status") == "completed"
+                and not bool(row.get("is_refunded"))
+                # Parsed: Postgres gives the same instant back in its own format.
+                and datetime.fromisoformat(str(row.get("completed_at")))
+                == datetime.fromisoformat(completed_at)
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                "Completion re-read failed for report %s (%s: %s) — treated as not written",
+                report_id, type(e).__name__, e,
+            )
+            return False
 
     def _any_still_active(self, report_ids) -> bool:
         """Whether ANY of the rows is still in an active status and unrefunded — one read

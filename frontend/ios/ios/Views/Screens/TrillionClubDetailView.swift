@@ -53,6 +53,8 @@ struct TrillionClubDetailView: View {
     @State private var browserLink: BrowserLink?
     @State private var showPaywall = false
     @State private var showInfo = false
+    /// Stable id for this screen's copy of the audio player.
+    @State private var playerToken = UUID().uuidString
     @State private var isPastHero = false
     /// The status bar's height: the header draws under it, so the header must know it.
     @State private var topInset: CGFloat = 59
@@ -84,6 +86,8 @@ struct TrillionClubDetailView: View {
             .overlay(alignment: .top) { statusBarBand }
             .overlay(alignment: .top) { floatingButtons }
             .navigationBarHidden(true)
+            // A cover hides the root's player, so this screen draws its own.
+            .globalAudioOverlay(token: playerToken, showBottomMiniPlayer: true)
             .task { await viewModel.load() }
             // Unlock the moment a purchase lands. Keyed on `entitlementGeneration`, not
             // `user.tier` — the tier hydrates from its `.free` default on every cold launch,
@@ -110,13 +114,19 @@ struct TrillionClubDetailView: View {
                     TickerDetailView(tickerSymbol: ticker.symbol)
                         .navigationBarHidden(true)
                 }
+                // A narration that fails here says so in a toast, which the root draws behind this cover.
+                .errorPresentationHost()
                 .environment(appState)
                 .environment(\.appState, appState)
             }
             .fullScreenCover(item: $profileTarget) { target in
                 NavigationStack {
                     WhaleProfileView(whaleId: target.whaleId)
+                        .globalAudioOverlay(token: "\(playerToken)-profile",
+                                            showBottomMiniPlayer: true, hidesNavigationBar: true)
                 }
+                // A refused Follow was drawn behind this cover.
+                .errorPresentationHost()
                 .environment(appState)
                 .environment(\.appState, appState)
             }

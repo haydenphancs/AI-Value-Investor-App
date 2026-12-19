@@ -71,6 +71,9 @@ class AIVoiceManager: NSObject, ObservableObject {
     // `.ended` only resumes what the user was really listening to.
     private var wasPlayingBeforeInterruption = false
     private var isSessionActive = false
+    /// The scheduled hand-back of the session (`deactivateAudioSession(after:)`), so a new clip or
+    /// an earlier release can replace it.
+    private var pendingRelease: Task<Void, Never>?
 
     /// Bumped by every start (`playClip` / `speak`), `stop()` and pause. Async work that may
     /// START audio later — the signed-URL refresh in `handleClipLoadFailed` — captures it and
@@ -118,15 +121,34 @@ class AIVoiceManager: NSObject, ObservableObject {
     }
 
     /// Take the session at the moment narration actually starts (see configureAudioSession).
-    private func activateAudioSession() {
+    ///
+    /// Returns whether it was granted. During a phone call the system refuses, and a caller that
+    /// went on to claim `isPlaying` left the card "playing" in silence with no completion: the orb
+    /// animated, and the lesson never moved on.
+    private func activateAudioSession() -> Bool {
+        pendingRelease?.cancel()
+        pendingRelease = nil
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio,
                                                             options: [.allowBluetoothA2DP, .allowAirPlay])
             try AVAudioSession.sharedInstance().setActive(true)
             isSessionActive = true
+            return true
         } catch {
-            print("[AIVoiceManager] audio session activation failed: \(error)")
+            Self.log.warning("audio session activation refused: \(String(describing: error), privacy: .public)")
+            return false
         }
+    }
+
+    /// The session was refused (normally: a call is in progress). Stay honestly silent, with the
+    /// card still loaded, and start when the interruption ends.
+    ///
+    /// Not an "interrupted" flag that blocks playback: iOS does not promise an `.ended` for every
+    /// `.began`, so such a flag could stick and silence every later lesson. `stop()` and the
+    /// learner's `pause()` clear the latch as usual.
+    private func waitForSession() {
+        isPlaying = false
+        wasPlayingBeforeInterruption = true
     }
 
     /// Hand the session back so other apps' audio can resume once narration is done.
@@ -135,12 +157,20 @@ class AIVoiceManager: NSObject, ObservableObject {
     /// card's clip, so releasing synchronously would let the user's other audio (Spotify) barge in
     /// for a fraction of a second between every card. Dropping ownership immediately and releasing a
     /// beat later means a resumed narration simply re-claims it and the release is skipped.
-    private func deactivateAudioSession() {
-        guard isSessionActive else { return }
+    ///
+    /// After a FINISHED clip the wait must outlast the auto-advance, or the other app plays in the
+    /// gap between every two cards: `LessonNarrationPolicy` holds both numbers. `stop()` replaces a
+    /// longer wait still pending, so closing a lesson gives the music back promptly.
+    private func deactivateAudioSession(after delay: TimeInterval) {
+        guard isSessionActive || pendingRelease != nil else { return }
         isSessionActive = false   // we no longer claim the session, whatever happens below
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_200_000_000)   // longer than a card advance animation
-            guard let self, !self.isPlaying, !self.isSessionActive else { return }
+        pendingRelease?.cancel()
+        pendingRelease = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            // `try?` swallows the cancellation, so ask.
+            guard let self, !Task.isCancelled else { return }
+            self.pendingRelease = nil
+            guard !self.isPlaying, !self.isSessionActive else { return }
             // AudioManager drives book / Money Moves playback on this SAME session (it calls our
             // stop() to take over). Releasing it out from under that engine would cut its audio off.
             //
@@ -236,7 +266,11 @@ class AIVoiceManager: NSObject, ObservableObject {
         wordRanges = calculateWordRanges(for: text)
         currentWordIndex = 0
         progress = 0.0
-        activateAudioSession()
+        currentUtterance = nil
+        guard activateAudioSession() else {
+            waitForSession()   // `resume()` replays `lastRequest`, set just above: this card
+            return
+        }
 
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
@@ -356,8 +390,6 @@ class AIVoiceManager: NSObject, ObservableObject {
             Task { @MainActor in self.handleClipLoadFailed() }
         }
 
-        activateAudioSession()
-        isPlaying = true
         // Honour Settings → Playback → "Default Speed — For book & lesson narration". This
         // engine used a bare `play()` (rate 1.0), so the setting reached books and Money Moves
         // (AudioManager) but never a Journey lesson. `play()` starts at `defaultRate`, and so
@@ -365,6 +397,11 @@ class AIVoiceManager: NSObject, ObservableObject {
         // The read-along tick reads the MEDIA clock (`player.currentTime()`), so highlighting
         // stays aligned at any rate. The AVSpeech fallback keeps its own rate on purpose.
         newPlayer.defaultRate = Self.narrationRate()
+        guard activateAudioSession() else {
+            waitForSession()   // the player stays, so `resume()` continues this card in place
+            return
+        }
+        isPlaying = true
         newPlayer.play()
     }
 
@@ -407,13 +444,13 @@ class AIVoiceManager: NSObject, ObservableObject {
     /// the card permanently "playing" in silence, with no way back.
     func resume() {
         if let player {
-            activateAudioSession()
+            guard activateAudioSession() else { return waitForSession() }
             player.play()
             isPlaying = true
             return
         }
         if let synthesizer, synthesizer.isPaused {
-            activateAudioSession()
+            guard activateAudioSession() else { return waitForSession() }
             synthesizer.continueSpeaking()
             isPlaying = true
             return
@@ -449,7 +486,7 @@ class AIVoiceManager: NSObject, ObservableObject {
         // Nothing of ours is audible any more. NOTE: AudioManager calls stop() to take the session
         // for a book / Money Moves clip, so only release it if we still hold it — deactivating after
         // the other engine has activated would be a no-op on our flag but is guarded there too.
-        deactivateAudioSession()
+        deactivateAudioSession(after: LessonNarrationPolicy.sessionReleaseAfterStop)
     }
 
     /// Toggle between play and pause
@@ -511,11 +548,14 @@ class AIVoiceManager: NSObject, ObservableObject {
         let completion = onComplete
         let readAlong = readAlongWords
 
-        // Drop any on-disk mirror BEFORE deciding what to do. A corrupt local file fails exactly
+        // Drop the on-disk mirror BEFORE deciding what to do, but only if the mirror is what
+        // failed: a dropped connection on the STREAM says nothing about the copy beside it.
+        // A corrupt local file fails exactly
         // like an expired signature, but re-signing cannot fix it — and since `refreshedClipURL`
         // returns nil when the token hasn't changed, the clip would degrade to on-device speech
-        // permanently, every time, with nothing pointing at the cache. No-op when streaming.
-        if case .clip(let failedName, _, _) = lastRequest,
+        // permanently, every time, with nothing pointing at the cache.
+        let failedLocalMirror = (player?.currentItem?.asset as? AVURLAsset)?.url.isFileURL ?? false
+        if failedLocalMirror, case .clip(let failedName, _, _) = lastRequest,
            failedName.hasPrefix("http"), let failedURL = URL(string: failedName) {
             LearnAudioCache.shared.invalidate(failedURL)
         }
@@ -613,7 +653,8 @@ class AIVoiceManager: NSObject, ObservableObject {
         teardownPlayer()
         isPlaying = false
         progress = 1.0
-        deactivateAudioSession()   // lesson over; let other apps' audio back in
+        // Let other apps' audio back in, unless the next card's clip starts first.
+        deactivateAudioSession(after: LessonNarrationPolicy.sessionReleaseAfterClip)
         completion?()
     }
 
@@ -692,6 +733,9 @@ extension AIVoiceManager: AVSpeechSynthesizerDelegate {
             self.currentUtterance = nil
             self.isPlaying = false
             self.progress = 1.0
+            // Same hand-back as a finished clip. Without it the session was held until the lesson
+            // closed, so the learner's music stayed off on a card that had nothing left to say.
+            self.deactivateAudioSession(after: LessonNarrationPolicy.sessionReleaseAfterClip)
             self.onComplete?()
         }
     }

@@ -3966,3 +3966,78 @@ async def test_todays_no_cause_card_over_news_is_on_screen(monkeypatch):
     block, _ = await _move_chat(monkeypatch, _move_card("none"), _move_feed_rows())
     assert _the_card_line(block).startswith("Cay AI Insights card on screen")
     assert "No Cay AI summary is on screen today" not in block
+
+
+# ── MONEY_MOVES_ARTICLE: the WHOLE article reaches the model ────────────────
+
+def _bundled_money_moves():
+    import json
+    from pathlib import Path
+    path = (Path(__file__).resolve().parents[2]
+            / "frontend/ios/ios/Resources/MoneyMoves/money_moves.json")
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    return raw["articles"] if isinstance(raw, dict) else raw
+
+
+async def _money_move_block(resolver, monkeypatch, article):
+    class _Svc:
+        async def get_money_moves(self):
+            return _Obj(articles=[article])
+
+    import app.services.money_moves_content_service as mm
+    monkeypatch.setattr(mm, "get_money_moves_content_service", lambda: _Svc())
+    return await resolver.resolve("MONEY_MOVES_ARTICLE", article["slug"], None)
+
+
+def _squash(text):
+    return " ".join(str(text).split())
+
+
+@pytest.mark.asyncio
+async def test_every_bundled_money_move_is_grounded_in_full(resolver, monkeypatch):
+    """The old 2,800-char dump ended about halfway, and Cay AI then told the reader that the
+    second half of the article on their screen did not exist."""
+    articles = _bundled_money_moves()
+    assert len(articles) >= 20
+    for article in articles:
+        block = await _money_move_block(resolver, monkeypatch, article)
+        for section in article["sections"]:
+            assert section["title"] in block, (article["slug"], section["title"])
+            for b in section["content"]:
+                for text in [b.get("text"), b.get("attribution"), *(b.get("items") or [])]:
+                    assert not text or _squash(text) in block, (article["slug"], text)
+        for s in article["statistics"]:
+            assert _squash(s["value"]) in block and _squash(s["label"]) in block
+        assert "Shortened here" not in block
+
+
+@pytest.mark.asyncio
+async def test_a_very_long_money_move_keeps_every_title_and_says_what_was_shortened(
+        resolver, monkeypatch):
+    sections = [{"title": f"Part {i}", "content": [
+        {"type": "paragraph", "text": f"start{i} " + "word " * (1000 if i % 2 else 20)}]}
+        for i in range(8)]
+    block = await _money_move_block(
+        resolver, monkeypatch, {"slug": "s", "title": "T", "sections": sections})
+    assert len(block) < 14_600
+    assert all(f"## Part {i}\nstart{i} " in block for i in range(8))
+    note = block.split("(Shortened here", 1)[1]
+    assert all((f"Part {i}" in note) is bool(i % 2) for i in range(8)), note
+    assert len(block) > 12_000, "the budget the short sections leave goes to the long ones"
+
+
+@pytest.mark.asyncio
+async def test_a_money_move_with_broken_parts_keeps_the_good_ones(resolver, monkeypatch):
+    block = await _money_move_block(resolver, monkeypatch, {
+        "slug": "s", "title": "T", "author": None,
+        "keyHighlights": [None, "x", {"title": None, "description": "desc only"}],
+        "statistics": [{"label": "Rate", "value": 8}, {"label": None, "value": None},
+                       {"label": "NaN", "value": float("nan")}],
+        "sections": [None, 7, {"title": None, "content": None}, {"title": "Good", "content": [
+            None, "loose", {"type": "paragraph", "text": None}, {"type": "bulletList", "items": None},
+            {"type": "bulletList", "items": ["kept", None, 3, {"a": 1}]},
+            {"type": "quote", "text": "said", "attribution": None}]}],
+    })
+    for kept in ("desc only", "Rate: 8", "## Good", "- kept", "- 3", "said"):
+        assert kept in block, kept
+    assert "None" not in block and "nan" not in block.split("NaN")[-1]

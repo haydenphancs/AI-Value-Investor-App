@@ -106,7 +106,43 @@ final class AppState {
     /// earnings result opens its live results (`AlertDestination.liveResultsDestination`).
     ///
     /// Device-global with no user id, so it is cleared in `discardDataForEndedSession()`.
-    var pendingPushNotification: PushedNotification?
+    var pendingPushNotification: PushedNotification? {
+        didSet {
+            guard pendingPushNotification != nil else { return }
+            pushParkedAt = Date()
+            pushParkedAtWall = auth.status == .unauthenticated
+        }
+    }
+
+    /// When, and whether at the sign-in wall, the push above was tapped.
+    @ObservationIgnored private var pushParkedAt = Date.distantPast
+    @ObservationIgnored private var pushParkedAtWall = false
+    /// Whose session ended last in this process. In memory only.
+    @ObservationIgnored private var endedSessionUserId: String?
+
+    /// Tapped at the sign-in wall, and the new session's profile has not been read yet
+    /// (`.restoring`): whose push it is cannot be told, so it stays parked until that settles.
+    var parkedPushAwaitsIdentity: Bool {
+        pushParkedAtWall && endedSessionUserId != nil && user.profile == nil
+    }
+
+    /// Whether the parked push may still open.
+    ///
+    /// One tapped at the sign-in wall waits for whoever signs in next: hours later it is a
+    /// surprise, and for a DIFFERENT account it is the previous user's alert. Aged from the TAP,
+    /// never the delivery: an hours-old alert tapped just now must open.
+    func canOpenParkedPush(now: Date = Date()) -> Bool {
+        guard now.timeIntervalSince(pushParkedAt) <= PendingDeepLink.maxAge else {
+            print("ℹ️ [AppState] parked push dropped: tapped too long ago")
+            return false
+        }
+        guard pushParkedAtWall, let ended = endedSessionUserId else { return true }
+        guard user.profile?.id == ended else {
+            print("ℹ️ [AppState] parked push dropped: tapped before a different account signed in")
+            return false
+        }
+        return true
+    }
 
     /// Ticker the Research tab should open pre-filled, consumed by `ContentView`.
     ///
@@ -904,6 +940,17 @@ final class AppState {
         // `settleWidgetSession`.
         let identity = identityGeneration
         await claimGuestDataForIncomingIdentity(userId: userId)
+        // Sign Out is offered while `.restoring`, and the claim is a network call. A sign-out that
+        // landed during it has cleared the credential and the profile; publishing `.authenticated`
+        // over that put the user past the sign-in wall with no token, and nothing healed it
+        // (the restore refuses to run once the status says authenticated).
+        // `identityGeneration`, NOT `credentialGeneration`: a sign-in attempt that merely failed
+        // bumps the latter, and bailing on it would strand a good session in `.restoring`.
+        guard identity == identityGeneration else {
+            WidgetRefreshService.shared.noteSettleRefused()
+            print("[AppState] session ended while its guest claim was in flight — not publishing .authenticated")
+            return
+        }
         auth.status = .authenticated
         cancelRestoreBackoff()
         await onAuthenticated(userId: userId, identity: identity)
@@ -1041,6 +1088,8 @@ final class AppState {
             // Self-gating: a no-op when there is no pending token, so a healthy reconnect
             // still performs zero network calls.
             PushNotificationManager.shared.flushPendingToken()
+            // A read of a tapped push that the `.restoring` window refused. Self-gating too.
+            Task { await NotificationInboxViewModel.shared.retryHeldReads() }
             // The widget too, and for a reason of its own: its session gate must be open for
             // every signed-in user, and this branch is the only one a heal from `.restoring`
             // reaches. Cheap when nothing moved — the force is suppressed against a run that
@@ -1062,6 +1111,12 @@ final class AppState {
             UpdatesFeedSnapshotStore.shared.bindOwner(userId)
             TrackingSnapshotStore.shared.bindOwner(userId)
             TickerDetailSnapshotStore.shared.bindOwner(userId)
+            // And again for narration: `applyProfile` unlocked it for THIS account before the
+            // discard locked it, so a paying account arrived to a lock on every Listen button.
+            LearnAudioEntitlement.shared.update(tier: user.tier)
+            if user.tier == .pro || user.tier == .premium {
+                BookAudioURLStore.shared.prefetch()
+            }
         }
         lastAuthenticatedUserId = userId
 
@@ -1083,6 +1138,13 @@ final class AppState {
         // call.
         await StoreKitService.shared.drainUnfinishedTransactions()
         await refreshCredits()
+        // The two awaits above can take seconds. If the session ended during them, everything below
+        // would run for an account that is gone: its settings and Learn rows pulled into (or pushed
+        // from) stores that were just cleared for the next one.
+        guard identity == identityGeneration else {
+            WidgetRefreshService.shared.noteSettleRefused()
+            return
+        }
         SettingsSyncManager.shared.hydrate()
         PushNotificationManager.shared.flushPendingToken()
         PortfolioDigestScheduleSync.shared.sessionReady()
@@ -1191,7 +1253,15 @@ final class AppState {
 
     /// The account whose post-auth fan-out has already run, so a repeated restore doesn't
     /// repeat it. Cleared on sign-out and on a dead credential.
-    private var lastAuthenticatedUserId: String?
+    private var lastAuthenticatedUserId: String? {
+        didSet {
+            // Every session end nils this, so here is the one place that sees them all.
+            // A cold launch that never authenticated has only the stored credential's account.
+            if lastAuthenticatedUserId == nil, let ended = oldValue ?? launchCredentialRead?.subject {
+                endedSessionUserId = ended
+            }
+        }
+    }
 
     /// True once we have operated tokenless while still holding a credential — see
     /// `enterRestoringWindow()`. Consumed by the next successful `onAuthenticated`.
@@ -1735,7 +1805,7 @@ final class AppState {
         // Narration entitlement is device-global state in the same sense: the ended session's
         // tier must not carry into the next account, and any Learn audio still playing is
         // now unentitled. `.free` is the safe direction — it locks, never unlocks.
-        LearnAudioEntitlement.shared.update(tier: .free)
+        LearnAudioEntitlement.shared.lockForEndedSession()
         // Same argument, one layer down: a signed book URL minted for the ended session is
         // still valid for hours, and this store is keyed by nothing but curriculum order.
         BookAudioURLStore.shared.reset()
@@ -1811,6 +1881,9 @@ final class AppState {
         // through the one writer so the icon and the tab agree here as everywhere else.
         // (auth.md §7: a store keyed without a user id must be reset when a session ends.)
         AppState.notificationUnreadDidChange(0)
+        // The ended account's banners too: one left in Notification Center would open its alert
+        // inside the next account's session.
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         // And the object that PRODUCES that count. It is a singleton now (so the badge can be
         // refreshed away from the Alerts tab), which means it no longer dies with the view —
         // `AlertsTabContent`'s own `.reloadOnIdentityChange` reset is no longer sufficient on
@@ -2120,6 +2193,8 @@ final class AppState {
     ///   - signInFeature: phrase for the sign-in prompt if this turns out to be an auth failure.
     func reportMutationFailure(_ error: Error, action: String, signInFeature: String? = nil) {
         let appError = AppError.from(error)
+        // Nothing failed and nobody is waiting; its message is empty by design.
+        if appError.isCancellation { return }
 
         // Unconditional, not `#if DEBUG`. A release build that says nothing is how this class of
         // bug survived: the revert looked like a UI glitch and there was no trace anywhere.

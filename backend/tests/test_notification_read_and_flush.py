@@ -91,7 +91,26 @@ def test_a_dedup_key_addresses_the_row_the_push_named():
     """The payload's only identifier. Without this the button cannot work at all."""
     svc, rec = _inbox()
     assert svc.mark_read("u1", dedup_keys=["ticker_move:NVDA:2026-08-29"]) == 1
-    assert ("dedup_key", ["ticker_move:NVDA:2026-08-29"]) in rec["in"]
+    assert ("dedup_key", "ticker_move:NVDA:2026-08-29") in rec["eq"]
+
+
+def test_one_dedup_key_is_never_sent_through_in_which_cannot_quote_it():
+    """postgrest's `.in_` wraps a value holding `:` in double quotes and does not escape one
+    inside it, so an insider filed under a quoted nickname matched no row and stayed unread."""
+    from postgrest.utils import sanitize_param
+
+    key = 'insider:X:2026-12-18:John "jack" Smith:bought'
+    assert sanitize_param(key) == f'"{key}"', "the client escapes now: `.in_` would be safe"
+    svc, rec = _inbox()
+    assert svc.mark_read("u1", dedup_keys=[key]) == 1
+    assert ("dedup_key", key) in rec["eq"] and "in" not in rec
+    assert ("user_id", "u1") in rec["eq"]
+
+
+def test_several_dedup_keys_still_go_through_in():
+    svc, rec = _inbox()
+    svc.mark_read("u1", dedup_keys=["a", "", "b"])
+    assert rec["in"] == [("dedup_key", ["a", "b"])]
 
 
 def test_marking_by_dedup_key_is_still_scoped_to_the_caller():
@@ -182,7 +201,7 @@ def _flusher():
     svc.supabase = None
     stamped = []
 
-    def _mark(user_id, dedup_key, state, *, error=None, sent=False):
+    def _mark(user_id, dedup_key, state, *, error=None, sent=False, only_if_state=None):
         stamped.append({"key": dedup_key, "state": state, "error": error})
 
     svc.mark_state = _mark
@@ -227,7 +246,7 @@ def _flush_batch(rows, deliver):
     svc.supabase = None
     stamped = []
 
-    def _mark(user_id, dedup_key, state, *, error=None, sent=False):
+    def _mark(user_id, dedup_key, state, *, error=None, sent=False, only_if_state=None):
         stamped.append({"key": dedup_key, "state": state, "error": error})
 
     svc.mark_state = _mark

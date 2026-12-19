@@ -29,6 +29,8 @@
 //       "Ask Cay AI"; the square beside that bar is the screen's player.
 //   • Other cover screens      → `.globalAudioOverlay(token:, showBottomMiniPlayer: true)`
 //       (Trending / lists with no chat bar) — keeps the bottom mini player so audio persists.
+//       With a VISIBLE navigation bar, add `hidesNavigationBar: true`: the bar draws above this
+//       overlay, and would otherwise sit over the full-screen player's own header.
 //       A screen that is only ever PUSHED in a tab (Money Moves, Journey, Library) takes none of
 //       this: the root draws the player over it and `.miniPlayerSafeArea()` keeps its last row clear.
 //   • Wiser reading screens    → `.globalAudioOverlay(token:, readerHost:)`
@@ -59,6 +61,8 @@ struct GlobalAudioOverlay: ViewModifier {
     var forceCompact: Bool = false
     /// Cover screens with no chat bar set this — render the bottom mini player when not compact.
     var showBottomMiniPlayer: Bool = false
+    /// The host shows a system navigation bar: hide it while the full-screen player is up.
+    var hidesNavigationBar: Bool = false
     /// Wiser reading screens pass the book they show and how to jump to one of its cores. Used
     /// only when the NARRATED book is that book; otherwise Read opens a reader cover from here.
     var readerHost: BookReaderHost? = nil
@@ -76,6 +80,13 @@ struct GlobalAudioOverlay: ViewModifier {
     /// known to be in the root's tree (a push inside a tab) leaves both to RootContainerView.
     private var drawsPlayerChrome: Bool { isInsideModalPresentation != false }
 
+    /// Whether the bottom mini player has room here. Compact mode belongs to a screen with an Ask bar
+    /// in the ROOT's tree; inside a presentation that screen is underneath, still holding its reason,
+    /// and this host is the only place left to draw the player (a whale alert opened over a stock).
+    private var allowsMiniPlayer: Bool {
+        isInsideModalPresentation == true || !audioManager.isCompactMode
+    }
+
     func body(content: Content) -> some View {
         content
             // Reserve bottom space so scroll content / fixed CTAs aren't hidden behind the floating
@@ -84,14 +95,14 @@ struct GlobalAudioOverlay: ViewModifier {
             // host the capsule is the root's, but it floats over this screen all the same.
             .safeAreaInset(edge: .bottom) {
                 if showBottomMiniPlayer && audioManager.hasActiveEpisode
-                    && !audioManager.isCompactMode && !audioManager.showFullScreenPlayer {
+                    && allowsMiniPlayer && !audioManager.showFullScreenPlayer {
                     Color.clear.frame(height: GlobalMiniPlayer.contentClearance)
                 }
             }
             // Bottom mini player (only for cover screens without an Ask Cay AI bar — a screen with
             // one carries the player as the square beside its bar, `ChatBarAudioControl`)
             .overlay(alignment: .bottom) {
-                if drawsPlayerChrome && showBottomMiniPlayer && audioManager.hasActiveEpisode && !audioManager.isCompactMode && !audioManager.showFullScreenPlayer {
+                if drawsPlayerChrome && showBottomMiniPlayer && audioManager.hasActiveEpisode && allowsMiniPlayer && !audioManager.showFullScreenPlayer {
                     GlobalMiniPlayer()
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
@@ -104,6 +115,10 @@ struct GlobalAudioOverlay: ViewModifier {
                         .zIndex(100)
                 }
             }
+            .modifier(NavigationBarStandDown(
+                isOffered: hidesNavigationBar,
+                isHidden: drawsPlayerChrome && audioManager.showFullScreenPlayer
+            ))
             // Presented, or pushed in the root's own tree? Decides `drawsPlayerChrome`.
             .background(
                 ModalPresentationReader { isInsideModalPresentation = $0 }
@@ -120,15 +135,18 @@ struct GlobalAudioOverlay: ViewModifier {
             .onAppear {
                 // Asset screens stand the root's player down while their tab is foreground.
                 if forceCompact { audioManager.setCompactMode(isActiveTab, reason: token) }
+                if !showBottomMiniPlayer { audioManager.setSmallControlScreen(isActiveTab, token: token) }
             }
             .onChange(of: isActiveTab) { _, active in
                 // Reactively release/re-engage when the tab is backgrounded/foregrounded (a pushed
                 // asset screen never gets onDisappear on a tab switch — tabs are opacity-mounted).
                 if forceCompact { audioManager.setCompactMode(active, reason: token) }
+                if !showBottomMiniPlayer { audioManager.setSmallControlScreen(active, token: token) }
             }
             .onDisappear {
                 // Release both forced-compact and chat-focus reasons keyed by this token.
                 audioManager.setCompactMode(false, reason: token)
+                audioManager.setSmallControlScreen(false, token: token)
             }
             .narratedCoreReader(item: $readerRoute)
             // This modifier sits on screens no tab root resets — an asset screen pushed in Tracking
@@ -146,6 +164,24 @@ struct GlobalAudioOverlay: ViewModifier {
             host.openCore(route.coreNumber)
         } else {
             readerRoute = route
+        }
+    }
+}
+
+/// Hides the host's system navigation bar while the full-screen player covers it. Adds NOTHING to a
+/// host that did not ask: most of them hide their bar themselves, and a second, outer `.automatic`
+/// for the same bar is a second opinion about it. `isOffered` is constant per host, so the branch
+/// never changes the content's identity.
+private struct NavigationBarStandDown: ViewModifier {
+    let isOffered: Bool
+    let isHidden: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isOffered {
+            content.toolbar(isHidden ? .hidden : .automatic, for: .navigationBar)
+        } else {
+            content
         }
     }
 }
@@ -253,12 +289,14 @@ extension View {
         token: String,
         forceCompact: Bool = false,
         showBottomMiniPlayer: Bool = false,
+        hidesNavigationBar: Bool = false,
         readerHost: BookReaderHost? = nil
     ) -> some View {
         modifier(GlobalAudioOverlay(
             token: token,
             forceCompact: forceCompact,
             showBottomMiniPlayer: showBottomMiniPlayer,
+            hidesNavigationBar: hidesNavigationBar,
             readerHost: readerHost
         ))
     }

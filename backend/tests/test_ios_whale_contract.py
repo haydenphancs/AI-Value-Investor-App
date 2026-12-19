@@ -39,6 +39,15 @@ FILES = {
     "tracking_view": IOS / "Views/Screens/TrackingView.swift",
     "app_error": IOS / "Core/Utilities/AppError.swift",
     "stats_sheet": IOS / "Views/Molecules/WhalePortfolioStatsInfoSheet.swift",
+    "service": IOS / "Views/Screens/WhaleService.swift",
+    "group_vm": IOS / "ViewModels/TradeGroupDetailViewModel.swift",
+    "group_view": IOS / "Views/Screens/TradeGroupDetailView.swift",
+    "all_whales": IOS / "Views/Screens/AllWhalesView.swift",
+    "destination": IOS / "Models/AlertDestination.swift",
+    "alert_detail": IOS / "Views/Screens/AlertDetailView.swift",
+    "alert_cover": IOS / "Views/Modifiers/AlertDestinationCover.swift",
+    "club_view": IOS / "Views/Screens/TrillionClubDetailView.swift",
+    "home_view": IOS / "Views/Screens/HomeDashboardView.swift",
 }
 
 
@@ -619,3 +628,274 @@ def test_sector_sheet_scan_ignores_comments():
         'struct SectorExposureInfoSheet: View {\n    // "Options are left out" — prose, not copy\n',
     )
     assert sector_sheet_violations(raw)
+
+
+# ── 2026-12-19 deep check: follows, stale data, honest figures ───────────────
+
+
+def _body(key: str, pattern: str) -> str:
+    body = _braced(_src(key), pattern)
+    assert len(body) > 30, f"{pattern} not found in {key} — this guard would be vacuous"
+    return body
+
+
+def test_a_failed_follow_reverts_to_what_the_server_said():
+    """Follow then Unfollow tapped quickly while offline ended on "Following", on disk too:
+    each failure restored the optimistic value from before its own tap."""
+    svc = _src("service")
+    toggle = _body("service", r"func toggleFollow\(_ whaleId: String")
+    failure = toggle[toggle.index("} catch {"):]
+    assert "self.settleTap(tap, for: whaleId)" in failure
+    assert "wasFollowing" not in failure, "never revert to the pre-tap optimistic value"
+    settle = _braced(svc, r"func settleTap\(")
+    assert "guard pendingTaps[whaleId] == tap else { return }" in settle
+    assert "showConfirmed(whaleId)" in settle
+    assert "confirmedFollowIds.contains(whaleId)" in _braced(svc, r"func showConfirmed\(")
+    assert "encode(confirmedFollowIds)" in _braced(svc, r"func saveFollowedWhales\(\)")
+    sync = _braced(svc, r"func syncFromAPIResponse\(")
+    assert "for whaleId in pendingTaps.keys" in sync, "a roster read must not undo a pending tap"
+    reset = _braced(svc, r"func reset\(\)")
+    for cleared in ("confirmedFollowIds = []", "pendingTaps.removeAll()", "followedWhaleIds = []"):
+        assert cleared in reset, f"reset() leaves {cleared.split()[0]} for the next account"
+
+
+def test_a_plan_refusal_opens_the_plan_sheet_on_both_surfaces():
+    """Pro at its limit passes the client gate; the server's 403 ended as a toast."""
+    toggle = _body("service", r"func toggleFollow\(_ whaleId: String")
+    assert "if case .planUpgradeRequired = AppError.from(error), onPlanRefusal?() == true {" in toggle
+    for key, func, flag in (
+        ("profile_vm", r"func toggleFollow\(\)", "self.showPaywall = true"),
+        ("tracking_vm", r"func toggleFollowWhale\(", "self.showWhalePaywall = true"),
+    ):
+        body = _body(key, func)
+        closure = _braced(body, r"onPlanRefusal: ")
+        assert flag in closure and "return true" in closure, key
+
+
+def test_a_refusal_that_lands_after_the_user_left_is_a_toast():
+    """Tracking stays mounted behind the other tabs: the sheet opened over Home, or waited and
+    opened by itself on the next visit to Whales."""
+    closure = _braced(_body("tracking_vm", r"func toggleFollowWhale\("), r"onPlanRefusal: ")
+    gate = "guard self.isTrackingTabActive, self.selectedTab == .whales else { return false }"
+    assert gate in closure and closure.index(gate) < closure.index("self.showWhalePaywall = true")
+    assert closure.index("reloadForFollowChange()") < closure.index(gate), "the stale row is re-read either way"
+    sync = _braced(_src("tracking_view"), r"\.onChange\(of: isActiveTab, initial: true\)")
+    assert "viewModel.isTrackingTabActive = isActive" in sync
+
+
+def test_a_withdrawn_tap_says_nothing():
+    failure = _body("service", r"func toggleFollow\(_ whaleId: String")
+    failure = failure[failure.index("} catch {"):]
+    newest = failure.index("let isNewestTap = self.pendingTaps[whaleId] == tap")
+    assert newest < failure.index("self.settleTap(tap")         # settling clears the entry
+    guard = failure.index("guard isNewestTap else {")
+    assert guard < failure.index("onPlanRefusal?()") < failure.index("reportMutationFailure(")
+
+
+# One line each, inside its own declaration: every one of these could be deleted with the rest
+# of this file still green (audit, 2026-12-19).
+@pytest.mark.parametrize("key,decl,needed", [
+    ("service", r"func toggleFollow\(_ whaleId: String", "pendingTaps[whaleId] = tap"),
+    ("service", r"func toggleFollow\(_ whaleId: String", "self.confirmedChangeCount &+= 1"),
+    ("service", r"func toggleFollow\(_ whaleId: String",
+     "self.recordConfirmed(whaleId, isFollowing: response.isFollowing)"),
+    ("service", r"func reconcileLocalFollow\(", "guard pendingTaps[whaleId] == nil else { return }"),
+    ("profile_vm", r"func toggleFollow\(\)", "let isFollowing = whaleService.isFollowing(whaleId)"),
+    ("profile_vm", r"func toggleFollow\(\)", "updatedProfile.isFollowing = isFollowing"),
+    ("tracking_vm", r"func toggleFollowWhale\(",
+     "let newFollowing = WhaleService.shared.isFollowing(whale.id)"),
+    ("tracking_vm", r"func loadWhaleList\(",
+     "guard WhaleService.shared.confirmedChangeCount == followChanges else { return false }"),
+    ("tracking_vm", r"func loadWhaleData\(", "whaleLoadsInFlight -= 1"),
+    ("tracking_vm", r"func reloadForFollowChange\(\)", "self?.activityReloadTask = nil"),
+    ("profile_models", r"struct WhaleTradeGroup\b.*?var isBalanced: Bool",
+     "guard tradeCount > 1, abs(netAmount) < 0.01 else { return false }"),
+    ("profile_models", r"func netLabel\(", 'let sign = netAction == .bought ? "+" : "-"'),
+    ("tracking_models", r"struct WhaleTradeGroupActivity\b.*?var isBalanced: Bool",
+     'tradeCount > 1 && totalAmount.trimmingCharacters(in: .whitespaces) == "$0"'),
+    ("tracking_view", r"struct WhaleTradeCard\b",
+     'Text(activity.isBalanced ? "BALANCED" : activity.action.rawValue)'),
+])
+def test_the_one_line_rules_are_still_there(key, decl, needed):
+    src, (outer, _, inner) = _src(key), decl.partition(".*?")
+    body = _braced(_braced(src, outer), inner) if inner else _braced(src, outer)
+    assert needed in body, f"{key}: {decl}"
+
+
+def test_both_answers_of_a_superseded_trade_group_load_are_dropped():
+    load = _body("group_vm", r"func loadTradeGroup\(\)")
+    assert load.count("guard token == loadToken else { return }") == 2
+    locked = load[load.index("case .planUpgradeRequired:"):load.index("case .notFound:")]
+    assert "appError.message" not in locked, "the server's text is about following, not these trades"
+
+
+def test_a_purchase_reloads_the_roster_and_a_retry_reloads_both_halves():
+    view = _body("tracking_view", r"struct TrackingContentViewWithBinding\b")
+    observer = _braced(view, r"\.onChange\(of: appState\.entitlementGeneration\)")
+    assert "viewModel.reloadWhalesAfterPlanChange()" in observer
+    assert "reloadForFollowChange()" in _body("tracking_vm", r"func reloadWhalesAfterPlanChange\(")
+    assert "loadWhaleData()" in _body("tracking_vm", r"func retryWhaleList\(\)"), (
+        "Retry used to re-read the roster only, so a failed Recent Trades feed never came back"
+    )
+
+
+def test_an_older_whale_answer_is_dropped():
+    reload = _body("tracking_vm", r"func reloadForFollowChange\(\)")
+    sleep = reload.index("Task.sleep")
+    for token in ("whaleListToken", "whaleActivityToken"):
+        assert reload.index(f"{token} &+= 1") < sleep, "drop what is in flight NOW, not after the pause"
+        assert f"{token} &+= 1" in _body("tracking_vm", r"func handleIdentityChange\(")
+    for func, token in (("loadWhaleList", "whaleListToken"), ("loadWhaleActivityFeed", "whaleActivityToken")):
+        body = _body("tracking_vm", rf"func {func}\(")
+        assert body.count(f"guard token == {token} else {{ return false }}") >= 2, (
+            f"{func}: both the answer and the failure of a superseded request are ignored"
+        )
+    roster = _body("tracking_vm", r"func loadWhaleList\(")
+    assert "guard token == whaleListToken" in roster[roster.index("Task.sleep"):], (
+        "a load replaced during its backoff must not send one more request"
+    )
+
+
+def test_whales_refresh_when_old_and_never_while_gated():
+    due = _body("tracking_vm", r"func refreshWhalesIfDue\(")
+    assert "guard !whalesRequiresSignIn, !whalesIsReconnecting else { return }" in due
+    assert ">= Self.whaleRefreshAge" in due
+    assert "refreshWhalesIfDue()" in _body("tracking_vm", r"func loadIfNeeded\(")
+    assert _src("tracking_view").count("viewModel.refreshWhalesIfDue()") == 2
+
+
+def test_a_missing_timeline_says_why():
+    tab = _body("tracking_view", r"struct WhalesTabContent\b")
+    assert "viewModel.recentTradesPlaceholder" in tab and "viewModel.whalesStaleNotice" in tab
+    slot = _body("tracking_vm", r"var recentTradesPlaceholder")
+    assert "whaleActivityErrorMessage" in slot
+    last = slot[slot.rindex("guard "):]
+    assert "hasLoadedWhaleActivity" in last and "return .noneDisclosed" in last, (
+        "'no trades' may only be said after the feed answered"
+    )
+    assert "covered.allSatisfy({ activityFollowIds.contains($0.id) })" in last, (
+        "a first follow must not read 'no trades yet' before the feed knows about it"
+    )
+    assert "isLoadingWhales" not in slot, "a quiet refresh must not take the notice (and Retry) away"
+    load = _body("tracking_vm", r"func loadWhaleData\(")
+    assert "if activityLoaded { activityFollowIds = WhaleService.shared.confirmedFollowIds }" in load
+    assert "activityFollowIds = []" in _body("tracking_vm", r"func handleIdentityChange\(")
+    assert "hasLoadedWhaleActivity = false" in _body("tracking_vm", r"func handleIdentityChange\(")
+
+
+def test_the_timeline_tail_counts_filings():
+    section = _body("tracking_view", r"struct WhaleTradesTimelineSection\b")
+    assert "more filing" in section and "more trade" not in section
+
+
+def test_a_members_net_is_never_the_midpoint_and_a_balanced_group_has_no_direction():
+    net = _body("profile_models", r"func netLabel\(")
+    congress = net[net.index("if isCongressional"):]
+    congress = congress[: congress.index("let sign")]
+    assert "amount: netAmountRange" in congress and "netAmount)" not in congress.replace("abs(netAmount)", "")
+    # Amounts nobody could read net to 0, and the server's action is then a guess.
+    unread = _braced(congress, r"if netAmountRange == nil, abs\(netAmount\) < 0\.01")
+    assert "trades.allSatisfy { $0.action == first.action }" in unread
+    assert "direction: oneWay ? first.action : nil" in unread and "netAction" not in unread
+    assert 'WhaleNetLabel(amount: nil, word: "Balanced", direction: nil)' in net
+    assert net.index("if isBalanced") < net.index("if isCongressional")
+    amount = _body("profile_models", r"func displayAmount\(whaleIsCongressional: Bool\)")
+    assert "(isCongressional || whaleIsCongressional) ? nil : formattedAmount" in amount
+    card = _body("profile_view", r"struct WhaleTradeGroupCard\b")
+    assert "group.netLabel(" in card and "netAction" not in card
+    row = _body("tracking_view", r"struct WhaleTradeCard\b")
+    assert "activity.category != .politicians, !activity.isBalanced" in row
+
+
+def test_a_weight_change_is_in_points_and_uncoloured():
+    """new weight − old weight moves when only the rest of the book moved: a green "+15.0%"
+    read as a purchase the filer never made."""
+    label = _body("profile_models", r"var weightChangeLabel: String\?")
+    assert '"%+.1f pts"' in label and "guard c != 0 else { return nil }" in label
+    row = _body("profile_view", r"struct WhaleHoldingRow\b")
+    assert "holding.weightChangeLabel" in row
+    assert "bullish" not in row and "bearish" not in row
+
+
+def test_disclosure_dates_carry_the_year():
+    group = _body("profile_models", r"struct WhaleTradeGroup\b")
+    formatter = _braced(group, r"static let shortDateFormatter")
+    assert 'dateFormat = "MMM d, yyyy"' in formatter
+    assert '"MMM d"' not in group
+    assert '"en_US_POSIX"' in formatter and ".gregorian" in formatter
+
+
+def test_the_behaviour_sentence_names_its_filing_and_is_past_tense():
+    body = _body("profile_models", r"func formattedSummary\(filingQuarter: String\?\)")
+    assert "this investor was " in body and "currently" not in body
+
+
+def test_a_long_trade_group_is_lazy_collision_proof_and_counted_honestly():
+    view = _body("group_view", r"struct TradeGroupDetailView\b")
+    stack = _braced(view, r"LazyVStack\(")
+    assert "viewModel.filteredTrades.enumerated()), id: \\.offset" in stack
+    assert "whaleIsCongressional: viewModel.showsCongressionalTrades" in stack
+    assert "Showing all" not in view, "the count line is the view model's"
+    label = _body("group_vm", r"var countLabel: String\?")
+    filtered = _braced(label, r"if selectedFilter != \.all")
+    assert "all" not in re.findall(r'"([^"]*)"', filtered)[0].split()
+    assert label.index("if selectedFilter != .all") < label.index("Showing all")
+    assert label.index("if total > held { return") < label.index("Showing all")
+
+
+def test_a_removed_or_plan_locked_group_offers_no_retry():
+    load = _body("group_vm", r"func loadTradeGroup\(\)")
+    removed = load[load.index("case .notFound:"): load.index("default:")]
+    assert "isRemoved = true" in removed and "These trades are no longer available." in removed
+    assert "isRemoved = false" in load[: load.index("request(")], "a reload must clear it"
+    assert "appError.isCancellation" in load
+    assert "!isPlanLocked && !isRemoved" in _body("group_vm", r"var canRetry: Bool")
+    view = _body("group_view", r"struct TradeGroupDetailView\b")
+    assert "} else if viewModel.canRetry {" in view
+    assert "PaywallView(context: .whaleDetail)" in view
+
+
+def test_a_missing_whale_offers_no_retry_and_a_failed_refresh_is_said():
+    load = _body("profile_vm", r"func loadProfile\(\)")
+    assert "if case .notFound = appError { self.isMissing = true }" in load
+    assert "self.whaleService.confirmedChangeCount == followChanges" in load, (
+        "a profile read before a follow landed must not undo it"
+    )
+    view = _body("profile_view", r"struct WhaleProfileView\b")
+    assert "if !viewModel.isMissing {" in view
+    assert "if let message = viewModel.errorMessage {" in view
+
+
+def test_the_avatar_is_the_same_on_every_screen_and_launch():
+    avatar = _body("profile_view", r"struct WhaleAvatarView\b")
+    assert "hashValue" not in avatar, "seeded per process: the colour changed on every launch"
+    assert "category: avatarCategory" in _body("profile_view", r"struct WhaleProfileHeader\b")
+    card = _body("tracking_view", r"struct WhaleTradeCard\b")
+    assert "WhaleAvatarView(" in card and '"person.fill"' not in card
+
+
+def test_whale_search_ignores_stray_spaces():
+    view = _body("all_whales", r"struct AllWhalesView\b")
+    assert "trimmingCharacters(in: .whitespacesAndNewlines)" in _braced(view, r"var searchQuery: String")
+    assert "let query = searchQuery" in _braced(view, r"var searchResults: ")
+    assert "searchResults.isEmpty && !searchQuery.isEmpty" in view
+
+
+def test_a_members_row_in_an_alert_leads_to_the_congress_section():
+    body = _body("destination", r"static func destinations\(\s*forRollupItem ticker")
+    arm = body[body.index("case .whaleTrade where isCongress:"):]
+    assert "section: .congress" in arm[: arm.index("case .whaleTrade:")]
+    assert "destinationRows(for: item.ticker, isCongress: item.isCongress)" in _src("alert_detail")
+
+
+@pytest.mark.parametrize("key,cover", [
+    ("alert_cover", r"\.fullScreenCover\(item: coverDestination\)"),
+    ("club_view", r"\.fullScreenCover\(item: \$profileTarget\)"),
+    ("home_view", r"\.fullScreenCover\(item: \$signalDetailTarget\)"),
+])
+def test_a_cover_that_can_show_a_profile_shows_its_errors(key, cover):
+    """A cover draws above the root's toast, so a refused Follow in it said nothing."""
+    body = _body(key, cover)
+    host = body.index(".errorPresentationHost()")
+    for injected in (".environment(appState)", r".environment(\.appState, appState)"):
+        assert host < body.index(injected), "the host reads appState, so it goes inside the injection"

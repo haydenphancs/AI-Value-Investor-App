@@ -891,7 +891,7 @@ extension ReadAlongBlock {
             ReadAlongBlock(isHeading: true, sentences: [
                 ReadAlongSentence(text: "The Cigar Butt Strategy", start: 1713.79, end: 1715.01),
             ]),
-            ReadAlongBlock(isHeading: true, sentences: [
+            ReadAlongBlock(isHeading: false, sentences: [
                 ReadAlongSentence(text: "The author famously formalized this with the concept of the \"Net-Net.\"", start: 1715.55, end: 1719.75),
             ]),
             ReadAlongBlock(isHeading: false, sentences: [
@@ -2218,7 +2218,7 @@ extension ReadAlongBlock {
             ReadAlongBlock(isHeading: true, sentences: [
                 ReadAlongSentence(text: "The Diworsification Disease", start: 1578.3, end: 1580.05),
             ]),
-            ReadAlongBlock(isHeading: true, sentences: [
+            ReadAlongBlock(isHeading: false, sentences: [
                 ReadAlongSentence(text: "Peter Lynch had a name for this disease: \"Diworsification.\"", start: 1580.65, end: 1583.91),
             ]),
             ReadAlongBlock(isHeading: false, sentences: [
@@ -3176,7 +3176,7 @@ extension ReadAlongBlock {
             ReadAlongBlock(isHeading: true, sentences: [
                 ReadAlongSentence(text: "The Modern Context: The \"Super Cycle\" Trap", start: 1597.23, end: 1600.67),
             ]),
-            ReadAlongBlock(isHeading: true, sentences: [
+            ReadAlongBlock(isHeading: false, sentences: [
                 ReadAlongSentence(text: "Now, the \"Nifty Fifty\" has been replaced by the \"AI Super Cycle.\"", start: 1601.13, end: 1605.49),
             ]),
             ReadAlongBlock(isHeading: false, sentences: [
@@ -3313,7 +3313,7 @@ extension ReadAlongBlock {
                 ReadAlongSentence(text: "The industry has tricked you into paying active fees for passive products by appealing to your desire to be part of the \"next big thing.\"", start: 2096.14, end: 2103.96),
             ]),
             ReadAlongBlock(isHeading: true, sentences: [
-                ReadAlongSentence(text: "The \"Fee\" Audit (ETFDetailView)", start: 2104.5, end: 2107.28),
+                ReadAlongSentence(text: "The \"Fee\" Audit", start: 2104.5, end: 2107.28),
             ]),
             ReadAlongBlock(isHeading: false, sentences: [
                 ReadAlongSentence(text: "Search for any niche or thematic fund you are watching and locate the Net Yield in the Snapshots.", start: 2107.78, end: 2113.22),
@@ -3634,9 +3634,6 @@ extension ReadAlongBlock {
                 ReadAlongSentence(text: "It is the \"Governance Token\" that governs nothing.", start: 344.55, end: 347.25),
                 ReadAlongSentence(text: "It is the meme stock that rallies because an influencer posted a frog emoji.", start: 348.03, end: 352.63),
             ]),
-            ReadAlongBlock(isHeading: true, sentences: [
-                ReadAlongSentence(text: "[Getty Images]", start: 353.15, end: 353.99),
-            ]),
             ReadAlongBlock(isHeading: false, sentences: [
                 ReadAlongSentence(text: "The mechanism is identical to the 1600s: Innovation + Easy Money + Fear of Missing Out (FOMO).", start: 354.59, end: 361.91),
                 ReadAlongSentence(text: "The modern trap is the phrase, \"This time is different.\"", start: 362.45, end: 365.59),
@@ -3773,9 +3770,6 @@ extension ReadAlongBlock {
                 ReadAlongSentence(text: "The other economist doesn't even stop walking.", start: 891.95, end: 894.41),
                 ReadAlongSentence(text: "\"It can't be real,\" he replies.", start: 895.01, end: 896.77),
                 ReadAlongSentence(text: "\"If it were a real $100 bill, someone would have already picked it up.\"", start: 897.63, end: 901.59),
-            ]),
-            ReadAlongBlock(isHeading: true, sentences: [
-                ReadAlongSentence(text: "[image]", start: 902.07, end: 902.47),
             ]),
             ReadAlongBlock(isHeading: false, sentences: [
                 ReadAlongSentence(text: "This is the essence of the Efficient Market Hypothesis (EMH).", start: 903.13, end: 907.11),
@@ -4499,7 +4493,7 @@ extension ReadAlongBlock {
                 ReadAlongSentence(text: "You ignore the stock price in isolation and look under the hood at the engine.", start: 639.62, end: 643.5),
                 ReadAlongSentence(text: "Jason’s chain generated $10 million in sales last year.", start: 644.08, end: 647.64),
                 ReadAlongSentence(text: "But sales aren't cash in your pocket.", start: 648.08, end: 649.86),
-                ReadAlongSentence(text: "After paying $6 million for the actual gum , spending another $2 million on rent, employee wages, and electricity , and handing over 40% in taxes to the government , Jason’s Gum Shops produced exactly $1.2 million in cold, hard net income.", start: 650.24, end: 664.68),
+                ReadAlongSentence(text: "After paying $6 million for the actual gum, spending another $2 million on rent, employee wages, and electricity, and handing over 40% in taxes to the government, Jason’s Gum Shops produced exactly $1.2 million in cold, hard net income.", start: 650.24, end: 664.68),
             ]),
             ReadAlongBlock(isHeading: false, sentences: [
                 ReadAlongSentence(text: "Because Jason divided the business into 1 million shares, each individual share is entitled to exactly $1.20 of that profit.", start: 665.3, end: 672.72),
@@ -4967,7 +4961,7 @@ extension ReadAlongBlock {
                 ReadAlongSentence(text: "The Pendulum of Expectations", start: 1462.71, end: 1464.55),
             ]),
             ReadAlongBlock(isHeading: false, sentences: [
-                ReadAlongSentence(text: "The author, John Bogle, understood that investing is ultimately an exercise in psychological endurance.", start: 1465.03, end: 1471.45),
+                ReadAlongSentence(text: "John Bogle, the founder of Vanguard, understood that investing is ultimately an exercise in psychological endurance.", start: 1465.03, end: 1471.45),
                 ReadAlongSentence(text: "To combat this emotional gravity, he introduced the metaphor of the \"Emotional Pendulum.\"", start: 1471.99, end: 1477.15),
             ]),
             ReadAlongBlock(isHeading: false, sentences: [
@@ -5030,7 +5024,7 @@ extension ReadAlongBlock {
                 ReadAlongSentence(text: "Standing in Front of the Pendulum", start: 1698.42, end: 1699.78),
             ]),
             ReadAlongBlock(isHeading: false, sentences: [
-                ReadAlongSentence(text: "The author, John Bogle, understood this psychological warfare intimately.", start: 1700.26, end: 1704.55),
+                ReadAlongSentence(text: "John Bogle, the founder of Vanguard, understood this psychological warfare intimately.", start: 1700.26, end: 1704.55),
                 ReadAlongSentence(text: "He frequently leaned on the metaphor of the pendulum to describe the manic-depressive nature of the stock market.", start: 1705.29, end: 1710.99),
             ]),
             ReadAlongBlock(isHeading: false, sentences: [
@@ -5090,7 +5084,7 @@ extension ReadAlongBlock {
                 ReadAlongSentence(text: "The Triumph of the Tortoise", start: 1967.21, end: 1968.97),
             ]),
             ReadAlongBlock(isHeading: false, sentences: [
-                ReadAlongSentence(text: "The author, John Bogle, solved this puzzle by dissecting exactly where stock market money comes from.", start: 1969.59, end: 1975.25),
+                ReadAlongSentence(text: "John Bogle, the founder of Vanguard, solved this puzzle by dissecting exactly where stock market money comes from.", start: 1969.59, end: 1975.25),
                 ReadAlongSentence(text: "He revealed that your total return is made of two entirely different beasts: \"Speculative Return\" and \"Fundamental Return.\"", start: 1976.01, end: 1982.29),
             ]),
             ReadAlongBlock(isHeading: false, sentences: [
@@ -5295,7 +5289,7 @@ extension ReadAlongBlock {
                 ReadAlongSentence(text: "The Amateur's Tennis Match", start: 2777.13, end: 2778.35),
             ]),
             ReadAlongBlock(isHeading: false, sentences: [
-                ReadAlongSentence(text: "The author, John Bogle, explains this shift in mindset by borrowing a powerful observation from Simon Ramo’s book, Extraordinary Tennis for the Ordinary Player.", start: 2778.95, end: 2788.37),
+                ReadAlongSentence(text: "John Bogle, the founder of Vanguard, explains this shift in mindset by borrowing a powerful observation from Simon Ramo’s book, Extraordinary Tennis for the Ordinary Player.", start: 2778.95, end: 2788.37),
                 ReadAlongSentence(text: "Ramo noticed a fundamental difference between how professionals play tennis and how amateurs play it.", start: 2788.97, end: 2794.23),
             ]),
             ReadAlongBlock(isHeading: false, sentences: [
@@ -5310,7 +5304,7 @@ extension ReadAlongBlock {
                 ReadAlongSentence(text: "You are not competing against a wall; you are competing against the costs of trading, the taxes of turnover, and the emotional volatility of your own brain.", start: 2830.07, end: 2838.77),
                 ReadAlongSentence(text: "Every time you try to \"beat the market\" with a speculative bet, you are attempting a high-risk power shot.", start: 2839.51, end: 2844.99),
                 ReadAlongSentence(text: "Most of the time, you hit it into the net.", start: 2845.73, end: 2847.87),
-                ReadAlongSentence(text: "The author’s solution is to stop trying to hit winners.", start: 2848.49, end: 2851.65),
+                ReadAlongSentence(text: "Bogle’s solution is to stop trying to hit winners.", start: 2848.49, end: 2851.65),
                 ReadAlongSentence(text: "If you simply own the entire market through a low-cost index fund, you are effectively keeping the ball in play while everyone else exhausts themselves making unforced errors.", start: 2852.39, end: 2861.67),
             ]),
             ReadAlongBlock(isHeading: true, sentences: [
@@ -5356,7 +5350,7 @@ extension ReadAlongBlock {
                 ReadAlongSentence(text: "The Weighted Coin", start: 3007.3, end: 3008.26),
             ]),
             ReadAlongBlock(isHeading: false, sentences: [
-                ReadAlongSentence(text: "The author, John Bogle, spent his career proving that the \"Alpha\" everyone chases—the ability to beat the market—is often just a ghost.", start: 3008.99, end: 3017.49),
+                ReadAlongSentence(text: "John Bogle, the founder of Vanguard, spent his career proving that the \"Alpha\" everyone chases—the ability to beat the market—is often just a ghost.", start: 3008.99, end: 3017.49),
                 ReadAlongSentence(text: "But he highlights a specific, rare form of value-add: the ability to tilt the odds.", start: 3018.59, end: 3024.03),
             ]),
             ReadAlongBlock(isHeading: false, sentences: [
@@ -5393,7 +5387,7 @@ extension ReadAlongBlock {
             ReadAlongBlock(isHeading: false, sentences: [
                 ReadAlongSentence(text: "Similarly, in sectors like Crypto or remote work tech, the goal is to avoid betting on the \"flash in the pan.\"", start: 3147.08, end: 3153.76),
                 ReadAlongSentence(text: "Instead, you look for the protocols or service providers that have become the standard pipes of the system.", start: 3154.5, end: 3159.76),
-                ReadAlongSentence(text: "By using your technical background—leveraging your understanding of system architecture and data mining—you can identify these \"bottleneck\" companies.", start: 3160.48, end: 3168.7),
+                ReadAlongSentence(text: "By learning how these systems fit together, you can identify these \"bottleneck\" companies.", start: 3160.48, end: 3168.7),
                 ReadAlongSentence(text: "You aren't guessing which app people will use; you are investing in the infrastructure they are forced to use.", start: 3169.2, end: 3174.36),
                 ReadAlongSentence(text: "This is how you capture the massive upside of innovation while anchoring your floor in tangible, indispensable value.", start: 3175.02, end: 3182.44),
             ]),
@@ -5423,7 +5417,7 @@ extension ReadAlongBlock {
                 ReadAlongSentence(text: "The Grand Master’s Blunder", start: 3289.73, end: 3291.35),
             ]),
             ReadAlongBlock(isHeading: false, sentences: [
-                ReadAlongSentence(text: "The author, John Bogle, viewed the successful index investor as a chess Grand Master who has already mathematically won the game, but who still has to play out the final moves.", start: 3291.99, end: 3302.09),
+                ReadAlongSentence(text: "John Bogle, the founder of Vanguard, viewed the successful index investor as a chess Grand Master who has already mathematically won the game, but who still has to play out the final moves.", start: 3291.99, end: 3302.09),
                 ReadAlongSentence(text: "The only way the Grand Master loses is if they get arrogant, lose focus, and make a careless, unforced blunder.", start: 3302.83, end: 3309.05),
             ]),
             ReadAlongBlock(isHeading: false, sentences: [
@@ -5453,7 +5447,7 @@ extension ReadAlongBlock {
                 ReadAlongSentence(text: "You will see new \"Thematic ETFs\" launched precisely at the peak of a trend’s hype, charging premium fees for the privilege of owning what is already popular.", start: 3407.57, end: 3416.85),
                 ReadAlongSentence(text: "The modern checkmate requires you to view this entire digital ecosystem not as a source of actionable intelligence, but as a psychological testing ground.", start: 3417.45, end: 3426.37),
                 ReadAlongSentence(text: "When everyone on your timeline is screaming that a specific Data Center stock or Clean Energy token is \"going to the moon,\" your discipline must be a brick wall.", start: 3426.85, end: 3435.74),
-                ReadAlongSentence(text: "The ultimate modern edge is looking at the most exciting, paradigm-shifting technological revolution in human history, and having the sheer audacity to say, \"That is fascinating, but I am not touching my portfolio.\" *", start: 3436.52, end: 3448.74),
+                ReadAlongSentence(text: "The ultimate modern edge is looking at the most exciting, paradigm-shifting technological revolution in human history, and having the sheer audacity to say, \"That is fascinating, but I am not touching my portfolio.\"", start: 3436.52, end: 3448.74),
             ]),
             ReadAlongBlock(isHeading: true, sentences: [
                 ReadAlongSentence(text: "Final Words: The Ultimate Edge", start: 3449.64, end: 3452.18),

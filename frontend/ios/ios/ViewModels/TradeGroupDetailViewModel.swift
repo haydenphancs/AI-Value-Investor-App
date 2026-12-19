@@ -22,14 +22,50 @@ class TradeGroupDetailViewModel: ObservableObject {
     /// succeed on this plan, so the retry affordance must be suppressed and the user
     /// pointed at the upgrade instead of at a button that will fail identically.
     @Published var isPlanLocked: Bool = false
+    /// The server no longer has this filing (404) — TERMINAL too. Its code is the one an
+    /// unknown investor gets, whose copy ("couldn't find that investor") is false here.
+    @Published private(set) var isRemoved: Bool = false
 
     let whaleName: String
+    /// nil when the feed row did not say which kind of filer this is.
+    let isCongressionalWhale: Bool?
+
+    /// Retry is offered only when the same request could answer differently.
+    var canRetry: Bool { !isPlanLocked && !isRemoved }
+
+    var headerDate: String {
+        tradeGroup.headerDate(whaleIsCongressional: isCongressionalWhale)
+    }
+
+    /// Whether the rows on screen are a member of Congress's.
+    var showsCongressionalTrades: Bool {
+        isCongressionalWhale == true || tradeGroup.isCongressional
+    }
+
+    /// The line above the list. "all" only when every trade of the group is here and no filter
+    /// is hiding any: it used to say "all 18 trades" over 34 rows, and over a filtered five.
+    var countLabel: String? {
+        let held = tradeGroup.trades.count
+        let total = max(tradeGroup.tradeCount, held)
+        let shown = filteredTrades.count
+        guard held > 0 else { return nil }
+        func trades(_ n: Int) -> String { n == 1 ? "1 trade" : "\(n) trades" }
+
+        if selectedFilter != .all {
+            return total > held
+                ? "Showing \(shown) of the top \(trades(held)) by value"
+                : "Showing \(shown) of \(trades(total))"
+        }
+        if total > held { return "Showing top \(held) of \(trades(total)) by value" }
+        return held == 1 ? "Showing 1 trade" : "Showing all \(trades(held))"
+    }
 
     // MARK: - Private
 
     private let apiClient: APIClient
     private let whaleId: String?
     private let groupId: String?
+    private var loadToken = 0
 
     // MARK: - Computed Properties
 
@@ -81,6 +117,7 @@ class TradeGroupDetailViewModel: ObservableObject {
             trades: []
         )
         self.whaleName = whaleName
+        self.isCongressionalWhale = activity.category.map { $0 == .politicians }
         self.apiClient = apiClient
         self.whaleId = activity.whaleId
         self.groupId = activity.id
@@ -89,13 +126,29 @@ class TradeGroupDetailViewModel: ObservableObject {
         Task { [weak self] in await self?.loadTradeGroup() }
     }
 
-    /// Preview / offline path: render an already-built trade group as-is.
-    init(tradeGroup: WhaleTradeGroup, whaleName: String, apiClient: APIClient = .shared) {
+    /// From a profile: the group is already built, so it renders at once.
+    ///
+    /// The profile carries at most 50 rows per group while a member's filing can hold hundreds,
+    /// so a cut congressional group is completed here. A 13F group is stored at 50: asking again
+    /// returns the same rows. `whaleId` also makes pull-to-refresh work, which did nothing here.
+    init(
+        tradeGroup: WhaleTradeGroup,
+        whaleId: String? = nil,
+        whaleName: String,
+        isCongressionalWhale: Bool? = nil,
+        apiClient: APIClient = .shared
+    ) {
         self.tradeGroup = tradeGroup
         self.whaleName = whaleName
+        self.isCongressionalWhale = isCongressionalWhale
         self.apiClient = apiClient
-        self.whaleId = nil
-        self.groupId = nil
+        self.whaleId = whaleId
+        self.groupId = whaleId == nil ? nil : tradeGroup.id
+
+        let isCongress = tradeGroup.isCongressional || isCongressionalWhale == true
+        if whaleId != nil, isCongress, tradeGroup.tradeCount > tradeGroup.trades.count {
+            Task { [weak self] in await self?.loadTradeGroup() }
+        }
     }
 
     // MARK: - Data Loading
@@ -107,27 +160,49 @@ class TradeGroupDetailViewModel: ObservableObject {
             return
         }
 
+        // Pull-to-refresh or a purchase can arrive while the first load is still out; the older
+        // answer must not land on top of the newer one.
+        loadToken &+= 1
+        let token = loadToken
         isLoading = true
         loadError = nil
-        defer { isLoading = false }
+        isPlanLocked = false
+        isRemoved = false
+        defer { if token == loadToken { isLoading = false } }
 
         do {
             let dto = try await apiClient.request(
                 endpoint: .getWhaleTradeGroupDetail(whaleId: whaleId, groupId: groupId),
                 responseType: WhaleTradeGroupDTO.self
             )
+            guard token == loadToken else { return }
             self.tradeGroup = dto.toWhaleTradeGroup()
             print("[TradeGroupDetailVM] ✅ Loaded \(dto.trades.count) trades for group \(groupId)")
         } catch {
+            guard token == loadToken else { return }
             let appError = AppError.from(error)
+            // A pull-to-refresh whose task SwiftUI dropped: nothing failed, nobody is waiting.
+            if appError.isCancellation { return }
             print("[TradeGroupDetailVM] ❌ Failed to load trade group \(groupId): \(appError.title): \(error)")
-            if case .planUpgradeRequired = appError {
+            switch appError {
+            case .planUpgradeRequired:
                 self.isPlanLocked = true
-                self.loadError = appError.message
-            } else {
+                // Not the server's text, which is about following: this investor may be followed.
+                self.loadError = "Your plan doesn't include this investor's trades. Upgrade to see them."
+            case .notFound:
+                self.isRemoved = true
+                self.loadError = "These trades are no longer available."
+            default:
                 self.loadError = appError.message
             }
         }
+    }
+
+    /// Pull-to-refresh, and the reload after a purchase. The load runs in a task of its own:
+    /// SwiftUI cancels a `.refreshable` action's task while the content changes under the
+    /// spinner, which would end the request with nothing shown.
+    func refresh() async {
+        await Task { await self.loadTradeGroup() }.value
     }
 
     // MARK: - Actions

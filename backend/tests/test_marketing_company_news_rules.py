@@ -652,14 +652,13 @@ _UNVERIFIED_13F_FILERS = frozenset({"0001489933", "0001352662"})
 
 def test_every_registry_13f_filer_has_a_verified_entity_or_is_listed_unverified():
     """r9 #9 / #23 drift guard: a filer added to the registry fails here until its EDGAR filer is
-    in `THIRTEEN_F_FILERS` (an entity name, or None for a person) or on the unverified list. Batch 1
-    (2026-10-15): a successor filer (`THIRTEEN_F_SUCCESSORS`) is the one entry that is not a registry
-    CIK — it is reached only through the registry CIK it succeeds."""
+    in `THIRTEEN_F_FILERS` (an entity name, or None for a person) or on the unverified list. The one
+    entry that is not a registry CIK is the other side of a hand-over (`THIRTEEN_F_SUCCESSORS`)."""
     rows = json.loads(R.WHALE_REGISTRY_PATH.read_text(encoding="utf-8"))
     ciks = {R.cik10(r["cik"]) for r in rows if r.get("data_source") == "13f" and r.get("category") == "investors"}
     assert ciks - set(R.THIRTEEN_F_FILERS) == _UNVERIFIED_13F_FILERS
-    assert set(R.THIRTEEN_F_FILERS) <= ciks | set(R.THIRTEEN_F_SUCCESSORS.values())
-    assert set(R.THIRTEEN_F_FILERS) - ciks == {"0002026053"}
+    assert set(R.THIRTEEN_F_FILERS) - ciks == {"0001336528"}
+    assert "0001336528" in R.THIRTEEN_F_SUCCESSORS and "0002026053" in ciks
     assert {c for c, n in R.THIRTEEN_F_FILERS.items() if n is None} == {"0000921669", "0000898382"}
     for cik, name in R.THIRTEEN_F_FILERS.items():
         assert R.cik10(cik) == cik
@@ -670,9 +669,9 @@ def test_every_registry_13f_filer_has_a_verified_entity_or_is_listed_unverified(
 
 def test_thirteen_f_successors_and_lead_filers_are_well_formed():
     """Batch 1 (2026-10-15): Pershing Square's holdings are filed by CIK 0002026053 ("PERSHING SQUARE
-    INC.") since its old CIK 0001336528 filed only a 13F-NT for 2026-Q2; Berkshire is read first. A
-    successor is one hop from a registry filer (the registry keeps the old CIK), a verified entity, never
-    a registry CIK of its own and never the start of a chain; a lead filer is a registry filer whose (own
+    INC.") since its old CIK 0001336528 filed only a 13F-NT for 2026-Q2; Berkshire is read first. The
+    registry names ONE side of a hand-over (the successor since 2026-12-19; the whales table keeps the old
+    CIK until the sync runs), a successor is a verified entity and never the start of a chain; a lead filer is a registry filer whose (own
     or successor) filer is a verified entity."""
     rows = json.loads(R.WHALE_REGISTRY_PATH.read_text(encoding="utf-8"))
     ciks = {R.cik10(r["cik"]) for r in rows if r.get("data_source") == "13f" and r.get("category") == "investors"}
@@ -680,10 +679,11 @@ def test_thirteen_f_successors_and_lead_filers_are_well_formed():
     assert R.THIRTEEN_F_FILERS["0002026053"] == "Pershing Square"
     for old, new in R.THIRTEEN_F_SUCCESSORS.items():
         assert R.cik10(old) == old and R.cik10(new) == new and old != new
-        assert old in ciks, "a successor replaces a registry filer"
-        assert new not in ciks, "the registry now lists the successor itself — retire the successor entry"
+        assert (old in ciks) != (new in ciks), "one whale row, so one side of the hand-over"
+        assert R.predecessor_of(new) == old and R.predecessor_of(old) is None
         assert R.THIRTEEN_F_FILERS.get(new), "a successor must be a verified entity in THIRTEEN_F_FILERS"
         assert new not in R.THIRTEEN_F_SUCCESSORS, "one hop, never a chain"
+    assert R.predecessor_of("0001067983") is None and R.predecessor_of(None) is None
     assert R.THIRTEEN_F_LEAD_FILERS == ("0001067983",)
     assert len(set(R.THIRTEEN_F_LEAD_FILERS)) == len(R.THIRTEEN_F_LEAD_FILERS)
     for cik in R.THIRTEEN_F_LEAD_FILERS:
@@ -719,6 +719,8 @@ def test_every_successor_has_its_first_full_book():
 ])
 def test_successor_transition(cik, period, refused):
     assert R.successor_transition(cik, period) is refused
+    if cik in R.THIRTEEN_F_SUCCESSORS:       # the same answer under the CIK the registry names now
+        assert R.successor_transition(R.THIRTEEN_F_SUCCESSORS[cik], period) is refused
 
 
 @pytest.mark.parametrize("since", [None, "", "2026-Q5", "2026Q2", 2026, ["2026-Q2"]])

@@ -36,7 +36,8 @@ struct ChatBarAudioControl: View {
         // A container that persists, so the square's arrival and departure animate.
         ZStack {
             if audioManager.hasActiveEpisode {
-                PlayPauseCircle(isPlaying: audioManager.isPlaying)
+                PlayPauseCircle(isPlaying: audioManager.showsPauseControl,
+                                showsRetry: audioManager.playbackErrorMessage != nil)
                     .frame(width: max(side, Self.minimumSide), height: max(side, Self.minimumSide))
                     // Its own container, separate from the chat bar's card — a square, so a
                     // tighter radius than the card's `extraLarge`.
@@ -52,7 +53,7 @@ struct ChatBarAudioControl: View {
                         audioManager.expandPlayer()
                     }
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(audioManager.isPlaying ? "Pause narration" : "Play narration")
+                    .accessibilityLabel(audioManager.transportLabel)
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAction {
                         audioManager.togglePlayPause()

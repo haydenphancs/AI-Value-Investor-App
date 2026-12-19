@@ -29,8 +29,8 @@
 //  ----------------------------------
 //  `GET /api/v1/alerts/price` returns every alert the user has and takes an OPTIONAL `ticker`
 //  filter — the two surfaces were always calling the same route with one different query
-//  param. And the response is small by construction: `price_alert_service.py` limits the query
-//  to `PRICE_ALERT_MAX_PER_USER * 2` = 40 rows. So one unfiltered load answers "does THIS
+//  param. And the response is small by construction: `price_alert_service.py` returns every
+//  active rule and only the newest switched-off ones. So one unfiltered load answers "does THIS
 //  ticker have alerts" for every ticker, in memory, for free. That is what makes a shared store
 //  cheaper than the per-ticker fetch it replaces, rather than an extra cost.
 //
@@ -45,7 +45,8 @@
 //    - toggle   → OPTIMISTIC, then replaced by the server row. Turning the last active alert
 //                 off has to un-badge the bell immediately; the round trip stays because
 //                 `armed` moves server-side too.
-//    - delete   → OPTIMISTIC with a snapshot revert.
+//    - delete   → OPTIMISTIC; a failure puts back that one row.
+//  A failure never restores the whole array: another row may have changed in the meantime.
 //  Nothing is written to disk, so auth.md §6's "never persist an optimistic value" holds
 //  structurally rather than by discipline.
 //
@@ -101,6 +102,16 @@ final class PriceAlertStore: ObservableObject {
     /// `WhaleService.identityEpoch` (auth.md §7).
     private var identityEpoch = 0
 
+    /// Bumped when a create, toggle or delete starts and again when it settles. A list fetched
+    /// across either moment may predate the change, so `performLoad` discards it: publishing it
+    /// brought a deleted rule back and stamped it fresh for five minutes.
+    private var mutationGeneration = 0
+    private var mutationsInFlight = 0
+
+    /// Set by `performLoad` when it discarded such a page; `load` then fetches again.
+    private var reloadOwed = false
+    private static let maxLoadPasses = 3
+
     /// Long enough that tab-flipping is free, short enough that a rule created on another
     /// device shows up without a manual pull. `nonisolated` because it is used as a DEFAULT
     /// ARGUMENT below, and a default argument is evaluated at the call site under nonisolated
@@ -147,9 +158,12 @@ final class PriceAlertStore: ObservableObject {
     /// What the detail-header bell renders off. ACTIVE only: a rule the user has toggled off
     /// will not fire, so badging for it would promise a notification that is not coming.
     /// The same holds for a rule the server paused because its ticker is delisted — and the
-    /// row draws that rule's glyph muted, so the bell must not badge for it either.
+    /// row draws that rule's glyph muted, so the bell must not badge for it either. Likewise an
+    /// index or commodity rule, which has no live price to fire on.
     func hasActiveAlerts(ticker: String, assetType: String? = nil) -> Bool {
-        alerts(for: ticker, assetType: assetType).contains { $0.isActive && !$0.isPausedForDelisting }
+        alerts(for: ticker, assetType: assetType)
+            .filter { !$0.hasNoLivePrice }
+            .contains { $0.isActive && !$0.isPausedForDelisting }
     }
 
     /// Active count — for one ticker, or for the whole account when `ticker` is nil.
@@ -173,7 +187,14 @@ final class PriceAlertStore: ObservableObject {
             await running.value
             return
         }
-        let task = Task { await self.performLoad() }
+        let task = Task {
+            for _ in 0..<Self.maxLoadPasses {
+                self.reloadOwed = false
+                await self.performLoad()
+                guard self.reloadOwed, !Task.isCancelled else { return }
+            }
+            self.log.info("price alerts kept changing during every load — keeping the rows on screen")
+        }
         loadTask = task
         await task.value
         loadTask = nil
@@ -192,9 +213,17 @@ final class PriceAlertStore: ObservableObject {
         // that guard refused an ARMED request that would have succeeded. `GET /alerts/price` is
         // `.signInRequired`, so an UNARMED call is refused by `APIClient.buildRequest` before
         // any I/O and arrives typed as `AppError.signInRequired`.
+        let generation = mutationGeneration
         let epoch = identityEpoch
         do {
             let page = try await repository.fetchPriceAlerts(ticker: nil)
+            // Only over rows already on screen: with none, even a page that may be one change
+            // behind beats a spinner, and the mutation's own settle corrects it.
+            if epoch == identityEpoch, state == .loaded,
+               generation != mutationGeneration || mutationsInFlight > 0 {
+                reloadOwed = true
+                return
+            }
             // The session that asked for these is over — publishing them would show the
             // previous account's alerts AND stamp them fresh, blocking the heal.
             guard epoch == identityEpoch else { return }
@@ -261,6 +290,8 @@ final class PriceAlertStore: ObservableObject {
         // (sign-out mid-request) must not publish the ended session's row — or its revert
         // snapshot, or a toast about it — into the next account's list (auth.md §7).
         let epoch = identityEpoch
+        beginMutation()
+        defer { endMutation() }
         do {
             let created = try await repository.createPriceAlert(
                 ticker: ticker,
@@ -270,6 +301,8 @@ final class PriceAlertStore: ObservableObject {
                 repeatMode: repeatMode
             )
             guard epoch == identityEpoch else { return false }
+            // A load that landed first may already hold it.
+            alerts.removeAll { $0.id == created.id }
             alerts.insert(created, at: 0)
             state = .loaded
             return true
@@ -288,7 +321,8 @@ final class PriceAlertStore: ObservableObject {
     /// off — waiting for the round trip leaves the toggle and the bell disagreeing on screen.
     func toggleActive(_ alert: PriceAlertDTO) async {
         let epoch = identityEpoch
-        let snapshot = alerts
+        beginMutation()
+        defer { endMutation() }
         applyIsActive(!alert.isActive, to: alert.id)
         do {
             let updated = try await repository.updatePriceAlert(
@@ -300,10 +334,11 @@ final class PriceAlertStore: ObservableObject {
             // unexplainable.
             replace(updated)
         } catch {
-            // The revert arm is the one that bleeds: restoring a pre-sign-out snapshot over
+            // The revert arm is the one that bleeds: putting a pre-sign-out row back into
             // the next account's (empty) list is a cross-account leak.
             guard epoch == identityEpoch else { return }
-            alerts = snapshot
+            // THIS row only — a whole-array snapshot undid a second change made meanwhile.
+            applyIsActive(alert.isActive, to: alert.id)
             AppActions.shared.reportMutationFailure(
                 AppError.from(error),
                 action: alert.isActive ? "turn off that alert" : "turn on that alert"
@@ -315,14 +350,21 @@ final class PriceAlertStore: ObservableObject {
         // Optimistic in MEMORY only — nothing is persisted before the server confirms, so a
         // kill mid-request cannot make a deletion the server never received durable.
         let epoch = identityEpoch
-        let snapshot = alerts
+        beginMutation()
+        defer { endMutation() }
+        let removedAt = alerts.firstIndex { $0.id == alert.id }
         alerts.removeAll { $0.id == alert.id }
         do {
             _ = try await repository.deletePriceAlert(id: alert.id)
             guard epoch == identityEpoch else { return }
+            // Again: a first load can land mid-request with the row still in it.
+            alerts.removeAll { $0.id == alert.id }
         } catch {
             guard epoch == identityEpoch else { return }
-            alerts = snapshot
+            // THIS row only, where it was. Nil = an earlier tap already removed it.
+            if let removedAt, !alerts.contains(where: { $0.id == alert.id }) {
+                alerts.insert(alert, at: min(removedAt, alerts.count))
+            }
             AppActions.shared.reportMutationFailure(
                 AppError.from(error), action: "delete that price alert"
             )
@@ -345,6 +387,17 @@ final class PriceAlertStore: ObservableObject {
     }
 
     // MARK: - Private
+
+    private func beginMutation() {
+        mutationGeneration &+= 1
+        mutationsInFlight += 1
+    }
+
+    /// Always paired with `beginMutation` by a `defer`, so `reset()` must not zero the count.
+    private func endMutation() {
+        mutationGeneration &+= 1
+        mutationsInFlight -= 1
+    }
 
     private func replace(_ updated: PriceAlertDTO) {
         if let index = alerts.firstIndex(where: { $0.id == updated.id }) {

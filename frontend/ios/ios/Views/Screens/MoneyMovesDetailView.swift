@@ -9,9 +9,11 @@
 import SwiftUI
 
 struct MoneyMovesDetailView: View {
+    @Environment(\.appState) private var appState
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var audioManager: AudioManager
     @ObservedObject private var bookmarks = MoneyMoveBookmarkStore.shared
+    @ObservedObject private var contentStore = MoneyMovesContentStore.shared
     @State private var blueprints: [MoneyMove] = []
     @State private var valueTraps: [MoneyMove] = []
     @State private var battles: [MoneyMove] = []
@@ -105,6 +107,8 @@ struct MoneyMovesDetailView: View {
         .fullScreenCover(item: $selectedArticle) { article in
             MoneyMoveArticleDetailView(article: article)
                 .environmentObject(audioManager)
+                .environment(appState)
+                .environment(\.appState, appState)
         }
         // A PUSH that Learn keeps on a widget or push tap, so Learn's reset never reaches this
         // cover: without its own, the tap would land underneath the open article.
@@ -126,6 +130,11 @@ struct MoneyMovesDetailView: View {
             // fetch lazily" — see project_launch_fanout_and_analytics.
             await bookmarks.hydrate()
         }
+        // The store was re-read under this screen (an upgrade, an expired narration link): the hero
+        // held here would still open the copy without audio.
+        .onChange(of: contentStore.revision) { _, _ in
+            loadSampleData()
+        }
         // Prevent accidental navigation gestures
         .interactiveDismissDisabled(false)
         // NO `.learnAudioPaywall()`: this is a PUSH in Learn's NavigationStack, and
@@ -133,14 +142,13 @@ struct MoneyMovesDetailView: View {
         // would answer the same refusal — two plan sheets for one tap.
     }
 
-    /// Build the card rows from authored content first (backend → bundled, served by
-    /// MoneyMovesContentStore), then fill the rest with not-yet-authored placeholder
-    /// cards. Adding an article server-side makes its card appear here with NO app
-    /// update — the placeholders are only a fallback for unauthored topics.
+    /// Build the card rows from authored content (backend → bundled, served by
+    /// MoneyMovesContentStore). Adding an article server-side makes its card appear here with NO
+    /// app update. The sample cards stand in ONLY when nothing decoded at all: filling them in by
+    /// title brought a renamed article's old card back beside the new one.
     private func loadSampleData() {
-        var cards = MoneyMovesContentStore.shared.cards()
-        let authoredTitles = Set(cards.map { $0.title })
-        cards += MoneyMove.sampleData.filter { !authoredTitles.contains($0.title) }
+        let authored = MoneyMovesContentStore.shared.cards()
+        let cards = authored.isEmpty ? MoneyMove.sampleData : authored
 
         featured = MoneyMovesContentStore.shared.featuredArticle()
         // Exclude ONLY the one card actually promoted to the hero (matched by slug). Filtering on

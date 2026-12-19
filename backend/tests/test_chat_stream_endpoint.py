@@ -1324,11 +1324,40 @@ def test_a_supabase_edge_error_on_the_session_lookup_is_a_409_not_a_404(harness,
     assert quota.delivered == 0 and quota.refunds == []
 
 
-@pytest.mark.parametrize("code", ["PGRST116", "23505"])
-def test_a_deterministic_lookup_failure_stays_a_404(harness, code):
+@pytest.mark.parametrize("code", ["PGRST116", "22P02"])
+def test_a_lookup_that_proves_the_session_is_absent_is_a_404(harness, code):
     client, db, quota, _ = harness
     app.dependency_overrides[get_supabase] = lambda: _raising_db(db, "chat_sessions", _pgrst(code))
     assert _post(client).status_code == 404
+
+
+@pytest.mark.parametrize("door", ["stream", "send", "history", "patch", "delete"])
+@pytest.mark.parametrize("code,level", [
+    ("PGRST002", "WARNING"), ("PGRST003", "WARNING"), ("57014", "WARNING"), ("23505", "ERROR"),
+    (None, "ERROR"),   # a plain exception: a bug of ours, not an absent row
+])
+def test_a_lookup_failure_that_proves_nothing_is_never_session_not_found(
+        harness, caplog, door, code, level):
+    """iOS drops the open conversation on a 404 and re-POSTs a turn it already paid for. A
+    PostgREST pool or schema-cache outage arrives as a normal coded error, so only the two codes
+    that PROVE absence may become one."""
+    client, db, quota, _ = harness
+    exc = _pgrst(code) if code else AttributeError("'NoneType' object has no attribute 'get'")
+    app.dependency_overrides[get_supabase] = lambda: _raising_db(db, "chat_sessions", exc)
+    url = f"/api/v1/chat/sessions/{_SESSION}"
+    with caplog.at_level("WARNING", logger=chat_mod.logger.name):
+        r = {
+            "stream": lambda: _post(client),
+            "send": lambda: client.post(f"{url}/messages", json={"message": "hi"}),
+            "history": lambda: client.get(url),
+            "patch": lambda: client.patch(url, json={"title": "Mine"}),
+            "delete": lambda: client.delete(url),
+        }[door]()
+    assert r.status_code == 409, r.text
+    assert r.json()["error_code"] == "SYSTEM_BUSY"
+    assert quota.every_call == [] and quota.delivered == 0
+    logged = [rec.levelname for rec in caplog.records if "chat_sessions lookup" in rec.getMessage()]
+    assert logged == [level]
 
 
 def test_the_history_oracle_answers_409_on_a_transient_failure_and_reads_the_newest_rows(harness):
@@ -1499,13 +1528,12 @@ def test_the_non_stream_door_does_not_persist_a_turn_whose_client_is_gone(harnes
     `http.disconnect` on streaming responses only), so a turn the client abandoned — phone
     locked, its own 60 s ceiling — was persisted and charged for nobody. The probe runs
     BEFORE the write so `delivered` stays False and the `finally` refunds."""
-    from starlette.requests import Request
     client, db, quota, _ = harness
     _FakeChatService.fallback_result = {"content": "A fine answer. " * 5, "tokens_used": 30}
 
-    async def _gone(self):
+    async def _gone(req):
         return True
-    monkeypatch.setattr(Request, "is_disconnected", _gone)
+    monkeypatch.setattr(chat_mod, "_client_disconnected", _gone)
     r = client.post(f"/api/v1/chat/sessions/{_SESSION}/messages", json={"message": "hi"})
     assert r.status_code in (502, 503), r.text
     body = r.json()
@@ -1515,16 +1543,55 @@ def test_the_non_stream_door_does_not_persist_a_turn_whose_client_is_gone(harnes
 
 
 def test_a_failing_disconnect_probe_lets_the_turn_proceed(harness, monkeypatch):
-    from starlette.requests import Request
     client, db, quota, _ = harness
     _FakeChatService.fallback_result = {"content": "A fine answer. " * 5, "tokens_used": 30}
 
-    async def _boom(self):
+    async def _boom(req):
         raise RuntimeError("probe broke")
-    monkeypatch.setattr(Request, "is_disconnected", _boom)
+    monkeypatch.setattr(chat_mod, "_client_disconnected", _boom)
     r = client.post(f"/api/v1/chat/sessions/{_SESSION}/messages", json={"message": "hi"})
     assert r.status_code == 200, r.text
     assert quota.delivered == 1
+
+
+@pytest.mark.parametrize("hangs_up", [True, False])
+def test_the_send_door_notices_a_hang_up_through_the_real_middleware(harness, hangs_up):
+    """Drives the REAL ASGI app. `Request.is_disconnected()` answered False here for a client that
+    had left (the `BaseHTTPMiddleware` layers swallow the message), so the two tests above passed
+    while production persisted and charged every abandoned turn."""
+    import asyncio as _aio
+    client, db, quota, _ = harness
+    _FakeChatService.fallback_result = {"content": "A fine answer. " * 5, "tokens_used": 30}
+    path = f"/api/v1/chat/sessions/{_SESSION}/messages"
+    body = json.dumps({"message": "hi"}).encode()
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+        "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
+        "root_path": "", "server": ("testserver", 80), "client": ("127.0.0.1", 1),
+        "headers": [(b"host", b"testserver"), (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode())],
+    }
+    sent: List[Dict[str, Any]] = []
+    state = {"body": False}
+
+    async def receive():
+        if not state["body"]:
+            state["body"] = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        if not hangs_up:
+            await _aio.sleep(3600)
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+
+    _aio.run(app(scope, receive, send))
+    if hangs_up:
+        assert db.inserted_messages == [] and quota.delivered == 0
+        assert quota.refunds == ["chat_undelivered"]
+    else:
+        assert next(m for m in sent if m["type"] == "http.response.start")["status"] == 200
+        assert len(db.inserted_messages) == 2 and quota.delivered == 1 and quota.refunds == []
 
 
 # ── Session OWNERSHIP on every session-scoped route ─────────────────────────────

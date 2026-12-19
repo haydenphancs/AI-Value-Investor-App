@@ -94,6 +94,9 @@ struct iosApp: App {
             StoreKitService.shared.startObservingTransactions()
         }
 
+        // Listening progress, for the whole run: narration plays on after its screen is closed.
+        LearnListeningRecorder.shared.start()
+
         // Product analytics. `app_open` per cold launch is the denominator for every
         // activation and retention number — without it none of the others can be
         // read as a rate.

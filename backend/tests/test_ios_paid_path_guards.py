@@ -601,7 +601,7 @@ def test_the_meta_frame_rewrites_the_optimistic_bubble_and_the_reconcile_clamps(
     assert arm.index("firstIndex(where: { $0.id == userMessageId })") < \
         arm.index("lastIndex(where: { $0.role == .user })")
     # Both senders thread their optimistic bubble's id through.
-    send = _decl_body(vm, "func sendMessage(_ text: String)")
+    send = _decl_body(vm, "func sendMessage(_ text: String")
     assert "userMessageId: userMessage.id" in send, "sendMessage must pass its bubble id"
     seed = _decl_body(vm, "func startNewConversation(")
     assert "userMessageId: userMessage.id" in seed, "the seed must pass its bubble id"
@@ -830,7 +830,7 @@ def test_a_send_cannot_race_a_history_load():
     PREVIOUS question. Belt: the ViewModel refuses the send while a load is in flight;
     braces: the screen greys the bar and hides the chips for the same window."""
     vm = _code(_CHAT_VM)
-    send = _decl_body(vm, "func sendMessage(_ text: String)")
+    send = _decl_body(vm, "func sendMessage(_ text: String")
     assert re.search(r"guard\s+!isAITyping\s*,\s*!isLoadingSession\s+else\s*\{\s*return\s*\}", send), (
         "sendMessage must guard on isLoadingSession as well as isAITyping"
     )

@@ -17,6 +17,8 @@ class WhaleProfileViewModel: ObservableObject {
     @Published var isLoading: Bool = false
     @Published var isRefreshing: Bool = false
     @Published var errorMessage: String?
+    /// The server no longer knows this investor (404).
+    @Published private(set) var isMissing: Bool = false
 
     // Navigation
     @Published var selectedAssetNavigation: SearchSelection?
@@ -28,7 +30,7 @@ class WhaleProfileViewModel: ObservableObject {
 
     // MARK: - Configuration
 
-    private let whaleId: String
+    let whaleId: String
     private let maxVisibleHoldings: Int = 10
     private let maxVisibleTrades: Int = 5
     private let whaleService = WhaleService.shared
@@ -120,6 +122,7 @@ class WhaleProfileViewModel: ObservableObject {
         // with a spinner on every refresh and on every tier change.
         isLoading = (profile == nil)
         errorMessage = nil
+        isMissing = false
 
         loadTask = Task { [weak self] in
             guard let self = self else { return }
@@ -127,24 +130,36 @@ class WhaleProfileViewModel: ObservableObject {
             // Read BEFORE the await, so the reconcile below carries the identity that
             // made the request, not whichever account is signed in when it lands.
             let epoch = self.whaleService.currentIdentityEpoch
+            let followChanges = self.whaleService.confirmedChangeCount
             do {
                 let dto = try await self.apiClient.request(
                     endpoint: .getWhaleProfile(whaleId: self.whaleId),
                     responseType: WhaleProfileDTO.self
                 )
                 guard !Task.isCancelled else { return }
-                let loadedProfile = dto.toWhaleProfile()
+                var loadedProfile = dto.toWhaleProfile()
 
                 // Trust the freshly-fetched server truth (dto.isFollowing) and
                 // converge the local WhaleService cache to it — do NOT override
                 // the DTO with a possibly-stale local value (that pinned a
                 // "Following" header after a cross-device unfollow). Reconcile is
                 // a local-only cache alignment; it issues no backend call.
-                self.whaleService.reconcileLocalFollow(
-                    self.whaleId, isFollowing: loadedProfile.isFollowing, asOf: epoch
-                )
+                //
+                // Unless a follow was confirmed while this request was out: then the answer
+                // was read before it, and reconciling would undo it.
+                if self.whaleService.confirmedChangeCount == followChanges {
+                    self.whaleService.reconcileLocalFollow(
+                        self.whaleId, isFollowing: loadedProfile.isFollowing, asOf: epoch
+                    )
+                }
+                // Equal to the server's answer after the reconcile, except for a tap still on
+                // its way or just confirmed, which is newer than this answer.
+                if self.whaleService.currentIdentityEpoch == epoch {
+                    loadedProfile.isFollowing = self.whaleService.isFollowing(self.whaleId)
+                }
 
                 self.profile = loadedProfile
+                self.isMissing = false
                 self.isLoading = false
                 print("[WhaleProfileVM] ✅ Loaded profile for \(loadedProfile.name) from API")
             } catch {
@@ -155,6 +170,8 @@ class WhaleProfileViewModel: ObservableObject {
                 // identically.
                 let appError = AppError.from(error)
                 self.isLoading = false
+                // Terminal: the same request can only answer the same way, so no Retry.
+                if case .notFound = appError { self.isMissing = true }
                 // And it must not CLAIM cached data. The old copy was
                 // "Failed to load profile. Showing cached data." while
                 // `loadSampleProfile()` was a documented no-op that showed nothing —
@@ -202,11 +219,23 @@ class WhaleProfileViewModel: ObservableObject {
         // posts no `.whaleFollowStateChanged`. That notification is consumed by
         // `TrackingViewModel.handleFollowStateChange`, which will SYNTHESISE a whale row from
         // it; firing it for a follow that never happened fabricates a tracked investor.
-        guard whaleService.toggleFollow(whaleId) else { return }
+        //
+        // A Pro account at its limit passes the gate above (`isLocked` there means "this
+        // profile's detail is withheld") and is refused by the server. It gets the same sheet.
+        let started = whaleService.toggleFollow(whaleId, onPlanRefusal: { [weak self] in
+            guard let self else { return false }
+            self.showPaywall = true
+            return true
+        })
+        guard started else { return }
+
+        // The SERVICE's answer: a second tap that beats the redraw would otherwise announce
+        // the state from before the first one.
+        let isFollowing = whaleService.isFollowing(whaleId)
 
         // Optimistic UI update — in-place mutation, NOT reconstruction
         // (see updateFollowStatus).
-        updatedProfile.isFollowing = newFollowState
+        updatedProfile.isFollowing = isFollowing
         profile = updatedProfile
 
         // Notify TrackingViewModel so the followed whales row stays in sync.
@@ -219,7 +248,7 @@ class WhaleProfileViewModel: ObservableObject {
                 "whaleName": updatedProfile.name,
                 "whaleTitle": updatedProfile.title,
                 "whaleFirmName": updatedProfile.firmName ?? "",
-                "isFollowing": newFollowState
+                "isFollowing": isFollowing
             ]
         )
     }
@@ -232,8 +261,9 @@ class WhaleProfileViewModel: ObservableObject {
         selectedTradeGroupId = group.id
     }
 
-    func viewMoreHoldings() {
-        showAllHoldings = true
+    /// The picks header's button: ten rows, or every row the server sent.
+    func toggleHoldingsLength() {
+        showAllHoldings.toggle()
     }
 
     func showOptionsMenu() {

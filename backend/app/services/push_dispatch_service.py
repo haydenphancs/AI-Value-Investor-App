@@ -43,7 +43,7 @@ Unchanged (each of these is a property with a test behind it):
   * a count read failure fails OPEN — the dedup key still prevents real repeats;
   * one bad recipient never abandons the rest of the fan-out, and this module never
     raises into the sweep that called it, unless that caller asks to hear about a failed
-    watcher read (`notify_watchers(strict=True)`).
+    watcher read or claim (`notify_watchers(strict=True)`).
 
 Changed:
   * the cap is PER CATEGORY, not global. It used to count every row in
@@ -58,6 +58,8 @@ Changed:
 
 import asyncio
 import logging
+import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import (
@@ -69,6 +71,11 @@ from app.config import settings
 from app.database import get_supabase
 from app.services import quiet_hours as qh
 from app.services.asset_class import detect_asset_class
+from app.services.entitlements import (
+    covered_whale_follows,
+    is_free_tier_whale,
+    whale_follow_limit,
+)
 from app.services.notification_kinds import (
     AUDIENCE_ACTIVE_PORTFOLIO,
     AUDIENCE_EXPLICIT,
@@ -83,7 +90,12 @@ from app.services.notification_kinds import (
 from app.services.push_service import LEDGER_BODY_LIMIT, PushService, truncate_for_banner
 
 from app.utils.postgrest_paging import PAGE_SIZE, fetch_all_rows
-from app.utils.supabase_errors import retry_idempotent_sync
+from app.utils.supabase_errors import (
+    DEFAULT_ATTEMPTS,
+    DEFAULT_BACKOFF_SECONDS,
+    is_transient_supabase_error,
+    retry_idempotent_sync,
+)
 
 if TYPE_CHECKING:
     from app.services.notification_senders.earnings_live_sender import WakeCopy
@@ -117,6 +129,10 @@ _BATCH = 200
 # DST hour. 48h is comfortably clear and the rows are filtered per user afterwards.
 _COUNT_LOOKBACK_HOURS = 48
 
+#: Devices one user's alert goes to, newest registration first. A dead-but-unpruned token
+#: (APNs 400) lives forever, and each one is a serial POST inside everyone's fan-out.
+MAX_DEVICES_PER_USER = 20
+
 #: Why a claimed row went back to `deferred` when a redeploy cut its flush off
 #: (`_return_to_deferred`), written to its `last_error`.
 FLUSH_CANCELLED_MID_BATCH = "flush cancelled mid-batch (shutdown) — requeued"
@@ -127,10 +143,21 @@ UNREAD_CLOCK_ASK = "asked again with the user's settings unread"
 #: A held row's `last_error` when its wake could not re-read its audience (`flush_deferred`): it
 #: goes back to wait BEFORE the user's clock is looked at, so the hand-out judged nothing.
 AUDIENCE_UNREAD = "audience re-check unread"
+#: The claim RPC raised after it may have committed, so nobody was handed the row (`_claim_due`).
+CLAIM_REPLY_LOST = "flush claim reply lost — requeued"
+#: How long such a row is left alone: it may be another instance's real hand-out, still being sent.
+#: Longer than a full batch takes, well inside the stale cut-off.
+CLAIM_REPLY_LOST_WAIT_SECONDS = 600.0
+#: A landing's claim may have committed with every reply lost (`claim_send`).
+SEND_CLAIM_REPLY_LOST = "send claim reply lost — requeued"
+#: The device tokens could not be read, which is not the same as having none.
+DEVICES_UNREAD = "device-token read failed"
+#: A fan-out cut off between its claim and its send (`_park_cancelled`).
+SEND_CANCELLED = "send cancelled (shutdown) — requeued"
 #: The `last_error` of a held row whose last hand-out ended with no judgment on the user's own
 #: clock: a flush cut off, a look booked on an unread one, or an audience it could not re-read
 #: (`_last_hand_out_unjudged`).
-_UNJUDGED_NOTES = ("flush cancelled", UNREAD_CLOCK_ASK, AUDIENCE_UNREAD)
+_UNJUDGED_NOTES = ("flush cancelled", CLAIM_REPLY_LOST, UNREAD_CLOCK_ASK, AUDIENCE_UNREAD)
 #: The dedup-key prefix of `POST /admin/notifications/test`: addressed to the calling admin by
 #: hand, so it has no fan-out audience for the quiet-hours wake to re-check.
 ADMIN_TEST_KEY_PREFIX = "admintest:"
@@ -143,11 +170,39 @@ STATE_NO_DEVICE = "no_device"
 STATE_DRY_RUN = "dry_run"
 STATE_FAILED = "failed"
 
+#: Not a push state: what a requeue answers when its write never landed, so the row still reads
+#: `pending` and no claim RPC will pick it up.
+STRANDED = "stranded"
+
+# What `notify_users(outcomes=...)` says about each user. `OUTCOME_CLAIMED` = the ledger row is
+# in place but APNs took nothing now (parked, no device, dry run, rejected). Suppressions use the
+# `Decision.reason` prefix.
+OUTCOME_SENT = "sent"
+OUTCOME_CLAIMED = "claimed"
+OUTCOME_DUPLICATE = "duplicate"
+OUTCOME_PREFERENCE_OFF = "preference_off"
+OUTCOME_CAP_REACHED = "cap_reached"
+OUTCOME_CLAIM_FAILED = "claim_failed"
+OUTCOME_ERROR = "error"
+#: No `public.users` row: an old guest's portfolio outlives its synthetic id (no FK, migration
+#: 108), and the ledger has one. Not a claim failure — no rerun can ever write that row.
+OUTCOME_NO_ACCOUNT = "no_account"
+
+
+def claim_failures(outcomes: Mapping[str, str]) -> int:
+    """How many users a fan-out could not write a row for (or failed on before one). They were
+    told nothing and hold no dedup key, so a job may run again for them."""
+    return sum(1 for o in outcomes.values() if o in (OUTCOME_CLAIM_FAILED, OUTCOME_ERROR))
+
+
+class PushNotDelivered(RuntimeError):
+    """A flushed row nothing reached: the flush hands it back (`_requeue_or_fail`)."""
+
 
 class WatcherLookupFailed(RuntimeError):
     """`notify_watchers(strict=True)` could not read who watches the ticker, or which of them
-    hold a key in `unless_claimed`. Nobody was told and nothing was claimed, so the caller can
-    safely try again."""
+    hold a key in `unless_claimed`, or could not claim a row for some of them. Whoever was not
+    told holds no row and whoever was holds the key, so the caller can safely try again."""
 
 
 def trading_date_et() -> str:
@@ -237,6 +292,11 @@ class _Recipient:
     # it. The flush leaves it True and reads its own failed re-read off the blob, so a row it
     # judges is never parked for itself again.
     preferences_known: bool = True
+    # False when the token read failed: `devices` is then empty without meaning "no phone".
+    devices_known: bool = True
+    # False when the unread read failed: the push goes out with no badge, so the icon keeps its
+    # number. Not `badge=None`, which means `unread + 1`.
+    unread_known: bool = True
 
 
 @dataclass(frozen=True)
@@ -632,7 +692,8 @@ class PushDispatchService:
     def _read_whale_followers(self, whale_id: str) -> List[str]:
         """User ids following a whale — the WHOLE audience of its 13F / Congress alerts
         (owner, 2026-12-03: "for Whale, they should do alert or notification for the whale
-        they followed only"). Holding a ticker in the filing no longer qualifies anyone.
+        they followed only"). Holding a ticker in the filing no longer qualifies anyone,
+        and a follower whose plan hides this investor is left out (`_within_plan`).
 
         RAISES on a failed read (after the in-place retry): the whale phase holds its cursor
         on it so the filing is read again next run (`smart_money_sender._run_whale_phase`),
@@ -650,7 +711,68 @@ class PushDispatchService:
             ),
             what=f"followers of whale {whale_id}", logger=logger,
         ) or []
-        return list(dict.fromkeys(r["user_id"] for r in rows if r.get("user_id")))
+        users = list(dict.fromkeys(r["user_id"] for r in rows if r.get("user_id")))
+        covered = self._within_plan({(u, whale_id) for u in users})
+        if len(covered) < len(users):
+            logger.info(
+                "push: whale %s: %d of %d follower(s) not told — their plan hides this investor",
+                whale_id, len(users) - len(covered), len(users),
+            )
+        return [u for u in users if (u, whale_id) in covered]
+
+    def _within_plan(self, pairs: Set[Tuple[str, str]]) -> Set[Tuple[str, str]]:
+        """The (user_id, whale_id) follows among `pairs` that the user's plan covers.
+
+        Owner, 2026-12-19: "Stop those alerts". After a downgrade the extra follows stay in
+        `whale_follows` while the activity feed hides them, and the phone must match the feed:
+        one rule, `entitlements.covered_whale_follows`. RAISES on a failed read, never guesses:
+        "Free" would lose a paying reader's alert and "Max" would send a hidden one."""
+        users = sorted({u for u, _ in pairs})
+        tiers: Dict[str, Optional[str]] = {}
+        for chunk in _chunks(users):
+            for r in self._read_all(f"plans of {len(chunk)} user(s)", lambda chunk=chunk: fetch_all_rows(
+                lambda: self.supabase.table("users").select("id, tier").in_("id", list(chunk)),
+                order_by="id", what="plans of whale followers",
+            )):
+                tiers[str(r.get("id") or "").lower()] = r.get("tier")
+        # No row reads as Free, as it does everywhere else a plan is judged.
+        limited = [u for u in users if whale_follow_limit(tiers.get(u.lower())) is not None]
+        follows: Dict[str, Set[str]] = {}
+        for chunk in _chunks(limited):
+            for r in self._read_all(f"follows of {len(chunk)} user(s)", lambda chunk=chunk: fetch_all_rows(
+                lambda: (
+                    self.supabase.table("whale_follows")
+                    .select("user_id, whale_id").in_("user_id", list(chunk))
+                ),
+                order_by="id", what="every follow of whale followers",
+            )):
+                if r.get("whale_id"):
+                    follows.setdefault(str(r.get("user_id") or "").lower(), set()).add(
+                        str(r["whale_id"]).lower())
+        over = {u for u in limited
+                if len(follows.get(u.lower(), ())) > whale_follow_limit(tiers.get(u.lower()))}
+        if not over:
+            return set(pairs)
+        # By NAME over the investors asked about, not `whale_service.free_tier_whale_id`: that
+        # answers None for a failed read and a missing row alike.
+        asked = sorted({w for u, w in pairs if u in over})
+        free_whale_id = next(
+            (str(r["id"]).lower() for chunk in _chunks(asked)
+             for r in self._read_all(f"names of {len(chunk)} whale(s)", lambda chunk=chunk: fetch_all_rows(
+                 lambda: self.supabase.table("whales").select("id, name").in_("id", list(chunk)),
+                 order_by="id", what="whale names",
+             ))
+             if r.get("id") and is_free_tier_whale(r.get("name"))), None)
+        covered = {
+            u: set(covered_whale_follows(follows[u.lower()], tiers.get(u.lower()), free_whale_id))
+            for u in over
+        }
+        return {(u, w) for u, w in pairs if u not in over or w.lower() in covered[u]}
+
+    @staticmethod
+    def _read_all(what: str, read: Callable[[], List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+        """One paged read with the in-place retry. Raises when it still fails."""
+        return retry_idempotent_sync(read, what=what, logger=logger) or []
 
     def followers_of_whale(self, whale_id: str) -> List[str]:
         """`_read_whale_followers`, a failed read logged at ERROR and answered as nobody —
@@ -668,7 +790,8 @@ class PushDispatchService:
     def _follows_among(
         self, user_ids: Sequence[str], whale_ids: Sequence[str],
     ) -> set:
-        """Which (user_id, whale_id) pairs among these still FOLLOW. RAISES on a failed read.
+        """Which (user_id, whale_id) pairs among these still FOLLOW, on a plan that still
+        shows that investor (`_within_plan`). RAISES on a failed read.
 
         The quiet-hours wake's re-check for `AUDIENCE_WHALE_FOLLOWERS` rows (owner,
         2026-12-03: "Re-check at send (Recommended)"): a user who unfollowed overnight is not
@@ -700,7 +823,7 @@ class PushDispatchService:
                 wid = wanted_whales.get(str(r.get("whale_id") or "").lower())
                 if uid is not None and wid is not None:
                     found.add((uid, wid))
-        return found
+        return self._within_plan(found)
 
     # ── whether ──────────────────────────────────────────────────────
 
@@ -813,34 +936,54 @@ class PushDispatchService:
                 out[uid] = by_id.get(uid, {})
         return out
 
-    def _devices_bulk(self, user_ids: Sequence[str]) -> Dict[str, List[dict]]:
-        """user_id → its APNs tokens with their per-token environment.
+    def _devices_bulk(self, user_ids: Sequence[str]) -> Dict[str, Optional[List[dict]]]:
+        """user_id → its APNs tokens with their per-token environment, newest
+        `MAX_DEVICES_PER_USER`. `None` means the read FAILED for that batch (distinct from `[]`,
+        which means the user has no registered device).
 
         The environment matters: a token minted by a DEBUG build is bound to the APNs
         sandbox host, and routing it to production yields BadDeviceToken.
         """
-        out: Dict[str, List[dict]] = {uid: [] for uid in user_ids}
+        out: Dict[str, Optional[List[dict]]] = {uid: [] for uid in user_ids}
         for chunk in _chunks(list(user_ids)):
+            wanted = list(chunk)
             try:
-                rows = (
-                    self.supabase.table("device_tokens")
-                    .select("user_id, token, environment")
-                    .in_("user_id", list(chunk))
-                    .execute()
-                    .data
-                    or []
+                # PAGED: past PostgREST's ~1,000-row clamp one account with many tokens left
+                # the others in its chunk looking like they had no phone.
+                rows = retry_idempotent_sync(
+                    lambda wanted=wanted: fetch_all_rows(
+                        lambda: (
+                            self.supabase.table("device_tokens")
+                            .select("id, user_id, token, environment, updated_at")
+                            .in_("user_id", wanted)
+                        ),
+                        order_by="id", what=f"device tokens of {len(wanted)} user(s)",
+                    ),
+                    what=f"device tokens of {len(wanted)} user(s)", logger=logger,
                 )
             except Exception as e:
                 logger.warning(
                     "push: bulk device-token read failed for %d user(s) (%s: %s)",
                     len(chunk), type(e).__name__, e,
                 )
+                for uid in wanted:
+                    out[uid] = None
                 continue
+            by_user: Dict[str, List[dict]] = {}
             for r in rows:
                 if r.get("token"):
-                    out.setdefault(r["user_id"], []).append(
-                        {"token": r["token"], "environment": r.get("environment")}
+                    by_user.setdefault(r["user_id"], []).append(r)
+            for uid, mine in by_user.items():
+                if len(mine) > MAX_DEVICES_PER_USER:
+                    logger.warning(
+                        "push: user=%s has %d registered devices — sending to the newest %d",
+                        uid, len(mine), MAX_DEVICES_PER_USER,
                     )
+                    mine.sort(key=lambda r: str(r.get("updated_at") or ""), reverse=True)
+                out[uid] = [
+                    {"token": r["token"], "environment": r.get("environment")}
+                    for r in mine[:MAX_DEVICES_PER_USER]
+                ]
         return out
 
     def _category_counts_bulk(
@@ -915,8 +1058,9 @@ class PushDispatchService:
                     counts[uid] = counts.get(uid, 0) + 1
         return counts
 
-    def unread_counts_bulk(self, user_ids: Sequence[str]) -> Dict[str, int]:
-        """user_id → unread DELIVERED inbox count, for the APNs badge.
+    def unread_counts_bulk(self, user_ids: Sequence[str]) -> Dict[str, Optional[int]]:
+        """user_id → unread DELIVERED inbox count, for the APNs badge. `None` means the read
+        FAILED for that batch, and the caller sends no badge.
 
         Server-computed on purpose. Incrementing client-side drifts the moment a
         notification is delivered and never opened, and the badge is the one piece of
@@ -940,7 +1084,7 @@ class PushDispatchService:
         is not a product requirement. An exact count would be a `GROUP BY user_id` RPC;
         PostgREST aggregates are off on this project.
         """
-        counts: Dict[str, int] = {uid: 0 for uid in user_ids}
+        counts: Dict[str, Optional[int]] = {uid: 0 for uid in user_ids}
         for chunk in _chunks(list(user_ids)):
             limit = len(chunk) * _DAILY_COUNT_PROBE
             try:
@@ -948,15 +1092,18 @@ class PushDispatchService:
                 # was clamped to ~1,000 rows, and the ordering made it deterministic — the
                 # lowest-uuid users consumed the page and everyone after them got badge 0,
                 # which APNs treats as "clear the icon badge".
-                rows = fetch_all_rows(
-                    lambda: self.supabase.table(TABLE)
-                    .select("id, user_id")
-                    .in_("user_id", list(chunk))
-                    .is_("read_at", "null")
-                    .eq("push_state", STATE_SENT),
-                    order_by="id",
-                    what="push: unread counts",
-                    max_pages=max(1, -(-limit // PAGE_SIZE)),
+                rows = retry_idempotent_sync(
+                    lambda wanted=list(chunk), limit=limit: fetch_all_rows(
+                        lambda: self.supabase.table(TABLE)
+                        .select("id, user_id")
+                        .in_("user_id", wanted)
+                        .is_("read_at", "null")
+                        .eq("push_state", STATE_SENT),
+                        order_by="id",
+                        what="push: unread counts",
+                        max_pages=max(1, -(-limit // PAGE_SIZE)),
+                    ),
+                    what="push: unread counts", logger=logger,
                 )
                 if len(rows) >= limit:
                     logger.warning(
@@ -969,11 +1116,13 @@ class PushDispatchService:
                     "push: bulk unread count failed for %d user(s) (%s: %s) — badge omitted",
                     len(chunk), type(e).__name__, e,
                 )
+                for uid in chunk:
+                    counts[uid] = None
                 continue
             for r in rows:
                 uid = r.get("user_id")
                 if uid:
-                    counts[uid] = counts.get(uid, 0) + 1
+                    counts[uid] = (counts.get(uid) or 0) + 1
         return counts
 
     def _cap_after_preferences(
@@ -1049,9 +1198,12 @@ class PushDispatchService:
 
         for uid, devices in self._devices_bulk(ids).items():
             if uid in recipients:
-                recipients[uid].devices = devices
+                recipients[uid].devices = devices or []
+                recipients[uid].devices_known = devices is not None
         for uid, unread in self.unread_counts_bulk(ids).items():
             if uid in recipients:
+                recipients[uid].unread_known = unread is not None
+                unread = unread or 0
                 recipients[uid].unread = unread
                 # +1 for the row `claim_send` is about to insert — this runs BEFORE it.
                 recipients[uid].badge = unread + 1
@@ -1181,6 +1333,7 @@ class PushDispatchService:
         route: Optional[Dict[str, Any]] = None,
         push_state: str = STATE_PENDING,
         deliver_after: Optional[datetime] = None,
+        verdict: Optional[Dict[str, str]] = None,
     ) -> bool:
         """Claim the right to send. True = you may send; False = already sent.
 
@@ -1190,9 +1343,18 @@ class PushDispatchService:
         claiming first is a rare missed alert, and of sending first is a duplicate.
         Missing one is forgivable; buzzing twice is not.
 
-        A failed claim round-trip returns None (do NOT send) for the same reason.
+        A failed claim round-trip returns False (do NOT send) for the same reason, after a
+        transient error is retried. The retry can meet a 23505 raised by this call's own first
+        INSERT, whose reply was lost: the row is ours only when it carries the `id` minted here.
+        An untouched `pending` row is no proof — another instance mid-send looks the same.
+
+        `verdict`, when given, gets `["outcome"]`: OUTCOME_CLAIMED / OUTCOME_DUPLICATE /
+        OUTCOME_CLAIM_FAILED / OUTCOME_NO_ACCOUNT — all but the first are the same False here.
         """
+        verdict = {} if verdict is None else verdict
+        row_id = str(uuid.uuid4())
         row: Dict[str, Any] = {
+            "id": row_id,
             "user_id": user_id,
             "dedup_key": dedup_key,
             "kind": kind or "unknown",
@@ -1207,27 +1369,91 @@ class PushDispatchService:
         }
         if deliver_after is not None:
             row["deliver_after"] = deliver_after.isoformat()
+        maybe_landed = False
+        for attempt in range(DEFAULT_ATTEMPTS):
+            try:
+                self.supabase.table(TABLE).insert(row).execute()
+                verdict["outcome"] = OUTCOME_CLAIMED
+                return True
+            except Exception as e:
+                # Prefer the STRUCTURED code: supabase-py raises `APIError` with
+                # `.code == "23505"` (unique_violation) — verified empirically against a
+                # live composite-PK insert. Matching on the message text alone would be
+                # one wording change away from treating every duplicate as an unknown
+                # error, which fails safe (no send) but would silently suppress alerts
+                # forever with only a warning to show for it. The substring check stays as
+                # a fallback for any client that surfaces the error differently.
+                msg = str(e).lower()
+                if (getattr(e, "code", None) == "23505"
+                        or "duplicate key" in msg or "23505" in msg):
+                    if attempt == 0:
+                        verdict["outcome"] = OUTCOME_DUPLICATE
+                        return False   # already sent — the normal, expected path
+                    verdict["outcome"] = self._whose_claim(user_id, dedup_key, row_id)
+                    if verdict["outcome"] == OUTCOME_CLAIM_FAILED:
+                        self._recover_if_landed(row)
+                    return verdict["outcome"] == OUTCOME_CLAIMED
+                if getattr(e, "code", None) == "23503":
+                    logger.info("push: user=%s has no account — key=%s not sent",
+                                user_id, dedup_key)
+                    verdict["outcome"] = OUTCOME_NO_ACCOUNT
+                    return False
+                transient = is_transient_supabase_error(e)
+                maybe_landed = maybe_landed or transient
+                if attempt < DEFAULT_ATTEMPTS - 1 and transient:
+                    logger.warning(
+                        "push: dedup claim for user=%s key=%s hit a transient error (attempt "
+                        "%d/%d, %s: %s) — retrying",
+                        user_id, dedup_key, attempt + 1, DEFAULT_ATTEMPTS, type(e).__name__, e,
+                    )
+                    time.sleep(DEFAULT_BACKOFF_SECONDS * (attempt + 1))
+                    continue
+                logger.warning(
+                    "push: dedup claim failed for user=%s key=%s (%s: %s) — NOT sending",
+                    user_id, dedup_key, type(e).__name__, e,
+                )
+                break
+        if maybe_landed:
+            self._recover_if_landed(row)
+        verdict["outcome"] = OUTCOME_CLAIM_FAILED
+        return False
+
+    def _recover_if_landed(self, row: Mapping[str, Any]) -> None:
+        """A failed claim whose INSERT may have committed: the caller's next try would meet its own
+        row as a duplicate and nothing would send it. The next flush takes it up if it exists; the
+        id is this call's own, so the row can be nobody else's."""
+        if row.get("push_state") != STATE_PENDING:
+            return      # a parked row is already the flush's
+        self._remember_unreturned(row, 0, {
+            "last_error": SEND_CLAIM_REPLY_LOST, "attempts": 0,
+            "deliver_after": datetime.now(timezone.utc).isoformat(),
+        })
+
+    def _whose_claim(self, user_id: str, dedup_key: str, row_id: str) -> str:
+        """Who holds a key a retried claim found taken: this call (its first INSERT landed and
+        only the reply was lost) or someone else. Unreadable → not proven ours, so no send."""
         try:
-            self.supabase.table(TABLE).insert(row).execute()
-            return True
+            rows = retry_idempotent_sync(
+                lambda: (
+                    self.supabase.table(TABLE)
+                    .select("id")
+                    .eq("user_id", user_id)
+                    .eq("dedup_key", dedup_key)
+                    .limit(1)
+                    .execute()
+                    .data
+                ),
+                what="who holds a retried claim", logger=logger,
+            ) or []
         except Exception as e:
-            # Prefer the STRUCTURED code: supabase-py raises `APIError` with
-            # `.code == "23505"` (unique_violation) — verified empirically against a
-            # live composite-PK insert. Matching on the message text alone would be
-            # one wording change away from treating every duplicate as an unknown
-            # error, which fails safe (no send) but would silently suppress alerts
-            # forever with only a warning to show for it. The substring check stays as
-            # a fallback for any client that surfaces the error differently.
-            if getattr(e, "code", None) == "23505":
-                return False   # already sent — the normal, expected path
-            msg = str(e).lower()
-            if "duplicate key" in msg or "23505" in msg:
-                return False
             logger.warning(
-                "push: dedup claim failed for user=%s key=%s (%s: %s) — NOT sending",
+                "push: could not read who holds user=%s key=%s after a retried claim (%s: %s) "
+                "— NOT sending",
                 user_id, dedup_key, type(e).__name__, e,
             )
-            return False
+            return OUTCOME_CLAIM_FAILED
+        mine = bool(rows) and str(rows[0].get("id") or "").lower() == row_id
+        return OUTCOME_CLAIMED if mine else OUTCOME_DUPLICATE
 
     def mark_state(
         self,
@@ -1239,8 +1465,10 @@ class PushDispatchService:
         sent: bool = False,
         only_if_state: Optional[str] = None,
         attempts: Optional[int] = None,
-    ) -> None:
-        """Stamp the outcome on a claimed row. Best-effort.
+    ) -> bool:
+        """Stamp the outcome on a claimed row. Best-effort. False = the write never landed
+        (after retries: the patch is fixed, so replaying it converges). True does not say a
+        conditional write matched the row.
 
         `sent_at` is what the per-category cap counts, so it is set ONLY on a real
         delivery — a deferred, dry-run or failed row must not consume the budget.
@@ -1266,7 +1494,7 @@ class PushDispatchService:
             patch["last_error"] = error[:500]
         if attempts is not None:
             patch["attempts"] = attempts
-        try:
+        def _write() -> None:
             q = (
                 self.supabase.table(TABLE)
                 .update(patch)
@@ -1276,12 +1504,17 @@ class PushDispatchService:
             if only_if_state is not None:
                 q = q.eq("push_state", only_if_state)
             q.execute()
+
+        try:
+            retry_idempotent_sync(_write, what=f"push state {state}", logger=logger)
+            return True
         except Exception as e:
             logger.warning(
                 "push: could not stamp state=%s for user=%s key=%s (%s: %s) — "
                 "the push itself was unaffected",
                 state, user_id, dedup_key, type(e).__name__, e,
             )
+            return False
 
     # ── how many already ─────────────────────────────────────────────
 
@@ -1341,9 +1574,14 @@ class PushDispatchService:
         dedup_key: str,
         route: Dict[str, Any],
         collapse_id: Optional[str] = None,
+        flushing: bool = False,
     ) -> bool:
         """Send an already-claimed notification and stamp the outcome. Returns
-        True only when APNs accepted at least one device."""
+        True only when APNs accepted at least one device.
+
+        `flushing` is the flush's opt-in to another try: a push that provably reached nobody
+        for a passing reason raises `PushNotDelivered`, unstamped, and the flush hands the row
+        back under its attempts ceiling. The landing has no such ceiling, so it does not."""
         uid = recipient.user_id
 
         if settings.PUSH_DRY_RUN:
@@ -1359,6 +1597,26 @@ class PushDispatchService:
             )
             return False
 
+        if not recipient.devices and not recipient.devices_known:
+            # The read failed, so `no_device` would be a guess that ends the alert for good.
+            if flushing:
+                raise PushNotDelivered(DEVICES_UNREAD)
+            parked = await asyncio.to_thread(
+                self._hold_again, uid, dedup_key, datetime.now(timezone.utc),
+                note=DEVICES_UNREAD,
+            )
+            if parked:
+                logger.warning(
+                    "push: device tokens of user=%s unread — kind=%s key=%s parked for the "
+                    "next flush", uid, kind.key, dedup_key,
+                )
+            else:
+                await asyncio.shield(asyncio.to_thread(
+                    self.mark_state, uid, dedup_key, STATE_FAILED,
+                    error=DEVICES_UNREAD, sent=False,
+                ))
+            return False
+
         if not recipient.devices:
             # Not an error: a signed-in user who denied the iOS permission, or has not
             # opened the app since installing, has no token. The INBOX row is still
@@ -1368,6 +1626,9 @@ class PushDispatchService:
             )
             return False
 
+        badge: Optional[int] = None
+        if recipient.unread_known:
+            badge = recipient.badge if recipient.badge is not None else recipient.unread + 1
         outcome = await self.push.send_to_user(
             uid,
             title=title,
@@ -1385,7 +1646,7 @@ class PushDispatchService:
             thread_id=kind.thread_id,
             collapse_id=collapse_id,
             category=kind.thread_id,
-            badge=recipient.badge if recipient.badge is not None else recipient.unread + 1,
+            badge=badge,
             # How long APNs may keep retrying if the device is unreachable. `None` for
             # the two kinds the user paid for; a few hours for anything describing a
             # price. See NotificationKind.expiration_hours.
@@ -1427,6 +1688,9 @@ class PushDispatchService:
             ))
             return True
 
+        if flushing and outcome.retryable:
+            raise PushNotDelivered(detail or "APNs accepted no device")
+
         # Shielded for the same reason: a dropped `failed` stamp leaves the row `pending`,
         # and a re-delivery attempt on the next process is not what "APNs rejected every
         # device" should turn into.
@@ -1447,10 +1711,15 @@ class PushDispatchService:
         route: Optional[Dict[str, Any]] = None,
         collapse_id: Optional[str] = None,
         now: Optional[datetime] = None,
+        outcomes: Optional[Dict[str, str]] = None,
     ) -> int:
         """Notify an explicit audience. Returns how many were actually delivered.
 
         Never raises: a push failure must not break the job that triggered it.
+
+        `outcomes`, when given, is filled user_id → one of the `OUTCOME_*` values, so a caller
+        can tell "suppressed" from "could not be claimed" (`claim_failures`). A user cut by the
+        per-scope cap has no entry.
 
         `dedup_key` may be a callable so a per-user key (a price alert's own id) and a
         shared key (one market event) use the same primitive.
@@ -1463,6 +1732,7 @@ class PushDispatchService:
             return await self._notify_users_inner(
                 user_ids, kind=kind, title=title, body=body,
                 dedup_key=dedup_key, route=route, collapse_id=collapse_id, now=now,
+                outcomes=outcomes,
             )
         except Exception as e:
             # This method PROMISES never to raise — it is called from inside sender
@@ -1472,6 +1742,10 @@ class PushDispatchService:
                 "push: notify_users(kind=%s) raised (%s: %s) — no further alerts this call",
                 kind, type(e).__name__, e,
             )
+            if outcomes is not None:
+                for uid in user_ids:
+                    if uid:
+                        outcomes.setdefault(uid, OUTCOME_ERROR)
             return 0
 
     async def _notify_users_inner(
@@ -1485,7 +1759,9 @@ class PushDispatchService:
         route: Optional[Dict[str, Any]],
         collapse_id: Optional[str],
         now: Optional[datetime],
+        outcomes: Optional[Dict[str, str]] = None,
     ) -> int:
+        outcomes = {} if outcomes is None else outcomes
         nkind = get_kind(kind)
         now = now or datetime.now(timezone.utc)
         route = dict(route or {})
@@ -1558,35 +1834,51 @@ class PushDispatchService:
                         # Preference or cap: no row, no claim. Claiming for someone we
                         # will not message would burn their dedup slot and silently
                         # suppress a LATER alert they did want.
+                        outcomes[uid] = bucket
                         continue
                     # Quiet hours, or a night-hold kind with its settings unread: claim and
                     # PARK it. The claim first makes the deferral idempotent — a second
                     # trigger of the same event finds the row already claimed instead of
                     # queueing a duplicate.
-                    await asyncio.to_thread(
+                    verdict: Dict[str, str] = {}
+                    parked = await asyncio.to_thread(
                         self.claim_send, uid, key,
                         kind=nkind.key, category=nkind.category,
                         title=title, body=body, route={**route, "kind": nkind.key},
                         push_state=STATE_DEFERRED, deliver_after=decision.deliver_after,
+                        verdict=verdict,
                     )
+                    outcomes[uid] = (OUTCOME_CLAIMED if parked
+                                     else verdict.get("outcome", OUTCOME_DUPLICATE))
+                    if outcomes[uid] == OUTCOME_CLAIM_FAILED:
+                        suppressed[OUTCOME_CLAIM_FAILED] = (
+                            suppressed.get(OUTCOME_CLAIM_FAILED, 0) + 1)
                     continue
 
-                claimed = await asyncio.to_thread(
+                verdict = {}
+                claim = asyncio.ensure_future(asyncio.to_thread(
                     self.claim_send, uid, key,
                     kind=nkind.key, category=nkind.category,
                     title=title, body=body, route={**route, "kind": nkind.key},
-                    push_state=STATE_PENDING,
-                )
-                if not claimed:
-                    suppressed["duplicate"] = suppressed.get("duplicate", 0) + 1
-                    continue
-
-                if await self._deliver(
-                    recipient, nkind, title=title, body=body,
-                    dedup_key=key, route=route, collapse_id=collapse_id,
-                ):
-                    sent += 1
+                    push_state=STATE_PENDING, verdict=verdict,
+                ))
+                try:
+                    if not await asyncio.shield(claim):
+                        outcomes[uid] = verdict.get("outcome", OUTCOME_DUPLICATE)
+                        suppressed[outcomes[uid]] = suppressed.get(outcomes[uid], 0) + 1
+                        continue
+                    outcomes[uid] = OUTCOME_CLAIMED
+                    if await self._deliver(
+                        recipient, nkind, title=title, body=body,
+                        dedup_key=key, route=route, collapse_id=collapse_id,
+                    ):
+                        sent += 1
+                        outcomes[uid] = OUTCOME_SENT
+                except asyncio.CancelledError:
+                    await self._park_cancelled(claim, uid, key)
+                    raise
             except Exception as e:
+                outcomes.setdefault(uid, OUTCOME_ERROR)
                 # One bad recipient must not abandon the rest of the fan-out.
                 logger.warning(
                     "push: send to user=%s (kind=%s) failed (%s: %s)",
@@ -1602,6 +1894,35 @@ class PushDispatchService:
             )
         return sent
 
+    async def _park_cancelled(self, claim: "asyncio.Future[bool]", user_id: str,
+                              dedup_key: str) -> None:
+        """A redeploy cut a fan-out off between its claim and its send: hand the row to the
+        next flush. Left `pending` nothing would ever send it, and the spent key would tell the
+        next run this user was told. Only when the claim was ours, and only while the row still
+        reads `pending`: a shielded `sent` stamp wins in either order, as in
+        `_return_to_deferred`. A cancel during the POST itself may buzz twice; logged."""
+        try:
+            claimed = await asyncio.shield(
+                asyncio.wait_for(claim, timeout=self._CLAIM_SETTLE_SECONDS)
+            )
+            if not claimed:
+                return
+            parked = await asyncio.shield(asyncio.to_thread(
+                self._hold_again, user_id, dedup_key, datetime.now(timezone.utc),
+                note=SEND_CANCELLED,
+            ))
+        except (Exception, asyncio.CancelledError) as e:
+            parked = False
+            logger.error(
+                "push: parking the cancelled send to user=%s key=%s was interrupted (%s: %s)",
+                user_id, dedup_key, type(e).__name__, e,
+            )
+        (logger.warning if parked else logger.error)(
+            "push: send to user=%s key=%s CANCELLED (shutdown) — %s", user_id, dedup_key,
+            "requeued if still pending; a push already in flight may buzz twice" if parked
+            else "the row may be STRANDED at pending",
+        )
+
     async def notify_watchers(
         self,
         *,
@@ -1615,6 +1936,7 @@ class PushDispatchService:
         now: Optional[datetime] = None,
         strict: bool = False,
         unless_claimed: Sequence[str] = (),
+        outcomes: Optional[Dict[str, str]] = None,
     ) -> int:
         """Alert everyone whose ACTIVE portfolio holds `ticker`. Returns how many were sent.
 
@@ -1630,8 +1952,9 @@ class PushDispatchService:
         Never raises: a push failure must not break the sweep that triggered it. `strict`
         is the one exception, and only a caller that can try again asks for it: a failed
         watcher read then raises `WatcherLookupFailed` instead of answering 0, which reads
-        the same as a ticker nobody watches. Only that read and the one below: a failed claim
-        or device read after them still comes back as a count.
+        the same as a ticker nobody watches. So do the read below and a claim that failed for
+        anyone (`claim_failures`), unless the caller passes `outcomes` (`notify_users`) and so
+        judges the claims itself. Anything after the claim still comes back as a count.
 
         `unless_claimed` names other dedup keys for the same event. A watcher already holding
         one was told and is left out, without a row of their own, so the claim below is never
@@ -1694,14 +2017,25 @@ class PushDispatchService:
         # so the resolution never once happened for a sender that used the builder. It
         # also missed `smart_money_sender` entirely, which reaches `notify_users`
         # directly and is the sender whose tickers are most often ETFs.
-        return await self.notify_users(
+        judge_claims = strict and outcomes is None
+        if judge_claims:
+            outcomes = {}
+        sent = await self.notify_users(
             users, kind=resolved, title=title, body=body,
             dedup_key=dedup_key, route=route,
             # One collapse id per ticker per day: a second alert for the same ticker
             # REPLACES an undelivered first rather than stacking two banners.
             collapse_id=f"{resolved}:{ticker.upper()}:{trading_date_et()}",
             now=now,
+            **({} if outcomes is None else {"outcomes": outcomes}),
         )
+        unclaimed = claim_failures(outcomes) if judge_claims else 0
+        if unclaimed:
+            raise WatcherLookupFailed(
+                f"{ticker}: {unclaimed} of {len(users)} claim(s) failed for {dedup_key}; "
+                f"{sent} sent"
+            )
+        return sent
 
     # ── quiet-hours flush ────────────────────────────────────────────
 
@@ -1710,9 +2044,33 @@ class PushDispatchService:
 
         `claim_due_notifications` uses FOR UPDATE SKIP LOCKED (migration 119) so two
         dispatch loops firing in the same second never grab the same row.
+
+        The RPC commits before its reply, so a raise may have flipped rows nobody was told
+        about, and it cannot simply be retried (it would claim a second batch). So what is due
+        is read first; after a raise those rows wait in memory and the next cycle hands back the
+        ones this hand-out took (`_return_unreturned`).
         """
+        due: List[dict] = []
         try:
-            return (
+            # Wider than `limit`: rows due at one 07:00 tie, and the RPC may pick any of them.
+            due = (
+                self.supabase.table(TABLE)
+                .select("id, attempts")
+                .eq("push_state", STATE_DEFERRED)
+                .lte("deliver_after", datetime.now(timezone.utc).isoformat())
+                .order("deliver_after")
+                .limit(PAGE_SIZE)
+                .execute()
+                .data
+                or []
+            )
+        except Exception as e:
+            logger.warning(
+                "push: pre-read of due rows failed (%s: %s) — claiming without it",
+                type(e).__name__, e,
+            )
+        try:
+            claimed = (
                 self.supabase.rpc(
                     "claim_due_notifications",
                     {
@@ -1722,12 +2080,81 @@ class PushDispatchService:
                 ).execute().data
                 or []
             )
+            # Ours now: an entry left by a failed return carries this very hand-out's `attempts`,
+            # so it would take back a row we deliver but cannot stamp, and buzz twice.
+            held = self.__dict__.get("_unreturned") or {}
+            for r in claimed:
+                held.pop(str(r.get("id")), None)
+            return claimed
         except Exception as e:
             logger.warning(
-                "push: claim_due_notifications failed (%s: %s) — no flush this cycle",
-                type(e).__name__, e,
+                "push: claim_due_notifications failed (%s: %s) — no flush this cycle; %d due "
+                "row(s) are checked again next cycle",
+                type(e).__name__, e, len(due),
             )
+            for r in due:
+                prior = r.get("attempts")
+                if isinstance(prior, int) and not isinstance(prior, bool):
+                    # `attempts == prior + 1` is that RPC's hand-out, or another instance's made
+                    # since: waiting out a batch leaves only ours still `pending`. It judged
+                    # nothing, so the attempt is given back.
+                    self._remember_unreturned(
+                        r, prior + 1, {"last_error": CLAIM_REPLY_LOST, "attempts": prior},
+                        wait=CLAIM_REPLY_LOST_WAIT_SECONDS)
             return []
+
+    def _remember_unreturned(self, row: Mapping[str, Any], attempts: int,
+                             patch: Dict[str, Any], *, wait: float = 0.0) -> None:
+        """Keep a row that may be stuck at `pending` for `_return_unreturned`, no sooner than
+        `wait` seconds from now. In memory only: a restart forgets it."""
+        if row.get("id"):
+            # Via `__dict__`, as in `_is_etf`: tests build this service without `__init__`.
+            self.__dict__.setdefault("_unreturned", {})[str(row["id"])] = (
+                attempts, patch, time.monotonic() + wait)
+
+    def _return_unreturned(self) -> None:
+        """Put the rows of `_remember_unreturned` back to `deferred`, each only while it is
+        still `pending` on the very hand-out that lost it."""
+        held: Dict[str, Tuple[int, Dict[str, Any], float]] = (
+            self.__dict__.get("_unreturned") or {})
+        # One write per identical fence and patch: a lost claim reply can leave 1,000 rows here.
+        groups: Dict[Tuple[Any, ...], List[str]] = {}
+        now = time.monotonic()
+        # A snapshot: a landing's `claim_send` adds to it from another thread.
+        for row_id, (attempts, patch, not_before) in list(held.items()):
+            if not_before > now:
+                continue
+            groups.setdefault((attempts, *sorted(patch.items())), []).append(row_id)
+        for (attempts, *fields), row_ids in groups.items():
+            patch = {**dict(fields), "push_state": STATE_DEFERRED}
+            for chunk in _chunks(row_ids):
+                try:
+                    back = retry_idempotent_sync(
+                        lambda chunk=chunk, attempts=attempts, patch=patch: (
+                            self.supabase.table(TABLE)
+                            .update(patch)
+                            .in_("id", list(chunk))
+                            .eq("push_state", STATE_PENDING)
+                            .eq("attempts", attempts)
+                            .execute()
+                            .data
+                        ),
+                        what="return of unreturned rows", logger=logger,
+                    )
+                except Exception as e:
+                    logger.warning(
+                        "push: %d row(s) may still be stranded at pending (%s: %s) — next "
+                        "cycle tries again", len(held), type(e).__name__, e,
+                    )
+                    return
+                for row_id in chunk:
+                    held.pop(row_id, None)
+                if back:
+                    logger.warning(
+                        "push: %d row(s) were stranded at pending — returned to %s (ids: %s)",
+                        len(back), STATE_DEFERRED,
+                        ", ".join(str(r.get("id")) for r in back[:20]),
+                    )
 
     async def flush_deferred(self) -> Dict[str, int]:
         """Deliver notifications whose quiet-hours window has ended.
@@ -1750,7 +2177,20 @@ class PushDispatchService:
         row the user opened in the inbox before its wake is ended there, unbuzzed.
         """
         stats = {"claimed": 0, "sent": 0, "stale": 0, "no_device": 0,
-                 "failed": 0, "suppressed": 0, "requeued": 0, "released": 0, "rekinded": 0}
+                 "failed": 0, "suppressed": 0, "requeued": 0, "released": 0, "rekinded": 0,
+                 "stranded": 0}
+
+        def _count_requeue(row: Mapping[str, Any], outcome: str, note: str) -> None:
+            if outcome == STRANDED:
+                stats["stranded"] += 1
+                self._remember_unreturned(row, int(row.get("attempts") or 0),
+                                          {"last_error": note[:500]})
+            else:
+                stats["requeued" if outcome == STATE_DEFERRED else "failed"] += 1
+
+        # Its own await, never inside the claim: a shutdown waits only `_CLAIM_SETTLE_SECONDS` for
+        # the claim's thread, and one still busy here would go on to claim a batch nobody holds.
+        await asyncio.to_thread(self._return_unreturned)
         rows = await self._claim_due_guarded(settings.NOTIFICATION_DISPATCH_BATCH)
         if not rows:
             return stats
@@ -1794,7 +2234,9 @@ class PushDispatchService:
             cutoff = now - timedelta(hours=settings.NOTIFICATION_MAX_DEFER_HOURS)
             user_ids = list(dict.fromkeys(r["user_id"] for r in rows if r.get("user_id")))
             devices = await asyncio.to_thread(self._devices_bulk, user_ids)
-            unread = await asyncio.to_thread(self.unread_counts_bulk, user_ids)
+            counted = await asyncio.to_thread(self.unread_counts_bulk, user_ids)
+            # A failed read is None: sent with no badge, never as 0 + 1.
+            unread = {u: n or 0 for u, n in counted.items()}
             # RE-READ the preferences. The decision that parked these rows was made hours
             # ago, and the two things it depends on can both have moved since:
             #
@@ -1966,7 +2408,7 @@ class PushDispatchService:
                                 self._audience_unread_requeue, uid, key,
                                 int(row.get("attempts") or 0),
                             )
-                            stats["requeued" if outcome == STATE_DEFERRED else "failed"] += 1
+                            _count_requeue(row, outcome, AUDIENCE_UNREAD)
                             continue
                         why_lost = audience.lost.get((uid, key))
                         if why_lost:
@@ -2001,7 +2443,9 @@ class PushDispatchService:
                     recipient = _Recipient(
                         user_id=uid,
                         preferences=prefs,
-                        devices=devices.get(uid, []),
+                        devices=devices.get(uid, []) or [],
+                        devices_known=devices.get(uid, []) is not None,
+                        unread_known=counted.get(uid, 0) is not None,
                         unread=unread.get(uid, 0),
                         # `unread + 1 + already delivered to this user this batch`.
                         #
@@ -2196,6 +2640,7 @@ class PushDispatchService:
                         body=body,
                         dedup_key=key,
                         route=route,
+                        flushing=True,
                     )
                     delivery_started = False
                     if delivered:
@@ -2220,19 +2665,17 @@ class PushDispatchService:
                     # the claim RPC only ever selects `deferred`, nothing re-reads `pending`,
                     # and `mark_state` was never called. No push, no terminal state, and an
                     # inbox row reading "pending" for the rest of its retention window.
+                    why = f"{type(e).__name__}: {e}"
                     outcome = await asyncio.to_thread(
-                        self._requeue_or_fail, uid, key,
-                        int(row.get("attempts") or 0), f"{type(e).__name__}: {e}",
+                        self._requeue_or_fail, uid, key, int(row.get("attempts") or 0), why,
                     )
                     # Counted as ONE thing, not two. `failed` and `requeued` in the same dict
                     # must not both describe the same row, or `failed: 5, requeued: 5` reads
                     # at 2am as ten problems instead of five rows that will be retried in
                     # sixty seconds. A row is `requeued` until the attempt ceiling turns it
-                    # into a real, terminal `failed`.
-                    if outcome == STATE_DEFERRED:
-                        stats["requeued"] += 1
-                    else:
-                        stats["failed"] += 1
+                    # into a real, terminal `failed`, and `stranded` when the write that puts
+                    # it back never landed.
+                    _count_requeue(row, outcome, why)
         except asyncio.CancelledError:
             # `cursor` INCLUSIVE: the row in flight when the cancel landed has an
             # indeterminate state. Its requeue is CONDITIONAL on the row still reading
@@ -2473,13 +2916,16 @@ class PushDispatchService:
         if note is not None:
             patch["last_error"] = note
         try:
-            (
-                self.supabase.table(TABLE)
-                .update(patch)
-                .eq("user_id", user_id)
-                .eq("dedup_key", dedup_key)
-                .eq("push_state", STATE_PENDING)
-                .execute()
+            retry_idempotent_sync(
+                lambda: (
+                    self.supabase.table(TABLE)
+                    .update(patch)
+                    .eq("user_id", user_id)
+                    .eq("dedup_key", dedup_key)
+                    .eq("push_state", STATE_PENDING)
+                    .execute()
+                ),
+                what="hold of a claimed row", logger=logger,
             )
             return True
         except Exception as e:
@@ -2577,12 +3023,12 @@ class PushDispatchService:
             given_back = (max(0, counted - 1)
                           if isinstance(counted, int) and not isinstance(counted, bool) else None)
             try:
-                self.mark_state(
+                if self.mark_state(
                     uid, key, STATE_DEFERRED,
                     error=reason, sent=False, only_if_state=STATE_PENDING,
                     attempts=given_back,
-                )
-                returned += 1
+                ) is not False:
+                    returned += 1
             except Exception as exc:            # pragma: no cover - best effort
                 logger.error(
                     "push: could not return row user=%s key=%s to deferred during "
@@ -2597,7 +3043,7 @@ class PushDispatchService:
           * `AUDIENCE_ACTIVE_PORTFOLIO` — the route's ticker must still be in the user's
             ACTIVE portfolio (`_active_holdings`); no active portfolio → lost;
           * `AUDIENCE_WHALE_FOLLOWERS` — the user must still follow the route's `whale_id`
-            (`_follows_among`); a body that says "in your portfolio" keeps saying it only
+            on a plan that shows that investor (`_follows_among`); a body that says "in your portfolio" keeps saying it only
             while the route's ticker is still held, else it is reworded (`reworded`) —
             the follower still gets the alert, never a claim that is no longer true;
           * `AUDIENCE_EXPLICIT`, unknown kinds and an admin's own test (`ADMIN_TEST_KEY_PREFIX`)
@@ -2686,7 +3132,7 @@ class PushDispatchService:
                 follows_lower = {(str(u).lower(), str(w).lower()) for u, w in follows}
                 for uid, key, whale in by_whale:
                     if (str(uid).lower(), whale.lower()) not in follows_lower:
-                        out.lost[(uid, key)] = "no longer follows this investor"
+                        out.lost[(uid, key)] = "no longer follows this investor, or the plan hides them"
         return out
 
     def _audience_unread_requeue(self, user_id: str, dedup_key: str, attempts: int) -> str:
@@ -2696,11 +3142,12 @@ class PushDispatchService:
         (`_last_hand_out_unjudged`). The attempts ceiling bounds it exactly as it bounds any
         other requeue."""
         if attempts < self.MAX_FLUSH_ATTEMPTS:
-            self.mark_state(
+            landed = self.mark_state(
                 user_id, dedup_key, STATE_DEFERRED,
                 error=f"{AUDIENCE_UNREAD} at flush attempt {attempts} — requeued", sent=False,
+                only_if_state=STATE_PENDING,
             )
-            return STATE_DEFERRED
+            return STRANDED if landed is False else STATE_DEFERRED
         self.mark_state(
             user_id, dedup_key, STATE_FAILED,
             error=f"gave up after {attempts} flush attempts: {AUDIENCE_UNREAD}", sent=False,
@@ -2728,11 +3175,12 @@ class PushDispatchService:
         claim already exists, so a retry can never become a second buzz.
         """
         if attempts < self.MAX_FLUSH_ATTEMPTS:
-            self.mark_state(
+            landed = self.mark_state(
                 user_id, dedup_key, STATE_DEFERRED,
                 error=f"flush attempt {attempts} failed, requeued: {error}", sent=False,
+                only_if_state=STATE_PENDING,
             )
-            return STATE_DEFERRED
+            return STRANDED if landed is False else STATE_DEFERRED
         self.mark_state(
             user_id, dedup_key, STATE_FAILED,
             error=f"gave up after {attempts} flush attempts: {error}", sent=False,

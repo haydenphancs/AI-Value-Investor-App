@@ -1645,7 +1645,7 @@
         ]
       },
       {
-        "isHeading": true,
+        "isHeading": false,
         "sentences": [
           {
             "text": "Peter Lynch had a name for this disease: \"Diworsification.\"",

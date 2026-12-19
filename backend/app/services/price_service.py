@@ -76,6 +76,7 @@ from app.config import settings
 from app.integrations.fmp_entitlements import is_blocked_symbol
 from app.services.asset_class import detect_asset_class, uses_coingecko_price
 from app.services.session_pricing import change_is_current, publish_priced_session
+from app.services.split_day_closes import settled_previous_closes
 from app.utils.market_hours import (
     SESSION_CLOSED,
     SESSION_PREMARKET,
@@ -100,7 +101,7 @@ _UNIVERSE_TTL = 60.0
 # response — about every 50 s for identical numbers (~1,700 sweeps a day; the FMP contract
 # is priced on bandwidth, not only on calls). So such an entry stays fresh for 15 min.
 # Honest, not merely cheap: the day change is computed at READ time (`_from_screener` and
-# `market_movers_service.get_universe` call `_pick_denominator` against the current close
+# `market_movers_service.get_universe` use `batch_previous_closes` on the current close
 # map and clock); only the frozen price comes from the sweep. A stamp from another phase
 # follows the 60 s rule: an after-hours sweep is not stretched past 20:00, and a sweep from
 # the night before never holds back the first pre-market prices at 04:00. No session fits
@@ -297,6 +298,9 @@ def _reset_failed_fetch_cycles() -> None:
     global _eod_failed_cycles
     _eod_failed_cycles = 0
 
+
+#: "Not passed", where None is an answer ("unknown").
+_UNSET: Any = object()
 
 _cache: Dict[str, Tuple[float, Any]] = {}
 _inflight: Dict[str, asyncio.Future] = {}
@@ -944,15 +948,45 @@ class PriceService:
             return close
         return prev
 
+    async def batch_previous_closes(
+        self, prices: Dict[str, Optional[float]], snaps: Dict[str, Dict[str, Any]],
+    ) -> Dict[str, Optional[float]]:
+        """{symbol: the close its day change is measured from, or None when unknown}.
+
+        The ONE denominator of every batch reader (`get_quotes`, `market_movers_service`):
+        `_pick_denominator`, then the split check on a change too large to pass unread
+        (`split_day_closes`). On a split day the stored close can still be pre-split, and
+        dividing by it printed a 3-for-1 split as -66%.
+        """
+        closes = {
+            sym: self._pick_denominator(price, snaps.get(sym)) for sym, price in prices.items()
+        }
+
+        async def _quote(sym: str) -> Dict[str, Any]:
+            return (await self._profile_quote(sym))[0]
+
+        closes.update(await settled_previous_closes(
+            {
+                sym: (prices[sym], prev, (snaps.get(sym) or {}).get("trade_date"))
+                for sym, prev in closes.items()
+                if prev is not None and prev > 0 and (prices[sym] or 0) > 0
+            },
+            _quote,
+        ))
+        return closes
+
     @classmethod
     def _from_screener(
-        cls, row: Dict[str, Any], snap: Optional[Dict[str, Any]]
+        cls, row: Dict[str, Any], snap: Optional[Dict[str, Any]], prev: Any = _UNSET,
     ) -> Optional[Dict[str, Any]]:
+        """One batch row. ``prev`` is its `batch_previous_closes` answer (None = unknown);
+        omitted, the stored close is used with no split check."""
         symbol = (row.get("symbol") or "").upper()
         if not symbol:
             return None
         price = _positive_price(row.get("price"))
-        prev = cls._pick_denominator(price, snap)
+        if prev is _UNSET:
+            prev = cls._pick_denominator(price, snap)
 
         change = change_pct = None
         if price is not None and prev is not None and prev > 0:
@@ -1283,6 +1317,10 @@ class PriceService:
         out: Dict[str, Dict[str, Any]] = dict(crypto_rows or {})
         stale: Dict[str, str] = {}
         seen = 0
+        previous = await self.batch_previous_closes(
+            {s: _positive_price(universe[s].get("price")) for s in wanted if s in universe},
+            closes,
+        )
         for sym in wanted:
             row = universe.get(sym)
             if row is None:
@@ -1292,7 +1330,7 @@ class PriceService:
             stale_date = self._stale_trade_date(snap)
             if stale_date:
                 stale[sym] = stale_date
-            quote = self._from_screener(row, snap)
+            quote = self._from_screener(row, snap, previous.get(sym))
             if quote is not None and quote.get("price") is not None:
                 out[sym] = quote
         self._report_stale_snapshots(stale, seen)

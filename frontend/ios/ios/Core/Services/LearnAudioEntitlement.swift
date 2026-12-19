@@ -50,6 +50,11 @@ final class LearnAudioEntitlement: ObservableObject {
     /// the right failure, where a moment of free narration is not.
     @Published private(set) var isUnlocked: Bool = false
 
+    /// Whether an account's plan has actually been read. False on a cold launch until
+    /// `/users/me` answers, and again once a session ends. "Locked" then means "not known yet",
+    /// and offering a plan to someone who may already own it is the wrong answer to a tap.
+    private(set) var tierIsKnown = false
+
     /// Fired when a locked caller tried to play something. Screens turn this into a paywall.
     /// A subject rather than a `@Published Bool` because two different taps in a row must
     /// each present, and a bool would swallow the second.
@@ -59,6 +64,9 @@ final class LearnAudioEntitlement: ObservableObject {
 
     /// Called from `AppState.applyProfile` — the single place `user.tier` is assigned.
     func update(tier: UserTier) {
+        // Before the early return: a Free account changes nothing below, and must still count as
+        // known or it would never see the plan sheet.
+        tierIsKnown = true
         let unlocked = (tier == .pro || tier == .premium)
         guard unlocked != isUnlocked else { return }
         isUnlocked = unlocked
@@ -69,9 +77,8 @@ final class LearnAudioEntitlement: ObservableObject {
             // out. A caller who was locked at launch holds a payload the backend REDACTED:
             // text intact, `audioUrl` and the read-along spans gone. Flipping this flag changes
             // the labels — `hasAudioVersion` is deliberately left true so the offer stays
-            // visible — but the URLs are still missing, so "Listen Now" hits
-            // `AudioManager.isMissingNarration` and dies in a `print`: no audio, no error, no
-            // paywall. Just a dead button. It does not recover without a relaunch.
+            // visible — but the URLs are still missing, so the first "Listen Now" after buying the
+            // plan could only answer that the narration is not available.
             //
             // JourneyContentStore is deliberately NOT refreshed: its payload is complete on
             // the first fetch for every tier, so re-fetching 27 lessons and 6,435 word timings
@@ -89,6 +96,12 @@ final class LearnAudioEntitlement: ObservableObject {
         }
     }
 
+    /// The session ended: lock, and forget that a plan was ever known.
+    func lockForEndedSession() {
+        update(tier: .free)
+        tierIsKnown = false
+    }
+
     /// `true` when this episode is gated Learn narration. Non-Learn audio (Daily Brief,
     /// podcasts) is unaffected — the gate is on the produced library, not on the player.
     func isLocked(_ episode: AudioEpisode) -> Bool {
@@ -98,10 +111,19 @@ final class LearnAudioEntitlement: ObservableObject {
             || episode.bookCurriculumOrder != nil
     }
 
-    /// Refuse and ask for an upgrade. Returns `true` when the caller should stop.
+    /// Refuse a TAP on locked narration and say why. Returns `true` when the caller should stop.
+    ///
+    /// Asks for an upgrade once the plan is known. While the account is still reconnecting it asks
+    /// for the session instead (`requestSignIn` shows "Reconnecting your account…" and retries the
+    /// restore): a Pro listener on a bad connection used to be offered the plan they already pay
+    /// for. Only for taps; silent preparation tests `isLocked` (`AudioManager.load`).
     @discardableResult
     func refuseIfLocked(_ episode: AudioEpisode) -> Bool {
         guard isLocked(episode) else { return false }
+        guard tierIsKnown else {
+            AppActions.shared.requestSignIn(for: "listen to narration")
+            return true
+        }
         upgradeRequested.send()
         return true
     }

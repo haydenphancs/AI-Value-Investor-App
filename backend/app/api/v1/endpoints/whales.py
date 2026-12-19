@@ -13,6 +13,7 @@ Routes:
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from typing import Optional, List
+import asyncio
 import logging
 
 from app.dependencies import get_current_user, get_watchlist_identity
@@ -28,6 +29,8 @@ from app.schemas.whale import (
 from app.services.whale_service import (
     WhaleService,
     WhaleFollowLockedException,
+    WhaleUnknownException,
+    looks_like_uuid,
     whale_detail_allowed,
 )
 from app.services.entitlements import required_tier_for_whales
@@ -36,6 +39,41 @@ from app.database import get_supabase
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+def _unavailable(exc: Exception, what: str, user_message: str) -> HTTPException:
+    """Log an unexpected failure and build the 503 every route here answers it with.
+
+    A STRUCTURED body, not a bare string: a bare `detail` renders as `{"detail": "..."}`,
+    which iOS's `APIErrorResponse` cannot decode, so the user got a generic failure with no
+    retry (invariant #3). A read left unwrapped was a bare 500 for the same reason. The
+    exception's own text stays in the log; only its type and the user copy travel.
+    """
+    logger.error(
+        "[whales] %s failed: %s: %s", what, type(exc).__name__, exc, exc_info=exc,
+    )
+    return HTTPException(
+        status_code=503,
+        detail=make_error_body(
+            ErrorCode.WHALE_PROFILE_UNAVAILABLE,
+            message=f"whale read failed: {type(exc).__name__}",
+            user_message=user_message,
+            action="retry",
+        ),
+    )
+
+
+def _not_found(message: str, user_message: Optional[str] = None) -> HTTPException:
+    return HTTPException(
+        status_code=404,
+        detail=make_error_body(
+            ErrorCode.WHALE_NOT_FOUND, message=message, user_message=user_message,
+        ),
+    )
+
+
+#: `public.whale_category`. Any other value is a Postgres cast error, not an empty list.
+_CATEGORIES = ("investors", "institutions", "politicians", "crypto")
 
 
 # ── Whale Listing ────────────────────────────────────────────────────
@@ -58,10 +96,24 @@ async def list_whales(
     Every whale is listed on every tier — the roster is the feature's own demo. Only the
     per-row `is_locked` flag (whose Follow button is a paywall) varies by plan.
     """
+    if category is not None and category not in _CATEGORIES:
+        raise HTTPException(
+            status_code=400,
+            detail=make_error_body(
+                ErrorCode.INVALID_INPUT,
+                message=f"unknown whale category (allowed: {', '.join(_CATEGORIES)})",
+            ),
+        )
     service = WhaleService()
-    return await service.get_whale_list(
-        category=category, user_id=user.get("id"), tier=user.get("tier")
-    )
+    try:
+        return await service.get_whale_list(
+            category=category, user_id=user.get("id"), tier=user.get("tier")
+        )
+    except Exception as e:
+        raise _unavailable(
+            e, f"roster category={category} user={user.get('id')}",
+            "We couldn't load the investors right now. Please try again shortly.",
+        )
 
 
 # ── Activity Feed ────────────────────────────────────────────────────
@@ -77,7 +129,13 @@ async def get_whale_activity(
     whale's trades, however many rows `whale_follows` holds for them.
     """
     service = WhaleService()
-    return await service.get_whale_activity_feed(user["id"], tier=user.get("tier"))
+    try:
+        return await service.get_whale_activity_feed(user["id"], tier=user.get("tier"))
+    except Exception as e:
+        raise _unavailable(
+            e, f"activity feed user={user['id']}",
+            "We couldn't load recent trades right now. Please try again shortly.",
+        )
 
 
 # ── Alerts ──────────────────────────────────────────────────────────
@@ -89,10 +147,17 @@ async def get_whale_alerts(
 ):
     """Get the most recent active whale alert banner.
 
-    Ungated: a banner names a whale and an amount, which the free roster already shows.
+    The banner itself is ungated, but WHO it is about goes only to a plan that may open that
+    investor's positions: beside the ticker and the amount, the name is what
+    `redact_whale_profile` withholds.
     """
     service = WhaleService()
-    return await service.get_whale_alerts(user_id=user.get("id"))
+    banner = await service.get_whale_alerts(user_id=user.get("id"))
+    if banner is not None and banner.whale_id and not await asyncio.to_thread(
+        whale_detail_allowed, user.get("tier"), banner.whale_id, get_supabase()
+    ):
+        banner = banner.model_copy(update={"whale_id": None, "whale_name": None})
+    return banner
 
 
 # ── Whale Profile ────────────────────────────────────────────────────
@@ -132,39 +197,14 @@ async def get_whale_profile(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(
-            "[whale_profile] Unhandled error for whale_id=%s, user=%s: %s: %s",
-            whale_id, user_id, type(e).__name__, e, exc_info=True,
-        )
-        # A STRUCTURED body, not a bare string. This used to raise
-        # `HTTPException(503, detail="...")`, which the StarletteHTTPException handler
-        # renders as `{"detail": "..."}` — a shape iOS's `APIErrorResponse` cannot
-        # decode, so `AppError` fell through to its generic "something went wrong"
-        # and the user got no actionable message and no retry affordance (invariant #3).
-        #
-        # The internal exception text is deliberately NOT echoed: the full type,
-        # message and stack are in the log above. Only the code and the user copy travel.
-        raise HTTPException(
-            status_code=503,
-            detail=make_error_body(
-                ErrorCode.WHALE_PROFILE_UNAVAILABLE,
-                message=f"whale profile build failed: {type(e).__name__}",
-                user_message=(
-                    "We couldn't load this investor right now. Please try again shortly."
-                ),
-                action="retry",
-            ),
+        raise _unavailable(
+            e, f"profile whale_id={whale_id} user={user_id}",
+            "We couldn't load this investor right now. Please try again shortly.",
         )
     if not profile:
         # Also structured — "no such whale" is a distinct, actionable state, and the
         # previous bare-string 404 was indistinguishable from the 503 above on iOS.
-        raise HTTPException(
-            status_code=404,
-            detail=make_error_body(
-                ErrorCode.WHALE_NOT_FOUND,
-                message=f"no whale row for id={whale_id}",
-            ),
-        )
+        raise _not_found(f"no whale row for id={whale_id}")
     return profile
 
 
@@ -201,10 +241,18 @@ async def get_trade_groups(
     user: dict = Depends(get_watchlist_identity),
 ):
     """Get all trade groups for a whale. Paid — same data the profile withholds."""
+    if not looks_like_uuid(whale_id):
+        raise _not_found(f"malformed whale id {whale_id!r}")
     if (locked := _trade_groups_locked(user, whale_id)) is not None:
         return locked
     service = WhaleService()
-    return await service.get_trade_groups(whale_id=whale_id)
+    try:
+        return await service.get_trade_groups(whale_id=whale_id)
+    except Exception as e:
+        raise _unavailable(
+            e, f"trade groups whale_id={whale_id}",
+            "We couldn't load these trades right now. Please try again shortly.",
+        )
 
 
 @router.get(
@@ -217,25 +265,29 @@ async def get_trade_group_detail(
     user: dict = Depends(get_watchlist_identity),
 ):
     """Get a single trade group with all individual trades. Paid."""
+    if not looks_like_uuid(whale_id):
+        raise _not_found(f"malformed whale id {whale_id!r}")
     if (locked := _trade_groups_locked(user, whale_id)) is not None:
         return locked
     service = WhaleService()
-    group = await service.get_trade_group_detail(
-        whale_id=whale_id, group_id=group_id
-    )
+    try:
+        group = await service.get_trade_group_detail(
+            whale_id=whale_id, group_id=group_id
+        )
+    except Exception as e:
+        raise _unavailable(
+            e, f"trade group {group_id} whale_id={whale_id}",
+            "We couldn't load these trades right now. Please try again shortly.",
+        )
     if not group:
         # Structured, like the profile 404 above. A bare-string `detail` renders as
         # `{"detail": "..."}`, which iOS `APIErrorResponse` cannot decode — so a real
         # "this filing is gone" arrived as a generic failure with no user copy
         # (invariant #3). Reuses WHALE_NOT_FOUND: from the client's side "no such
         # investor" and "no such filing" both mean the thing you tapped is gone.
-        raise HTTPException(
-            status_code=404,
-            detail=make_error_body(
-                ErrorCode.WHALE_NOT_FOUND,
-                message=f"no trade group {group_id} for whale {whale_id}",
-                user_message="These trades are no longer available.",
-            ),
+        raise _not_found(
+            f"no trade group {group_id} for whale {whale_id}",
+            "These trades are no longer available.",
         )
     return group
 
@@ -268,6 +320,13 @@ async def follow_whale(
                 "limit": e.limit if e.limit is not None else -1,
             },
         )
+    except WhaleUnknownException as e:
+        raise _not_found(str(e))
+    except Exception as e:
+        raise _unavailable(
+            e, f"follow whale_id={whale_id} user={user['id']}",
+            "We couldn't follow this investor right now. Please try again.",
+        )
 
 
 @router.delete("/{whale_id}/follow", response_model=FollowResponse)
@@ -277,4 +336,12 @@ async def unfollow_whale(
 ):
     """Unfollow a whale. NEVER gated — see toggle_follow."""
     service = WhaleService()
-    return await service.toggle_follow(user["id"], whale_id, follow=False)
+    try:
+        return await service.toggle_follow(user["id"], whale_id, follow=False)
+    except WhaleUnknownException as e:
+        raise _not_found(str(e))
+    except Exception as e:
+        raise _unavailable(
+            e, f"unfollow whale_id={whale_id} user={user['id']}",
+            "We couldn't unfollow this investor right now. Please try again.",
+        )

@@ -77,12 +77,16 @@ _SIGNABLE_BUCKETS = frozenset({JOURNEY_BUCKET, MONEY_MOVES_BUCKET, BOOK_BUCKET})
 # Ceiling on how long a CALLER waits for one bucket's mint. A hung Storage call must not hold
 # the Learn tab open — the caller degrades to the stored URL instead.
 #
+# The wait for the bucket's LOCK counts too (`_sign_bucket` keeps one deadline over both), or
+# callers queued behind a hung mint would each add a full timeout to the next one's wait.
+#
 # ⚠️ This bounds LATENCY, not WORK. `asyncio.to_thread` is not cancellable, so on timeout the
 # worker thread keeps running to completion, and because the lock is released as soon as the
-# waiter gives up, a second request CAN start a second thread for the same bucket. (An earlier
+# waiter gives up, a LATER request can start a second thread for the same bucket. (An earlier
 # comment here claimed the lock caps concurrent sign threads at one per bucket — it does not,
 # and the difference matters under a persistently slow bucket.) What keeps that bounded is
-# that abandoned threads still bank their chunks into `_cache`, so each retry finds more of
+# that callers already queued when a mint fails do not start their own (`_failed_at`), that those
+# queued behind a slow one wait for it (`_abandoned`), and that abandoned threads still bank their chunks into `_cache`, so each retry finds more of
 # the work already done and asks for less.
 _SIGN_TIMEOUT_SECONDS = 4.0
 
@@ -111,6 +115,14 @@ _MAX_BATCH = 100
 _cache: Dict[Tuple[str, str], Tuple[float, str]] = {}
 # bucket -> lock, so a burst of concurrent Learn requests mints each path once.
 _locks: Dict[str, asyncio.Lock] = {}
+# bucket -> `time.monotonic()` of its last failed mint, while no chunk has been answered since.
+# Read only by callers that were already QUEUED at that moment: a caller arriving later must try
+# for real, because AudioManager's refresh after an outage depends on it.
+_failed_at: Dict[str, float] = {}
+# bucket -> (`time.monotonic()` when its caller gave up, the mint still running on a thread).
+# Slow is not failed: callers queued at that moment wait for this mint, each up to its own limit,
+# instead of leaving with nothing moments before it answers.
+_abandoned: Dict[str, Tuple[float, "asyncio.Task[Dict[str, str]]"]] = {}
 
 
 def _lock_for(bucket: str) -> asyncio.Lock:
@@ -191,6 +203,12 @@ def _cached(bucket: str, object_path: str, now: float) -> Optional[str]:
     return None
 
 
+def _signed_now(bucket: str, paths: Set[str]) -> Dict[str, str]:
+    """The subset of ``paths`` that already has a reusable signature."""
+    now = time.time()
+    return {p: url for p in paths if (url := _cached(bucket, p, now)) is not None}
+
+
 def _sign_batch_sync(bucket: str, paths: List[str]) -> Dict[str, str]:
     """Blocking: mint signatures for ``paths`` in ``bucket``. Returns only the successes.
 
@@ -198,6 +216,7 @@ def _sign_batch_sync(bucket: str, paths: List[str]) -> Dict[str, str]:
     block the event loop (`.claude/rules/backend-python.md`).
     """
     out: Dict[str, str] = {}
+    answered = False
     storage = get_supabase().storage.from_(bucket)
     for start in range(0, len(paths), _MAX_BATCH):
         chunk = paths[start:start + _MAX_BATCH]
@@ -215,6 +234,9 @@ def _sign_batch_sync(bucket: str, paths: List[str]) -> Dict[str, str]:
                 bucket, start, len(chunk), type(e).__name__, e, len(out),
             )
             continue
+        # Storage ANSWERED, whatever it said per item: one missing clip is not an outage.
+        answered = True
+        _failed_at.pop(bucket, None)
         for item in rows:
             # Per-item failures come back in the row rather than as an exception — a missing
             # object is the common one (a clip named in content that was never uploaded).
@@ -239,7 +261,18 @@ def _sign_batch_sync(bucket: str, paths: List[str]) -> Dict[str, str]:
         minted_at = time.time()
         for p, u in out.items():
             _cache[(bucket, p)] = (minted_at, u)
+    if paths and not answered:
+        _failed_at[bucket] = time.monotonic()
     return out
+
+
+def _leave_running(bucket: str, mint: "asyncio.Task[Dict[str, str]]") -> None:
+    """Hand an unfinished mint to the callers queued behind the one that is leaving."""
+    if mint.done():
+        return
+    _abandoned[bucket] = (time.monotonic(), mint)
+    # Nobody may be left to await it: read its exception, or asyncio reports it as never retrieved.
+    mint.add_done_callback(lambda t: t.cancelled() or t.exception())
 
 
 async def _sign_bucket(
@@ -253,24 +286,63 @@ async def _sign_bucket(
     path once, and later arrivals do no I/O at all — whereas a single shared future would
     have to be keyed on the exact path set to be correct.
 
-    ``timeout_seconds`` None means `_SIGN_TIMEOUT_SECONDS`, read at call time.
+    ``timeout_seconds`` None means `_SIGN_TIMEOUT_SECONDS`, read at call time. It covers the wait
+    for the lock AND the mint.
     """
     timeout = _SIGN_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
-    async with _lock_for(bucket):
+    arrived = time.monotonic()
+
+    def _time_left() -> float:
+        return max(0.0, timeout - (time.monotonic() - arrived))
+
+    def _missing() -> List[str]:
         now = time.time()
-        missing = sorted(p for p in paths if _cached(bucket, p, now) is None)
-        if missing:
+        return sorted(p for p in paths if _cached(bucket, p, now) is None)
+
+    lock = _lock_for(bucket)
+    try:
+        await asyncio.wait_for(lock.acquire(), timeout=timeout)
+    except asyncio.TimeoutError:
+        logger.warning(
+            "learn_audio_urls: signing bucket=%s gave up after %.1fs behind another mint — "
+            "serving only what is already signed of %d path(s)", bucket, timeout, len(paths),
+        )
+        return _signed_now(bucket, paths)
+    try:
+        missing = _missing()
+        gave_up_at, running = _abandoned.get(bucket, (0.0, None))
+        if missing and running is not None and gave_up_at > arrived:
+            await asyncio.wait({running}, timeout=_time_left())
+            if not running.done():
+                logger.warning(
+                    "learn_audio_urls: signing bucket=%s still running after this call's %.1fs — "
+                    "serving only what is already signed of %d path(s)", bucket, timeout, len(paths),
+                )
+                return _signed_now(bucket, paths)
+            missing = _missing()
+        if missing and _failed_at.get(bucket, arrived) > arrived:
+            logger.warning(
+                "learn_audio_urls: signing bucket=%s failed while this call was queued — "
+                "not retrying %d path(s)", bucket, len(missing),
+            )
+        elif missing:
+            mint = asyncio.create_task(asyncio.to_thread(_sign_batch_sync, bucket, missing))
             try:
                 # `asyncio.TimeoutError` subclasses Exception on 3.11, so the handler below
-                # catches it and degrades exactly like any other signing failure.
-                signed = await asyncio.wait_for(
-                    asyncio.to_thread(_sign_batch_sync, bucket, missing),
-                    timeout=timeout,
-                )
+                # catches it and degrades exactly like any other signing failure. SHIELDED: the
+                # thread cannot be stopped anyway, and the callers queued here wait for it.
+                signed = await asyncio.wait_for(asyncio.shield(mint), timeout=_time_left())
                 minted_at = time.time()
                 for path, url in signed.items():
                     _cache[(bucket, path)] = (minted_at, url)
+            except asyncio.CancelledError:
+                _leave_running(bucket, mint)
+                raise
             except Exception as e:
+                if mint.done():
+                    _failed_at[bucket] = time.monotonic()
+                else:
+                    _leave_running(bucket, mint)
                 # Deliberately non-fatal: callers fall back to the original URL. Logged with
                 # the exception TYPE + bucket so it is diagnosable from logs alone, with no
                 # repro.
@@ -284,12 +356,9 @@ async def _sign_bucket(
                     "back to public URLs (%s: %s)",
                     bucket, len(missing), type(e).__name__, e,
                 )
-        now = time.time()
-        return {
-            p: url
-            for p in paths
-            if (url := _cached(bucket, p, now)) is not None
-        }
+        return _signed_now(bucket, paths)
+    finally:
+        lock.release()
 
 
 async def sign_many(
@@ -363,3 +432,5 @@ def reset_cache_for_tests() -> None:
     """Drop the memo. Tests only — production has no reason to invalidate."""
     _cache.clear()
     _locks.clear()
+    _failed_at.clear()
+    _abandoned.clear()

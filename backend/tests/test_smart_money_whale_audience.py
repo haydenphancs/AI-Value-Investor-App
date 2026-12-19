@@ -1,8 +1,8 @@
 """Whale / congress pushes reach the whale's FOLLOWERS only, each told about THEIR tickers.
 
 C15 (2026-09-25, owner decision "Fix audience + copy") split one filing's readers into copy
-variants by the subset of its tickers each reader holds — title, amount, route and dedup key
-from that subset — and gave a reader who holds none the whole filing in neutral copy.
+variants by the subset of its tickers each reader holds — title, amount and route from that
+subset (the dedup key is the whole filing's since 2026-12-19) — and gave a reader who holds none the whole filing in neutral copy.
 
 2026-12-03 (owner: "for Whale, they should do alert or notification for the whale they
 followed only"): the audience is the whale's followers (`_read_whale_followers`) and NO ONE ELSE. Holding a ticker in
@@ -135,7 +135,7 @@ async def test_a_follower_who_holds_the_eighth_ticker_is_told_about_it(monkeypat
     assert got is not None, "a follower holding ticker #8 was never notified"
     assert "T08" in got["title"] and "T01" not in got["title"]
     assert got["route"]["ticker"] == "T08" and got["route"]["whale_id"] == "w1"
-    assert got["key"] == sm.whale_dedup_key("w1", "bought", "2026-07-28", ["T08"])
+    assert got["key"] == sm.whale_dedup_key("w1", "bought", "2026-07-28", TWELVE)
     assert got["body"].endswith("in your portfolio.")
     assert d.holdings_asked == ["alice"], "the portfolio read is for the followers only"
 
@@ -180,7 +180,7 @@ async def test_each_follower_gets_exactly_one_alert_and_holders_none(monkeypatch
     await _run(monkeypatch, rows, d)
     dan, erin, frank = d.seen_by("dan"), d.seen_by("erin"), d.seen_by("frank")
     assert dan["body"].endswith("in your portfolio.") and "BBB" not in dan["title"]
-    assert dan["key"] == sm.whale_dedup_key("w1", "bought", "2026-07-28", ["AAA", "CCC"])
+    assert dan["key"] == sm.whale_dedup_key("w1", "bought", "2026-07-28", ["AAA", "BBB", "CCC"])
     assert erin is None, "erin holds AAA but does not follow the member"
     assert "your portfolio" not in frank["body"]
     assert sorted(u for c in d.calls for u in c["users"]) == ["dan", "frank"]
@@ -366,3 +366,281 @@ def test_the_in_portfolio_body_is_reworded_without_the_claim_and_nothing_else():
     for other in (plain, "", None, 3, "Disclosed activity totalling  in your portfolio.",
                   "Something else in your portfolio."):
         assert sm.whale_body_without_portfolio(other) is None
+
+
+# ── the event budget (2026-12-19) ───────────────────────────────────────────
+
+
+def _deadline_night(n):
+    """`n` followed funds, each a $100M+ filing, and one small congressional filing written
+    in the MIDDLE of them."""
+    rows = [dict(_13f(f"F{i}", 1e8 + i, whale=f"f{i}"),
+                 created_at=f"2026-08-12T01:{i:02d}:00+00:00") for i in range(n)]
+    return rows + [dict(_ptr("NVDA", "$1,001 - $15,000"), created_at="2026-08-12T01:20:30+00:00")]
+
+
+@pytest.mark.asyncio
+async def test_a_13f_wave_never_spends_the_congress_budget(monkeypatch):
+    rows = _deadline_night(45)
+    d = _Dispatcher(follows={"w1": ["alice"], **{f"f{i}": ["bob"] for i in range(45)}})
+    await _run(monkeypatch, rows, d)
+    assert d.seen_by("alice") is not None
+
+
+@pytest.mark.asyncio
+async def test_unfollowed_filings_spend_no_budget_and_do_not_hold_the_cursor(monkeypatch, caplog):
+    monkeypatch.setattr(sm, "MAX_EVENTS_PER_PHASE", 1)
+    d = _Dispatcher(follows={"f0": ["bob"]})                     # the smallest of 45
+    with caplog.at_level("WARNING", logger=sm.logger.name):
+        sent, cursor = await _run(monkeypatch, _deadline_night(45), d)
+    assert sent == 1 and d.seen_by("bob") is not None
+    assert cursor == datetime(2026, 8, 12, 1, 44, tzinfo=timezone.utc)
+    assert not [r for r in caplog.records if "budget" in r.getMessage()]
+
+
+class _Ledger(_Dispatcher):
+    """Remembers claims across runs, as `notification_events` does."""
+
+    async def notify_users(self, users, **kw):
+        seen = self.__dict__.setdefault("claimed", set())
+        fresh = [u for u in users if (u, kw["dedup_key"]) not in seen]
+        seen.update((u, kw["dedup_key"]) for u in fresh)
+        kw["outcomes"].update({u: "sent" if u in fresh else "duplicate" for u in users})
+        return await super().notify_users(fresh, **kw) if fresh else 0
+
+
+@pytest.mark.asyncio
+async def test_cut_filings_are_logged_held_and_sent_by_the_next_run(monkeypatch, caplog):
+    """The held cursor must make PROGRESS: the same top filings win again next run, and if
+    they spent the budget again the cut ones would never be reached."""
+    monkeypatch.setattr(sm, "MAX_EVENTS_PER_PHASE", 2)
+    rows = _deadline_night(5)[:5]
+    d = _Ledger(follows={f"f{i}": [f"u{i}"] for i in range(5)})
+    with caplog.at_level("WARNING", logger=sm.logger.name):
+        sent, cursor = await _run(monkeypatch, rows, d)
+    assert sent == 2 and d.seen_by("u4") and d.seen_by("u3")
+    assert cursor == datetime(2026, 8, 12, 0, 59, 59, 999999, tzinfo=timezone.utc)
+    assert any("3 followed filing(s) not sent" in r.getMessage() for r in caplog.records)
+    assert (await _run(monkeypatch, rows, d))[0] == 2
+    sent, cursor = await _run(monkeypatch, rows, d)
+    assert sent == 1 and all(d.seen_by(f"u{i}") for i in range(5))
+    assert cursor == datetime(2026, 8, 12, 1, 4, tzinfo=timezone.utc)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("before,after", [
+    ([], ["AAA"]), (["AAA"], []), (["AAA"], ["AAA", "BBB"]), (None, ["AAA"]),   # None = failed read
+])
+async def test_a_re_read_filing_is_not_sent_again_after_a_portfolio_change(
+        monkeypatch, before, after):
+    d = _Ledger(watch={"bob": before or []}, follows={"w1": ["bob"]})
+    read = d._active_holdings
+    if before is None:
+        def _down(users, tickers, *, what=""):
+            raise RuntimeError("520 from the edge")
+        d._active_holdings = _down
+    rows = [_ptr("AAA"), _ptr("BBB")]
+    assert (await _run(monkeypatch, rows, d))[0] == 1
+    d._active_holdings, d.watch = read, {"bob": after}
+    assert (await _run(monkeypatch, rows, d))[0] == 0
+    assert d.seen_by("bob") is not None
+    # A second filing on the same trade date is still news.
+    assert (await _run(monkeypatch, [_ptr("CCC")], d))[0] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome,held", [
+    ("claim_failed", True), ("error", True),
+    ("sent", False), ("duplicate", False), ("preference_off", False), ("cap_reached", False),
+])
+async def test_only_a_failed_claim_holds_the_cursor(monkeypatch, outcome, held):
+    rows = _created([_13f("AAA", 5e6, whale="f1")], "2026-08-12T01:00:00+00:00")
+    d = _Dispatcher(follows={"f1": ["alice"]})
+
+    async def _notify(users, *, outcomes, **kw):
+        outcomes.update({u: outcome for u in users})
+        return 0
+    d.notify_users = _notify
+    _, cursor = await _run(monkeypatch, rows, d)
+    at = datetime(2026, 8, 12, 1, 0, tzinfo=timezone.utc)
+    assert (cursor < at) if held else (cursor == at)
+
+
+# ── an amount nobody can read is never "$0" ─────────────────────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rng", [
+    "undisclosed", "None", "nan - nan", "Over", "See attachment",
+])
+async def test_an_unreadable_bucket_leaves_the_amount_out(monkeypatch, rng):
+    d = _Dispatcher(watch={"alice": ["AAA"]}, follows={"w1": ["alice", "bob"]})
+    await _run(monkeypatch, [_ptr("AAA", rng)], d)
+    assert d.seen_by("alice")["body"] == "Newly disclosed activity in your portfolio."
+    assert d.seen_by("bob")["body"] == "New disclosed activity."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("amount", [0, None, float("nan"), "n/a"])
+async def test_a_13f_row_with_no_amount_never_reads_zero_dollars(monkeypatch, amount):
+    d = _Dispatcher(follows={"f1": ["bob"]})
+    await _run(monkeypatch, [_13f("AAA", amount)], d)
+    assert d.seen_by("bob")["body"] == "New disclosed activity."
+
+
+@pytest.mark.asyncio
+async def test_a_partly_unreadable_total_is_a_floor_and_only_for_those_tickers(monkeypatch):
+    rows = [_ptr("AAA", "$15,001 - $50,000"), _ptr("BBB", "undisclosed")]
+    d = _Dispatcher(watch={"alice": ["AAA"]}, follows={"w1": ["alice", "bob"]})
+    await _run(monkeypatch, rows, d)
+    assert d.seen_by("bob")["body"] == "New disclosed activity totalling $15K+."
+    assert "totalling $15K – $50K in" in d.seen_by("alice")["body"]
+
+
+@pytest.mark.asyncio
+async def test_a_13f_with_one_unknown_amount_is_a_floor(monkeypatch):
+    d = _Dispatcher(follows={"f1": ["bob"]})
+    await _run(monkeypatch, [_13f("AAA", 5e6), _13f("BBB", None)], d)
+    assert d.seen_by("bob")["body"] == "New disclosed activity totalling $5.0M+."
+
+
+def test_the_no_amount_body_loses_the_portfolio_claim_at_the_wake_too():
+    held = sm.whale_copy("Fund B", "bought", ["AAA"], None)[1]
+    assert sm.whale_body_without_portfolio(held) == \
+        sm.whale_copy("Fund B", "bought", ["AAA"], None, in_portfolio=False)[1]
+    assert "portfolio" not in sm.whale_body_without_portfolio(held)
+
+
+# ── stored rows that are not news (Whales deep check, 2026-12-19) ────────────
+
+
+def _filed(row, *, group="g1", count=1, grouped="2026-08-12T05:59:59+00:00"):
+    return {**row, "trade_group_id": group,
+            "whale_trade_groups": {"trade_count": count, "created_at": grouped}}
+
+
+async def _run_with_history(monkeypatch, rows, history, dispatcher):
+    """`fetch_all_rows` answers the run's read and the earlier-rows read separately."""
+    asked = []
+
+    def _read(build, *, what, **kw):
+        asked.append(what)
+        if "earlier" not in what:
+            return list(rows)
+        if isinstance(history, Exception):
+            raise history
+        return list(history)
+
+    monkeypatch.setattr(sm, "fetch_all_rows", _read)
+    monkeypatch.setattr(sm, "get_supabase", lambda: SimpleNamespace(table=lambda name: None))
+    monkeypatch.setattr(sm, "get_push_dispatch_service", lambda: dispatcher)
+    sent, cursor = await sm._run_whale_phase(now=NOW, cursor=CURSOR)
+    return sent, cursor, asked
+
+
+@pytest.mark.asyncio
+async def test_a_row_added_to_an_old_filing_is_not_pushed_and_the_cursor_passes_it(monkeypatch):
+    rows = [_filed(_ptr("CEG"), grouped="2026-07-20T06:00:00+00:00"),
+            _filed(_13f("AQR", 5e6), group="g2", grouped="2026-07-20T06:00:00+00:00")]
+    d = _Dispatcher(follows={"w1": ["bob"], "f1": ["bob"]})
+    sent, cursor, _ = await _run_with_history(monkeypatch, rows, [], d)
+    assert sent == 0 and d.calls == []
+    assert cursor == datetime(2026, 8, 15, 2, tzinfo=timezone.utc), "the rows would be re-read forever"
+
+
+@pytest.mark.asyncio
+async def test_only_the_late_row_is_left_out_of_a_mixed_run(monkeypatch):
+    rows = [_filed(_ptr("OLD"), group="g0", grouped="2026-07-20T06:00:00+00:00"),
+            _filed(_ptr("NEW")), _ptr("NOEMBED"),
+            {**_filed(_ptr("BADSTAMP")), "created_at": "not a date"}]
+    d = _Dispatcher(follows={"w1": ["bob"]})
+    await _run_with_history(monkeypatch, rows, [], d)
+    title = d.seen_by("bob")["title"]
+    assert "OLD" not in title
+    assert all(t in title for t in ("NEW", "NOEMBED", "BADSTAMP")), "an unjudgeable row was lost"
+
+
+@pytest.mark.asyncio
+async def test_a_filing_fmp_re_dated_by_a_day_is_not_pushed_twice(monkeypatch):
+    first = {**_ptr("CVX"), "date": "2026-07-27", "disclosure_date": "2026-08-09",
+             "created_at": "2026-08-10T06:00:00+00:00"}
+    d = _Dispatcher(follows={"w1": ["bob"]})
+    sent, _, asked = await _run_with_history(monkeypatch, [_ptr("CVX")], [first], d)
+    assert sent == 0 and d.calls == []
+    assert any("earlier" in w for w in asked)
+
+
+@pytest.mark.asyncio
+async def test_two_real_lots_against_one_earlier_row_still_tell_the_second(monkeypatch):
+    first = {**_ptr("CVX"), "date": "2026-07-27", "created_at": "2026-08-10T06:00:00+00:00"}
+    rows = [_ptr("CVX"), {**_ptr("CVX"), "date": "2026-07-26"}]
+    d = _Dispatcher(follows={"w1": ["bob"]})
+    await _run_with_history(monkeypatch, rows, [first], d)
+    assert "CVX" in d.seen_by("bob")["title"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_history_read_sends_the_filing(monkeypatch, caplog):
+    d = _Dispatcher(follows={"w1": ["bob"]})
+    with caplog.at_level("WARNING"):
+        sent, _, _ = await _run_with_history(
+            monkeypatch, [_ptr("CVX")], RuntimeError("supabase down"), d)
+    assert sent == 1 and "earlier congressional rows read failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_twin_read_in_the_same_run_keeps_the_filing_key_stable(monkeypatch):
+    """A held cursor re-reads the original beside its re-dated copy: the key must not move."""
+    original = {**_ptr("CVX"), "created_at": "2026-08-11T06:00:00+00:00"}
+    copy = {**_ptr("CVX"), "date": "2026-07-29"}
+    d = _Dispatcher(follows={"w1": ["bob"]})
+    await _run_with_history(monkeypatch, [original, copy], [], d)
+    assert d.seen_by("bob")["key"] == sm.whale_dedup_key("w1", "bought", "2026-07-28", ["CVX"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count, cut", [(3660, True), (5, True), (4, False), (None, False),
+                                        ("n/a", False), (float("nan"), False)])
+async def test_a_cut_13f_never_states_its_stored_rows_as_the_whole_filing(monkeypatch, count, cut):
+    rows = [_filed(_13f(t, 1e6 * n), count=count, grouped="2026-08-15T01:59:59+00:00")
+            for n, t in enumerate(("AAA", "BBB", "CCC", "DDD"), 1)]
+    d = _Dispatcher(watch={"amy": ["AAA"]}, follows={"f1": ["amy", "bob"]})
+    await _run_with_history(monkeypatch, rows, [], d)
+    bob, amy = d.seen_by("bob"), d.seen_by("amy")
+    assert ("more" in bob["title"]) is (not cut)
+    assert bob["body"].startswith("Largest disclosed moves total " if cut else "New disclosed activity")
+    # The quiet-hours wake parses this one back: unchanged either way.
+    assert sm.whale_body_without_portfolio(amy["body"])
+
+
+@pytest.mark.asyncio
+async def test_a_sold_side_counts_the_bought_rows_of_its_filing_too(monkeypatch):
+    rows = [_filed(_13f("AAA", 1e6), count=2, grouped="2026-08-15T01:59:59+00:00"),
+            _filed({**_13f("BBB", 2e6), "action": "sold"}, count=2,
+                   grouped="2026-08-15T01:59:59+00:00")]
+    d = _Dispatcher(follows={"f1": ["bob"]})
+    await _run_with_history(monkeypatch, rows, [], d)
+    assert len(d.calls) == 2 and all("Largest" not in c["body"] for c in d.calls)
+
+
+@pytest.mark.asyncio
+async def test_a_congress_filing_is_never_called_its_largest_moves(monkeypatch):
+    d = _Dispatcher(follows={"w1": ["bob"]})
+    await _run_with_history(monkeypatch, [_filed(_ptr("AAA"), count=9)], [], d)
+    assert "Largest" not in d.seen_by("bob")["body"]
+
+
+def test_the_whale_read_embeds_what_the_late_row_guard_needs():
+    src = inspect.getsource(sm._run_whale_phase)
+    assert '"trade_group_id, whale_trade_groups(trade_count, created_at)"' in src
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disclosed, told", [("2026-07-29", True), ("2026-07-28", False)])
+async def test_a_disclosure_older_than_fourteen_days_is_history_not_news(monkeypatch, disclosed, told):
+    """The sweep can store a whole NEW group for an old filing, which the late-row guard,
+    judging a row against its own group, cannot see."""
+    d = _Dispatcher(follows={"w1": ["bob"]})
+    await _run_with_history(
+        monkeypatch, [_filed({**_ptr("CVX"), "disclosure_date": disclosed})], [], d)
+    assert bool(d.calls) is told

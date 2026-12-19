@@ -45,6 +45,11 @@ final class PriceAlertsViewModel: ObservableObject {
     /// ACTIVE only, matching the server's own quota.
     var atCap: Bool { store.activeCount(ticker: ticker, assetType: assetType) >= store.maxPerTicker }
 
+    var maxPerUser: Int { store.maxPerUser }
+
+    /// The account-wide cap, across every ticker. Same reason and same ACTIVE basis.
+    var atAccountCap: Bool { store.activeCount() >= store.maxPerUser }
+
     var parsedThreshold: Double? {
         // Accept a leading "$" or a trailing "%" — people type what the field means.
         //
@@ -74,7 +79,7 @@ final class PriceAlertsViewModel: ObservableObject {
         return value
     }
 
-    var canSave: Bool { parsedThreshold != nil && !isSaving && !atCap }
+    var canSave: Bool { parsedThreshold != nil && !isSaving && !atCap && !atAccountCap }
 
     // MARK: - Load
 

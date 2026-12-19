@@ -281,7 +281,7 @@ struct WhaleHoldingDTO: nonisolated Codable {
         WhaleHolding(
             id: id,
             ticker: ticker,
-            companyName: CompanyNameFormatter.clean(companyName),
+            companyName: WhaleCompanyName.display(companyName),
             logoURL: logoUrl,
             allocation: allocation,
             changePercent: changePercent,
@@ -332,6 +332,23 @@ struct WhaleTradeGroupDTO: nonisolated Codable {
     }
 }
 
+// MARK: - Company Name
+
+/// The server marks a disclosure that is not plain stock at the END of the company name
+/// ("NVIDIA Corporation Common Stock · Options"). `CompanyNameFormatter` drops everything from
+/// "Common Stock" onward, so the marker is set aside first and put back after.
+enum WhaleCompanyName {
+    static func display(_ raw: String) -> String {
+        guard let separator = raw.range(of: " · ", options: .backwards) else {
+            return CompanyNameFormatter.clean(raw)
+        }
+        let name = CompanyNameFormatter.clean(String(raw[..<separator.lowerBound]))
+        let marker = raw[separator.upperBound...].trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, !marker.isEmpty else { return CompanyNameFormatter.clean(raw) }
+        return name + " · " + marker
+    }
+}
+
 // MARK: - Whale Trade DTO
 
 struct WhaleTradeDTO: nonisolated Codable {
@@ -363,7 +380,7 @@ struct WhaleTradeDTO: nonisolated Codable {
         WhaleTrade(
             id: id,
             ticker: ticker,
-            companyName: CompanyNameFormatter.clean(companyName),
+            companyName: WhaleCompanyName.display(companyName),
             action: WhaleTradeAction(rawValue: action) ?? .bought,
             tradeType: WhaleTradeType(rawValue: tradeType) ?? .increased,
             amount: amount,

@@ -138,7 +138,8 @@ struct NotificationEventDTO: nonisolated Decodable, Identifiable, Hashable, Send
         case "insider_trade":     return "person.badge.key.fill"
         case "whale_13f":         return "building.columns.fill"
         case "congress_trade":    return "building.columns.fill"
-        case "price_alert":       return "bell.badge"
+        case "price_alert",
+             "price_alert_split": return "bell.badge"
         // The RESEARCH TAB'S OWN GLYPH, read from `HomeTab` rather than written here a
         // second time — that is what makes "the same icon as the navigator" true by
         // construction instead of by coincidence. A tester asked for this directly.
@@ -170,7 +171,7 @@ struct NotificationEventDTO: nonisolated Decodable, Identifiable, Hashable, Send
             return AppColors.alertOrange
         case "profile_match":
             return AppColors.alertPurple
-        case "price_alert":
+        case "price_alert", "price_alert_split":
             return AppColors.caution
         // A failure the user paid for. `caution` and not `loss`: the credits came back,
         // so this is something to look at, not a loss to mourn — and `loss` in a feed of
@@ -430,9 +431,23 @@ struct PriceAlertDTO: nonisolated Decodable, Identifiable, Hashable, Sendable {
                              exchange: nil, lastTradeDate: nil) != nil
     }
 
-    /// "Paused: delisted" for a paused rule, else nil.
+    static let noLivePriceCaption = "Paused: no live price"
+
+    /// No live quote exists for an index or a commodity (the server refuses new rules on them),
+    /// so a rule saved before that refusal can never fire. `^` catches rows an older build
+    /// stored as "stock".
+    var hasNoLivePrice: Bool {
+        Self.hasNoLivePrice(ticker: ticker, assetType: assetType)
+    }
+
+    static func hasNoLivePrice(ticker: String, assetType: String) -> Bool {
+        ["index", "commodity"].contains(assetType.lowercased()) || ticker.hasPrefix("^")
+    }
+
+    /// Why the server is not watching this rule, else nil.
     var pausedCaption: String? {
-        isPausedForDelisting ? Self.pausedDelistedCaption : nil
+        if isPausedForDelisting { return Self.pausedDelistedCaption }
+        return hasNoLivePrice ? Self.noLivePriceCaption : nil
     }
 
     /// The ticker's delisting through the ONE wire rule every surface uses, or nil.
@@ -447,7 +462,20 @@ struct PriceAlertDTO: nonisolated Decodable, Identifiable, Hashable, Sendable {
     var thresholdLabel: String {
         alertKind.isPercent
             ? String(format: "%g%%", threshold)
-            : String(format: "$%.2f", threshold)
+            : Self.priceLabel(threshold)
+    }
+
+    /// "$1,234.50" from $1 up; below it up to 6 significant digits, never fewer than two
+    /// decimals, never scientific. Two fixed decimals drew every SHIB rule as "$0.00".
+    /// Mirrors the backend's `format_alert_price`, so the row and the push name one number.
+    static func priceLabel(_ price: Double) -> String {
+        var places = 2
+        if price > 0 && price < 1 {
+            places = min(max(5 - Int(floor(log10(price))), 2), 18)
+        }
+        let style = FloatingPointFormatStyle<Double>(locale: Locale(identifier: "en_US"))
+            .precision(.fractionLength(2...places))
+        return "$" + price.formatted(style)
     }
 
     var summary: String { "\(alertKind.label) \(thresholdLabel)" }
@@ -460,6 +488,7 @@ struct PriceAlertDTO: nonisolated Decodable, Identifiable, Hashable, Sendable {
         // A paused rule's own caption says why it is quiet. "Re-arms when the price moves
         // back" would promise a move a delisted ticker cannot make.
         guard !isPausedForDelisting else { return nil }
+        guard !hasNoLivePrice else { return nil }
         guard armed else { return "Already triggered — re-arms when the price moves back" }
         return nil
     }

@@ -338,7 +338,7 @@ async def lifespan(app: FastAPI):
         # 56 whales Tier-2 cold for reasons unrelated to any deploy, and the first
         # visitor to each then paid a full rebuild.
         #
-        # Invalidation now runs through `WHALE_PROFILE_SCHEMA_FLOOR` in whale_service:
+        # Invalidation now runs through `WHALE_PROFILE_SHAPE` in whale_service:
         # a cached row older than the floor is treated as a miss. Bump the floor when
         # the profile shape changes; every other restart keeps the cache warm.
     else:
@@ -527,7 +527,7 @@ async def lifespan(app: FastAPI):
         _spawn(_run_whale_hydration_job(), "run_whale_hydration_job")
 
         # Warm whale_profile_cache after boot. The startup wipe is gone (invalidation
-        # now runs through WHALE_PROFILE_SCHEMA_FLOOR), but a restart still empties the
+        # now runs through WHALE_PROFILE_SHAPE), but a restart still empties the
         # in-process Tier-1 cache, and a schema-floor bump legitimately invalidates
         # Tier-2 for everyone at once. This makes either case invisible to users.
         _spawn(_run_whale_profile_pre_warmer(), "run_whale_profile_pre_warmer")
@@ -2480,13 +2480,27 @@ async def _run_whale_hydration_job():
                         # every payload was hash-stable" from "never ran" — they are
                         # indistinguishable from latency or from last_hydrated_at alone.
                         run.items = int(stats.get("processed", 0) or 0)
-                        run.success = True
+                        from scripts.hydrate_whales import sweep_outage
+                        outage = sweep_outage(stats)
+                        run.success = outage is None
+                        if outage:
+                            # The claim is released as a failure, so a later wake today
+                            # tries again (up to the cap) instead of waiting a whole day.
+                            run.error = outage
+                            logger.error(
+                                "Full whale hydration hit an outage (UTC %s, attempt %d of "
+                                "%d) — will retry: %s",
+                                now.date(), full_attempts[now.date()],
+                                _MAX_FULL_ATTEMPTS_PER_DAY, outage,
+                            )
                         logger.info(
                             "Full whale hydration completed (UTC %s) — "
-                            "processed=%d skipped=%d no_data=%d errors=%d",
+                            "processed=%d skipped=%d no_data=%d errors=%d "
+                            "upstream_failed=%d",
                             now.date(),
                             stats.get("processed", 0), stats.get("skipped", 0),
                             stats.get("no_data", 0), stats.get("errors", 0),
+                            stats.get("upstream_failed", 0),
                         )
             except Exception as e:
                 # The claim was already released as a FAILURE by the context manager, so

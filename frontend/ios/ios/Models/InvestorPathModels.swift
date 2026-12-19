@@ -128,6 +128,8 @@ enum JourneyLevel: Int, CaseIterable {
 
 // MARK: - Level Progress
 struct LevelProgress: Identifiable {
+    /// New on every rebuild, like `Lesson.id`: never a scroll target or a `ForEach` identity.
+    /// `level` and `Lesson.title` are the stable keys.
     let id = UUID()
     let level: JourneyLevel
     let lessons: [Lesson]
@@ -511,7 +513,7 @@ struct LessonStoryContent: Identifiable {
 
     /// Explicit init that makes `cards` NON-EMPTY BY CONSTRUCTION.
     ///
-    /// `LessonTopicCardView` reads `storyContent.cards[currentIndex]` with a raw subscript. That
+    /// `LessonTopicCardView` subscripts `storyContent.cards`, clamped to the LAST card. That
     /// is safe only while every producer happens to return at least one card — an invariant held
     /// by hand, in two other files (`JourneyContentStore.cards(forLessonTitled:)` returns `nil`
     /// rather than `[]`, and `InvestorPathViewModel.generateCardsForLesson` always emits a title

@@ -255,6 +255,9 @@ class FMPClient:
         # need to tell them apart snapshot this before a fetch and compare after; a move
         # means the empty result was a FAILURE. Never reset — callers diff it.
         self.request_failures: int = 0
+        # {"senate" | "house": oldest disclosure date in the last full feed read}
+        # (`_note_congress_floor`).
+        self.congress_feed_floor: Dict[str, str] = {}
         # In-flight merging (`_merged_request`). `_inflight` maps a request's identity to
         # its live flight; `_lead_tasks` holds the leader tasks so they are never collected
         # mid-request and so `close()` can stop them. `merged_requests` counts the calls
@@ -2849,6 +2852,17 @@ class FMPClient:
                     endpoint, page_no, max_pages, type(r).__name__,
                 )
 
+        # An empty 200 before a page with rows is a lost page, not the end of the feed. Read
+        # as complete, it made the sync delete every stored trade that page held.
+        last_full = max((i for i, r in enumerate(results) if isinstance(r, list) and r), default=-1)
+        for page_no, r in enumerate(results[:max(last_full, 0)]):
+            if isinstance(r, list) and not r:
+                failures.append(FMPException(f"{endpoint} page {page_no} was empty mid-feed"))
+                logger.warning(
+                    "%s page %d/%d was empty but page %d has rows — counted as a lost page",
+                    endpoint, page_no, max_pages, last_full,
+                )
+
         if not failures:
             return all_trades
 
@@ -3024,6 +3038,17 @@ class FMPClient:
         ]
 
 
+    def _note_congress_floor(self, chamber: str, rows: List[Dict[str, Any]]) -> None:
+        """Remember the oldest disclosure date in the chamber's whole feed
+        (``congress_feed_floor[chamber]``). The by-name reads filter that shared window, so
+        only this says which of a member's own filings may be partly aged out of it."""
+        dates = [
+            str(r.get("disclosureDate"))[:10]
+            for r in rows if isinstance(r, dict) and r.get("disclosureDate")
+        ]
+        if dates:
+            self.congress_feed_floor[chamber] = min(dates)
+
     async def get_senate_trades_by_name(
         self, name: str, limit: int = 7500
     ) -> List[Dict[str, Any]]:
@@ -3037,6 +3062,7 @@ class FMPClient:
             all_trades = await self._fetch_congress_pages(
                 "senate-latest", limit
             )
+            self._note_congress_floor("senate", all_trades)
             name_lower = name.lower()
             return [
                 t for t in all_trades
@@ -3065,6 +3091,7 @@ class FMPClient:
             all_trades = await self._fetch_congress_pages(
                 "house-latest", limit
             )
+            self._note_congress_floor("house", all_trades)
             name_lower = name.lower()
             return [
                 t for t in all_trades

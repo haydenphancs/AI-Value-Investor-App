@@ -1977,7 +1977,7 @@
         ]
       },
       {
-        "isHeading": true,
+        "isHeading": false,
         "sentences": [
           {
             "text": "The author famously formalized this with the concept of the \"Net-Net.\"",

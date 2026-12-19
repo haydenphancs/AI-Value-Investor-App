@@ -2335,6 +2335,14 @@ struct TrendingWhale: Identifiable {
         !activityStatus.isEmpty && !activityLabel.isEmpty
     }
 
+    /// Caution for a filer that stopped, muted for one that is only quiet or late. Both are
+    /// TEXT-role tokens, as the chip needs.
+    var activityNoticeColor: Color {
+        activityStatus == "dormant" || activityStatus == "inactive"
+            ? AppColors.caution
+            : AppColors.textMuted
+    }
+
     /// The ROSTER CHIP's text: one short word derived from the status, never the server's
     /// sentence.
     ///
@@ -2430,6 +2438,12 @@ struct TrendingWhale: Identifiable {
     }
 }
 
+/// What the Whales tab draws in the Recent Trades slot when there is no timeline.
+enum RecentTradesPlaceholder: Equatable {
+    case failed(message: String)
+    case noneDisclosed
+}
+
 // MARK: - Whale Trade Group Activity (for Recent Trades timeline)
 struct WhaleTradeGroupActivity: Identifiable {
     let id: String          // trade group id — matches GET /whales/{whale}/trade-groups/{id}
@@ -2479,7 +2493,12 @@ struct WhaleTradeGroupActivity: Identifiable {
         // the STOCK Act lag is 30-45 days. Saying "Today" over a filing about a trade
         // from six weeks ago states something false, so politicians get an explicit,
         // absolute "Disclosed …" label instead of any relative wording.
+        //
+        // Fixed calendar and locale: under a Buddhist or Japanese calendar "yyyy" prints
+        // another year, and the quarter label above is Gregorian on every phone.
         let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
         if category == .politicians {
             formatter.dateFormat = "MMM d, yyyy"
             return "Disclosed \(formatter.string(from: date))"
@@ -2497,6 +2516,13 @@ struct WhaleTradeGroupActivity: Identifiable {
     /// produced "++$4.34B" for buys and "- -$2.1M" for sells.
     var formattedAmount: String {
         totalAmount
+    }
+
+    /// Buys and sells that cancel out. The backend still has to send an action ("BOUGHT") and
+    /// an unsigned "$0"; a green BOUGHT over it claims a direction the filing does not have.
+    /// One trade is never balanced: a zero there is an amount that was not disclosed.
+    var isBalanced: Bool {
+        tradeCount > 1 && totalAmount.trimmingCharacters(in: .whitespaces) == "$0"
     }
 
     var formattedTradeCount: String {

@@ -36,6 +36,7 @@ import scripts.hydrate_whales as hw
 from app.services import whale_service as wsvc
 from app.services._whale_common import (
     SECTOR_OTHER,
+    SECTOR_STAMP_VERSION,
     SECTOR_UNRESOLVED_MAX_PCT,
     THIRTEEN_F_DIFF_VERSION,
     carried_sector_map,
@@ -262,16 +263,6 @@ def test_both_writers_draw_the_same_donut(monkeypatch):
     assert live["sector_data"] == persisted["snapshot"]["sector_data"]
 
 
-def test_burrys_risk_label_loses_the_growth_tilt_his_puts_gave_it():
-    h = hw.WhaleHydrator.__new__(hw.WhaleHydrator)
-    holdings = [{"ticker": "MOH"}, {"ticker": "LULU"}, {"ticker": "SLM"}]
-    new = [{"name": n, "allocation": a} for n, a in BURRY_DONUT]
-    old = [{"name": "Technology", "allocation": 79.5}, {"name": "Healthcare", "allocation": 12.8},
-           {"name": "Other", "allocation": 7.7}]
-    assert h._compute_risk_profile(holdings, old, None, {}) == "aggressive"   # +10 tilt
-    assert h._compute_risk_profile(holdings, new, None, {}) == "moderate"
-
-
 def test_the_derivation_version_was_bumped():
     # v5 re-derives every fund's stored quarter once, in the next sweep.
     assert THIRTEEN_F_DIFF_VERSION >= 5
@@ -353,12 +344,26 @@ def test_an_all_other_book_reads_various_sectors_in_the_shared_texts():
 def test_carry_and_stamp_round_trip():
     holdings = [{"ticker": "A"}, {"ticker": "B"}, {"ticker": "C"}]
     stamp_holding_sectors(holdings, {"A": "Energy", "B": None})
-    assert holdings == [{"ticker": "A", "sector": "Energy"}, {"ticker": "B"}, {"ticker": "C"}]
+    assert holdings == [
+        {"ticker": "A", "sector": "Energy", "sector_v": SECTOR_STAMP_VERSION},
+        {"ticker": "B"}, {"ticker": "C"},
+    ]
     assert carried_sector_map(holdings) == {"A": "Energy"}
     assert carried_sector_map([{"ticker": "X", "sector": "Renamed"}, "junk", None]) == {
         "X": SECTOR_OTHER,
     }
     assert carried_sector_map(None) == {} and carried_sector_map("x") == {}
+
+
+def test_an_unversioned_financial_services_stamp_is_looked_up_again():
+    """It may be SPY: FMP's sector for a fund, stamped from a profile row that did not say it
+    is one. Every other old stamp is right whichever row it came from."""
+    old = [{"ticker": "SPY", "sector": "Financial Services"}, {"ticker": "XOM", "sector": "Energy"}]
+    assert carried_sector_map(old) == {"XOM": "Energy"}
+    stamp_holding_sectors(old, {"SPY": SECTOR_OTHER, "XOM": "Energy"})
+    assert carried_sector_map(old) == {"SPY": SECTOR_OTHER, "XOM": "Energy"}
+    bank = [{"ticker": "JPM", "sector": "Financial Services", "sector_v": SECTOR_STAMP_VERSION}]
+    assert carried_sector_map(bank) == {"JPM": "Financial Services"}
 
 
 # ── 3. Degraded: a missing donut, never a wrong one ────────────────────────────────────
@@ -420,7 +425,8 @@ def _stored(holdings=None, group_date=None):
 def test_carried_sectors_cost_no_profile_calls(monkeypatch):
     carried = [{"ticker": "MOH", "sector": "Healthcare"},
                {"ticker": "LULU", "sector": "Consumer Cyclical"},
-               {"ticker": "SLM", "sector": "Financial Services"}]
+               {"ticker": "SLM", "sector": "Financial Services",
+                "sector_v": SECTOR_STAMP_VERSION}]
     h, persisted = _hydrate(monkeypatch, _FMP(profiles={}), stored=_stored(carried))
     assert h.fmp.profile_calls == []
     assert _donut(persisted["snapshot"]["sector_data"]) == BURRY_DONUT
@@ -439,8 +445,10 @@ def test_this_runs_profiles_and_the_profile_table_are_read_before_fmp(monkeypatc
     def _seeded(self, tables=None, **k):
         tables = dict(tables or {})
         tables["company_profile_cache"] = [
-            {"ticker": "SLM", "profile_json": {"symbol": "SLM", "sector": "Financial Services"}},
-            {"ticker": "LULU", "profile_json": {"symbol": "LULU", "sector": "N/A"}},
+            {"ticker": "SLM", "profile_json": {"symbol": "SLM", "sector": "Financial Services",
+                                               "isEtf": False, "isFund": False}},
+            {"ticker": "LULU", "profile_json": {"symbol": "LULU", "sector": "N/A",
+                                                "isEtf": False}},
         ]
         original(self, tables, **k)
 
@@ -532,3 +540,35 @@ def test_the_hydrator_script_scrubs_its_console_logs():
     body = ast.unparse(main)
     assert "SecretRedactingFilter()" in body and "addFilter" in body
     assert "getLogger('httpx').setLevel(logging.WARNING)" in body
+
+
+# ── 2026-12-19: one security under two symbols, through both writers ───────────────────
+
+
+@pytest.mark.parametrize("writer", ["night", "live"])
+def test_a_lost_symbol_keeps_its_holding_and_is_no_trade(monkeypatch, writer):
+    """Bank of New York lost its FMP symbol in 2026-Q3: 11 holders read as having sold it, and
+    it left their portfolio total. The hash stays on the rows as FMP served them."""
+    prev = [_r("LOST", "LOST CORP", "123456AB9", 1_000, 100_000),
+            _r("MOH", "MOLINA HEALTHCARE", "60855R100", 100, 50_000)]
+    curr = [_r(None, "LOST CORP", "123456AB9", 1_000, 120_000),
+            _r("MOH", "MOLINA HEALTHCARE", "60855R100", 200, 100_000)]
+    fmp = _FMP(extracts={Q3_25: curr, Q2_25: prev}, profiles={})
+    if writer == "night":
+        snap = _hydrate(monkeypatch, fmp)[1]["snapshot"]
+    else:
+        snap = _live(monkeypatch, fmp)
+    assert snap["total_value"] == 220_000
+    assert {h["ticker"]: h["company_name"] for h in snap["holdings_data"]} == {
+        "LOST": "LOST CORP", "MOH": "MOLINA HEALTHCARE"}
+    group = snap["trade_group"]
+    assert [(t["ticker"], t["trade_type"]) for t in group["trades"]] == [("MOH", "Increased")]
+    assert group["trades"][0]["company_name"] == "MOLINA HEALTHCARE"
+    assert "flows" not in group, "thousands of entries that only the behaviour text needs"
+    assert group["adds"] == [{"ticker": "MOH", "amount": 50_000, "type": "Increased"}]
+    change = {h["ticker"]: h["change_percent"] for h in snap["holdings_data"]}
+    assert change["LOST"] == round(120 / 220 * 100 - 100 / 150 * 100, 2)
+    from app.services._whale_common import thirteen_f_raw_hash
+    selection = select_13f_comparison(_dates(*SCION_LISTED))
+    assert snap["raw_hash"] in (None, thirteen_f_raw_hash(
+        curr, basis=selection.basis, previous_raw=prev))

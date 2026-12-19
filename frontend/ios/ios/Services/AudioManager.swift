@@ -44,6 +44,29 @@ final class AudioManager: ObservableObject {
     // Playback completion publisher - fires when current episode finishes naturally
     let playbackDidComplete = PassthroughSubject<AudioEpisode, Never>()
 
+    // MARK: - Journey lesson hand-off (Lock Screen / headphone controls)
+
+    /// A play / pause press on the Lock Screen, in Control Center or on the headphones.
+    enum RemoteTransport { case play, pause, toggle }
+
+    /// Presses that arrive while an Investor Journey lesson is on screen. The LESSON VIEW handles
+    /// them: its pause is sticky view state and an auto-advance may be armed, so neither engine can
+    /// answer on its own. This class owns the only `MPRemoteCommandCenter` targets in the app, so
+    /// without the hand-off a press meant for the lesson resumed a paused book over it.
+    let lessonTransport = PassthroughSubject<RemoteTransport, Never>()
+
+    /// A Play was refused because the episode has no narration URL. The open article reloads itself,
+    /// so the next tap works.
+    let narrationWasMissing = PassthroughSubject<AudioEpisode, Never>()
+
+    /// The lesson on screen, if any. While it is set the system controls belong to it.
+    private struct LessonNowPlaying: Equatable {
+        let id: UUID
+        var title: String
+        var isPlaying: Bool
+    }
+    private var lessonNowPlaying: LessonNowPlaying?
+
     // UI State
     @Published var isMiniPlayerExpanded: Bool = false
     @Published var showFullScreenPlayer: Bool = false
@@ -68,9 +91,34 @@ final class AudioManager: ObservableObject {
     // idempotent. `isCompactMode` is true while ANY reason is active.
     private var compactReasons: Set<String> = []
 
+    /// The screens now showing whose only player control is too small for text (the square beside an
+    /// Ask Cay AI bar, the chat pill), by their `GlobalAudioOverlay` token. NOT the same as compact
+    /// mode: the book and article screens have the square and hold no compact reason, because no
+    /// root player can land on them. Read by `surfacePlaybackFailure`.
+    private var smallControlScreens: Set<String> = []
+
     // MARK: - Computed Properties
     var isPlaying: Bool {
         playbackState == .playing
+    }
+
+    /// True while a started clip is fetching or has stalled. `isPlaying` stays false on purpose
+    /// then (the system scrubber must not run ahead of a frozen playhead).
+    var isBuffering: Bool {
+        playbackState == .loading
+    }
+
+    /// What a play/pause button should DRAW: the pause glyph whenever a tap would pause.
+    /// `togglePlayPause()` pauses a buffering clip, so a button keyed on `isPlaying` alone showed
+    /// "play" there and the tap did the opposite of its picture.
+    var showsPauseControl: Bool {
+        isPlaying || isBuffering
+    }
+
+    /// What VoiceOver says on a play/pause button, matching `showsPauseControl` and the retry glyph.
+    var transportLabel: String {
+        if playbackErrorMessage != nil { return "Playback failed. Try again" }
+        return showsPauseControl ? "Pause narration" : "Play narration"
     }
 
     /// True while WE hold the shared `.playback` session — including states where `isPlaying`
@@ -145,13 +193,30 @@ final class AudioManager: ObservableObject {
     private var failedToEndObserver: NSObjectProtocol?
     /// One-shot budget for the signed-URL refresh retry in `handlePlaybackFailure`.
     ///
-    /// ⚠️ Reset in exactly TWO places, and NEVER in `preparePlayer`: the retry itself calls
-    /// `play(_:startAt:)`, which calls `preparePlayer`, so clearing it there would let a
-    /// genuinely dead URL retry forever.
+    /// ⚠️ NEVER reset it in `preparePlayer` or `begin`: the automatic retry goes through both, so
+    /// clearing it there would let a genuinely dead URL retry forever. It is reset only
     ///   • on `.readyToPlay` — something actually played, so a later expiry earns a fresh try
     ///   • when a DIFFERENT episode starts — a new book gets its own budget. The retry keeps
     ///     the same `episode.id`, so this check deliberately does not fire for it.
+    ///   • in `resume()` from `.error` — a person asked again. Without it, one refresh that failed
+    ///     offline left the retry button replaying the same expired URL for good.
+    ///   • when the refresh finished after the listener had already paused — nothing was replayed.
     private var didRetryAfterURLRefresh = false
+    /// The episode a signed-URL refresh is in flight for, while there is no player to resume.
+    private var refreshingEpisodeID: String?
+
+    /// Bumped by everything a person (or the system on their behalf) does to playback: load, play,
+    /// resume, pause, stop, and a Journey lesson taking over. Async work that may START or fail
+    /// audio later captures it and bails if it moved. Without it, the signed-URL retry brought back
+    /// a book its listener had closed, restarted one they had paused, or replaced (or failed) the
+    /// episode they had switched to. Same idea as `AIVoiceManager.playbackGeneration`.
+    private(set) var playbackGeneration: UInt64 = 0
+
+    /// The end of the current item was reached by a long drag, not by listening. Such an end still
+    /// advances the queue, but must not mark the article or the book's last core complete.
+    private(set) var endReachedBySeek = false
+    private static let endSeekWindow: TimeInterval = 1
+    private static let endSeekMinimumJump: TimeInterval = 30
     // A mid-stream STALL (Airplane Mode, dead Wi-Fi) never fails the item — AVPlayer just stops
     // advancing while the requested rate stands. Observed so the UI/Lock Screen don't keep claiming
     // playback against a frozen playhead.
@@ -302,8 +367,12 @@ final class AudioManager: ObservableObject {
         switch type {
         case .began:
             // Remember whether we were actually playing, THEN reflect the system pause.
-            wasPlayingBeforeInterruption = (playbackState == .playing)
-            if playbackState == .playing { pause() }
+            // `.loading` counts: a clip that is buffering is a clip the listener asked for, and
+            // ignoring it left the player stuck in `.loading` after the call.
+            // `pauseEngine()`, not `pause()`: the user-facing one clears the latch just set.
+            let wasActive = isPlaying || isBuffering
+            wasPlayingBeforeInterruption = wasActive
+            if wasActive { pauseEngine() }
         case .ended:
             // Resume only if the system permits AND we were playing when it began — `.shouldResume`
             // alone means "you MAY resume", not "you were playing" (a user-paused or finished
@@ -321,7 +390,8 @@ final class AudioManager: ObservableObject {
 
     private func handleRouteChange(reason: AVAudioSession.RouteChangeReason) {
         // Headphones / Bluetooth disconnected → pause, like Music / Podcasts / Spotify.
-        if reason == .oldDeviceUnavailable, playbackState == .playing {
+        // Buffering too, or the clip starts out of the speaker once the buffer fills.
+        if reason == .oldDeviceUnavailable, isPlaying || isBuffering {
             pause()
         }
     }
@@ -382,36 +452,76 @@ final class AudioManager: ObservableObject {
         let center = MPRemoteCommandCenter.shared()
 
         center.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.resume() }
+            Task { @MainActor [weak self] in self?.handleRemoteTransport(.play) }
             return .success
         }
         center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.pause() }
+            Task { @MainActor [weak self] in self?.handleRemoteTransport(.pause) }
             return .success
         }
         center.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.togglePlayPause() }
+            Task { @MainActor [weak self] in self?.handleRemoteTransport(.toggle) }
             return .success
         }
         center.skipForwardCommand.preferredIntervals = [15]
         center.skipForwardCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.skipForward() }
+            Task { @MainActor [weak self] in self?.handleRemoteSeek { $0.skipForward() } }
             return .success
         }
         center.skipBackwardCommand.preferredIntervals = [15]
         center.skipBackwardCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.skipBackward() }
+            Task { @MainActor [weak self] in self?.handleRemoteSeek { $0.skipBackward() } }
             return .success
         }
         center.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let positionEvent = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             let time = positionEvent.positionTime
-            Task { @MainActor [weak self] in self?.seek(to: time) }
+            Task { @MainActor [weak self] in self?.handleRemoteSeek { $0.seek(to: time) } }
             return .success
         }
         // We expose 15s skip, not track-to-track.
         center.nextTrackCommand.isEnabled = false
         center.previousTrackCommand.isEnabled = false
+    }
+
+    /// Whether the system controls belong to the lesson on screen. Not while this engine is the one
+    /// making sound (it took the session back, so the press is about what is audible).
+    private var lessonOwnsRemote: Bool {
+        lessonNowPlaying != nil && !isPlaying && !isBuffering
+    }
+
+    private func handleRemoteTransport(_ command: RemoteTransport) {
+        if lessonOwnsRemote {
+            lessonTransport.send(command)
+            return
+        }
+        switch command {
+        case .play: resume()
+        case .pause: pause()
+        case .toggle: togglePlayPause()
+        }
+    }
+
+    /// Skip and scrub have no meaning inside a lesson, and must not move a paused book behind it.
+    private func handleRemoteSeek(_ action: (AudioManager) -> Void) {
+        guard !lessonOwnsRemote, currentEpisode != nil else { return }
+        action(self)
+    }
+
+    /// A Journey lesson came on screen, or its narration started / stopped.
+    func lessonNarrationChanged(id: UUID, title: String, isPlaying: Bool) {
+        let next = LessonNowPlaying(id: id, title: title, isPlaying: isPlaying)
+        guard next != lessonNowPlaying else { return }
+        lessonNowPlaying = next
+        updateNowPlayingInfo()
+    }
+
+    /// The lesson left the screen: hand the system controls back to the book or article, if any.
+    /// Keyed by id so a late call from an old lesson cannot end a newer one.
+    func lessonNarrationEnded(id: UUID) {
+        guard lessonNowPlaying?.id == id else { return }
+        lessonNowPlaying = nil
+        updateNowPlayingInfo()
     }
 
     /// True while the current episode is in the failed (.error) state.
@@ -423,6 +533,17 @@ final class AudioManager: ObservableObject {
     /// Publish the current episode + playback state to the system so it renders in the Dynamic
     /// Island / Lock Screen / Control Center. Call on every state change (load/play/pause/seek/speed).
     private func updateNowPlayingInfo() {
+        // A lesson on screen owns the Lock Screen card: the paused book's title there, over the
+        // lesson's voice, is what made a press look like it would control the lesson.
+        if lessonOwnsRemote, let lesson = lessonNowPlaying {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+                MPMediaItemPropertyTitle: lesson.title.isEmpty ? "Investor Journey" : lesson.title,
+                MPMediaItemPropertyArtist: "Cay AI by Caydex",
+                MPNowPlayingInfoPropertyPlaybackRate: lesson.isPlaying ? 1.0 : 0.0,
+                MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+            ]
+            return
+        }
         // Clear on failure too (not only when there's no episode): handlePlaybackFailure leaves
         // currentEpisode set, and the deferred $playbackState sink would otherwise republish the dead
         // episode, leaving a stale/frozen entry in the Dynamic Island / Lock Screen.
@@ -508,11 +629,14 @@ final class AudioManager: ObservableObject {
     // MARK: - Playback Controls
 
     /// Load a new episode without starting playback (starts paused)
-    func load(_ episode: AudioEpisode) {
+    /// - Parameter isAutomaticRetry: see `begin`.
+    func load(_ episode: AudioEpisode, isAutomaticRetry: Bool = false) {
         // Even PREPARING is gated: `preparePlayer` starts buffering, which spends Storage
-        // egress for a listener who is not entitled to hear it.
-        guard !LearnAudioEntitlement.shared.refuseIfLocked(episode) else { return }
+        // egress for a listener who is not entitled to hear it. Silently: nobody tapped anything,
+        // so neither the plan sheet nor a sign-in prompt belongs here.
+        guard !LearnAudioEntitlement.shared.isLocked(episode) else { return }
         guard !isMissingNarration(episode) else { return }
+        if !isAutomaticRetry { playbackGeneration &+= 1 }
         // Add current episode to history if exists
         if let current = currentEpisode {
             addToHistory(current)
@@ -525,6 +649,8 @@ final class AudioManager: ObservableObject {
         if episode.id != currentEpisode?.id { didRetryAfterURLRefresh = false }
         currentEpisode = episode
         duration = episode.duration
+        endReachedBySeek = false
+        seekEpoch &+= 1   // before the playhead moves: see `begin`
         currentTime = 0
         playbackState = .paused
         // PREPARED, not started — keep the player UI off screen until the user actually plays.
@@ -536,62 +662,38 @@ final class AudioManager: ObservableObject {
         }
     }
 
-    /// Play a new episode
+    /// Play a new episode from its beginning.
     func play(_ episode: AudioEpisode) {
-        // BEFORE anything else. A locked episode must never reach the body below: with no
-        // `audioUrl` it takes the simulated-playback branch, which mounts the mini player,
-        // advances a fake progress bar and fires `playbackDidComplete` — silently marking
-        // the article or core COMPLETE for someone who heard nothing.
-        guard !LearnAudioEntitlement.shared.refuseIfLocked(episode) else { return }
-        guard !isMissingNarration(episode) else {
-            print("🔇 AudioManager: refusing \(episode.category.rawValue) episode with no narration URL — not simulating playback (it would auto-complete in silence)")
-            return
-        }
-        // Kind only — episode titles are high-cardinality authored content.
-        Analytics.shared.track(.audioPlayed, ["kind": .string(episode.category.rawValue)])
-        // Add current episode to history if exists
-        if let current = currentEpisode {
-            addToHistory(current)
-        }
-
-        teardownPlayer()
-        stopPlaybackTimer()
-        // A DIFFERENT episode gets a fresh signed-URL retry budget. The refresh retry in
-        // `handlePlaybackFailure` replays the SAME episode.id, so it deliberately misses this.
-        if episode.id != currentEpisode?.id { didRetryAfterURLRefresh = false }
-        currentEpisode = episode
-        duration = episode.duration
-        currentTime = 0
-        playbackState = .loading
-        hasStartedPlayback = true
-
-        if let urlString = episode.audioUrl, let url = URL(string: urlString) {
-            // Real playback via AVPlayer (the periodic time observer drives currentTime/duration).
-            activateAudioSession()
-            preparePlayer(url: url)
-            player?.playImmediately(atRate: Float(playbackSpeed.rawValue))
-            playbackState = .playing
-        } else {
-            // No narration URL: keep the legacy simulated progress so non-audio episodes
-            // (e.g. Books / Daily Brief) behave exactly as before. Guard on (still loading, same
-            // episode) so a pause/stop/switch during the 0.5s window cancels this stale start.
-            let episodeID = episode.id
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                guard let self, self.player == nil,
-                      self.playbackState == .loading, self.currentEpisode?.id == episodeID else { return }
-                self.playbackState = .playing
-                self.startPlaybackTimer()
-                self.resumeSleepTimerIfNeeded()
-            }
-        }
-        resumeSleepTimerIfNeeded()
+        play(episode, startAt: 0)
     }
 
     /// Play an episode starting at a time offset. Used for one-file book narration that jumps to a
     /// core's start. Seeks BEFORE playing so the listener doesn't hear a moment of audio from 0:00.
     func play(_ episode: AudioEpisode, startAt: TimeInterval) {
+        // BEFORE anything else. A locked episode must never reach `begin`: with no
+        // `audioUrl` it takes the simulated-playback branch, which mounts the mini player,
+        // advances a fake progress bar and fires `playbackDidComplete` — silently marking
+        // the article or core COMPLETE for someone who heard nothing.
         guard !LearnAudioEntitlement.shared.refuseIfLocked(episode) else { return }
-        guard !isMissingNarration(episode) else { return }
+        guard !isMissingNarration(episode) else {
+            reportMissingNarration(episode)
+            return
+        }
+        // Kind only — episode titles are high-cardinality authored content. Here and not in
+        // `begin`, so the automatic URL retry is not counted as a second play.
+        Analytics.shared.track(.audioPlayed, ["kind": .string(episode.category.rawValue)])
+        begin(episode, startAt: startAt)
+    }
+
+    /// The shared start, for a person's tap and for the automatic retry after a URL refresh.
+    /// Callers have already passed the entitlement and missing-narration checks.
+    ///
+    /// - Parameter isAutomaticRetry: true when the engine restarts a clip on a fresh URL. Nobody chose
+    ///   that, so `playbackGeneration` stays put: counting it made a Listen tap on ANOTHER book, still
+    ///   waiting for its own URL, believe the listener had moved on, and that tap did nothing.
+    private func begin(_ episode: AudioEpisode, startAt: TimeInterval, isAutomaticRetry: Bool = false) {
+        if !isAutomaticRetry { playbackGeneration &+= 1 }
+        wasPlayingBeforeInterruption = false
         // (Journey narration is silenced in `activateAudioSession()`, which every path that
         // takes the shared session goes through — see the note there.)
         if let current = currentEpisode {
@@ -603,21 +705,28 @@ final class AudioManager: ObservableObject {
         // A DIFFERENT episode gets a fresh signed-URL retry budget. The refresh retry in
         // `handlePlaybackFailure` replays the SAME episode.id, so it deliberately misses this.
         if episode.id != currentEpisode?.id { didRetryAfterURLRefresh = false }
+        let start = startAt.isFinite ? max(0, startAt) : 0
         currentEpisode = episode
         duration = episode.duration
-        currentTime = max(0, startAt)
+        if !isAutomaticRetry { endReachedBySeek = false }   // a drag to the end is still a drag
+        // BEFORE `currentTime`: its observers run as it changes and read `seekEpoch` to tell a jump
+        // from listening. Bumped after, a jump into core 5 looked like cores 1-4 had been heard.
+        seekEpoch &+= 1
+        currentTime = start
         playbackState = .loading
         hasStartedPlayback = true
 
         if let urlString = episode.audioUrl, let url = URL(string: urlString) {
+            // Real playback via AVPlayer (the periodic time observer drives currentTime/duration).
             activateAudioSession()
             preparePlayer(url: url)
-            seekPreparedPlayer(to: startAt)
+            seekPreparedPlayer(to: start)
             player?.playImmediately(atRate: Float(playbackSpeed.rawValue))
             playbackState = .playing
         } else {
-            // No narration URL: simulated progress, advancing from the requested offset. Guard on
-            // (still loading, same episode) so a pause/stop/switch during the 0.5s window cancels it.
+            // No narration URL: keep the legacy simulated progress so non-audio episodes
+            // (e.g. Daily Brief) behave exactly as before. Guard on (still loading, same
+            // episode) so a pause/stop/switch during the 0.5s window cancels this stale start.
             let episodeID = episode.id
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                 guard let self, self.player == nil,
@@ -636,9 +745,29 @@ final class AudioManager: ObservableObject {
         // Covers the Lock Screen and Control Center remote commands, which reach the engine
         // without passing any in-app button.
         guard !LearnAudioEntitlement.shared.refuseIfLocked(episode) else { return }
-        guard !isMissingNarration(episode) else { return }
+        guard !isMissingNarration(episode) else {
+            reportMissingNarration(episode)
+            return
+        }
+        playbackGeneration &+= 1
+        // A person asked again after a failure: they get one fresh URL refresh (see the flag).
+        if isPlaybackErrored { didRetryAfterURLRefresh = false }
+        // The first Play of an episode that was only prepared is where its listening starts.
+        if !hasStartedPlayback {
+            Analytics.shared.track(.audioPlayed, ["kind": .string(episode.category.rawValue)])
+        }
         // Play tapped after the episode finished (e.g. from the Lock Screen) → restart from the top.
-        if duration > 0, currentTime >= duration - 0.5 { currentTime = 0 }
+        // A live player is still parked at the end (pause, scrub to the end, play), so move IT too:
+        // resetting only the published time showed 0:00 over an item with nothing left to play.
+        if duration > 0, currentTime >= duration - 0.5 { seek(to: 0) }
+        // A fresh URL is already on its way for this episode (`handlePlaybackFailure`). Say so and let
+        // that request start the audio: rebuilding on the old URL here only fails a second time, with
+        // the one retry already spent.
+        if player == nil, refreshingEpisodeID == episode.id {
+            playbackState = .loading
+            hasStartedPlayback = true
+            return
+        }
         playbackState = .playing
         // This is the path a PREPARED episode takes on its first play (togglePlayPause → .paused →
         // resume), so it is what reveals the player for a `load(_:)`-ed episode.
@@ -660,8 +789,21 @@ final class AudioManager: ObservableObject {
         resumeSleepTimerIfNeeded()
     }
 
-    /// Pause playback
+    /// Pause playback — the USER's pause (or a lost headphone route, which is treated like one).
+    ///
+    /// Also drops the interruption latch: a listener who pauses during a phone call must not have
+    /// the book start on its own when the call ends.
     func pause() {
+        wasPlayingBeforeInterruption = false
+        pauseEngine()
+    }
+
+    /// The pause itself, shared with a system interruption, which must KEEP its latch so `.ended`
+    /// can resume what was actually playing.
+    private func pauseEngine() {
+        playbackGeneration &+= 1   // any retry still in flight is now stale
+        // Nothing loaded: a Lock Screen pause must not turn `.idle` into a paused nothing.
+        guard currentEpisode != nil else { return }
         playbackState = .paused
         player?.pause()
         stopPlaybackTimer()
@@ -670,14 +812,6 @@ final class AudioManager: ObservableObject {
         stopSleepTimer()
     }
 
-    /// Yield the shared audio session to the OTHER engine (AIVoiceManager, which
-    /// drives Investor Journey narration).
-    ///
-    /// The two managers own separate AVPlayers on the same non-mixable
-    /// `.playback` session and had no knowledge of each other, so starting a
-    /// Journey lesson mid-book left both voices audible at once. Only pauses
-    /// when something is actually playing, so this is safe to call
-    /// unconditionally on every Journey playback entry point.
     /// `true` when this episode claims to be narrated but carries no URL — refuse rather
     /// than simulate.
     ///
@@ -693,6 +827,24 @@ final class AudioManager: ObservableObject {
         return false
     }
 
+    /// Say so when a tap found no narration. Never from `load(_:)`, which nobody tapped.
+    private func reportMissingNarration(_ episode: AudioEpisode) {
+        narrationWasMissing.send(episode)
+        print("🔇 AudioManager: refusing \(episode.category.rawValue) episode \(episode.id) with no narration URL — not simulating playback (it would auto-complete in silence)")
+        AppActions.shared.reportMutationFailure(
+            AppError.unknown(message: "This narration isn't available right now."),
+            action: "play this narration"
+        )
+    }
+
+    /// Whether a Play tapped when `playbackGeneration` read `generation` is out of date by the time
+    /// its narration URL arrives: something else was started, or the player was closed, meanwhile.
+    /// This book merely being prepared silently (a reader's warm start) is not "something else".
+    func hasMovedOn(since generation: UInt64, from episode: AudioEpisode) -> Bool {
+        guard playbackGeneration != generation else { return false }
+        return currentEpisode?.id != episode.id || hasActiveEpisode
+    }
+
     /// Tear down Learn narration that this account is no longer entitled to hear.
     ///
     /// Called from `LearnAudioEntitlement.update` on a downgrade or sign-out. Deliberately a
@@ -703,7 +855,19 @@ final class AudioManager: ObservableObject {
         stop()
     }
 
+    /// Yield the shared audio session to the OTHER engine (AIVoiceManager, which
+    /// drives Investor Journey narration).
+    ///
+    /// The two managers own separate AVPlayers on the same non-mixable
+    /// `.playback` session and had no knowledge of each other, so starting a
+    /// Journey lesson mid-book left both voices audible at once. Only pauses
+    /// when something is actually playing, so this is safe to call
+    /// unconditionally on every Journey playback entry point.
     func pauseForExternalAudio() {
+        // Both BEFORE the guard. The lesson is now what the listener chose, so a book paused by a
+        // phone call must not resume over it, and a slow Listen tap or URL retry must not land.
+        wasPlayingBeforeInterruption = false
+        playbackGeneration &+= 1
         // `.loading` is ALSO the buffering/stall state, not just "pre-play" — a freshly
         // started remote clip sits in `.loading` for as long as the network takes, with the
         // AVPlayer already holding the session and a requested rate of 1.0. Guarding on
@@ -748,6 +912,9 @@ final class AudioManager: ObservableObject {
 
     /// Stop playback and clear current episode
     func stop() {
+        playbackGeneration &+= 1
+        wasPlayingBeforeInterruption = false
+        endReachedBySeek = false
         stopPlaybackTimer()
         teardownPlayer()
         // Clear the SELECTION, not just the Timer: invalidating alone left `sleepTimer` on e.g.
@@ -781,8 +948,14 @@ final class AudioManager: ObservableObject {
 
     /// Seek to specific time
     func seek(to time: TimeInterval) {
+        guard time.isFinite, duration.isFinite else { return }
         let clamped = max(0, min(time, duration))
         seekEpoch &+= 1   // this playhead move was NOT listened through — see `seekEpoch`
+        // A short skip inside the last seconds is still listening to the end; a long drag is not.
+        // Dragging on within the end window keeps the verdict of the drag that got there.
+        let landsAtEnd = duration > 0 && clamped >= duration - Self.endSeekWindow
+        endReachedBySeek = landsAtEnd
+            && (endReachedBySeek || clamped - currentTime > Self.endSeekMinimumJump)
         currentTime = clamped
         if let player {
             // Suppress stale post-seek ticks until the player actually reaches the target.
@@ -883,8 +1056,10 @@ final class AudioManager: ObservableObject {
 
     private func updatePlaybackSpeed(_ speed: PlaybackSpeed) {
         if let player {
-            // A non-zero rate also resumes playback, so only apply it while playing.
-            if playbackState == .playing {
+            // A non-zero rate also resumes playback, so never apply it while paused. While
+            // BUFFERING it must be applied: playback is already requested, and skipping it left the
+            // audio at the old speed under a label (and a Lock Screen rate) showing the new one.
+            if playbackState == .playing || playbackState == .loading {
                 player.rate = Float(speed.rawValue)
             }
         } else if playbackState == .playing {
@@ -945,6 +1120,10 @@ final class AudioManager: ObservableObject {
                     // each tick so the fire point tracks the playhead at any speed.
                     guard self.duration > 0 else { return }  // duration not settled yet — don't fire at 0
                     self.sleepTimerRemaining = self.remainingTime
+                    // Display only. `handlePlaybackComplete` does the stopping: pausing here at a
+                    // zero taken from a rounded-down duration cut the last moment of the clip, so
+                    // its end never fired and a finished article stayed incomplete.
+                    return
                 } else if self.sleepTimerRemaining > 0 {
                     self.sleepTimerRemaining -= 1
                 }
@@ -1024,8 +1203,13 @@ final class AudioManager: ObservableObject {
         // Advance the queue / settle state when the clip finishes naturally.
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.handlePlaybackComplete() }
+        ) { [weak self, weak item] _ in
+            Task { @MainActor [weak self, weak item] in
+                // Only the CURRENT item may finish the episode: this hops, so a switch made as a
+                // clip ended would otherwise complete (and tear down) the one just started.
+                guard let self, let item, self.player?.currentItem === item else { return }
+                self.handlePlaybackComplete()
+            }
         }
 
         // Surface load/playback FAILURES. Without these, a 404 / expired / malformed Storage
@@ -1038,9 +1222,12 @@ final class AudioManager: ObservableObject {
         }
         failedToEndObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
-        ) { [weak self] note in
+        ) { [weak self, weak item] note in
             let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
-            Task { @MainActor [weak self] in self?.handlePlaybackFailure(err) }
+            Task { @MainActor [weak self, weak item] in
+                guard let self, let item, self.player?.currentItem === item else { return }
+                self.handlePlaybackFailure(err)
+            }
         }
 
         // Surface BUFFERING/STALLS. Nothing else observes them: on a mid-narration network drop the
@@ -1067,6 +1254,10 @@ final class AudioManager: ObservableObject {
         case .playing:
             if playbackState == .loading {
                 playbackState = .playing
+                // Backstop for a speed picked during the stall.
+                if let player, player.rate != Float(playbackSpeed.rawValue) {
+                    player.rate = Float(playbackSpeed.rawValue)
+                }
                 resumeSleepTimerIfNeeded()   // the stall suspended it via pause()/arming-while-stalled
             }
         case .paused:
@@ -1180,10 +1371,11 @@ final class AudioManager: ObservableObject {
         }
         guard episode.category == .moneyMoves else { return nil }
         await MoneyMovesContentStore.shared.forceRefresh()
-        // By TITLE, not `sourceId`: the episode's `sourceId` is the article's locally-minted
-        // `id.uuidString`, which is regenerated on every decode and so cannot survive a
-        // refresh. `episode.title` is `article.title` verbatim, and the store is keyed on it.
-        let refreshed = MoneyMovesContentStore.shared.article(forTitle: episode.title)?.audioUrl
+        // By SLUG (the episode's `sourceId`, see `MoneyMoveArticleDetailView.audioEpisode`): it
+        // survives a refresh and a retitled article. Title is the fallback for an episode whose
+        // article had no slug, whose `sourceId` is then a locally minted UUID.
+        let store = MoneyMovesContentStore.shared
+        let refreshed = (store.article(forSlug: episode.sourceId) ?? store.article(forTitle: episode.title))?.audioUrl
         // Only worth a retry if it actually CHANGED — replaying the identical dead URL would
         // just fail again and spend the one-shot budget for nothing.
         return (refreshed != episode.audioUrl) ? refreshed : nil
@@ -1196,12 +1388,33 @@ final class AudioManager: ObservableObject {
         // Already torn down (e.g. status + failed-to-end both fired) — nothing to do.
         guard player != nil else { return }
 
-        // Drop any on-disk mirror BEFORE the retry below. The retry re-mints a signed URL and
-        // replays, but `preparePlayer` prefers the local file — so a corrupt mirror would be
-        // handed back on every attempt and re-signing could never fix it. No-op when the item
-        // was streaming, which is the usual case here.
+        // What the listener had asked for at the moment it failed. Read before any teardown.
+        let wasActive = isPlaying || isBuffering
+        let failedURL: URL? = (player?.currentItem?.asset as? AVURLAsset)?.url
+        let failedLocalMirror = failedURL?.isFileURL ?? false
+
         if let urlString = currentEpisode?.audioUrl, let url = URL(string: urlString) {
-            LearnAudioCache.shared.invalidate(url)
+            if failedLocalMirror {
+                // Drop a corrupt mirror BEFORE the retry below: `preparePlayer` prefers the local
+                // file, so it would be handed back on every attempt and re-signing could never fix
+                // it. ONLY when the mirror is what failed — a dropped connection on the STREAM used
+                // to delete the complete copy that had just been downloaded beside it.
+                LearnAudioCache.shared.invalidate(url)
+            } else if LearnAudioCache.shared.cachedFile(for: url) != nil
+                        || (failedURL != nil && failedURL != url) {
+                // The stream died but something better is already here: the whole file on the phone,
+                // or a fresh URL that landed while this player still held the old one. Carry on from
+                // it, at the same playhead, in the same state. Cannot loop: a second failure is the
+                // mirror's own, or on the URL now stored.
+                print("[AudioManager] stream failed — continuing from the copy or URL already held (episode: \(currentEpisode?.id ?? "nil"), at: \(currentTime))")
+                preparePlayer(url: url)
+                seekPreparedPlayer(to: currentTime)
+                if wasActive {
+                    player?.playImmediately(atRate: Float(playbackSpeed.rawValue))
+                    playbackState = .playing
+                }
+                return
+            }
         }
 
         // Learn narration streams from an EXPIRING signed URL. A signature is minted for 24h and
@@ -1216,20 +1429,38 @@ final class AudioManager: ObservableObject {
         // is cheap.
         if let episode = currentEpisode, !didRetryAfterURLRefresh, isSignedLearnNarration(episode) {
             didRetryAfterURLRefresh = true
-            let resumeAt = currentTime
             // Whether the user had actually STARTED this episode, or it was merely prepared by
             // `load(_:)`. `BookCoreDetailView.ensureBookEpisodeLoaded()` pre-buffers on every
             // `.onAppear` and chapter change, and `preparePlayer` attaches the status observer
-            // either way — so a failure on a merely-prepared item lands here too. Retrying such
-            // an item with `play(...)` would activate the audio session and start the whole book
-            // OUT LOUD from 0:00 for someone who opened a core purely to read (and then
-            // `autoCompleteListenedCores` would tick cores off as it ran).
+            // either way — so a failure on a merely-prepared item lands here too. Starting such
+            // an item would activate the audio session and read the whole book
+            // OUT LOUD from 0:00 to someone who opened a core purely to read (and then
+            // tick cores off as it ran).
             let wasStarted = hasStartedPlayback
-            print("[AudioManager] learn narration failed — refreshing signed URL and retrying once (episode: \(episode.id), at: \(resumeAt), started: \(wasStarted))")
+            print("[AudioManager] learn narration failed — refreshing signed URL and retrying once (episode: \(episode.id), at: \(currentTime), started: \(wasStarted), active: \(wasActive))")
             teardownPlayer()
             stopPlaybackTimer()
+            // There is no player for the length of the refresh, so stop claiming playback.
+            if wasActive { playbackState = .loading }
+            let generation = playbackGeneration
+            refreshingEpisodeID = episode.id
             Task { @MainActor in
-                guard let fresh = await self.refreshedURL(for: episode) else {
+                let fresh = await self.refreshedURL(for: episode)
+                if self.refreshingEpisodeID == episode.id { self.refreshingEpisodeID = nil }
+                // BEFORE both arms below. The listener may have paused, closed the player or
+                // started something else during the request; neither replaying the old episode nor
+                // reporting its failure (which would tear down the NEW one) is right then.
+                let isStillHere = self.currentEpisode?.id == episode.id && self.player == nil
+                // Playing when it failed, or Play pressed since: they are looking at a spinner.
+                let isWaiting = isStillHere && self.isBuffering
+                // Only prepared, and nobody has touched the player since: prepare it again.
+                let isUntouched = isStillHere && !wasStarted && self.playbackGeneration == generation
+                guard isWaiting || isUntouched else {
+                    self.keepRefreshedURL(fresh, for: episode)
+                    print("[AudioManager] URL refresh finished after the listener moved on; not restarting \(episode.id)")
+                    return
+                }
+                guard let fresh else {
                     // Couldn't re-mint (commonly: the same signature came back, or we're
                     // offline). `handlePlaybackFailure` would return at its `guard player != nil`
                     // — teardownPlayer() above nil'd it — so call the surfacing half DIRECTLY.
@@ -1241,16 +1472,26 @@ final class AudioManager: ObservableObject {
                 }
                 var retried = episode
                 retried.audioUrl = fresh
-                if wasStarted {
-                    self.play(retried, startAt: resumeAt)
+                if isWaiting {
+                    // The CURRENT playhead: a scrub made during the refresh must hold.
+                    self.begin(retried, startAt: self.currentTime, isAutomaticRetry: true)
                 } else {
-                    self.load(retried)   // stay prepared-but-silent, as it was
+                    // Stay prepared-but-silent, as it was.
+                    self.load(retried, isAutomaticRetry: true)
                 }
             }
             return
         }
 
         surfacePlaybackFailure(error)
+    }
+
+    /// Keep a re-signed URL without starting anything, so the next `resume()` uses it. Only for the
+    /// episode it belongs to; a different one already has its own budget.
+    private func keepRefreshedURL(_ fresh: String?, for episode: AudioEpisode) {
+        guard currentEpisode?.id == episode.id else { return }
+        didRetryAfterURLRefresh = false
+        if let fresh { currentEpisode?.audioUrl = fresh }
     }
 
     /// The second half of `handlePlaybackFailure`: tear down and report.
@@ -1275,6 +1516,14 @@ final class AudioManager: ObservableObject {
         // The episode stays set (hasActiveEpisode keeps the player mounted for retry), but no audio
         // is flowing — let other apps have the session back until the user retries.
         deactivateAudioSession()
+
+        // The mini player and the full player show the reason themselves. A screen whose only
+        // control is the small square or the chat pill has no room for it, so say it once in a
+        // toast: a Listen button that silently turned back into "play" read as broken. Never for an
+        // episode that was only prepared: nobody asked for it.
+        if hasStartedPlayback, currentEpisode != nil, !smallControlScreens.isEmpty, !showFullScreenPlayer {
+            AppActions.shared.reportMutationFailure(appError, action: "play this narration")
+        }
     }
 
     // MARK: - Playback Timer (Simulation)
@@ -1316,8 +1565,10 @@ final class AudioManager: ObservableObject {
             stopSleepTimer()
         }
 
-        // Notify listeners that the episode completed naturally
-        if let episode = currentEpisode {
+        // Notify listeners that the episode completed naturally — not when a long drag put the
+        // playhead at the end (see `endReachedBySeek`).
+        let heardTheEnd = !endReachedBySeek
+        if heardTheEnd, let episode = currentEpisode {
             playbackDidComplete.send(episode)
         }
 
@@ -1328,6 +1579,7 @@ final class AudioManager: ObservableObject {
         } else {
             playbackState = .paused
             currentTime = duration
+            endReachedBySeek = false   // after the line above: its observers read it
             // Nothing further will play — release the session so other apps' audio can come back.
             deactivateAudioSession()
         }
@@ -1350,6 +1602,9 @@ final class AudioManager: ObservableObject {
 
     /// Expand mini player to full screen
     func expandPlayer() {
+        // The player covers the screen but not the keyboard, which floated over its controls.
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                        to: nil, from: nil, for: nil)
         withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
             showFullScreenPlayer = true
         }
@@ -1375,10 +1630,15 @@ final class AudioManager: ObservableObject {
         }
     }
 
+    func setSmallControlScreen(_ showing: Bool, token: String) {
+        if showing { smallControlScreens.insert(token) } else { smallControlScreens.remove(token) }
+    }
+
     // MARK: - Helpers
 
     private func formatTime(_ time: TimeInterval) -> String {
-        let totalSeconds = Int(time)
+        // `Int(_:)` traps on NaN / infinity, and a duration comes from a media file or the server.
+        let totalSeconds = time.isFinite ? Int(min(max(0, time), 359_999)) : 0
         let hours = totalSeconds / 3600
         let minutes = (totalSeconds % 3600) / 60
         let seconds = totalSeconds % 60

@@ -20,7 +20,7 @@ from app.services.whale_service import (
     _as_aware,
     _finite_float,
     _format_amount,
-    _looks_like_uuid,
+    looks_like_uuid,
     _snapshot_group_id,
 )
 from app.services._whale_common import (
@@ -167,7 +167,7 @@ def test_format_amount_only_signs_negative_for_an_actual_sale():
 
 def test_format_amount_never_emits_nan_text():
     """A NaN here does not 500 (the field is `str`) — it renders the literal "+$nan",
-    and `_generate_sentiment_summary` PERSISTS that string into the DB."""
+    and the politicians' summary text PERSISTS that string into the DB."""
     for bad in (float("nan"), float("inf")):
         out = _format_amount(bad, "BOUGHT")
         assert "nan" not in out.lower() and "inf" not in out.lower(), out
@@ -180,7 +180,7 @@ def test_format_amount_does_not_sign_a_perfect_wash():
 # ── Congressional trade type: never guess a direction ────────────────────────
 
 
-@pytest.mark.parametrize("raw", ["receive", "transfer", "", None, 123, "  ", "gift"])
+@pytest.mark.parametrize("raw", ["receive", "exchange", "Exchange", "transfer", "", None, 123, "  ", "gift"])
 def test_unknown_congress_type_is_unresolved_not_a_purchase(raw):
     """Defaulting to BOUGHT inflated `total_bought` and could flip a whole filing's
     `net_action` from SOLD to BOUGHT."""
@@ -192,7 +192,6 @@ def test_unknown_congress_type_is_unresolved_not_a_purchase(raw):
     [
         ("purchase", "BOUGHT"), ("Purchase", "BOUGHT"), ("  PURCHASE ", "BOUGHT"),
         ("sale_full", "SOLD"), ("sale_partial", "SOLD"), ("Sale (Full)", "SOLD"),
-        ("exchange", "BOUGHT"),
         ("Sale (Partial) - Spouse", "SOLD"),   # unseen decoration, unambiguous word
     ],
 )
@@ -204,9 +203,9 @@ def test_known_congress_types_resolve(raw, expected):
 
 
 def test_looks_like_uuid_rejects_a_path_parameter_postgrest_would_reject():
-    assert _looks_like_uuid("6f9d1c2a-4b7e-5d38-9a10-c7f2e5b41d90")
+    assert looks_like_uuid("6f9d1c2a-4b7e-5d38-9a10-c7f2e5b41d90")
     for bad in ("", "abc", "1; DROP TABLE", None, "../../etc/passwd"):
-        assert not _looks_like_uuid(bad)
+        assert not looks_like_uuid(bad)
 
 
 def test_snapshot_group_id_is_stable_across_calls():
@@ -216,7 +215,7 @@ def test_snapshot_group_id_is_stable_across_calls():
     assert a == b
     assert a != _snapshot_group_id("w1", "2026-03-31")
     assert a != _snapshot_group_id("w2", "2026-06-30")
-    assert _looks_like_uuid(a)
+    assert looks_like_uuid(a)
 
 
 def test_as_aware_treats_a_legacy_naive_stamp_as_utc():

@@ -30,8 +30,8 @@ struct PriceAlertRuleRow: View {
     let onToggle: () -> Void
     let onDelete: () -> Void
 
-    /// The server is not watching this rule: its ticker is delisted.
-    private var isPaused: Bool { alert.isPausedForDelisting }
+    /// The server cannot watch this rule: its ticker is delisted, or has no live price.
+    private var isPaused: Bool { alert.isPausedForDelisting || alert.hasNoLivePrice }
 
     /// On AND watched — the only state the "armed and waiting" glyph colour may claim.
     private var isLive: Bool { alert.isActive && !isPaused }
@@ -42,7 +42,8 @@ struct PriceAlertRuleRow: View {
 
     /// VoiceOver on the disabled toggle says why it does not switch.
     private var toggleHint: String {
-        isPaused ? "Paused because \(alert.ticker) is delisted." : ""
+        if alert.isPausedForDelisting { return "Paused because \(alert.ticker) is delisted." }
+        return isPaused ? "Paused because \(alert.ticker) has no live price." : ""
     }
 
     var body: some View {

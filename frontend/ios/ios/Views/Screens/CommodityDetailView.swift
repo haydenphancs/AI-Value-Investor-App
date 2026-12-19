@@ -20,6 +20,7 @@ struct CommodityDetailView: View {
     @StateObject private var viewModel: CommodityDetailViewModel
     @StateObject private var chatViewModel = ChatViewModel()
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.appState) private var appState
     @State private var showSearch = false
     @State private var showShareSheet = false
     @State private var showTechnicalAnalysisDetail = false
@@ -194,6 +195,10 @@ struct CommodityDetailView: View {
         .navigationBarHidden(true)
         .sheet(isPresented: $showPriceAlerts) {
             PriceAlertsSheet(ticker: commoditySymbol, assetType: "commodity")
+                // A sheet draws ABOVE the root's error toast, so a refused add, toggle or delete
+                // was never seen (`ErrorPresentationHost`).
+                .errorPresentationHost()
+                .environment(\.appState, appState)
         }
         // The player is the square beside "Ask Cay AI" (`ChatBarAudioControl`) while this asset
         // screen is open; forceCompact stands the root's floating player down so it never lands on

@@ -12,15 +12,16 @@
 //
 //  WHY THIS IS NOT A SECOND BookmarkStore
 //  --------------------------------------
-//  BookmarkStore is 447 lines because it reconciles an ordered LIST: per-title tombstones,
-//  reconcile pins for re-pushed entries, in-flight counting, and a collapse pass retrofitting
-//  "one at a time" onto list storage. None of that is needed here, because this resource is
-//  single-valued on the wire and the server REPLACES: PUT wipes any other row for this user, so
-//  displacing the previous topic needs no DELETE and no ordering ever has to be reconciled.
+//  BookmarkStore is longer because it reconciles an ordered LIST: per-title tombstones and pending
+//  adds, in-flight counting, and a collapse pass retrofitting "one at a time" onto list storage.
+//  None of that is needed here, because this resource is single-valued on the wire and the server
+//  REPLACES: PUT wipes any other row for this user, so displacing the previous topic needs no
+//  DELETE and no ordering ever has to be reconciled. That holds only once a PUT lands: see
+//  `mayBeOnServer` for a save undone before it did.
 //
 //  What survives from that store is the part that is genuinely load-bearing:
 //
-//   * `needsPush` / `pendingRemoval` — the tombstone system collapsed to what one value needs.
+//   * `needsPush` / `pendingRemovals` — the tombstone system collapsed to what one value needs.
 //     While either is set, `hydrate` RE-PUSHES local instead of adopting the server's answer.
 //     Without it, an un-bookmark made offline is resurrected by the next GET (the server still
 //     has the row) and the user's explicit tap is silently reversed.
@@ -49,10 +50,15 @@ final class MoneyMoveBookmarkStore: ObservableObject {
     /// `bookmarkedSlug` holds a local value the server has not confirmed.
     private var needsPush = false
 
-    /// A slug the user cleared whose DELETE has not confirmed. Kept separately from
+    /// Slugs to DELETE so the user's un-save holds, none confirmed yet. Kept separately from
     /// `bookmarkedSlug` because a removal has to remember WHICH slug to delete after the
     /// visible value is already gone.
-    private var pendingRemoval: String?
+    private var pendingRemovals: Set<String> = []
+
+    /// Every slug the server may be holding: the last one it confirmed, plus each one sent since.
+    /// An un-save must DELETE all of them. Deleting only the visible slug brought back the topic it
+    /// had displaced whenever the displacing PUT never landed (save X over W offline, un-save X).
+    private var mayBeOnServer: Set<String> = []
 
     /// Monotonic counter of local writes. Every request snapshots it before awaiting; a response
     /// carrying a stale snapshot predates that write and must not be adopted.
@@ -61,8 +67,18 @@ final class MoneyMoveBookmarkStore: ObservableObject {
     /// The hydrate currently in flight, if any. Concurrent callers JOIN it.
     private var hydrateTask: Task<Void, Never>?
 
+    /// The identity `hydrateTask` loads for. Joining a previous account's task would return with
+    /// nothing loaded for this one, because its response is discarded.
+    private var hydrateEpoch: UInt64?
+
+    /// Tail of the write queue (see `enqueuePush`).
+    private var writeChain: Task<Void, Never>?
+
     private static let slugKey = "moneyMoves.bookmarkedSlug"
-    private static let pendingRemovalKey = "moneyMoves.pendingRemovedBookmark"
+    private static let pendingRemovalsKey = "moneyMoves.pendingRemovedBookmarks"
+    /// The single string an older build stored before `pendingRemovals`. Read once, then removed.
+    private static let legacyPendingRemovalKey = "moneyMoves.pendingRemovedBookmark"
+    private static let mayBeOnServerKey = "moneyMoves.bookmarksMaybeOnServer"
     private static let needsPushKey = "moneyMoves.bookmarkNeedsPush"
     /// `os.Logger`, not `print()` — CLAUDE.md bans `print()` in production code. The older stores
     /// in this folder predate that rule and should not be copied here.
@@ -74,9 +90,17 @@ final class MoneyMoveBookmarkStore: ObservableObject {
     init(apiClient: APIClient = .shared, defaults: UserDefaults = .standard) {
         self.apiClient = apiClient
         self.defaults = defaults
-        bookmarkedSlug = defaults.string(forKey: Self.slugKey)
-        pendingRemoval = defaults.string(forKey: Self.pendingRemovalKey)
+        let savedSlug = defaults.string(forKey: Self.slugKey)
+        bookmarkedSlug = savedSlug
+        pendingRemovals = Set(defaults.stringArray(forKey: Self.pendingRemovalsKey) ?? [])
         needsPush = defaults.bool(forKey: Self.needsPushKey)
+        // No key yet (an older build's data): the saved topic is the only slug known to be there.
+        let legacyHeld: [String] = savedSlug.map { [$0] } ?? []
+        mayBeOnServer = Set(defaults.stringArray(forKey: Self.mayBeOnServerKey) ?? legacyHeld)
+        if let legacy = defaults.string(forKey: Self.legacyPendingRemovalKey) {
+            pendingRemovals.insert(legacy)
+            mayBeOnServer.insert(legacy)
+        }
     }
 
     // MARK: - Reads
@@ -86,7 +110,7 @@ final class MoneyMoveBookmarkStore: ObservableObject {
     }
 
     /// True while a local change is waiting on the network — `hydrate` must not overwrite it.
-    private var hasUnsyncedWrite: Bool { needsPush || pendingRemoval != nil }
+    private var hasUnsyncedWrite: Bool { needsPush || !pendingRemovals.isEmpty }
 
     // MARK: - Writes
 
@@ -94,25 +118,28 @@ final class MoneyMoveBookmarkStore: ObservableObject {
     ///
     /// **Exactly one topic is saved at a time.** Saving a new one displaces the old with no
     /// DELETE at all: the backend's PUT is replace-semantics, so the displaced row is gone by the
-    /// time the response lands. That is the whole reason this store needs no per-item tombstones.
+    /// time the response lands.
     func toggle(slug: String) {
         let s = slug.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return }
 
         if bookmarkedSlug == s {
             bookmarkedSlug = nil
-            pendingRemoval = s      // remember what to DELETE; blocks hydrate from resurrecting it
+            // Remember what to DELETE; blocks hydrate from resurrecting it. By name, never "delete
+            // everything": another device may have saved a topic this one has not seen.
+            pendingRemovals = mayBeOnServer.union([s])
             needsPush = false
         } else {
             bookmarkedSlug = s
             needsPush = true
-            // A queued removal is superseded: the PUT below replaces every row for this user,
-            // so the old slug is deleted server-side by the save itself.
-            pendingRemoval = nil
+            // Queued removals are superseded: the PUT below replaces every row for this user, so
+            // the old slug is deleted server-side by the save itself. `mayBeOnServer` still
+            // remembers them, in case this save is undone before that PUT lands.
+            pendingRemovals = []
         }
         bumpLocalVersion()          // invalidates any response already in flight
         persistLocal()
-        Task { await self.pushUnsynced() }
+        enqueuePush()
     }
 
     /// Drop the saved topic this device holds locally. Called on SIGN-OUT
@@ -123,9 +150,13 @@ final class MoneyMoveBookmarkStore: ObservableObject {
     /// it into their own rows. Costs a signed-in user nothing: `hydrate()` refills from their own
     /// row the next time the Money Moves screen opens.
     func reset() {
-        guard bookmarkedSlug != nil || pendingRemoval != nil || needsPush else { return }
+        // Drop the queue even when nothing is stored: a stalled request of the previous account
+        // would otherwise hold up the next account's first save until it times out.
+        writeChain = nil
+        guard bookmarkedSlug != nil || hasUnsyncedWrite || !mayBeOnServer.isEmpty else { return }
         bookmarkedSlug = nil
-        pendingRemoval = nil
+        pendingRemovals = []
+        mayBeOnServer = []
         needsPush = false
         bumpLocalVersion()   // any hydrate/push already in flight must not re-fill what was cleared
         persistLocal()
@@ -139,7 +170,8 @@ final class MoneyMoveBookmarkStore: ObservableObject {
     ///
     /// Single-flight: concurrent callers join the running task rather than issuing a second GET.
     func hydrate() async {
-        if let running = hydrateTask, !running.isCancelled {
+        let epoch = LearnIdentityEpoch.current
+        if let running = hydrateTask, !running.isCancelled, hydrateEpoch == epoch {
             await running.value
             return
         }
@@ -151,9 +183,11 @@ final class MoneyMoveBookmarkStore: ObservableObject {
             // caller can observe a completed-but-still-registered task: it would "join" something
             // already done and return instantly without ever loading. That is a silently skipped
             // refresh. (Same reasoning as BookmarkStore.hydrate.)
-            self.hydrateTask = nil
+            // Only while the slot is still ours: a newer identity may have registered its own.
+            if self.hydrateEpoch == epoch { self.hydrateTask = nil }
         }
         hydrateTask = task
+        hydrateEpoch = epoch
         await task.value
     }
 
@@ -162,7 +196,7 @@ final class MoneyMoveBookmarkStore: ObservableObject {
         // reverse it — most damagingly for a removal, where the server still holds the row the
         // user cleared. Push local instead; the next hydrate reads back the settled value.
         if hasUnsyncedWrite {
-            await pushUnsynced()
+            await enqueuePush().value
             return
         }
 
@@ -185,6 +219,7 @@ final class MoneyMoveBookmarkStore: ObservableObject {
                 Self.log.info("discarded a stale hydrate — a local write raced the GET")
                 return
             }
+            noteServerHolds(resp.bookmark)
             adopt(resp.bookmark)
         } catch {
             // Offline or signed out: keep whatever is local. A decode/contract or 5xx failure
@@ -193,7 +228,26 @@ final class MoneyMoveBookmarkStore: ObservableObject {
         }
     }
 
+    /// Queue a push of whatever is unsynced when its turn comes. One at a time: as independent
+    /// tasks, two taps could reach the server in either order and leave it holding the older
+    /// choice, and two overlapping PUTs could each delete the other's row. Because the push reads
+    /// the live state, a burst of taps collapses into its last one. Dropped if the account changes
+    /// before its turn.
+    @discardableResult
+    private func enqueuePush() -> Task<Void, Never> {
+        let previous = writeChain
+        let epoch = LearnIdentityEpoch.current
+        let task = Task {
+            if let previous { await previous.value }
+            guard epoch == LearnIdentityEpoch.current else { return }
+            await self.pushUnsynced()
+        }
+        writeChain = task
+        return task
+    }
+
     /// Push whatever local change has not been confirmed. No-op when everything is in sync.
+    /// Only `enqueuePush` may call this.
     private func pushUnsynced() async {
         if needsPush {
             guard let slug = bookmarkedSlug else {
@@ -206,12 +260,20 @@ final class MoneyMoveBookmarkStore: ObservableObject {
                 return
             }
             await pushSet(slug)
-        } else if let slug = pendingRemoval {
-            await pushRemove(slug)
+        } else {
+            let epoch = LearnIdentityEpoch.current
+            for slug in pendingRemovals.sorted() {
+                guard epoch == LearnIdentityEpoch.current else { return }
+                // A save made while the previous DELETE ran superseded the rest.
+                guard pendingRemovals.contains(slug) else { continue }
+                await pushRemove(slug)
+            }
         }
     }
 
     private func pushSet(_ slug: String) async {
+        mayBeOnServer.insert(slug)   // before sending: a lost response does not mean a lost PUT
+        persistLocal()
         let token = localVersion
         let epoch = LearnIdentityEpoch.current
         do {
@@ -223,8 +285,15 @@ final class MoneyMoveBookmarkStore: ObservableObject {
             // clearing `needsPush`, or a save that raced a sign-out is marked synced for the
             // wrong account and never retried for the right one.
             guard epoch == LearnIdentityEpoch.current, token == localVersion else { return }
+            // A 2xx with nothing saved: another device's save or un-save ran at the same moment and
+            // removed this row. Stay flagged, so the next hydrate saves it again.
+            guard let saved = resp.bookmark else {
+                Self.log.warning("save \(slug, privacy: .public) answered 2xx with nothing saved; will retry")
+                return
+            }
             needsPush = false
-            adopt(resp.bookmark)
+            noteServerHolds(saved)
+            adopt(saved)
             persistLocal()
         } catch {
             // Stays flagged; the next hydrate retries. The backend surfaces its own failures
@@ -242,14 +311,12 @@ final class MoneyMoveBookmarkStore: ObservableObject {
                 responseType: MoneyMoveBookmarkResponse.self
             )
             guard epoch == LearnIdentityEpoch.current else { return }
-            // Retire the tombstone BEFORE adopting: while it is set, `adopt` refuses to take a
-            // server value it would resurrect, and retiring it is itself a local write that
-            // would invalidate this very token.
-            if pendingRemoval == slug {
-                pendingRemoval = nil
+            if token == localVersion { noteServerHolds(resp.bookmark) }
+            // Another device's topic may be left in `resp.bookmark`. It is not shown here, right
+            // after the user cleared theirs; the next hydrate adopts it.
+            if pendingRemovals.remove(slug) != nil {
                 bumpLocalVersion()   // any GET issued earlier predates this; it must not adopt
             }
-            if token == localVersion { adopt(resp.bookmark) }
             persistLocal()
         } catch {
             // Stays tombstoned so a racing hydrate can't resurrect it; retried on next hydrate.
@@ -257,9 +324,17 @@ final class MoneyMoveBookmarkStore: ObservableObject {
         }
     }
 
-    /// Take the server's value as our own, unless it is the very slug the user just cleared.
+    /// Record what an up-to-date response proves the server holds, and nothing else.
+    private func noteServerHolds(_ remote: String?) {
+        let held: Set<String> = remote.map { [$0] } ?? []
+        guard mayBeOnServer != held else { return }
+        mayBeOnServer = held
+        persistLocal()
+    }
+
+    /// Take the server's value as our own, unless it is a slug the user just cleared.
     private func adopt(_ remote: String?) {
-        if let remote, remote == pendingRemoval { return }
+        if let remote, pendingRemovals.contains(remote) { return }
         guard bookmarkedSlug != remote else { return }
         bookmarkedSlug = remote
         persistLocal()
@@ -275,7 +350,9 @@ final class MoneyMoveBookmarkStore: ObservableObject {
 
     private func persistLocal() {
         defaults.set(bookmarkedSlug, forKey: Self.slugKey)
-        defaults.set(pendingRemoval, forKey: Self.pendingRemovalKey)
+        defaults.set(Array(pendingRemovals), forKey: Self.pendingRemovalsKey)
+        defaults.removeObject(forKey: Self.legacyPendingRemovalKey)
+        defaults.set(Array(mayBeOnServer), forKey: Self.mayBeOnServerKey)
         defaults.set(needsPush, forKey: Self.needsPushKey)
     }
 }

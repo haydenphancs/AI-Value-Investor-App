@@ -53,7 +53,11 @@ logger = logging.getLogger(__name__)
 # synced to the whale_trade_groups TABLE instead; sending it as a column makes
 # PostgREST reject the entire upsert (PGRST204) and silently kills the snapshot
 # cache tier for congress AND 13F whales.
-_SNAPSHOT_NON_COLUMNS = ("trade_groups",)
+# `congress_book` (`_whale_congress.CongressBook`) travels with them for politicians.
+_SNAPSHOT_NON_COLUMNS = (
+    "trade_groups", "congress_book", "unchecked_tickers", "keep_stored_group",
+    "risk_unread",
+)
 
 
 def snapshot_db_row(snapshot: dict) -> dict:
@@ -83,8 +87,16 @@ CONGRESS_ACTION_BY_TYPE: dict = {
     "sale (partial)": "SOLD",
     "sale": "SOLD",
     "sale (full/partial)": "SOLD",
-    "exchange": "BOUGHT",
 }
+
+# Known types that are NEITHER a purchase nor a sale: shares handed over in a spin-off or
+# merger. "Exchange" used to be booked as a PURCHASE, so a spin-off read as "bought HZN".
+# They resolve to None like an unknown type, but are expected — callers log them at INFO.
+CONGRESS_NEUTRAL_TYPES = frozenset({"exchange", "receive"})
+
+
+def is_neutral_congress_type(raw_type) -> bool:
+    return isinstance(raw_type, str) and raw_type.lower().strip() in CONGRESS_NEUTRAL_TYPES
 
 
 def resolve_congress_action(raw_type) -> Optional[str]:
@@ -127,7 +139,22 @@ def resolve_congress_action(raw_type) -> Optional[str]:
 CONGRESS_TRADE_FIELDS: Tuple[str, ...] = (
     "transactionDate", "disclosureDate", "symbol", "type",
     "amount", "owner", "assetDescription",
+    # Appended LAST: the hash sorts on a string that must keep starting with the dates.
+    # Without them a stock purchase and an option purchase of the same size on the same day
+    # (Pelosi, Bloom Energy, 2026-07-24) were one "repeat" and $3.75M of trades vanished.
+    "assetType", "comment",
 )
+
+# Bumped whenever the CONGRESS derivation gives a different answer for the same feed
+# (`_whale_congress.build_congress_book`). Folded into `congressional_raw_hash`, so a bump
+# re-derives every politician once in the next sweep.
+#   v2 (2026-12-19): one shared walk for both writers; a disclosed full sale closes the
+#                    position; options / bonds / crypto are not stock holdings; repeats in an
+#                    amended filing are dropped; same-day lots are summed; every trade of a
+#                    filing is stored.
+CONGRESS_DERIVATION_VERSION = 2
+# The disclosure dates the writers store as groups (the newest N), and so the hash covers.
+CONGRESS_MAX_GROUPS = 12
 
 # The hash covers the N most RECENT disclosures, chosen deterministically by date —
 # never the first N as the upstream feed happened to order them.
@@ -180,64 +207,50 @@ def congressional_raw_hash(raw_trades: List[Dict[str, Any]]) -> str:
     stored hash was byte-identical across two months; no House member's ever matched a
     fresh fetch.
 
-    The fix is fourfold: identities from content fields only, DEDUPED (a shifting
-    duplicate count is the same class of false change), SORTED so order cannot matter,
-    and the newest `CONGRESS_HASH_MAX` taken *after* sorting so an old trade ageing out
-    of the shared fetch window is not a change either. Sorting is lexical on a string
-    that starts with `transactionDate` (ISO `YYYY-MM-DD`), so it is chronological and
-    `[-N:]` is the newest N.
+    The fix: identities from content fields only, DEDUPED (a shifting duplicate count is the
+    same class of false change), SORTED so order cannot matter, and a WINDOW chosen by date.
 
-    Members with fewer than `CONGRESS_HASH_MAX` filings are fully covered, so for them
-    an ageing-out IS a change — a documented trade-off, not an oversight.
+    The window is everything the writers STORE — every row of the newest
+    ``CONGRESS_MAX_GROUPS`` disclosure dates — plus the newest ``CONGRESS_HASH_MAX`` by
+    transaction date. The transaction window alone missed a late disclosure of OLD trades
+    (Boozman, 2026-08-24: 14 trades from Nov 2025, all older than his 50 newest), so the
+    filing was skipped as "data unchanged" for a week. The member's OLDEST disclosure date is
+    left out when others exist: it is the one partly aged out of the shared fetch window, and
+    an ageing-out is not a change.
     """
-    ids = sorted({
-        congress_trade_identity(t) for t in raw_trades if isinstance(t, dict)
-    })
+    rows = [t for t in raw_trades if isinstance(t, dict)]
+    by_tx = sorted({congress_trade_identity(t) for t in rows})[-CONGRESS_HASH_MAX:]
+    disclosed = sorted({str(t.get("disclosureDate") or "") for t in rows} - {""})
+    stored_dates = set(disclosed[1:][-CONGRESS_MAX_GROUPS:]) if len(disclosed) > 1 else set(disclosed)
+    ids = set(by_tx) | {
+        congress_trade_identity(t) for t in rows
+        if str(t.get("disclosureDate") or "") in stored_dates
+    }
     return hashlib.sha256(
-        json.dumps(ids[-CONGRESS_HASH_MAX:]).encode()
+        (f"congress-v{CONGRESS_DERIVATION_VERSION}\n" + json.dumps(sorted(ids))).encode()
     ).hexdigest()
+
+
+_OPEN_AMOUNT_RE = re.compile(r"^(?:over\s+)?([\d.]+)\s*\+$|^over\s+([\d.]+)$", re.IGNORECASE)
 
 
 def parse_congress_amount_dollars(amount_str: str) -> float:
     """Parse FMP's congressional amount range → midpoint in DOLLARS.
 
     Politicians report trades in ranges (by law). FMP returns strings like
-    ``"$1,001 - $15,000"``. We convert to the range midpoint.
+    ``"$1,001 - $15,000"``. We convert to the range midpoint — used ONLY for sorting and
+    net math, never shown.
 
     Handles:
       - Ranges:  ``"$1,001 - $15,000"``    → ``8_000.5``
-      - Over-X:  ``"Over 50,000,000"``      → ``75_000_000.0`` (1.5× base)
+      - Open:    ``"Over $50,000,000"`` / ``"$50,000,000+"`` → ``75_000_000.0`` (1.5× base)
       - Single:  ``"100000"``               → ``100_000.0``
-      - Empty / unparseable                  → ``0.0``
+      - Empty / unparseable / non-finite    → ``0.0``
     """
-    if not amount_str:
-        return 0.0
-
-    # Coerce defensively: FMP normally returns a string bucket, but a stray
-    # numeric would raise AttributeError on .replace() and abort the WHOLE
-    # congressional rebuild (the loop has no per-row guard).
-    clean = str(amount_str).replace("$", "").replace(",", "").strip()
-
-    if " - " in clean:
-        parts = clean.split(" - ")
-        try:
-            low = float(parts[0].strip())
-            high = float(parts[1].strip())
-            return (low + high) / 2
-        except (ValueError, IndexError):
-            pass
-
-    if clean.lower().startswith("over "):
-        try:
-            base = float(clean[5:].strip())
-            return base * 1.5
-        except ValueError:
-            pass
-
-    try:
-        return float(clean)
-    except ValueError:
-        return 0.0
+    low, high = parse_congress_amount_bounds(amount_str)
+    if high is None:
+        return low * 1.5
+    return (low + high) / 2
 
 
 def parse_congress_amount_bounds(
@@ -251,36 +264,49 @@ def parse_congress_amount_bounds(
     produces (that midpoint is still used internally for sorting / net math).
 
       - Range:   ``"$1,001 - $15,000"``   → ``(1001.0, 15000.0)``
-      - Over-X:  ``"Over $50,000,000"``    → ``(50_000_000.0, None)`` (open high)
+      - Open:    ``"Over $50,000,000"`` / ``"$50,000,000+"`` → ``(50_000_000.0, None)``
       - Single:  ``"100000"``              → ``(100_000.0, 100_000.0)``
-      - Empty / unparseable                 → ``(0.0, 0.0)``
+      - Empty / unparseable / non-finite    → ``(0.0, 0.0)``
     """
     if not amount_str:
         return (0.0, 0.0)
 
-    clean = str(amount_str).replace("$", "").replace(",", "").strip()
+    def _num(text: str) -> Optional[float]:
+        try:
+            f = float(text.strip())
+        except ValueError:
+            return None
+        return f if math.isfinite(f) and f >= 0 else None
+
+    # Coerce defensively: FMP normally returns a string bucket, but a stray numeric would
+    # raise AttributeError and abort the WHOLE congressional rebuild.
+    # "Spouse/DC Over $1,000,000" is a real House category.
+    clean = re.sub(r"\s*[-–—]\s*", " - ", str(amount_str).replace("$", "").replace(",", "")).strip()
+    clean = re.sub(r"^spouse/dc\s+", "", clean, flags=re.IGNORECASE)
 
     if " - " in clean:
         parts = clean.split(" - ")
-        try:
-            low = float(parts[0].strip())
-            high = float(parts[1].strip())
-            return (low, high)
-        except (ValueError, IndexError):
-            pass
-
-    if clean.lower().startswith("over "):
-        try:
-            base = float(clean[5:].strip())
-            return (base, None)  # open-ended top bucket
-        except ValueError:
-            pass
-
-    try:
-        v = float(clean)
-        return (v, v)
-    except ValueError:
+        low, high = _num(parts[0]), _num(parts[1])
+        if low is not None and high is not None:
+            return (low, high) if low <= high else (high, low)
         return (0.0, 0.0)
+
+    open_ended = _OPEN_AMOUNT_RE.match(clean)
+    if open_ended:
+        base = _num(open_ended.group(1) or open_ended.group(2))
+        return (base, None) if base is not None else (0.0, 0.0)
+
+    value = _num(clean)
+    return (value, value) if value is not None else (0.0, 0.0)
+
+
+def congress_bucket_string(low: float, high: Optional[float]) -> str:
+    """A summed range as a bucket string :func:`parse_congress_amount_bounds` reads back:
+    ``"$251,002 - $515,000"``, or ``"Over $50,001,001"`` when any lot is open-ended. This is
+    what ``whale_trades.amount_range`` holds, and iOS shows it verbatim."""
+    if high is None:
+        return f"Over ${low:,.0f}"
+    return f"${low:,.0f} - ${high:,.0f}"
 
 
 def sum_amount_bounds(
@@ -327,6 +353,30 @@ def format_amount_range(low: float, high: Optional[float]) -> str:
     if abs(high - low) < 1.0:
         return format_amount_short(low)
     return f"{format_amount_short(low)} – {format_amount_short(high)}"
+
+
+_RANGE_INSIGHT_RE = re.compile(
+    r"^(?:Net (buying|selling) of|(Bought|Sold)) (\S.*?) \(disclosed range\)$"
+)
+
+
+def congress_range_from_insights(insights: Any, net_action: Any) -> Optional[str]:
+    """The disclosed range a stored congress trade group was written with, read back out of
+    its own insight line (``"Bought $752K – $3.9M (disclosed range)"``; rows written before
+    2026-12-19 say ``"Net buying of …"``).
+
+    ``whale_trade_groups`` has no range column, and re-summing the stored ``whale_trades``
+    gave a different figure from the line beside it whenever rows were capped, merged or
+    doubled. Only the line in the group's own direction counts. None when there is none."""
+    want = "SOLD" if str(net_action or "").upper() == "SOLD" else "BOUGHT"
+    for line in insights if isinstance(insights, (list, tuple)) else ():
+        m = _RANGE_INSIGHT_RE.match(line) if isinstance(line, str) else None
+        if not m:
+            continue
+        word = (m.group(1) or m.group(2)).lower()
+        if ("SOLD" if word in ("selling", "sold") else "BOUGHT") == want:
+            return m.group(3)
+    return None
 
 
 # ── 13F Institutional (shares × implied price) ─────────────────────
@@ -398,6 +448,53 @@ def restate_prev_shares_for_split(
     # The count did NOT move toward the split: spinoff / ADR-ratio change / a count
     # FMP's /splits mislabels. Keep the raw diff.
     return prev_shares
+
+
+#: A split this large moves the per-share price too far for a real move to hide it, so the
+#: price may VETO the restatement; a smaller one (3:2) a rally can mask, so it may not.
+SPLIT_VETO_RATIO = 2.0
+#: "The price clearly did not move": the two quarters' implied prices within 15%.
+SPLIT_VETO_FLAT = 1.15
+
+
+def restate_prev_shares_confirmed(
+    prev_shares: float, curr_shares: float, split_ratio: float,
+    *, prev_value: float, curr_value: float,
+):
+    """`restate_prev_shares_for_split` for a ratio CONFIRMED inside the quarter pair, with both
+    positions' values at hand — the whale diffs' rule.
+
+    FMP's 13F share counts are raw (checked on KLAC, BKNG, CVNA), so a confirmed split always
+    applies: ``prev_shares * split_ratio``. The older resolver guesses that from the share
+    ratio, which real trading also moves: a holder who sold 70% through a 10:1 split read as a
+    BUYER (Dalio, KLAC), and one who bought 20% through a 5:1 had the trade dropped (Mandel,
+    CVNA). The implied price separates the two, because trading does not move it.
+
+    The older resolver still answers when a price is missing, and when a ratio of 2 or more
+    (or 1/2 or less) left the implied price flat — a count FMP already adjusted.
+
+    Between the two sits a price nearer (in log terms) to "did not move" than to the split: a
+    filer who reported the post-split count early (a split paid on the last session) and whose
+    stock then moved, or a real holder through a big rally. Applying the split again booked a
+    90% sale for a 10:1 holder who did nothing, so there only an unmoved count or a clean split
+    signature is believed; the rest is suppressed.
+    """
+    if not split_ratio or split_ratio == 1.0 or prev_shares <= 0 or curr_shares <= 0:
+        return prev_shares
+    if not (math.isfinite(split_ratio) and split_ratio > 0):
+        return prev_shares
+    if prev_value <= 0 or curr_value <= 0:
+        return restate_prev_shares_for_split(prev_shares, curr_shares, split_ratio)
+    large = split_ratio >= SPLIT_VETO_RATIO or split_ratio <= 1.0 / SPLIT_VETO_RATIO
+    price_ratio = (prev_value / prev_shares) / (curr_value / curr_shares)
+    if large and 1.0 / SPLIT_VETO_FLAT < price_ratio < SPLIT_VETO_FLAT:
+        return restate_prev_shares_for_split(prev_shares, curr_shares, split_ratio)
+    if large and abs(math.log(price_ratio)) < abs(math.log(price_ratio / split_ratio)):
+        restated = restate_prev_shares_for_split(prev_shares, curr_shares, split_ratio)
+        if restated == prev_shares and abs(curr_shares / prev_shares - 1.0) > 0.15:
+            return SPLIT_SUPPRESS
+        return restated
+    return prev_shares * split_ratio
 
 
 def is_implausible_share_flow(shares_change: float, curr_shares: float) -> bool:
@@ -504,7 +601,26 @@ def calc_13f_trade_dollars(
 #                    holdings' company-profile sectors (`sectors_from_holdings`), not FMP's
 #                    holder-industry-breakdown, which counts option notional (Scion's PLTR /
 #                    NVDA puts drew "Technology 79.5%" over a MOH / LULU / SLM stock book).
-THIRTEEN_F_DIFF_VERSION = 5
+#   v6 (2026-12-19): one shared diff (`_whale_13f_diff`). A confirmed split is restated from
+#                    the implied price, split suspects are ranked by dollars and fail closed
+#                    over the cap; a renamed or lost symbol is carried by CUSIP; issuer names;
+#                    behaviour and insight text from dollars, not counts; a broad fund is
+#                    never a sector; US tickers for US-listed foreign issuers.
+THIRTEEN_F_DIFF_VERSION = 6
+
+#: The US ticker of a 13F security FMP files under a foreign listing's symbol, or under none.
+#: Keyed by CUSIP and REVIEWED by hand, never derived: "TOTB.DE" is TTE, and stripping a
+#: suffix would guess. A wrong CUSIP here only means the row keeps FMP's own symbol.
+THIRTEEN_F_US_TICKER_BY_CUSIP: Dict[str, str] = {
+    "89151E109": "TTE",    # TotalEnergies ADR, until 2025-12-08 (FMP: TOTB.DE)
+    "F92124100": "TTE",    # TotalEnergies ordinary shares on the NYSE since 2025-12-08
+    "89679M104": "TFPM",   # Triple Flag Precious Metals (FMP: TFPM.TO)
+    "48581R205": "KSPI",   # Kaspi.kz ADS (FMP: KKS.F)
+    "064058100": "BK",     # Bank of New York Mellon (FMP: no symbol in 2026-Q3)
+}
+#: A listing suffix: ".TO", ".DE", ".F", ".L". A US class share is "BRK-B" / "BRK.B".
+_FOREIGN_SYMBOL_RE = re.compile(r"\.(?!(?:A|B|C|K)$)[A-Z]{1,4}$")
+_foreign_13f_symbols_logged: Set[str] = set()
 
 
 def _finite_or_zero(value: Any) -> float:
@@ -527,11 +643,48 @@ def is_13f_non_share_row(row: Mapping[str, Any]) -> bool:
     return bool(shares_type) and shares_type != "SH"
 
 
+def thirteen_f_row_symbol(row: Mapping[str, Any]) -> str:
+    """The ticker of one extract row, upper-cased; ``""`` when it has none.
+
+    FMP's ``symbol`` (else the legacy ``tickercusip``), except that a missing or a
+    foreign-listing symbol is answered from `THIRTEEN_F_US_TICKER_BY_CUSIP` when the row's
+    CUSIP is in it. A foreign symbol the table does not know is kept and logged once."""
+    from app.services.trillion_club.rules import normalize_cusip
+
+    sym = str(row.get("symbol") or row.get("tickercusip") or "").strip().upper()
+    if sym == "--":
+        sym = ""
+    foreign = bool(sym) and _FOREIGN_SYMBOL_RE.search(sym) is not None
+    if sym and not foreign:
+        return sym
+    cusip = normalize_cusip(row.get("securityCusip"))
+    mapped = THIRTEEN_F_US_TICKER_BY_CUSIP.get(cusip or "")
+    if mapped:
+        return mapped
+    if foreign and sym not in _foreign_13f_symbols_logged:
+        _foreign_13f_symbols_logged.add(sym)
+        logger.info(
+            "13F: %s (cusip=%s, %s) is filed under a foreign listing's symbol and is not in "
+            "THIRTEEN_F_US_TICKER_BY_CUSIP — kept as is", sym, cusip, row.get("nameOfIssuer"),
+        )
+    return sym
+
+
+def _thirteen_f_row_name(row: Mapping[str, Any], sym: str) -> str:
+    """The issuer name an extract row carries (``nameOfIssuer`` is FMP's real field), else
+    the symbol."""
+    for key in ("nameOfIssuer", "securityName", "companyName"):
+        name = row.get(key)
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    return sym
+
+
 def thirteen_f_share_positions(raw: Any) -> Dict[str, Dict[str, Any]]:
     """``{SYMBOL: {"symbol", "name", "value", "shares"}}`` — one filing's SHARE positions.
 
-    * a non-dict row, or one with an empty / ``--`` symbol (``symbol``, else
-      ``tickercusip``), is skipped, as the diffs always did;
+    * a non-dict row, or one with no symbol (`thirteen_f_row_symbol`), is skipped, as the
+      diffs always did;
     * an explicit Put/Call or non-``SH`` row is skipped (``is_13f_non_share_row``);
     * within one accession, rows for the same position (its CUSIP, else its symbol) are
       SUMMED — one row per manager / discretion;
@@ -541,8 +694,8 @@ def thirteen_f_share_positions(raw: Any) -> Dict[str, Dict[str, Any]]:
     * positions are then summed per symbol (two CUSIPs can resolve to one ticker).
 
     ``value`` and ``shares`` coerce NaN / Inf / garbage to 0 (the diffs' ``_finite_float``
-    rule); ``shares`` is an ``int``; ``name`` is ``securityName`` → ``companyName`` → the
-    symbol, as before. Never raises on a malformed row.
+    rule); ``shares`` is an ``int``; ``name`` is the issuer's (`_thirteen_f_row_name`), else
+    the symbol. Never raises on a malformed row.
     """
     # Imported here, not at module top: `trillion_club.rules` is pure and light, but this
     # module is imported by nearly every whale/holders path and must stay cycle-free.
@@ -553,10 +706,10 @@ def thirteen_f_share_positions(raw: Any) -> Dict[str, Dict[str, Any]]:
     for r in raw if isinstance(raw, (list, tuple)) else ():
         if not isinstance(r, dict):
             continue
-        sym = str(r.get("symbol") or r.get("tickercusip") or "").strip().upper()
-        if not sym or sym == "--":
-            continue
         if is_13f_non_share_row(r):
+            continue
+        sym = thirteen_f_row_symbol(r)
+        if not sym:
             continue
         accession = accession_from_link(r.get("link")) or accession_from_link(r.get("finalLink"))
         filed = str(r.get("filingDate") or "")[:10]
@@ -571,7 +724,7 @@ def thirteen_f_share_positions(raw: Any) -> Dict[str, Dict[str, Any]]:
         if seen is None:
             bucket[position] = {
                 "symbol": sym,
-                "name": r.get("securityName") or r.get("companyName") or sym,
+                "name": _thirteen_f_row_name(r, sym),
                 "value": value,
                 "shares": shares,
             }
@@ -580,7 +733,7 @@ def thirteen_f_share_positions(raw: Any) -> Dict[str, Dict[str, Any]]:
             seen["shares"] += shares
             if seen["name"] == sym:
                 # A later row may carry the issuer name the first one lacked.
-                seen["name"] = r.get("securityName") or r.get("companyName") or sym
+                seen["name"] = _thirteen_f_row_name(r, sym)
 
     latest: Dict[str, Dict[str, Any]] = {}
     for key in sorted(order, key=lambda k: order[k]):   # oldest first: a later accession overwrites
@@ -744,6 +897,7 @@ class ThirteenFComparison:
     previous: Optional[Tuple[int, int]]     # the ADJACENT quarter; set only for _QUARTER
     older: Optional[Tuple[int, int]]        # the newest listed quarter before `latest`
     skipped_rows: int = 0                   # dates rows with no usable quarter
+    unread_rows: int = 0                    # those of them naming no quarter at all
 
     @property
     def compared(self) -> bool:
@@ -768,6 +922,22 @@ class ThirteenFComparison:
         return self.comparison
 
 
+#: A filer whose earlier 13Fs are not its full book → the first quarter that is. Pershing Square's
+#: holdings moved to this CIK for 2026-Q2; until then it reported Howard Hughes alone, so comparing
+#: across the hand-over reads the whole portfolio as new positions.
+THIRTEEN_F_FIRST_FULL_BOOK: Mapping[str, Tuple[int, int]] = {"0002026053": (2026, 2)}
+
+
+def full_book_13f_dates(cik: Any, filing_dates: Any) -> Any:
+    """``filing_dates`` without the quarters before the filer's first full book
+    (`THIRTEEN_F_FIRST_FULL_BOOK`). Rows that name no quarter stay: the selection counts them."""
+    since = THIRTEEN_F_FIRST_FULL_BOOK.get(str(cik or "").strip().zfill(10))
+    if since is None or not isinstance(filing_dates, (list, tuple)):
+        return filing_dates
+    return [row for row in filing_dates
+            if (parsed := thirteen_f_dates_row_quarter(row)) is None or parsed[0] >= since]
+
+
 def select_13f_comparison(
     filing_dates: Any, *, today: Optional[date] = None,
 ) -> Optional[ThirteenFComparison]:
@@ -786,9 +956,10 @@ def select_13f_comparison(
     """
     today = today or datetime.now(timezone.utc).date()
     listed: Dict[Tuple[int, int], str] = {}
-    skipped = 0
+    skipped = unread = 0
     for row in filing_dates if isinstance(filing_dates, (list, tuple)) else ():
         parsed = thirteen_f_dates_row_quarter(row)
+        unread += parsed is None
         if parsed is None or _quarter_end(parsed[0]) > today:
             skipped += 1
             continue
@@ -808,7 +979,7 @@ def select_13f_comparison(
     latest_date = listed[latest] or f"{latest[0]}-{_QUARTER_END_MMDD[latest[1]]}"
     return ThirteenFComparison(
         latest=latest, latest_date=latest_date, comparison=comparison,
-        previous=previous, older=older, skipped_rows=skipped,
+        previous=previous, older=older, skipped_rows=skipped, unread_rows=unread,
     )
 
 
@@ -887,6 +1058,19 @@ def profile_sector(profile: Any) -> Optional[str]:
         _unknown_sector_labels_logged.add(label)
         logger.info("sector: profile sector %r is not a donut sector — bucketed as Other", label)
     return SECTOR_OTHER
+
+
+def has_fund_flags(profile: Any) -> bool:
+    """Does this company profile SAY whether it is a fund?
+
+    A `company_profile_cache` row written before the fund flags were copied has neither
+    ``isEtf`` nor ``isFund``, and FMP's sector for a fund is "Financial Services" — so SPY read
+    as a bank (11 of the 18.5 points of Dalio's "Financial Services"). Both sector readers
+    treat such a row as a miss and ask FMP, falling back to it only when FMP does not answer.
+    Not in `profile_sector`, which also reads raw FMP profiles."""
+    return isinstance(profile, Mapping) and (
+        isinstance(profile.get("isEtf"), bool) or isinstance(profile.get("isFund"), bool)
+    )
 
 
 def _holding_weight(h: Mapping[str, Any]) -> float:
@@ -992,9 +1176,25 @@ def top_named_sectors(sectors: Any, n: int = 3) -> List[str]:
     return out
 
 
+#: Stamped beside ``holding["sector"]``. 2 (2026-12-19): the sector comes from a profile
+#: that says whether it is a fund (`has_fund_flags`).
+SECTOR_STAMP_VERSION = 2
+
+
+def unconfirmed_sector(label: Optional[str]) -> Optional[str]:
+    """The sector of a stored profile that does not say whether it is a fund, when FMP could
+    not be asked: None for "Financial Services", which is what FMP calls SPY too. Accepted, it
+    was stamped as checked and stayed for the quarter (a fund with 60% in SPY read as a bank)."""
+    return None if label == "Financial Services" else label
+
+
 def carried_sector_map(holdings: Any) -> Dict[str, str]:
     """``{ticker: sector}`` stamped on a stored snapshot's holdings by an earlier derivation
-    (``holding["sector"]``) — reused so a re-derive of the same book costs no lookups."""
+    (``holding["sector"]``) — reused so a re-derive of the same book costs no lookups.
+
+    An older stamp (no current ``sector_v``) is reused unless it says "Financial Services":
+    that is the sector FMP gives every fund, so it may be SPY or IWM mislabelled, and
+    carrying it would copy the mistake into every later derivation."""
     out: Dict[str, str] = {}
     if not isinstance(holdings, list):
         return out
@@ -1005,6 +1205,8 @@ def carried_sector_map(holdings: Any) -> Dict[str, str]:
         sector = h.get("sector")
         if ticker and isinstance(sector, str) and sector.strip():
             label = sector.strip()
+            if label == "Financial Services" and h.get("sector_v") != SECTOR_STAMP_VERSION:
+                continue
             out[ticker] = label if label in SECTOR_COLORS else SECTOR_OTHER
     return out
 
@@ -1020,6 +1222,7 @@ def stamp_holding_sectors(
         sector = sector_by_ticker.get(str(h.get("ticker") or "").strip())
         if isinstance(sector, str) and sector:
             h["sector"] = sector
+            h["sector_v"] = SECTOR_STAMP_VERSION
 
 
 def uncompared_13f_behavior(sectors: Sequence[Mapping[str, Any]]) -> Dict[str, str]:
@@ -1062,27 +1265,34 @@ def uncompared_13f_sentiment(
 
 
 def generate_trade_summary(
-    buys: List[Dict], sells: List[Dict], net_action: str
+    buys: List[Dict], sells: List[Dict], net_action: str,
+    *, n_buys: Optional[int] = None, n_sells: Optional[int] = None,
 ) -> str:
     """One-line trade group summary. Rendered verbatim under the trade-group card.
 
-    ⚠️ Order matters, and the old order made two branches unreachable: with
-    ``sells == []`` the first test is ``len(buys) > 0``, which any single buy satisfies,
-    so "Pure buying activity" could never be reached and a lone purchase was announced
-    as "Heavy accumulation with 1 buys" — wrong in register AND ungrammatical. The
-    one-sided cases are therefore checked FIRST, and the ratio tests now require enough
-    trades for "heavy" to mean something.
+    The one-sided cases are checked FIRST (with ``sells == []`` any ratio test is satisfied
+    by a single buy), and a "heavy / significant" claim needs enough trades to mean it AND
+    the DOLLARS on the same side: Baillie Gifford's 2026-Q2 read "Significant reduction with
+    202 sells" under a net BOUGHT +$4.54B. ``net_action`` is BOUGHT / SOLD, or "BALANCED".
+    ``n_buys`` / ``n_sells`` override the list lengths when the lists were cut.
     """
-    n_buys, n_sells = len(buys), len(sells)
+    n_buys = len(buys) if n_buys is None else n_buys
+    n_sells = len(sells) if n_sells is None else n_sells
 
     if n_buys and not n_sells:
         return f"Pure buying activity with {n_buys} {positions_word(n_buys)}"
     if n_sells and not n_buys:
         return f"Pure selling activity with {n_sells} {positions_word(n_sells)}"
-    if n_buys >= 3 and n_buys > n_sells * 2:
+    if n_buys >= 3 and n_buys > n_sells * 2 and net_action == "BOUGHT":
         return f"Heavy accumulation with {n_buys} buys"
-    if n_sells >= 3 and n_sells > n_buys * 2:
+    if n_sells >= 3 and n_sells > n_buys * 2 and net_action == "SOLD":
         return f"Significant reduction with {n_sells} sells"
+    if max(n_buys, n_sells) >= 3 and max(n_buys, n_sells) > 2 * min(n_buys, n_sells):
+        # Counts lean one way, dollars the other (or neither): state the counts only.
+        return (
+            f"{n_buys} {'buy' if n_buys == 1 else 'buys'} and "
+            f"{n_sells} {'sell' if n_sells == 1 else 'sells'}"
+        )
     return "Portfolio rebalancing"
 
 
@@ -1385,14 +1595,15 @@ def diff_13f_positions(
 # annual growth rate is simply a false statement about the data.
 MIN_CAGR_YEARS = 2
 
-# A yearly return <= -100% is impossible for a long-only 13F sleeve (you cannot
-# lose more than everything), and >= 500% is treated as corrupt upstream data.
+# A yearly return <= -90% is a broken row, not a year: no long-only 13F sleeve loses that
+# much, and a near-empty quarter in FMP's history (a late or partial filing) produces exactly
+# such figures, dragging the whole CAGR down with them. >= 500% is corrupt the same way.
 #
-# The floor is -100, NOT -200. `hydrate_whales` used -200, which admits
+# The floor was once -200. `hydrate_whales` used -200, which admits
 # impossible values — and because an EVEN count of sub-(-100) values multiplies
 # to a spuriously POSITIVE product, they slip past the `product > 0` guard and
 # emerge as a plausible-looking positive CAGR.
-YEAR_RETURN_FLOOR = -100.0
+YEAR_RETURN_FLOOR = -90.0
 YEAR_RETURN_CEIL = 500.0
 
 # Return statuses. `insufficient_history` and `unavailable` are deliberately
@@ -1582,6 +1793,89 @@ class AnnualReturn:
         return self.status == RETURN_OK
 
 
+# ── Risk badge (13F filers) ──────────────────────────────────────────────────
+#
+# Owner, 2026-12-19 ("do what you need to do"). Two facts a 13F does state: how much of the book
+# the filer replaces in a quarter, and how much of it is one stock. The old score counted POSITIONS
+# added or dropped, so a book of 4,000 small ones read "conservative" whatever its money did
+# (Millennium, which trades a quarter of its book every quarter; Cathie Wood), and it moved on one
+# quarter. Cut-offs set on the 45 registry filers (FMP, 2026-Q3).
+
+#: Average share of the book replaced per quarter, in percent. Below the first: held about five
+#: years or more (Gates 0.5, Buffett 2.4, Akre 4.1). Over the second: most of the book a year
+#: (Dalio 23, Druckenmiller 28, Mandel 42). Over the third: twice a year.
+RISK_TURNOVER_MODERATE_PCT = 5.0
+RISK_TURNOVER_AGGRESSIVE_PCT = 20.0
+RISK_TURNOVER_HIGH_PCT = 50.0
+#: One stock at this share of the book moves the label up one level (Buffett's Apple is 25%).
+RISK_ONE_STOCK_PCT = 40.0
+#: Quarters averaged, newest first.
+RISK_TURNOVER_QUARTERS = 4
+#: A quarter that bought this much of the book and sold nothing is a book STARTING (a new filer, or
+#: one whose previous quarter was confidential). It and everything older say nothing about trading.
+_RISK_NEW_BOOK_BUY_PCT = 50.0
+RISK_LEVELS: Tuple[str, ...] = ("conservative", "moderate", "aggressive", "very_aggressive")
+
+
+def _share_pct(value: Any) -> Optional[float]:
+    """A real, finite percent >= 0, else ``None`` (an absent figure is never a zero)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return f if math.isfinite(f) and f >= 0 else None
+
+
+def quarterly_turnover_pct(
+    perf_list: Any, filing_date: Optional[str]
+) -> Optional[float]:
+    """Average percent of the book replaced per quarter: the smaller of the dollars bought and the
+    dollars sold (the standard turnover measure — money only coming in or only going out is not
+    trading), over up to `RISK_TURNOVER_QUARTERS` CONSECUTIVE quarters of FMP's performance rows.
+    Starts at the filing's quarter or the one before it. ``None`` when no quarter can be read."""
+    rows: Dict[Tuple[int, int], Tuple[Any, Any]] = {}
+    for row in perf_list if isinstance(perf_list, (list, tuple)) else ():
+        day = _parse_iso_date(row.get("date")) if isinstance(row, dict) else None
+        if day is not None:
+            rows.setdefault((day.year, (day.month - 1) // 3 + 1), (
+                row.get("turnoverAlternateBuy"), row.get("turnoverAlternateSell")))
+    filed = _parse_iso_date(filing_date)
+    if filed is None:
+        return None
+
+    def _before(q: Tuple[int, int]) -> Tuple[int, int]:
+        return (q[0] - 1, 4) if q[1] == 1 else (q[0], q[1] - 1)
+
+    quarter = (filed.year, (filed.month - 1) // 3 + 1)
+    if quarter not in rows:
+        quarter = _before(quarter)
+    replaced: List[float] = []
+    while quarter in rows and len(replaced) < RISK_TURNOVER_QUARTERS:
+        bought, sold = (_share_pct(v) for v in rows[quarter])
+        if bought is None or sold is None or (sold == 0 and bought >= _RISK_NEW_BOOK_BUY_PCT):
+            break
+        replaced.append(min(bought, sold))
+        quarter = _before(quarter)
+    return sum(replaced) / len(replaced) if replaced else None
+
+
+def risk_profile_13f(
+    perf_list: Any, filing_date: Optional[str], largest_position_pct: Any
+) -> Optional[str]:
+    """One of `RISK_LEVELS`, or ``None`` (no badge) without a turnover figure: one large position
+    alone is no reading of how a filer invests."""
+    turnover = quarterly_turnover_pct(perf_list, filing_date)
+    if turnover is None:
+        return None
+    level = sum(turnover >= cut for cut in (
+        RISK_TURNOVER_MODERATE_PCT, RISK_TURNOVER_AGGRESSIVE_PCT, RISK_TURNOVER_HIGH_PCT))
+    if (_share_pct(largest_position_pct) or 0.0) >= RISK_ONE_STOCK_PCT:
+        level += 1
+    return RISK_LEVELS[min(level, len(RISK_LEVELS) - 1)]
+
+
 def _usable_year_returns(perf_list: Sequence[Dict[str, Any]]) -> Dict[int, float]:
     """Pure: {calendar_year: return_pct} for in-range December-31 rows.
 
@@ -1611,8 +1905,20 @@ def _usable_year_returns(perf_list: Sequence[Dict[str, Any]]) -> Dict[int, float
     return out
 
 
+def _newest_contiguous_years(by_year: Mapping[int, float]) -> Dict[int, float]:
+    """The unbroken run of calendar years ending at the newest usable one. "15-yr CAGR" names a
+    period; years compounded across a hole (missing or unusable) belong to no period."""
+    run: Dict[int, float] = {}
+    year = max(by_year, default=None)
+    while year is not None and year in by_year:
+        run[year] = by_year[year]
+        year -= 1
+    return run
+
+
 def compute_13f_cagr(perf_list: Optional[Sequence[Dict[str, Any]]]) -> AnnualReturn:
-    """Compound the filer's year-end 13F returns into a true CAGR.
+    """Compound the filer's year-end 13F returns into a true CAGR, over the newest
+    CONTIGUOUS run of usable years.
 
     Returns RETURN_UNAVAILABLE when there is nothing to read (an upstream miss),
     and RETURN_INSUFFICIENT when there is data but fewer than MIN_CAGR_YEARS
@@ -1622,7 +1928,7 @@ def compute_13f_cagr(perf_list: Optional[Sequence[Dict[str, Any]]]) -> AnnualRet
     if not perf_list or not isinstance(perf_list, (list, tuple)):
         return AnnualReturn(None, None, "", RETURN_UNAVAILABLE)
 
-    by_year = _usable_year_returns(perf_list)
+    by_year = _newest_contiguous_years(_usable_year_returns(perf_list))
     if len(by_year) < MIN_CAGR_YEARS:
         return AnnualReturn(None, None, "", RETURN_INSUFFICIENT)
 

@@ -64,7 +64,7 @@ async def list_price_alerts(
     ticker: Optional[str] = None,
     user: dict = Depends(get_current_user),
 ):
-    """This user's price alerts, newest first. `ticker` filters to one symbol so the
+    """This user's price alerts, active rules first, then newest. `ticker` filters to one symbol so the
     detail-screen bell can show its own rules without pulling the whole list."""
     try:
         rows = await asyncio.to_thread(
@@ -185,18 +185,57 @@ async def create_price_alert(
     return price_alert_from_row(row)
 
 
+async def _rearm_seed(user_id: str, alert_id: str, patch: dict) -> Optional[float]:
+    """The live price a re-armed rule starts from, or None when it cannot be had.
+
+    Same reason as the create door's seed: with no baseline the engine only seeds on its
+    next cycle, so a rule switched on overnight stays silent through a gap at the open.
+    Never raises, and never a reason to fail the edit. The stored `last_price` is not a
+    substitute: it is as old as the day the rule was switched off.
+    """
+    if patch.get("is_active") is False or not (
+        patch.get("is_active") or "threshold" in patch
+    ):
+        return None
+    ticker = None
+    try:
+        row = await asyncio.to_thread(
+            get_price_alert_service().get_for_user, user_id, alert_id
+        )
+        if row is None or (row.get("is_active", True) and "threshold" not in patch):
+            return None
+        ticker = str(row.get("ticker") or "").upper()
+        for q in await price_source().get_quotes_list([ticker]) or []:
+            if str(q.get("symbol") or "").upper() == ticker:
+                return finite_price(q.get("price"))
+        logger.info("price alerts: no live quote to re-arm %s (id=%s)", ticker, alert_id)
+    except Exception as e:
+        logger.warning(
+            "price alerts: re-arm quote failed for user=%s id=%s ticker=%s (%s: %s) — "
+            "saving with no baseline; the engine will seed on its next cycle",
+            user_id, alert_id, ticker, type(e).__name__, e,
+        )
+    return None
+
+
 @router.patch("/{alert_id}", response_model=PriceAlertResponse)
 async def update_price_alert(
     alert_id: str,
     request: UpdatePriceAlertRequest,
     user: dict = Depends(get_current_user),
 ):
-    """Edit a rule. Changing the threshold RE-ARMS it and clears the baseline — the old
-    reading was measured against a different line."""
+    """Edit a rule. Changing the threshold, or switching the rule back on, RE-ARMS it and
+    replaces the baseline with a live quote — the old reading was measured against a
+    different line. Switching on counts against the same limits as creating."""
     patch = {k: v for k, v in request.model_dump().items() if v is not None}
+    seed = await _rearm_seed(user["id"], alert_id, patch)
     try:
         row = await asyncio.to_thread(
-            get_price_alert_service().update, user["id"], alert_id, patch
+            get_price_alert_service().update, user["id"], alert_id, patch, seed_price=seed
+        )
+    except PriceAlertLimitReached as e:
+        return make_error_response(
+            ErrorCode.PRICE_ALERT_LIMIT_REACHED, message=str(e), user_message=str(e)
         )
     except PriceAlertInvalid as e:
         return make_error_response(

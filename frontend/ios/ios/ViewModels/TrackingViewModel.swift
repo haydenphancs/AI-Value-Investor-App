@@ -298,12 +298,33 @@ class TrackingViewModel: ObservableObject {
     /// timeline the user has to scroll past every visit.
     static let recentTradesPreviewLimit = 5
 
-    /// Trades hidden behind the preview cap — drives the "+N more trades" tail row.
+    /// FILINGS hidden behind the preview cap — drives the "+N more filings" tail row. One row
+    /// of this feed is a whole filing, which can hold dozens of trades.
     /// 0 means the preview IS the whole feed, so no tail is drawn.
     var hiddenRecentTradeCount: Int {
         let total = allWhaleTrades.reduce(0) { $0 + $1.activities.count }
         return max(0, total - Self.recentTradesPreviewLimit)
     }
+
+    /// Why the Recent Trades feed could not be read. Separate from `whalesErrorMessage`: the
+    /// two requests fail apart, and this one used to fail in silence.
+    @Published var whaleActivityErrorMessage: String?
+    /// The feed answered at least once for this account, so an empty one means "nothing
+    /// disclosed" rather than "not loaded yet".
+    @Published private(set) var hasLoadedWhaleActivity: Bool = false
+    /// The server's follow set when the feed last answered: an empty feed says nothing about an
+    /// investor followed since.
+    private var activityFollowIds: Set<String> = []
+
+    /// When the roster AND the feed last answered. Cleared on a failure of either half.
+    private var whalesLoadedAt: Date?
+    /// The server holds the roster for 5 minutes and the feed for 10.
+    private static let whaleRefreshAge: TimeInterval = 10 * 60
+    private var whaleLoadsInFlight = 0
+    /// The newest roster / feed request. An older answer landing later is dropped: it was read
+    /// before whatever made the newer request necessary (a follow, a purchase, a new account).
+    private var whaleListToken = 0
+    private var whaleActivityToken = 0
 
     /// Pending coalesced activity re-fetch — see `reloadForFollowChange()`.
     private var activityReloadTask: Task<Void, Never>?
@@ -326,6 +347,9 @@ class TrackingViewModel: ObservableObject {
     /// as a closure because the button sits three list layers deep (section → flat/category
     /// list → card) in two different screens.
     @Published var showWhalePaywall: Bool = false
+    /// Whether the Tracking bottom tab is the one on screen; `TrackingView` keeps it current. A
+    /// follow's refusal can land after the user left, and Tracking stays mounted then.
+    var isTrackingTabActive = false
 
     // Loading States
     @Published var isLoading: Bool = false
@@ -545,6 +569,7 @@ class TrackingViewModel: ObservableObject {
             // never from the timer, never while the session is unarmed.
             retryFailedLoadIfNeeded()
             refreshPortfolioCardsIfDue()
+            refreshWhalesIfDue()
             return
         }
         let generation = loadGeneration
@@ -1798,15 +1823,48 @@ class TrackingViewModel: ObservableObject {
         // The Whales sub-tab had no loading state of its own — it relied on the global
         // LoadingOverlay, which is gone. Without this it would render its empty sections as
         // though the user follows nobody and no whale has traded.
+        //
+        // Counted: a follow reload can overlap the tab's own load, and the first to finish must
+        // not hide the other's spinner.
+        whaleLoadsInFlight += 1
         isLoadingWhales = true
-        defer { isLoadingWhales = false }
+        defer {
+            whaleLoadsInFlight -= 1
+            isLoadingWhales = whaleLoadsInFlight > 0
+        }
 
-        async let listTask: () = loadWhaleList()
-        async let activityTask: () = loadWhaleActivityFeed()
-        _ = await (listTask, activityTask)
+        let generation = loadGeneration
+        async let listTask: Bool = loadWhaleList()
+        async let activityTask: Bool = loadWhaleActivityFeed()
+        let (listLoaded, activityLoaded) = await (listTask, activityTask)
+        guard generation == loadGeneration else { return }
+        if activityLoaded { activityFollowIds = WhaleService.shared.confirmedFollowIds }
+        if listLoaded && activityLoaded { whalesLoadedAt = Date() }
     }
 
-    private func loadWhaleList(retryCount: Int = 3) async {
+    /// Re-read the roster and the feed when they are older than the server's own caches: on tab
+    /// activation, on the Whales sub-tab's appearance and on return to the app. They used to
+    /// load once per process, so a push could announce a trade this screen would not show until
+    /// a pull-to-refresh. Quiet: everything stays on screen while it runs.
+    ///
+    /// An empty or gated roster is `retryWhaleListIfNeeded`'s job, and a load already running
+    /// (or a follow reload about to) answers the question itself.
+    func refreshWhalesIfDue(now: Date = Date()) {
+        guard !whalesRequiresSignIn, !whalesIsReconnecting else { return }
+        guard !allPopularWhales.isEmpty else { return }
+        guard !isLoading, whaleLoadsInFlight == 0, activityReloadTask == nil else { return }
+        if let loadedAt = whalesLoadedAt {
+            // `abs`: a clock set back must not keep an old answer for good.
+            guard abs(now.timeIntervalSince(loadedAt)) >= Self.whaleRefreshAge else { return }
+        }
+        Task { [weak self] in await self?.loadWhaleData() }
+    }
+
+    /// True when the roster was replaced by a live answer.
+    @discardableResult
+    private func loadWhaleList(retryCount: Int = 3) async -> Bool {
+        whaleListToken &+= 1
+        let token = whaleListToken
         // Same three outcomes as the assets half, decided the same way — from the typed
         // refusal, not from a pre-flight `auth.status` read (see `loadTrackingFeed`).
         //
@@ -1816,6 +1874,7 @@ class TrackingViewModel: ObservableObject {
         let whaleSyncEpoch = WhaleService.shared.currentIdentityEpoch
         var lastError: Error?
         for attempt in 1...retryCount {
+            let followChanges = WhaleService.shared.confirmedChangeCount
             do {
                 // Lenient: one malformed row must not empty the whole roster. See
                 // `LenientArray` — the synthesised `[T]` decode is all-or-nothing.
@@ -1827,6 +1886,10 @@ class TrackingViewModel: ObservableObject {
                     print("[TrackingVM] ⚠️ Dropped \(decoded.droppedCount) malformed whale row(s)")
                 }
                 let allWhales = decoded.elements.map { $0.toTrendingWhale() }
+                guard token == whaleListToken else { return false }
+                // A follow landed while this was out: its answer may be from before it. The
+                // reload that follow posts reads the roster again.
+                guard WhaleService.shared.confirmedChangeCount == followChanges else { return false }
 
                 // Sync follow state from API, under the epoch this request STARTED in —
                 // a response that lands after sign-out must not re-persist the ended
@@ -1853,8 +1916,9 @@ class TrackingViewModel: ObservableObject {
                 self.whalesRequiresSignIn = false
                 self.whalesIsReconnecting = false
                 print("[TrackingVM] ✅ Loaded \(allWhales.count) whales from API (\(trackedWhales.count) followed)")
-                return // success — exit loop
+                return true // success — exit loop
             } catch {
+                guard token == whaleListToken else { return false }
                 lastError = error
                 print("[TrackingVM] ❌ Whale list attempt \(attempt)/\(retryCount) failed: \(error)")
                 // A refusal for want of an armed token is DETERMINISTIC — the next attempt is
@@ -1869,6 +1933,8 @@ class TrackingViewModel: ObservableObject {
                     // rendered anything at all.
                     let delay = UInt64(attempt) * 1_000_000_000
                     try? await Task.sleep(nanoseconds: delay)
+                    // Replaced during the pause: a newer load is asking already.
+                    guard token == whaleListToken else { return false }
                 }
             }
         }
@@ -1879,7 +1945,8 @@ class TrackingViewModel: ObservableObject {
             let appError = AppError.from(lastError)
             // An identity change cancels the load this ran in: nobody is waiting, and the
             // cancellation is not a roster failure to put on screen (it used to set "").
-            if appError.isCancellation { return }
+            if appError.isCancellation { return false }
+            whalesLoadedAt = nil
             if case .signInRequired = appError {
                 // ALL FOUR roster arrays, as one unit — the four the success path writes. The
                 // first version cleared only `trackedWhales` and `allPopularWhales` (the one the
@@ -1901,9 +1968,14 @@ class TrackingViewModel: ObservableObject {
             }
         }
         print("[TrackingVM] ⚠️ Whale list unavailable after \(retryCount) attempts. Pull to refresh to retry.")
+        return false
     }
 
-    private func loadWhaleActivityFeed() async {
+    /// True when the feed was replaced by a live answer.
+    @discardableResult
+    private func loadWhaleActivityFeed() async -> Bool {
+        whaleActivityToken &+= 1
+        let token = whaleActivityToken
         do {
             let decoded = try await apiClient.request(
                 endpoint: .getWhaleActivity,
@@ -1913,6 +1985,7 @@ class TrackingViewModel: ObservableObject {
                 print("[TrackingVM] ⚠️ Dropped \(decoded.droppedCount) malformed activity row(s)")
             }
             let activities = decoded.elements.map { $0.toWhaleTradeGroupActivity() }
+            guard token == whaleActivityToken else { return false }
 
             // See All keeps everything; the Tracking screen shows only the newest few.
             // The slice is taken on the FLAT list before bucketing on purpose —
@@ -1928,19 +2001,30 @@ class TrackingViewModel: ObservableObject {
                 Array(activities.prefix(Self.recentTradesPreviewLimit))
             )
 
+            self.whaleActivityErrorMessage = nil
+            self.hasLoadedWhaleActivity = true
             print("[TrackingVM] ✅ Loaded \(activities.count) whale activity items from API")
+            return true
         } catch {
-            print("[TrackingVM] ❌ Whale activity failed: \(error)")
-            // No sample fallback — leave empty so UI shows empty state.
+            guard token == whaleActivityToken else { return false }
+            let appError = AppError.from(error)
+            if appError.isCancellation { return false }
+            print("[TrackingVM] ❌ Whale activity failed: \(appError.title): \(error)")
+            whalesLoadedAt = nil
+            // No sample fallback. Trades already on screen stay; the view says they are old.
             //
             // A REFUSED load (no armed token) does clear, though: this runs alongside
             // `loadWhaleList`, and a stale Recent Trades timeline left in place rendered ABOVE
             // that roster's account gate — "Reconnecting…" sandwiched under trades the screen
             // can no longer refresh. The gate itself is owned by the roster load.
-            if case .signInRequired = AppError.from(error) {
+            if case .signInRequired = appError {
                 self.allWhaleTrades = []
                 self.groupedWhaleTrades = []
+                self.whaleActivityErrorMessage = nil
+            } else {
+                self.whaleActivityErrorMessage = appError.message
             }
+            return false
         }
     }
 
@@ -1989,12 +2073,17 @@ class TrackingViewModel: ObservableObject {
     /// computed flags rather than the pre-change ones.
     func reloadForFollowChange() {
         activityReloadTask?.cancel()
+        // Anything already out was asked for BEFORE this change; its answer is dropped now, not
+        // after the pause below.
+        whaleListToken &+= 1
+        whaleActivityToken &+= 1
         activityReloadTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 300_000_000)
             guard !Task.isCancelled else { return }
-            await self?.loadWhaleList()
+            await self?.loadWhaleData()
+            // A newer reload cancelled this one and owns the slot.
             guard !Task.isCancelled else { return }
-            await self?.loadWhaleActivityFeed()
+            self?.activityReloadTask = nil
         }
     }
 
@@ -2183,6 +2272,17 @@ class TrackingViewModel: ObservableObject {
         allPopularWhales = []
         heroWhales = []
         popularWhales = []
+        // Their errors, their "nothing disclosed", their freshness stamp, and every whale
+        // answer still on its way to the previous account.
+        whalesErrorMessage = nil
+        whaleActivityErrorMessage = nil
+        hasLoadedWhaleActivity = false
+        activityFollowIds = []
+        whalesLoadedAt = nil
+        whaleListToken &+= 1
+        whaleActivityToken &+= 1
+        activityReloadTask?.cancel()
+        activityReloadTask = nil
         // Cleared so a later tab activation re-loads for the NEW identity rather than
         // treating the previous account's completed load as this one's.
         hasLoadedOnce = false
@@ -2577,16 +2677,53 @@ class TrackingViewModel: ObservableObject {
     /// for why a status read is wrong on every cold launch.
     func retryWhaleListIfNeeded() {
         guard !whalesRequiresSignIn, !whalesIsReconnecting else { return }
-        guard allPopularWhales.isEmpty, !isLoading else { return }
+        guard allPopularWhales.isEmpty, !isLoading, whaleLoadsInFlight == 0 else { return }
         retryWhaleList()
     }
 
-    /// Explicit user-driven retry from the roster error state.
+    /// Explicit user-driven retry from either error state. Both halves: the Recent Trades feed
+    /// fails for the same reasons the roster does, and nothing else asked for it again.
     func retryWhaleList() {
         whalesErrorMessage = nil
+        whaleActivityErrorMessage = nil
         Task { [weak self] in
-            await self?.loadWhaleList()
+            await self?.loadWhaleData()
         }
+    }
+
+    /// The Whales sub-tab has rows on screen that the last refresh failed to replace.
+    var whalesStaleNotice: String? {
+        guard !whalesRequiresSignIn, !whalesIsReconnecting else { return nil }
+        if let message = whalesErrorMessage, !allPopularWhales.isEmpty {
+            return "\(message) Showing the last loaded investors."
+        }
+        if let message = whaleActivityErrorMessage, !groupedWhaleTrades.isEmpty {
+            return "\(message) Showing the last loaded trades."
+        }
+        return nil
+    }
+
+    /// What the Recent Trades slot says when it has no row to draw. nil hides the section:
+    /// nobody followed, no feed answer yet for one of the follows, gated, the roster failed (it
+    /// shows its own error), or every follow is one the plan does not cover. A quiet refresh
+    /// leaves it alone.
+    var recentTradesPlaceholder: RecentTradesPlaceholder? {
+        guard groupedWhaleTrades.isEmpty else { return nil }
+        guard !whalesRequiresSignIn, !whalesIsReconnecting else { return nil }
+        guard !allPopularWhales.isEmpty else { return nil }
+        let covered = trackedWhales.filter { !$0.isFollowingInactive }
+        guard !covered.isEmpty else { return nil }
+        if let message = whaleActivityErrorMessage { return .failed(message: message) }
+        guard hasLoadedWhaleActivity,
+              covered.allSatisfy({ activityFollowIds.contains($0.id) }) else { return nil }
+        return .noneDisclosed
+    }
+
+    /// A purchase landed. The plan decides which whales are locked and which follows the feed
+    /// serves, and both are computed by the server. Nothing to do before the first load.
+    func reloadWhalesAfterPlanChange() {
+        guard hasLoadedOnce || !allPopularWhales.isEmpty else { return }
+        reloadForFollowChange()
     }
 
     // MARK: - Asset Actions
@@ -3094,9 +3231,24 @@ class TrackingViewModel: ObservableObject {
         // signed-out tap must not reach the four optimistic list rebuilds below. Doing this
         // after the rebuilds is what produced the reported symptom: the row animated into
         // "Tracked Whales" and then vanished again with nothing said.
-        guard WhaleService.shared.toggleFollow(whale.id) else { return }
+        //
+        // The row can be stale-unlocked (the tenth slot filled on another device): the server's
+        // refusal then opens the same plan sheet the lock opens.
+        let started = WhaleService.shared.toggleFollow(whale.id, onPlanRefusal: { [weak self] in
+            guard let self else { return false }
+            // The row's own lock, which is what let this tap through, is re-read.
+            self.reloadForFollowChange()
+            // The user may have left while the answer was on its way: the sheet would open over
+            // another tab, or wait and open on the next visit. The toast says it instead.
+            guard self.isTrackingTabActive, self.selectedTab == .whales else { return false }
+            self.showWhalePaywall = true
+            return true
+        })
+        guard started else { return }
 
-        let newFollowing = !whale.isFollowing
+        // The SERVICE's answer, not `!whale.isFollowing`: a second tap that beats the redraw
+        // carries the row from before the first one.
+        let newFollowing = WhaleService.shared.isFollowing(whale.id)
         // `withFollowing` rather than a hand-written rebuild: every TrendingWhale field has
         // to be threaded through or it silently disappears from the row (firmName vanished
         // here once; `isLocked` is the newest field that would). The helper is the one

@@ -241,13 +241,13 @@ def test_congress_fully_undated_trade_is_dropped():
 
 def test_congress_unparseable_amount_is_not_fabricated():
     svc = _svc()
-    raw = [_craw("BRK-A", "Purchase", "$50,000,000+", "2026-03-01", "2026-03-10")]
+    raw = [_craw("BRK-A", "Purchase", "Undetermined", "2026-03-01", "2026-03-10")]
     _h_out, groups, _s = svc._aggregate_congressional_trades(raw, "2026-04-01")
     assert len(groups) == 1
     g = groups[0]
     trade = g["trades"][0]
     assert trade["amount"] == 0.0                    # NOT the $8,000 midpoint
-    assert trade["amount_range"] == "$50,000,000+"   # honest raw bucket kept
+    assert trade["amount_range"] == "Undetermined"   # honest raw bucket kept
     assert g["net_amount_range"] is None             # no fabricated "$0" range
     assert not any("$0" in ins for ins in g["insights"])
 

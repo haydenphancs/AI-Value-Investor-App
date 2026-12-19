@@ -12,6 +12,9 @@ import SwiftUI
 struct GlobalMiniPlayer: View {
     @EnvironmentObject private var audioManager: AudioManager
     @State private var dragOffset: CGFloat = 0
+    /// True only while a finger is down. `onEnded` never runs when the SYSTEM takes the touch (a
+    /// call, Notification Center), which left the capsule parked where the drag stopped.
+    @GestureState private var isDragActive = false
 
     /// Gap left below the capsule. Defaults to the spacing that suits the player floating above a
     /// tab bar; screens that stack it directly on top of the Ask Cay AI bar pass a tighter value,
@@ -47,6 +50,7 @@ struct GlobalMiniPlayer: View {
                     .offset(y: dragOffset)
                     .gesture(
                         DragGesture()
+                            .updating($isDragActive) { _, active, _ in active = true }
                             .onChanged { value in
                                 dragOffset = value.translation.height
                             }
@@ -55,6 +59,10 @@ struct GlobalMiniPlayer: View {
                             }
                     )
                     .animation(.spring(response: 0.3, dampingFraction: 0.8), value: dragOffset)
+                    // Position only: what a finished drag MEANS stays in `handleDragEnd`.
+                    .onChange(of: isDragActive) { _, active in
+                        if !active { dragOffset = 0 }
+                    }
 
                 // Bottom spacing for tab bar
                 Color.clear
@@ -130,6 +138,7 @@ struct GlobalMiniPlayer: View {
                 .hitSlop(reaching: 28)
         }
         .buttonStyle(PlainButtonStyle())
+        .accessibilityLabel("Stop and close player")
     }
 
     // MARK: - Waveform Icon
@@ -151,8 +160,8 @@ struct GlobalMiniPlayer: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
 
-                // Remaining time
-                Text(formatRemainingTime())
+                // Remaining time — or why there is none.
+                Text(audioManager.playbackErrorMessage ?? formatRemainingTime())
                     .font(AppTypography.caption)
                     .foregroundColor(AppColors.textSecondary)
                     .lineLimit(1)
@@ -175,6 +184,7 @@ struct GlobalMiniPlayer: View {
                 .hitSlop(reaching: 32)
         }
         .buttonStyle(PlainButtonStyle())
+        .accessibilityLabel("Skip back 15 seconds")
     }
 
     // MARK: - Play/Pause Button
@@ -184,9 +194,11 @@ struct GlobalMiniPlayer: View {
                 audioManager.togglePlayPause()
             }
         }) {
-            PlayPauseCircle(isPlaying: audioManager.isPlaying)
+            PlayPauseCircle(isPlaying: audioManager.showsPauseControl,
+                            showsRetry: audioManager.playbackErrorMessage != nil)
         }
         .buttonStyle(PlainButtonStyle())
+        .accessibilityLabel(audioManager.transportLabel)
     }
 
     // MARK: - Speed Indicator
@@ -201,6 +213,8 @@ struct GlobalMiniPlayer: View {
                 .hitSlop(reaching: 28)
         }
         .buttonStyle(PlainButtonStyle())
+        .accessibilityLabel("Playback speed")
+        .accessibilityValue(audioManager.playbackSpeed.label)
     }
 
     // MARK: - Capsule Background

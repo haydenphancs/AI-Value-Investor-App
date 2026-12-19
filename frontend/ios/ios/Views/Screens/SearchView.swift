@@ -23,6 +23,7 @@ import SwiftUI
 
 struct SearchView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.appState) private var appState
     @StateObject private var viewModel = SearchViewModel()
     /// Observed so a recorded search re-renders the history list without the ViewModel having
     /// to mirror the store's contents.
@@ -102,6 +103,10 @@ struct SearchView: View {
                 AssetDetailRouter(selection: selection)
                     .navigationBarHidden(true)
             }
+            // A narration that fails here says so in a toast, which the root draws behind this cover.
+            .errorPresentationHost()
+            .environment(appState)
+            .environment(\.appState, appState)
         }
     }
 

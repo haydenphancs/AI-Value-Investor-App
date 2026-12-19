@@ -19,8 +19,8 @@
 //  The 13F facts match `TrillionClubInfoSheet`, so the app tells one story: a 13F is
 //  filed UP TO 45 days after the quarter (often sooner — never "always six weeks"), and
 //  it lists some non-stock securities (convertible notes, options), so "bonds never
-//  appear" is false. Do NOT copy that sheet's "we leave those out": the Trillion builder
-//  drops those rows, but `whale_service._build_holdings` merges them into this figure.
+//  appear" is false. Since 2026-10-09 the whale holdings drop those rows as the Trillion
+//  builder does, so this sheet says they are left out of the figure.
 //  Pinned by `backend/tests/test_ios_whale_contract.py`.
 //
 
@@ -40,7 +40,8 @@ struct WhalePortfolioStatsInfoSheet: View {
                         body: "It's the total value of the holdings this filer "
                             + "reported on their most recent SEC Form 13F. It is not "
                             + "their net worth, and not the firm's total assets under "
-                            + "management."
+                            + "management. Options and convertible notes are left "
+                            + "out of this figure."
                     )
 
                     section(

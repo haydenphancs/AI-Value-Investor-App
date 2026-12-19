@@ -11,6 +11,12 @@
 import UIKit
 import UserNotifications
 
+extension Notification.Name {
+    /// Posted when `hasRegisteredToken` or `isRegistering` may have changed, so an open
+    /// Notifications screen can re-read them: the token lands well after the permission answer.
+    static let caydexPushRegistrationChanged = Notification.Name("caydexPushRegistrationChanged")
+}
+
 @MainActor
 final class PushNotificationManager {
 
@@ -44,6 +50,7 @@ final class PushNotificationManager {
             } else {
                 UserDefaults.standard.removeObject(forKey: Self.registeredTokenKey)
             }
+            announceRegistrationChange()
         }
     }
 
@@ -57,6 +64,48 @@ final class PushNotificationManager {
     /// possibly work.
     var hasRegisteredToken: Bool { registeredToken != nil }
 
+    /// True while a registration could still succeed: iOS was asked and has not answered yet,
+    /// or the POST is on its way. "Not registered" is only a fact once this is false.
+    var isRegistering: Bool {
+        isAwaitingAPNsToken
+            || registrationsInFlight.values.contains { $0.epoch == registrationEpoch }
+    }
+
+    /// Between asking iOS for a token and getting one. iOS may never answer (offline, no push
+    /// entitlement), so it ends by itself after `apnsAnswerGrace`.
+    private var isAwaitingAPNsToken = false
+    private var apnsRequestCount = 0
+    private static let apnsAnswerGrace: Duration = .seconds(6)
+
+    /// Registration POSTs on their way, by request number.
+    private var registrationsInFlight: [Int: (token: String, epoch: Int)] = [:]
+    private var registrationCount = 0
+
+    /// When the backend last confirmed `registeredToken`, in this process. Every foreground
+    /// re-asserts the registration; a token confirmed this recently is not sent again.
+    private var registrationConfirmedAt: ContinuousClock.Instant?
+    private static let reassertInterval: Duration = .seconds(600)
+
+    private var foregroundObserver: NSObjectProtocol?
+
+    private func announceRegistrationChange() {
+        NotificationCenter.default.post(name: .caydexPushRegistrationChanged, object: nil)
+    }
+
+    /// The ONE call to iOS for a token, so a request is always visible in `isRegistering`.
+    private func requestAPNsToken() {
+        apnsRequestCount &+= 1
+        let request = apnsRequestCount
+        isAwaitingAPNsToken = true
+        UIApplication.shared.registerForRemoteNotifications()
+        Task {
+            try? await Task.sleep(for: Self.apnsAnswerGrace)
+            guard request == apnsRequestCount, isAwaitingAPNsToken else { return }
+            isAwaitingAPNsToken = false
+            announceRegistrationChange()
+        }
+    }
+
     /// Re-assert the APNs registration when iOS already granted permission.
     ///
     /// Idempotent: iOS returns the cached token, so calling it on every foreground costs
@@ -69,7 +118,7 @@ final class PushNotificationManager {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         guard settings.authorizationStatus == .authorized
                 || settings.authorizationStatus == .provisional else { return }
-        UIApplication.shared.registerForRemoteNotifications()
+        requestAPNsToken()
     }
 
     /// Optional + nil-coalesce, matching the codebase's repository-injection idiom (see
@@ -83,6 +132,17 @@ final class PushNotificationManager {
 
     func configure(appState: AppState) {
         self.appState = appState
+        // UIKit does not call `AppDelegate.applicationDidBecomeActive` in a scene-based app
+        // (this one generates a scene manifest), so the foreground re-assertion hangs on the
+        // notification, which is posted either way. Both firing costs one request: see
+        // `registerOrStash`.
+        if foregroundObserver == nil {
+            foregroundObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in await self?.registerIfAuthorized() }
+            }
+        }
         // Deliver a tap that arrived before this ran. See `pendingRoute`.
         if let parked = pendingRoute {
             pendingRoute = nil
@@ -139,7 +199,7 @@ final class PushNotificationManager {
             let outcome = granted ? "granted" : "denied"
             Analytics.shared.track(.pushPermissionResult, ["reason": .string(outcome)])
             if granted {
-                UIApplication.shared.registerForRemoteNotifications()
+                requestAPNsToken()
             }
             return granted
         } catch {
@@ -187,7 +247,9 @@ final class PushNotificationManager {
     /// Called by the AppDelegate with the raw APNs token.
     func didRegister(deviceToken: Data) {
         let token = deviceToken.map { String(format: "%02x", $0) }.joined()
+        isAwaitingAPNsToken = false
         registerOrStash(token)
+        announceRegistrationChange()
     }
 
     /// Detach this device from the account that is signing out.
@@ -203,7 +265,7 @@ final class PushNotificationManager {
     /// client so the reloads its identity change sets off cannot go out as the ended account.
     /// Best-effort: a failure must never block sign-out.
     func unregisterCurrentDevice(authenticatedAs sessionToken: String) async {
-        // `?? pendingToken` is what makes this work at all on the deliberate sign-out path,
+        // Reading `pendingToken` is what makes this work at all on the deliberate sign-out path,
         // and it is not defensive padding — it fixes a deterministic ordering bug.
         //
         // `AppState.signOut()` DEFERS the backend logout into a `Task` and then runs the rest
@@ -217,10 +279,29 @@ final class PushNotificationManager {
         // Reading the stash instead of racing the ordering means this is correct whichever
         // side wins. `pendingToken` is intentionally left in place: it is the device's APNs
         // token, still valid, and re-registration on the next sign-in wants it.
-        guard let token = registeredToken ?? pendingToken else { return }
+        //
+        // The stash FIRST: when both are set it is the newer one (a rotated token).
+        guard let token = pendingToken ?? registeredToken else { return }
+        // A registration still on its way would re-bind the phone AFTER the DELETE.
+        await waitForRegistrationsInFlight()
         do {
-            _ = try await repository.unregisterDevice(token: token, authenticatedAs: sessionToken)
-            registeredToken = nil
+            var detached = false
+            for _ in 0..<2 where !detached {
+                detached = try await repository.unregisterDevice(token: token, authenticatedAs: sessionToken)
+            }
+            if !detached {
+                Analytics.shared.track(.backgroundSyncFailed, [
+                    "op": .string("push_deregister"),
+                    "code": .string("not_detached"),
+                ])
+            }
+            // Never clear `registeredToken` here: sign-out already did, so by now it can only
+            // hold what a NEWER session confirmed. If that session is the same account, this
+            // DELETE just removed its row — send it again.
+            if registeredToken == token {
+                registrationConfirmedAt = nil
+                registerOrStash(token)
+            }
         } catch {
             // Release-visible: a token that fails to detach stays bound to the account that
             // registered it, so a signed-out phone keeps receiving the PREVIOUS account's alerts.
@@ -263,43 +344,81 @@ final class PushNotificationManager {
         // Bump FIRST: an in-flight POST must not be allowed to overwrite what this does.
         registrationEpoch &+= 1
         guard let token = registeredToken else { return }
+        // A stash already there is newer (a rotated token), so it stays.
+        pendingToken = pendingToken ?? token
         registeredToken = nil
-        pendingToken = token
     }
 
     // MARK: - Private
+
+    /// Let the registration POSTs already sent finish, for at most 5 s: sign-out's other calls
+    /// must not hang on a slow network.
+    private func waitForRegistrationsInFlight() async {
+        let sent = Set(registrationsInFlight.keys)
+        for _ in 0..<50 where !sent.isDisjoint(with: registrationsInFlight.keys) {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
 
     private func registerOrStash(_ token: String) {
         guard appState?.auth.isAuthenticated == true else {
             pendingToken = token   // register once the user signs in
             return
         }
-        let environment = Self.apnsEnvironment
         let epoch = registrationEpoch
+        // Already on its way for this session, or confirmed moments ago.
+        guard !registrationsInFlight.values.contains(where: { $0.token == token && $0.epoch == epoch })
+        else { return }
+        if token == registeredToken, let confirmedAt = registrationConfirmedAt,
+           confirmedAt.duration(to: .now) < Self.reassertInterval {
+            if pendingToken == token { pendingToken = nil }
+            return
+        }
+        let environment = Self.apnsEnvironment
+        // Recorded BEFORE the POST: a sign-out while it is in flight needs a token to detach,
+        // and the next sign-in needs one to flush.
+        pendingToken = token
+        registrationCount &+= 1
+        let request = registrationCount
+        registrationsInFlight[request] = (token: token, epoch: epoch)
         Task {
+            defer {
+                registrationsInFlight[request] = nil
+                announceRegistrationChange()
+            }
             do {
-                _ = try await repository.registerDevice(token: token, environment: environment)
+                let registered = try await repository.registerDevice(token: token, environment: environment)
                 // The session may have ended while this was in flight. Recording it then
                 // does two harmful things at once: it re-binds the phone to the ENDED
-                // account, and — worse — `pendingToken = nil` wipes the stash that
-                // `clearLocalRegistrationForEndedSession` just set, so the NEXT account to
-                // sign in on this device never registers and silently receives no push
-                // notifications at all, with nothing anywhere to explain why.
+                // account, and — worse — `pendingToken = nil` wipes the stash the sign-out
+                // left behind, so the NEXT account to sign in on this device never registers
+                // and silently receives no push notifications at all, with nothing anywhere
+                // to explain why.
                 guard epoch == registrationEpoch else {
                     #if DEBUG
                     print("ℹ️ [Push] discarding a registration from an ended session")
                     #endif
                     return
                 }
-                pendingToken = nil   // clear ONLY on confirmed success
+                // A 200 that says "not registered" is a failure: the stash stays, so
+                // flushPendingToken() can retry.
+                guard registered else {
+                    Analytics.shared.track(.backgroundSyncFailed, [
+                        "op": .string("push_register"),
+                        "code": .string("not_registered"),
+                    ])
+                    return
+                }
+                // A token rotated while this was in flight is newer: leave it for its own POST.
+                if pendingToken == token { pendingToken = nil }   // ONLY on confirmed success
+                registrationConfirmedAt = .now
                 registeredToken = token
             } catch {
-                // Keep the token so flushPendingToken() can retry — a transient
-                // offline/5xx must not permanently drop the device registration.
-                // Skipped for a superseded session: the stash belongs to whoever is
-                // signed in now, and clearLocalRegistrationForEndedSession already set it.
+                // `pendingToken` still holds the token, so flushPendingToken() can retry — a
+                // transient offline/5xx must not permanently drop the device registration.
+                // Not reported for a superseded session: the stash belongs to whoever is
+                // signed in now.
                 guard epoch == registrationEpoch else { return }
-                pendingToken = token
                 // Release-visible: silently means no push notifications, ever, with nothing
                 // anywhere to explain why.
                 Analytics.shared.track(.backgroundSyncFailed, [

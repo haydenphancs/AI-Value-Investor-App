@@ -198,13 +198,13 @@ struct AllWhalesView: View {
                     VStack(spacing: AppSpacing.xxl) {
                         if isSearching {
                             // Search results — flat list
-                            if searchResults.isEmpty && !searchText.isEmpty {
+                            if searchResults.isEmpty && !searchQuery.isEmpty {
                                 VStack(spacing: AppSpacing.md) {
                                     Image(systemName: "magnifyingglass")
                                         .font(AppTypography.iconXXL)
                                         .foregroundColor(AppColors.textMuted)
 
-                                    Text("No results for \"\(searchText)\"")
+                                    Text("No results for \"\(searchQuery)\"")
                                         .font(AppTypography.body)
                                         .foregroundColor(AppColors.textSecondary)
 
@@ -283,19 +283,26 @@ struct AllWhalesView: View {
 
     // MARK: - Search
 
+    /// What is searched for: the typed text without the space a keyboard suggestion adds
+    /// ("Bridgewater " found nobody). The clear button alone reads the raw text.
+    private var searchQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var searchResults: [TrendingWhale] {
-        guard !searchText.isEmpty else { return syncFollowState(viewModel.allPopularWhales) }
-        let query = searchText.lowercased()
-        return syncFollowState(
-            viewModel.allPopularWhales.filter { whale in
-                whale.name.lowercased().contains(query) ||
-                whale.title.lowercased().contains(query) ||
-                // Searching a firm ("Bridgewater") finds its person-fronted
-                // whale (Ray Dalio) — one merged profile per 13F filer.
-                (whale.firmName?.lowercased().contains(query) ?? false) ||
-                whale.category.rawValue.lowercased().contains(query)
-            }
-        )
+        let query = searchQuery
+        guard !query.isEmpty else { return syncFollowState(viewModel.allPopularWhales) }
+        return syncFollowState(viewModel.allPopularWhales.filter { matches($0, query) })
+    }
+
+    /// Accents and case are ignored, as in the phone's own search fields.
+    private func matches(_ whale: TrendingWhale, _ query: String) -> Bool {
+        // Searching a firm ("Bridgewater") finds its person-fronted whale (Ray Dalio) — one
+        // merged profile per 13F filer.
+        let fields: [String] = [
+            whale.name, whale.title, whale.firmName ?? "", whale.category.rawValue,
+        ]
+        return fields.contains { $0.localizedStandardContains(query) }
     }
 
     // MARK: - Data

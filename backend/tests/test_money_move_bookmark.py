@@ -17,6 +17,8 @@ What is actually at stake in each case:
     a completion row, or another device's newer bookmark.
 """
 
+import asyncio
+
 import pytest
 from fastapi.responses import JSONResponse
 
@@ -54,6 +56,7 @@ class _Query:
         self._table = table
         self._eq = {}
         self._neq = {}
+        self._lt = {}
         self._op = "select"
         self._payload = None
         # LIST, not a single pair: PostgREST accumulates chained `.order(...)` into a composite
@@ -72,6 +75,10 @@ class _Query:
 
     def neq(self, col, val):
         self._neq[col] = val
+        return self
+
+    def lt(self, col, val):
+        self._lt[col] = val
         return self
 
     def order(self, col, desc=False):
@@ -99,13 +106,14 @@ class _FakeTable:
     def __init__(self):
         self.rows = []
         self._seq = 0
+        self._next_id = 0   # the table's `id` sequence: unique even under `freeze_clock`
         # Forces a timestamp collision on the next N upserts, so the tie-break can be tested.
         self.freeze_clock = False
 
     def _matches(self, r, q):
         return all(r.get(k) == v for k, v in q._eq.items()) and all(
             r.get(k) != v for k, v in q._neq.items()
-        )
+        ) and all(r[k] < v for k, v in q._lt.items())
 
     def _run(self, q):
         matched = [r for r in self.rows if self._matches(r, q)]
@@ -123,8 +131,11 @@ class _FakeTable:
             if not any((r["user_id"], r["content_type"], r["item_key"]) == uniq for r in self.rows):
                 if not self.freeze_clock:
                     self._seq += 1
-                self.rows.append({**p, "completed_at": self._seq})
-            return _Result([])
+                self._next_id += 1
+                row = {**p, "id": self._next_id, "completed_at": self._seq}
+                self.rows.append(row)
+                return _Result([dict(row)])
+            return _Result([])   # ON CONFLICT DO NOTHING returns no row
         if q._op == "delete":
             self.rows = [r for r in self.rows if not self._matches(r, q)]
             return _Result([])
@@ -404,3 +415,70 @@ def test_response_null_is_valid():
 
 def test_request_shape_is_what_ios_sends():
     assert MoneyMoveBookmarkRequest.model_validate({"slug": "a-slug"}).slug == "a-slug"
+
+
+# --- overlapping saves ------------------------------------------------------------------------
+
+
+class _PausingSupabase(FakeSupabase):
+    """Runs `hook(slug)` right after a PUT's insert — where an overlapping request interleaves."""
+
+    hook = None
+
+    def table(self, name):
+        query = super().table(name)
+        run = query.execute
+
+        def execute():
+            result = run()
+            if query._op == "upsert" and self.hook:
+                self.hook(query._payload["item_key"])
+            return result
+
+        query.execute = execute
+        return query
+
+
+@pytest.mark.asyncio
+async def test_two_overlapping_saves_never_delete_each_other():
+    """Each used to delete "every slug but mine" after BOTH had inserted, so both 200s left the
+    user with nothing saved."""
+    import threading
+
+    fake = _PausingSupabase()
+    both_inserted = threading.Barrier(2, timeout=5)
+    fake.hook = lambda _slug: both_inserted.wait()
+    results = await asyncio.gather(_set(fake, "a-slug"), _set(fake, "b-slug"))
+    assert not any(isinstance(r, JSONResponse) for r in results)
+    rows = _bookmark_rows(fake)
+    assert len(rows) == 1
+    assert rows[0]["id"] == 2, "the newest save is the one that stays"
+
+
+@pytest.mark.asyncio
+async def test_a_save_delayed_until_after_a_newer_one_does_not_remove_it():
+    """The older request's delete runs last. It may remove only rows older than its own."""
+    fake = _PausingSupabase()
+
+    def newer_save_lands(slug):
+        if slug == "old":
+            fake.hook = None
+            fake.table(TABLE).upsert({"user_id": U1, "item_key": "new",
+                                      "content_type": MONEY_MOVE_BOOKMARK_CONTENT_TYPE}).execute()
+
+    fake.hook = newer_save_lands
+    await _set(fake, "old")
+    assert "new" in [r["item_key"] for r in _bookmark_rows(fake)]
+
+
+@pytest.mark.asyncio
+async def test_resaving_an_old_topic_beside_a_newer_leftover_wins_and_leaves_one_row():
+    """Two rows survive when an earlier save died before its delete. Saving the OLDER one again
+    must make it the saved topic, though the insert finds its row already there."""
+    fake = FakeSupabase()
+    for slug in ("old", "leftover"):
+        fake.table(TABLE).upsert({"user_id": U1, "item_key": slug,
+                                  "content_type": MONEY_MOVE_BOOKMARK_CONTENT_TYPE}).execute()
+    response = await _set(fake, "old")
+    assert response.bookmark == "old"
+    assert [r["item_key"] for r in _bookmark_rows(fake)] == ["old"]

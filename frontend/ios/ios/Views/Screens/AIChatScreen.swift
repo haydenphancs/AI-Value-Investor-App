@@ -32,6 +32,9 @@ struct AIChatScreen: View {
     @Environment(\.appState) private var appState
 
     @State private var inputText: String = ""
+    /// The input was filled with the question the last screen could not send (`refusedQuestion`), so
+    /// whatever it is edited into still goes out on that screen's subject. Until the field is empty.
+    @State private var inputIsRefusedQuestion = false
     /// Starter chips for an empty chat. DERIVED, not stored: a book chat needs chips about
     /// that book, and deriving them means they are also right after a history reopen (which
     /// restores `currentContextType` / `currentReferenceId` but never touched a `@State`).
@@ -134,7 +137,14 @@ struct AIChatScreen: View {
                 if viewModel.needsAIConsent {
                     AIDataConsentView(
                         onAllow: { viewModel.grantAIConsentAndResume() },
-                        onDecline: { viewModel.declineAIConsent() }
+                        onDecline: {
+                            // The bar that sent it was already cleared: hand the question back.
+                            let held: String? = viewModel.declineAIConsent()
+                            if let held, inputText.isEmpty {
+                                inputText = held
+                                inputIsRefusedQuestion = viewModel.refusedQuestion != nil
+                            }
+                        }
                     )
                     .transition(.opacity)
                     .zIndex(500)
@@ -158,6 +168,12 @@ struct AIChatScreen: View {
             // that never told AppState a credit had moved — this is what fixes that, and it
             // is also what lets a 402 reach the Upgrade route.
             viewModel.appState = appState
+            // A question typed on the host screen while this chat's last answer was still running:
+            // it was not sent, and the host's bar is already empty. Offer it here to send next.
+            if inputText.isEmpty, let draft = viewModel.refusedQuestion {
+                inputText = draft
+                inputIsRefusedQuestion = true
+            }
             // Load the history list so the top-left history icon is ready. Does NOT touch the
             // active conversation — reopening resumes whatever the caller's ViewModel holds.
             viewModel.loadHistory()
@@ -165,6 +181,20 @@ struct AIChatScreen: View {
             // joins an in-flight fetch, returns immediately when warm, and is keyed on the
             // ET date — so six call sites still cost one request per day.
             Task { await ChatStartersStore.shared.prefetch() }
+        }
+        // Erased by the user, not by a send (`handleSend` clears the flag first): they do not want it.
+        .onChange(of: inputText) { _, text in
+            guard text.isEmpty, inputIsRefusedQuestion else { return }
+            inputIsRefusedQuestion = false
+            viewModel.dropRefusedSeed()
+        }
+        // Its subject is gone (a history row was opened, the chat was deleted), so its words go too:
+        // sent now, they would be answered about whatever is on screen. Words the user typed over it
+        // are theirs, and stay.
+        .onChange(of: viewModel.refusedQuestion) { dropped, question in
+            guard question == nil, inputIsRefusedQuestion else { return }
+            inputIsRefusedQuestion = false
+            if inputText == dropped { inputText = "" }
         }
         // Web source pills open here, as a SHEET. This screen is itself a full-screen cover: a
         // nested cover would take it off screen, and closing the browser would re-run the
@@ -744,6 +774,7 @@ struct AIChatScreen: View {
     private func handleNewChat() {
         viewModel.resetConversation()
         historySearchText = ""
+        inputIsRefusedQuestion = false
         inputText = ""
         withAnimation(.easeInOut(duration: 0.15)) {
             showingHistory = false
@@ -751,6 +782,7 @@ struct AIChatScreen: View {
     }
 
     private func handleSuggestionTap(_ chip: SuggestionChip) {
+        inputIsRefusedQuestion = false
         inputText = chip.text
         handleSend()
     }
@@ -765,9 +797,11 @@ struct AIChatScreen: View {
         guard !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
 
         let message = inputText
+        let fromRefusedQuestion = inputIsRefusedQuestion
+        inputIsRefusedQuestion = false
         inputText = ""
 
-        viewModel.sendMessage(message)
+        viewModel.sendMessage(message, fromRefusedQuestion: fromRefusedQuestion)
     }
 }
 

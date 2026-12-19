@@ -14,9 +14,13 @@ import SwiftUI
 struct SignalTickerDetailView: View {
     @StateObject private var viewModel: SignalTickerDetailViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.appState) private var appState
 
     @State private var navigateToWhaleId: String?      // registry holder → profile (push)
     @State private var selectedTicker: MarketTicker?   // ticker header → TickerDetailView (cover)
+
+    /// Stable id for this screen's copy of the audio player.
+    @State private var playerToken = UUID().uuidString
 
     init(kind: String, ticker: String) {
         _viewModel = StateObject(
@@ -44,10 +48,14 @@ struct SignalTickerDetailView: View {
                     .foregroundColor(AppColors.textPrimary)
             }
         }
+        // A cover hides the root's player, so this screen draws its own.
+        .globalAudioOverlay(token: playerToken, showBottomMiniPlayer: true, hidesNavigationBar: true)
         .task { await viewModel.load() }
         // Registry holder → their profile (push within this NavigationStack).
         .navigationDestination(item: $navigateToWhaleId) { whaleId in
             WhaleProfileView(whaleId: whaleId)
+                .globalAudioOverlay(token: "\(playerToken)-profile", showBottomMiniPlayer: true,
+                                    hidesNavigationBar: true)
         }
         // Ticker header → full TickerDetailView (same router pattern as HomeDashboardView).
         .fullScreenCover(item: $selectedTicker) { ticker in
@@ -55,6 +63,10 @@ struct SignalTickerDetailView: View {
                 TickerDetailView(tickerSymbol: ticker.symbol)
                     .navigationBarHidden(true)
             }
+            // A narration that fails here says so in a toast, which the root draws behind this cover.
+            .errorPresentationHost()
+            .environment(appState)
+            .environment(\.appState, appState)
         }
     }
 

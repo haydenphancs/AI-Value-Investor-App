@@ -127,11 +127,11 @@ def _run(monkeypatch, curr, prev, actions):
     original = hw.WhaleHydrator._diff_quarters
 
     def _spy(self, current_raw, previous_raw, filing_date, total, split_ratios=None,
-             unclassified_tickers=None):
+             unclassified_tickers=None, **kw):
         seen["split_ratios"] = dict(split_ratios or {})
         seen["unclassified"] = set(unclassified_tickers or set())
         return original(self, current_raw, previous_raw, filing_date, total,
-                        split_ratios, unclassified_tickers)
+                        split_ratios, unclassified_tickers, **kw)
 
     monkeypatch.setattr(hw.WhaleHydrator, "_diff_quarters", _spy)
     # A fresh semaphore per test: an asyncio primitive binds to the first loop that
@@ -253,19 +253,21 @@ def test_a_batch_failure_fails_closed_for_every_suspect(monkeypatch):
     assert acts.flag_calls == []
 
 
-def test_suspects_over_the_cap_keep_their_raw_diff(monkeypatch):
-    """30 clean 10:1 suspects: only the first 25 (strong, then alphabetical) are looked up;
-    the overflow gets neither a ratio nor a flag, and the snapshot stays final."""
-    names = [f"T{i:02d}" for i in range(30)]
-    prev = [_row(n, 1_000_000, 10_000) for n in names]
-    curr = [_row(n, 1_000_000, 100_000) for n in names]
+def test_the_smallest_suspects_over_the_cap_are_withheld(monkeypatch):
+    """The cap used to keep the first 25 letters of the alphabet and write the rest from the
+    raw diff — eleven funds "bought" KLAC through its 10:1 (2026-12-19). Now the LARGEST
+    changes are looked up, and a trimmed one whose shares and price moved inversely is armed."""
+    monkeypatch.setattr(hw, "NIGHTLY_SPLIT_LOOKUP_CAP", 100)
+    names = [f"T{i:03d}" for i in range(105)]
+    prev = [_row(n, 1_000_000 + i, 10_000) for i, n in enumerate(names)]
+    curr = [_row(n, 1_000_000 + i, 100_000) for i, n in enumerate(names)]
     acts = _Actions(splits={n: TEN_TO_ONE for n in names})
     ratios, unclassified, out = _run(monkeypatch, curr, prev, acts)
-    assert sorted(ratios) == names[:25]
-    assert [c[0] for c in acts.split_calls] == names[:25]
-    assert [c[0] for c in acts.flag_calls] == names[:25]
-    assert unclassified == set()
-    assert out["raw_hash"] is not None
+    assert sorted(ratios) == names[5:]                      # the five smallest were not asked
+    assert [c[0] for c in acts.split_calls] == names[5:][::-1]
+    assert unclassified == set(names[:5])
+    assert out["trade_group"] is None, "a held-through split is no trade, checked or not"
+    assert out["raw_hash"] is not None, "a cap is not a failure: it must not re-derive nightly"
 
 
 def test_every_corporate_action_call_runs_under_the_fmp_semaphore(monkeypatch):

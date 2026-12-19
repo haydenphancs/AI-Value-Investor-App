@@ -1198,11 +1198,11 @@ def test_the_whale_request_path_hands_the_differ_what_the_old_block_computed(mon
     original = WhaleService._diff_quarters
 
     def _spy(self, current_raw, previous_raw, filing_date, total, split_ratios=None,
-             unclassified_tickers=None):
+             unclassified_tickers=None, **kw):
         seen["split_ratios"] = dict(split_ratios or {})
         seen["unclassified"] = set(unclassified_tickers or set())
         return original(self, current_raw, previous_raw, filing_date, total,
-                        split_ratios, unclassified_tickers)
+                        split_ratios, unclassified_tickers, **kw)
 
     async def _enrich(self, holdings):
         return holdings, {}
@@ -1237,11 +1237,30 @@ def test_the_whale_request_path_hands_the_differ_what_the_old_block_computed(mon
         # never reached, and the old block had nothing to look up either.
         assert "split_ratios" not in seen and snap["trade_group"] is None
         assert (ratios, unclassified, failed) == ({}, set(), set())
-    else:
+        assert snap["raw_hash"] is not None and svc.corporate_actions.log == []
+        return
+    log = svc.corporate_actions.log
+    if len(_ref_suspicious(curr, prev)) <= MAX_SPLIT_LOOKUPS:
+        # Same lookups, same answers. Only their ORDER moved on 2026-12-19: largest change
+        # first, so that a cap drops the smallest.
         assert seen["split_ratios"] == ratios
         assert seen["unclassified"] == unclassified
-    assert (snap["raw_hash"] is None) == bool(failed)
-    assert svc.corporate_actions.log == ref_seam.log
+        assert (snap["raw_hash"] is None) == bool(failed)
+        assert sorted(log, key=repr) == sorted(ref_seam.log, key=repr)
+        return
+    # Over the cap the two choose different tickers: the whale path the largest changes, and it
+    # WITHHOLDS the ones it could not check (the old block wrote them from a raw diff).
+    asked = {c[1] for c in log if c[0] == "split"}
+    assert len(asked) == MAX_SPLIT_LOOKUPS
+    unchecked = set(_ref_suspicious(curr, prev)) - asked
+    moves = {c["symbol"]: max(abs(c["shares"] - p["shares"]) * c["value"] / c["shares"],
+                              abs(c["value"] - p["value"])) for c, p in zip(curr, prev)}
+    assert min(moves[t] for t in asked) >= max(moves[t] for t in unchecked)
+    assert not unchecked & set(seen["split_ratios"])
+    assert unchecked <= seen["unclassified"]
+    for t in asked & {c[1] for c in ref_seam.log if c[0] == "split"}:
+        assert seen["split_ratios"].get(t) == ratios.get(t), t
+        assert (t in seen["unclassified"]) == (t in unclassified), t
 
 
 def test_the_whale_end_to_end_scenarios_cover_every_branch():

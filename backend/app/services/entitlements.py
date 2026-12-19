@@ -451,6 +451,26 @@ def is_free_tier_whale(name: Optional[str]) -> bool:
     return name.strip().casefold() == FREE_TIER_WHALE_NAME.casefold()
 
 
+def covered_whale_follows(
+    whale_ids: Iterable[str], tier: Optional[str], free_whale_id: Optional[str]
+) -> List[str]:
+    """Pure: which of an account's follows its plan covers, ids as strings.
+
+    The rule of the Whales activity feed (`whale_service._build_activity_feed`): nothing is
+    hidden until the count EXCEEDS the limit; then Free keeps the free whale alone and Pro a
+    deterministic id-sorted prefix. A follow left out is kept in the table and comes back on
+    upgrade. Pushes use it too (owner, 2026-12-19: "Stop those alerts"), so a phone is never
+    told about an investor the app hides; `tests/test_whale_push_plan_limit.py` pins the two.
+    """
+    ids = list(dict.fromkeys(str(w) for w in whale_ids or [] if w))
+    limit = whale_follow_limit(tier)
+    if limit is None or len(ids) <= limit:
+        return ids
+    if normalize_tier(tier) == TIER_FREE:
+        return [w for w in ids if free_whale_id and w == str(free_whale_id)]
+    return sorted(ids)[:limit]
+
+
 def select_visible_tickers(tickers: Iterable[str], limit: int) -> List[str]:
     """Pure: the first ``limit`` tickers in case-insensitive alphabetical order.
 

@@ -632,9 +632,8 @@ struct StockChartWidgetData: nonisolated Codable, Identifiable {
 
     var isPositive: Bool { changePercent >= 0 }
 
-    var formattedPrice: String {
-        String(format: "$%.2f", currentPrice)
-    }
+    /// Two decimals from $1 up, more below it: a flat `%.2f` printed "$0.00" for a sub-cent coin.
+    var formattedPrice: String { currentPrice.asPriceLevelCurrency }
 
     var formattedChange: String {
         guard hasKnownChange else { return "—" }
@@ -645,7 +644,12 @@ struct StockChartWidgetData: nonisolated Codable, Identifiable {
     var formattedAbsChange: String {
         guard hasKnownChange else { return "—" }
         let sign = change >= 0 ? "+" : ""
-        return "\(sign)\(String(format: "%.2f", change))"
+        // The PRICE picks the precision, not the change: a $150 stock that moved 0.004 is
+        // "+0.00", while a sub-dollar coin needs the same places as its price.
+        let amount: String = abs(currentPrice) >= 1
+            ? String(format: "%.2f", change)
+            : change.asPriceLevel
+        return "\(sign)\(amount)"
     }
 
     /// Whether today's high/low are real numbers.
@@ -663,8 +667,8 @@ struct StockChartWidgetData: nonisolated Codable, Identifiable {
         dayRangeKnown != false && dayHigh > 0 && dayLow > 0
     }
 
-    var formattedDayHigh: String { hasDayRange ? String(format: "$%.2f", dayHigh) : "—" }
-    var formattedDayLow: String { hasDayRange ? String(format: "$%.2f", dayLow) : "—" }
+    var formattedDayHigh: String { hasDayRange ? dayHigh.asPriceLevelCurrency : "—" }
+    var formattedDayLow: String { hasDayRange ? dayLow.asPriceLevelCurrency : "—" }
 
     var formattedVolume: String { Self.abbreviate(Double(volume)) }
     var formattedAvgVolume: String { Self.abbreviate(Double(avgVolume)) }

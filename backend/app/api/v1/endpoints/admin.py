@@ -1019,7 +1019,7 @@ async def preview_notification(
                 whale_id, type(e).__name__, e, exc_info=True,
             )
             raise HTTPException(status_code=503, detail="audience read failed")
-        note = "no recipients — nobody follows this investor"
+        note = "no recipients — nobody follows this investor on a plan that shows them"
     else:
         # The sender names its user: preview against the caller alone. Enumerating every
         # user would be both slow and pointless — the interesting question for such a kind

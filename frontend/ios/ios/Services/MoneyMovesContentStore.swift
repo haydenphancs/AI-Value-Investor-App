@@ -13,10 +13,16 @@
 //
 
 import Foundation
+import Combine
 
 @MainActor
-final class MoneyMovesContentStore {
+final class MoneyMovesContentStore: ObservableObject {
     static let shared = MoneyMovesContentStore()
+
+    /// Bumped each time a backend load REPLACED the served articles, never by a failed or empty
+    /// one. A screen holding an article re-reads it on a change (`article(forSlug:)`): the copy it
+    /// holds can carry a withheld or expired `audioUrl`. The maps are already swapped when it fires.
+    @Published private(set) var revision = 0
 
     private var bundledByTitle: [String: MoneyMoveArticle] = [:]
     private var remoteByTitle: [String: MoneyMoveArticle] = [:]
@@ -69,7 +75,11 @@ final class MoneyMovesContentStore {
     /// Returns nil when neither source has authored content for the title (caller then
     /// generates placeholder content).
     func article(forTitle title: String) -> MoneyMoveArticle? {
-        remoteByTitle[title] ?? bundledByTitle[title]
+        if let remote = remoteByTitle[title] { return remote }
+        guard let bundled = bundledByTitle[title] else { return nil }
+        // A title the server has since renamed still names the same slug: serve the fresh copy,
+        // not the bundled one, which has no narration.
+        return article(forSlug: bundled.slug) ?? bundled
     }
 
     /// Full article by slug (the canonical id). Preferred over title lookup so a title collision
@@ -122,10 +132,14 @@ final class MoneyMovesContentStore {
             await inFlight.value
             return
         }
-        let task = Task { await self.loadRemote() }
+        let task = Task {
+            await self.loadRemote()
+            // Cleared HERE, not after the await below: a joiner that resumed first found the finished
+            // request still in the slot, joined it, and its `forceRefresh()` fetched nothing.
+            self.prefetchTask = nil
+        }
         prefetchTask = task
         await task.value
-        prefetchTask = nil
     }
 
     /// Re-fetch even though this session already has content.
@@ -133,7 +147,9 @@ final class MoneyMovesContentStore {
     /// Exists because the narration `audioUrl`s are now SIGNED and expiring. `didPrefetch`
     /// latches once per session and never ages out, so an app foregrounded past a signature's
     /// life would hold dead URLs with no way back but a relaunch. `AudioManager` calls this
-    /// once on a Money Moves playback failure before surfacing the error.
+    /// once on a Money Moves playback failure before surfacing the error. Also called by pull to
+    /// refresh, when the plan unlocks (the locked copy has no URLs), and by an open article whose
+    /// narration is missing.
     func forceRefresh() async {
         didPrefetch = false
         await prefetch()
@@ -146,31 +162,40 @@ final class MoneyMovesContentStore {
                 responseType: MoneyMovesAPIResponse.self
             )
             let ordered = response.articles.sorted { ($0.sortOrder ?? .max) < ($1.sortOrder ?? .max) }
-            remoteByTitle = [:]
-            remoteBySlug = [:]
-            remoteCards = []
-            remoteFeatured = nil
+            // Build aside, then swap. A successful-but-EMPTY response (a cold backend cache that
+            // degraded to `articles: []`, every article dropped on decode) must neither latch the
+            // flag nor wipe what is already loaded: a weekly article exists only here, and without
+            // it its card opens generated filler text.
+            var byTitle: [String: MoneyMoveArticle] = [:]
+            var bySlug: [String: MoneyMoveArticle] = [:]
+            var cards: [MoneyMove] = []
+            var featured: MoneyMoveArticle?
             for dto in ordered {
                 let art = dto.toArticle(trustAudioFlag: true)   // backend: a locked article keeps the flag on purpose
-                remoteByTitle[dto.title] = art
-                if !dto.slug.isEmpty { remoteBySlug[dto.slug] = art }
-                remoteCards.append(dto.toCard())
-                if dto.isFeatured == true, remoteFeatured == nil { remoteFeatured = art }
+                byTitle[dto.title] = art
+                if !dto.slug.isEmpty { bySlug[dto.slug] = art }
+                cards.append(dto.toCard())
+                if dto.isFeatured == true, featured == nil { featured = art }
             }
-            // Latch ONLY on content that actually landed. A successful-but-empty response (a cold
-            // backend cache that degraded to `articles: []`, every article dropped on decode) used
-            // to latch the flag anyway and freeze the whole session on bundled content with no
-            // retry — a durable outage from one unlucky request.
-            didPrefetch = !remoteCards.isEmpty
-            if remoteCards.isEmpty {
-                print("[MoneyMovesContentStore] remote returned 0 usable articles — staying on bundled content, will retry on the next prefetch.")
+            guard !cards.isEmpty else {
+                didPrefetch = false
+                print("[MoneyMovesContentStore] remote returned 0 usable articles — keeping the content already loaded, will retry on the next prefetch.")
+                return
             }
+            // Replace, never merge: an unpublished article must disappear, and a locked payload
+            // must displace the paid one after a downgrade.
+            remoteByTitle = byTitle
+            remoteBySlug = bySlug
+            remoteCards = cards
+            remoteFeatured = featured
+            didPrefetch = true
+            revision += 1
         } catch {
             // Stay on bundled content; never block the screen on a network hiccup. But surface the
             // failure loudly + legibly: a DECODE failure here is backend↔iOS contract drift that
             // silently hides just-published content, so it must be diagnosable — not a bare swallow.
             let appError = AppError.from(error)
-            print("[MoneyMovesContentStore] remote fetch failed [\(appError.title)]: \(appError.message) — raw: \(error). Falling back to bundled content.")
+            print("[MoneyMovesContentStore] remote fetch failed [\(appError.title)]: \(appError.message) — raw: \(error). Keeping the content already loaded.")
         }
     }
 

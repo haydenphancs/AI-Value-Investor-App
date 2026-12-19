@@ -147,19 +147,22 @@ struct NotificationsSettingsView: View {
                 //
                 // InlineRetryNotice is inserted after registerIfAuthorized() resolves.
                 VStack(spacing: AppSpacing.xxl) {
-                    NotificationPermissionBanner(
-                        status: viewModel.permission,
-                        needsAccount: needsAccount,
-                        onSignIn: { showSignIn = true }
-                    ) {
-                        viewModel.requestPermissionIfNeeded()
+                    // The account notice does not depend on the permission, so it never waits.
+                    if needsAccount || viewModel.permissionLoaded {
+                        NotificationPermissionBanner(
+                            status: viewModel.permission,
+                            needsAccount: needsAccount,
+                            onSignIn: { showSignIn = true }
+                        ) {
+                            viewModel.requestPermissionIfNeeded()
+                        }
                     }
 
                     // Permission granted, device not registered — nothing below can be
                     // delivered. Previously indistinguishable from a healthy screen.
-                    // `AppDelegate.applicationDidBecomeActive` re-registers on every
-                    // foreground, so this usually clears itself; this covers the case where
-                    // it does not, instead of lying about it.
+                    // `PushNotificationManager` re-registers on every foreground, so this
+                    // usually clears itself; this covers the case where it does not, instead
+                    // of lying about it.
                     // `&& !needsAccount`: a guest who granted permission during onboarding
                     // satisfies "authorized but no token" by construction — registration
                     // deliberately stashes the token until sign-in. Showing this as well
@@ -175,8 +178,9 @@ struct NotificationsSettingsView: View {
                             retryTitle: "Retry",
                             onRetry: {
                                 Task {
+                                    // The notice goes while this runs and comes back if it
+                                    // fails (`.caydexPushRegistrationChanged`).
                                     await PushNotificationManager.shared.registerIfAuthorized()
-                                    try? await Task.sleep(nanoseconds: 800_000_000)
                                     await viewModel.refreshPermission()
                                 }
                             }
@@ -225,6 +229,15 @@ struct NotificationsSettingsView: View {
         .onReceive(NotificationCenter.default.publisher(
             for: UIApplication.willEnterForegroundNotification
         )) { _ in
+            Task {
+                // Register first: coming back from iOS Settings with notifications just turned
+                // on, "not registered" would otherwise be announced before anyone had tried.
+                await PushNotificationManager.shared.registerIfAuthorized()
+                await viewModel.refreshPermission()
+            }
+        }
+        // The device token is confirmed (or not) seconds after the permission answer.
+        .onReceive(NotificationCenter.default.publisher(for: .caydexPushRegistrationChanged)) { _ in
             Task { await viewModel.refreshPermission() }
         }
         // Re-read when the synced store changes underneath us — a hydrate landing while this
@@ -376,7 +389,7 @@ struct NotificationsSettingsView: View {
                           + "Pick two different times."
                         : "Alerts that arrive in this window are held and delivered when it "
                           + "ends — nothing is lost. Price alerts you set yourself and "
-                          + "\u{201C}report ready\u{201D} still come through immediately."
+                          + "updates on reports you started still come through immediately."
                 )
                 .font(AppTypography.caption)
                 .foregroundColor(
@@ -384,6 +397,15 @@ struct NotificationsSettingsView: View {
                 )
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, AppSpacing.xs)
+            } else if viewModel.quietHoursNeverSet {
+                // The server holds earnings results overnight until this has been set either
+                // way, and a switch showing "off" says the opposite.
+                Text("Until you set Quiet Hours, earnings results that land between 10 PM and "
+                     + "7 AM are held until 7 AM.")
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, AppSpacing.xs)
             }
         }
         .padding(.horizontal, AppSpacing.lg)

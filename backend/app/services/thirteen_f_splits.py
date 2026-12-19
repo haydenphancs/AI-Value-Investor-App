@@ -48,6 +48,7 @@ import asyncio
 import logging
 import math
 from dataclasses import dataclass
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from app.services._whale_common import MAX_SPLIT_LOOKUPS as _MAX_SPLIT_LOOKUPS
@@ -58,6 +59,33 @@ logger = logging.getLogger(__name__)
 # Smallest per-share price move (either direction) that reads like a split: 3:2 is
 # 1.5, 4:3 is 1.33, a 1:10 reverse is 0.1. See `suspicious_split_tickers`.
 SPLIT_PRICE_FACTOR = 1.3
+
+#: Split lookups per fund in the NIGHTLY sweep (the request path keeps `MAX_SPLIT_LOOKUPS`).
+#: High enough for EVERY suspect of the largest books (908 and 1,037 at Citadel in 2026-Q3 / Q2):
+#: at 100, 187 of them were withheld and the rest kept a share change nobody had checked. A
+#: lookup is two price-series calls, kept per ticker for good and shared by every fund, so the cost
+#: is the UNION of the suspects: about 1,240 to 1,440 tickers (2,500 to 2,900 calls) for all 45
+#: funds on a quarter's first derivation, measured on the stored books, and none on a later night.
+#: The cap is for a book that restated every position.
+NIGHTLY_SPLIT_LOOKUP_CAP = 1500
+#: A failed lookup leaves the filing open: no `raw_hash`, its stored trades kept, asked again every
+#: night. That ends on the second failure this many days after the quarter's end (about ten weeks
+#: after filings are due): a stock FMP has no prices for never answers, and kept a wrong trade and a
+#: nightly rebuild for good. The change itself stays withheld.
+SPLIT_RETRY_DAYS = 120
+#: A per-share price that ROSE by 30-48% is no nameable reverse split (1:2 doubles it), unless
+#: the share count fell with it. Such rows are not worth one of the capped lookups.
+_REVERSE_SPLIT_PRICE_RATIO = 0.5 * 1.35
+
+
+def split_retries_over(quarter_end: Any, today: Optional[date] = None) -> bool:
+    """True once a REPEATED split lookup failure for this quarter is final (`SPLIT_RETRY_DAYS`). An
+    unreadable date is never over."""
+    try:
+        end = date.fromisoformat(str(quarter_end)[:10])
+    except ValueError:
+        return False
+    return ((today or datetime.now(timezone.utc).date()) - end).days > SPLIT_RETRY_DAYS
 
 
 def _finite_float(value: Any, default: float = 0.0) -> float:
@@ -131,6 +159,66 @@ def suspicious_split_tickers(
     return strong + weak
 
 
+def moved_inversely(share_ratio: float, price_ratio: float) -> bool:
+    """The share count moved WITH the split direction the price suggests, with a price move big
+    enough to explain it — the rows a raw diff would get wrong. One-sided on purpose: a price
+    that moved MORE than the shares is a holder who sold through the split; shares that rose far
+    more than the price fell are somebody buying the dip."""
+    return (
+        share_ratio >= SPLIT_PRICE_FACTOR
+        and price_ratio >= max(SPLIT_PRICE_FACTOR, 0.65 * share_ratio)
+    ) or (
+        share_ratio <= 1.0 / SPLIT_PRICE_FACTOR
+        and price_ratio <= _REVERSE_SPLIT_PRICE_RATIO
+    )
+
+
+def may_hide_a_split(share_ratio: float, price_ratio: float) -> bool:
+    """A row whose split lookup FAILED must not be read as a trade. Wider than
+    `moved_inversely`: a holder who sold through a split can have the share count they had, or
+    a little more ("bought $10.6M" over a 2:1 and a sale of 40%), so every price a forward split
+    explains counts, 3:2 included."""
+    return moved_inversely(share_ratio, price_ratio) or not (
+        _REVERSE_SPLIT_PRICE_RATIO < price_ratio < SPLIT_PRICE_FACTOR)
+
+
+def rank_split_suspects(
+    current_raw: Sequence[Dict], previous_raw: Sequence[Dict], *, nameable_only: bool = False,
+) -> Tuple[List[str], Set[str]]:
+    """``(suspects, moved_inversely)`` for a whale diff.
+
+    The suspects of `suspicious_split_tickers`, largest raw dollar change first (ties by
+    symbol). Ordered by letter, a 25-lookup cap dropped KLAC's 10:1 and BKNG's 25:1 from eleven
+    funds and booked each as a purchase of up to a billion dollars. The size is the larger of
+    the share change at the current price and the change in value: a holder who sold half
+    through a 2:1 has the same share count as before.
+
+    ``moved_inversely`` is the subset `moved_inversely` names: the ones to withhold when they
+    are not looked up. ``nameable_only`` drops rows no split ratio explains."""
+    def _map(raw: Sequence[Dict]) -> Dict[str, Tuple[float, float]]:
+        return {
+            (h.get("symbol") or h.get("tickercusip") or "").upper():
+                (_finite_float(h.get("value")), _finite_float(h.get("sharesNumber") or h.get("shares")))
+            for h in raw or []
+        }
+
+    cur, prev = _map(current_raw), _map(previous_raw)
+    sized: List[Tuple[float, str]] = []
+    inverse: Set[str] = set()
+    for sym in suspicious_split_tickers(current_raw, previous_raw):
+        (cv, cs), (pv, ps) = cur[sym], prev[sym]
+        price_ratio, share_ratio = (pv / ps) / (cv / cs), cs / ps
+        if nameable_only and _REVERSE_SPLIT_PRICE_RATIO < price_ratio < 1.0 and (
+            0.7 < share_ratio < 1.4
+        ):
+            continue
+        if moved_inversely(share_ratio, price_ratio):
+            inverse.add(sym)
+        sized.append((max(abs(cs - ps) * cv / cs, abs(cv - pv)), sym))
+    sized.sort(key=lambda row: (-row[0], row[1]))
+    return [sym for _, sym in sized], inverse
+
+
 def split_suspects_over_cap(
     current_raw: Sequence[Dict], previous_raw: Sequence[Dict]
 ) -> List[str]:
@@ -183,6 +271,8 @@ async def resolve_13f_split_adjustments(
     actions: Any,
     log_ctx: str,
     capped: Optional[Set[str]] = None,
+    by_dollars: bool = False,
+    max_lookups: Optional[int] = None,
 ) -> Tuple[Dict[str, float], Set[str], Set[str]]:
     """``(split_ratios, unclassified, lookup_failed)`` for one 13F quarter pair.
 
@@ -193,6 +283,13 @@ async def resolve_13f_split_adjustments(
     given, is a ``set`` the trimmed (never looked up) suspects are ADDED to — the
     return shape stays the three-tuple every caller unpacks; a non-set raises
     ``TypeError`` before any work (a programming error, never a degraded build).
+
+    The whale writers pass ``by_dollars=True``: suspects are ranked by size
+    (`rank_split_suspects`), and a trimmed one whose shares and price moved inversely is added to
+    ``unclassified`` so the diff withholds it — fail CLOSED, but only for the rows a split could
+    have faked. It is not ``lookup_failed``: nothing is transient about a cap. ``max_lookups``
+    replaces the shared cap (the nightly sweep's `NIGHTLY_SPLIT_LOOKUP_CAP`, which also skips
+    rows no split ratio explains). The defaults are the Trillion-Dollar Club's behaviour.
 
     Never raises for a lookup problem: everything below fails CLOSED (arms the backstop
     and reports the ticker as failed) rather than open. See the module docstring.
@@ -225,26 +322,36 @@ async def resolve_13f_split_adjustments(
     # The trimmed tail (Batch 1): reported through `capped` AFTER the try, so a later batch
     # failure (which arms only the looked-up suspects) never loses it.
     overflow: List[str] = []
+    withheld: Set[str] = set()
+    cap = _MAX_SPLIT_LOOKUPS if max_lookups is None else max(0, int(max_lookups))
     try:
-        suspects = suspicious_split_tickers(current_raw, prev_raw)
-        if len(suspects) > _MAX_SPLIT_LOOKUPS:
+        inverse: Set[str] = set()
+        if by_dollars:
+            suspects, inverse = rank_split_suspects(
+                current_raw, prev_raw, nameable_only=cap > _MAX_SPLIT_LOOKUPS,
+            )
+        else:
+            suspects = suspicious_split_tickers(current_raw, prev_raw)
+        if len(suspects) > cap:
             # Capped: every suspect costs two price-series fetches (a derived split reads
             # `/full` and `/non-split-adjusted`), and the whale path runs on a USER
             # REQUEST. An entire restated book — a fund that changed custodian, so every
             # position looks like a share multiple — would otherwise fan out unbounded FMP
             # calls inside one request and burn the rate-limit budget the app shares.
             #
-            # Suppression fails OPEN for the overflow: those tickers get the raw diff
+            # By default suppression fails OPEN for the overflow: those tickers get the raw diff
             # (what shipped before any of this existed), never a fabricated ratio. A
             # caller that must not publish an unchecked share change reads them back
             # through `capped` (the marketing adapter, Batch 1).
+            overflow = suspects[cap:]
+            withheld = inverse.intersection(overflow)
             logger.warning(
-                "13F splits (%s): %d split suspects — capping lookups at %d; the "
-                "remainder keep their raw share diff",
-                log_ctx, len(suspects), _MAX_SPLIT_LOOKUPS,
+                "13F splits (%s): %d split suspects — capping lookups at %d; of the "
+                "remainder %d may be withheld (shares and price moved inversely) and %d keep "
+                "their raw share diff",
+                log_ctx, len(suspects), cap, len(withheld), len(overflow) - len(withheld),
             )
-            overflow = suspects[_MAX_SPLIT_LOOKUPS:]
-            suspects = suspects[:_MAX_SPLIT_LOOKUPS]
+            suspects = suspects[:cap]
         if suspects:
             from_date, to_date = window_for_range(prev_end, curr_end)
             split_lists = await asyncio.gather(
@@ -329,6 +436,7 @@ async def resolve_13f_split_adjustments(
         lookup_failed_tickers = set(suspects or [])
     if capped is not None:
         capped.update(overflow)
+    unclassified_tickers |= withheld
     return split_ratios, unclassified_tickers, lookup_failed_tickers
 
 
@@ -440,6 +548,10 @@ __all__ = [
     "SPLIT_PRICE_FACTOR",
     "SPLIT_WINDOW_CONCURRENCY",
     "SplitWindow",
+    "NIGHTLY_SPLIT_LOOKUP_CAP",
+    "SPLIT_RETRY_DAYS",
+    "split_retries_over",
+    "rank_split_suspects",
     "suspicious_split_tickers",
     "split_suspects_over_cap",
     "split_ratio_in_window",

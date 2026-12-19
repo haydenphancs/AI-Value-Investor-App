@@ -22,7 +22,7 @@ struct MoneyMoveArticle: Identifiable {
     let readTimeMinutes: Int
     let viewCount: String
     let isBookmarked: Bool
-    let hasAudioVersion: Bool
+    var hasAudioVersion: Bool
 
     // Hero section
     let heroGradientColors: [String]
@@ -31,7 +31,8 @@ struct MoneyMoveArticle: Identifiable {
 
     // Content sections
     let keyHighlights: [ArticleHighlight]
-    let sections: [ArticleSection]
+    /// `var` so an open article can take the read-along timings a plan change unlocks.
+    var sections: [ArticleSection]
     let statistics: [ArticleStatistic]
 
     // Reader comments are deliberately absent. There is no comment backend, so any comment
@@ -51,6 +52,34 @@ struct MoneyMoveArticle: Identifiable {
     /// which is exactly what it rendered before artwork existed.
     var imageUrl: String? = nil        // 1206x678 hero plate
     var imageCardUrl: String? = nil    // 640x360 catalog derivative
+
+    /// Longest text `groundingText` returns.
+    static let groundingBudget = 6_000
+
+    /// The article on screen as plain text, for a chat about it. The server grounds on its own copy,
+    /// by slug; this is what it falls back to when it has none (a bundled article it retired), where
+    /// the chat used to start knowing nothing about the page it was opened from.
+    var groundingText: String {
+        var lines: [String] = [title, subtitle]
+        for highlight in keyHighlights {
+            lines.append("\(highlight.title): \(highlight.description)")
+        }
+        for section in sections {
+            lines.append("## \(section.title)")
+            for block in section.content {
+                switch block {
+                case .paragraph(let text), .subheading(let text): lines.append(text)
+                case .bulletList(let items): lines.append(contentsOf: items.map { "- \($0)" })
+                case .quote(let text, _): lines.append(text)
+                case .callout(_, let text, _): lines.append(text)
+                case .chart: break
+                }
+            }
+        }
+        let text = lines.filter { !$0.isEmpty }.joined(separator: "\n")
+        guard text.count > Self.groundingBudget else { return text }
+        return String(text.prefix(Self.groundingBudget)) + "\n[The article continues.]"
+    }
 
     var formattedDate: String {
         let formatter = DateFormatter()

@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from app.services.chat_security import finalize_answer_notes
 from app.services.chat_service import ChatService
 from _price_fakes import PriceFromFMPFake
 
@@ -309,3 +310,70 @@ async def test_a_failed_refresh_falls_back_to_the_stale_summary_AND_the_lagging_
     # …and it still precedes the verbatim recent window.
     assert block.index(lagging[0]["content"]) < block.index(history[-1]["content"])
     assert db.writes == [], "nothing new was stored"
+
+
+# ── the last answer in the prompt, and a hung summariser ────────────────────
+
+_CAP = ChatService._LAST_ASSISTANT_CAP
+
+
+def _last_line(content, **kw):
+    out = ChatService._fmt_turns([{"role": "user", "content": "q"},
+                                  {"role": "assistant", "content": content}], **kw)
+    return out.split("Assistant: ", 1)[1]
+
+
+def test_a_long_last_answer_keeps_its_opening_and_its_end():
+    """"Continue your answer" resumes from the END. A head-only cut hid it, so the model wrote
+    again what the reader had already been charged for."""
+    answer = "OPENING verdict. " + "x" * 10_000 + " and the final words are HERE"
+    line = _last_line(answer)
+    assert line.startswith("OPENING verdict.") and line.endswith("and the final words are HERE")
+    assert "omitted" in line and len(line) == _CAP
+
+
+@pytest.mark.parametrize("length", [0, 1, _CAP - 1, _CAP])
+def test_a_last_answer_within_the_cap_is_untouched(length):
+    assert _last_line("y" * length) == "y" * length
+
+
+def test_one_char_over_the_cap_stays_inside_it():
+    assert len(_last_line("y" * (_CAP + 1))) == _CAP
+
+
+@pytest.mark.parametrize("length", [100, _CAP * 3])
+def test_a_cut_answer_never_ends_on_our_own_legal_line(length):
+    """The line under half an answer made it read as finished, right above "Continue your answer"."""
+    half = "y" * length + " and the final half sent"
+    stored, _ = finalize_answer_notes(half, trade_intent=True, web_used=False, report_as_of=None)
+    assert stored != half, "the line was added"
+    assert _last_line(stored).endswith("the final half sent")
+
+
+def test_older_answers_and_user_messages_keep_the_plain_head_cut():
+    out = ChatService._fmt_turns([
+        {"role": "assistant", "content": "a" * 9_000}, {"role": "user", "content": "u" * 9_000},
+        {"role": "assistant", "content": "short"}, {"role": "user", "content": None},
+    ], cap=500)
+    assert out == f"Assistant: {'a' * 500}\nUser: {'u' * 500}\nAssistant: short\nUser: "
+
+
+@pytest.mark.asyncio
+async def test_hung_helpers_fall_back_instead_of_holding_the_answer(monkeypatch):
+    import asyncio
+
+    class _Hung:
+        async def generate_text(self, *a, **k):
+            await asyncio.sleep(30)
+
+        generate_json = generate_text
+
+    monkeypatch.setattr(ChatService, "_HELPER_TIMEOUT_SECONDS", 0.05)
+    svc = _svc(_Hung(), _Supabase(row=None))
+    history = _msgs(12)
+    recent = ChatService._fmt_turns(history[-ChatService._RECENT_TURNS:])
+    assert recent in await asyncio.wait_for(svc._condense_history(history, session_id="s1"), 2)
+    assert await asyncio.wait_for(
+        svc._rewrite_query("why is it down?", history), 2) == "why is it down?"
+    chunks = [{"content": f"passage {i}"} for i in range(8)]
+    assert await asyncio.wait_for(svc._rerank_chunks("q", chunks, top_k=3), 2) == chunks[:3]

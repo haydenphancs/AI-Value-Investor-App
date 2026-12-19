@@ -71,6 +71,11 @@ def _write_row(sb, row: dict, *, row_id) -> None:
         raise
 
 
+def _cik_key(cik) -> str:
+    """``0001336528`` and ``1336528`` are the same filer."""
+    return str(cik or "").strip().lstrip("0")
+
+
 def main():
     import argparse
 
@@ -95,6 +100,8 @@ def main():
     existing_ciks = {
         w["cik"]: w["id"] for w in (existing.data or []) if w.get("cik")
     }
+
+    cik_by_id = {w["id"]: w.get("cik") for w in (existing.data or [])}
 
     created = 0
     updated = 0
@@ -132,6 +139,18 @@ def main():
             row_id = existing_names.get(name)
             if row_id is None and whale.get("cik"):
                 row_id = existing_ciks.get(whale["cik"])
+
+            old_cik = cik_by_id.get(row_id) if row_id is not None else None
+            if old_cik and whale.get("cik") and _cik_key(old_cik) != _cik_key(whale["cik"]):
+                # A different filer under the same name: the stored snapshots, trades and
+                # holdings belong to the OLD one, and until the new filer has two adjacent
+                # quarters on file its profile shows holdings with no trades.
+                logger.warning(
+                    "  CIK CHANGE for %s: %s -> %s. The next sweep rewrites the newest quarter "
+                    "only: trade groups stored from the old filer's earlier quarters stay in "
+                    "the timeline until you remove them. Check the profile after the sweep.",
+                    name, old_cik, whale["cik"],
+                )
 
             if row_id is not None:
                 if args.dry_run:

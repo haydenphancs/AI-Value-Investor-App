@@ -218,7 +218,13 @@ async def complete_learn_item(
                 user_id,
                 content_type,
                 key,
-                exc,
+                f"{type(exc).__name__}: {exc}",
+            )
+            # Not a 200 without the key: the iOS stores keep the completion locally and re-push
+            # it on the next hydrate either way, but only an error tells them this push failed
+            # (Books and Journey then move that key behind the rest of their bounded batch).
+            return error_response_from_exception(
+                exc, step="learn_complete", extra_details={"content_type": content_type}
             )
     return await get_learn_progress(content_type=content_type, user=user, supabase=supabase)
 
@@ -339,7 +345,11 @@ async def add_book_bookmark(
         try:
             await asyncio.to_thread(_upsert)
         except Exception as exc:
-            logger.error("[Learn] add bookmark failed (user=%s key=%r): %s", user_id, key, exc)
+            logger.error("[Learn] add bookmark failed (user=%s key=%r): %s", user_id, key,
+                         f"{type(exc).__name__}: {exc}")
+            # See remove_book_bookmark — after a 200 the iOS store counts this title as held by
+            # the server.
+            return error_response_from_exception(exc, step="learn_add_bookmark")
     return await get_book_bookmarks(user=user, supabase=supabase)
 
 
@@ -451,11 +461,9 @@ async def set_money_move_bookmark(
         # saved row. Answer with the current state instead.
         return await get_money_move_bookmark(user=user, supabase=supabase)
 
-    def _replace():
-        # Insert BEFORE deleting. If the process dies between the two statements the user keeps a
-        # bookmark (possibly two for a moment, which the ordered GET resolves deterministically);
-        # deleting first would leave them with none.
-        supabase.table("user_learn_progress").upsert(
+    def _insert_row():
+        """Insert this slug's row; its id, or None when the slug already had one."""
+        result = supabase.table("user_learn_progress").upsert(
             {
                 "user_id": user_id,
                 "content_type": MONEY_MOVE_BOOKMARK_CONTENT_TYPE,
@@ -464,14 +472,43 @@ async def set_money_move_bookmark(
             on_conflict="user_id,content_type,item_key",
             ignore_duplicates=True,
         ).execute()
+        rows = result.data or []
+        return rows[0].get("id") if rows else None
+
+    def _delete_rows():
         return (
             supabase.table("user_learn_progress")
             .delete()
             .eq("user_id", user_id)
             .eq("content_type", MONEY_MOVE_BOOKMARK_CONTENT_TYPE)
-            .neq("item_key", slug)
-            .execute()
         )
+
+    def _replace():
+        # Insert BEFORE deleting. If the process dies between the two statements the user keeps a
+        # bookmark (possibly two for a moment, which the ordered GET resolves deterministically);
+        # deleting first would leave them with none.
+        #
+        # And delete only rows OLDER than ours. Two overlapping saves that each deleted "every
+        # other slug" deleted each other, leaving nothing saved behind two 200s; the newest row
+        # is now never removed by an older save.
+        mine = _insert_row()
+        if mine is None:
+            saved = (
+                supabase.table("user_learn_progress")
+                .select("id, item_key")
+                .eq("user_id", user_id)
+                .eq("content_type", MONEY_MOVE_BOOKMARK_CONTENT_TYPE)
+                .execute()
+            ).data or []
+            mine = next((row["id"] for row in saved if row["item_key"] == slug), None)
+            if mine is not None and any(row["id"] > mine for row in saved):
+                # A save that died before its delete left a newer row beside ours. Ours is being
+                # saved NOW, so it becomes the newest; a row remains throughout.
+                _delete_rows().eq("id", mine).execute()
+                mine = _insert_row()
+            if mine is None:
+                return   # an overlapping save or removal of this topic has settled it
+        _delete_rows().neq("item_key", slug).lt("id", mine).execute()
 
     try:
         await asyncio.to_thread(_replace)

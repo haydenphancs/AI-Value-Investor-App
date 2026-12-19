@@ -70,7 +70,7 @@ _SESSION_READ = _STATUS + r"|\bisRestoringSession\b|\bhasUnusedStoredCredential\
 
 _PERFORM = "private func performLoad() async"
 _REFRESH = "func refreshUnreadCount() async"
-_TOGGLE = "func toggleFollow(_ whaleId: String) -> Bool"
+_TOGGLE = "func toggleFollow(_ whaleId: String, onPlanRefusal: (@MainActor () -> Bool)? = nil) -> Bool"
 _ESTABLISH = "private func establishAuthenticatedSession(userId: String) async"
 _ON_AUTH = "private func onAuthenticated(userId: String? = nil, identity: Int) async"
 _SAME_USER = "if let userId, userId == lastAuthenticatedUserId"
@@ -297,6 +297,8 @@ def test_no_other_inbox_member_gates_the_load_on_a_session_read():
     start = rest.index("{", rest.index(_REFRESH) + len(_REFRESH))
     rest = rest[:start] + cut + rest[start + len(refresh):]
     rest = _without_block(rest, _ARM)
+    # Not a load: whether an opened push's failed mark-read may be kept for this session's retry.
+    rest = _without_block(rest, "private func holdRead(_ dedupKey: String, session: Int)")
     m = re.search(_SESSION_READ, rest)
     assert not m, (
         f"a pre-flight session read gates the inbox from another member (`{_line_of(rest, m)}`) "
@@ -462,7 +464,7 @@ _I_CATCH_HEAD = ("        } catch {\n            guard !Task.isCancelled else { 
                  "            // ⚠️ `catch is CancellationError`")
 _I_ARM_HEAD = "            let appError = AppError.from(error)\n            if case .signInRequired = appError {"
 _I_LOAD = "    func load() {\n        loadTask?.cancel()\n"
-_I_LOAD_AND_WAIT = "    func loadAndWait() async {\n        load()\n"
+_I_LOAD_AND_WAIT = "    func loadAndWait() async -> Bool {\n        load()\n"
 _I_REFRESH_SKIP = ("        guard AppActions.shared.isSignedIn else { return }\n"
                    "        // A full page load is authoritative")
 
@@ -610,8 +612,8 @@ _MUTATIONS = [
      ((_I_LOAD, "    func load() {\n        " + _GUARD + "        loadTask?.cancel()\n"),),
      _T4a, "a pre-flight session read gates the inbox from another member"),
     ("I13-restoring-pre-flight-in-load-and-wait", _INBOX,
-     ((_I_LOAD_AND_WAIT, "    func loadAndWait() async {\n"
-                         "        guard !AppActions.shared.isRestoringSession else { return }\n"
+     ((_I_LOAD_AND_WAIT, "    func loadAndWait() async -> Bool {\n"
+                         "        guard !AppActions.shared.isRestoringSession else { return false }\n"
                          "        load()\n"),),
      _T4a, "a pre-flight session read gates the inbox from another member"),
     ("I14-second-refresh-skip", _INBOX,

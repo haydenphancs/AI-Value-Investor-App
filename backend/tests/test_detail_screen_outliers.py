@@ -1427,7 +1427,7 @@ def test_a_failed_session_create_retry_keeps_its_grounding():
     DEFAULTS then overwrote the grounding still held in instance state — turning a
     retried "Ask Cay AI about NVDA" into a generic chat about nothing."""
     code = _swift_code(_IOS / "ViewModels" / "ChatViewModel.swift")
-    body = _func_body(code, "func sendMessage(_ text: String)")
+    body = _func_body(code, "func sendMessage(_ text: String")
 
     guard_idx = body.index("guard let sessionId = currentSessionId else")
     tail = body[guard_idx:guard_idx + 900]

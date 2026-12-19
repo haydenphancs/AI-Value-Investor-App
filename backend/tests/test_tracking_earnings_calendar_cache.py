@@ -591,9 +591,13 @@ async def test_a_malformed_row_in_the_memoised_answer_does_not_cost_every_alert(
 @pytest.mark.asyncio
 async def test_a_malformed_dict_row_does_not_cost_every_alert(caplog):
     """A non-str `companyName` (AlertResponse ValidationError) or a field whose processing
-    raises (`time: 5` → AttributeError) used to return [] for the whole section — and the
-    memo kept that. Each bad row now degrades on its own; the good row LAST still gets its
-    alert. A row whose `date` is not a readable day is left out by the per-day fetch."""
+    raises used to return [] for the whole section — and the memo kept that. Each bad row now
+    degrades on its own; the good row LAST still gets its alert. A row whose `date` is not a
+    readable day is left out by the per-day fetch, and a non-string `time` is no time."""
+    class _RaisingTime(str):
+        def strip(self, *_):
+            raise AttributeError("strip")
+
     day = _iso(3)
     raw = [
         # unreadable date → no day to place it on, so no alert (never a guessed date)
@@ -603,16 +607,18 @@ async def test_a_malformed_dict_row_does_not_cost_every_alert(caplog):
         {"symbol": "NINT", "date": day, "time": "amc", "companyName": 12345},
         {"symbol": "NDCT", "date": day, "time": "amc", "companyName": {"en": "Ndct"}},
         # a field whose processing raises → only THIS row is skipped, and it is logged
-        {"symbol": "TINT", "date": day, "time": 5, "companyName": "Tint Co"},
+        {"symbol": "TINT", "date": day, "time": _RaisingTime("amc"), "companyName": "Tint Co"},
+        {"symbol": "TNUM", "date": day, "time": 5, "companyName": "Tnum Co"},
         _row("AAPL"),
     ]
     fmp = _CalendarFMP(rows=raw, lenient=True)
-    watch = ["DINT", "DLST", "NINT", "NDCT", "TINT", "AAPL"]
+    watch = ["DINT", "DLST", "NINT", "NDCT", "TINT", "TNUM", "AAPL"]
     with caplog.at_level(logging.WARNING, logger=ts.logger.name):
         first = await _svc(fmp)._get_earnings_alerts(watch)
     by = {a.ticker: a for a in first}
 
-    assert _tickers(first) == ["NINT", "NDCT", "AAPL"]
+    assert _tickers(first) == ["NINT", "NDCT", "TNUM", "AAPL"]
+    assert by["TNUM"].report_time is None
     good = by["AAPL"]
     assert good.company_name == "AAPL Inc"
     assert good.day is not None and good.month is not None

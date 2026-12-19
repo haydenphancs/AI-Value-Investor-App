@@ -1281,8 +1281,11 @@ def _registry_order() -> Dict[str, int]:
     for i, row in enumerate(rows if isinstance(rows, list) else ()):
         if isinstance(row, dict) and row.get("data_source") == "13f":
             cik = R.cik10(row.get("cik"))
-            if cik and cik not in order:
-                order[cik] = i
+            # Either side of a hand-over stands for the row: until the registry sync has run, the
+            # whales table still holds the CIK the registry file no longer names (2026-12-19).
+            for known in (cik, R.predecessor_of(cik)) if cik else ():
+                if known and known not in order:
+                    order[known] = i
     return order
 
 
@@ -4020,8 +4023,9 @@ async def _registry_filings(ctx: _Ctx, *, rows: Sequence[Dict[str, Any]], year: 
             continue                         # a club filer, or a filer this call already read
         budget.seen.add(cik)
         ctx.considered += 1
-        # Keyed on the filer; a post under the registry CIK's own key counts as posted too (fail closed).
-        if any(f"{R.LEDGER_PREFIX}thirteen_f:{c}:{period}" in ctx.exclude for c in (cik, registry_cik)):
+        # Keyed on the filer; a post under the registry CIK's or the predecessor's key counts too (fail closed).
+        if any(f"{R.LEDGER_PREFIX}thirteen_f:{c}:{period}" in ctx.exclude
+               for c in (cik, registry_cik, R.predecessor_of(cik))):
             ctx.reject("already_posted")
             continue
         if cik != registry_cik:
@@ -4050,7 +4054,7 @@ async def _registry_filings(ctx: _Ctx, *, rows: Sequence[Dict[str, Any]], year: 
             ctx.reject("successor_transition")
             logger.info("company news thirteen_f: registry cik=%s %s is its successor cik=%s's hand-over quarter "
                         "(first full book %s) — never compared; filer skipped", registry_cik, period, cik,
-                        R.THIRTEEN_F_SUCCESSOR_SINCE.get(registry_cik))
+                        R.THIRTEEN_F_SUCCESSOR_SINCE.get(R.predecessor_of(cik) or registry_cik))
             continue
         key = ("13f", cik, period)
         live = _memo_get(key) is _MISS

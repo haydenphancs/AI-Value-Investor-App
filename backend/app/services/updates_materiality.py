@@ -660,8 +660,9 @@ def volatility_tier(change_percent: Any, sigma_daily: Any, is_index: bool = Fals
 # σ of 0.0001. Without a floor, `z = 0.02% / (0.0001·100)` = 2.0, so a two-basis-point
 # twitch on a frozen ticker outranks a genuine 6% selloff and headlines the widget.
 # 0.25%/day sits below any liquid instrument we rank — the calmest real thing in the
-# universe is ^GSPC at ~0.83%/day, and even a short-duration bond ETF runs ~0.3% — so
-# the floor only ever binds on data that is degenerate rather than merely calm.
+# universe is ^GSPC at ~0.83%/day, and even a short-duration bond ETF runs ~0.3%. It also
+# binds on a cash-like fund (SGOV, BIL: ~0.075%/day), whose monthly ex-distribution step of
+# ~0.33% read as a 4σ move; `jump_band` uses the floor for that reason.
 _MIN_SIGMA_DAILY = 0.0025
 
 
@@ -782,12 +783,18 @@ def jump_band(
 
     A move of at least `JUMP_FLOOR_SESSION_PCT` (10%) whose σ class is NOT a jump
     returns `JUMP_FLOOR` (2026-11-27); a σ jump keeps its own label (Unusual/Extreme).
+
+    σ is floored at `_MIN_SIGMA_DAILY` HERE and not in `volatility_tier`: that one feeds the
+    fingerprint, so flooring it would re-key (and re-bill) the cards of calm tickers.
     """
     if is_market_scope:
         return None
     pct = finite(session_change_percent)
     if pct is None or round(pct, 2) == 0.0:
         return None
+    sig = finite(sigma_daily)
+    if sig is not None and sig > 0:
+        sigma_daily = max(sig, _MIN_SIGMA_DAILY)
     band = classify_move(pct, sigma_daily, market_cap=market_cap)
     if band in JUMP_TIERS:
         return band

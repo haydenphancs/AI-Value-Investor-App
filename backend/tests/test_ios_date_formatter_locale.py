@@ -87,10 +87,8 @@ _KNOWN_UNLOCALISED = {
     "Models/SignalOfConfidenceModels.swift",
     "Models/TickerDetailModels.swift",
     "Models/TickerNewsModels.swift",
-    "Models/TrackingModels.swift",
     "Models/UpdatesModels.swift",
     "Models/WhaleDTOs.swift",
-    "Models/WhaleProfileModels.swift",
     "ViewModels/CryptoDetailViewModel.swift",
     "ViewModels/TickerDetailViewModel.swift",
 }

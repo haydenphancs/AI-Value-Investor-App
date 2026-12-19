@@ -31,7 +31,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.database import get_supabase
-from app.utils.inflight import fail_shared_future
 from app.schemas.chat_starters import (
     ChatStarterResponse,
     ChatStartersResponse,
@@ -147,7 +146,10 @@ _POOL_EMPTY_TTL_SECONDS = 30
 #: evergreen half only changes at ET midnight.
 _RESPONSE_TTL_SECONDS = 900
 #: A cold build must never hold up a screen whose whole job is to paint instantly.
+#: It bounds each CALLER's wait, not the build, which runs on and fills the cache.
 _BUILD_TIMEOUT_SECONDS = 2.5
+#: The build's own limit, so a hung source cannot hold the single-flight slot for good.
+_BUILD_HARD_TIMEOUT_SECONDS = 30.0
 _POOL_MAX_ROWS = 2000
 
 
@@ -225,7 +227,8 @@ class ChatStartersService:
 
     # ── response tier (live slots folded in; short-lived) ────────────────────
     _response_cache: Optional[Tuple[float, str, ChatStartersResponse]] = None
-    _response_inflight: Optional[asyncio.Future] = None
+    _response_inflight: Optional[asyncio.Task] = None
+    _response_inflight_day: str = ""
 
     # ── public entry point ───────────────────────────────────────────────────
 
@@ -241,65 +244,40 @@ class ChatStartersService:
         ):
             return cached[2]
 
-        inflight = ChatStartersService._response_inflight
-        if inflight is not None:
-            try:
-                return await asyncio.shield(inflight)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "chat_starters: joined build failed (%s: %s) — serving fallback",
-                    type(exc).__name__, exc,
-                )
-                return self._fallback(today)
-
-        loop = asyncio.get_running_loop()
-        future: asyncio.Future = loop.create_future()
-        ChatStartersService._response_inflight = future
+        # The build is a TASK of its own, so no caller's timeout or disconnect ends it, and it
+        # writes the cache ITSELF. When the caller wrote it, a build slower than the timeout was
+        # thrown away, and every request of a slow hour started another one and got the fallback.
+        task = ChatStartersService._response_inflight
+        if task is None or ChatStartersService._response_inflight_day != today:
+            task = asyncio.create_task(self._build_and_cache(today))
+            ChatStartersService._response_inflight = task
+            ChatStartersService._response_inflight_day = today
         try:
-            # SHIELDED so a caller that times out below cannot cancel the build every
-            # other caller is waiting on; the build completes and warms the cache for
-            # the next request even though this one already answered from fallback.
-            response = await asyncio.wait_for(
-                asyncio.shield(self._build(today)), _BUILD_TIMEOUT_SECONDS
-            )
-            ChatStartersService._response_cache = (time.time(), today, response)
-            if not future.done():
-                future.set_result(response)
-            return response
+            return await asyncio.wait_for(asyncio.shield(task), _BUILD_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
             logger.warning(
-                "chat_starters: build exceeded %.1fs — serving fallback; the shielded "
-                "build continues and will warm the cache",
+                "chat_starters: build exceeded %.1fs — serving fallback; the build continues "
+                "and will warm the cache",
                 _BUILD_TIMEOUT_SECONDS,
             )
-            fallback = self._fallback(today)
-            if not future.done():
-                future.set_result(fallback)
-            return fallback
+            return self._fallback(today)
+
+    async def _build_and_cache(self, today: str) -> ChatStartersResponse:
+        """One shared build. Stores its result; on a failure, logs it once for every joined
+        caller and answers with the fallback, which is never stored."""
+        try:
+            response = await asyncio.wait_for(self._build(today), _BUILD_HARD_TIMEOUT_SECONDS)
+            ChatStartersService._response_cache = (time.time(), today, response)
+            return response
         except Exception as exc:  # noqa: BLE001 — never 500 the chip row
             logger.exception(
                 "chat_starters: build failed: %s: %s", type(exc).__name__, exc
             )
-            fallback = self._fallback(today)
-            if not future.done():
-                future.set_result(fallback)
-            return fallback
-        except BaseException as exc:
-            # CancelledError is a BaseException, so `except Exception` misses it and the
-            # `finally` would clear _inflight while joined waiters hang on a future that
-            # is never resolved. Settle it before leaving.
-            logger.warning(
-                "chat_starters: build aborted (%s) — releasing joined waiter(s)",
-                type(exc).__name__,
-            )
-            if not future.done():
-                if _has_waiters(future):
-                    fail_shared_future(future, exc)
-                else:
-                    future.cancel()
-            raise
+            return self._fallback(today)
         finally:
-            ChatStartersService._response_inflight = None
+            # A build for a new ET day may already have replaced this one.
+            if ChatStartersService._response_inflight is asyncio.current_task():
+                ChatStartersService._response_inflight = None
 
     def _fallback(self, today: str) -> ChatStartersResponse:
         """The best answer available without a successful build.
@@ -315,7 +293,8 @@ class ChatStartersService:
 
         pool = ChatStartersService._pool_cache
         pools = pool[1] if pool is not None else _BUNDLED
-        return self._assemble(today, pools, live=[])
+        # Flagged so iOS shows these but asks again, instead of keeping them for the whole day.
+        return self._assemble(today, pools, live=[], is_fallback=True)
 
     # ── the pool tier ────────────────────────────────────────────────────────
 
@@ -376,10 +355,13 @@ class ChatStartersService:
             if not future.done():
                 future.set_result(pools)
             return pools
-        except BaseException as exc:
+        except BaseException:
             if not future.done():
                 if _has_waiters(future):
-                    fail_shared_future(future, exc)
+                    # THIS build was cancelled (its time limit, a shutdown), not the ones that
+                    # joined the read. Handed the cancellation, a build for the new ET day ended
+                    # too, and its callers got an error from a route that promises never to fail.
+                    future.set_result(cached[1] if cached is not None else dict(_BUNDLED))
                 else:
                     future.cancel()
             raise
@@ -679,6 +661,7 @@ class ChatStartersService:
         today: str,
         pools: Dict[str, List[str]],
         live: Sequence[ChatStarterResponse],
+        is_fallback: bool = False,
     ) -> ChatStartersResponse:
         """Fold live slots, the two fixed asks and evergreen filler into one row.
 
@@ -725,6 +708,7 @@ class ChatStartersService:
             }
         )
         return ChatStartersResponse(
+            is_fallback=is_fallback,
             trading_date=today, global_starters=chips, detail_starters=detail
         )
 

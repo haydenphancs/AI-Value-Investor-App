@@ -68,6 +68,7 @@ from app.schemas.settings import (
     UserSettingsResponse,
     UpdateUserSettingsRequest,
     DeviceRegisterRequest,
+    DeviceUnregisterRequest,
     DeviceRegisterResponse,
 )
 from app.services.credit_service import CreditService, CreditServiceUnavailable
@@ -563,6 +564,17 @@ async def record_terms_acceptance(
     )
 
 
+def _device_write_failed(operation: str, user_id: str):
+    """503 for a `device_tokens` write that did not land. Answered 200 with `registered: false`
+    before, which the app took for success: no push could arrive, or a signed-out phone kept the
+    account's alerts, and nothing retried."""
+    return make_error_response(
+        ErrorCode.NOTIFICATIONS_UNAVAILABLE,
+        message=f"device_tokens {operation} failed for user={user_id}",
+        user_message="We couldn't update notifications for this device. Please try again in a moment.",
+    )
+
+
 @router.post("/me/devices", response_model=DeviceRegisterResponse)
 async def register_device(
     request: DeviceRegisterRequest,
@@ -577,12 +589,14 @@ async def register_device(
         platform=request.platform,
         environment=request.environment,
     )
+    if not ok:
+        return _device_write_failed("register", user["id"])
     return DeviceRegisterResponse(registered=ok)
 
 
 @router.delete("/me/devices", response_model=DeviceRegisterResponse)
 async def unregister_device(
-    request: DeviceRegisterRequest,
+    request: DeviceUnregisterRequest,
     user: dict = Depends(get_current_user),
 ):
     """Detach an APNs device token on sign-out.
@@ -598,8 +612,11 @@ async def unregister_device(
     ok = await asyncio.to_thread(
         UserSettingsService().unregister_device, user_id=user["id"], token=request.token,
     )
+    # An empty token names nothing to detach: not a failed write, and a retry cannot help.
+    if not ok and request.token.strip():
+        return _device_write_failed("unregister", user["id"])
     # `registered` reports the token's state AFTER the call, reusing the same response model:
-    # a successful detach leaves it unregistered (False); a failure leaves it registered (True).
+    # a successful detach leaves it unregistered (False).
     return DeviceRegisterResponse(registered=not ok)
 
 

@@ -63,6 +63,12 @@ from app.services._whale_common import (
     sum_amount_bounds,
     format_amount_range,
 )
+from app.services._whale_congress import ALERT_MAX_AGE_DAYS
+from app.services._whale_row_rules import (
+    collapse_redated_twins,
+    iso_day,
+    is_late_backfill_row,
+)
 from app.services.earnings_filing_service import _DUE_SLACK_SECONDS
 from app.services.earnings_window_service import fetch_calendar_days
 from app.services.extended_hours_service import (
@@ -1143,6 +1149,61 @@ class _Rows:
         self.data = data
 
 
+#: "Whales Bought / Sold this week": rows stored inside this window …
+_WHALE_NEWS_DAYS = 7
+#: … read from further back, so a row FMP re-dated and stored again can be recognised as the
+#: one already announced.
+_WHALE_TWIN_READ_DAYS = 21
+
+
+def _whale_rows_in_the_news(
+    rows: List[Dict[str, Any]], *, now: datetime, thirteen_f_floor: str
+) -> List[Dict[str, Any]]:
+    """The stored trades that are NEWS this week. ``created_at`` says when a row was stored,
+    which is not when the trade was disclosed, so each way the two part is filtered here:
+
+    * a re-dated copy of a trade already stored in the SAME filing (`collapse_redated_twins`).
+      Copies in a filing of their own are the writer's to remove (`plan_congress_sync`): only
+      it sees both filings whole, and two real ones a day apart can share a trade;
+    * a row added to a trade group stored days earlier: a repair, not a filing;
+    * a politician's trade disclosed more than ``ALERT_MAX_AGE_DAYS`` ago: a history
+      backfill or a first hydration. Judged on the DISCLOSURE date only; the trade's own
+      date lags it by up to 45 days. Blank → kept;
+    * a 13F row from before ``thirteen_f_floor``: a newly added whale's first hydration
+      stores months-old filings with ``created_at`` = now. ⚠️ A 13F row's ``date`` is the
+      QUARTER END the filing describes, never the filing date; a 7-day window on it once
+      dropped every 13F row there was. Blank → kept.
+    """
+    newest = now - timedelta(days=_WHALE_NEWS_DAYS)
+    disclosure_floor = now.date() - timedelta(days=ALERT_MAX_AGE_DAYS)
+    out: List[Dict[str, Any]] = []
+    for row in collapse_redated_twins(rows, within_group=True):
+        stored = _aware_utc(row.get("created_at"))
+        if stored is not None and stored < newest:
+            continue
+        if is_late_backfill_row(row):
+            continue
+        if row.get("amount_range"):
+            disclosed = iso_day(row.get("disclosure_date"))
+            if disclosed is not None and disclosed < disclosure_floor:
+                continue
+        else:
+            trade_date = str(row.get("date") or "")[:10]
+            if trade_date and trade_date < thirteen_f_floor:
+                continue
+        out.append(row)
+    return out
+
+
+def _aware_utc(value: Any) -> Optional[datetime]:
+    """A stored timestamp as aware UTC, or None when it is missing or unreadable."""
+    try:
+        stamp = datetime.fromisoformat(str(value or "").strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=timezone.utc)
+
+
 def _thirteen_f_floor(today: date) -> str:
     """First day of the calendar quarter BEFORE the one `today` falls in (ISO).
 
@@ -2165,11 +2226,11 @@ class TrackingService:
             return []
 
         ticker_list = [t.upper() for t in watchlist_tickers]
-        cutoff_iso = (datetime.now() - timedelta(days=7)).isoformat()
+        now = datetime.now(timezone.utc)
         # Floor for a 13F row's own `date` — a QUARTER END, not a filing date — so
-        # the first day of the previous calendar quarter (see the backfill guard in
-        # the bucket loop).
+        # the first day of the previous calendar quarter (see `_whale_rows_in_the_news`).
         thirteen_f_floor = _thirteen_f_floor(datetime.now().date())
+        read_from = (now - timedelta(days=_WHALE_TWIN_READ_DAYS)).isoformat()
 
         sb = get_supabase()
         try:
@@ -2177,19 +2238,32 @@ class TrackingService:
             # blocking PostgREST round trip here does not just stall this coroutine — it
             # stalls every sibling in the fan-out AND every other request on the single
             # uvicorn worker, which is the opposite of what gathering them is for.
-            result = await asyncio.to_thread(
-                lambda: sb.table("whale_trades")
-                .select("ticker, company_name, action, amount, amount_range, date, created_at, whale_id, whales(name, avatar_url, firm_name)")
-                .in_("ticker", ticker_list)
-                .gte("created_at", cutoff_iso)
-                .order("created_at", desc=True)
-                .limit(500)
-                .execute()
+            # PAGED: the 500 newest rows were an arbitrary cut on a filing day, when one
+            # bulk upsert gives hundreds of rows the same `created_at`.
+            stored = await asyncio.to_thread(
+                lambda: fetch_all_rows(
+                    lambda: sb.table("whale_trades")
+                    .select(
+                        "id, ticker, company_name, action, amount, amount_range, date, "
+                        "disclosure_date, created_at, whale_id, trade_group_id, "
+                        "whales(name, avatar_url, firm_name), whale_trade_groups(created_at)"
+                    )
+                    .in_("ticker", ticker_list)
+                    .gte("created_at", read_from),
+                    order_by="created_at",
+                    then_by="id",
+                    desc=True,
+                    what="whale trades on watched tickers",
+                )
             )
-            rows = result.data or []
         except Exception as exc:
-            logger.warning("[Tracking] whale_trades query failed: %s", exc)
+            logger.warning(
+                "[Tracking] whale_trades query failed: %s: %s", type(exc).__name__, exc,
+            )
             return []
+        rows = _whale_rows_in_the_news(
+            stored, now=now, thirteen_f_floor=thirteen_f_floor,
+        )
 
         # First pass: bucket by (ticker, action, is_congress) — each bucket
         # becomes one item. Institutional (13F) and congressional trades on the
@@ -2207,26 +2281,6 @@ class TrackingService:
             if not ticker or action not in ("BOUGHT", "SOLD"):
                 continue
             is_congress_row = bool(row.get("amount_range"))
-            # BACKFILL GUARD (13F only): the query windows on created_at, but a
-            # newly added whale's FIRST hydration inserts months-old filings
-            # with created_at=now — without this, the "this week" alert would
-            # present May filings as this week's activity.
-            # ⚠️ A 13F row's `date` is the QUARTER END the filing describes (the
-            # hydrators write FMP's `institutional-ownership/dates` date), NOT the
-            # filing date. This guard used to require it inside the same 7-day
-            # window, and since a 13F can only be filed after its quarter ends —
-            # usually weeks after — EVERY 13F row failed it: only congressional
-            # rows ever reached "Whales Bought/Sold". The floor is now the first
-            # day of the previous calendar quarter, i.e. "belongs to the latest
-            # filed quarter" (`_thirteen_f_floor`).
-            # Congress rows (amount_range set) keep the created_at window:
-            # their `date` is the TRANSACTION date, which legitimately lags
-            # the disclosure that makes the trade newsworthy. Missing/blank
-            # date → keep (degrade to the old created_at-only behavior).
-            if not is_congress_row:
-                trade_date = str(row.get("date") or "")[:10]
-                if trade_date and trade_date < thirteen_f_floor:
-                    continue
             key = (ticker, action, is_congress_row)
             bucket = buckets.setdefault(
                 key,
@@ -2236,15 +2290,14 @@ class TrackingService:
                     "bounds": [],
                     "has_congress": False,
                     "whale_ids": set(),
-                    "lead_whale_id": None,
-                    "lead_whale_name": None,
-                    "lead_whale_avatar": None,
-                    "lead_whale_firm": None,
+                    "by_whale": {},     # whale_id → {name, avatar, firm, total}
                 },
             )
             try:
                 amt = float(row.get("amount") or 0)
             except (TypeError, ValueError):
+                amt = 0.0
+            if not math.isfinite(amt):
                 amt = 0.0
             bucket["total_amount"] += amt
             amount_range = row.get("amount_range")
@@ -2262,15 +2315,16 @@ class TrackingService:
             whale_id = row.get("whale_id")
             if whale_id:
                 bucket["whale_ids"].add(whale_id)
-            if bucket["lead_whale_name"] is None:
-                whale = row.get("whales") or {}
-                if isinstance(whale, dict):
-                    bucket["lead_whale_id"] = whale_id
-                    bucket["lead_whale_name"] = whale.get("name")
-                    bucket["lead_whale_avatar"] = whale.get("avatar_url")
-                    bucket["lead_whale_firm"] = (
-                        (whale.get("firm_name") or "").strip() or None
-                    )
+            whale = row.get("whales")
+            if whale_id and isinstance(whale, dict) and whale.get("name"):
+                entry = bucket["by_whale"].setdefault(whale_id, {
+                    "id": whale_id,
+                    "name": whale["name"],
+                    "avatar": whale.get("avatar_url"),
+                    "firm": (whale.get("firm_name") or "").strip() or None,
+                    "total": 0.0,
+                })
+                entry["total"] += amt
 
         # Second pass: group items by action → one rolled-up alert per action.
         action_groups: Dict[str, List[WhaleTradeItemResponse]] = {
@@ -2288,6 +2342,14 @@ class TrackingService:
             if whale_count == 0:
                 continue
             action_word = "bought" if action == "BOUGHT" else "sold"
+            # The whale the row NAMES: the one who moved the most money. It was whichever
+            # row the read returned first, so "Citadel & 3 others" could name the smallest
+            # of four and change between two refreshes.
+            lead = min(
+                bucket["by_whale"].values(),
+                key=lambda w: (-w["total"], str(w["name"]), str(w["id"])),
+                default={},
+            )
             is_congress = bucket["has_congress"]
             amount_label = _format_amount_or_range(
                 bucket["bounds"], bucket["total_amount"], is_congress
@@ -2305,10 +2367,10 @@ class TrackingService:
                     raw_amount_low=item_low,
                     raw_amount_high=item_high,
                     is_congress=is_congress,
-                    lead_whale_id=bucket["lead_whale_id"],
-                    lead_whale_name=bucket["lead_whale_name"],
-                    lead_whale_avatar_name=bucket["lead_whale_avatar"],
-                    lead_whale_firm=bucket["lead_whale_firm"],
+                    lead_whale_id=lead.get("id"),
+                    lead_whale_name=lead.get("name"),
+                    lead_whale_avatar_name=lead.get("avatar"),
+                    lead_whale_firm=lead.get("firm"),
                 )
             )
             action_totals[action_word] += bucket["total_amount"]

@@ -53,12 +53,12 @@ struct NotificationToggleRow: View {
     VStack(spacing: 1) {
         NotificationToggleRow(
             title: "Unusual Price Moves",
-            subtitle: "When a stock you track moves far more than it normally does",
+            subtitle: "When a stock in your active portfolio moves far more than it normally does",
             isOn: .constant(true)
         )
         NotificationToggleRow(
             title: "Institutional Filings",
-            subtitle: "13F filings — disclosed up to 45 days after the trade",
+            subtitle: "13F filings from investors you follow, up to 45 days after the quarter ends",
             isOn: .constant(false),
             disabled: true,
             disabledReason: "Turn on Smart Money to enable this"

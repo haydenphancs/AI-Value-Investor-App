@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import random
 import time
 from collections import Counter
@@ -112,6 +113,7 @@ from app.services.insight_move import (
     with_move_tag,
 )
 from app.services.asset_class import resolve_asset_class
+from app.services.corporate_actions_service import corporate_actions_source
 from app.services.jump_web_search_service import (
     JumpCandidate,
     get_jump_web_search_service,
@@ -137,6 +139,7 @@ from app.services.updates_materiality import (
     daily_cap_for,
     decide,
     jump_band,
+    finite,
     market_confirmation,
     move_score,
     mwcb_in_force,
@@ -149,6 +152,9 @@ from app.utils.market_hours import (
     session_phase,
     session_trading_date,
 )
+from app.utils.period_labels import _MONTHS_SHORT
+from app.utils.postgrest_paging import fetch_all_rows
+from app.utils.supabase_errors import retry_idempotent_sync
 from app.services.price_service import (
     current_session_quote,
     price_source,
@@ -261,6 +267,15 @@ _JUMP_EXTRA_NEWS_TOTAL_PER_DAY = 60
 # (`_alert_jumper`); the dispatcher's per-user, per-ET-day dedup is the real
 # once-a-day guarantee.
 _ALERT_MEMO_SECONDS = 1800
+# A coin's change is a rolling 24 h figure, so the same drop still reads the same after the
+# dedup key rolls at ET midnight: nobody is told of one coin's same direction twice inside it.
+_COIN_REPEAT_WINDOW = timedelta(hours=24)
+# Split-day guard (`_split_explains`). Only a move this large is looked at, only when it sits
+# this close to a simple ratio, and only for this long: two price series per candidate.
+_SPLIT_DROP_PCT, _SPLIT_RISE_PCT = -33.0, 50.0
+_SPLIT_RATIO_TOLERANCE = 0.10
+_SPLIT_LOOKBACK_DAYS = 10
+_SPLIT_CHECK_SECONDS = 10.0
 # Gate verdicts after which a web search could not reach a card today, so none is bought.
 # The rest (GENERATE, fingerprint_unchanged, cycle_touch, cooldown, failure_cooldown) can:
 # a NEW set of pages is the gate's one-shot trigger once the cooldown has passed.
@@ -1011,9 +1026,30 @@ class InsightSweeper:
             # answer and sending it to anyone but the user who asked). The body is now
             # DETERMINISTIC and always true: the size and direction of the move plus a
             # pointer to the ticker, where the news card holds the coverage.
-            body = self._alert_body(scope, cp)
+            body = self._alert_body(scope, cp, self._move_session(quote, now))
+            dispatcher = get_push_dispatch_service()
+            dedup_key = f"move:{scope}:{trading_date_et()}"
+            if is_crypto_scope(scope):
+                told = await asyncio.to_thread(
+                    self._coin_told, scope, cp, date.fromisoformat(trading_date_et()), now,
+                )
+                if told:
+                    holders = await asyncio.to_thread(dispatcher.portfolio_holders_of, scope)
+                    users = [u for u in holders if u not in told]
+                    logger.info(
+                        "ticker_move %s: %d of %d holder(s) were told of the same move inside "
+                        "24 h", dedup_key, len(holders) - len(users), len(holders),
+                    )
+                    if users:
+                        await dispatcher.notify_users(
+                            users, kind=KIND_TICKER_MOVE,
+                            title=f"{scope} {cp:+.1f}%", body=body, dedup_key=dedup_key,
+                            route=ticker_route(KIND_TICKER_MOVE, scope),
+                            collapse_id=f"{KIND_TICKER_MOVE}:{scope}:{trading_date_et()}",
+                        )
+                    return
 
-            await get_push_dispatch_service().notify_watchers(
+            await dispatcher.notify_watchers(
                 ticker=scope,
                 # The MOVE goes in the title, not just the ticker.
                 #
@@ -1034,7 +1070,7 @@ class InsightSweeper:
                 # every stored body exactly 180 characters, ending mid-word. The lock-screen
                 # bound is applied at the APNs boundary instead (`truncate_for_banner`).
                 body=body,
-                dedup_key=f"move:{scope}:{trading_date_et()}",
+                dedup_key=dedup_key,
                 preference_key="notify_watchlist_changes",
                 # Routes the tap straight to this ticker (AppDelegate → deep link).
                 #
@@ -1055,13 +1091,102 @@ class InsightSweeper:
             )
 
     @staticmethod
-    def _alert_body(scope: str, cp: float) -> str:
+    def _move_session(quote: Optional[Dict[str, Any]], now: Optional[datetime]) -> date:
+        """The ET session a move belongs to: the quote's own stamp, else the current one."""
+        try:
+            return date.fromisoformat(str((quote or {}).get("changeSession"))[:10])
+        except ValueError:
+            return session_trading_date(now)
+
+    @staticmethod
+    def _alert_body(scope: str, cp: float, session: date) -> str:
         """The `ticker_move` alert text for a move of `cp` percent: the move plus a
         pointer to the ticker. Never a cause — nothing deterministic knows one, and the
         news card is where the coverage lives. Pure, so testable without a dispatcher.
+
+        Names the session, never "today": quiet hours can hold the row into the next day
+        and the inbox keeps it. A coin has no session, its figure is a rolling 24 hours.
         """
-        move = f"{'Up' if cp > 0 else 'Down'} {abs(cp):.1f}% in today's session"
+        over = (
+            "over 24 hours" if is_crypto_scope(scope)
+            else f"in the {_MONTHS_SHORT[session.month - 1]} {session.day} session"
+        )
+        move = f"{'Up' if cp > 0 else 'Down'} {abs(cp):.1f}% {over}"
         return f"{move}. Open {scope} for the latest coverage."
+
+    def _coin_told(
+        self, scope: str, cp: float, today: date, now: Optional[datetime],
+    ) -> frozenset:
+        """The users alerted on this coin, in this direction, inside `_COIN_REPEAT_WINDOW`
+        under an EARLIER day's key (today's is the dispatcher's own dedup; two days back,
+        because the spring clock change makes a 23-hour Sunday). Sync; RAISES on a
+        failed read, and `_notify_watchers` then sends nothing: a repeat is the worse
+        mistake. A `failed` row reached nobody, so it does not count."""
+        since = (now or datetime.now(timezone.utc)) - _COIN_REPEAT_WINDOW
+        keys = [f"move:{scope}:{(today - timedelta(days=d)).isoformat()}" for d in (1, 2)]
+        rows = retry_idempotent_sync(
+            lambda: fetch_all_rows(
+                lambda: self.supabase.table("notification_events")
+                .select("id, user_id, title, push_state")
+                .in_("dedup_key", keys)
+                .gte("claimed_at", since.isoformat()),
+                order_by="id", what=f"who was told of {keys[0]}",
+            ),
+            what=f"who was told of {keys[0]}", logger=logger,
+        )
+        # The stored title is the one written above: "BTCUSD -11.0%".
+        same_way = f"{scope} {'+' if cp > 0 else '-'}"
+        return frozenset(
+            r["user_id"] for r in rows
+            if r.get("user_id") and r.get("push_state") != "failed"
+            and str(r.get("title") or "").startswith(same_way)
+        )
+
+    async def _split_explains(
+        self, scope: str, quote: Optional[Dict[str, Any]], now: datetime,
+    ) -> bool:
+        """Is this "move" a stock split read against the close from before it?
+
+        On a 10-for-1 morning the live price is on the new share count and the stored close
+        on the old one, so the change reads −90%. Asked only for a move that is large AND
+        near a simple ratio, and believed only when FMP's own price series show a split
+        effective in this session that explains most of it: a real −50% looks the same.
+        Never raises, and any doubt sends the alert."""
+        cp = session_change_percent(quote, now)
+        if cp is None or _SPLIT_DROP_PCT < cp < _SPLIT_RISE_PCT or cp <= -100.0:
+            return False
+        ratio = 1.0 / (1.0 + cp / 100.0)        # the share multiplier that would explain it
+        size = max(ratio, 1.0 / ratio)
+        simple = max(1.5, round(size * 2) / 2)  # 3:2, 2:1, 5:2, 3:1 …
+        if abs(size / simple - 1.0) > _SPLIT_RATIO_TOLERANCE:
+            return False
+        session = self._move_session(quote, now)
+        try:
+            events = await asyncio.wait_for(
+                corporate_actions_source(self).get_adjustment_events(
+                    scope, (session - timedelta(days=_SPLIT_LOOKBACK_DAYS)).isoformat(),
+                    session.isoformat(),
+                ),
+                timeout=_SPLIT_CHECK_SECONDS,
+            )
+            for ev in events:
+                split = finite(ev.ratio)
+                if (
+                    ev.date == session.isoformat() and split is not None and split > 0
+                    and abs(math.log(ratio / split)) < abs(math.log(ratio))
+                ):
+                    logger.warning(
+                        "ticker_move for %s NOT sent: %+.1f%% is its %s:%s split of %s read "
+                        "against the close before it",
+                        scope, cp, ev.numerator, ev.denominator, ev.date,
+                    )
+                    return True
+        except Exception as e:  # noqa: BLE001 — an unconfirmed split never silences a move
+            logger.warning(
+                "Split check failed for %s at %+.1f%% (%s: %s) — alerting as usual",
+                scope, cp, type(e).__name__, e,
+            )
+        return False
 
     def _extra_news_due(self, scopes: List[str], now: datetime) -> List[str]:
         """The jumpers whose news may be pulled on this price-only tick, in the order given
@@ -1176,6 +1301,8 @@ class InsightSweeper:
         must expire rather than last the day. Never raises (`_notify_watchers` does not).
         """
         if not self._alert_due(scope, now):
+            return False
+        if await self._split_explains(scope, quote, now):
             return False
         await self._notify_watchers(
             scope, replace(decision, price_band=band), None, now, quote=quote,
@@ -2070,9 +2197,8 @@ class InsightSweeper:
         #    reporting today (or that reported on the previous trading day; the
         #    after-hours move of an after-close report is not in `changePercentage`,
         #    so `score` alone ranks the release behind every ordinary mover) AND big
-        #    movers in a catalyst tier (their watchers' `ticker_move` alert waits on
-        #    this card, so a peak earnings day must not starve a -15% name) — each
-        #    group by move size.
+        #    movers in a catalyst tier (a peak earnings day must not starve a -15%
+        #    name) — each group by move size.
         def _urgent(scope: str, decision: Decision) -> bool:
             # The LIVE jump set, never `decision.price_band`: that is the stale
             # `last_price_band` when the quote is unusable, so a ticker that moved
@@ -2093,7 +2219,34 @@ class InsightSweeper:
                 "%d deferred to the next cycle", len(admitted), len(pending), dropped,
             )
 
+        # 6b. A JUMPER's alert, BEFORE any card is written and whatever happens to its card —
+        #     capped, cooling down, refused, claimed by another instance, out of budget, or not
+        #     admitted this cycle. 2026-10-28: ORCL rose ~12% behind a spent daily cap and
+        #     alerted nobody, because the alert was only ever sent from inside a regeneration.
+        #     Here, one at a time and biggest move first: sent from the parallel generations, the
+        #     day's few alerts went to whichever cards finished first, and two sends at once could
+        #     both pass the per-user cap.
+        #     Coins stay coupled to generation: their change is a rolling 24h window, so
+        #     a decoupled alert would fire again after ET midnight for the same move.
+        jump_alerts = 0
+        if jumpers:
+            decided: Dict[str, Decision] = dict(pending)
+            decided.update(dict(skips))
+            for scope in jump_order:
+                band = jumpers[scope]
+                if is_crypto_scope(scope):
+                    continue
+                decision = decided.get(scope) or Decision(
+                    action=ACTION_TOUCH, reason="cycle_touch",
+                )
+                if await self._alert_jumper(
+                    scope, decision, band, now, quotes_by_symbol.get(scope),
+                ):
+                    jump_alerts += 1
+
         sem = asyncio.Semaphore(_GEN_CONCURRENCY)
+        # One coin alert at a time: each fan-out then reads a cap count the last one stamped.
+        coin_alerts = asyncio.Lock()
         generated = 0
         # Move-card attempts this sweep, counts only (the sweep log).
         move_counts: Counter = Counter()
@@ -2272,10 +2425,7 @@ class InsightSweeper:
                                 "Could not re-stamp the kept move card for %s (%s: %s)",
                                 scope, type(e).__name__, e, exc_info=True,
                             )
-                # A fresh card for a WATCHED ticker that moved materially is the one
-                # thing in this app worth interrupting someone for. Everything the
-                # alert needs was just computed — the tier and the move — so notifying
-                # costs one reverse lookup, not another pipeline.
+                # A jumping COIN's alert (a stock's went out in 6b, before any card).
                 #
                 # Deliberately NOT awaited into the sweep's critical path failure
                 # modes: `_notify_watchers` never raises, and a push problem must not
@@ -2284,21 +2434,17 @@ class InsightSweeper:
                 # nothing BUT price talk, which is exactly the day the guard refuses the
                 # card — and the alert never reads the card (its body is the move itself).
                 price_refused = card is None and str(error or "").startswith("price_guard")
-                if (card is not None or price_refused) and not is_market:
-                    alert_decision = decision
-                    if scope in jumpers and decision.price_band not in _CATALYST_TIERS:
-                        # A ≥10% FLOOR jumper (2026-11-27): its gate band is the σ class
-                        # (Typical / Notable), which the alert gate would refuse — and the
-                        # `_alert_due` below would then also stop the 6b alert. The live
-                        # jump band says it "counts as a jump" (owner decision).
-                        alert_decision = replace(decision, price_band=jumpers[scope])
-                    await self._notify_watchers(
-                        scope, alert_decision, card, now,
-                        quote=quotes_by_symbol.get(scope),
-                    )
-                    if scope in jumpers:
-                        # Counts as this sweep's alert attempt for the jumper (6b).
-                        self._alert_due(scope, now)
+                if (
+                    (card is not None or price_refused)
+                    and is_crypto_scope(scope) and scope in jumpers
+                ):
+                    # The LIVE jump band, never `decision.price_band`: that one is the gate's
+                    # class, which can be stale and does not floor σ.
+                    async with coin_alerts:
+                        await self._notify_watchers(
+                            scope, replace(decision, price_band=jumpers[scope]), card, now,
+                            quote=quotes_by_symbol.get(scope),
+                        )
 
                 return card is not None
 
@@ -2311,28 +2457,6 @@ class InsightSweeper:
             )
             generated = sum(1 for r in results if r is True)
             stored = [s for (s, _d), r in zip(admitted, results) if r is True]
-
-        # 6b. A JUMPER's alert, whatever happened to its card — capped, cooling down,
-        #     refused, claimed by another instance, out of budget, or not admitted this
-        #     cycle. 2026-10-28: ORCL rose ~12% behind a spent daily cap and alerted
-        #     nobody, because the alert was only ever sent from inside a regeneration.
-        #     Coins stay coupled to generation: their change is a rolling 24h window, so
-        #     a decoupled alert would fire again after ET midnight for the same move.
-        jump_alerts = 0
-        if jumpers:
-            decided: Dict[str, Decision] = dict(pending)
-            decided.update(dict(skips))
-            for scope in jump_order:
-                band = jumpers[scope]
-                if is_crypto_scope(scope):
-                    continue
-                decision = decided.get(scope) or Decision(
-                    action=ACTION_TOUCH, reason="cycle_touch",
-                )
-                if await self._alert_jumper(
-                    scope, decision, band, now, quotes_by_symbol.get(scope),
-                ):
-                    jump_alerts += 1
 
         # 7. Proactive per-article enrichment (news pass only — new rows arrive
         #    only via _refresh_news). Enrich each scope's whole windowed corpus so

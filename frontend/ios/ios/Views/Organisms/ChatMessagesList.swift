@@ -54,6 +54,10 @@ struct ChatMessagesList: View {
                 .padding(.horizontal, AppSpacing.lg)
                 .padding(.vertical, AppSpacing.md)
             }
+            // A resumed or reopened conversation arrives whole, so `scrollKey` never changes and
+            // the list rested on its OLDEST message. The `initialOffset` role only: the bare form
+            // also pins a short chat to the bottom and moves the text when a card expands.
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
             .onChange(of: scrollKey) { _, _ in
                 // Follow new messages AND streaming growth to the bottom.
                 if let lastMessage = messages.last {

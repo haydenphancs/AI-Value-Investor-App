@@ -19,6 +19,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 _REPO = Path(__file__).resolve().parents[2]
 _IOS = _REPO / "frontend" / "ios" / "ios"
 
@@ -504,3 +506,282 @@ def test_the_icon_badge_still_has_exactly_one_writer():
         if "setBadgeCount" in _read(path):
             hits.append(path.name)
     assert hits == ["AppState.swift"], f"setBadgeCount written outside AppState: {hits}"
+
+
+# ── 2026-12-19: registration truth, and copy that matches what the server does ───
+#
+# Each check takes the comment-stripped source, so `test_the_round_3_guards_bite` can hand it a
+# mutated string. The shared Swift files are never broken to prove a guard works.
+
+_TOGGLE_ROW = _IOS / "Views" / "Molecules" / "NotificationToggleRow.swift"
+
+_UNREGISTER = "func unregisterCurrentDevice(authenticatedAs sessionToken: String) async {"
+_REGISTER = "private func registerOrStash(_ token: String) {"
+_REFRESH = "func refreshPermission() async {"
+
+
+def _in_order(body: str, *needles: str) -> None:
+    at = -1
+    for needle in needles:
+        found = body.find(needle, at + 1)
+        assert found != -1, f"`{needle}` is missing, or runs before what must precede it"
+        at = found
+
+
+def _joined(src: str) -> str:
+    """Swift string pieces joined, so a sentence split over lines reads as one."""
+    return re.sub(r'"\s*\+\s*"', "", src)
+
+
+def _subtitle(vm: str, key: str) -> str:
+    m = re.search(
+        rf'NotificationToggleSpec\(\s*key:\s*"{key}",\s*title:\s*"[^"]*",\s*subtitle:\s*"([^"]*)"', vm)
+    assert m, f"no row for {key} — re-derive this scan"
+    return m.group(1)
+
+
+# 1 — "not registered" is announced only when it is a fact
+
+def _check_registration_is_announced(mgr: str) -> None:
+    assert "announceRegistrationChange()" in _balanced(mgr, "private var registeredToken: String? {"), (
+        "a confirmed token is announced to nobody: the notice stays up after it lands")
+    body = _balanced(mgr, _REGISTER)
+    assert "announceRegistrationChange()" in _balanced(body, "defer {"), (
+        "a registration that FAILS is announced to nobody, so the notice never comes back")
+    request = _balanced(mgr, "private func requestAPNsToken() {")
+    _in_order(request, "isAwaitingAPNsToken = true", "registerForRemoteNotifications()",
+              "Task.sleep", "isAwaitingAPNsToken = false", "announceRegistrationChange()")
+    # One door: a bare call elsewhere is a request `isRegistering` knows nothing about.
+    assert mgr.count("registerForRemoteNotifications()") == 1
+
+
+def _check_notice_waits_for_the_answer(vm: str) -> None:
+    body = _balanced(vm, _REFRESH)
+    assert "!PushNotificationManager.shared.isRegistering" in body, (
+        "the notice is shown while the registration is still on its way")
+
+
+def _check_screen_listens(view: str) -> None:
+    m = re.search(r"publisher\(for: \.caydexPushRegistrationChanged\)\) \{ _ in(.*?)\n        \}", view, re.S)
+    assert m and "refreshPermission()" in m.group(1), "the screen never hears that the token landed"
+    m = re.search(r"willEnterForegroundNotification\s*\)\) \{ _ in(.*?)\n        \}", view, re.S)
+    assert m
+    _in_order(m.group(1), "registerIfAuthorized()", "refreshPermission()")
+
+
+def _check_foreground_reassertion(mgr: str) -> None:
+    body = _balanced(mgr, "func configure(appState: AppState) {")
+    _in_order(body, "UIApplication.didBecomeActiveNotification", "registerIfAuthorized()")
+
+
+# 21 / 22 / 23 — the token slots
+
+def _check_false_is_a_failure(mgr: str) -> None:
+    body = _balanced(mgr, _REGISTER)
+    assert "let registered = try await repository.registerDevice(" in body
+    refused = _balanced(body, "guard registered else {")
+    assert "push_register" in refused and "return" in refused
+    _in_order(body, "guard epoch == registrationEpoch else", "guard registered else",
+              "pendingToken = nil", "registeredToken = token")
+    detach = _balanced(mgr, _UNREGISTER)
+    assert re.search(r"for _ in 0\.\.<2 where !detached \{\s*detached = try await repository", detach), (
+        "a refused detach is not retried (once) while the ended token is still in hand")
+    assert "push_deregister" in _balanced(detach, "if !detached {")
+
+
+def _check_detach_never_clears_the_slot(mgr: str) -> None:
+    assert not re.search(r"registeredToken\s*=\s*nil", _balanced(mgr, _UNREGISTER)), (
+        "a late detach erases the registration the NEXT account just confirmed")
+
+
+def _check_token_is_stashed_before_the_post(mgr: str) -> None:
+    body = _balanced(mgr, _REGISTER)
+    after_auth = body[body.index("let epoch = registrationEpoch"):]
+    _in_order(after_auth, "pendingToken = token", "registrationsInFlight[request] =", "Task {",
+              "repository.registerDevice(")
+    detach = _balanced(mgr, _UNREGISTER)
+    _in_order(detach, "guard let token = pendingToken ?? registeredToken",
+              "await waitForRegistrationsInFlight()", "repository.unregisterDevice(")
+    wait = _balanced(mgr, "private func waitForRegistrationsInFlight() async {")
+    assert re.search(r"for _ in 0\.\.<\d+ where", wait), "the wait at sign-out is unbounded"
+    ended = _balanced(mgr, "func clearLocalRegistrationForEndedSession() {")
+    assert "pendingToken = pendingToken ?? token" in ended, (
+        "sign-out overwrites a rotated token with the one it replaced")
+    assert "await" not in ended
+
+
+# 7 / 5 — the first frame, and the night hold
+
+def _check_first_frame(vm: str) -> None:
+    assert "load()" in _balanced(vm, "init() {")
+    assert "?? NotificationsSettingsView.preferenceDefaults[key] ?? true" in _balanced(
+        vm, "func binding(for key: String) -> Binding<Bool> {"), (
+        "rows that ship off draw as on until the first load")
+    assert "permissionLoaded = true" in _balanced(vm, _REFRESH)
+
+
+def _check_banner_waits_for_permission(view: str) -> None:
+    assert "NotificationPermissionBanner(" in _balanced(
+        view, "if needsAccount || viewModel.permissionLoaded {")
+
+
+def _check_night_hold_is_disclosed(view: str) -> None:
+    from app.services.quiet_hours import NIGHT_HOLD_WINDOW
+
+    card = _balanced(view, "private var quietHoursCard: some View {")
+    caption = _joined(_balanced(card, "} else if viewModel.quietHoursNeverSet {"))
+    assert "earnings results" in caption and "between 10 PM and 7 AM" in caption
+    assert (NIGHT_HOLD_WINDOW.start.isoformat(), NIGHT_HOLD_WINDOW.end.isoformat()) == (
+            "22:00:00", "07:00:00"), (
+        "the server's night hold moved; the caption still names the old hours")
+
+
+def _check_night_hold_flag(vm: str) -> None:
+    read = 'quietHoursNeverSet = defaults.object(forKey: "notify_quiet_hours_enabled") == nil'
+    load = _balanced(vm, "func load() {")
+    assert read in load
+    # Storing the key to show the caption would end the hold for that user.
+    assert ".set(" not in load
+    assert "quietHoursNeverSet = false" in _balanced(vm, "func setQuietHoursEnabled(_ value: Bool) {")
+
+
+# 2 / 3 / 4 / 6 / 60 / 62 / 63 — copy
+
+def _check_row_copy(vm: str) -> None:
+    from app.services.notification_kinds import (
+        AUDIENCE_ACTIVE_PORTFOLIO, AUDIENCE_WHALE_FOLLOWERS, NOTIFICATION_KINDS)
+
+    kinds = {k.preference_key: k for k in NOTIFICATION_KINDS.values()}
+    for key in ("notify_watchlist_changes", "notify_earnings_upcoming", "notify_earnings_live",
+                "notify_smart_money_insider"):
+        assert kinds[key].audience == AUDIENCE_ACTIVE_PORTFOLIO
+        assert "in your active portfolio" in _subtitle(vm, key), key
+    for key in ("notify_smart_money_whale", "notify_smart_money_institutional"):
+        assert kinds[key].audience == AUDIENCE_WHALE_FOLLOWERS
+        assert "you follow" in _subtitle(vm, key), key
+    thirteen_f = _subtitle(vm, "notify_smart_money_institutional")
+    assert "quarter end" in thirteen_f and "after the trade" not in thirteen_f
+    assert "active portfolio" not in _subtitle(vm, "notify_price_alerts"), "price alerts always fire"
+
+
+def _check_topics_copy(vm: str) -> None:
+    from typing import get_args
+
+    from app.schemas.investor_profile import Topic
+    from app.services.profile_match import _NON_SECTOR_TOPICS
+
+    text = _subtitle(vm, "notify_profile_topics")
+    matching = set(get_args(Topic)) - set(_NON_SECTOR_TOPICS)
+    assert matching == {"technology", "energy", "healthcare"}, (
+        f"the topics that can match changed to {matching}; the row names the old three")
+    for word in ("Technology", "Energy", "Healthcare", "nstitutions", "Congress",
+                 "earnings surprises", "Pro or Max", "Personalized Explanations"):
+        assert word in text, f"the topics row no longer says {word!r}"
+
+
+def _check_denied_copy(banner: str) -> None:
+    text = _joined(banner)
+    assert "choices you make here" not in text, (
+        "every control on the settings screen is disabled while denied")
+    assert "Your saved choices are kept." in text
+
+
+def _check_footnote(view: str) -> None:
+    from app.services.notification_kinds import NOTIFICATION_KINDS
+
+    assert {k.key for k in NOTIFICATION_KINDS.values() if not k.respects_quiet_hours} == {
+        "research_complete", "research_failed", "price_alert"}
+    assert ("Price alerts you set yourself and updates on reports you started still come through "
+            "immediately.") in _joined(view)
+
+
+_ROUND_3 = [
+    (_check_registration_is_announced, _PUSH_MGR, [
+        ("            announceRegistrationChange()\n        }\n    }\n\n    private static let registeredTokenKey",
+         "        }\n    }\n\n    private static let registeredTokenKey"),
+        ("                registrationsInFlight[request] = nil\n                announceRegistrationChange()",
+         "                registrationsInFlight[request] = nil"),
+        ("        isAwaitingAPNsToken = true\n", ""),
+        ("guard settings.authorizationStatus == .authorized",
+         "UIApplication.shared.registerForRemoteNotifications()\n        guard settings.authorizationStatus == .authorized"),
+    ]),
+    (_check_notice_waits_for_the_answer, _SETTINGS_VM, [
+        ("            && !PushNotificationManager.shared.isRegistering\n", "")]),
+    (_check_screen_listens, _SETTINGS_VIEW, [
+        (".caydexPushRegistrationChanged", ".caydexSettingsHydrated"),
+        ("            Task {\n\n\n                await PushNotificationManager.shared.registerIfAuthorized()\n",
+         "            Task {\n"),
+    ]),
+    (_check_foreground_reassertion, _PUSH_MGR, [
+        ("UIApplication.didBecomeActiveNotification", "UIApplication.didEnterBackgroundNotification")]),
+    (_check_false_is_a_failure, _PUSH_MGR, [
+        ("let registered = try await repository.registerDevice(", "_ = try await repository.registerDevice("),
+        ("guard registered else {", "guard true else {"),
+        ("for _ in 0..<2 where !detached {", "for _ in 0..<1 where !detached {"),
+        ("if !detached {", "if false {"),
+    ]),
+    (_check_detach_never_clears_the_slot, _PUSH_MGR, [
+        ("            if !detached {", "            registeredToken = nil\n            if !detached {")]),
+    (_check_token_is_stashed_before_the_post, _PUSH_MGR, [
+        ("        pendingToken = token\n        registrationCount", "        registrationCount"),
+        ("pendingToken ?? registeredToken", "registeredToken ?? pendingToken"),
+        ("        await waitForRegistrationsInFlight()\n", ""),
+        ("pendingToken = pendingToken ?? token", "pendingToken = token"),
+        ("for _ in 0..<50 where", "while"),
+    ]),
+    (_check_first_frame, _SETTINGS_VM, [
+        ("    init() {\n        load()\n", "    init() {\n"),
+        ("?? NotificationsSettingsView.preferenceDefaults[key] ?? true", "?? true"),
+        ("        permissionLoaded = true\n", ""),
+    ]),
+    (_check_banner_waits_for_permission, _SETTINGS_VIEW, [
+        ("if needsAccount || viewModel.permissionLoaded {", "if true {")]),
+    (_check_night_hold_is_disclosed, _SETTINGS_VIEW, [
+        ("else if viewModel.quietHoursNeverSet {", "else if false {"),
+        ("between 10 PM and ", "between 11 PM and "),
+    ]),
+    (_check_night_hold_flag, _SETTINGS_VM, [
+        ("        quietHoursNeverSet = false\n", ""),
+        ("        quietHoursNeverSet = defaults",
+         "        defaults.set(false, forKey: \"notify_quiet_hours_enabled\")\n        quietHoursNeverSet = defaults"),
+    ]),
+    (_check_row_copy, _SETTINGS_VM, [
+        ("in your active portfolio moves", "you track moves"),
+        ("by members of Congress you follow", "by members of Congress"),
+        ("after the quarter ends", "after the trade"),
+    ]),
+    (_check_topics_copy, _SETTINGS_VM, [
+        (", and earnings surprises,", ""),
+        (" Needs Pro or Max, with Personalized Explanations on in Settings.", ""),
+    ]),
+    (_check_denied_copy, _BANNER, [
+        ("Your saved choices are kept.", "the choices you make here are saved either way.")]),
+    (_check_footnote, _SETTINGS_VIEW, [
+        ("updates on reports you started still", "report ready still")]),
+]
+
+
+@pytest.mark.parametrize("check, path", [(c, p) for c, p, _ in _ROUND_3],
+                         ids=[c.__name__.removeprefix("_check_") for c, _, _ in _ROUND_3])
+def test_round_3(check, path):
+    check(_read(path))
+
+
+@pytest.mark.parametrize(
+    "check, path, old, new",
+    [(c, p, o, n) for c, p, ms in _ROUND_3 for o, n in ms],
+    ids=[f"{c.__name__.removeprefix('_check_')}-{i}" for c, _, ms in _ROUND_3 for i in range(len(ms))],
+)
+def test_the_round_3_guards_bite(check, path, old, new):
+    src = _read(path)
+    assert src.count(old) == 1, f"anchor occurs {src.count(old)}x — re-derive: {old[:70]!r}"
+    with pytest.raises((AssertionError, ValueError)):
+        check(src.replace(old, new))
+
+
+def test_the_row_preview_shows_the_shipped_copy():
+    """The sample text is what the next author copies from."""
+    vm = _read(_SETTINGS_VM)
+    preview = _read(_TOGGLE_ROW)
+    for key in ("notify_watchlist_changes", "notify_smart_money_institutional"):
+        assert _subtitle(vm, key) in preview

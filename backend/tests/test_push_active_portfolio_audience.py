@@ -47,18 +47,20 @@ _BACKEND = Path(__file__).resolve().parents[1]
 
 
 class _Db:
-    """Four tables behind PostgREST: filters applied, pages clamped, every read logged.
+    """Six tables behind PostgREST: filters applied, pages clamped, every read logged.
 
     `fail` names tables whose reads raise (a non-transient error, so no retry sleeps);
     `ignore_filters` names tables whose `eq` / `in_` filters are NOT applied — the shape of a
     PostgREST filter that silently did nothing, which must only ever narrow the audience."""
 
-    def __init__(self, *, watch=(), portfolios=(), items=(), follows=()):
+    def __init__(self, *, watch=(), portfolios=(), items=(), follows=(), users=(), whales=()):
         self.tables: Dict[str, List[Dict[str, Any]]] = {
             "watchlist_items": [dict(r) for r in watch],
             "portfolios": [dict(r) for r in portfolios],
             "portfolio_items": [dict(r) for r in items],
             "whale_follows": [dict(r) for r in follows],
+            "users": [dict(r) for r in users],
+            "whales": [dict(r) for r in whales],
         }
         for name, rows in self.tables.items():
             for i, r in enumerate(rows):
@@ -331,7 +333,7 @@ async def test_notify_watchers_refuses_a_kind_with_another_audience(kind, caplog
 def test_followers_of_whale_reads_the_follow_table_only():
     db = _Db(follows=[{"user_id": "f1", "whale_id": "w1"}, {"user_id": "f2", "whale_id": "w2"}])
     assert _svc(db).followers_of_whale("w1") == ["f1"]
-    assert {r["table"] for r in db.reads} == {"whale_follows"}
+    assert {r["table"] for r in db.reads} == {"whale_follows", "users"}
 
 
 def test_a_failed_follower_read_is_nobody_at_error(caplog):
@@ -380,7 +382,7 @@ def test_the_wake_recheck_follows_each_kinds_audience():
     assert found.lost == {
         ("switched", "k2"): "ticker no longer in the active portfolio",
         ("kept", "k3"): "no ticker on its route to re-check",
-        ("switched", "k5"): "no longer follows this investor",
+        ("switched", "k5"): "no longer follows this investor, or the plan hides them",
         ("kept", "k7"): "no investor on its route to re-check",
     }
 
@@ -461,7 +463,7 @@ def test_a_held_whale_alert_after_an_unfollow_is_not_buzzed():
     stats, marks, delivered = _flush(_svc(db), rows)
     assert delivered == ["k1"]
     assert marks == [{"user": "gone", "key": "k2", "state": STATE_FAILED,
-                      "error": "suppressed on flush: no longer follows this investor"}]
+                      "error": "suppressed on flush: no longer follows this investor, or the plan hides them"}]
 
 
 def test_the_two_reads_fail_apart():
@@ -555,7 +557,8 @@ def test_every_kind_declares_its_audience_and_the_sets_are_pinned():
         "ticker_move", "earnings_upcoming", "earnings_result", "earnings_live", "insider_trade"}
     assert nk.kinds_with_audience(nk.AUDIENCE_WHALE_FOLLOWERS) == {"whale_13f", "congress_trade"}
     assert nk.kinds_with_audience(nk.AUDIENCE_EXPLICIT) == {
-        "price_alert", "research_complete", "research_failed", "profile_match"}
+        "price_alert", "price_alert_split", "research_complete", "research_failed",
+        "profile_match"}
     assert set().union(*(nk.kinds_with_audience(a) for a in nk._VALID_AUDIENCES)) == \
         set(nk.NOTIFICATION_KINDS)
     with pytest.raises(ValueError):

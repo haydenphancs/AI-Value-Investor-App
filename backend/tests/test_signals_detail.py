@@ -97,6 +97,7 @@ def _svc():
     SignalsService._cache.clear()
     SignalsService._degraded_keys.clear()
     SignalsService._held_until.clear()
+    SignalsService._full_adds_memo = None
     return SignalsService()
 
 
@@ -1059,3 +1060,118 @@ def test_the_drill_down_anchor_is_the_card_only_while_it_can_be_shown(stamp_offs
         assert anchor == pytest.approx(before + stamp_offset, abs=1)
     else:
         assert before - 1 <= anchor <= time.time() + 1
+
+
+# ── "N funds adding" counts every increase, not a fund's 50 largest trades ──────────
+
+
+def _snap(wid, adds, date=_Q1):
+    return {"id": f"s-{wid}", "whale_id": wid, "group_date": date, "adds": adds}
+
+
+def _full_tables(*snaps):
+    return {
+        "whales": [_w("w1", "Big Fund", cik="1"), _w("w2", "Small Fund", cik="2"),
+                   _w("w3", "Old Fund", cik="3")],
+        "whale_trade_groups": [_g("w1"), _g("w2"), _g("w3")],
+        "whale_trades": [
+            _t("w1", "AAPL", alloc=7.5, name="Apple"),        # its one stored row
+            _t("w2", "AAPL", alloc=2.0), _t("w2", "KO", alloc=1.0),
+            _t("w3", "KO", amount=5.0),
+        ],
+        "whale_filing_snapshots": list(snaps),
+    }
+
+
+def _funds(monkeypatch, tables, sym):
+    svc = _svc()
+    monkeypatch.setattr(ssvc, "get_supabase", lambda: _FakeSupabase(tables))
+    card = svc._query_and_aggregate_whale(now=_DNOW)
+    counts = {e.symbol: int(e.value) for e in card.entries} if card else {}
+    rows, _ = svc._detail_whale_rows(sym, now=_DNOW)
+    return counts, rows
+
+
+def test_an_increase_outside_the_stored_trades_counts_on_card_and_list(monkeypatch):
+    full = _snap("w1", [{"ticker": "AAPL", "amount": 9e6, "type": "Increased"},
+                        {"ticker": "KO", "amount": 1e3, "type": "New"}])
+    tables = _full_tables(full)
+    # A stale sale of the same stock lends the increase neither its weight nor its refusal.
+    tables["whale_trades"].append(_t("w1", "KO", action="SOLD", trade_type="Closed", alloc=9.0))
+    counts, rows = _funds(monkeypatch, tables, "KO")
+    assert counts["KO"] == 3 == len(rows) and counts["AAPL"] == 2
+    ko = next(r for r in rows if r.whale_id == "w1")
+    assert (ko.is_new_position, ko.amount_est, ko.allocation_percent) == (True, 1e3, None)
+    _, rows = _funds(monkeypatch, _full_tables(full), "AAPL")
+    assert next(r for r in rows if r.whale_id == "w1").allocation_percent == 7.5
+
+
+def test_a_fund_without_the_full_list_keeps_its_stored_rows(monkeypatch):
+    for snap in (_snap("w1", None), _snap("w1", "junk"), _snap("w1", [], date="2025-12-31"),
+                 _snap("w1", [], date=None)):
+        counts, _ = _funds(monkeypatch, _full_tables(snap), "AAPL")
+        assert counts == {"AAPL": 2, "KO": 2}, snap
+    # An EMPTY list for the same filing is an answer: that fund added nothing.
+    counts, rows = _funds(monkeypatch, _full_tables(_snap("w1", [])), "AAPL")
+    assert counts.get("AAPL", 1) == 1 == len(rows)
+
+
+def test_malformed_adds_are_skipped_one_by_one(monkeypatch):
+    junk = [None, "x", {}, {"ticker": "", "type": "New"}, {"ticker": "KO", "type": ["New"]},
+            {"ticker": "KO", "type": "Decreased", "amount": 5},
+            {"ticker": "BRK.B", "type": "New", "amount": float("nan")},
+            {"ticker": "BRK-B", "type": "New", "amount": 3.0}]
+    counts, rows = _funds(monkeypatch, _full_tables(_snap("w1", junk)), "BRK-B")
+    assert counts == {"KO": 2, "AAPL": 1, "BRK-B": 1}
+    assert [(r.whale_id, r.amount_est) for r in rows] == [("w1", 3.0)]
+
+
+def test_a_failed_snapshot_read_fails_the_card_rather_than_under_counting(monkeypatch):
+    class _Boom(_FakeSupabase):
+        def table(self, name):
+            if name == "whale_filing_snapshots":
+                raise RuntimeError("supabase down")
+            return super().table(name)
+    svc = _svc()
+    monkeypatch.setattr(ssvc, "get_supabase", lambda: _Boom(_full_tables()))
+    with pytest.raises(RuntimeError):
+        svc._query_and_aggregate_whale(now=_DNOW)
+    with pytest.raises(RuntimeError):
+        svc._detail_whale_rows("KO", now=_DNOW)
+
+
+def test_the_full_list_is_read_once_for_several_drill_downs(monkeypatch):
+    tables = _full_tables(_snap("w1", [{"ticker": "KO", "amount": 1.0, "type": "New"}]))
+    reads = []
+
+    class _Counting(_FakeSupabase):
+        def table(self, name):
+            reads.append(name)
+            return super().table(name)
+    svc = _svc()
+    monkeypatch.setattr(ssvc, "get_supabase", lambda: _Counting(tables))
+    for sym in ("KO", "AAPL", "KO"):
+        svc._detail_whale_rows(sym, now=_DNOW)
+    assert reads.count("whale_filing_snapshots") == 1
+    svc._query_and_aggregate_whale(now=_DNOW)           # the card never trusts the copy
+    assert reads.count("whale_filing_snapshots") == 2
+
+
+@pytest.mark.parametrize("name,office,linked", [
+    (("Daniel", "Crenshaw"), "Dan Crenshaw", "dc"),
+    (("Dan", "Crenshaw"), "", "dc"),
+    (("Daniel", "Crenshaw"), "Crenshaw", None),              # never the surname alone
+    (("Daniel", "Crenshaw"), None, None),
+    (("Mike", "Kelly"), "Mike Kelly", None),                 # not Mark
+])
+def test_a_members_row_links_by_the_office_name_too(monkeypatch, name, office, linked):
+    row = {"symbol": "KO", "firstName": name[0], "lastName": name[1], "office": office,
+           "type": "Purchase", "amount": "$1,001 - $15,000", "district": "TX02",
+           "transactionDate": "2026-06-01", "disclosureDate": "2026-06-20"}
+    svc = _svc()
+    svc.fmp = _FakeFMP(house=[row])
+    monkeypatch.setattr(svc, "_congress_registry_map", lambda: {
+        ("house", "dan crenshaw"): "dc", ("house", "mark kelly"): "mk"})
+    import asyncio
+    rows, _ = asyncio.run(svc._detail_congress_rows("KO", now=_DNOW))
+    assert [r.whale_id for r in rows] == [linked]

@@ -1,0 +1,421 @@
+"""The inbox's lifetime rules: what ends a visit, a page, a session, and what must survive a view.
+
+`NotificationInboxViewModel` became a process-wide singleton so the badge could refresh away from
+the Alerts tab. Everything it used to get for free by dying with the view (an ended visit, a
+dropped page, a cancelled request) is now a rule somebody has to write down. 2026-12-19 bugs:
+cancelled requests toasted "Couldn't …", rows stayed "New" forever, a failed load marked alerts
+read unseen, a stale page was spliced into a refreshed list, paging stalled under a filter, and
+a push tapped at the sign-in wall opened inside the next account.
+
+There is no XCTest target, so these are source scans: comment-stripped, bound to one declaration,
+and every check is run against an in-memory mutant that must FAIL it.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+_IOS = Path(__file__).resolve().parents[2] / "frontend" / "ios" / "ios"
+_VM = _IOS / "ViewModels" / "NotificationInboxViewModel.swift"
+_SECTION = _IOS / "Views" / "Organisms" / "NotificationInboxSection.swift"
+_TAB = _IOS / "Views" / "Organisms" / "AlertsTabContent.swift"
+_STATE = _IOS / "Core" / "State" / "AppState.swift"
+_CONTENT = _IOS / "ContentView.swift"
+
+
+def _strip(src: str) -> str:
+    return "\n".join(re.sub(r"(^|\s)//.*$", "", line) for line in src.splitlines())
+
+
+def _read(path: Path) -> str:
+    assert path.exists(), f"{path} is missing — this guard would otherwise pass vacuously"
+    return _strip(path.read_text(encoding="utf-8"))
+
+
+def _block(src: str, header: str) -> str:
+    """The braces that follow `header`, which must occur exactly once."""
+    assert src.count(header) == 1, f"{header!r} occurs {src.count(header)} times"
+    start = src.index("{", src.index(header) + len(header) - 1)
+    depth = 0
+    for i in range(start, len(src)):
+        depth += {"{": 1, "}": -1}.get(src[i], 0)
+        if depth == 0:
+            return src[start : i + 1]
+    raise AssertionError(f"unbalanced braces after {header!r}")
+
+
+def _ordered(body: str, *tokens: str) -> None:
+    at = -1
+    for token in tokens:
+        nxt = body.find(token, at + 1)
+        assert nxt != -1, f"{token!r} is missing, or not after what must precede it"
+        at = nxt
+
+
+# ── the checks ───────────────────────────────────────────────────────────────
+
+
+def _cancelled_mutations_are_silent(src: str) -> None:
+    _ordered(
+        _block(src, "func reportMutationFailure("),
+        "if appError.isCancellation { return }", "Analytics.shared.track", "showToast(",
+    )
+
+
+def _read_posts_outlive_the_view(src: str) -> None:
+    for header, call in (
+        ("func markRead(_ item: NotificationEventDTO) async", "repository.markRead(ids:"),
+        ("func markAllRead() async", "repository.markAllRead()"),
+    ):
+        _ordered(_block(src, header), "await Task {", call, "}.value")
+    _ordered(
+        _block(src, "private func fetchNextPage() async"),
+        "let task = Task { await performNextPage(", "pageTask = task", "await task.value",
+    )
+
+
+def _mark_gate_is_the_rows_not_the_badge(src: str) -> None:
+    gate = _block(src, "private var hasUnreadToMark: Bool")
+    assert "unreadCount > 0 || !markableItems.isEmpty" in gate, (
+        "an undelivered row no longer counts, so it stays New forever"
+    )
+    assert '!$0.isRead && $0.deliveryState != "deferred"' in _block(
+        src, "private var markableItems: [NotificationEventDTO]"
+    ), "a held row counts, so the mark-all posts again on every visit"
+    for header in ("func markAllRead() async", "func markAllReadOnView() async"):
+        body = _block(src, header)
+        assert "guard hasUnreadToMark else {" in body, f"{header} gates on something else"
+        assert "guard unreadCount > 0" not in body
+
+
+def _a_held_row_is_not_read_before_it_is_sent(src: str) -> None:
+    """Held at 23:00, delivered at 07:00 in the same process: `locallyRead` outlives the visit, so
+    an id put there by the mark-all hid the dot of a row the badge was counting."""
+    body = _block(src, "func markAllRead() async")
+    assert "applyOptimisticRead(ids: markableItems.map(\\.id))" in body
+    assert body.count("applyOptimisticRead(") == 1
+
+
+def _a_visit_ends(src: str) -> None:
+    ended = _block(src, "func endViewingSession()")
+    assert "unreadOnOpen = []" in ended and "viewingEpoch &+= 1" in ended
+    _ordered(
+        _block(src, "func markRead(_ item: NotificationEventDTO) async"),
+        "unreadOnOpen.remove(item.id)", "guard !item.isRead",
+    )
+    for header in ("func load()", "private func performLoad() async"):
+        body = _block(src, header)
+        assert "unreadOnOpen" not in body and "endViewingSession" not in body, (
+            "a refresh blanks the dots of a user who is still looking"
+        )
+
+
+def _the_tab_ends_the_visit(src: str) -> None:
+    change = _block(src, ".onChange(of: isActiveTab)")
+    assert "if !isActive { notifications.endViewingSession() }" in change
+    assert "endViewingSession()" in _block(src, ".onDisappear")
+
+
+def _only_a_landed_page_is_marked_read(src: str) -> None:
+    for header in ("private func loadAll() async", "private func refreshAll() async"):
+        gated = _block(_block(src, header), "if await notifications.loadAndWait()")
+        assert "markAllReadOnView()" in gated
+        assert _block(src, header).count("markAllReadOnView()") == 1
+    assert "notifications.load()" not in src, "a bare load() never marks what it brings in"
+    assert "errorNotice(message) { Task { await loadAll() } }" in src
+
+
+def _load_reports_whether_it_landed(src: str) -> None:
+    _ordered(
+        _block(src, "func loadAndWait() async -> Bool"),
+        "load()", "let visit = viewingEpoch", "let mine = loadTask", "await mine?.value",
+        "mine?.isCancelled == false && lastLoadApplied && visit == viewingEpoch",
+    )
+    _ordered(_block(src, "func load()"), "lastLoadApplied = false", "Task {")
+    body = _block(src, "private func performLoad() async")
+    assert src.count("lastLoadApplied = true") == 1
+    _ordered(body, "guard !Task.isCancelled", "items = page.items", "lastLoadApplied = true",
+             "} catch {")
+
+
+def _a_stale_page_is_dropped(src: str) -> None:
+    page = _block(src, "private func performNextPage(")
+    _ordered(
+        page, "await repository.fetchNotifications", "guard started == pageGeneration",
+        "items.append", "} catch {", "guard started == pageGeneration", "reportMutationFailure",
+    )
+    assert "if started == pageGeneration { isLoadingMore = false }" in page
+    assert "pageGeneration &+= 1" in _block(src, "private func invalidatePaging()")
+    assert "isLoadingMore = false" in _block(src, "private func invalidatePaging()"), (
+        "the owning page no longer clears the spinner, so paging is blocked for good"
+    )
+    for header in ("func load()", "func reset()"):
+        assert "invalidatePaging()" in _block(src, header)
+    _ordered(
+        _block(src, "private func performLoad() async"),
+        "guard !Task.isCancelled", "invalidatePaging()", "items = page.items",
+    )
+
+
+def _a_read_never_crosses_a_session(src: str) -> None:
+    assert src.count("sessionEpoch &+= 1") == 1
+    assert "sessionEpoch &+= 1" in _block(src, "func reset()")
+    for header, call in (
+        ("func markRead(_ item: NotificationEventDTO) async", "repository.markRead(ids:"),
+        ("func markAllRead() async", "repository.markAllRead()"),
+        ("func markReadFromNotificationAction(dedupKey: String?) async",
+         "repository.markRead(dedupKeys:"),
+    ):
+        _ordered(
+            _block(src, header), "let session = sessionEpoch", call,
+            "guard session == sessionEpoch", "unreadCount = result.unreadCount",
+        )
+
+
+def _paging_continues_under_a_filter(src: str) -> None:
+    _ordered(
+        _block(src, "static func rows("),
+        '.task(id: "\\(viewModel.pagingKey)|\\(groups.count)")',
+        "autoLoadNextPage(renderedRows: groups.count)",
+        "pagingFooter(viewModel: viewModel, renderedRows: groups.count)",
+    )
+    _ordered(
+        _block(src, "private static func pagingFooter("),
+        "needsManualPaging(renderedRows: renderedRows)", 'Button("Load more")', "loadNextPage()",
+    )
+
+
+def _a_list_with_every_row_hidden_still_pages(src: str) -> None:
+    _ordered(
+        _block(src, "static func emptyListPaging("),
+        "if viewModel.hasNextPage {", "Color.clear.frame(height: 1)",
+        "pagingFooter(viewModel: viewModel, renderedRows: 0)",
+        ".task(id: viewModel.pagingKey)", "autoLoadNextPage(renderedRows: 0)",
+    )
+
+
+def _the_empty_branch_offers_paging(src: str) -> None:
+    empty = _block(_block(src, "private func notificationRows("), "if items.isEmpty")
+    # Beside the notice, not inside it: with roll-ups showing, the notice is suppressed.
+    rest = empty.replace(_block(empty, "if isFiltered && !hasRollups"), "")
+    assert "NotificationInboxSection.emptyListPaging(viewModel: notifications)" in rest
+
+
+def _automatic_paging_is_bounded(src: str) -> None:
+    key = _block(src, "var pagingKey: String")
+    assert "pageGeneration" in key and "nextCursor" in key
+    _ordered(
+        _block(src, "func autoLoadNextPage(renderedRows: Int) async"),
+        "!isLoadingMore", "!isFullLoadInFlight", "fruitlessAutoPages + 1",
+        "guard fruitlessAutoPages < Self.maxFruitlessAutoPages",
+        "pagingPausedAtRows = renderedRows", "return", "fetchNextPage()",
+    )
+    assert "nextCursor != nil" in _block(src, "func needsManualPaging(renderedRows: Int) -> Bool")
+    _ordered(_block(src, "private func performNextPage("), "} catch {", "pagingPausedAtRows =")
+
+
+def _a_session_end_takes_its_banners(src: str) -> None:
+    assert "removeAllDeliveredNotifications()" in _block(
+        src, "private func discardDataForEndedSession()"
+    )
+
+
+def _a_parked_push_has_an_age_and_an_owner(src: str) -> None:
+    parked = _block(src, "var pendingPushNotification: PushedNotification?")
+    _ordered(
+        parked, "guard pendingPushNotification != nil else { return }",
+        "pushParkedAt = Date()", "pushParkedAtWall = auth.status == .unauthenticated",
+    )
+    gate = _block(src, "func canOpenParkedPush(now: Date = Date()) -> Bool")
+    _ordered(
+        gate, "now.timeIntervalSince(pushParkedAt) <= PendingDeepLink.maxAge", "return false",
+        "guard pushParkedAtWall, let ended = endedSessionUserId else { return true }",
+        "guard user.profile?.id == ended", "return false",
+    )
+    assert "deliveredAt" not in gate, "an hours-old alert tapped just now must still open"
+    assert "let ended = oldValue ?? launchCredentialRead?.subject {" in _block(
+        src, "private var lastAuthenticatedUserId: String?"
+    )
+
+
+def _the_shell_asks_before_opening(src: str) -> None:
+    _ordered(
+        _block(src, ".onChange(of: appState.pendingPushNotification, initial: true)"),
+        "!appState.parkedPushAwaitsIdentity else { return }",
+        "appState.pendingPushNotification = nil", "guard appState.canOpenParkedPush()",
+        "presentTappedPush(pushed)",
+    )
+
+
+def _a_push_waits_for_an_unknown_identity(src: str) -> None:
+    """Tapped at the wall, signed in, but `/users/me` failed: nil is not "somebody else"."""
+    assert "pushParkedAtWall && endedSessionUserId != nil && user.profile == nil" in _block(
+        src, "var parkedPushAwaitsIdentity: Bool"
+    )
+
+
+def _the_shell_asks_again_when_the_session_settles(src: str) -> None:
+    _ordered(
+        _block(src, ".onChange(of: appState.auth.status)"),
+        "status == .authenticated", "let pushed = appState.pendingPushNotification",
+        "appState.pendingPushNotification = nil", "guard appState.canOpenParkedPush()",
+        "presentTappedPush(pushed)",
+    )
+
+
+def _a_read_that_did_not_land_is_retried(src: str) -> None:
+    hold = _block(src, "private func holdRead(")
+    _ordered(hold, "guard session == sessionEpoch", "isSignedIn", "isRestoringSession", "insert(")
+    assert _block(
+        src, "func markReadFromNotificationAction(dedupKey: String?) async"
+    ).count("holdRead(dedupKey, session: session)") == 2
+    _ordered(
+        _block(src, "func retryHeldReads() async"),
+        "!heldReadKeys.isEmpty", "heldReadKeys = []",
+        "guard session == sessionEpoch", "markReadFromNotificationAction(dedupKey: key)",
+    )
+    _ordered(
+        _block(src, "func refreshUnreadCount() async"),
+        "isSignedIn", "await retryHeldReads()", "repository.fetchNotifications",
+    )
+    assert "heldReadKeys = []" in _block(src, "func reset()"), "sent under the next account"
+
+
+def _a_healed_session_retries_too(src: str) -> None:
+    healed = _block(src, "if let userId, userId == lastAuthenticatedUserId {")
+    _ordered(healed, "retryHeldReads()", "return")
+
+
+def _two_investors_are_two_rows(src: str) -> None:
+    key = _block(src, "private static func groupKey(_ item: NotificationEventDTO) -> String?")
+    assert 'return "\\(item.kind)|\\(ticker)|\\(item.route["whale_id"] ?? "")"' in key
+
+
+# ── each check, and the mutants it must catch ────────────────────────────────
+
+def _a_tapped_read_fences_the_count_read_beside_it(src):
+    body = _block(src, "func markReadFromNotificationAction(")
+    assert 0 < body.find("readEpoch &+= 1") < body.find("unreadCount = result.unreadCount")
+
+
+_CASES = [
+    (_cancelled_mutations_are_silent, _STATE, [
+        ("if appError.isCancellation { return }\n\n        \n        \n        Analytics.shared.track(.mutationFailed",
+         "Analytics.shared.track(.mutationFailed"),
+    ]),
+    (_read_posts_outlive_the_view, _VM, [
+        ("await Task {\n            do {\n                let result = try await repository.markAllRead()",
+         "do {\n            do {\n                let result = try await repository.markAllRead()"),
+        ("await task.value", "task.cancel()"),
+    ]),
+    (_mark_gate_is_the_rows_not_the_badge, _VM, [
+        ("|| !markableItems.isEmpty", "&& !markableItems.isEmpty"),
+        (' && $0.deliveryState != "deferred"', ""),
+        ("guard hasUnreadToMark else { return }", "guard unreadCount > 0 else { return }"),
+    ]),
+    (_a_held_row_is_not_read_before_it_is_sent, _VM, [
+        ("ids: markableItems.map", "ids: items.filter { !$0.isRead }.map"),
+    ]),
+    (_a_visit_ends, _VM, [
+        ("if !unreadOnOpen.isEmpty { unreadOnOpen = [] }", ""),
+        ("if unreadOnOpen.contains(item.id) { unreadOnOpen.remove(item.id) }", ""),
+    ]),
+    (_the_tab_ends_the_visit, _TAB, [
+        (".onDisappear { notifications.endViewingSession() }", ""),
+        ("if !isActive { notifications", "if isActive { notifications"),
+    ]),
+    (_only_a_landed_page_is_marked_read, _TAB, [
+        ("{ Task { await loadAll() } }\n                .padding",
+         "{ notifications.load() }\n                .padding"),
+        ("if await notifications.loadAndWait() {\n            await notifications.markAllReadOnView()\n        }\n        await priceAlerts.load()",
+         "_ = await notifications.loadAndWait()\n        await notifications.markAllReadOnView()\n        await priceAlerts.load()"),
+    ]),
+    (_load_reports_whether_it_landed, _VM, [
+        (" && lastLoadApplied && visit == viewingEpoch", ""),
+        ("mine?.isCancelled == false && ", ""),
+        ("        lastLoadApplied = false\n        loadTask", "        loadTask"),
+    ]),
+    (_a_stale_page_is_dropped, _VM, [
+        ("guard started == pageGeneration else { return }\n            \n", "\n"),
+        ("if started == pageGeneration { isLoadingMore = false }", "isLoadingMore = false"),
+        ("invalidatePaging()\n            items = page.items", "items = page.items"),
+    ]),
+    (_a_read_never_crosses_a_session, _VM, [
+        ("sessionEpoch &+= 1", ""),
+        ("repository.markAllRead()\n                guard session == sessionEpoch else { return }",
+         "repository.markAllRead()"),
+    ]),
+    (_paging_continues_under_a_filter, _SECTION, [
+        ('.task(id: "\\(viewModel.pagingKey)|\\(groups.count)")', ".task"),
+        ('Button("Load more")', 'Text("Load more")'),
+    ]),
+    (_a_list_with_every_row_hidden_still_pages, _SECTION, [
+        (".task(id: viewModel.pagingKey)", ".task"),
+        ("await viewModel.autoLoadNextPage(renderedRows: 0)", ""),
+        ("pagingFooter(viewModel: viewModel, renderedRows: 0)", ""),
+    ]),
+    (_the_empty_branch_offers_paging, _TAB, [
+        ("                }\n                NotificationInboxSection.emptyListPaging(viewModel: notifications)\n",
+         "                NotificationInboxSection.emptyListPaging(viewModel: notifications)\n                }\n"),
+        ("NotificationInboxSection.emptyListPaging(viewModel: notifications)", ""),
+    ]),
+    (_automatic_paging_is_bounded, _VM, [
+        ("guard fruitlessAutoPages < Self.maxFruitlessAutoPages", "guard true"),
+        ('|\\(nextCursor ?? "")"', '"'),
+        ("pagingPausedAtRows = autoPageRows", ""),
+    ]),
+    (_a_session_end_takes_its_banners, _STATE, [
+        ("UNUserNotificationCenter.current().removeAllDeliveredNotifications()", ""),
+    ]),
+    (_a_parked_push_has_an_age_and_an_owner, _STATE, [
+        ("pushParkedAtWall = auth.status == .unauthenticated", ""),
+        ("guard user.profile?.id == ended", "guard user.profile?.id != nil"),
+        ("oldValue ?? launchCredentialRead?.subject", "oldValue"),
+    ]),
+    (_the_shell_asks_before_opening, _CONTENT, [
+        ("guard appState.canOpenParkedPush() else { return }", ""),
+        (", !appState.parkedPushAwaitsIdentity else", " else"),
+    ]),
+    (_the_shell_asks_again_when_the_session_settles, _CONTENT, [
+        ("guard status == .authenticated,", "guard status == .unauthenticated,"),
+    ]),
+    (_a_push_waits_for_an_unknown_identity, _STATE, [
+        (" && user.profile == nil", ""),
+        ("pushParkedAtWall && endedSessionUserId", "endedSessionUserId"),
+    ]),
+    (_a_read_that_did_not_land_is_retried, _VM, [
+        ("await retryHeldReads()", ""),
+        ("heldReadKeys = []\n        items = []", "items = []"),
+        ("AppActions.shared.isSignedIn || AppActions.shared.isRestoringSession else", "true else"),
+    ]),
+    (_a_tapped_read_fences_the_count_read_beside_it, _VM, [
+        ("readEpoch &+= 1\n            unreadCount = result.unreadCount", "unreadCount = result.unreadCount"),
+    ]),
+    (_a_healed_session_retries_too, _STATE, [
+        ("Task { await NotificationInboxViewModel.shared.retryHeldReads() }", ""),
+    ]),
+    (_two_investors_are_two_rows, _SECTION, [
+        ('|\\(item.route["whale_id"] ?? "")', ""),
+    ]),
+]
+
+
+@pytest.mark.parametrize("check,path,_m", _CASES, ids=[c[0].__name__.strip("_") for c in _CASES])
+def test_the_rule_holds(check, path, _m):
+    check(_read(path))
+
+
+@pytest.mark.parametrize(
+    "check,path,old,new",
+    [(c, p, o, n) for c, p, ms in _CASES for o, n in ms],
+    ids=[f"{c.__name__.strip('_')}-{i}" for c, _p, ms in _CASES for i, _ in enumerate(ms)],
+)
+def test_each_check_catches_its_mutant(check, path, old, new):
+    src = re.sub(r"[ \t]+$", "", _read(path), flags=re.M)
+    old = re.sub(r"[ \t]+$", "", old, flags=re.M)
+    assert old in src, "the mutant no longer applies; update it with the source"
+    with pytest.raises(AssertionError):
+        check(src.replace(old, new, 1))

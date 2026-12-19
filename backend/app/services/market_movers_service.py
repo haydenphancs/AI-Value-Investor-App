@@ -46,7 +46,9 @@ from app.database import get_supabase
 from app.utils.inflight import fail_shared_future
 from app.utils.market_hours import session_trading_date
 from app.utils.postgrest_paging import fetch_all_rows_concurrent
-from app.services.price_service import PriceService, _finite, price_source
+from app.services.price_service import (
+    PriceService, _finite, get_price_service, price_source,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -396,15 +398,19 @@ class MarketMoversService:
 
         out: Dict[str, Dict[str, Any]] = {}
         stale: Dict[str, str] = {}
-        for symbol, r in rows.items():
-            price = _finite(r.get("price"))
-            if price is None or price <= 0:
-                continue
+        prices = {
+            symbol: price for symbol, r in rows.items()
+            if (price := _finite(r.get("price"))) is not None and price > 0
+        }
+        # Includes the split-day check: a split must never head the losers or the gainers.
+        previous = await get_price_service().batch_previous_closes(prices, closes)
+        for symbol, price in prices.items():
+            r = rows[symbol]
             snap = closes.get(symbol)
             stale_date = PriceService._stale_trade_date(snap)
             if stale_date:
                 stale[symbol] = stale_date
-            prev = PriceService._pick_denominator(price, snap)
+            prev = previous.get(symbol)
             change_pct = None
             if prev is not None and prev > 0:
                 change_pct = (price / prev - 1) * 100.0

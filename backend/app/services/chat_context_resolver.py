@@ -516,6 +516,90 @@ def _clean_label(value: Any, cap: int) -> Optional[str]:
     return _cap(text, cap) if text else None
 
 
+# The longest catalogue article renders to about 7,400 chars; a weekly Deep Dive runs longer.
+_MONEY_MOVE_CAP = 14_000
+
+
+def _article_text(value: Any) -> Optional[str]:
+    """One article string (or a bare number) as a single clean line; None when there is none."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return _num(value)
+    return _clean_label(value, _MONEY_MOVE_CAP)
+
+
+def _dicts(value: Any) -> List[Dict[str, Any]]:
+    return [x for x in value if isinstance(x, dict)] if isinstance(value, list) else []
+
+
+def _render_money_move(article: Dict[str, Any], max_chars: int = _MONEY_MOVE_CAP) -> str:
+    """A Money Moves article as readable text: highlights, statistics, then every section.
+
+    Its own renderer, not `_flatten_for_grounding`: that one spends its budget in payload order
+    and on block styling, so the model got about the first half of an article and told the reader
+    the rest did not exist. Over ``max_chars`` the longest sections are shortened evenly, every
+    section keeps its title, and a closing line names the shortened ones so the model does not
+    read a cut as the end of the article. Never raises on malformed content."""
+    head: List[str] = []
+    for item in _dicts(article.get("keyHighlights")):
+        line = ": ".join(filter(None, (_article_text(item.get("title")),
+                                       _article_text(item.get("description")))))
+        if line:
+            head.append(f"- {line}")
+    if head:
+        head.insert(0, "Key highlights:")
+    stats: List[str] = []
+    for item in _dicts(article.get("statistics")):
+        line = ": ".join(filter(None, (_article_text(item.get("label")),
+                                       _article_text(item.get("value")))))
+        change = _article_text(item.get("trendValue"))   # the screen draws it with the arrow
+        if line and change:
+            line += f" ({_article_text(item.get('trend')) or 'change'} {change})"
+        if line:
+            stats.append(f"- {line}")
+    if stats:
+        head += ["Statistics:"] + stats
+
+    sections: List[Tuple[str, str]] = []
+    for section in _dicts(article.get("sections")):
+        body: List[str] = []
+        for block in _dicts(section.get("content")):
+            text = _article_text(block.get("text"))
+            if text:
+                by = _article_text(block.get("attribution"))
+                body.append(f'"{text}" ({by})' if by else text)
+            items = block.get("items")
+            for item in items if isinstance(items, list) else []:
+                bullet = _article_text(item)
+                if bullet:
+                    body.append(f"- {bullet}")
+        title = _clean_label(section.get("title"), 200) or ""
+        if title or body:
+            sections.append((title, "\n".join(body)))
+
+    top = _cap("\n".join(head), max_chars // 3)
+    room = max_chars - len(top) - sum(len(title) + len("## \n\n") for title, _ in sections)
+    if sum(len(body) for _, body in sections) > room:
+        room -= 100 + sum(len(title) + 4 for title, _ in sections)   # the closing note
+    # Short sections stay whole; what they leave over goes to the longer ones.
+    share, left = max(room, 0), len(sections)
+    limits = [0] * left
+    for i in sorted(range(left), key=lambda n: len(sections[n][1])):
+        limits[i] = min(len(sections[i][1]), share // left)
+        share -= limits[i]
+        left -= 1
+
+    parts = [top] if top else []
+    shortened: List[str] = []
+    for (title, body), limit in zip(sections, limits):
+        if limit < len(body):
+            shortened.append(title or "an untitled section")
+            body = _cap(body, max(limit - 1, 0))
+        parts.append("\n".join(filter(None, (f"## {title}" if title else "", body))))
+    if shortened:
+        parts.append("(Shortened here, the article itself says more: " + "; ".join(shortened) + ".)")
+    return "\n".join(parts)
+
+
 def _threat_label(value: Any) -> str:
     """The badge iOS draws (`mapCompetitorThreat`): high / moderate, anything else Low."""
     s = value.lower() if isinstance(value, str) else ""
@@ -2519,19 +2603,7 @@ class ChatContextResolver:
         subtitle = (article.get("subtitle") or "").strip()
         if subtitle:
             lead.append(subtitle)
-        # Dump the article MINUS the engagement/cosmetic metadata (so the budget goes to the body +
-        # highlights + statistics). The drop set strips the read-along timing arrays + gradients.
-        dump = _flatten_for_grounding(
-            article, _DUMP_CAP,
-            skip_top=("slug", "title", "subtitle", "author", "cardsubtitle", "category",
-                      "readtimeminutes", "viewcount", "learnercount", "sortorder", "commentcount",
-                      "publisheddaysago", "taglabel", "isfeatured", "hasaudioversion",
-                      "audiodurationseconds"),
-            # The article's key highlights and statistics are short and are what the card
-            # shows first; in payload order they came AFTER the body, which fills the cap on
-            # its own — so every article's highlights and statistics were cut.
-            priority_top=("keyHighlights", "statistics", "sections"),
-        )
+        dump = _render_money_move(article)
         parts = list(lead)
         if dump:
             parts.append("Article content the user can see:\n" + dump)

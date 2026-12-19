@@ -370,10 +370,19 @@ struct TrackingContentViewWithBinding: View {
             guard status == .authenticated, viewModel.isAnySurfaceGated else { return }
             Task { await viewModel.refresh() }
         }
+        // A purchase landed. Every whale's lock, and which follows the feed serves, come from
+        // the server's plan check, so the roster kept its locks (and a paid tap kept opening
+        // the paywall) until a pull-to-refresh.
+        .onChange(of: appState.entitlementGeneration) {
+            viewModel.reloadWhalesAfterPlanChange()
+        }
         // The first-visit load, which used to happen in `TrackingViewModel.init` — i.e. at
         // app launch, for every user, whether or not they ever opened this tab, and while
         // auth was still restoring. Same `.task(id: isActiveTab)` idiom as HomeDashboardView,
         // UpdatesView and ResearchView.
+        .onChange(of: isActiveTab, initial: true) { _, isActive in
+            viewModel.isTrackingTabActive = isActive
+        }
         .task(id: isActiveTab) {
             // Leaving the tab STOPS the 30-second price poll. `.task(id:)` re-runs its
             // body whenever `isActiveTab` flips, so this branch IS the teardown — a
@@ -407,6 +416,7 @@ struct TrackingContentViewWithBinding: View {
             // Back in the app with this tab on screen: the portfolio cards' numbers may be old.
             guard isActiveTab else { return }
             viewModel.refreshPortfolioCardsIfDue()
+            viewModel.refreshWhalesIfDue()
         }
     }
 
@@ -680,6 +690,16 @@ struct WhalesTabContent: View {
                     .padding(.top, AppSpacing.sm)
                 }
 
+                // Rows on screen that the last refresh failed to replace.
+                if let notice = viewModel.whalesStaleNotice {
+                    InlineRetryNotice(
+                        message: notice,
+                        retryTitle: "Retry",
+                        onRetry: { viewModel.retryWhaleList() }
+                    )
+                    .padding(.horizontal, AppSpacing.lg)
+                }
+
                 // 2. Recent Trades Timeline
                 if !viewModel.groupedWhaleTrades.isEmpty {
                     WhaleTradesTimelineSection(
@@ -687,6 +707,11 @@ struct WhalesTabContent: View {
                         hiddenCount: viewModel.hiddenRecentTradeCount,
                         onActivityTapped: { activity in viewModel.viewTradeGroupDetail(activity) },
                         onMoreTapped: { viewModel.viewMoreRecentTrades() }
+                    )
+                } else if let placeholder = viewModel.recentTradesPlaceholder {
+                    RecentTradesPlaceholderSection(
+                        placeholder: placeholder,
+                        onRetry: { viewModel.retryWhaleList() }
                     )
                 }
 
@@ -786,6 +811,7 @@ struct WhalesTabContent: View {
         }
         .onAppear {
             viewModel.retryWhaleListIfNeeded()
+            viewModel.refreshWhalesIfDue()
         }
         .refreshable {
             await viewModel.refresh()
@@ -842,6 +868,12 @@ struct FollowedWhalesRow: View {
         }
     }
 
+    static func statusCaption(for whale: TrendingWhale) -> String {
+        if whale.isFollowingInactive { return "Upgrade" }
+        let explainsZero = whale.recentTradeCount == 0 && whale.hasActivityNotice
+        return explainsZero ? whale.activityChipLabel : whale.formattedTradeCount
+    }
+
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: AppSpacing.lg) {
@@ -894,11 +926,14 @@ struct FollowedWhalesRow: View {
                                                  ? AppColors.textMuted : AppColors.textPrimary)
                                 .lineLimit(1)
 
-                            // Trade count — or why this one is dark.
-                            Text(whale.isFollowingInactive ? "Upgrade" : whale.formattedTradeCount)
+                            // Trade count — or why this one is dark. "0 trades" under a
+                            // filer that stopped reporting reads as "did not trade".
+                            Text(Self.statusCaption(for: whale))
                                 .font(AppTypography.caption)
                                 .foregroundColor(whale.isFollowingInactive
                                                  ? AppColors.primaryBlue : AppColors.textMuted)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                         }
                         .frame(width: 72)
                     }
@@ -910,10 +945,41 @@ struct FollowedWhalesRow: View {
     }
 }
 
+// MARK: - Recent Trades Placeholder
+
+/// The Recent Trades slot when there is no timeline to draw but investors ARE followed. The
+/// section used to vanish, so a failed feed and a quiet quarter both looked like a missing part.
+struct RecentTradesPlaceholderSection: View {
+    let placeholder: RecentTradesPlaceholder
+    var onRetry: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: AppSpacing.md) {
+            Text("Recent Trades")
+                .font(AppTypography.heading)
+                .foregroundColor(AppColors.textPrimary)
+
+            switch placeholder {
+            case .failed(let message):
+                InlineRetryNotice(message: message, retryTitle: "Retry", onRetry: onRetry)
+            case .noneDisclosed:
+                InlineRetryNotice(
+                    message: "No trades from the investors you follow yet. "
+                        + "New filings appear here once they are public.",
+                    systemImage: "clock",
+                    iconColor: AppColors.textMuted
+                )
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, AppSpacing.lg)
+    }
+}
+
 // MARK: - Whale Trades Timeline Section
 struct WhaleTradesTimelineSection: View {
     let groupedTrades: [GroupedWhaleTrades]
-    /// Trades withheld by the preview cap. `> 0` draws the "+N more trades" tail;
+    /// FILINGS withheld by the preview cap. `> 0` draws the "+N more filings" tail;
     /// 0 means this IS the whole feed and the timeline ends at its last card.
     var hiddenCount: Int = 0
     var onActivityTapped: ((WhaleTradeGroupActivity) -> Void)?
@@ -972,11 +1038,15 @@ struct WhaleTradesTimelineSection: View {
     }
 
     /// Tail of a truncated timeline: an open dot continuing the rail, then a tappable
-    /// "+N more trades". Tappable rather than a passive "…" so the affordance is also
-    /// the shortcut — the user doesn't have to scroll back up to the header's See All.
+    /// "+N more filings" (each row is a filing, which can hold many trades). Tappable
+    /// rather than a passive "…" so the affordance is also the shortcut — the user doesn't have to scroll back up to the header's See All.
     ///
     /// Mirrors `WhaleTradeTimelineRow`'s geometry (20pt rail column, `AppSpacing.md`
     /// gutter) so the dot lands on the same vertical line as the cards' dots above it.
+    private var moreFilingsText: String {
+        "\(hiddenCount) more filing\(hiddenCount == 1 ? "" : "s")"
+    }
+
     private var moreTradesRow: some View {
         Button {
             onMoreTapped?()
@@ -987,7 +1057,7 @@ struct WhaleTradesTimelineSection: View {
                     .frame(width: 20, alignment: .top)
 
                 HStack(spacing: AppSpacing.xs) {
-                    Text("+\(hiddenCount) more trade\(hiddenCount == 1 ? "" : "s")")
+                    Text("+\(moreFilingsText)")
                         .font(AppTypography.bodySmall)
                         .foregroundColor(AppColors.primaryBlue)
 
@@ -1005,7 +1075,7 @@ struct WhaleTradesTimelineSection: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(hiddenCount) more trades")
+        .accessibilityLabel(moreFilingsText)
         .accessibilityHint("Shows all recent trades")
     }
 }
@@ -1072,15 +1142,14 @@ struct WhaleTradeCard: View {
             onTapped?()
         } label: {
             HStack(spacing: AppSpacing.md) {
-                // Avatar
-                Circle()
-                    .fill(AppColors.cardBackgroundLight)
-                    .frame(width: 48, height: 48)
-                    .overlay(
-                        Image(systemName: "person.fill")
-                            .font(AppTypography.iconXL)
-                            .foregroundColor(AppColors.textMuted)
-                    )
+                // Avatar — the one the same investor has in every other list of this tab.
+                WhaleAvatarView(
+                    name: activity.entityName,
+                    avatarURL: activity.entityAvatarName.isEmpty ? nil : activity.entityAvatarName,
+                    size: 48,
+                    category: activity.category ?? .investors
+                )
+                .accessibilityHidden(true)
 
                 // Info
                 VStack(alignment: .leading, spacing: AppSpacing.xs) {
@@ -1110,15 +1179,16 @@ struct WhaleTradeCard: View {
                         // misleading — show only the action badge. Allocation
                         // arrows appear on the trade detail rows instead.
                         VStack(alignment: .trailing, spacing: AppSpacing.xxs) {
-                            if activity.category != .politicians {
+                            if activity.category != .politicians, !activity.isBalanced {
                                 Text(activity.formattedAmount)
                                     .font(AppTypography.bodySmallEmphasis)
                                     .foregroundColor(activity.action.color)
                             }
 
-                            Text(activity.action.rawValue)
+                            Text(activity.isBalanced ? "BALANCED" : activity.action.rawValue)
                                 .font(AppTypography.captionSmall).fontWeight(.bold)
-                                .foregroundColor(activity.action.color)
+                                .foregroundColor(activity.isBalanced
+                                                 ? AppColors.textSecondary : activity.action.color)
                         }
                     }
 
@@ -1278,6 +1348,15 @@ struct WhaleHeroCard: View {
                             Text(whale.formattedFollowers)
                                 .font(AppTypography.caption)
                                 .foregroundColor(AppColors.textMuted)
+
+                            // Same chip as `WhaleCard`: the hero led the tab with a filer
+                            // that had stopped reporting and said nothing about it.
+                            if whale.hasActivityNotice {
+                                TintedTagBadge(
+                                    text: whale.activityChipLabel,
+                                    color: whale.activityNoticeColor
+                                )
+                            }
                         }
                         .padding(.top, AppSpacing.xs)
                     }
@@ -1361,10 +1440,7 @@ struct WhaleCard: View {
                                 // sentence belongs on the profile, where there is room to
                                 // read it; here it only ever truncated.
                                 text: whale.activityChipLabel,
-                                color: whale.activityStatus == "dormant"
-                                    || whale.activityStatus == "inactive"
-                                    ? AppColors.caution
-                                    : AppColors.textMuted
+                                color: whale.activityNoticeColor
                             )
                         }
                     }

@@ -7,7 +7,7 @@ People fail because they treat their portfolio like a mirror—when the market g
 
 The Weighted Coin
 
-The author, John Bogle, spent his career proving that the "Alpha" everyone chases—the ability to beat the market—is often just a ghost. But he highlights a specific, rare form of value-add: the ability to tilt the odds.
+John Bogle, the founder of Vanguard, spent his career proving that the "Alpha" everyone chases—the ability to beat the market—is often just a ghost. But he highlights a specific, rare form of value-add: the ability to tilt the odds.
 
 He tells the story of the "Gross Return" vs. the "Net Return." Imagine a game where you and the market both start with $100. The market goes up 10%, then down 10%. The market is back at $99. But if you have high fees, taxes, and bad timing, you might go up 8% and down 12%. You are at $95. You have "Negative Asymmetry."
 
@@ -18,7 +18,7 @@ In the modern landscape, asymmetry is found by shifting your focus from the "fro
 
 True asymmetry today lies in the infrastructure that must exist regardless of which individual company wins the race. For instance, rather than gambling on a single AI software firm, the asymmetric move is looking at the power grid and data center real estate that the entire industry relies upon. If AI flourishes, these utilities are essential; if the hype cools, these assets still possess high intrinsic value and physical utility. This creates a "heads I win, tails I don't lose much" scenario.
 
-Similarly, in sectors like Crypto or remote work tech, the goal is to avoid betting on the "flash in the pan." Instead, you look for the protocols or service providers that have become the standard pipes of the system. By using your technical background—leveraging your understanding of system architecture and data mining—you can identify these "bottleneck" companies. You aren't guessing which app people will use; you are investing in the infrastructure they are forced to use. This is how you capture the massive upside of innovation while anchoring your floor in tangible, indispensable value.
+Similarly, in sectors like Crypto or remote work tech, the goal is to avoid betting on the "flash in the pan." Instead, you look for the protocols or service providers that have become the standard pipes of the system. By learning how these systems fit together, you can identify these "bottleneck" companies. You aren't guessing which app people will use; you are investing in the infrastructure they are forced to use. This is how you capture the massive upside of innovation while anchoring your floor in tangible, indispensable value.
 
 The Action Plan
 The "Infrastructure" Check: Open your Chat tab and ask Caydex to identify the "unsexy" infrastructure providers for any hyped sector on your watchlist. Focus on companies that provide the power, land, or basic protocols required for that industry to function, ensuring your floor is supported by physical necessity rather than just sentiment.

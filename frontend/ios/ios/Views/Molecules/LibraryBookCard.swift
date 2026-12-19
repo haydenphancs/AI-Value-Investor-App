@@ -58,44 +58,45 @@ struct LibraryBookCard: View {
                         .foregroundColor(AppColors.primaryBlue)
                         .tracking(0.5)
 
-                    // Title and rating
-                    HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: AppSpacing.sm) {
+                        // Title, clear of the bookmark
                         Text(book.title)
                             .font(AppTypography.headingSmall)
                             .foregroundColor(AppColors.textPrimary)
                             .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.trailing, BookmarkButton.reservedWidth(size: 18))
 
-                        Spacer()
+                        // Author
+                        Text(book.author)
+                            .font(AppTypography.bodySmall)
+                            .foregroundColor(AppColors.textSecondary)
 
-                        // Bookmark toggle (replaces the old star rating)
+                        // Description
+                        Text(book.description)
+                            .font(AppTypography.caption)
+                            .foregroundColor(AppColors.textSecondary)
+                            .lineLimit(2)
+
+                        // Meta info
+                        HStack(spacing: AppSpacing.md) {
+                            Text(book.formattedKeyIdeas)
+                                .font(AppTypography.caption)
+                                .foregroundColor(AppColors.textMuted)
+
+                            Text("•")
+                                .foregroundColor(AppColors.textMuted)
+
+                            Text(book.formattedPages)
+                                .font(AppTypography.caption)
+                                .foregroundColor(AppColors.textMuted)
+                        }
+                    }
+                    // Bookmark toggle (replaces the old star rating)
+                    .overlay(alignment: .topTrailing) {
                         BookmarkButton(isBookmarked: isBookmarked, size: 18) {
                             onToggleBookmark?()
                         }
-                    }
-
-                    // Author
-                    Text(book.author)
-                        .font(AppTypography.bodySmall)
-                        .foregroundColor(AppColors.textSecondary)
-
-                    // Description
-                    Text(book.description)
-                        .font(AppTypography.caption)
-                        .foregroundColor(AppColors.textSecondary)
-                        .lineLimit(2)
-
-                    // Meta info
-                    HStack(spacing: AppSpacing.md) {
-                        Text(book.formattedKeyIdeas)
-                            .font(AppTypography.caption)
-                            .foregroundColor(AppColors.textMuted)
-
-                        Text("•")
-                            .foregroundColor(AppColors.textMuted)
-
-                        Text(book.formattedPages)
-                            .font(AppTypography.caption)
-                            .foregroundColor(AppColors.textMuted)
                     }
                 }
             }

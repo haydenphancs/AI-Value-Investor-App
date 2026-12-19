@@ -41,8 +41,15 @@ def sw(s: str) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"')
 
 
+# An image placeholder pasted in with the text ("[image]", "[Getty Images]"). It became a visible
+# heading the narrator read aloud. Whole line only: prose legitimately holds "[Stock]", "[Reason X]".
+PLACEHOLDER_LINE = re.compile(r"\[[^\]]*\]")
+
+
 def is_short_heading(line: str) -> bool:
-    if not line or line[-1] in ".!?":
+    # Look past closing quotes: 'This is the "Net-Net."' is a sentence, not a title.
+    core = line.rstrip("\"”’'")
+    if not core or core[-1] in ".!?":
         return False
     # A line ending in ":" is a heading only if it's a short label/name (e.g. "Final Words:",
     # "Action Plan:"). A long colon-ending line is an intro SENTENCE, not a title -> paragraph.
@@ -68,6 +75,7 @@ def core_num(p: Path) -> int:
 
 def parse_core(path: Path):
     lines = [l.strip() for l in path.read_text().splitlines() if l.strip()]
+    lines = [l for l in lines if not PLACEHOLDER_LINE.fullmatch(l)]
     title = None
     i = 0
     if lines and re.match(r"^Core\s*\d+\s*:", lines[0], re.I):

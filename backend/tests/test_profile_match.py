@@ -515,7 +515,8 @@ def test_a_failed_profile_read_raises_instead_of_reading_as_nobody(monkeypatch):
         pms._load_profiles()
 
 
-def _drive_run(monkeypatch, *, profiles, tiers, tier_failures=()):
+def _drive_run(monkeypatch, *, profiles, tiers, tier_failures=(), leads=None, unread=(),
+               matches=("AAPL",)):
     outcomes, sent_to = [], []
 
     @contextlib.asynccontextmanager
@@ -549,7 +550,12 @@ def _drive_run(monkeypatch, *, profiles, tiers, tier_failures=()):
     monkeypatch.setattr(pms, "_load_profiles", profiles)
     monkeypatch.setattr(pms, "_tiers_for", _tiers)
     monkeypatch.setattr(pms, "_sector_map", lambda syms: {})
-    monkeypatch.setattr(pms, "match_profile", lambda p, s, sec, limit: [SimpleNamespace(symbol="AAPL")])
+    monkeypatch.setattr(pms, "match_profile", lambda p, s, sec, limit: [SimpleNamespace(symbol=m) for m in matches])
+
+    def _leads(ids, now, failures):
+        failures.update(unread)
+        return dict(leads or {})
+    monkeypatch.setattr(pms, "_recent_leads", _leads)
     monkeypatch.setattr(pms, "_title", lambda lead: "t")
     monkeypatch.setattr(pms, "_body", lambda matches: "b")
     monkeypatch.setattr(pds, "get_push_dispatch_service", lambda: _Dispatcher())
@@ -583,3 +589,83 @@ async def test_a_clean_run_records_success(monkeypatch):
     outcomes, sent_to = _drive_run(monkeypatch, profiles=profiles, tiers={"u1": "premium", "u2": "free"})
     assert await pms.run_profile_match_notifications() == 1
     assert sent_to == ["u1"] and outcomes == [True]
+
+
+# ── the same lead is not repeated every evening (2026-12-19) ────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_lead_already_sent_is_skipped_for_the_next_and_then_for_nothing(monkeypatch):
+    profiles = lambda: [{"user_id": u} for u in ("new", "one", "all")]  # noqa: E731
+    outcomes, sent_to = _drive_run(
+        monkeypatch, profiles=profiles, tiers=dict.fromkeys(("new", "one", "all"), "premium"),
+        leads={"one": {"NVDA"}, "all": {"NVDA", "AMD"}}, matches=("NVDA", "AMD"),
+    )
+    led = []
+    monkeypatch.setattr(pms, "_title", lambda lead: led.append(lead.symbol) or "t")
+    bodies = []
+    monkeypatch.setattr(pms, "_body", lambda ms: bodies.append([m.symbol for m in ms]) or "b")
+    assert await pms.run_profile_match_notifications() == 2
+    assert sent_to == ["new", "one"] and led == ["NVDA", "AMD"]
+    assert bodies == [["NVDA", "AMD"], ["AMD"]]
+    assert outcomes == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_lead_read_sends_that_reader_nothing_and_leaves_the_day_open(monkeypatch):
+    profiles = lambda: [{"user_id": "u1"}, {"user_id": "u2"}]  # noqa: E731
+    outcomes, sent_to = _drive_run(
+        monkeypatch, profiles=profiles, tiers={"u1": "premium", "u2": "premium"}, unread=["u1"],
+    )
+    assert await pms.run_profile_match_notifications() == 1
+    assert sent_to == ["u2"] and outcomes == [False]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_claim_leaves_the_day_open(monkeypatch):
+    import app.services.push_dispatch_service as pds
+    outcomes, _ = _drive_run(
+        monkeypatch, profiles=lambda: [{"user_id": "u1"}], tiers={"u1": "premium"})
+
+    class _Down:
+        async def notify_users(self, users, *, outcomes, **kw):
+            outcomes[users[0]] = pds.OUTCOME_CLAIM_FAILED
+            return 0
+    monkeypatch.setattr(pds, "get_push_dispatch_service", lambda: _Down())
+    assert await pms.run_profile_match_notifications() == 0
+    assert outcomes == [False]
+
+
+def test_recent_leads_reads_this_kind_in_chunks_and_survives_odd_routes(monkeypatch):
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 19, 0, 5, tzinfo=timezone.utc)
+    reads = []
+
+    class _Q:
+        def __getattr__(self, name):
+            def _call(*args, **kw):
+                self.__dict__.setdefault("calls", []).append((name, *args))
+                return self
+            return _call
+
+    def _fetch(build, **kw):
+        calls = build().calls
+        reads.append(calls)
+        ids = next(c[2] for c in calls if c[0] == "in_")
+        if "u200" in ids:
+            raise RuntimeError("520")
+        return [
+            {"user_id": "u0", "route": {"ticker": "nvda "}},
+            {"user_id": "u0", "route": {"ticker": "AMD"}},
+            {"user_id": "u1", "route": None}, {"user_id": "u1", "route": {}},
+            {"user_id": None, "route": {"ticker": "X"}},
+        ]
+    monkeypatch.setattr(pms, "fetch_all_rows", _fetch)
+    monkeypatch.setattr(pms, "get_supabase", lambda: _Q())
+    failed = set()
+    got = pms._recent_leads([f"u{i}" for i in range(201)] + ["u0", None], now, failed)
+    assert got == {"u0": {"NVDA", "AMD"}} and failed == {"u200"}
+    assert len(reads) == 2
+    assert ("eq", "kind", "profile_match") in reads[0]
+    assert ("gte", "claimed_at", "2026-12-05T00:05:00+00:00") in reads[0]
+    assert pms._recent_leads([], now, set()) == {}

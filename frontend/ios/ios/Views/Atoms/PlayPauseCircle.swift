@@ -14,6 +14,9 @@ import SwiftUI
 /// It only draws — each caller owns its own tap, label and size.
 struct PlayPauseCircle: View {
     let isPlaying: Bool
+    /// The last attempt failed, so a tap tries again. Draws the retry arrow: an ordinary play
+    /// triangle there looked the same as "paused", and nothing said the audio had stopped.
+    var showsRetry: Bool = false
     var diameter: CGFloat = 44
     var glyphFont: Font = AppTypography.iconDefault
 
@@ -23,11 +26,11 @@ struct PlayPauseCircle: View {
                 .fill(AppColors.primaryFill)
                 .frame(width: diameter, height: diameter)
 
-            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+            Image(systemName: showsRetry ? "arrow.clockwise" : (isPlaying ? "pause.fill" : "play.fill"))
                 .font(glyphFont).fontWeight(.bold)
                 .foregroundColor(AppColors.textOnAccent)
                 // The play triangle's visual centre sits left of its frame's centre.
-                .offset(x: isPlaying ? 0 : 1)
+                .offset(x: isPlaying || showsRetry ? 0 : 1)
         }
     }
 }
@@ -36,6 +39,7 @@ struct PlayPauseCircle: View {
     HStack(spacing: AppSpacing.lg) {
         PlayPauseCircle(isPlaying: true)
         PlayPauseCircle(isPlaying: false)
+        PlayPauseCircle(isPlaying: false, showsRetry: true)
         PlayPauseCircle(isPlaying: true, diameter: 28, glyphFont: AppTypography.iconXS)
     }
     .padding()

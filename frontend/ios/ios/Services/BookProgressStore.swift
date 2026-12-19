@@ -32,12 +32,10 @@ final class BookProgressStore: ObservableObject {
     /// It lives HERE, on the single write funnel, rather than as a was-it-complete-before /
     /// is-it-complete-now check at a call site, for two reasons:
     ///
-    ///  • **It cannot lose a race.** `markListenedThrough` is driven on EVERY audio tick by BOTH
-    ///    `BookDetailView` and `BookCoreDetailView` when they are on screen together (see its own
-    ///    doc below), in an order SwiftUI does not define. Whichever lands first does the write; a
-    ///    call-site check in the other then reads "already complete" on both sides of its own call,
-    ///    sees no transition, and the celebration silently never appears — intermittently, so it
-    ///    would pass a hand test about half the time.
+    ///  • **It cannot miss a writer.** A core is completed from three places: `LearnListeningRecorder`
+    ///    as the playhead passes it, the same recorder when the narration ends, and the button in
+    ///    `BookCoreDetailView`. Whichever fills the last hole raises this once; a check at one call
+    ///    site would miss a finish written by another.
     ///  • **It cannot fire dishonestly.** `merge()` — the hydrate / push-response path — writes to
     ///    `completed` WITHOUT going through `markCompleted`, so progress arriving from another
     ///    device can never raise this. Only something the learner just did can.
@@ -129,14 +127,12 @@ final class BookProgressStore: ObservableObject {
     /// recovering from a stall, so any boundary inside one of those long-but-genuine steps was
     /// never completed — a fully-listened book ended up "mastered" with holes in its timeline.
     ///
-    /// Called every tick by BOTH `BookDetailView` and `BookCoreDetailView` when they are on screen
-    /// together. That is harmless: the first call does the work and the second sees a sample that
-    /// no longer continues `lastSample`, so it no-ops (and completion is idempotent regardless).
+    /// Called on every playhead change by `LearnListeningRecorder`, whatever screen is open, and by
+    /// nothing else.
     ///
     /// `bookCores` is forwarded to `markCompleted` so a book finished BY LISTENING raises
-    /// `didFinishBook` too. It is deliberately required rather than defaulted: this method has
-    /// exactly two call sites and they are the two racing writers, so a default would let one of
-    /// them silently stop reporting the finish.
+    /// `didFinishBook` too. It is deliberately required rather than defaulted: a default would let
+    /// the caller silently stop reporting the finish.
     @discardableResult
     func markListenedThrough(order: Int, from: Double, to: Double,
                              coreStarts: [Int: Int], totalSeconds: Int,
@@ -152,15 +148,12 @@ final class BookProgressStore: ObservableObject {
             if previous.seekEpoch != seekEpoch {
                 isContinuous = false
             } else {
-                // Continues the last sample we acted on. (The duplicate call from the second
-                // observing view lands here with a `from` that no longer matches, so it no-ops —
-                // and completion is idempotent anyway.)
+                // Continues the last sample we acted on.
                 isContinuous = abs(previous.to - from) < 0.01
             }
         } else {
-            // Nothing to continue yet: the first tick after this view appeared, or a switch to
-            // another book. Fall back to the old small-step heuristic for THAT tick only —
-            // without it, a core boundary landing inside the very first observed interval would
+            // Nothing to continue yet: the first tick of the session, or a switch to another book.
+            // Fall back to the old small-step heuristic for THAT tick only — without it, a core boundary landing inside the very first observed interval would
             // never complete, which is the same missing-badge symptom this method prevents.
             // A step under 2s cannot skip past a whole core.
             isContinuous = (to - from) < 2.0
@@ -205,8 +198,13 @@ final class BookProgressStore: ObservableObject {
     /// fetched twice per launch.
     private var hydrateTask: Task<Void, Never>?
 
+    /// The identity `hydrateTask` loads for. Joining a previous account's task would return with
+    /// nothing loaded for this one, because its response is discarded.
+    private var hydrateEpoch: UInt64?
+
     func hydrate() async {
-        if let running = hydrateTask, !running.isCancelled {
+        let epoch = LearnIdentityEpoch.current
+        if let running = hydrateTask, !running.isCancelled, hydrateEpoch == epoch {
             await running.value
             return
         }
@@ -220,9 +218,11 @@ final class BookProgressStore: ObservableObject {
             // instantly without ever loading. That is a silently skipped refresh —
             // and for `handleIdentityChange` it would mean adopting a load that
             // completed under the PREVIOUS identity.
-            self.hydrateTask = nil
+            // Only while the slot is still ours: a newer identity may have registered its own.
+            if self.hydrateEpoch == epoch { self.hydrateTask = nil }
         }
         hydrateTask = task
+        hydrateEpoch = epoch
         await task.value
     }
 

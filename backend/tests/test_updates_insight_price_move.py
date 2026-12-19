@@ -7,7 +7,7 @@ always writes the column NULL (clearing a block a row still carries), the feed n
 it, and the alert body is deterministic. No network.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -225,11 +225,11 @@ async def test_the_sweep_neutralises_prior_session_rows_at_the_choke_point(monke
 # ── No "why it moved" any more: a deterministic alert, no block, no grounded links ──
 
 @pytest.mark.parametrize("cp, body", [
-    (-8.2, "Down 8.2% in today's session. Open AAPL for the latest coverage."),
-    (12.04, "Up 12.0% in today's session. Open AAPL for the latest coverage."),
+    (-8.2, "Down 8.2% in the Dec 15 session. Open AAPL for the latest coverage."),
+    (12.04, "Up 12.0% in the Dec 15 session. Open AAPL for the latest coverage."),
 ])
 def test_the_alert_body_is_the_move_and_a_pointer_never_a_cause(cp, body):
-    assert InsightSweeper._alert_body("AAPL", cp) == body
+    assert InsightSweeper._alert_body("AAPL", cp, date(2026, 12, 15)) == body
 
 
 def test_the_sweep_passes_no_price_move_and_no_catalyst_links():

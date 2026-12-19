@@ -288,6 +288,10 @@ struct TickerDetailView: View {
             // A delisted listing gets no add form: its price no longer moves (Phase 2).
             PriceAlertsSheet(ticker: tickerSymbol, assetType: "stock",
                              isDelisted: viewModel.delisting != nil)
+                // A sheet draws ABOVE the root's error toast, so a refused add, toggle or delete
+                // was never seen (`ErrorPresentationHost`).
+                .errorPresentationHost()
+                .environment(\.appState, appState)
         }
         // The player is the square beside "Ask Cay AI" (`ChatBarAudioControl`) while this stock
         // screen is open; forceCompact stands the root's floating player down so it never lands on

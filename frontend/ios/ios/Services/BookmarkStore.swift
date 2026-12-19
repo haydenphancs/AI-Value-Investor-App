@@ -4,8 +4,9 @@
 //
 //  Single source of truth for book bookmarks. Mirrors BookProgressStore: a local UserDefaults
 //  cache (instant + offline) that writes through to the backend (GET/POST/DELETE
-//  /api/v1/learn/bookmarks). On launch it union-merges the server's set in, so bookmarks survive
-//  reinstall and sync across devices without ever losing a local write.
+//  /api/v1/learn/bookmarks). On hydrate the server's list is adopted, except for this device's own
+//  unconfirmed writes (`pendingAdds` / `pendingRemovals`), so bookmarks survive reinstall and sync
+//  across devices without ever losing a local write or undoing one made on another device.
 //
 //  Bookmarks are keyed by book TITLE — the only stable id shared by LibraryBook, EducationBook,
 //  and SearchBookItem (their `id` is a regenerated UUID; only LibraryBook has curriculumOrder).
@@ -15,9 +16,8 @@
 //  EXACTLY ONE book is bookmarked at a time: bookmarking a book displaces whatever was bookmarked
 //  before. The bookmark is the "the book I'm reading" marker the Book Library hero card resumes
 //  from, and that card can only point at one book — a second bookmark made it ambiguous. The
-//  storage stays a most-recent-first LIST rather than a single string so the existing sync
-//  machinery (tombstones, reconcile pins, server ordering) still applies unchanged, and so extras
-//  arriving from an older build or another device can be collapsed rather than silently ignored.
+//  storage stays a most-recent-first LIST rather than a single string so extras arriving from an
+//  older build or another device can be collapsed rather than silently ignored.
 //
 
 import Foundation
@@ -38,37 +38,47 @@ final class BookmarkStore: ObservableObject {
     /// plain union is unsafe here.
     private var pendingRemovals: Set<String> = []
 
-    /// Titles whose server timestamp is a RECONCILE artifact rather than a user tap: `pushUnsynced`
-    /// re-POSTs a bookmark whose original add never landed, and the backend stamps a fresh
-    /// `completed_at`, so the server's most-recent-first list floats that title to the head — and
-    /// the Book Library hero card would then resume the WRONG book. For these titles the position
-    /// the user's own taps produced stays authoritative in `merge`. Cleared the moment the user
-    /// toggles the title again, because then the server's timestamp really is the user's intent.
-    private var reconciledTitles: Set<String> = []
+    /// Bookmarked titles whose POST the server has not confirmed. The ONLY titles `merge` keeps
+    /// against a server list that lacks them, and the only ones `pushUnsynced` re-POSTs. Treating
+    /// every title the server lacks as unsynced instead let a second phone undo a bookmark changed
+    /// or removed on the first, and delete the newer one server-side. Persisted so an offline add
+    /// survives relaunch.
+    private var pendingAdds: Set<String> = []
 
-    /// Monotonic counter of LOCAL writes (a toggle, or a tombstone retiring once its DELETE
-    /// confirms). Every request snapshots it before awaiting; a response carrying a stale snapshot
-    /// describes the server as it was BEFORE that write and must not be merged. Without this, a
-    /// hydrate GET issued before an un-bookmark can land after the DELETE confirmed and cleared the
-    /// tombstone — resurrecting the title with no tombstone left to filter it — and `pushUnsynced`
-    /// would then re-POST it, making the resurrection durable server-side.
+    /// True until the first successful GET after updating from a build that had no `pendingAdds`:
+    /// the title saved then may be an offline add nobody recorded as one. See `seedLegacyAdds`.
+    private var needsLegacySeed = false
+
+    /// Monotonic counter of LOCAL writes (a toggle, or a pending add / tombstone retiring once its
+    /// request confirms). Every request snapshots it before awaiting; a response carrying a stale
+    /// snapshot describes the server as it was BEFORE that write and must not be merged. Without
+    /// this, a hydrate GET issued before an un-bookmark can land after the DELETE confirmed and
+    /// cleared the tombstone, resurrecting the title with no tombstone left to filter it; and one
+    /// issued before an add can land after its POST confirmed, dropping the bookmark just made.
     private var localVersion: UInt64 = 0
 
-    /// Titles with a POST/DELETE in flight, counted (an add and a remove for the same title can
-    /// overlap). Read only by tombstone pruning: a GET that predates an in-flight write proves
-    /// nothing about that title.
+    /// Titles with a POST/DELETE queued or in flight, counted. Read only when a GET retires pending
+    /// writes: one that predates such a write proves nothing about that title.
     private var inFlightPushes: [String: Int] = [:]
+
+    /// Tail of the write queue (see `enqueueWrite`).
+    private var writeChain: Task<Void, Never>?
 
     private static let defaultsKey = "bookLibrary.bookmarkedTitles"
     private static let pendingRemovalsKey = "bookLibrary.pendingRemovedBookmarks"
-    private static let reconciledKey = "bookLibrary.reconciledBookmarks"
+    private static let pendingAddsKey = "bookLibrary.pendingAddedBookmarks"
+    private static let pendingAddsSeededKey = "bookLibrary.pendingAddedBookmarksSeeded"
     private let apiClient: APIClient
 
     private init(apiClient: APIClient = .shared) {
         self.apiClient = apiClient
         bookmarkedTitles = UserDefaults.standard.stringArray(forKey: Self.defaultsKey) ?? []
         pendingRemovals = Set(UserDefaults.standard.stringArray(forKey: Self.pendingRemovalsKey) ?? [])
-        reconciledTitles = Set(UserDefaults.standard.stringArray(forKey: Self.reconciledKey) ?? [])
+        pendingAdds = Set(UserDefaults.standard.stringArray(forKey: Self.pendingAddsKey) ?? [])
+        needsLegacySeed = !bookmarkedTitles.isEmpty
+            && !UserDefaults.standard.bool(forKey: Self.pendingAddsSeededKey)
+        // Retired with the reconcile pins; nothing reads it, and it outlived a sign-out.
+        UserDefaults.standard.removeObject(forKey: "bookLibrary.reconciledBookmarks")
         // An install made before the one-at-a-time rule still has several saved. Collapse on the
         // spot (purely local — the tombstones this leaves behind are what `hydrate` turns into the
         // server-side DELETEs), so the UI never renders two filled bookmarks even for one frame.
@@ -96,39 +106,30 @@ final class BookmarkStore: ObservableObject {
     func toggle(_ title: String) {
         let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
+        needsLegacySeed = false   // either branch replaces whatever the old build had saved
         if bookmarkedTitles.contains(t) {
             bookmarkedTitles.removeAll { $0 == t }
+            pendingAdds.remove(t)
             pendingRemovals.insert(t)           // tombstone until the DELETE confirms
-            reconciledTitles.remove(t)          // no longer in the list, nothing left to pin
             bumpLocalVersion()                  // invalidates any response already in flight
             persistLocal()
-            // Counted in flight from ENQUEUE, not from when the Task starts: in that gap a hydrate
-            // would otherwise see the title absent server-side and retire the tombstone early.
-            beginPush(t)
-            Task { await self.pushRemove(t); self.endPush(t) }
+            enqueueWrite(t) { await self.pushRemove(t) }
         } else {
             // Everything currently bookmarked is displaced by this tap. They get the SAME tombstone
             // treatment as an explicit un-bookmark, so a hydrate racing these DELETEs can't
             // resurrect them and `pushUnsynced` retries any DELETE that fails offline.
             let displaced = bookmarkedTitles.filter { $0 != t }
             bookmarkedTitles = [t]
+            pendingAdds = [t]
             pendingRemovals.formUnion(displaced)
             pendingRemovals.remove(t)           // re-bookmarking supersedes any pending removal
-            reconciledTitles.subtract(displaced)
-            reconciledTitles.remove(t)          // an explicit tap gives the server a real timestamp
             bumpLocalVersion()
             persistLocal()
-            beginPush(t)
-            displaced.forEach { beginPush($0) }
-            Task {
-                // Add first: it is the user's intent, and it must land even if a DELETE fails. The
-                // response can't resurrect the displaced titles — `merge` filters tombstones.
-                await self.pushAdd(t)
-                self.endPush(t)
-                for old in displaced {
-                    await self.pushRemove(old)
-                    self.endPush(old)
-                }
+            // Add first: it is the user's intent, and it must land even if a DELETE fails. The
+            // response can't resurrect the displaced titles — `merge` filters tombstones.
+            enqueueWrite(t) { await self.pushAdd(t) }
+            for old in displaced {
+                enqueueWrite(old) { await self.pushRemove(old) }
             }
         }
     }
@@ -149,7 +150,7 @@ final class BookmarkStore: ObservableObject {
         let displaced = bookmarkedTitles.dropFirst()
         bookmarkedTitles = [keep]
         pendingRemovals.formUnion(displaced)
-        reconciledTitles.formIntersection(bookmarkedTitles)
+        pendingAdds.formIntersection(bookmarkedTitles)
         bumpLocalVersion()
         persistLocal()
         print("[BookmarkStore] collapsed \(displaced.count) extra bookmark(s) — one book at a time")
@@ -160,19 +161,23 @@ final class BookmarkStore: ObservableObject {
     ///
     /// Called on SIGN-OUT (see `AppState.signOut`). These bookmarks are device-global — the
     /// defaults keys carry no user id — so leaving them in place let the next account to sign in
-    /// on this device union them into its own view AND, via `pushUnsynced`, POST them into that
+    /// on this device see them in its own view AND, via `pushUnsynced`, POST them into that
     /// account server-side. Clearing costs a signed-in user nothing: `hydrate()` refills from
     /// their own rows on the next Learn open.
     ///
-    /// Tombstones and reconcile pins are cleared too — they describe the PREVIOUS account's
-    /// server state, so applying them to the next one would suppress or reorder its real
-    /// bookmarks.
+    /// Tombstones and pending adds are cleared too — they are the PREVIOUS account's writes, so
+    /// applying them to the next one would suppress its real bookmarks or push a stranger's.
     func reset() {
-        guard !bookmarkedTitles.isEmpty || !pendingRemovals.isEmpty || !reconciledTitles.isEmpty
+        // Drop the queue even when nothing is stored: a stalled request of the previous account
+        // would otherwise hold up the next account's first write until it times out.
+        writeChain = nil
+        guard !bookmarkedTitles.isEmpty || !pendingRemovals.isEmpty || !pendingAdds.isEmpty
+                || needsLegacySeed
         else { return }
         bookmarkedTitles.removeAll()
         pendingRemovals.removeAll()
-        reconciledTitles.removeAll()
+        pendingAdds.removeAll()
+        needsLegacySeed = false
         bumpLocalVersion()   // any hydrate/push already in flight must not re-fill what was cleared
         persistLocal()
     }
@@ -182,7 +187,6 @@ final class BookmarkStore: ObservableObject {
 
     // MARK: - Backend sync (best-effort; the local cache is the source of truth)
 
-    /// Pull the server's bookmarks and merge them in. Call when the Library / Learn screen opens.
     /// The hydrate currently in flight, if any. Concurrent callers JOIN it.
     ///
     /// Two independent triggers hydrate this store on a signed-in launch —
@@ -193,8 +197,14 @@ final class BookmarkStore: ObservableObject {
     /// fetched twice per launch.
     private var hydrateTask: Task<Void, Never>?
 
+    /// The identity `hydrateTask` loads for. Joining a previous account's task would return with
+    /// nothing loaded for this one, because its response is discarded.
+    private var hydrateEpoch: UInt64?
+
+    /// Pull the server's bookmarks and merge them in. Call when the Library / Learn screen opens.
     func hydrate() async {
-        if let running = hydrateTask, !running.isCancelled {
+        let epoch = LearnIdentityEpoch.current
+        if let running = hydrateTask, !running.isCancelled, hydrateEpoch == epoch {
             await running.value
             return
         }
@@ -208,9 +218,11 @@ final class BookmarkStore: ObservableObject {
             // instantly without ever loading. That is a silently skipped refresh —
             // and for `handleIdentityChange` it would mean adopting a load that
             // completed under the PREVIOUS identity.
-            self.hydrateTask = nil
+            // Only while the slot is still ours: a newer identity may have registered its own.
+            if self.hydrateEpoch == epoch { self.hydrateTask = nil }
         }
         hydrateTask = task
+        hydrateEpoch = epoch
         await task.value
     }
 
@@ -232,19 +244,19 @@ final class BookmarkStore: ObservableObject {
             }
             // A local write (un-bookmark, or a DELETE confirming and retiring its tombstone) landed
             // while this GET was in flight, so the response describes a PRE-write server state.
-            // Merging it would put back what the user just removed — with the tombstone already
-            // gone there is nothing left to filter it — and `pushUnsynced` would then re-POST it,
-            // making the resurrection durable. Drop it; the next hydrate is authoritative.
+            // Merging it would put back what the user just removed, or drop what they just added.
+            // Drop it; the next hydrate is authoritative.
             guard token == localVersion else {
                 print("[BookmarkStore] discarded a stale hydrate — a local write raced the GET")
                 return
             }
             let remote = Set(resp.bookmarks)
+            seedLegacyAdds(remote: resp.bookmarks)
             merge(resp.bookmarks)
-            pruneConfirmedTombstones(remote: remote)
+            retireConfirmedWrites(remote: remote)
             // `merge` above already collapsed any extras the server handed back (rows written
             // before the one-at-a-time rule, or by a device still on the old build) into tombstones.
-            // They survive pruneConfirmedTombstones — it only retires tombstones the server does NOT
+            // They survive retireConfirmedWrites — it only retires tombstones the server does NOT
             // have — so pushUnsynced picks them up as `staleTombstones` and DELETEs them right here,
             // rather than leaving the cleanup to some later hydrate.
             await pushUnsynced(remote: remote)
@@ -258,16 +270,28 @@ final class BookmarkStore: ObservableObject {
         }
     }
 
-    /// Re-push adds the server doesn't have, and retry removals whose DELETE never confirmed.
+    /// Adopt the list saved by a build that had no `pendingAdds`, once.
+    ///
+    /// That build never recorded whether a title had synced. If the server has some other bookmark
+    /// this device never removed, that one is newer or was made elsewhere, and wins. If it has
+    /// none, the local title is treated as an offline add and pushed, so it is not lost (the cost:
+    /// a bookmark removed on another phone before the update can come back one last time).
+    private func seedLegacyAdds(remote: [String]) {
+        guard needsLegacySeed else { return }
+        needsLegacySeed = false
+        if remote.allSatisfy({ pendingRemovals.contains($0) }) {
+            pendingAdds.formUnion(bookmarkedTitles)
+        }
+        persistLocal()
+    }
+
+    /// Re-push this device's unconfirmed adds, and retry removals whose DELETE never confirmed.
     ///
     /// Without this, a bookmark whose POST failed was LOST FOREVER: `toggle` on an
     /// already-bookmarked title takes the REMOVE branch, so the failed add could never be
-    /// re-pushed, and `hydrate` only ever merged remote→local. Bookmark offline, reinstall, gone.
+    /// re-pushed. Bookmark offline, reinstall, gone.
     private func pushUnsynced(remote: Set<String>) async {
-        // Never re-add a tombstoned title — that would undo the user's explicit un-bookmark.
-        let unsyncedAdds = bookmarkedTitles.filter {
-            !remote.contains($0) && !pendingRemovals.contains($0)
-        }
+        let unsyncedAdds = bookmarkedTitles.filter { pendingAdds.contains($0) && !remote.contains($0) }
         // A tombstone the server STILL has means the DELETE never landed; retry it.
         let staleTombstones = pendingRemovals.intersection(remote)
 
@@ -278,25 +302,13 @@ final class BookmarkStore: ObservableObject {
 
         if !unsyncedAdds.isEmpty {
             print("[BookmarkStore] re-pushing \(unsyncedAdds.count) unsynced bookmark(s)")
-            // Oldest first so the server's most-recent-first ordering ends up matching local order.
-            // Bounded, and the bound can't strand anything: each pushed title leaves `unsyncedAdds`
-            // once the server has it, so successive hydrates drain the backlog deterministically.
-            for key in unsyncedAdds.reversed().prefix(Self.maxReconcilePushes) {
+            for key in unsyncedAdds {
                 guard epoch == LearnIdentityEpoch.current else {
                     print("[BookmarkStore] abandoned a reconcile push from a previous identity")
-                    persistLocal()
                     return
                 }
-                // Pin only on CONFIRMED success. It used to be inserted unconditionally, before
-                // the await — so an offline reconcile marked the title "reconciled" permanently
-                // even though the server never received it. `merge` then suppressed its real
-                // ordering forever, and because the pin is keyed by title with no expiry, the
-                // Book Library hero card kept showing the wrong book until the app was deleted.
-                if await pushAdd(key) {
-                    reconciledTitles.insert(key)   // its server timestamp is now an artifact — see merge
-                }
+                await enqueueWrite(key) { await self.pushAdd(key) }.value
             }
-            persistLocal()
         }
         if !staleTombstones.isEmpty {
             print("[BookmarkStore] retrying \(staleTombstones.count) unconfirmed removal(s)")
@@ -305,24 +317,49 @@ final class BookmarkStore: ObservableObject {
                     print("[BookmarkStore] abandoned a tombstone retry from a previous identity")
                     return
                 }
-                await pushRemove(key)
+                await enqueueWrite(key) { await self.pushRemove(key) }.value
             }
         }
     }
 
     private static let maxReconcilePushes = 25
 
-    /// Retire tombstones the server demonstrably no longer has. `pushUnsynced` only ever retries a
-    /// tombstone the server STILL holds, so a title whose DELETE failed offline before its add had
-    /// ever synced kept its tombstone forever — permanently filtering that title out of every
-    /// merge, including a legitimate re-bookmark made later on another device. The server reporting
-    /// the title absent is proof the removal took effect, so the tombstone has done its job.
+    /// Retire the pending writes this GET proves the server already has. `pushUnsynced` only ever
+    /// retries a tombstone the server STILL holds, so a title whose DELETE failed offline before its
+    /// add had ever synced kept its tombstone forever — permanently filtering that title out of
+    /// every merge, including a legitimate re-bookmark made later on another device. In the same
+    /// way, an add whose POST landed but whose response was lost is confirmed by being listed.
     /// Titles with a write still in flight are left alone: this GET may predate that write.
-    private func pruneConfirmedTombstones(remote: Set<String>) {
-        let confirmed = pendingRemovals.filter { !remote.contains($0) && inFlightPushes[$0] == nil }
-        guard !confirmed.isEmpty else { return }
-        pendingRemovals.subtract(confirmed)
+    private func retireConfirmedWrites(remote: Set<String>) {
+        let removed = pendingRemovals.filter { !remote.contains($0) && inFlightPushes[$0] == nil }
+        let added = pendingAdds.filter { remote.contains($0) && inFlightPushes[$0] == nil }
+        guard !removed.isEmpty || !added.isEmpty else { return }
+        pendingRemovals.subtract(removed)
+        pendingAdds.subtract(added)
         persistLocal()
+    }
+
+    /// Run `write` once every earlier write has finished, so two quick taps reach the server in the
+    /// order they were made. As independent tasks, a DELETE could overtake its POST and leave the
+    /// server holding the opposite of the last tap. Dropped if the account changes before its turn.
+    ///
+    /// Counted in flight from HERE, not from when the request starts: in that gap a hydrate would
+    /// otherwise see a removed title absent server-side and retire its tombstone early.
+    /// Never call this from inside a `write` and await the result: it would wait on itself.
+    @discardableResult
+    private func enqueueWrite(
+        _ key: String, _ write: @escaping @MainActor () async -> Void
+    ) -> Task<Void, Never> {
+        let previous = writeChain
+        let epoch = LearnIdentityEpoch.current
+        beginPush(key)
+        let task = Task {
+            if let previous { await previous.value }
+            if epoch == LearnIdentityEpoch.current { await write() }
+            self.endPush(key)
+        }
+        writeChain = task
+        return task
     }
 
     private func beginPush(_ key: String) { inFlightPushes[key, default: 0] += 1 }
@@ -332,16 +369,11 @@ final class BookmarkStore: ObservableObject {
         if count <= 1 { inFlightPushes.removeValue(forKey: key) } else { inFlightPushes[key] = count - 1 }
     }
 
-    /// - Returns: true when the server confirmed the add. Callers use this to decide whether
-    ///   the title's server timestamp is now a reconcile ARTIFACT (see `reconciledTitles`);
-    ///   pinning one whose push failed marks it as reconciled forever without ever having
-    ///   reached the server.
-    @discardableResult
-    private func pushAdd(_ key: String) async -> Bool {
+    private func pushAdd(_ key: String) async {
+        // Un-bookmarked, or already confirmed, while this waited its turn.
+        guard pendingAdds.contains(key) else { return }
         let token = localVersion
         let epoch = LearnIdentityEpoch.current
-        beginPush(key)
-        defer { endPush(key) }
         do {
             let resp = try await apiClient.request(
                 endpoint: .addBookBookmark(key: key),
@@ -349,26 +381,33 @@ final class BookmarkStore: ObservableObject {
             )
             // TWO guards, answering different questions. `localVersion` catches a local toggle
             // racing this POST; it cannot see the ACCOUNT changing underneath, because each
-            // identity starts from its own local state. Returning false also keeps the caller
-            // from pinning this title into `reconciledTitles` for the wrong user.
-            guard epoch == LearnIdentityEpoch.current, token == localVersion else { return false }
-            merge(resp.bookmarks)
-            return true
+            // identity starts from its own local state.
+            guard epoch == LearnIdentityEpoch.current else { return }
+            if token == localVersion { merge(resp.bookmarks) }
+            // Confirmed only by being LISTED, never by a bare 2xx: a failed insert has been
+            // answered 200. Retired after the merge, like a tombstone in `pushRemove`.
+            guard resp.bookmarks.contains(key) else {
+                print("[BookmarkStore] add for \(key) answered 200 without it — will retry")
+                return
+            }
+            if pendingAdds.remove(key) != nil {
+                bumpLocalVersion()   // a GET issued earlier predates this add; it must not merge
+                persistLocal()
+            }
         } catch {
             // Non-fatal: stays in the local cache and `pushUnsynced` retries on the next hydrate.
             let appError = AppError.from(error)
             if !appError.isExpectedOffline {
                 print("[BookmarkStore] add failed for \(key) [\(appError.title)]: \(appError.message)")
             }
-            return false
         }
     }
 
     private func pushRemove(_ key: String) async {
+        // Re-bookmarked, or already confirmed, while this waited its turn.
+        guard pendingRemovals.contains(key) else { return }
         let token = localVersion
         let epoch = LearnIdentityEpoch.current
-        beginPush(key)
-        defer { endPush(key) }
         do {
             let resp = try await apiClient.request(
                 endpoint: .removeBookBookmark(key: key),
@@ -395,26 +434,14 @@ final class BookmarkStore: ObservableObject {
         }
     }
 
-    /// Reconcile with the server's ordered list while never dropping a local-only bookmark that
-    /// hasn't pushed yet AND never resurrecting one the user just removed. Server order
-    /// (most-recent-first) wins; local-only titles are pending adds kept at the front; titles in
-    /// `pendingRemovals` are dropped from the server set until their DELETE confirms.
+    /// Adopt the server's list, except for this device's own unconfirmed writes: titles in
+    /// `pendingRemovals` stay out until their DELETE confirms, and titles in `pendingAdds` stay in,
+    /// ahead of the rest because they are this user's latest tap. A confirmed local title the
+    /// server no longer lists was removed on another device, so it goes.
     private func merge(_ remote: [String]) {
         let effectiveRemote = remote.filter { !pendingRemovals.contains($0) }
-        let remoteSet = Set(effectiveRemote)
-
-        // Reconciled titles keep the index the user's own taps gave them: the server re-stamped
-        // them when `pushUnsynced` re-POSTed, so their place in the server's most-recent-first list
-        // is meaningless and would otherwise hijack the hero card. Everything else still takes
-        // server order — that is what keeps a bookmark made on another device sorted correctly.
-        let pinned = bookmarkedTitles.enumerated().filter { reconciledTitles.contains($0.element) }
-        let pinnedTitles = Set(pinned.map(\.element))
-
-        let pendingLocal = bookmarkedTitles.filter { !remoteSet.contains($0) && !pinnedTitles.contains($0) }
-        var merged = pendingLocal + effectiveRemote.filter { !pinnedTitles.contains($0) }
-        for entry in pinned {   // ascending offsets, so each lands back on its original index
-            merged.insert(entry.element, at: min(entry.offset, merged.count))
-        }
+        let pendingLocal = bookmarkedTitles.filter { pendingAdds.contains($0) }
+        let merged = pendingLocal + effectiveRemote.filter { !pendingLocal.contains($0) }
 
         // Collapse on BOTH paths, including "nothing changed" — the list can already have been
         // multi-valued before this response arrived. This is the single funnel every server→local
@@ -427,7 +454,6 @@ final class BookmarkStore: ObservableObject {
             return
         }
         bookmarkedTitles = merged
-        reconciledTitles.formIntersection(bookmarkedTitles)   // keep the pin set bounded by the list
         persistLocal()
         collapseToSingleBookmark()
     }
@@ -435,7 +461,8 @@ final class BookmarkStore: ObservableObject {
     private func persistLocal() {
         UserDefaults.standard.set(bookmarkedTitles, forKey: Self.defaultsKey)
         UserDefaults.standard.set(Array(pendingRemovals), forKey: Self.pendingRemovalsKey)
-        UserDefaults.standard.set(Array(reconciledTitles), forKey: Self.reconciledKey)
+        UserDefaults.standard.set(Array(pendingAdds), forKey: Self.pendingAddsKey)
+        UserDefaults.standard.set(!needsLegacySeed, forKey: Self.pendingAddsSeededKey)
     }
 }
 

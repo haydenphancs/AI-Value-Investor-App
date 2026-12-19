@@ -95,12 +95,29 @@ def test_duplicate_year_end_rows_do_not_inflate_the_exponent():
     assert result.window_years == 2
 
 
-def test_near_total_loss_above_floor_is_allowed():
-    # -99% is catastrophic but POSSIBLE — must NOT be over-filtered by the floor.
-    perf = [_ye("2023-12-31", -99.0), _ye("2024-12-31", -99.0)]
+def test_a_heavy_loss_above_the_floor_is_allowed():
+    # A terrible year is POSSIBLE — must NOT be over-filtered by the floor.
+    perf = [_ye("2023-12-31", -89.0), _ye("2024-12-31", -85.0)]
     result = compute_13f_cagr(perf)
     assert result.status == RETURN_OK
-    assert result.value < -90.0
+    assert result.value < -80.0
+
+
+def test_a_near_total_loss_is_a_broken_row_and_ends_the_window():
+    """A -99% year is a near-empty quarter in FMP's history, not a return (the floor
+    was -100 until 2026-12-19). The years before it are not compounded across it."""
+    perf = [_ye("2021-12-31", 10.0), _ye("2022-12-31", -99.2),
+            _ye("2023-12-31", 10.0), _ye("2024-12-31", 10.0)]
+    result = compute_13f_cagr(perf)
+    assert (round(result.value, 6), result.window_years) == (10.0, 2)
+    assert compute_13f_cagr(perf[:3]).status == RETURN_INSUFFICIENT
+
+
+def test_years_are_never_compounded_across_a_missing_one():
+    perf = [_ye("2018-12-31", 50.0), _ye("2019-12-31", 50.0),
+            _ye("2022-12-31", 10.0), _ye("2023-12-31", 10.0), _ye("2024-12-31", 10.0)]
+    assert compute_13f_cagr(perf).window_years == 3
+    assert compute_13f_cagr(list(reversed(perf))).window_years == 3
 
 
 def test_extreme_positive_outlier_is_rejected():

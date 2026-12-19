@@ -154,8 +154,17 @@ struct ContentView: View {
         //
         // Consume-and-clear, so one tap opens one screen and a dismissed detail can't re-open.
         .onChange(of: appState.pendingPushNotification, initial: true) { _, pushed in
-            guard let pushed else { return }
+            guard let pushed, !appState.parkedPushAwaitsIdentity else { return }
             appState.pendingPushNotification = nil
+            guard appState.canOpenParkedPush() else { return }
+            presentTappedPush(pushed)
+        }
+        // The one the handler above left parked, once the session says who signed in.
+        .onChange(of: appState.auth.status) { _, status in
+            guard status == .authenticated,
+                  let pushed = appState.pendingPushNotification else { return }
+            appState.pendingPushNotification = nil
+            guard appState.canOpenParkedPush() else { return }
             presentTappedPush(pushed)
         }
         .sheet(item: $pushDetail, onDismiss: {
@@ -288,6 +297,11 @@ struct ContentView: View {
     ///
     /// Nothing presented (the cold launch, the common case): present at once, no teardown.
     private func presentTappedPush(_ pushed: PushedNotification) {
+        // The expanded player is drawn by every cover too, so it would land on top of what this
+        // tap opens. Collapsed first, as in `openUpdatesMarket`; the narration keeps playing.
+        if AudioManager.shared.showFullScreenPlayer {
+            AudioManager.shared.collapsePlayer()
+        }
         let direct = AlertDestination.directDestination(for: pushed.event)
             ?? AlertDestination.liveResultsDestination(for: pushed.event)
         if direct != nil {
@@ -362,6 +376,11 @@ struct ContentView: View {
     private func presentTickerLink(
         symbol: String, assetType: MarketTickerType, destination tab: TickerDestination = .default
     ) {
+        // The expanded player is drawn by every cover too, so it would land on top of what this
+        // tap opens. Collapsed first, as in `openUpdatesMarket`; the narration keeps playing.
+        if AudioManager.shared.showFullScreenPlayer {
+            AudioManager.shared.collapsePlayer()
+        }
         let destination = AlertDestination(
             label: "Open \(symbol)",
             systemImage: "chart.line.uptrend.xyaxis",
@@ -654,6 +673,8 @@ struct ResearchViewWithBinding: View {
             NavigationStack {
                 TickerReportView(report: report)
             }
+            // A narration that fails here says so in a toast, which the root draws behind this cover.
+            .errorPresentationHost()
             // The screen watches `\.appState` to load once a session is back, and that key
             // defaults to a throwaway AppState when a chain breaks, so it would wait forever.
             .environment(appState)

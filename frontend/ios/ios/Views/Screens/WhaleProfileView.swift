@@ -65,6 +65,16 @@ struct WhaleProfileView: View {
                             onFollowToggle: { viewModel.toggleFollow() }
                         )
 
+                        // A refresh that failed with the profile on screen. It used to end
+                        // the spinner and say nothing.
+                        if let message = viewModel.errorMessage {
+                            InlineRetryNotice(
+                                message: message,
+                                retryTitle: "Retry",
+                                onRetry: viewModel.isMissing ? nil : { viewModel.loadProfile() }
+                            )
+                        }
+
                         if !profile.isCongressional {
                             // Portfolio Stats (13F only) — FREE on every tier. The headline
                             // book size and return are what make the profile worth opening.
@@ -88,8 +98,10 @@ struct WhaleProfileView: View {
                                     holdings: viewModel.displayedHoldings,
                                     behaviorSummary: profile.behaviorSummary,
                                     filingQuarter: profile.portfolioAsOf,
+                                    hasMoreHoldings: viewModel.hasMoreHoldings,
+                                    showsAllHoldings: viewModel.showAllHoldings,
                                     onHoldingTapped: { viewModel.viewHolding($0) },
-                                    onTopTenTapped: { viewModel.viewMoreHoldings() }
+                                    onLengthTapped: { viewModel.toggleHoldingsLength() }
                                 )
                             }
                         }
@@ -114,7 +126,7 @@ struct WhaleProfileView: View {
                         if profile.isLocked {
                             lockedSection(
                                 title: "Sentiment Summary",
-                                message: "Read how this investor is positioned right now."
+                                message: "Read how this investor was positioned in the latest disclosures."
                             )
                         } else {
                             WhaleSentimentSummary(summary: profile.sentimentSummary)
@@ -155,18 +167,22 @@ struct WhaleProfileView: View {
                         .foregroundColor(AppColors.textSecondary)
                         .multilineTextAlignment(.center)
 
-                    Button {
-                        viewModel.loadProfile()
-                    } label: {
-                        Text("Retry")
-                            .font(AppTypography.bodySmallEmphasis)
-                            .foregroundColor(AppColors.textOnAccent)
-                            .padding(.horizontal, AppSpacing.lg)
-                            .padding(.vertical, AppSpacing.sm)
-                            .background(AppColors.primaryFill)
-                            .cornerRadius(AppCornerRadius.pill)
+                    // Not for an investor the server no longer knows: the same request can
+                    // only answer the same way.
+                    if !viewModel.isMissing {
+                        Button {
+                            viewModel.loadProfile()
+                        } label: {
+                            Text("Retry")
+                                .font(AppTypography.bodySmallEmphasis)
+                                .foregroundColor(AppColors.textOnAccent)
+                                .padding(.horizontal, AppSpacing.lg)
+                                .padding(.vertical, AppSpacing.sm)
+                                .background(AppColors.primaryFill)
+                                .cornerRadius(AppCornerRadius.pill)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, AppSpacing.xl)
             }
@@ -218,7 +234,9 @@ struct WhaleProfileView: View {
             if let group = viewModel.tradeGroup(for: groupId) {
                 TradeGroupDetailView(
                     tradeGroup: group,
-                    whaleName: viewModel.profile?.name ?? ""
+                    whaleId: viewModel.whaleId,
+                    whaleName: viewModel.profile?.name ?? "",
+                    isCongressionalWhale: viewModel.profile?.isCongressional
                 )
             } else {
                 // A miss used to fall through to an implicit EmptyView, which SwiftUI
@@ -259,13 +277,22 @@ struct WhaleProfileHeader: View {
     let profile: WhaleProfile
     var onFollowToggle: (() -> Void)?
 
+    /// The profile response carries no category. Derived as the registry is built: members of
+    /// Congress, then people who front a firm, then the firms themselves, whose logo the
+    /// avatar shows (it drew initials here and the logo in every list).
+    private var avatarCategory: WhaleCategory {
+        if profile.isCongressional { return .politicians }
+        return (profile.firmName ?? "").isEmpty ? .institutions : .investors
+    }
+
     var body: some View {
         VStack(spacing: AppSpacing.lg) {
             // Avatar
             WhaleAvatarView(
                 name: profile.name,
                 avatarURL: profile.avatarURL,
-                size: 80
+                size: 80,
+                category: avatarCategory
             )
 
             // Name and Title. Person-fronted whales show their firm directly
@@ -381,7 +408,7 @@ struct WhaleAvatarView: View {
             AppColors.alertOrangeFill, AppColors.alertPurpleFill,
             AppColors.accentCyanFill, AppColors.lossFill,
         ]
-        return colors[abs(name.hashValue) % colors.count]
+        return colors[paletteIndex % colors.count]
     }
 
     /// Ink for `backgroundColor`, index-for-index with the palette above. Slots 1 and 5
@@ -393,7 +420,14 @@ struct WhaleAvatarView: View {
             AppColors.textOnAccent, AppColors.textOnAccent,
             AppColors.textOnAccent, AppColors.textOnFill,
         ]
-        return inks[abs(name.hashValue) % inks.count]
+        return inks[paletteIndex % inks.count]
+    }
+
+    /// The same on every launch. `hashValue` is seeded per process, so an investor's colour
+    /// changed each time the app started.
+    private var paletteIndex: Int {
+        let sum: UInt32 = name.unicodeScalars.reduce(UInt32(0)) { $0 &* 31 &+ $1.value }
+        return Int(sum % 60)   // a multiple of the palette's six slots
     }
 
     var body: some View {
@@ -952,8 +986,15 @@ struct WhaleCurrentPicksSection: View {
     /// snapshot carried no parseable filing period.
     var filingQuarter: String? = nil
     var isCongressional: Bool = false
+    /// The server sent more rows than the ten first shown.
+    var hasMoreHoldings: Bool = false
+    var showsAllHoldings: Bool = false
     var onHoldingTapped: ((WhaleHolding) -> Void)?
-    var onTopTenTapped: (() -> Void)?
+    var onLengthTapped: (() -> Void)?
+
+    private var showsWeightChanges: Bool {
+        holdings.contains { $0.weightChangeLabel != nil }
+    }
 
     /// "Picks · Q3 2026 13F". A 13F is a quarter-end snapshot filed up to 45 days
     /// later, so it is named by its quarter and never called "Current" (owner,
@@ -975,11 +1016,13 @@ struct WhaleCurrentPicksSection: View {
 
                 Spacer()
 
-                if !isCongressional {
+                // Names what the tap does. "Top 10" was shown over the top ten, and stayed
+                // (doing nothing) once every row was open.
+                if !isCongressional, hasMoreHoldings {
                     Button {
-                        onTopTenTapped?()
+                        onLengthTapped?()
                     } label: {
-                        Text("Top 10")
+                        Text(showsAllHoldings ? "Show Top 10" : "Show More")
                             .font(AppTypography.bodySmall)
                             .foregroundColor(AppColors.primaryBlue)
                     }
@@ -988,7 +1031,15 @@ struct WhaleCurrentPicksSection: View {
             }
 
             // Behavior Summary Card
-            WhaleBehaviorSummaryCard(behaviorSummary: behaviorSummary)
+            WhaleBehaviorSummaryCard(behaviorSummary: behaviorSummary, filingQuarter: filingQuarter)
+
+            if showsWeightChanges {
+                Text("Percentages are each holding's share of the portfolio. The smaller figure "
+                     + "is the change in that share since the previous 13F, in percentage points.")
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             // Holdings List
             if holdings.isEmpty {
@@ -1021,6 +1072,7 @@ struct WhaleCurrentPicksSection: View {
 // MARK: - Behavior Summary Card
 struct WhaleBehaviorSummaryCard: View {
     let behaviorSummary: WhaleBehaviorSummary
+    var filingQuarter: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppSpacing.sm) {
@@ -1028,7 +1080,7 @@ struct WhaleBehaviorSummaryCard: View {
                 .font(AppTypography.bodySmallEmphasis)
                 .foregroundColor(AppColors.textSecondary)
 
-            Text(behaviorSummary.formattedSummary)
+            Text(behaviorSummary.formattedSummary(filingQuarter: filingQuarter))
                 .font(AppTypography.body)
                 .foregroundColor(AppColors.textSecondary)
                 .lineSpacing(2)
@@ -1077,13 +1129,13 @@ struct WhaleHoldingRow: View {
                         .font(AppTypography.bodyEmphasis)
                         .foregroundColor(AppColors.textPrimary)
 
-                    Text(holding.formattedChange)
-                        .font(AppTypography.caption)
-                        .foregroundColor(
-                            holding.displayedChangePercent > 0 ? AppColors.bullish :
-                            holding.displayedChangePercent < 0 ? AppColors.bearish :
-                            AppColors.textMuted
-                        )
+                    // Muted, not green or red: a weight also moves when only the rest of the
+                    // book did, so this is not a buy or a sell.
+                    if let change = holding.weightChangeLabel {
+                        Text(change)
+                            .font(AppTypography.caption)
+                            .foregroundColor(AppColors.textMuted)
+                    }
                 }
             }
             .padding(.vertical, AppSpacing.md)
@@ -1246,6 +1298,18 @@ struct WhaleTradeGroupCard: View {
     let isCongressionalWhale: Bool
     var onTap: (() -> Void)?
 
+    private var net: WhaleNetLabel {
+        group.netLabel(whaleIsCongressional: isCongressionalWhale)
+    }
+
+    private var netColor: Color {
+        switch net.direction {
+        case .bought: return AppColors.bullish
+        case .sold: return AppColors.bearish
+        case nil: return AppColors.textSecondary
+        }
+    }
+
     var body: some View {
         Button {
             onTap?()
@@ -1261,7 +1325,8 @@ struct WhaleTradeGroupCard: View {
                                 .font(AppTypography.bodyEmphasis)
                                 .foregroundColor(AppColors.textSecondary)
                             
-                            Text(group.tradeCount > group.trades.count
+                            // "Top 0 of 12 trades" when the rows could not be read.
+                            Text(group.tradeCount > group.trades.count && !group.trades.isEmpty
                                  ? "Top \(group.trades.count) of \(group.formattedTradeCount)"
                                  : group.formattedTradeCount)
                                 .font(AppTypography.caption)
@@ -1272,13 +1337,15 @@ struct WhaleTradeGroupCard: View {
 
                         // Right side: Net amount and action
                         VStack(alignment: .trailing, spacing: AppSpacing.xxs) {
-                            Text(group.formattedNetAmount.replacingOccurrences(of: " BOUGHT", with: "").replacingOccurrences(of: " SOLD", with: ""))
-                                .font(AppTypography.bodySmallEmphasis)
-                                .foregroundColor(group.netAction == .bought ? AppColors.bullish : AppColors.bearish)
-                            
-                            Text(group.netAction.rawValue)
+                            if let amount = net.amount {
+                                Text(amount)
+                                    .font(AppTypography.bodySmallEmphasis)
+                                    .foregroundColor(netColor)
+                            }
+
+                            Text(net.word.uppercased())
                                 .font(AppTypography.captionSmall).fontWeight(.bold)
-                                .foregroundColor(group.netAction == .bought ? AppColors.bullish : AppColors.bearish)
+                                .foregroundColor(netColor)
                         }
                     }
 

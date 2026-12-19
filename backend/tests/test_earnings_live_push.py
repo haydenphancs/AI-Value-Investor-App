@@ -1887,7 +1887,7 @@ def _pass_send(symbol: str, day: str, kind: str, title: str, body: str) -> Dict[
 
 _PASS_SENDS = [
     _pass_send("NVDA", "2026-10-31", "earnings_upcoming", "NVDA reports earnings",
-               "NVDA is scheduled to report tomorrow."),
+               "NVDA is scheduled to report Sat, Oct 31."),
     _pass_send("MSFT", "2026-10-30", "earnings_result", "MSFT earnings are out",
                "EPS missed consensus by 25%. Tap for the full picture."),
     _pass_send("INTC", "2026-10-29", "earnings_result", "INTC earnings are out",

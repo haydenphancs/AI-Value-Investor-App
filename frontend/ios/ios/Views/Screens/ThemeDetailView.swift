@@ -27,6 +27,8 @@ struct ThemeDetailView: View {
     /// A tapped news headline → the in-app browser (never ejects to Safari).
     @State private var browserLink: BrowserLink?
     @State private var showMethodology = false
+    /// Stable id for this screen's copy of the audio player.
+    @State private var playerToken = UUID().uuidString
     /// A tapped blurred row (or a withheld change) → the plan sheet.
     @State private var showPaywall = false
 
@@ -41,6 +43,8 @@ struct ThemeDetailView: View {
             backButton
         }
         .navigationBarHidden(true)
+        // A cover hides the root's player, so this screen draws its own.
+        .globalAudioOverlay(token: playerToken, showBottomMiniPlayer: true)
         .task { await viewModel.load() }
         // Unlock the moment a purchase lands. Keyed on `entitlementGeneration`, not
         // `user.tier` — the tier hydrates from its `.free` default on every cold launch,
@@ -63,6 +67,8 @@ struct ThemeDetailView: View {
                 TickerDetailView(tickerSymbol: ticker.symbol)
                     .navigationBarHidden(true)
             }
+            // A narration that fails here says so in a toast, which the root draws behind this cover.
+            .errorPresentationHost()
             .environment(appState)
             .environment(\.appState, appState)
         }

@@ -411,6 +411,11 @@ class NotificationInboxService:
                 keys = [str(k) for k in (dedup_keys or []) if k]
                 if wanted:
                     query = query.in_("id", wanted)
+                elif len(keys) == 1:
+                    # `.eq`, which sends the value as it is: `.in_` quotes a key holding a `:`
+                    # without escaping a quote inside it (an insider filed as `JOHN "JACK"`),
+                    # and the filter then matches no row.
+                    query = query.eq("dedup_key", keys[0])
                 elif keys:
                     query = query.in_("dedup_key", keys)
                 else:

@@ -80,8 +80,13 @@ final class JourneyProgressStore: ObservableObject {
     /// fetched twice per launch.
     private var hydrateTask: Task<Void, Never>?
 
+    /// The identity `hydrateTask` loads for. Joining a previous account's task would return with
+    /// nothing loaded for this one, because its response is discarded.
+    private var hydrateEpoch: UInt64?
+
     func hydrate() async {
-        if let running = hydrateTask, !running.isCancelled {
+        let epoch = LearnIdentityEpoch.current
+        if let running = hydrateTask, !running.isCancelled, hydrateEpoch == epoch {
             await running.value
             return
         }
@@ -95,9 +100,11 @@ final class JourneyProgressStore: ObservableObject {
             // instantly without ever loading. That is a silently skipped refresh —
             // and for `handleIdentityChange` it would mean adopting a load that
             // completed under the PREVIOUS identity.
-            self.hydrateTask = nil
+            // Only while the slot is still ours: a newer identity may have registered its own.
+            if self.hydrateEpoch == epoch { self.hydrateTask = nil }
         }
         hydrateTask = task
+        hydrateEpoch = epoch
         await task.value
     }
 

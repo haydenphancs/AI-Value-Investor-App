@@ -199,16 +199,23 @@ def test_both_writers_produce_identical_trades_for_one_filing():
     }
 
 
-def test_both_writers_delegate_to_the_shared_normaliser():
-    # Comments stripped: the explanatory notes name the old last-row-wins loop.
-    for path, fn in ((_BACKEND / "app/services/whale_service.py", "def _diff_quarters("),
-                     (_BACKEND / "scripts/hydrate_whales.py", "def _diff_quarters(")):
-        code = "\n".join(l for l in path.read_text().splitlines() if not l.lstrip().startswith("#"))
-        body = code[code.index(fn):]
+def test_both_writers_delegate_to_the_shared_diff():
+    """One diff for both writers since 2026-12-19 (`_whale_13f_diff`), over the shared
+    normaliser. Comments stripped: the notes name the old last-row-wins loop."""
+    def _code(path):
+        return "\n".join(
+            l for l in path.read_text().splitlines() if not l.lstrip().startswith("#"))
+
+    for path in (_BACKEND / "app/services/whale_service.py", _BACKEND / "scripts/hydrate_whales.py"):
+        body = _code(path)
+        body = body[body.index("def _diff_quarters("):]
         body = body[:body.index("\n    def ", 10)]
-        assert "current_map = thirteen_f_share_positions(current_raw)" in body, path.name
-        assert "prev_map = thirteen_f_share_positions(previous_raw)" in body, path.name
-        assert "current_map[sym] =" not in body and "prev_map[sym] =" not in body, path.name
+        assert "return diff_13f_quarters(" in body, path.name
+        assert "for " not in body, f"{path.name} diffs on its own again"
+    diff = _code(_BACKEND / "app/services/_whale_13f_diff.py")
+    diff = diff[diff.index("def diff_13f_quarters("):diff.index("def take_flows(")]
+    assert "current_map = thirteen_f_share_positions(current_raw)" in diff
+    assert "prev_map = thirteen_f_share_positions(previous_raw)" in diff
 
 
 # ── 3. The stale-trade prune ────────────────────────────────────────────────────
@@ -301,6 +308,15 @@ def test_prune_is_a_no_op_when_nothing_is_stale_and_batches_large_deletes():
     assert [len(c) for c in big.delete_calls] == [100, 100, 50] and big.rows == []
 
 
+def test_a_trade_that_could_not_be_checked_tonight_is_not_deleted():
+    """Deleted on a night the split lookup failed, it came back on the next one as a NEW row,
+    and every follower was told about it again."""
+    store = _TradesStore([_stored(1, "NFLX"), _stored(2, "GONE"), _stored(3, "NVDA")])
+    kept = [{"ticker": "NVDA", "action": "BOUGHT", "date": "2026-06-30"}]
+    assert _prune_stale_13f_trades(store, "g1", kept, {"NFLX"}) == 1
+    assert {r["ticker"] for r in store.rows} == {"NFLX", "NVDA"}
+
+
 def test_a_prune_failure_raises_to_its_caller():
     store = _TradesStore([_stored(1, "NVDA")])
     store.fail = True
@@ -332,7 +348,7 @@ def _live_sync(monkeypatch, *, prune, prune_impl=None):
     monkeypatch.setattr(wsvc, "get_supabase", lambda: _SyncSB())
     monkeypatch.setattr(wsvc, "_bulk_write_trades", lambda sb, rows: calls.append(("write", len(rows))))
 
-    def _fake_prune(sb, tg_id, rows):
+    def _fake_prune(sb, tg_id, rows, unchecked=()):
         calls.append(("prune", tg_id, len(rows)))
         if prune_impl:
             return prune_impl()
@@ -412,7 +428,7 @@ def _hydrator_persist(monkeypatch, *, prune, prune_impl):
     monkeypatch.setattr(hw.WhaleHydrator, "_upsert_trades", staticmethod(lambda *a, **k: None))
     pruned = []
 
-    def _fake_prune(sb, tg_id, trades):
+    def _fake_prune(sb, tg_id, trades, unchecked=()):
         pruned.append((tg_id, len(trades)))
         return prune_impl()
 
@@ -432,18 +448,19 @@ def _hydrator_persist(monkeypatch, *, prune, prune_impl):
     return h.sb, pruned
 
 
-def test_the_hydrator_prunes_13f_and_a_failed_prune_resets_the_hash(monkeypatch):
+def test_the_hydrator_prunes_13f_and_a_failed_prune_withholds_the_hash(monkeypatch):
     sb, pruned = _hydrator_persist(monkeypatch, prune=True, prune_impl=lambda: 0)
     assert pruned == [("whale_trade_groups-1", 1)]
-    assert ("whale_filing_snapshots", "update") not in sb.ops          # nothing failed
+    assert sb.ops[-1] != ("whale_filing_snapshots", "upsert")
+    assert ("whale_filing_snapshots", "update") in sb.ops              # nothing failed: stamped
 
     def boom():
         raise RuntimeError("supabase down")
 
     sb, pruned = _hydrator_persist(monkeypatch, prune=True, prune_impl=boom)
     assert pruned == [("whale_trade_groups-1", 1)]
-    # The 5b self-heal: raw_hash → NULL, so the next run re-derives instead of skipping.
-    assert ("whale_filing_snapshots", "update") in sb.ops
+    # The 5b self-heal: never stamped, so the next run re-derives instead of skipping.
+    assert ("whale_filing_snapshots", "update") not in sb.ops
 
 
 def test_the_hydrator_never_prunes_a_congressional_group(monkeypatch):
@@ -470,9 +487,11 @@ def test_both_writers_stamp_the_versioned_hash():
     for path in (_BACKEND / "app/services/whale_service.py", _BACKEND / "scripts/hydrate_whales.py"):
         code = "\n".join(l for l in path.read_text().splitlines() if not l.lstrip().startswith("#"))
         assert re.search(
-            r"raw_hash: Optional\[str\] = thirteen_f_raw_hash\(\s*current_raw,\s*"
-            r"basis=selection\.basis,\s*previous_raw=prev_raw,?\s*\)", code,
+            r"raw_hash: Optional\[str\] = thirteen_f_raw_hash\(\s*filed_current,\s*"
+            r"basis=selection\.basis,\s*previous_raw=filed_previous,?\s*\)", code,
         ), path.name
+        # The rows as FMP served them, not as `align_13f_symbols` relabelled them.
+        assert "filed_current, filed_previous = current_raw, prev_raw\n" in code, path.name
         assert not re.search(r"sha256\(\s*json\.dumps\(current_raw", code), path.name
 
 

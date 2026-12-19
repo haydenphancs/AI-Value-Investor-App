@@ -112,7 +112,7 @@ class WhaleTradeResponse(BaseModel):
     new_allocation: float = 0.0
     date: str  # transaction date
     disclosure_date: Optional[str] = None  # congress: when it became public
-    asset_type: str = "stock"
+    asset_type: str = "stock"  # "stock" | "etf" | "crypto" — which detail screen opens
 
 
 class WhaleTradeGroupResponse(BaseModel):
@@ -123,7 +123,9 @@ class WhaleTradeGroupResponse(BaseModel):
     trade_count: int
     net_action: str  # "BOUGHT" or "SOLD"
     net_amount: float  # midpoint sum — internal/13F precise; NOT shown for congress
-    net_amount_range: Optional[str] = None  # congress: summed STOCK Act range label
+    # congress: summed STOCK Act range label. None beside a `disclosure_date` = the buys and
+    # sells balance (or no range is known) — never a reason to show `net_amount`.
+    net_amount_range: Optional[str] = None
     disclosure_date: Optional[str] = None  # congress only
     transaction_date: Optional[str] = None  # congress only (when trades happened)
     summary: Optional[str] = None
@@ -250,7 +252,10 @@ class WhaleTradeGroupActivityResponse(BaseModel):
     category: Optional[str] = None  # "investors" | "institutions" | "politicians" | "crypto"
     action: str  # "BOUGHT" or "SOLD"
     trade_count: int
-    total_amount: str  # Signed, formatted by _format_amount: "+$4.34B" / "-$2.1M" (iOS renders verbatim)
+    # Formatted here, rendered verbatim by iOS. 13F: signed, "+$4.34B" / "-$2.1M".
+    # Politicians: the disclosed range ("$752K – $3.9M"), "$0" when the buys and sells cancel
+    # out (iOS shows BALANCED), or "" when no amount is known.
+    total_amount: str
     summary: Optional[str] = None
     date: str
 
@@ -266,6 +271,10 @@ class WhaleAlertBannerResponse(BaseModel):
     description: str
     ticker: Optional[str] = None
     action_title: str = "View Full Alert"
+    # Whose move it is. The title and description never say ("Just sold $3.2B in SPY"), so
+    # the banner could neither name the investor nor open the right profile.
+    whale_id: Optional[str] = None
+    whale_name: Optional[str] = None
 
 
 # ── Follow ───────────────────────────────────────────────────────────

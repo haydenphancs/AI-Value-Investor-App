@@ -346,20 +346,20 @@ async def test_trade_group_520_logs_warning_not_error(monkeypatch, caplog):
 
 
 @pytest.mark.asyncio
-async def test_a_failed_denorm_write_still_resets_raw_hash(monkeypatch):
-    """The existing self-heal must survive the refactor.
+async def test_a_failed_denorm_write_withholds_raw_hash(monkeypatch):
+    """The self-heal: the hash is stamped only after every table landed.
 
-    Without the reset, the next run matches raw_hash, skips as "data unchanged",
-    and the partially-written tables are never repaired.
+    With it stored beside a failed write, the next run matches raw_hash, skips as "data
+    unchanged", and the partially-written tables are never repaired.
     """
     sb = _FakeSupabase(faults={("whale_holdings", "insert"): [_unique_violation()]})
     h = _hydrator(sb, monkeypatch)
 
     await h._persist("w1", _snapshot(), _OK_RETURN)
 
-    resets = [p for op, p in sb.payloads
-              if op == ("whale_filing_snapshots", "update") and "raw_hash" in p]
-    assert resets and resets[0]["raw_hash"] is None
+    hashes = [p["raw_hash"] for op, p in sb.payloads
+              if op[0] == "whale_filing_snapshots" and "raw_hash" in p]
+    assert hashes and set(hashes) == {None}
 
 
 # ── Issue D: the ticker-only NameError ───────────────────────────────────────

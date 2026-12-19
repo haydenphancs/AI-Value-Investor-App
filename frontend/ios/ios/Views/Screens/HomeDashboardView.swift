@@ -198,11 +198,20 @@ struct HomeDashboardView: View {
                 }
                 .navigationBarHidden(true)
             }
+            // A narration that fails here says so in a toast, which the root draws behind this cover.
+            .errorPresentationHost()
+            .environment(appState)
+            .environment(\.appState, appState)
         }
         .fullScreenCover(item: $signalDetailTarget) { target in
             NavigationStack {
                 SignalTickerDetailView(kind: target.kind, ticker: target.symbol)
             }
+            // It opens an investor's profile, whose plan sheets read `\.appState` and whose
+            // refused Follow was drawn behind this cover.
+            .errorPresentationHost()
+            .environment(appState)
+            .environment(\.appState, appState)
         }
         // BOTH spellings of AppState, like the Trillion Club cover below: the theme detail
         // reads `AppState.self` (its plan gate reloads on a purchase) and presents

@@ -56,11 +56,16 @@ struct AlertDestinationCover: ViewModifier {
 
     @Binding var destination: AlertDestination?
 
+    /// Stable id for the audio player drawn over the two destinations below that have none.
+    @State private var playerToken = UUID().uuidString
+
     func body(content: Content) -> some View {
         content.fullScreenCover(item: coverDestination) { destination in
             NavigationStack {
                 destinationView(destination)
             }
+            // A refused Follow (and any other failed tap) was drawn behind this cover.
+            .errorPresentationHost()
             // Both spellings, matching how `ProfileView` is presented from `TrackingView`:
             // screens under here read the state either way (`TickerDetailView` takes
             // `AppState.self`, `TrackingView` takes the key path) and a cover does not
@@ -101,9 +106,15 @@ struct AlertDestinationCover: ViewModifier {
     private func destinationView(_ destination: AlertDestination) -> some View {
         switch destination.target {
         case .whale(let whaleId):
+            // The player is added here, not inside the screens: both are also opened where the
+            // root's player is visible, and would reserve its space twice.
             WhaleProfileView(whaleId: whaleId)
+                .globalAudioOverlay(token: playerToken, showBottomMiniPlayer: true,
+                                    hidesNavigationBar: true)
         case .earningsLive(let ticker, let reportDate):
             EarningsLiveScreen(ticker: ticker, reportDate: reportDate)
+                .globalAudioOverlay(token: playerToken, showBottomMiniPlayer: true,
+                                    hidesNavigationBar: true)
         case .updates:
             // Unreachable: `coverDestination` never yields one, and `.onChange` hands it to the
             // shell. Explicit so the `default:` below cannot quietly swallow it.

@@ -9,6 +9,7 @@ fails the build if any of these names stops existing.)
 """
 
 import asyncio
+import threading
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -431,3 +432,126 @@ async def test_detail_scopes_do_not_all_rotate_in_lockstep(monkeypatch):
         for scope in ("ticker", "etf", "crypto", "commodity", "index")
     }
     assert len(set(shapes.values())) == len(shapes)
+
+
+# ── a build slower than the caller's limit ───────────────────────────────────
+
+_LIVE = {"universe": {"NVDA": _profile("NVDA", "NVIDIA")}, "changes": {"NVDA": 6.4}}
+
+
+def _slow_sources(monkeypatch, svc, gate):
+    calls = {"n": 0}
+    original = svc._collect_sources
+
+    async def slow():
+        calls["n"] += 1
+        await gate.wait()
+        return await original()
+
+    monkeypatch.setattr(svc, "_collect_sources", slow)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_a_build_slower_than_the_limit_is_kept_for_the_next_caller(monkeypatch):
+    """The slow build used to finish for nobody: the next request started another, timed out
+    again, and the fixed questions were served for the whole slow spell."""
+    _install(monkeypatch, **_LIVE)
+    svc = mod.ChatStartersService()
+    gate = asyncio.Event()
+    calls = _slow_sources(monkeypatch, svc, gate)
+    monkeypatch.setattr(mod, "_BUILD_TIMEOUT_SECONDS", 0.05)
+
+    first = await svc.get_starters()
+    assert "hot_ticker" not in {c.kind for c in first.global_starters}
+    # A caller that joins the running build has its own limit, and starts no second build.
+    joined = await asyncio.wait_for(svc.get_starters(), 1.0)
+    assert _texts(joined) == _texts(first)
+
+    gate.set()
+    await mod.ChatStartersService._response_inflight
+    live = await svc.get_starters()
+    assert "hot_ticker" in {c.kind for c in live.global_starters}
+    assert calls["n"] == 1
+    assert mod.ChatStartersService._response_inflight is None
+
+
+@pytest.mark.asyncio
+async def test_the_first_caller_leaving_does_not_end_the_build(monkeypatch):
+    _install(monkeypatch, **_LIVE)
+    svc = mod.ChatStartersService()
+    gate = asyncio.Event()
+    calls = _slow_sources(monkeypatch, svc, gate)
+    leader = asyncio.create_task(svc.get_starters())
+    await asyncio.sleep(0.01)
+    joined = asyncio.create_task(svc.get_starters())
+    await asyncio.sleep(0.01)
+    leader.cancel()
+    gate.set()
+    assert "hot_ticker" in {c.kind for c in (await joined).global_starters}
+    assert calls["n"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_hung_build_frees_the_slot_and_a_failed_one_is_logged_once(monkeypatch, caplog):
+    _install(monkeypatch, **_LIVE)
+    svc = mod.ChatStartersService()
+    calls = _slow_sources(monkeypatch, svc, asyncio.Event())   # never set
+    monkeypatch.setattr(mod, "_BUILD_HARD_TIMEOUT_SECONDS", 0.05)
+    with caplog.at_level("ERROR", logger=mod.logger.name):
+        results = await asyncio.gather(*(svc.get_starters() for _ in range(4)))
+    assert all(len(r.global_starters) == mod._GLOBAL_SLOTS for r in results)
+    assert len([r for r in caplog.records if "build failed" in r.getMessage()]) == 1
+    assert mod.ChatStartersService._response_cache is None, "a fallback must never be stored"
+    await svc.get_starters()
+    assert calls["n"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_new_et_day_does_not_join_yesterdays_build(monkeypatch):
+    _install(monkeypatch, **_LIVE)
+    svc = mod.ChatStartersService()
+    gate = asyncio.Event()
+    calls = _slow_sources(monkeypatch, svc, gate)
+    monkeypatch.setattr(mod, "_trading_date_et", lambda: "2026-12-18")
+    old = asyncio.create_task(svc.get_starters())
+    await asyncio.sleep(0.01)
+    monkeypatch.setattr(mod, "_trading_date_et", lambda: "2026-12-19")
+    new = asyncio.create_task(svc.get_starters())
+    await asyncio.sleep(0.01)
+    gate.set()
+    assert (await old).trading_date == "2026-12-18"
+    assert (await new).trading_date == "2026-12-19"
+    assert calls["n"] == 2
+
+
+@pytest.mark.asyncio
+async def test_only_the_fallback_is_flagged_for_a_refetch(monkeypatch):
+    """iOS keeps a set for the whole ET day unless it carries `is_fallback`. Read off the dumped
+    body: pydantic silently drops a keyword the schema does not declare."""
+    _install(monkeypatch, **_LIVE)
+    svc = mod.ChatStartersService()
+    assert (await svc.get_starters()).model_dump()["is_fallback"] is False
+    mod.ChatStartersService._response_cache = None
+    assert svc._fallback("2026-12-19").model_dump()["is_fallback"] is True
+
+
+@pytest.mark.asyncio
+async def test_one_builds_time_limit_never_ends_the_next_days_build(monkeypatch):
+    """Both builds join one pool read. The old day's hard limit cancels the read's leader."""
+    day = {"v": "2026-12-18"}
+    _install(monkeypatch, **_LIVE)
+    monkeypatch.setattr(mod, "_trading_date_et", lambda: day["v"])
+    monkeypatch.setattr(mod, "_BUILD_HARD_TIMEOUT_SECONDS", 0.2)
+    release = threading.Event()
+    svc = mod.ChatStartersService()
+    mod.ChatStartersService._pool_cache = None
+    monkeypatch.setattr(svc, "_read_pool_rows", lambda: release.wait(3) and {} or {})
+    old = asyncio.create_task(svc.get_starters())
+    await asyncio.sleep(0.1)
+    day["v"] = "2026-12-19"
+    new = asyncio.create_task(svc.get_starters())
+    old_set, new_set = await asyncio.wait_for(asyncio.gather(old, new), 2)
+    release.set()
+    assert old_set.is_fallback is True
+    assert new_set.trading_date == "2026-12-19" and new_set.global_starters

@@ -887,30 +887,91 @@ def _reader_lens_for(user: dict) -> Optional["ReaderLens"]:
 CHAT_HISTORY_PAGE_ROWS = 400
 
 
+# The only lookup failures that prove the session is not there: zero rows, and an id that is
+# not a UUID.
+_SESSION_ABSENT_CODES = frozenset({"PGRST116", "22P02"})
+# PostgREST's own pool / schema-cache failures, a statement timeout and a Postgres shutdown.
+# Outages, but NOT in the shared transient set (`supabase_errors`): retry helpers read that one.
+_LOOKUP_OUTAGE_CODES = frozenset({
+    "PGRST000", "PGRST001", "PGRST002", "PGRST003", "57014", "57P01", "57P02", "57P03",
+})
+
+
 def _session_lookup_failed(e: Exception) -> HTTPException:
     """The exception a session lookup raises when `.single()` did not return a row.
 
-    PGRST116 (zero rows) and anything deterministic stay a 404 exactly as before. A
-    TRANSIENT Supabase failure — a Cloudflare 520/525 edge page, a connect timeout — used to
-    become the same 404 at all five lookup sites, so a datastore blip read as "session not
-    found": iOS's stream-failure reconcile (`GET /chat/sessions/{id}` is its persistence
-    oracle) took that as "not persisted" and re-POSTed a turn the server had already saved
-    and charged. 409 `SYSTEM_BUSY`, not 503: the iOS SSE client decodes bodies only for
-    400/402/403/409, `SYSTEM_BUSY` is in its terminal set (no reconcile, no re-POST), and it
-    is the code `_claim_chat_quota` already answers a transient RPC failure with.
+    404 ONLY when the error proves the session is absent (`_SESSION_ABSENT_CODES`): iOS
+    removes the open conversation on it, and its stream-failure reconcile
+    (`GET /chat/sessions/{id}` is its persistence oracle) reads it as "not persisted". Every
+    other failure — a Cloudflare edge page, a PostgREST pool or schema-cache outage, a code
+    bug — says nothing about the session, so it is a 409 `SYSTEM_BUSY`. Not 503: the iOS SSE
+    client decodes bodies only for 400/402/403/409, `SYSTEM_BUSY` is in its terminal set (no
+    reconcile, no re-POST), and it is the code `_claim_chat_quota` already answers a transient
+    RPC failure with.
     """
-    if is_transient_supabase_error(e):
-        logger.warning("chat_sessions lookup transient (%s: %s)", type(e).__name__, e)
-        return HTTPException(
-            status_code=409,
-            detail=make_error_body(
-                ErrorCode.SYSTEM_BUSY,
-                message="chat_sessions lookup unavailable (transient)",
-                user_message="Cay AI can't reach this conversation right now. Please try again in a moment.",
-                details={"step": "chat_session_lookup"},
-            ),
-        )
-    return HTTPException(status_code=404, detail="Chat session not found")
+    code = getattr(e, "code", None)
+    if isinstance(code, str) and code in _SESSION_ABSENT_CODES:
+        return HTTPException(status_code=404, detail="Chat session not found")
+    if is_transient_supabase_error(e) or (isinstance(code, str) and code in _LOOKUP_OUTAGE_CODES):
+        logger.warning("chat_sessions lookup unavailable (%s: %s)", type(e).__name__, e)
+    else:
+        logger.error("chat_sessions lookup failed (%s: %s)", type(e).__name__, e, exc_info=e)
+    return HTTPException(
+        status_code=409,
+        detail=make_error_body(
+            ErrorCode.SYSTEM_BUSY,
+            message="chat_sessions lookup unavailable",
+            user_message="Cay AI can't reach this conversation right now. Please try again in a moment.",
+            details={"step": "chat_session_lookup"},
+        ),
+    )
+
+
+_DISCONNECT_PROBE_SECONDS = 0.05
+
+
+async def _client_disconnected(req: Request) -> bool:
+    """Whether the caller has hung up, asked AFTER the request body was read.
+
+    Not `req.is_disconnected()`: it polls inside an already-cancelled scope, and every
+    `BaseHTTPMiddleware` layer (main.py registers three) drops the message there, so in
+    production it answered False for a client that had left. A connected client costs one
+    short wait.
+    """
+    for _ in range(2):   # a trailing body frame may come before the disconnect
+        try:
+            message = await asyncio.wait_for(req.receive(), timeout=_DISCONNECT_PROBE_SECONDS)
+        except asyncio.TimeoutError:
+            return False
+        if message.get("type") == "http.disconnect":
+            return True
+    return False
+
+
+def _auto_title_session(
+    supabase: Client, session_id: str, session_row: dict, first_question: str,
+) -> None:
+    """Title a new chat with the user's first question, so history search matches the topic.
+
+    Upgrades the generated defaults ONLY ("New Chat" / None / "Chat about <TICKER>"), on the
+    first exchange only, and only while the stored title is STILL the one read before
+    generation: the write is conditioned on it, or a rename made while the answer was being
+    written is undone. Zero rows matched = the user renamed it. Best-effort; never raises.
+    """
+    title = session_row.get("title")
+    generic = title in ("New Chat", None) or (
+        isinstance(title, str) and title.startswith("Chat about "))
+    question = (first_question or "").strip()
+    if session_row.get("message_count", 0) != 0 or not generic or not question:
+        return
+    try:
+        write = supabase.table("chat_sessions").update(
+            {"title": question[:80]}).eq("id", session_id)
+        write = write.is_("title", "null") if title is None else write.eq("title", title)
+        write.execute()
+    except Exception as e:  # noqa: BLE001 — the answer is already delivered
+        logger.warning("Chat auto-title failed for %s (%s: %s) — keeping the default title",
+                       session_id, type(e).__name__, e)
 
 
 def _effective_context(req_context: Optional[str], session_row: dict) -> Optional[str]:
@@ -2179,10 +2240,10 @@ async def send_chat_message(
         # watches for `http.disconnect` on streaming responses), so a turn the client
         # abandoned — phone locked, Wi-Fi lost, or its own 60 s ceiling — used to be
         # persisted and charged for nobody. Ask BEFORE the write, never after: `delivered`
-        # must stay False so the `finally` refunds. Best-effort: the probe answers False
-        # when it cannot tell, and then the turn simply proceeds as it always did.
+        # must stay False so the `finally` refunds. Best-effort: when the probe cannot tell,
+        # the turn simply proceeds.
         try:
-            gone = await req.is_disconnected()
+            gone = await _client_disconnected(req)
         except Exception as e:  # noqa: BLE001 — a probe failure must not fail the turn
             logger.warning("Chat (send) disconnect probe failed (%s: %s)", type(e).__name__, e)
             gone = False
@@ -2327,30 +2388,12 @@ async def send_chat_message(
         # here — an absolute `current_count + 2` from a request-start snapshot both double-counts the
         # trigger and races/undercounts on concurrent same-session sends.
         preview = ai_result["content"][:100]
-        current_count = session.data.get("message_count", 0)
-
-        # Auto-title from the user's first question so history search-by-name matches the topic.
-        # This upgrades the auto-generated defaults ONLY — "New Chat"/None (general chats) AND the
-        # "Chat about <TICKER>" default given to asset/report chats — and only on the first exchange
-        # (message_count == 0), so a later message or a user rename is never clobbered. Guard against
-        # an empty/whitespace first message so we never blank a useful title.
-        update_payload: dict = {
-            "preview_message": preview,
-        }
-        existing_title = session.data.get("title")
-        is_generic_title = (
-            existing_title in ("New Chat", None)
-            or (isinstance(existing_title, str) and existing_title.startswith("Chat about "))
-        )
-        first_question = msg
-        if current_count == 0 and is_generic_title and first_question:
-            update_payload["title"] = first_question[:80]
 
         # Best-effort post-delivery write: the turn is already persisted + charged, so a
         # failure here must NOT surface as a retryable 500 (a client retry would re-charge +
         # duplicate the turn). Guard it like the snapshot / token writes below.
         try:
-            supabase.table("chat_sessions").update(update_payload).eq(
+            supabase.table("chat_sessions").update({"preview_message": preview}).eq(
                 "id", session_id
             ).execute()
         except Exception as e:
@@ -2358,6 +2401,7 @@ async def send_chat_message(
                 "Chat (send) session-metadata update failed for %s (%s: %s) — ignoring",
                 session_id, type(e).__name__, e,
             )
+        _auto_title_session(supabase, session_id, session.data, msg)
 
         # Persist the on-screen snapshot (best-effort, guarded) so a later reopen re-grounds.
         _persist_context_snapshot(supabase, session_id, req_ctx, session.data)
@@ -2402,7 +2446,7 @@ async def send_chat_message(
         # above — hands the turn's quota back exactly once (credit for authed, daily turn
         # for guest) so an outage never burns a paid turn. A client disconnect does not
         # cancel this door (Starlette cancels only STREAMING responses, which is why the
-        # explicit `is_disconnected()` probe before the persist exists), but a deploy's
+        # explicit `_client_disconnected` probe before the persist exists), but a deploy's
         # graceful-shutdown deadline does — then the refund runs detached, drained by the
         # lifespan, because a cancelled frame cannot await.
         if not delivered and not quota.is_settled:
@@ -2763,11 +2807,42 @@ async def stream_chat_message(
                 # to route would serialise the router's ~400ms behind prep on every MISS —
                 # i.e. slow down the common case to save a cheap flash-lite call in the rare
                 # one. The wasted classification on a hit is the right side of that trade.
-                prep, route, warmed = await asyncio.gather(
+                prep_parts = (
                     prep_coro,
                     route_question(chat_service.gemini, user_message),
                     _warm_if_ungrounded(),
                 )
+            else:
+                prep_parts = (prep_coro, _warm_if_ungrounded())
+
+            async def _run_prep():
+                return await asyncio.gather(*prep_parts)
+
+            prep_work = asyncio.ensure_future(_run_prep())
+            # HEARTBEAT the prep like the answer pump and the fallback arm, under the same turn
+            # deadline: an overloaded flash-lite helper inside it held the stream silent past
+            # iOS's 120 s idle timeout while the answer model was healthy.
+            try:
+                while True:
+                    _remaining = started + _stream_budget_seconds() - _time.monotonic()
+                    if _remaining <= 0:
+                        raise GeminiTimeoutError(
+                            "streamed turn's prep exceeded the turn budget "
+                            f"(CHAT_STREAM_BUDGET_SECONDS={_stream_budget_seconds():.0f})"
+                        )
+                    _done, _ = await asyncio.wait(
+                        {prep_work}, timeout=min(_keepalive_seconds(), _remaining)
+                    )
+                    if _done:
+                        break
+                    yield ": keepalive\n\n"
+            except BaseException:
+                # `asyncio.wait` does not cancel what it waits on: a disconnect must not
+                # orphan the prep's Gemini / Supabase work.
+                prep_work.cancel()
+                raise
+            if settings.CHAT_MULTI_AGENT_ENABLED:
+                prep, route, warmed = prep_work.result()
                 if warmed is not None or prep.get("deep_dive_cached"):
                     # The stored answer was written by the general path (a starter-warm row
                     # or the 24 h deep-dive cache), so labelling the turn with a specialist
@@ -2775,7 +2850,7 @@ async def stream_chat_message(
                     # on the thinking card.
                     route = {"specialists": ["general"], "mode": "single", "labels": ["General"]}
             else:
-                prep, warmed = await asyncio.gather(prep_coro, _warm_if_ungrounded())
+                prep, warmed = prep_work.result()
                 route = {"specialists": ["general"], "mode": "single", "labels": ["General"]}
 
             if prep.get("portfolio") is True:
@@ -3715,21 +3790,10 @@ async def stream_chat_message(
         # first-question auto-title + the on-screen snapshot. A failure here must NEVER refund or
         # error the stream — the user already has the answer (mirrors send_chat_message).
         try:
-            current_count = sdata.get("message_count", 0)
-            update_payload: dict = {
-                "preview_message": content[:100],
-            }
-            existing_title = sdata.get("title")
-            is_generic_title = (
-                existing_title in ("New Chat", None)
-                or (isinstance(existing_title, str) and existing_title.startswith("Chat about "))
-            )
-            first_question = user_message.strip()
-            if current_count == 0 and is_generic_title and first_question:
-                update_payload["title"] = first_question[:80]
-            supabase.table("chat_sessions").update(update_payload).eq(
+            supabase.table("chat_sessions").update({"preview_message": content[:100]}).eq(
                 "id", session_id
             ).execute()
+            _auto_title_session(supabase, session_id, sdata, user_message)
             _persist_context_snapshot(supabase, session_id, req_ctx, sdata)
         except Exception as e:
             logger.warning(

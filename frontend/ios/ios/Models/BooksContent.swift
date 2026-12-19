@@ -1150,7 +1150,7 @@ extension CoreChapterContent {
                     content: .text("The Cigar Butt Strategy")
                 ),
                 CoreChapterSection(
-                    type: .heading,
+                    type: .paragraph,
                     title: nil,
                     content: .text("The author famously formalized this with the concept of the \"Net-Net.\"")
                 ),
@@ -1411,13 +1411,13 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "Audit Your Sleep Factor",
-                            description: "Open your Tracking tab and review your Watchlist. Look at those assets and ask yourself a ruthless question: \"If the market drops 20% tomorrow, will staring at these red numbers cause me to panic?\" Adjust your exposure until you can sleep.Adjust your exposure until the answer is a definitive \"no.\"",
+                            description: "Open your Tracking tab and review your Watchlist. Look at those assets and ask yourself a ruthless question: \"If the market drops 20% tomorrow, will staring at these red numbers cause me to panic?\" Adjust your exposure until the answer is a definitive \"no.\"",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 279,
+            audioDurationSeconds: 277,
             currentProgress: 0.0
         )
         cores[2] = CoreChapterContent(
@@ -1698,13 +1698,13 @@ extension CoreChapterContent {
                         ),
                         ActionStep(
                             title: "Hunt for the Breaking Point",
-                            description: "Do not just research why a company will succeed; actively research how it could die. Navigate to your Research tab. Use your Deep Research agent to to identify hidden liabilities, heavy debt burdens, or the bear case. Let the agent uncover the exact scenarios where the company's margin of safety collapses.",
+                            description: "Do not just research why a company will succeed; actively research how it could die. Navigate to your Research tab. Use your Deep Research agent to identify hidden liabilities, heavy debt burdens, or the bear case. Let the agent uncover the exact scenarios where the company's margin of safety collapses.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 367,
+            audioDurationSeconds: 366,
             currentProgress: 0.0
         )
         cores[6] = CoreChapterContent(
@@ -2828,7 +2828,7 @@ extension CoreChapterContent {
                     content: .text("The Diworsification Disease")
                 ),
                 CoreChapterSection(
-                    type: .heading,
+                    type: .paragraph,
                     title: nil,
                     content: .text("Peter Lynch had a name for this disease: \"Diworsification.\"")
                 ),
@@ -3641,7 +3641,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Game Two is \"The Expectations Market.\" This is the loud, frantic game where investors bet on how much other investors will pay for those earnings in the future. This is the \"Voting Machine.\"  The author illustrates this with the historic bubbles of the past: companies whose earnings (The Real Market) were solid, but whose stock prices (The Expectations Market) detached from reality, soared into the stratosphere, and inevitably crashed back to earth. The lesson? The \"Real Market\" always wins in the end. Speculation is just noise that cancels itself out over time.")
+                    content: .text("Game Two is \"The Expectations Market.\" This is the loud, frantic game where investors bet on how much other investors will pay for those earnings in the future. This is the \"Voting Machine.\" The author illustrates this with the historic bubbles of the past: companies whose earnings (The Real Market) were solid, but whose stock prices (The Expectations Market) detached from reality, soared into the stratosphere, and inevitably crashed back to earth. The lesson? The \"Real Market\" always wins in the end. Speculation is just noise that cancels itself out over time.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -3674,7 +3674,7 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "The Moat Test",
-                            description: "Before you believe a hype cycle, run a Deep Research Report using the Warren Buffett Persona. If the AI analysis cannot find a durable competitive advantage, you are gambling. Be careful!",
+                            description: "Before you believe a hype cycle, run a Deep Research Report using the Quality Compounder agent. If the AI analysis cannot find a durable competitive advantage, you are gambling. Be careful!",
                             isCompleted: false
                         ),
                     ])
@@ -3750,7 +3750,7 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "The \"Whale\" Reality Check",
-                            description: "Go to the Whale Tracking tab  in your app. Look for a stock where one major fund (e.g., a Hedge Fund) is buying and another is selling. Witness the zero-sum game in real-time: two \"geniuses\" betting against each other. Realize that if they can't agree, your odds of outsmarting them are near zero.",
+                            description: "Go to the Whale Tracking tab in your app. Look for a stock where one major fund (e.g., a Hedge Fund) is buying and another is selling. Witness the zero-sum game in real-time: two \"geniuses\" betting against each other. Realize that if they can't agree, your odds of outsmarting them are near zero.",
                             isCompleted: false
                         ),
                         ActionStep(
@@ -3841,7 +3841,7 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "The \"Forever\" Filter",
-                            description: "Go to the Research Tab and generate a report using the Warren Buffett Persona. Ask the AI specifically: \"Is this a company I can hold for 10 years without selling?\" If the answer is no, think again. The cheapest trade is the one you never have to exit.",
+                            description: "Go to the Research Tab and generate a report using the Quality Compounder agent. Ask the AI specifically: \"Is this a company I can hold for 10 years without selling?\" If the answer is no, think again. The cheapest trade is the one you never have to exit.",
                             isCompleted: false
                         ),
                     ])
@@ -4098,7 +4098,7 @@ extension CoreChapterContent {
                     content: .text("The Modern Context: The \"Super Cycle\" Trap")
                 ),
                 CoreChapterSection(
-                    type: .heading,
+                    type: .paragraph,
                     title: nil,
                     content: .text("Now, the \"Nifty Fifty\" has been replaced by the \"AI Super Cycle.\"")
                 ),
@@ -4256,7 +4256,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("The \"Fee\" Audit (ETFDetailView)")
+                    content: .text("The \"Fee\" Audit")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -4264,7 +4264,7 @@ extension CoreChapterContent {
                     content: .text("Search for any niche or thematic fund you are watching and locate the Net Yield in the Snapshots. The Instruction: If the number is above 0.20%, stop. Ask yourself: \"Am I paying this premium for better performance, or just for a cool name?\" Compare it to a standard Total Market ETF (usually 0.03%). If the gap is huge, the value proposition is likely zero.")
                 ),
             ],
-            audioDurationSeconds: 240,
+            audioDurationSeconds: 239,
             currentProgress: 0.0
         )
         cores[11] = CoreChapterContent(
@@ -4404,7 +4404,7 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "The \"Second Opinion\" Protocol (Deep Research)",
-                            description: "Next time your advisor (or a YouTube guru) pitches a stock, don't just nod. Open your Research tab and run a report using the Warren Buffett Persona. The Instruction: Compare the AI report's unbiased \"Cons\" list with the advisor's pitch. If the advisor glossed over the risks that the AI found in seconds, you know that Caydex has your back.",
+                            description: "Next time your advisor (or a YouTube guru) pitches a stock, don't just nod. Open your Research tab and run a report using the Quality Compounder agent. The Instruction: Compare the AI report's unbiased \"Cons\" list with the advisor's pitch. If the advisor glossed over the risks that the AI found in seconds, you know that Caydex has your back.",
                             isCompleted: false
                         ),
                     ])
@@ -4614,11 +4614,6 @@ extension CoreChapterContent {
                     content: .text("Nowadays, we don't buy tulips; we buy \"narratives.\" The hallucination today wears a lab coat or a hoodie. It is the AI startup with no product but a $5 billion valuation. It is the \"Governance Token\" that governs nothing. It is the meme stock that rallies because an influencer posted a frog emoji.")
                 ),
                 CoreChapterSection(
-                    type: .heading,
-                    title: nil,
-                    content: .text("[Getty Images]")
-                ),
-                CoreChapterSection(
                     type: .paragraph,
                     title: nil,
                     content: .text("The mechanism is identical to the 1600s: Innovation + Easy Money + Fear of Missing Out (FOMO). The modern trap is the phrase, \"This time is different.\" You will hear, \"But crypto is the future of money!\" or \"AI is the new electricity!\" The author would remind you: The internet was the future in 1999, but 95% of dot-com companies still went to zero. Being right about the technology does not mean you are right about the price.")
@@ -4645,7 +4640,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 188,
+            audioDurationSeconds: 187,
             currentProgress: 0.0
         )
         cores[3] = CoreChapterContent(
@@ -4815,11 +4810,6 @@ extension CoreChapterContent {
                     type: .paragraph,
                     title: nil,
                     content: .text("The author illustrates this with a classic economist joke. Two economists are walking down the street. One spots a $100 bill lying on the ground. \"Look!\" he says. \"A hundred dollars!\" The other economist doesn't even stop walking. \"It can't be real,\" he replies. \"If it were a real $100 bill, someone would have already picked it up.\"")
-                ),
-                CoreChapterSection(
-                    type: .heading,
-                    title: nil,
-                    content: .text("[image]")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -5770,7 +5760,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("How do you know if $12 is a brilliant bargain or a massive rip-off? You ignore the stock price in isolation and look under the hood at the engine. Jason’s chain generated $10 million in sales last year. But sales aren't cash in your pocket. After paying $6 million for the actual gum , spending another $2 million on rent, employee wages, and electricity , and handing over 40% in taxes to the government , Jason’s Gum Shops produced exactly $1.2 million in cold, hard net income.")
+                    content: .text("How do you know if $12 is a brilliant bargain or a massive rip-off? You ignore the stock price in isolation and look under the hood at the engine. Jason’s chain generated $10 million in sales last year. But sales aren't cash in your pocket. After paying $6 million for the actual gum, spending another $2 million on rent, employee wages, and electricity, and handing over 40% in taxes to the government, Jason’s Gum Shops produced exactly $1.2 million in cold, hard net income.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -5824,7 +5814,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 386,
+            audioDurationSeconds: 384,
             currentProgress: 0.0
         )
         cores[4] = CoreChapterContent(
@@ -6257,7 +6247,7 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "Interrogate the Bear Case",
-                            description: "Open the Research tab and check your report. Scroll directly to the visual Bear Case module in the Core Thesis to read. Also, look at the \"Critical Factors to Watch\" (like rising debt levels or a credit agency downgradem,..) and ask yourself if any of these specific threats could trigger a permanent collapse.",
+                            description: "Open the Research tab and check your report. Scroll directly to the visual Bear Case module in the Core Thesis to read. Also, look at the \"Critical Factors to Watch\" (like rising debt levels or a credit agency downgrade) and ask yourself if any of these specific threats could trigger a permanent collapse.",
                             isCompleted: false
                         ),
                     ])
@@ -6384,7 +6374,7 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "Check the Macro Weather",
-                            description: "Open the Tracking tab and review your \"Alerts & Upcoming Events\" section. Do not try to predict the upcoming macroeconomic events. Instead, observe what the consensus expects and stress-test your portfolio against the exact opposite outcome.",
+                            description: "Open the Tracking tab, tap Alerts, and review the \"Upcoming\" section. Do not try to predict the upcoming macroeconomic events. Instead, observe what the consensus expects and stress-test your portfolio against the exact opposite outcome.",
                             isCompleted: false
                         ),
                         ActionStep(
@@ -6427,7 +6417,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The author, John Bogle, understood that investing is ultimately an exercise in psychological endurance. To combat this emotional gravity, he introduced the metaphor of the \"Emotional Pendulum.\"")
+                    content: .text("John Bogle, the founder of Vanguard, understood that investing is ultimately an exercise in psychological endurance. To combat this emotional gravity, he introduced the metaphor of the \"Emotional Pendulum.\"")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -6460,7 +6450,7 @@ extension CoreChapterContent {
                     content: .text("This applies perfectly to the hyper-volatile sectors of today. Look at Data Center and AI infrastructure companies. The underlying businesses are growing steadily—building facilities and laying cables. That is the Real Market. But the stocks swing 30% in a single week based on a whispered rumor about a delayed microchip. When you let the gamified alerts and the 24/7 news cycle dictate your mood, you are tying your emotional state to a pendulum being violently pushed by high-frequency trading bots and engagement-hungry media companies. Your only true edge in the modern era is emotional detachment. You win by building a psychological fortress that the noise cannot penetrate.")
                 ),
             ],
-            audioDurationSeconds: 243,
+            audioDurationSeconds: 244,
             currentProgress: 0.0
         )
         cores[8] = CoreChapterContent(
@@ -6487,7 +6477,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The author, John Bogle, understood this psychological warfare intimately. He frequently leaned on the metaphor of the pendulum to describe the manic-depressive nature of the stock market.")
+                    content: .text("John Bogle, the founder of Vanguard, understood this psychological warfare intimately. He frequently leaned on the metaphor of the pendulum to describe the manic-depressive nature of the stock market.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -6536,7 +6526,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 269,
+            audioDurationSeconds: 270,
             currentProgress: 0.0
         )
         cores[9] = CoreChapterContent(
@@ -6568,7 +6558,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The author, John Bogle, solved this puzzle by dissecting exactly where stock market money comes from. He revealed that your total return is made of two entirely different beasts: \"Speculative Return\" and \"Fundamental Return.\"")
+                    content: .text("John Bogle, the founder of Vanguard, solved this puzzle by dissecting exactly where stock market money comes from. He revealed that your total return is made of two entirely different beasts: \"Speculative Return\" and \"Fundamental Return.\"")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -6601,7 +6591,7 @@ extension CoreChapterContent {
                     content: .text("But where is the neglected value? It is in the unsexy backbone. While the crowd fights over the AI software companies trading at 100 times their earnings, the neglected value is in the boring industrial utility companies that have to supply the massive electrical power to the new Data Centers. It is in the unglamorous copper miners providing the wiring for the Clean Energy grid. These companies often pay steady dividends and grow their earnings predictably, but they don't get trending hashtags. In a market obsessed with disrupting the future, your greatest edge is finding the quiet, highly profitable companies that are simply selling the shovels for the gold rush.")
                 ),
             ],
-            audioDurationSeconds: 218,
+            audioDurationSeconds: 219,
             currentProgress: 0.0
         )
         cores[10] = CoreChapterContent(
@@ -6815,7 +6805,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The author, John Bogle, explains this shift in mindset by borrowing a powerful observation from Simon Ramo’s book, Extraordinary Tennis for the Ordinary Player. Ramo noticed a fundamental difference between how professionals play tennis and how amateurs play it.")
+                    content: .text("John Bogle, the founder of Vanguard, explains this shift in mindset by borrowing a powerful observation from Simon Ramo’s book, Extraordinary Tennis for the Ordinary Player. Ramo noticed a fundamental difference between how professionals play tennis and how amateurs play it.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -6825,7 +6815,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Bogle argues that for 99% of us, the stock market is an amateur tennis match. You are not competing against a wall; you are competing against the costs of trading, the taxes of turnover, and the emotional volatility of your own brain. Every time you try to \"beat the market\" with a speculative bet, you are attempting a high-risk power shot. Most of the time, you hit it into the net. The author’s solution is to stop trying to hit winners. If you simply own the entire market through a low-cost index fund, you are effectively keeping the ball in play while everyone else exhausts themselves making unforced errors.")
+                    content: .text("Bogle argues that for 99% of us, the stock market is an amateur tennis match. You are not competing against a wall; you are competing against the costs of trading, the taxes of turnover, and the emotional volatility of your own brain. Every time you try to \"beat the market\" with a speculative bet, you are attempting a high-risk power shot. Most of the time, you hit it into the net. Bogle’s solution is to stop trying to hit winners. If you simply own the entire market through a low-cost index fund, you are effectively keeping the ball in play while everyone else exhausts themselves making unforced errors.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -6880,7 +6870,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The author, John Bogle, spent his career proving that the \"Alpha\" everyone chases—the ability to beat the market—is often just a ghost. But he highlights a specific, rare form of value-add: the ability to tilt the odds.")
+                    content: .text("John Bogle, the founder of Vanguard, spent his career proving that the \"Alpha\" everyone chases—the ability to beat the market—is often just a ghost. But he highlights a specific, rare form of value-add: the ability to tilt the odds.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -6910,7 +6900,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Similarly, in sectors like Crypto or remote work tech, the goal is to avoid betting on the \"flash in the pan.\" Instead, you look for the protocols or service providers that have become the standard pipes of the system. By using your technical background—leveraging your understanding of system architecture and data mining—you can identify these \"bottleneck\" companies. You aren't guessing which app people will use; you are investing in the infrastructure they are forced to use. This is how you capture the massive upside of innovation while anchoring your floor in tangible, indispensable value.")
+                    content: .text("Similarly, in sectors like Crypto or remote work tech, the goal is to avoid betting on the \"flash in the pan.\" Instead, you look for the protocols or service providers that have become the standard pipes of the system. By learning how these systems fit together, you can identify these \"bottleneck\" companies. You aren't guessing which app people will use; you are investing in the infrastructure they are forced to use. This is how you capture the massive upside of innovation while anchoring your floor in tangible, indispensable value.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -6929,7 +6919,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 270,
+            audioDurationSeconds: 268,
             currentProgress: 0.0
         )
         cores[14] = CoreChapterContent(
@@ -6961,7 +6951,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The author, John Bogle, viewed the successful index investor as a chess Grand Master who has already mathematically won the game, but who still has to play out the final moves. The only way the Grand Master loses is if they get arrogant, lose focus, and make a careless, unforced blunder.")
+                    content: .text("John Bogle, the founder of Vanguard, viewed the successful index investor as a chess Grand Master who has already mathematically won the game, but who still has to play out the final moves. The only way the Grand Master loses is if they get arrogant, lose focus, and make a careless, unforced blunder.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -6991,7 +6981,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("You will see new \"Thematic ETFs\" launched precisely at the peak of a trend’s hype, charging premium fees for the privilege of owning what is already popular. The modern checkmate requires you to view this entire digital ecosystem not as a source of actionable intelligence, but as a psychological testing ground. When everyone on your timeline is screaming that a specific Data Center stock or Clean Energy token is \"going to the moon,\" your discipline must be a brick wall. The ultimate modern edge is looking at the most exciting, paradigm-shifting technological revolution in human history, and having the sheer audacity to say, \"That is fascinating, but I am not touching my portfolio.\" ***")
+                    content: .text("You will see new \"Thematic ETFs\" launched precisely at the peak of a trend’s hype, charging premium fees for the privilege of owning what is already popular. The modern checkmate requires you to view this entire digital ecosystem not as a source of actionable intelligence, but as a psychological testing ground. When everyone on your timeline is screaming that a specific Data Center stock or Clean Energy token is \"going to the moon,\" your discipline must be a brick wall. The ultimate modern edge is looking at the most exciting, paradigm-shifting technological revolution in human history, and having the sheer audacity to say, \"That is fascinating, but I am not touching my portfolio.\"")
                 ),
                 CoreChapterSection(
                     type: .heading,

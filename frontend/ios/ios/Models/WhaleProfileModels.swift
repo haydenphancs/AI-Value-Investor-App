@@ -305,22 +305,24 @@ struct WhaleHolding: Identifiable, Codable {
         String(format: "%.1f%%", allocation)
     }
 
-    /// Change rounded to displayed precision (1 dp), -0.0 normalized to 0.0, so
-    /// a tiny negative doesn't render "-0.0%" as a red loss. The row color check
-    /// reads this too (via `displayedChangePercent`) so it never disagrees.
+    /// The change in this holding's WEIGHT in the portfolio, in percentage points, rounded to
+    /// the displayed precision (1 dp) with -0.0 normalized to 0.0.
     var displayedChangePercent: Double {
+        guard changePercent.isFinite else { return 0 }
         let c = (changePercent * 10).rounded() / 10
         return c == 0 ? 0 : c
     }
 
-    var formattedChange: String {
+    /// "+15.0 pts", or nil when there is nothing to say.
+    ///
+    /// Points, never "%": the wire value is new weight − old weight, so it moves when only the
+    /// rest of the book moved. As a green "+15.0%" it read as a purchase the filer never made,
+    /// and an 18-point drop from 26% of the book read as an 18% trim. 0 is also what the server
+    /// sends for a quarter that was never compared, so it claims no comparison.
+    var weightChangeLabel: String? {
         let c = displayedChangePercent
-        let sign = c >= 0 ? "+" : ""
-        return "\(sign)\(String(format: "%.1f", c))%"
-    }
-
-    var isPositive: Bool {
-        displayedChangePercent >= 0
+        guard c != 0 else { return nil }
+        return String(format: "%+.1f pts", c)
     }
 
     init(id: String = UUID().uuidString, ticker: String, companyName: String, logoURL: String? = nil, allocation: Double, changePercent: Double, assetType: String = "stock") {
@@ -332,6 +334,18 @@ struct WhaleHolding: Identifiable, Codable {
         self.changePercent = changePercent
         self.assetType = assetType
     }
+}
+
+// MARK: - Net Label
+
+/// What a trade-group card may say about the group's net.
+struct WhaleNetLabel: Equatable {
+    /// nil when there is no figure that may be shown.
+    let amount: String?
+    /// "BOUGHT", "SOLD" or "Balanced".
+    let word: String
+    /// nil for a balanced group: it has no direction to colour.
+    let direction: WhaleTradeAction?
 }
 
 // MARK: - Whale Trade Group
@@ -361,23 +375,40 @@ struct WhaleTradeGroup: Identifiable, Codable {
 
     /// A date is real only if it parsed; `.distantPast` is the "unavailable"
     /// sentinel (see DateParser) — never treat it as a fabricated "Today".
-    private static func isReal(_ d: Date?) -> Bool {
+    fileprivate static func isReal(_ d: Date?) -> Bool {
         guard let d else { return false }
         return d.timeIntervalSince1970 > 946_684_800  // 2000-01-01
     }
 
-    private static let shortDateFormatter: DateFormatter = {
+    /// Carries the YEAR: members disclose trades a year late, and "Traded Nov 13" on an August
+    /// card read as a trade still to come. Gregorian and POSIX like `DateParser`, in the device
+    /// zone `DateParser` read the day in.
+    fileprivate static let shortDateFormatter: DateFormatter = {
         let f = DateFormatter()
-        f.dateFormat = "MMM d"
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "MMM d, yyyy"
         return f
     }()
 
-    /// Formatted date for the detail header (e.g. "Feb 05, 2026")
+    /// The group's own date, plain (e.g. "Feb 5, 2026").
     var formattedDateFull: String {
         guard WhaleTradeGroup.isReal(date) else { return "Date unavailable" }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MMM dd, yyyy"
-        return formatter.string(from: date)
+        return WhaleTradeGroup.shortDateFormatter.string(from: date)
+    }
+
+    /// The trade-group screen's title. `nil` when nothing says which kind of filer this is.
+    /// A 13F names its quarter; `formattedDateFull` there printed the quarter end as a trade day.
+    func headerDate(whaleIsCongressional: Bool?) -> String {
+        if isCongressional || whaleIsCongressional == true {
+            let day: Date = disclosureDate ?? date
+            guard WhaleTradeGroup.isReal(day) else { return "Recently disclosed" }
+            return "Disclosed " + WhaleTradeGroup.shortDateFormatter.string(from: day)
+        }
+        guard WhaleTradeGroup.isReal(date), whaleIsCongressional == false else {
+            return formattedDateFull
+        }
+        return ThirteenFQuarter.label(for: date)
     }
 
     /// Primary label for the trade-group card.
@@ -415,14 +446,39 @@ struct WhaleTradeGroup: Identifiable, Codable {
         "\(tradeCount) \(tradeCount == 1 ? "trade" : "trades")"
     }
 
-    /// Amount label. Congress → honest summed range (no sign, no false
-    /// precision). 13F → signed precise figure.
-    var formattedNetAmount: String {
-        if let range = netAmountRange {
-            return "\(range) \(netAction.rawValue)"
+    /// Purchases and sales cancel out (the server's own test is under a cent). Not true of a
+    /// single trade, or of a group whose amounts could not be read: those net to 0 as well.
+    var isBalanced: Bool {
+        guard tradeCount > 1, abs(netAmount) < 0.01 else { return false }
+        return trades.isEmpty || trades.contains { $0.amount != 0 }
+    }
+
+    /// The net as the card may show it.
+    ///
+    /// Congress: the summed STOCK Act range, no sign. With no range there is NO figure —
+    /// `netAmount` is the midpoint sum and is never shown about a member of Congress.
+    /// 13F: the signed dollar figure. A balanced group has neither a figure nor a direction.
+    func netLabel(whaleIsCongressional: Bool) -> WhaleNetLabel {
+        if isBalanced {
+            return WhaleNetLabel(amount: nil, word: "Balanced", direction: nil)
         }
-        let prefix = netAction == .bought ? "+" : "- "
-        return "\(prefix)\(formatAmount(netAmount)) \(netAction.rawValue)"
+        if isCongressional || whaleIsCongressional {
+            // No amount could be read: the net is 0 and the server's action means nothing, so
+            // only rows that all go one way give a direction.
+            if netAmountRange == nil, abs(netAmount) < 0.01, let first = trades.first {
+                let oneWay = trades.allSatisfy { $0.action == first.action }
+                return WhaleNetLabel(
+                    amount: nil,
+                    word: oneWay ? first.action.rawValue : "Bought and sold",
+                    direction: oneWay ? first.action : nil
+                )
+            }
+            return WhaleNetLabel(amount: netAmountRange, word: netAction.rawValue, direction: netAction)
+        }
+        let sign = netAction == .bought ? "+" : "-"
+        return WhaleNetLabel(
+            amount: sign + formatAmount(netAmount), word: netAction.rawValue, direction: netAction
+        )
     }
 
     private func formatAmount(_ amount: Double) -> String {
@@ -542,12 +598,33 @@ struct WhaleTrade: Identifiable, Codable {
         formatTradeAmount(amount)
     }
 
-    /// Preferred label for the amount column. For congressional disclosures,
-    /// the raw STOCK Act bucket (`"$1,001 - $15,000"`) is more honest than the
-    /// midpoint dollar value; for 13F trades, `amountRange` is nil and the
-    /// computed dollar amount is used.
-    var displayAmount: String {
-        amountRange ?? formattedAmount
+    /// A member's disclosure rather than a 13F position change.
+    var isCongressional: Bool {
+        amountRange != nil || disclosureDate != nil
+    }
+
+    /// Label for the amount column: the disclosed STOCK Act bucket ("$1,001 - $15,000") for a
+    /// member of Congress, the computed dollars for a 13F. nil for a member's trade with no
+    /// bucket — `amount` is then a midpoint guess, which is never shown.
+    func displayAmount(whaleIsCongressional: Bool) -> String? {
+        if let amountRange, !amountRange.isEmpty { return amountRange }
+        return (isCongressional || whaleIsCongressional) ? nil : formattedAmount
+    }
+
+    /// "Traded Nov 13, 2025" for a member's trade. nil on a 13F row, whose date is the quarter
+    /// end — never the day anything traded.
+    func tradedDateLabel(whaleIsCongressional: Bool) -> String? {
+        guard isCongressional || whaleIsCongressional, WhaleTradeGroup.isReal(date) else { return nil }
+        return "Traded " + WhaleTradeGroup.shortDateFormatter.string(from: date)
+    }
+
+    /// "Options", "Bond", "Crypto" or "Stock + Options" when the trade is not plain stock, read
+    /// off the server's company name ("Apple · Options"). Two rows can share a ticker, so the
+    /// row has to say which one it is.
+    var instrumentLabel: String? {
+        guard let separator = companyName.range(of: " · ", options: .backwards) else { return nil }
+        let label = companyName[separator.upperBound...].trimmingCharacters(in: .whitespaces)
+        return label.isEmpty ? nil : label
     }
 
     var formattedAllocationChange: String {
@@ -633,17 +710,19 @@ struct WhaleBehaviorSummary: Codable {
 
     /// Colour for the PRIMARY action verb.
     ///
-    /// The backend emits exactly four values from `_generate_behavior_summary`:
-    /// Accumulating / Reducing / Rebalancing / Holding. This used to be hardcoded to
+    /// The backend's `traded_behavior` says Accumulating / Reducing / Rebalancing / Holding, or
+    /// Exiting (every position named was closed); beside it Trimming / Adding to / Opening. This used to be hardcoded to
     /// `AppColors.bullish`, so a net-selling whale rendered "is currently **Reducing**"
     /// in green — the colour contradicting the word it was painting.
     ///
     /// Text-role tokens (`bullish`/`bearish` alias `gain`/`loss`), because this IS text.
     private static func color(forAction action: String) -> Color {
         switch action.lowercased() {
-        case let a where a.hasPrefix("accumulat") || a.hasPrefix("buy") || a.hasPrefix("add"):
+        case let a where a.hasPrefix("accumulat") || a.hasPrefix("buy") || a.hasPrefix("add")
+            || a.hasPrefix("open"):
             return AppColors.bullish
-        case let a where a.hasPrefix("reduc") || a.hasPrefix("trim") || a.hasPrefix("sell") || a.hasPrefix("sold"):
+        case let a where a.hasPrefix("reduc") || a.hasPrefix("trim") || a.hasPrefix("sell") || a.hasPrefix("sold")
+            || a.hasPrefix("exit"):
             return AppColors.bearish
         default:
             // Rebalancing / Holding / anything unrecognised is DIRECTIONLESS. Neutral
@@ -652,22 +731,32 @@ struct WhaleBehaviorSummary: Codable {
         }
     }
 
-    var formattedSummary: AttributedString {
-        var result = AttributedString("This whale is currently ")
+    /// "In its Q3 2025 13F, this investor was reducing … ". Dated by the filing, in the past
+    /// tense: it used to say "is currently" about filers whose last 13F is over a year old.
+    /// "this investor" because the roster mixes people and firms.
+    func formattedSummary(filingQuarter: String?) -> AttributedString {
+        let quarter = (filingQuarter ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let filing = quarter.isEmpty ? "latest 13F" : "\(quarter) 13F"
+        var result = AttributedString("In its \(filing), this investor was ")
 
-        var actionPart = AttributedString(action)
+        var actionPart = AttributedString(Self.midSentence(action))
         actionPart.foregroundColor = Self.color(forAction: action)
         result.append(actionPart)
 
         result.append(AttributedString(" \(primaryFocus) and "))
 
-        var secondaryPart = AttributedString(secondaryAction)
+        var secondaryPart = AttributedString(Self.midSentence(secondaryAction))
         secondaryPart.foregroundColor = AppColors.textPrimary
         result.append(secondaryPart)
 
         result.append(AttributedString(" \(secondaryFocus)"))
 
         return result
+    }
+
+    /// The server capitalises its verbs ("Reducing"); both sit inside a sentence here.
+    private static func midSentence(_ verb: String) -> String {
+        verb.prefix(1).lowercased() + verb.dropFirst()
     }
 }
 

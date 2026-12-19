@@ -19,6 +19,7 @@ struct ETFDetailView: View {
 
     @StateObject private var viewModel: ETFDetailViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.appState) private var appState
     @State private var showSearch = false
     @State private var showShareSheet = false
     @State private var showAIChat = false
@@ -177,6 +178,10 @@ struct ETFDetailView: View {
         .navigationBarHidden(true)
         .sheet(isPresented: $showPriceAlerts) {
             PriceAlertsSheet(ticker: etfSymbol, assetType: "etf")
+                // A sheet draws ABOVE the root's error toast, so a refused add, toggle or delete
+                // was never seen (`ErrorPresentationHost`).
+                .errorPresentationHost()
+                .environment(\.appState, appState)
         }
         // The player is the square beside "Ask Cay AI" (`ChatBarAudioControl`) while this asset
         // screen is open; forceCompact stands the root's floating player down so it never lands on

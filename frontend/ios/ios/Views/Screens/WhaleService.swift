@@ -29,8 +29,25 @@ class WhaleService: ObservableObject {
     /// and carries a payload used to SYNTHESISE a whale row. Different job — don't merge.
     static let followsDidChangeNotification = Notification.Name("WhaleService.followsDidChange")
 
-    // Published set of followed whale IDs
+    /// What the screens show: the server's follows with every tap still on its way applied.
     @Published private(set) var followedWhaleIds: Set<String> = []
+
+    /// What the SERVER last said. Written by a confirmed follow, the roster sync, the profile
+    /// reconcile and the disk seed, never by a tap; this set, not the one above, is saved.
+    ///
+    /// A failed tap reverts to it. It used to revert to the pre-tap value of the OPTIMISTIC
+    /// set, so Follow then Unfollow tapped quickly while offline ended on "Following", saved to
+    /// disk, for an investor the server had never heard about.
+    private(set) var confirmedFollowIds: Set<String> = []
+
+    /// The newest tap still waiting for its answer, per whale. An older answer for the same
+    /// whale, or a list read before the tap landed, must not move the button back.
+    private var pendingTaps: [String: Int] = [:]
+    private var tapCounter = 0
+
+    /// Goes up on each follow change the server confirms. A caller that started a request
+    /// before the change compares the two values and drops what that request says about follows.
+    private(set) var confirmedChangeCount = 0
 
     private let apiClient: APIClient
 
@@ -79,19 +96,48 @@ class WhaleService: ObservableObject {
     /// is driven off that set, so guarding only the save would not be enough (F19-5).
     func reconcileLocalFollow(_ whaleId: String, isFollowing: Bool, asOf epoch: Int) {
         guard epoch == identityEpoch else { return }
-        guard followedWhaleIds.contains(whaleId) != isFollowing else { return }
+        // A tap still on its way decides for itself when it lands.
+        guard pendingTaps[whaleId] == nil else { return }
+        let known = confirmedFollowIds.contains(whaleId) == isFollowing
+        guard !known || followedWhaleIds.contains(whaleId) != isFollowing else { return }
+        recordConfirmed(whaleId, isFollowing: isFollowing)
+        showConfirmed(whaleId)
+        saveFollowedWhales()
+    }
+
+    private func recordConfirmed(_ whaleId: String, isFollowing: Bool) {
         if isFollowing {
+            confirmedFollowIds.insert(whaleId)
+        } else {
+            confirmedFollowIds.remove(whaleId)
+        }
+    }
+
+    /// Put the shown state of one whale back on what the server last said.
+    private func showConfirmed(_ whaleId: String) {
+        if confirmedFollowIds.contains(whaleId) {
             followedWhaleIds.insert(whaleId)
         } else {
             followedWhaleIds.remove(whaleId)
         }
-        saveFollowedWhales()
+    }
+
+    /// Called when a tap's answer is in. The newest tap for the whale settles the button; an
+    /// older one leaves it alone, because a newer answer is still coming.
+    private func settleTap(_ tap: Int, for whaleId: String) {
+        guard pendingTaps[whaleId] == tap else { return }
+        pendingTaps[whaleId] = nil
+        showConfirmed(whaleId)
     }
 
     /// Optimistic toggle: update UI immediately, sync to backend, reconcile the
     /// local set to the authoritative server response, and revert on failure.
+    ///
+    /// `onPlanRefusal` runs when the server answers that the plan has no tracking slot left
+    /// (Pro at its limit: only the server knows). The screen the tap came from shows its plan
+    /// sheet and returns true; false, or no closure, falls back to the toast.
     @discardableResult
-    func toggleFollow(_ whaleId: String) -> Bool {
+    func toggleFollow(_ whaleId: String, onPlanRefusal: (@MainActor () -> Bool)? = nil) -> Bool {
         // Following is account-scoped (`whale_follows.user_id` is FK-bound to `public.users`),
         // so a signed-out tap can only ever be refused. Ask for sign-in BEFORE creating any
         // optimistic state: this is the reported bug's exact shape — the button used to fill
@@ -120,6 +166,9 @@ class WhaleService: ObservableObject {
         // the requests are strictly ordered and the last server response wins.
         let previousTask = followTasks[whaleId]
         let epoch = identityEpoch
+        tapCounter &+= 1
+        let tap = tapCounter
+        pendingTaps[whaleId] = tap
         followTasks[whaleId] = Task { [weak self] in
             await previousTask?.value
             guard let self else { return }
@@ -140,11 +189,9 @@ class WhaleService: ObservableObject {
                 // Re-check AFTER the await: the sign-out may have landed while the
                 // request was in flight.
                 guard self.identityEpoch == epoch else { return }
-                if response.isFollowing {
-                    self.followedWhaleIds.insert(whaleId)
-                } else {
-                    self.followedWhaleIds.remove(whaleId)
-                }
+                self.confirmedChangeCount &+= 1
+                self.recordConfirmed(whaleId, isFollowing: response.isFollowing)
+                self.settleTap(tap, for: whaleId)
                 self.saveFollowedWhales()
 
                 // The write has landed and the backend has dropped its activity cache, so
@@ -163,12 +210,18 @@ class WhaleService: ObservableObject {
                 // Same guard on the revert: it persists too, so an ex-user's revert
                 // would re-create the key just as the success branch would.
                 guard self.identityEpoch == epoch else { return }
-                if wasFollowing {
-                    self.followedWhaleIds.insert(whaleId)
-                } else {
-                    self.followedWhaleIds.remove(whaleId)
-                }
+                let isNewestTap = self.pendingTaps[whaleId] == tap
+                self.settleTap(tap, for: whaleId)
                 self.saveFollowedWhales()
+                // A newer tap already replaced this one: the button shows that tap, so a plan
+                // sheet or a toast about the withdrawn one would be about nothing on screen.
+                guard isNewestTap else {
+                    print("[WhaleService] ⏭️ A superseded follow tap failed: \(error)")
+                    return
+                }
+                if case .planUpgradeRequired = AppError.from(error), onPlanRefusal?() == true {
+                    return
+                }
                 AppActions.shared.reportMutationFailure(
                     error,
                     action: newFollowing ? "follow this investor" : "unfollow this investor",
@@ -214,7 +267,17 @@ class WhaleService: ObservableObject {
             return
         }
         let apiFollowed = Set(whales.filter { $0.isFollowing }.map { $0.id })
-        followedWhaleIds = apiFollowed
+        confirmedFollowIds = apiFollowed
+        // Taps still on their way keep what they show: this list was read before they landed.
+        var shown = apiFollowed
+        for whaleId in pendingTaps.keys {
+            if followedWhaleIds.contains(whaleId) {
+                shown.insert(whaleId)
+            } else {
+                shown.remove(whaleId)
+            }
+        }
+        followedWhaleIds = shown
         saveFollowedWhales()
         print("[WhaleService] 🔄 Synced \(apiFollowed.count) followed whales from API")
     }
@@ -228,6 +291,7 @@ class WhaleService: ObservableObject {
         } else {
             followedWhaleIds = []
         }
+        confirmedFollowIds = followedWhaleIds
     }
 
     private func saveFollowedWhales() {
@@ -235,7 +299,7 @@ class WhaleService: ObservableObject {
         // Screenshot mode follows invented funds: never write them over the account's own.
         if StoreScreenshotMode.isOn { return }
         #endif
-        if let data = try? JSONEncoder().encode(followedWhaleIds) {
+        if let data = try? JSONEncoder().encode(confirmedFollowIds) {
             UserDefaults.standard.set(data, forKey: "followedWhaleIds")
         }
     }
@@ -253,6 +317,8 @@ class WhaleService: ObservableObject {
         identityEpoch &+= 1
         for task in followTasks.values { task.cancel() }
         followTasks.removeAll()
+        pendingTaps.removeAll()
+        confirmedFollowIds = []
         followedWhaleIds = []
         UserDefaults.standard.removeObject(forKey: "followedWhaleIds")
     }

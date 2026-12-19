@@ -84,10 +84,14 @@ struct LearnContentView: View {
         .fullScreenCover(item: $selectedMoneyMoveArticle) { article in
             MoneyMoveArticleDetailView(article: article)
                 .environmentObject(audioManager)
+                .environment(appState)
+                .environment(\.appState, appState)
         }
         .fullScreenCover(item: $selectedLibraryBook) { book in
             BookDetailView(book: book)
                 .environmentObject(audioManager)
+                .environment(appState)
+                .environment(\.appState, appState)
         }
         .fullScreenCover(isPresented: $showProfile) {
             ProfileView()
@@ -118,6 +122,8 @@ struct LearnContentView: View {
             await JourneyProgressStore.shared.hydrate()
             await MoneyMovesProgressStore.shared.hydrate()
             await bookmarks.hydrate()
+            // Last: it only corrects the journey card's lesson list, and it is the largest fetch.
+            await viewModel.prefetchJourney()
         }
         // Wiser was the ONLY one of the five tab roots without this. `.task(id: isActiveTab)`
         // above covers a hydrate that merely raced session restore, but it cannot fire for
@@ -135,6 +141,7 @@ struct LearnContentView: View {
             await JourneyProgressStore.shared.hydrate()
             await MoneyMovesProgressStore.shared.hydrate()
             await bookmarks.hydrate()
+            await viewModel.prefetchJourney()
         }
         // "Ask the Agent" book chat keeps its own VM + cover so a book-grounded session
         // never overwrites the general conversation `ContentView` owns.
@@ -316,9 +323,11 @@ struct LearnContentView: View {
     }
 
     private func handleMoneyMoveTap(_ moneyMove: MoneyMove) {
-        // Prefer authored content (backend → bundled, via MoneyMovesContentStore); fall back to
-        // generated placeholder for cards not yet authored. Mirrors MoneyMovesDetailView.
-        selectedMoneyMoveArticle = MoneyMovesContentStore.shared.article(forTitle: moneyMove.title)
+        // Slug first (a title can change or collide), then title, then the generated placeholder
+        // for cards not yet authored. Mirrors MoneyMovesDetailView.
+        let store = MoneyMovesContentStore.shared
+        selectedMoneyMoveArticle = store.article(forSlug: moneyMove.slug)
+            ?? store.article(forTitle: moneyMove.title)
             ?? createArticleFromMove(moneyMove)
     }
 

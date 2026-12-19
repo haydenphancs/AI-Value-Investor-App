@@ -89,6 +89,21 @@ nonisolated private func _stringifyDouble(_ d: Double) -> String? {
     return String(d)
 }
 
+/// The largest count, minute or second value a served article may carry. Far above any real one,
+/// and low enough that a caller's `minutes * 60` or `-days` cannot overflow, which also traps.
+nonisolated private let _maxFlexibleInt = 1_000_000_000
+
+/// Round a Double to an Int WITHOUT trapping (see `_stringifyDouble`); nil when it is out of range.
+nonisolated private func _boundedInt(_ d: Double) -> Int? {
+    guard d.isFinite, d.magnitude <= Double(_maxFlexibleInt) else { return nil }
+    return Int(d.rounded())
+}
+
+/// The same limit for a value that already decoded as an Int.
+nonisolated private func _boundedInt(_ i: Int) -> Int? {
+    (-_maxFlexibleInt ... _maxFlexibleInt).contains(i) ? i : nil
+}
+
 nonisolated private extension KeyedDecodingContainer {
     /// Decode an array, dropping any element that fails to decode. Missing/non-array key => [].
     func lenientArray<T: Decodable>(_ type: T.Type, forKey key: Key) -> [T] {
@@ -99,12 +114,13 @@ nonisolated private extension KeyedDecodingContainer {
     /// Decode an Int that tolerates a value authored as a JSON float (`5.0`/`5.5`) or numeric string
     /// (`"5"`). A wrong TYPE must degrade to nil (or a caller default), NOT throw and drop the whole
     /// article — the backend serves `content` verbatim, so a Studio/programmatic row can carry these.
+    /// An absurd magnitude degrades the same way (`_boundedInt`): a trap here crashed every open.
     func flexibleInt(forKey key: Key) -> Int? {
-        if let i = (try? decodeIfPresent(Int.self, forKey: key)) ?? nil { return i }
-        if let d = (try? decodeIfPresent(Double.self, forKey: key)) ?? nil, d.isFinite { return Int(d.rounded()) }
+        if let i = (try? decodeIfPresent(Int.self, forKey: key)) ?? nil { return _boundedInt(i) }
+        if let d = (try? decodeIfPresent(Double.self, forKey: key)) ?? nil { return _boundedInt(d) }
         if let s = (try? decodeIfPresent(String.self, forKey: key)) ?? nil {
-            if let i = Int(s) { return i }
-            if let d = Double(s), d.isFinite { return Int(d.rounded()) }
+            if let i = Int(s) { return _boundedInt(i) }
+            if let d = Double(s) { return _boundedInt(d) }
         }
         return nil
     }

@@ -30,6 +30,7 @@ _SWIFT = _REPO / "frontend/ios/ios/Models/BookAudioContent.swift"
 def _clean_cache(monkeypatch):
     urls.reset_cache_for_tests()
     monkeypatch.setattr(svc, "_consecutive_failures", 0)
+    monkeypatch.setattr(svc, "_last_failure_counted_at", 0.0)
     yield
     urls.reset_cache_for_tests()
 
@@ -118,6 +119,26 @@ async def test_a_total_signing_failure_is_not_a_plain_unlocked_empty_envelope(mo
     out = await svc.get_books_audio(unlocked=True, tier_required=None)
     plain_empty = BooksAudioResponse(books=[], audio_locked=False, tier_required=None)
     assert out.model_dump_json() != plain_empty.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_one_slow_signing_is_one_failure_however_many_were_waiting(monkeypatch, caplog):
+    """Three people opening Books during one missed signing paged the owner as a repeat."""
+    import asyncio
+    mints = []
+
+    def _down(bucket, paths):
+        mints.append(1)
+        time.sleep(0.2)
+        raise RuntimeError("storage is down")
+
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(urls, "_sign_batch_sync", _down)
+    await asyncio.gather(*(svc.get_books_audio(unlocked=True, tier_required=None) for _ in range(3)))
+    assert len(mints) == 1 and _levels(caplog) == [logging.WARNING] * 3
+    # The next request is a second failure, and that one alerts.
+    await svc.get_books_audio(unlocked=True, tier_required=None)
+    assert _levels(caplog)[-1] == logging.ERROR
 
 
 def _levels(caplog) -> list[int]:

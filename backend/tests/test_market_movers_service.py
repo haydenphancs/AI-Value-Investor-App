@@ -20,14 +20,18 @@ from typing import Any, Dict, List
 import pytest
 
 import app.services.market_movers_service as mm
+from app.services import split_day_closes
+from app.services.price_service import PriceService
 from app.services.market_movers_service import MarketMoversService, _cache
 
 
 @pytest.fixture(autouse=True)
 def _clear():
     _cache.clear()
+    split_day_closes._reset_for_tests()
     yield
     _cache.clear()
+    split_day_closes._reset_for_tests()
 
 
 def _screener(symbol: str, price: float, *, sector="Technology", industry="Semiconductors",
@@ -44,6 +48,12 @@ def _wire(monkeypatch, rows: List[Dict[str, Any]], closes: Dict[str, Dict[str, A
             return {r["symbol"]: r for r in rows}
     monkeypatch.setattr(mm, "price_source", lambda owner=None: _PS())
     monkeypatch.setattr(MarketMoversService, "_select_all_closes", staticmethod(lambda: closes))
+
+    async def _confirms(self, sym):
+        # The split check (`split_day_closes`) on a large fixture move: FMP says it is real.
+        price = next(r["price"] for r in rows if r["symbol"] == sym)
+        return {"price": price, "previousClose": closes[sym]["close"]}, False
+    monkeypatch.setattr(PriceService, "_profile_quote", _confirms)
 
 
 # ── the key rename ─────────────────────────────────────────────────────────────────

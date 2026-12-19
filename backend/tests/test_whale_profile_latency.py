@@ -25,7 +25,6 @@ import pytest
 
 from app.services import whale_service as wsvc
 from app.services.whale_service import (
-    WHALE_PROFILE_SCHEMA_FLOOR,
     WhaleService,
     _bulk_write_trades,
     warm_whale_profile,
@@ -211,20 +210,7 @@ def test_a_real_trade_write_error_is_not_swallowed():
     assert sb.count("whale_trades", "insert") == 0, "must not blind-retry a real failure"
 
 
-# ── Schema floor replaces the blanket startup wipe ───────────────────────────
-
-
-def test_the_floor_is_not_in_the_future():
-    """A future-dated floor makes even freshly-written rows fail freshness and turns the
-    cache permanently cold — the documented CACHE_SCHEMA_FLOOR failure mode."""
-    assert WHALE_PROFILE_SCHEMA_FLOOR <= datetime.now(timezone.utc), (
-        "WHALE_PROFILE_SCHEMA_FLOOR is in the future; every row will read as stale"
-    )
-
-
-def test_the_floor_is_timezone_aware():
-    """It is compared against an aware `cached_at`; a naive one raises TypeError."""
-    assert WHALE_PROFILE_SCHEMA_FLOOR.tzinfo is not None
+# ── The shape version replaces the blanket startup wipe ───────────────────────────
 
 
 def test_startup_no_longer_wipes_the_whole_profile_cache():
@@ -239,7 +225,7 @@ def test_startup_no_longer_wipes_the_whole_profile_cache():
     src = re.sub(r"(?m)\s+#.*$", "", src)
     assert "whale_profile_cache" not in src, (
         "main.py still touches whale_profile_cache at startup; invalidation belongs to "
-        "WHALE_PROFILE_SCHEMA_FLOOR"
+        "WHALE_PROFILE_SHAPE"
     )
 
 
@@ -304,7 +290,7 @@ def test_a_failed_snapshot_read_on_a_hydrated_whale_is_not_cached(monkeypatch):
     monkeypatch.setattr(wsvc, "get_supabase", lambda: sb)
 
     async def _no_snapshot(self, whale_id, whale):
-        return None            # FMP 429 / Supabase blip
+        return None, False     # FMP 429 / Supabase blip
 
     monkeypatch.setattr(WhaleService, "_get_or_process_latest", _no_snapshot)
     profile = asyncio.run(svc._build_whale_profile("w1", None))
@@ -330,7 +316,7 @@ def test_a_never_hydrated_whale_is_NOT_degraded(monkeypatch):
     monkeypatch.setattr(wsvc, "get_supabase", lambda: sb)
 
     async def _no_snapshot(self, whale_id, whale):
-        return None
+        return None, False     # the real return shape: a bare None is a build that RAISED
 
     monkeypatch.setattr(WhaleService, "_get_or_process_latest", _no_snapshot)
     asyncio.run(svc._build_whale_profile("w2", None))
@@ -468,7 +454,7 @@ def test_todays_run_is_tracked_durably_not_inferred_from_the_boot_clock():
     assert re.search(r"claimed_scheduled_job\(\s*JOB_WHALE_HYDRATION_FULL\b", src_nc), (
         "the full sweep no longer runs under the durable claim"
     )
-    assert "run.success = True" in src_nc, (
+    assert "run.success = outage is None" in src_nc, (
         "success is never recorded, so run_day never advances and the sweep would "
         "re-run on every hourly wake"
     )

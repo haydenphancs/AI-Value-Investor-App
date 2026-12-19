@@ -14,6 +14,7 @@ Two failures this file exists to prevent are already on the record in this repo:
 """
 
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -36,6 +37,7 @@ from app.services.notification_senders.earnings_sender import (
     surprise_pct,
     upcoming_copy,
 )
+from app.services.notification_senders import smart_money_sender as sm
 from app.services.notification_senders.smart_money_sender import (
     MIN_INSIDER_AMOUNT,
     _max_created_at,
@@ -116,11 +118,11 @@ def test_unknown_timing_tokens_degrade_to_no_phrase(raw, expect_phrase):
     """`timing_sentence` returns None for unspecified so the clause is DROPPED rather
     than defaulted to 'after market close' — a guess here is misinformation."""
     picked = select_upcoming([_cal(time=raw)], TODAY)
-    _, body = upcoming_copy("AAPL", picked[0][2])
+    _, body = upcoming_copy("AAPL", "2026-11-25", picked[0][2])
     if expect_phrase:
         assert expect_phrase in body
     else:
-        assert body == "AAPL is scheduled to report tomorrow."
+        assert body == "AAPL is scheduled to report Wed, Nov 25."
 
 
 # ── surprise math ────────────────────────────────────────────────────────────
@@ -647,7 +649,7 @@ def test_result_copy_states_direction_and_magnitude_without_a_verdict():
 
 
 def test_upcoming_copy_is_informational_only():
-    _, body = upcoming_copy("AAPL", "after_close")
+    _, body = upcoming_copy("AAPL", "2026-11-25", "after_close")
     for directive in ("buy", "sell", "consider", "position", "don't miss"):
         assert directive not in body.lower()
 
@@ -759,6 +761,113 @@ def test_the_insider_name_reaches_the_copy_in_natural_order():
 def test_a_blank_insider_name_degrades_to_a_readable_label():
     best = notable_insider_trade([_tx(name="", shares=10_000, price=200.0)], cutoff=CUTOFF)
     assert best is not None and best[1] == "Insider"
+
+
+def _day(n):
+    return (TODAY - timedelta(days=n)).isoformat()
+
+
+def test_a_bigger_filing_already_told_never_hides_a_later_day():
+    """2026-12-19: a $50M sale told on Monday was the 3-day window's only answer, so a $2M
+    purchase filed on Tuesday was announced days late, or never."""
+    rows = [
+        _tx(filed=TODAY - timedelta(days=1), name="Big Seller", kind="S-Sale", shares=500_000, price=100.0),
+        _tx(filed=TODAY - timedelta(days=0), name="Cfo Pat", shares=20_000, price=100.0),
+        _tx(filed=TODAY - timedelta(days=0), name="Small Fry", shares=2_000, price=100.0),
+    ]
+    got = sm.notable_insider_trades_by_day(rows, cutoff=_day(3))
+    assert [(g[0], g[2], g[3]) for g in got] == [
+        (_day(0), "bought", 2_000_000.0), (_day(1), "sold", 50_000_000.0),
+    ]
+    assert sm.notable_insider_trades_by_day([], cutoff=_day(3)) == []
+    assert sm.notable_insider_trades_by_day(None, cutoff=_day(3)) == []
+
+
+def test_a_same_day_amendment_is_not_summed_with_its_original():
+    original = _tx(shares=6_000, price=10.0)
+    amended = {**original, "formType": "4/A"}
+    assert sm.notable_insider_trade([original, amended], cutoff=CUTOFF) is None      # $60K
+    big = _tx(shares=20_000, price=10.0)
+    assert sm.notable_insider_trade([{**big, "formType": "4/A"}, big], cutoff=CUTOFF)[3] == 200_000.0
+
+
+def test_a_warrant_only_amendment_never_replaces_the_stock_line():
+    stock = {**_tx(shares=20_000, price=10.0), "securityName": "Common Stock"}
+    warrant = {**stock, "formType": "4/A", "securityName": "Warrants to purchase common stock"}
+    assert sm.notable_insider_trade([stock, warrant], cutoff=CUTOFF)[3] == 200_000.0
+
+
+@pytest.mark.parametrize("raw,shown", [
+    ("Walton Family Holdings Trust", "Walton Family Holdings Trust"),
+    ("BERKSHIRE HATHAWAY INC", "Berkshire Hathaway Inc"),
+    ("Jane Doe", "Doe Jane"),                       # a person's LAST FIRST is still reordered
+    ("", "An insider"), (None, "An insider"), (12345, "An insider"),
+])
+def test_an_entity_keeps_its_word_order_and_a_blank_name_reads_as_someone(raw, shown):
+    filed, name, action, dollars = sm.notable_insider_trade([_tx(name=raw)], cutoff=CUTOFF)
+    assert sm.insider_copy("WMT", name, action, dollars)[1] == f"{shown} bought $200K of WMT."
+
+
+class _WatcherDispatcher:
+    def __init__(self, already=(), nobody_holds=()):
+        self.already, self.keys, self.calls = set(already), [], []
+        self.nobody_holds = set(nobody_holds)
+
+    def portfolio_holders_of(self, ticker):
+        return [] if ticker in self.nobody_holds else [f"holder-{ticker}"]
+
+    async def notify_users(self, users, *, dedup_key, **kw):
+        assert users, "called with nobody to tell"
+        if dedup_key in self.already:
+            return 0
+        self.keys.append(dedup_key)
+        self.calls.append({"users": list(users), **kw})
+        return 1
+
+
+async def _insider_run(monkeypatch, by_ticker, dispatcher):
+    class _Rpc:
+        def execute(self):
+            return SimpleNamespace(data=[{"ticker": t} for t in by_ticker])
+
+    class _Fmp:
+        async def get_insider_trading(self, symbol, limit):
+            return by_ticker[symbol]
+    monkeypatch.setattr(sm, "get_supabase", lambda: SimpleNamespace(rpc=lambda *a: _Rpc()))
+    monkeypatch.setattr(sm, "equity_tickers", list)
+    monkeypatch.setattr(sm, "get_fmp_client", lambda: _Fmp())
+    monkeypatch.setattr(sm, "get_push_dispatch_service", lambda: dispatcher)
+    return await sm._run_insider_phase(datetime(2026, 8, 7, 22, 0, tzinfo=timezone.utc))
+
+
+@pytest.mark.asyncio
+async def test_the_insider_budget_is_spent_on_unsent_events_newest_day_first(monkeypatch, caplog):
+    monkeypatch.setattr(sm, "MAX_EVENTS_PER_PHASE", 2)
+    old = {f"OLD{i}": [_tx(filed=TODAY - timedelta(days=1), shares=900_000 + i, price=100.0)] for i in range(3)}
+    new = {"NEW": [_tx(filed=TODAY - timedelta(days=0), shares=2_000, price=100.0)]}
+    d = _WatcherDispatcher()
+    with caplog.at_level("WARNING", logger=sm.logger.name):
+        assert await _insider_run(monkeypatch, {**old, **new}, d) == 2
+    assert [k.split(":")[1] for k in d.keys] == ["NEW", "OLD2"]
+    assert any("budget" in r.getMessage() and "2 candidate" in r.getMessage() for r in caplog.records)
+    # The next run: what went out spends nothing, so the cut ones get through.
+    again = _WatcherDispatcher(already=d.keys)
+    assert await _insider_run(monkeypatch, {**old, **new}, again) == 2
+    assert [k.split(":")[1] for k in again.keys] == ["OLD1", "OLD0"]
+
+
+@pytest.mark.asyncio
+async def test_two_filing_days_in_one_run_never_replace_each_others_banner(monkeypatch):
+    """Form 4s land after the 18:00 run, so two days for one ticker is a normal run. Newest
+    goes first: on one collapse id the older filing would take its place on the lock screen."""
+    rows = [_tx(filed=TODAY - timedelta(days=1), shares=10_000, price=100.0),
+            _tx(filed=TODAY, shares=50_000, price=100.0)]
+    d = _WatcherDispatcher(nobody_holds={"MSFT"})
+    assert await _insider_run(monkeypatch, {"AAPL": rows, "MSFT": rows}, d) == 2
+    ids = [c["collapse_id"] for c in d.calls]
+    assert ids == [f"insider_trade:AAPL:{day}" for day in (TODAY, TODAY - timedelta(days=1))]
+    assert all(c["users"] == ["holder-AAPL"] and c["kind"] == "insider_trade"
+               and c["route"]["ticker"] == "AAPL" for c in d.calls)
 
 
 def test_insider_copy_names_who_and_how_much_without_a_recommendation():
@@ -990,3 +1099,41 @@ def test_a_naive_timestamp_is_read_as_utc():
     fallback = _dt("2026-08-01T00:00:00Z")
     got = _max_created_at([{"created_at": "2026-08-07T10:00:00"}], fallback)
     assert got == datetime(2026, 8, 7, 10, 0, tzinfo=timezone.utc)
+
+
+# ── "reports soon": a date, and only for a company that has not reported (2026-12-19) ──
+
+@pytest.mark.parametrize("when, timing, body", [
+    ("2026-11-25", "after_close", "AAPL is scheduled to report Wed, Nov 25, after market close."),
+    ("2027-01-01", "before_open", "AAPL is scheduled to report Fri, Jan 1, before market open."),
+    ("2028-02-29", "unspecified", "AAPL is scheduled to report Tue, Feb 29."),
+])
+def test_the_upcoming_body_stays_true_when_it_is_read_on_the_report_day(when, timing, body):
+    """Quiet hours hold a 16:00 ET send until the next morning in Europe: the report day."""
+    assert upcoming_copy("AAPL", when, timing)[1] == body
+
+
+@pytest.mark.parametrize("day", [TODAY, YESTERDAY])
+def test_a_leftover_row_is_not_announced_for_a_company_that_reported(day, caplog):
+    rows = [_cal("XYZ", est=1.0), _cal("XYZ", when=day, est=1.0, act=1.2), _cal("MSFT")]
+    with caplog.at_level("INFO"):
+        assert [p[0] for p in select_upcoming(rows, TODAY)] == ["MSFT"]
+    assert any("XYZ" in r.getMessage() and "leftover" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("neighbour", [
+    _cal("XYZ", when=TODAY, est=1.0),                                          # still pending
+    {**_cal("XYZ", when=TODAY, est=0.0, act=0.0), "revenueActual": 0},         # FMP's unfilled row
+    {**_cal("XYZ", when=TODAY, est=1.0), "revenueActual": 5e9},                # revenue only
+    _cal("XYZ", when=TODAY, est=1.0, act=float("nan")),
+    _cal("XYZ", when=TODAY - timedelta(days=3), est=1.0, act=1.2),             # an older report
+])
+def test_a_row_that_is_no_report_does_not_silence_tomorrow(neighbour):
+    assert [p[0] for p in select_upcoming([_cal("XYZ"), neighbour], TODAY)] == ["XYZ"]
+
+
+@pytest.mark.parametrize("odd", [1630, 16.5, True, [], {}, None, b"amc"])
+def test_a_non_string_time_is_no_timing_and_never_a_crash(odd):
+    """One such row anywhere in the market failed the whole pass on every wake."""
+    assert select_upcoming([_cal("AAPL", time=odd)], TODAY) == [
+        ("AAPL", TOMORROW.isoformat(), "unspecified")]

@@ -11,7 +11,10 @@ import SwiftUI
 import Combine
 
 struct LessonTopicCardView: View {
-    let storyContent: LessonStoryContent
+    /// The cards this lesson OPENED with, held for the whole presentation. The host rebuilds its
+    /// story whenever it re-renders, and server cards landing mid-lesson swapped the text under the
+    /// reader; a shorter lesson left `currentIndex` past the end and crashed.
+    @State private var storyContent: LessonStoryContent
     var onDismiss: (() -> Void)?
     var onCTATapped: ((LessonCTADestination) -> Void)?
     /// Fired once when the learner reaches the lesson's completion card.
@@ -42,6 +45,22 @@ struct LessonTopicCardView: View {
     /// `invalidate()` (its callback is queued), so the callback checks it is still the current
     /// one before touching `advancePending` or advancing.
     @State private var autoAdvanceToken = 0
+    /// Names this presentation to `AudioManager`, which owns the Lock Screen and headphone controls.
+    @State private var presentationId = UUID()
+
+    init(
+        storyContent: LessonStoryContent,
+        onDismiss: (() -> Void)? = nil,
+        onCTATapped: ((LessonCTADestination) -> Void)? = nil,
+        onLessonCompleted: (() -> Void)? = nil,
+        onAskAI: (() -> Void)? = nil
+    ) {
+        _storyContent = State(initialValue: storyContent)
+        self.onDismiss = onDismiss
+        self.onCTATapped = onCTATapped
+        self.onLessonCompleted = onLessonCompleted
+        self.onAskAI = onAskAI
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -114,11 +133,20 @@ struct LessonTopicCardView: View {
             )
         }
         .onAppear {
+            reportToSystemControls()
             startReadingCurrentCard()
         }
         .onDisappear {
             voiceManager.stop()
             stopAutoAdvanceTimer()
+            AudioManager.shared.lessonNarrationEnded(id: presentationId)
+        }
+        .onChange(of: voiceManager.isPlaying) { _, _ in
+            reportToSystemControls()
+        }
+        // Lock Screen, Control Center and headphone presses, which are the lesson's while it is open.
+        .onReceive(AudioManager.shared.lessonTransport) { command in
+            handleRemoteTransport(command)
         }
         .onChange(of: currentIndex) { _, _ in
             startReadingCurrentCard()
@@ -145,7 +173,8 @@ struct LessonTopicCardView: View {
     // MARK: - Computed Properties
 
     private var currentCard: LessonTopicCard {
-        storyContent.cards[currentIndex]
+        // Never empty by construction (`LessonStoryContent.init`), so the last index is valid.
+        storyContent.cards[min(currentIndex, storyContent.totalCards - 1)]
     }
 
     private var isCompletionCard: Bool {
@@ -251,10 +280,15 @@ struct LessonTopicCardView: View {
                                          advancePending: advancePending)
     }
 
+    private static let orbSize: CGFloat = 100
+
     private var bottomControlsView: some View {
         VStack(spacing: AppSpacing.xl) {
             // AI Voice Orb - animated when speaking
-            AIVoiceOrb(isAnimating: voiceManager.isPlaying, size: 100)
+            // The orb's glow is 1.6x its size and took 160pt of layout: 60pt the card above needs
+            // on a small phone. Pinned to the orb itself; the glow still draws outside this frame.
+            AIVoiceOrb(isAnimating: voiceManager.isPlaying, size: Self.orbSize)
+                .frame(width: Self.orbSize, height: Self.orbSize)
 
             // Play/Pause button
             Button(action: {
@@ -345,7 +379,7 @@ struct LessonTopicCardView: View {
         let textToRead = currentAudioText
         guard !textToRead.isEmpty else {
             cardProgress = 1.0
-            scheduleAutoAdvance(delay: 2.0)
+            armAutoAdvanceIfWanted(delay: LessonNarrationPolicy.advanceDelayForSilentCard)
             return
         }
 
@@ -360,7 +394,7 @@ struct LessonTopicCardView: View {
                 muted: narrationMuted, currentIndex: currentIndex, narratedIndex: narratedIndex
             ) else { return }
             // Voice finished, wait a moment then auto-advance
-            scheduleAutoAdvance(delay: 1.5)
+            armAutoAdvanceIfWanted(delay: LessonNarrationPolicy.advanceDelayAfterClip)
         }
 
         // Prefer pre-recorded AI narration (Achird) when this card has a bundled clip;
@@ -378,6 +412,15 @@ struct LessonTopicCardView: View {
         guard !didMarkCompleted else { return }
         didMarkCompleted = true
         onLessonCompleted?()
+    }
+
+    /// Settings → Playback → "Autoplay Next", read as each card finishes so a change applies to the
+    /// lesson already open. A key nobody set means on.
+    private func armAutoAdvanceIfWanted(delay: TimeInterval) {
+        let autoplayNext = UserDefaults.standard.object(forKey: "autoplay_next") as? Bool ?? true
+        guard LessonNarrationPolicy.shouldArmAutoAdvance(autoplayNext: autoplayNext,
+                                                         muted: narrationMuted) else { return }
+        scheduleAutoAdvance(delay: delay)
     }
 
     private func scheduleAutoAdvance(delay: TimeInterval) {
@@ -456,6 +499,27 @@ struct LessonTopicCardView: View {
         }
 
         dragOffset = 0
+    }
+
+    // MARK: - System controls
+
+    private func reportToSystemControls() {
+        AudioManager.shared.lessonNarrationChanged(
+            id: presentationId, title: storyContent.lessonLabel, isPlaying: voiceManager.isPlaying)
+    }
+
+    /// Play and Pause say which state is wanted, so a press that asks for the current one does
+    /// nothing; only the headphone button toggles. The completion card has nothing to play.
+    private func handleRemoteTransport(_ command: AudioManager.RemoteTransport) {
+        guard !isCompletionCard else { return }
+        switch command {
+        case .play where showsPause: return
+        case .pause where !showsPause:
+            // Silent already, but it may be waiting for a call to end: stay silent after it.
+            narrationMuted = true
+            voiceManager.pause()
+        case .play, .pause, .toggle: togglePlayPause()
+        }
     }
 
     private func togglePlayPause() {

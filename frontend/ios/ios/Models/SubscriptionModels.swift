@@ -565,7 +565,7 @@ enum PaywallContext: String, Sendable, CaseIterable {
         case .signals:
             return "You already see every signal and how many investors are moving. A plan reveals which tickers they are."
         case .whaleFollowLimit:
-            return "Free tracks one preset investor. Browsing every investor stays free either way."
+            return "Your plan sets how many investors you can track: one preset investor on Free, more on a paid plan. Browsing every investor stays free either way."
         case .whaleDetail:
             return "13F picks, Recent Trades and the AI sentiment summary on any investor."
         case .learnAudio:

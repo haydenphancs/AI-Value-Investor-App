@@ -8950,9 +8950,18 @@ async def test_a_club_filing_is_rechecked_against_the_split_cap_from_its_stored_
         assert why in caplog.text and "(split_unchecked)" in caplog.text
 
 
+def test_either_side_of_the_hand_over_holds_pershings_registry_place():
+    """2026-12-19: the registry file names the successor; the whales table keeps the old CIK until the sync
+    has run. Placing only one of the two dropped Pershing from the walk in between."""
+    order = A._registry_order()
+    assert order[PERSHING] == order[PERSHING_FILER]
+    assert order[BERKSHIRE] < order[PERSHING] < order[SCION]
+
+
+@pytest.mark.parametrize("stored", [PERSHING, PERSHING_FILER], ids=["before_the_sync", "after_the_sync"])
 @pytest.mark.asyncio
-async def test_pershing_is_read_built_keyed_and_named_as_its_successor_filer():
-    fmp, sb = registry_world([whale(PERSHING, "Pershing Square Capital", "PSH.L")])
+async def test_pershing_is_read_built_keyed_and_named_as_its_successor_filer(stored):
+    fmp, sb = registry_world([whale(stored, "Pershing Square Capital", "PSH.L")])
     got = await run("thirteen_f", fmp, sb=sb)
     (rec,) = got.records
     assert (rec.filer_cik, rec.filer_name, rec.filer_symbol) == (PERSHING_FILER, "Pershing Square", None)
@@ -8964,9 +8973,10 @@ async def test_pershing_is_read_built_keyed_and_named_as_its_successor_filer():
 
 
 @pytest.mark.parametrize("posted_under", [PERSHING, PERSHING_FILER], ids=["old_key", "successor_key"])
+@pytest.mark.parametrize("stored", [PERSHING, PERSHING_FILER], ids=["before_the_sync", "after_the_sync"])
 @pytest.mark.asyncio
-async def test_a_successor_filing_posted_under_either_key_is_never_read_again(posted_under):
-    fmp, sb = registry_world([whale(PERSHING, "Pershing Square Capital")])
+async def test_a_successor_filing_posted_under_either_key_is_never_read_again(stored, posted_under):
+    fmp, sb = registry_world([whale(stored, "Pershing Square Capital")])
     got = await run("thirteen_f", fmp, sb=sb, exclude={f"news:thirteen_f:{posted_under}:2026-Q3"})
     assert got.records == () and got.rejections == {"already_posted": 1} and fmp.calls == Counter()
 
@@ -9622,23 +9632,24 @@ _PSCM_Q1 = [("BN", "11271J107", 59_697_208), ("UBER", "90353T100", 29_958_771), 
             ("GOOG", "02079K107", 3_000_000), ("GOOGL", "02079K305", 3_000_000)]
 
 
-def _pershing_handover_world():
+def _pershing_handover_world(stored=PERSHING):
     q2 = [xrow(PERSHING_FILER, 2, s, c, n, n * 70.0) for s, c, n in _PSI_Q2]
     q1 = [xrow(PERSHING_FILER, 1, s, c, n, v) for s, c, n, v in _PSI_Q1]
     old = [xrow(PERSHING, 1, s, c, n, n * 70.0) for s, c, n in _PSCM_Q1]
     dates_q2 = [{"year": 2026, "quarter": 2, "date": "2026-06-30"}, {"year": 2026, "quarter": 1, "date": "2026-03-31"}]
     fmp, sb = registry_world(
-        [whale(PERSHING, "Pershing Square Capital")],
+        [whale(stored, "Pershing Square Capital")],
         extracts={(PERSHING_FILER, 2026, 2): q2, (PERSHING_FILER, 2026, 1): q1, (PERSHING, 2026, 1): old},
         dates={PERSHING_FILER: dates_q2, PERSHING: [{"year": 2026, "quarter": 1, "date": "2026-03-31"}]})
     fmp.profiles.update({s: prof(s, f"{s} Holdings Inc.", exchange="NYSE") for s, _c, _n in _PSI_Q2 + _PSCM_Q1})
     return fmp, sb
 
 
+@pytest.mark.parametrize("stored", [PERSHING, PERSHING_FILER], ids=["before_the_sync", "after_the_sync"])
 @pytest.mark.asyncio
-async def test_the_successors_hand_over_quarter_is_never_compared(monkeypatch, caplog):
+async def test_the_successors_hand_over_quarter_is_never_compared(monkeypatch, caplog, stored):
     caplog.set_level(logging.INFO, logger=A.__name__)
-    fmp, sb = _pershing_handover_world()
+    fmp, sb = _pershing_handover_world(stored)
     got = await run("thirteen_f", fmp, sb=sb, run_date=date(2026, 8, 18))          # 13F season: 2026-Q2
     assert got.records == () and got.rejections == {"successor_transition": 1}
     assert fmp.calls == Counter()                                                  # refused before any FMP call

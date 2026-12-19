@@ -199,6 +199,12 @@ struct AlertsTabContent: View {
             guard isActiveTab else { return }
             await loadAll()
         }
+        // The "new" dots last for one visit. The view model is shared, so nothing else ends it:
+        // leaving Tracking, then leaving the Alerts segment (which tears this view down).
+        .onChange(of: isActiveTab) { _, isActive in
+            if !isActive { notifications.endViewingSession() }
+        }
+        .onDisappear { notifications.endViewingSession() }
         // Heal a load that RACED session restore.
         //
         // Neither existing trigger covers this. `.reloadOnIdentityChange` deliberately does
@@ -254,9 +260,11 @@ struct AlertsTabContent: View {
     private func loadAll() async {
         Analytics.shared.track(.notificationInboxOpened)
         // Await the first page BEFORE marking read — that is what clears the badge, and there
-        // is nothing to mark until the page lands.
-        await notifications.loadAndWait()
-        await notifications.markAllReadOnView()
+        // is nothing to mark until the page lands. And only if it DID land: a mark-all after a
+        // failed load reads alerts the user never saw.
+        if await notifications.loadAndWait() {
+            await notifications.markAllReadOnView()
+        }
         await priceAlerts.loadIfStale()
     }
 
@@ -264,8 +272,9 @@ struct AlertsTabContent: View {
     /// un-awaited refresh dismisses the spinner before the data lands, which reads as
     /// "refreshing did nothing".
     private func refreshAll() async {
-        await notifications.loadAndWait()
-        await notifications.markAllReadOnView()
+        if await notifications.loadAndWait() {
+            await notifications.markAllReadOnView()
+        }
         await priceAlerts.load()
         await trackingViewModel.refresh()
     }
@@ -503,7 +512,7 @@ struct AlertsTabContent: View {
             .padding(.horizontal, AppSpacing.lg)
 
         case .error(let message):
-            NotificationInboxSection.errorNotice(message) { notifications.load() }
+            NotificationInboxSection.errorNotice(message) { Task { await loadAll() } }
                 .padding(.horizontal, AppSpacing.lg)
 
         case .loaded:
@@ -525,6 +534,7 @@ struct AlertsTabContent: View {
                     )
                     .padding(.horizontal, AppSpacing.lg)
                 }
+                NotificationInboxSection.emptyListPaging(viewModel: notifications)
             } else {
                 // A bare `ForEach`, spliced DIRECTLY into the LazyVStack above — no wrapper
                 // stack. This is the only unbounded section (30 rows a page, infinite scroll)
@@ -585,9 +595,9 @@ struct AlertsTabContent: View {
 
             case .loaded where priceAlerts.isEmpty:
                 InlineRetryNotice(
-                    // Names every asset class that actually has a bell — the previous
-                    // copy omitted indexes and commodities, which do.
-                    message: "No price alerts yet. Open any ticker and tap the bell to be "
+                    // Not indexes or commodities: they show a bell, but the data licence
+                    // gives the alert engine no price for them, so a rule there cannot fire.
+                    message: "No price alerts yet. Open any stock, ETF or crypto and tap the bell to be "
                         + "told when it hits your number.",
                     systemImage: "bell.badge",
                     iconColor: AppColors.textMuted

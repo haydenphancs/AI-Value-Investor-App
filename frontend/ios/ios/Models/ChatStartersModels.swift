@@ -90,8 +90,12 @@ struct ChatStartersDTO: nonisolated Decodable, Equatable {
     let tradingDate: String
     let globalStarters: [ChatStarterDTO]
     let detailStarters: DetailStarterSetDTO
+    /// The server answered with its fixed questions because today's set was not built in time.
+    /// Shown, but the day is not done: the store asks again. Absent (an older server) is false.
+    let isFallback: Bool
 
     enum CodingKeys: String, CodingKey {
+        case isFallback = "is_fallback"
         case tradingDate = "trading_date"
         case globalStarters = "global_starters"
         case detailStarters = "detail_starters"
@@ -104,10 +108,12 @@ struct ChatStartersDTO: nonisolated Decodable, Equatable {
         detailStarters =
             (try? c.decode(DetailStarterSetDTO.self, forKey: .detailStarters))
             ?? DetailStarterSetDTO()
+        isFallback = (try? c.decode(Bool.self, forKey: .isFallback)) ?? false
     }
 
     init(tradingDate: String = "", globalStarters: [ChatStarterDTO] = [],
-         detailStarters: DetailStarterSetDTO = DetailStarterSetDTO()) {
+         detailStarters: DetailStarterSetDTO = DetailStarterSetDTO(), isFallback: Bool = false) {
+        self.isFallback = isFallback
         self.tradingDate = tradingDate
         self.globalStarters = globalStarters
         self.detailStarters = detailStarters

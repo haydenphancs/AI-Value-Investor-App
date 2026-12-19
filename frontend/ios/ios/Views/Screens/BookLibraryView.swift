@@ -18,6 +18,7 @@ struct BookLibraryView: View {
     /// Chat-tab conversation — same reasoning as LearnView.bookChatViewModel.
     @StateObject private var bookChatViewModel = ChatViewModel()
     @State private var showBookChat = false
+    @Environment(\.appState) private var appState
 
     private var orderedBooks: [LibraryBook] {
         books.sorted { $0.curriculumOrder < $1.curriculumOrder }
@@ -80,7 +81,7 @@ struct BookLibraryView: View {
                             masteredCount: masteredCount,
                             totalCount: totalCount,
                             progressPercentage: progressPercentage,
-                            bookmarkedBookTitle: bookmarks.mostRecent,
+                            bookmarkedBookTitle: bookmarkedBook?.title,
                             bookmarkedCoreLabel: bookmarkedCoreLabel,
                             onOpenBookmarked: openBookmarkedBook
                         )
@@ -139,6 +140,8 @@ struct BookLibraryView: View {
         .fullScreenCover(item: $selectedBook) { book in
             BookDetailView(book: book)
                 .environmentObject(audioManager)
+                .environment(appState)
+                .environment(\.appState, appState)
         }
         .aiChatCover(isPresented: $showBookChat, viewModel: bookChatViewModel)
         // A PUSH that Learn keeps on a widget or push tap, so Learn's reset never reaches these
@@ -224,7 +227,7 @@ private struct ProgressDashboardCard: View {
     var onOpenBookmarked: (() -> Void)?
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        ZStack {
             // Background with gradient
             ZStack {
                 // Base gradient (#11998E → #38EF7D)
@@ -252,79 +255,84 @@ private struct ProgressDashboardCard: View {
             }
 
             // Content
-            HStack(alignment: .center, spacing: AppSpacing.xl) {
-                // Left: Text content
-                VStack(alignment: .leading, spacing: AppSpacing.md) {
-                    // Label
+            VStack(alignment: .leading, spacing: AppSpacing.md) {
+                // Label, with the trophy pill on its own row. The pill floated in the corner over the
+                // ring and covered the top of it, where the progress arc starts.
+                HStack(spacing: AppSpacing.sm) {
                     Text("YOUR PROGRESS")
                         .font(AppTypography.captionEmphasis)
                         .foregroundColor(AppColors.textOnAccent.opacity(0.8))
                         .tracking(1.2)
 
-                    // Main stat
-                    VStack(alignment: .leading, spacing: AppSpacing.xs) {
-                        Text("\(masteredCount) of \(totalCount)")
-                            .font(AppTypography.titleHero)
-                            .foregroundColor(AppColors.textOnAccent)
+                    Spacer(minLength: 0)
 
-                        Text("Guides Completed")
-                            .font(AppTypography.headingSmall)
-                            .foregroundColor(AppColors.textOnAccent.opacity(0.9))
-                    }
-
-                    // A bookmarked-book shortcut when one exists; otherwise the motivational
-                    // message. Same slot ⇒ the card keeps its size either way.
-                    if let bookmarkedBookTitle {
-                        VStack(alignment: .leading, spacing: AppSpacing.xxs) {
-                            HStack(spacing: AppSpacing.xs) {
-                                Image(systemName: "bookmark.fill")
-                                    .font(AppTypography.iconTiny)
-
-                                Text(bookmarkedBookTitle)
-                                    .font(AppTypography.bodySmall).fontWeight(.semibold)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
-
-                                Image(systemName: "chevron.right")
-                                    .font(AppTypography.iconTiny)
-                                    .opacity(0.8)
-                            }
-
-                            // The core the learner will resume — first unfinished core, in order.
-                            if let bookmarkedCoreLabel {
-                                Text(bookmarkedCoreLabel)
-                                    .font(AppTypography.labelSmall)
-                                    .foregroundColor(AppColors.textOnAccent.opacity(0.8))
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                            }
-                        }
-                        .foregroundColor(AppColors.textOnAccent)
-                    } else {
-                        Text(motivationalMessage)
-                            .font(AppTypography.bodySmall)
-                            .foregroundColor(AppColors.textOnAccent.opacity(0.85))
-                            .lineLimit(2)
+                    if masteredCount > 0 {
+                        ProgressBadgePill(count: masteredCount)
                     }
                 }
-                // Fill the available width so the bookmarked-book + core lines run right up to
-                // (just shy of) the progress ring, truncating with "…" only when genuinely too long.
-                .frame(maxWidth: .infinity, alignment: .leading)
 
-                // Right: Progress ring
-                ProgressRingView(progress: progressPercentage)
-                    .frame(width: 90, height: 90)
+                HStack(alignment: .center, spacing: AppSpacing.xl) {
+                    // Left: Text content
+                    VStack(alignment: .leading, spacing: AppSpacing.md) {
+                        // Main stat
+                        VStack(alignment: .leading, spacing: AppSpacing.xs) {
+                            Text("\(masteredCount) of \(totalCount)")
+                                .font(AppTypography.titleHero)
+                                .foregroundColor(AppColors.textOnAccent)
+
+                            Text("Guides Completed")
+                                .font(AppTypography.headingSmall)
+                                .foregroundColor(AppColors.textOnAccent.opacity(0.9))
+                        }
+
+                        // A bookmarked-book shortcut when one exists; otherwise the motivational
+                        // message. Same slot ⇒ the card keeps its size either way.
+                        if let bookmarkedBookTitle {
+                            VStack(alignment: .leading, spacing: AppSpacing.xxs) {
+                                HStack(spacing: AppSpacing.xs) {
+                                    Image(systemName: "bookmark.fill")
+                                        .font(AppTypography.iconTiny)
+
+                                    Text(bookmarkedBookTitle)
+                                        .font(AppTypography.bodySmall).fontWeight(.semibold)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
+
+                                    Image(systemName: "chevron.right")
+                                        .font(AppTypography.iconTiny)
+                                        .opacity(0.8)
+                                }
+
+                                // The core the learner will resume — first unfinished core, in order.
+                                if let bookmarkedCoreLabel {
+                                    Text(bookmarkedCoreLabel)
+                                        .font(AppTypography.labelSmall)
+                                        .foregroundColor(AppColors.textOnAccent.opacity(0.8))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                            }
+                            .foregroundColor(AppColors.textOnAccent)
+                        } else {
+                            Text(motivationalMessage)
+                                .font(AppTypography.bodySmall)
+                                .foregroundColor(AppColors.textOnAccent.opacity(0.85))
+                                .lineLimit(2)
+                        }
+                    }
+                    // Fill the available width so the bookmarked-book + core lines run right up to
+                    // (just shy of) the progress ring, truncating with "…" only when genuinely too long.
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    // Right: Progress ring
+                    ProgressRingView(progress: progressPercentage)
+                        .frame(width: 90, height: 90)
+                }
             }
             .padding(.horizontal, AppSpacing.xl)
             .padding(.top, AppSpacing.xl)
             // Extra room at the bottom so the bookmarked-book + resume-core lines have space.
             .padding(.bottom, AppSpacing.xxl)
-
-            // Trophy badge
-            if masteredCount > 0 {
-                ProgressBadgePill(count: masteredCount)
-                    .padding(AppSpacing.lg)
-            }
         }
         // Hug the content (with the xl vertical padding above) instead of a fixed 16:9 ratio,
         // which left a large empty band below the text. Card height now tracks its content.
@@ -382,7 +390,7 @@ private struct ProgressRingView: View {
 
             // Percentage text
             VStack(spacing: 0) {
-                Text("\(Int(progress * 100))%")
+                Text("\(Int((progress * 100).rounded()))%")
                     .font(AppTypography.title)
                     .foregroundColor(AppColors.textOnAccent)
 

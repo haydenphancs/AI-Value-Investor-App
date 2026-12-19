@@ -92,8 +92,10 @@ def test_the_third_follow_writer_carries_the_epoch_too():
     svc = _code("Views/Screens/WhaleService.swift")
     body = _block(svc, r"func reconcileLocalFollow\(_ whaleId: String, isFollowing: Bool, asOf epoch: Int\)")
     guard_idx = body.index("guard epoch == identityEpoch else { return }")
-    assert guard_idx < body.index("followedWhaleIds.insert(whaleId)"), \
-        "the epoch guard must precede the in-memory insert, not only the save"
+    # The set is written through `recordConfirmed` / `showConfirmed` since 2026-12-19.
+    for write in ("recordConfirmed(whaleId", "showConfirmed(whaleId)", "saveFollowedWhales()"):
+        assert guard_idx < body.index(write), \
+            f"the epoch guard must precede {write}, not only the save"
     vm = _code("ViewModels/WhaleProfileViewModel.swift")
     load = _block(vm, r"func loadProfile\(")
     cap = load.index("let epoch = self.whaleService.currentIdentityEpoch")

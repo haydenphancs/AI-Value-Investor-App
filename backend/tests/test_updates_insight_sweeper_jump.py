@@ -205,8 +205,8 @@ async def test_a_prior_session_quote_is_never_a_jump(monkeypatch):
     _record_decide(monkeypatch, stub)
     await stub.run_sweep(refresh_news=False)
     assert stub.decided["TER"]["jumping"] is False
-    # The jump path (card None) never fired; only the ordinary post-card path ran.
-    assert all(card is not None for _, _, card in stub.notified)
+    # Its card regenerates on the stale band; nobody is told of yesterday's move.
+    assert stub.generated and stub.notified == []
 
 
 @pytest.mark.asyncio
@@ -275,7 +275,7 @@ async def test_a_generated_card_alerts_once_not_twice(monkeypatch):
     stub = _Stub([_row("ORCL", 12.04)], ["ORCL"])
     _record_decide(monkeypatch, stub)
     await stub.run_sweep(refresh_news=False)
-    assert stub.notified == [("ORCL", TIER_EXTREME, {"headline": "h"})]
+    assert stub.generated and stub.notified == [("ORCL", BAND_EXTREME, None)]
 
 
 @pytest.mark.asyncio
@@ -987,3 +987,272 @@ def test_the_real_reads_mark_a_success_complete():
     assert names == {"JOBY": "Joby Aviation"} and mod._read_is_complete(names) is True
     assert state == {"JOBY": {"scope": "JOBY", "attempts_today": 1}}
     assert mod._read_is_complete(state) is True
+
+
+# ── who hears about which move (2026-12-19) ───────────────────────────────────
+
+import asyncio  # noqa: E402
+from datetime import date  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+import app.services.push_dispatch_service as pds  # noqa: E402
+from app.services.corporate_actions_service import AdjustmentEvent  # noqa: E402
+
+
+@pytest.mark.asyncio
+async def test_the_biggest_mover_alerts_before_any_card_is_written(monkeypatch):
+    """Three admitted mid-size jumpers used to spend a watcher's three alerts from inside
+    generation, and the capped -20% name was attempted last."""
+    order = []
+
+    class _Ordered(_Stub):
+        async def _notify_watchers(self, scope, decision, card, now, quote=None):
+            order.append(f"alert {scope}")
+
+        async def generate_and_store(self, **kwargs):
+            order.append(f"card {kwargs['scope']}")
+            return {"headline": "h"}
+
+    stub = _Ordered([_row("AAPL", -12.0), _row("MSFT", -13.0), _row("NVDA", -14.0),
+                     _row("ORCL", -20.0)], ["AAPL", "MSFT", "NVDA", "ORCL"])
+    _record_decide(monkeypatch, stub, lambda s: Decision(
+        action=ACTION_SKIP if s == "ORCL" else ACTION_GENERATE, reason="r", score=1.0,
+        price_band=TIER_EXTREME))
+    await stub.run_sweep(refresh_news=False)
+    assert order[:4] == ["alert ORCL", "alert NVDA", "alert MSFT", "alert AAPL"]
+    assert sorted(order[4:]) == ["card AAPL", "card MSFT", "card NVDA"]
+
+
+@pytest.mark.asyncio
+async def test_coin_alerts_never_overlap(monkeypatch):
+    """Two fan-outs at once read the same cap count and both pass it."""
+    live = {"now": 0, "peak": 0, "sent": 0}
+
+    class _Slow(_Stub):
+        async def _notify_watchers(self, scope, decision, card, now, quote=None):
+            live["now"] += 1
+            live["peak"] = max(live["peak"], live["now"])
+            await asyncio.sleep(0.01)
+            live["now"] -= 1
+            live["sent"] += 1
+
+    coins = ["BTCUSD", "ETHUSD", "SOLUSD"]
+    stub = _Slow([_row(c, -12.0) for c in coins], coins)
+    _record_decide(monkeypatch, stub)
+    await stub.run_sweep(refresh_news=False)
+    assert live["sent"] == 3 and live["peak"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_cash_like_fund_never_alerts_even_when_its_card_regenerates(monkeypatch):
+    stub = _Stub([_row("SGOV", -0.33)], ["SGOV"], sigmas={"SGOV": 0.00075})
+    _record_decide(monkeypatch, stub)
+    await stub.run_sweep(refresh_news=False)
+    assert stub.generated and stub.notified == []
+
+
+# The body: the session by name, or a coin's rolling day.
+
+@pytest.mark.parametrize("scope, cp, expected", [
+    ("AAPL", -8.2, "Down 8.2% in the Dec 15 session. Open AAPL for the latest coverage."),
+    ("BTCUSD", -11.0, "Down 11.0% over 24 hours. Open BTCUSD for the latest coverage."),
+    ("ETHUSD", 12.04, "Up 12.0% over 24 hours. Open ETHUSD for the latest coverage."),
+])
+def test_the_body_is_true_whenever_it_is_read(scope, cp, expected):
+    assert InsightSweeper._alert_body(scope, cp, date(2026, 12, 15)) == expected
+
+
+@pytest.mark.parametrize("stamp, expected", [
+    ("2026-12-15", date(2026, 12, 15)), ("2026-12-15T00:00:00Z", date(2026, 12, 15)),
+    # Saturday 2026-12-19 10:00 ET: the numbers are Friday's.
+    (None, date(2026, 12, 18)), ("junk", date(2026, 12, 18)), (7, date(2026, 12, 18)),
+])
+def test_the_session_is_the_quotes_own_stamp_else_the_current_one(stamp, expected):
+    now = datetime(2026, 12, 19, 15, 0, tzinfo=timezone.utc)
+    assert InsightSweeper._move_session({"changeSession": stamp}, now) == expected
+
+
+# A coin's one drop, read again after midnight ET.
+
+_AFTER_MIDNIGHT = datetime(2026, 12, 16, 5, 30, tzinfo=timezone.utc)      # 00:30 ET Dec 16
+_HELD = {"title": "BTCUSD -11.0%", "push_state": "sent",
+         "dedup_key": "move:BTCUSD:2026-12-15", "claimed_at": "2026-12-16T03:00:00+00:00"}
+
+
+class _Ledger:
+    """`notification_events`, with the three filters the read uses applied for real."""
+
+    def __init__(self, rows, fail=False):
+        self.rows, self.fail = rows, fail
+
+    def table(self, name):
+        assert name == "notification_events"
+        self.got = [{"id": str(i), **r} for i, r in enumerate(self.rows)]
+        return self
+
+    def select(self, *_):
+        return self
+
+    def in_(self, col, values):
+        self.got = [r for r in self.got if r[col] in values]
+        return self
+
+    def gte(self, col, value):
+        self.got = [r for r in self.got
+                    if datetime.fromisoformat(r[col]) >= datetime.fromisoformat(value)]
+        return self
+
+    def order(self, *_, **__):
+        return self
+
+    def range(self, start, end):
+        self.got = self.got[start:end + 1]
+        return self
+
+    def execute(self):
+        if self.fail:
+            raise RuntimeError("ledger down")
+        return SimpleNamespace(data=self.got)
+
+
+async def _send_coin(monkeypatch, rows, *, cp=-11.0, fail=False, scope="BTCUSD"):
+    sent = []
+
+    class _Dispatcher:
+        def portfolio_holders_of(self, ticker):
+            return ["u1", "u2"]
+
+        async def notify_users(self, users, **kw):
+            sent.append((list(users), kw))
+
+        async def notify_watchers(self, **kw):
+            sent.append(("all", kw))
+
+    monkeypatch.setattr(pds, "get_push_dispatch_service", lambda: _Dispatcher())
+    monkeypatch.setattr(pds, "trading_date_et", lambda: "2026-12-16")
+    sweeper = object.__new__(InsightSweeper)
+    sweeper.supabase = _Ledger(rows, fail)
+    await sweeper._notify_watchers(
+        scope, Decision(action=ACTION_GENERATE, reason="r", price_band=TIER_EXTREME), None,
+        _AFTER_MIDNIGHT, quote={"changePercentage": cp})
+    return sent
+
+
+@pytest.mark.asyncio
+async def test_a_coins_drop_is_not_pushed_again_after_midnight(monkeypatch):
+    sent = await _send_coin(monkeypatch, [{**_HELD, "user_id": "u1"}])
+    (users, kw), = sent
+    assert users == ["u2"], "u1 heard of this drop 2.5 hours ago; u2 never did"
+    assert kw["dedup_key"] == "move:BTCUSD:2026-12-16" and kw["title"] == "BTCUSD -11.0%"
+    assert kw["kind"] == "ticker_move" and kw["route"]["ticker"] == "BTCUSD"
+    both = [{**_HELD, "user_id": "u1"}, {**_HELD, "user_id": "u2"}]
+    assert await _send_coin(monkeypatch, both) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("row", [
+    {"title": "BTCUSD +11.0%"},                             # the other way: a new event
+    {"claimed_at": "2026-12-15T05:29:00+00:00"},            # 24 h 01 m ago
+    {"push_state": "failed"},                               # reached nobody
+    {"dedup_key": "move:ETHUSD:2026-12-15"},                # another coin
+    {"title": None},
+])
+async def test_only_the_same_recent_move_is_held_back(monkeypatch, row):
+    sent = await _send_coin(monkeypatch, [{**_HELD, "user_id": "u1", **row}])
+    assert [who for who, _ in sent] == ["all"]
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_ledger_sends_no_coin_alert_and_leaves_stocks_alone(monkeypatch):
+    assert await _send_coin(monkeypatch, [], fail=True) == []
+    assert len(await _send_coin(monkeypatch, [], fail=True, scope="NVDA")) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_coin_told_to_more_than_one_page_of_users_is_read_whole(monkeypatch):
+    rows = [{**_HELD, "user_id": f"x{i}"} for i in range(1000)]
+    rows += [{**_HELD, "user_id": "u1"}, {**_HELD, "user_id": "u2"}]
+    assert await _send_coin(monkeypatch, rows) == []
+
+
+# A stock split read against the close from before it.
+
+_SESSION = "2026-12-15"
+_MIDDAY = datetime(2026, 12, 15, 17, 0, tzinfo=timezone.utc)
+
+
+async def _explained(pct, events, *, calls=None):
+    class _Actions:
+        async def get_adjustment_events(self, symbol, from_date=None, to_date=None, **_):
+            if calls is not None:
+                calls.append((symbol, from_date, to_date))
+            if isinstance(events, Exception):
+                raise events
+            return events
+
+    sweeper = object.__new__(InsightSweeper)
+    sweeper.corporate_actions = _Actions()
+    return await sweeper._split_explains(
+        "NVDA", {"changePercentage": pct, "changeSession": _SESSION}, _MIDDAY)
+
+
+def _split(n, d, day=_SESSION):
+    return AdjustmentEvent(date=day, observed=n / d, numerator=n, denominator=d)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pct, event", [
+    (-89.95, _split(10, 1)), (900.0, _split(1, 10)), (-50.0, _split(2, 1)),
+    (-33.5, _split(3, 2)), (-91.0, _split(10, 1)),
+    (-65.0, _split(2, 1)),                                  # 2:1 and a -30% day on top
+])
+async def test_a_confirmed_split_is_not_a_move(pct, event):
+    assert await _explained(pct, [event]) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pct, events", [
+    (-50.0, []),                                            # a real halving
+    (100.0, []),                                            # a real double
+    (-50.0, [_split(2, 1, "2026-12-14")]),                  # yesterday's: its close is restated
+    (-50.0, [_split(1, 10)]),                               # a split the other way
+    (-50.0, [AdjustmentEvent(date=_SESSION, observed=1.99)]),   # no nameable split
+    (-50.0, RuntimeError("FMP 429")),                       # cannot look: alert
+])
+async def test_an_unconfirmed_large_move_still_alerts(pct, events):
+    assert await _explained(pct, events) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pct", [-32.9, 49.9, -12.0, -42.0, -100.0, None, float("nan")])
+async def test_an_ordinary_move_buys_no_price_series(pct):
+    calls = []
+    assert await _explained(pct, [_split(10, 1)], calls=calls) is False
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_sends_no_alert_on_a_split_day(monkeypatch):
+    class _Actions:
+        async def get_adjustment_events(self, symbol, from_date=None, to_date=None, **_):
+            return [_split(10, 1, session_trading_date().isoformat())] if symbol == "NVDA" else []
+
+    stub = _Stub([_row("NVDA", -89.95), _row("BIIB", -50.0)], ["NVDA", "BIIB"])
+    stub.corporate_actions = _Actions()
+    _record_decide(monkeypatch, stub, lambda s: Decision(action=ACTION_SKIP, reason="daily_cap"))
+    await stub.run_sweep(refresh_news=False)
+    assert [s for s, _, _ in stub.notified] == ["BIIB"]
+
+
+def test_the_spring_clock_changes_23_hour_sunday_does_not_open_the_coin_window():
+    """Saturday 23:40 ET to Monday 00:10 ET is 23.5 hours, with a whole ET day between."""
+    from zoneinfo import ZoneInfo
+    et = ZoneInfo("America/New_York")
+    told = datetime(2027, 3, 13, 23, 40, tzinfo=et).astimezone(timezone.utc)
+    now = datetime(2027, 3, 15, 0, 10, tzinfo=et).astimezone(timezone.utc)
+    s = object.__new__(InsightSweeper)
+    s.supabase = _Ledger([{**_HELD, "user_id": "u1", "title": "BTCUSD -11.0%",
+                           "dedup_key": "move:BTCUSD:2027-03-13",
+                           "claimed_at": told.isoformat()}])
+    assert s._coin_told("BTCUSD", -11.0, date(2027, 3, 15), now) == {"u1"}
+    assert s._coin_told("BTCUSD", -11.0, date(2027, 3, 15), now + timedelta(hours=1)) == frozenset()

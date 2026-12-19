@@ -2031,7 +2031,13 @@ against +1.15%, PCAR +2.12% against +0.34%), so every single-symbol quote is re-
 this table (`PriceService.with_plain_change`: the stock, ETF and index-proxy headers, chat,
 reports). FMP's change is kept for a foreign or OTC listing and a mutual fund, when the
 stored close is missing or stale, and when the two closes are over 15% apart (a split day:
-the stored close is still pre-split). `corporate_action_cache`
+the stored close is still pre-split). **The batch readers check a split too**
+(`services/split_day_closes.py`, 2026-12-19): a batch change of -15% or less, or +40% or more,
+is measured from that single quote's previous close, so a 3-for-1 split no longer reads -66% on
+Home, Tracking, the widgets, the movers or a percent-move alert; it is unknown until FMP can
+settle it, and a genuine large move is confirmed and shown. One profile call per large mover
+(25-70 symbols a day), repeated after 10, 20, 40 ... minutes. `PriceService.batch_previous_closes`
+is the one door; never divide by a stored close elsewhere. `corporate_action_cache`
 holds split / dividend events DERIVED from two entitled price series for a closed
 window; a derivation that could not be performed is stored in NEITHER tier, because a
 stored `[]` is byte-identical to "no split". The same derivation fills the ETF dividend
@@ -4665,11 +4671,17 @@ the LIVE jump set: urgency in the per-cycle admission (never the stale `last_pri
 pulled on every 5-minute tick, at most `_JUMP_EXTRA_NEWS_PER_DAY` (12) extra pulls per scope and
 `_JUMP_EXTRA_NEWS_TOTAL_PER_DAY` (60) across stocks per ET day (a coin keeps its own 12 and never draws
 the stocks' pool — before the bell coins are the only jumpers), biggest move first; and its `ticker_move` alert
-whatever happened to the card — capped, cooling down, refused, claimed elsewhere, out of budget, not
-admitted (`_alert_jumper`, one attempt per scope per 30 min in a process; the dispatcher's per-user
+whatever happened to the card — sent BEFORE any card is written, one at a time (2026-12-19: cards
+finishing first used to take the watcher's few alerts) — capped, cooling down, refused, claimed
+elsewhere, out of budget, not admitted (`_alert_jumper`, one attempt per scope per 30 min in a process; the dispatcher's per-user
 per-ET-day dedup is the real once-a-day guarantee), biggest move first, since a watcher gets only a
 few watchlist alerts a day. Coins stay coupled to generation: their change is a rolling 24 h window, so
-a decoupled alert would re-fire after ET midnight for the same move.
+a decoupled alert would re-fire after ET midnight for the same move. They go out one at a time behind a
+lock, and skip anyone alerted on the same coin in the same direction within 24 h (read from
+`notification_events`; a failed read sends nothing). `jump_band` floors σ at 0.25% a day, so a
+near-cash fund's few basis points are not a jump; the fingerprint class has no floor. A stock move of −33% or
+worse, or +50% or more, near a simple split ratio on a session with a confirmed split is not alerted;
+any doubt sends it.
 
 **The jump search** (`jump_web_search_service`, owner decision 2026-10-28: "i pick option 2, i don't
 think we break any terms"). For an EQUITY jumper (no ETF, fund, coin, commodity or index) that can
@@ -7039,10 +7051,11 @@ already failed in production:
 | every VISIBLE toggle has a registered kind | 12 of the original 13 toggles wrote a preference nothing read, so their UI had to be hidden |
 | every REGISTERED kind has a visible toggle | push shipped 2026-08-01 with the screen hidden — users got alerts with no in-app opt-out, only iOS Settings, which kills every type at once and never re-prompts |
 
-Shipped kinds — **eleven**: `ticker_move`, `research_complete`, `research_failed`,
+Shipped kinds — **twelve**: `ticker_move`, `research_complete`, `research_failed`,
 `earnings_upcoming`, `earnings_result`, `earnings_live` (its push ships **off** behind
 `EARNINGS_LIVE_PUSH_ENABLED`, §11.8), `insider_trade`, `whale_13f` (ships **off**),
-`congress_trade`, `price_alert`, `profile_match` (ships **off** — derived from stated
+`congress_trade`, `price_alert`, `price_alert_split` (follows the `price_alert` toggle and cap,
+`owns_preference=False`), `profile_match` (ships **off** — derived from stated
 preferences, so it must be opt-in, and the sender additionally refuses any profile without
 `consented_at`).
 
@@ -7054,8 +7067,8 @@ Whale, they should do alert or notification for the whale they followed only."*
 | `audience` | Kinds | Recipients |
 |---|---|---|
 | `active_portfolio` | `ticker_move`, `earnings_upcoming`, `earnings_result`, `earnings_live`, `insider_trade` | users whose ACTIVE portfolio (`portfolios.is_active`) holds the ticker; no active portfolio → none ("No ticker alerts") |
-| `whale_followers` | `whale_13f`, `congress_trade` | the whale's followers (`whale_follows`) and no one else |
-| `explicit` | `price_alert` ("Always fire"), `research_complete`, `research_failed`, `profile_match` | the user the sender names |
+| `whale_followers` | `whale_13f`, `congress_trade` | the whale's followers (`whale_follows`) whose plan shows that investor, and no one else |
+| `explicit` | `price_alert` ("Always fire"), `price_alert_split`, `research_complete`, `research_failed`, `profile_match` | the user the sender names |
 
 `PushDispatchService._read_portfolio_holders` reads the master-watchlist candidates on the
 ticker index, then narrows them with `_active_holdings` (two indexed reads per 200 users:
@@ -7070,6 +7083,14 @@ held just under that filing's oldest row, so the next run reads it again (bounde
 portfolio" for a follower who holds some of the filing, else the whole filing); a failed
 portfolio read words every follower's alert as the whole filing.
 
+**The plan limit applies to whale alerts too (2026-12-19, owner: "Stop those alerts").** A
+downgrade keeps the extra rows in `whale_follows` and the activity feed hides them;
+`_within_plan` leaves the same follows out of the push audience, at the send and at the
+quiet-hours wake, through one rule (`entitlements.covered_whale_follows`: over the limit, Free
+keeps the free whale and Pro the first ten ids). An upgrade brings the alerts back. A failed
+plan read raises like a failed follower read. `tests/test_whale_push_plan_limit.py` drives the
+real feed to pin the two together.
+
 ### 11.2 Decision ladder (order is load-bearing)
 
     audience → child preference AND group master → per-CATEGORY daily cap
@@ -7081,9 +7102,22 @@ portfolio read words every follower's alert as the whole filing.
   claimed whatever the landing day's count, and the flush applies the cap of the day it
   goes out on.
 * The **claim is an INSERT before the send** (`UNIQUE(user_id, dedup_key)`), so a
-  retry, a re-trip, or two overlapping Railway instances cannot double-buzz. A failed
-  claim round-trip means DO NOT SEND: if we cannot prove an alert is unsent, we don't
-  send it.
+  retry, a re-trip, or two overlapping Railway instances cannot double-buzz. A claim is
+  tried 3 times on a transient error, under one client-made row id (a 23505 on a retry is
+  ours only when the stored id matches). Still failed means DO NOT SEND: if we cannot
+  prove an alert is unsent, we don't send it. It is reported as `claim_failed`, never as
+  `duplicate`: `notify_users(outcomes=…)` gives each user's verdict, and a job reads
+  `claim_failures` before it stamps itself done (2026-12-19).
+* **A failed read is never recorded as a fact** (2026-12-19). Device tokens unread: the row
+  is parked for the next flush; `no_device` means the read worked and found none. Unread
+  count unread: the push carries no badge and the icon keeps its number.
+* **APNs gets one more try** per device on a definite non-acceptance only (429, 500, 503, a
+  connect or pool failure). A read timeout or a dropped connection may have landed, so it is
+  never resent. A redeploy between the claim and the send parks the row for the next flush; a
+  SIGKILL there is not covered.
+* An alert goes to a user's 20 most recently updated devices. `POST /users/me/devices` takes only
+  an even-length hex token of up to 400 characters; both device routes answer 503
+  `NOTIFICATIONS_UNAVAILABLE` when the write fails.
 * Caps are **per category** (`watchlist` 3, `earnings` 4, `smart_money` 3,
   `price_alert` 10, `match` 1, `app` uncapped) and roll at the **user's** midnight, not ET.
 
@@ -7102,17 +7136,52 @@ Migration 089 exists because two of these were mixed once already.
 | Sender | Schedule | FMP cost | Claim |
 |---|---|---|---|
 | report ready | inline, after the conditional completion write | 0 | dedup key only |
-| earnings (upcoming + result) | hourly wake, acts after 16:00 ET | **3 calls/day**, one market-wide calendar day each for yesterday, today and tomorrow, serving both passes; what it reads also folds into the live records before it tells anyone (§11.8) | `claim_notification_job` |
+| earnings (upcoming + result; the upcoming copy names the report DATE, never "tomorrow", so a held row stays true, and a symbol with a real EPS today or yesterday is skipped) | hourly wake, acts after 16:00 ET | **3 calls/day**, one market-wide calendar day each for yesterday, today and tomorrow, serving both passes; what it reads also folds into the live records before it tells anyone (§11.8) | `claim_notification_job` |
 | live earnings (`earnings_live`, then the live-timed `earnings_result`; §11.8) — both switches ship **off** | the live loop's FMP tick, every 60 s: `earnings_live` on the first round after a watched report's first figure lands (a filing's figure on the next FMP tick), `earnings_result` once FMP's own adjusted EPS stands past the 5% bar; only for a report dated today or yesterday (`earnings_sender.in_result_window`), at most 60 sends a round | 0 of its own: it reads the records the live loop keeps (§11.8 Costs) | the dedup key `earnings_result:{SYM}:{date}` (`earnings_sender.result_dedup_key`), shared by both kinds and the daily pass, and a user holding the key of the same symbol's report on another day out to the trading day either side is left out (`earnings_sender.neighbouring_result_keys`) — one push per report |
-| insider Form 4 | hourly wake, acts after 18:00 ET | ~200/day (top-200 watchlist) | same job |
-| whale 13F + congress | same job, phase 2 | 0 (reads `whale_trades`) | `last_cursor` high-water mark |
-| price alerts | 60s — every rule while the market is active (04:00–20:00 ET), crypto-only rules while it is closed; a confirmed delisting's rules are PAUSED (below) | 1 batch-quote/cycle, over the tickers that are not paused | none — the dedup key is the lock |
-| profile match | daily, `PROFILE_MATCH_NOTIFY_HOUR_ET` | 0 (reads the shared signals cache) | `claim_notification_job` (a failed profile or tier read leaves the day open) + dedup key `profile_match:{day}:{user_id}` |
-| ticker move (`ticker_move`) | Updates insight sweeper PRICE pass, every 5 min (`updates_insight_sweeper.py`) — and, for coins only, its crypto-only off-hours pass every 30 min while the market is closed — when the σ-scored move lands in a jump tier (or, for an equity since 2026-11-27, a session move of 10% or more, `JUMP_FLOOR`) and the quote is usable — for an equity whatever happened to its card (capped, refused, claimed elsewhere; §9b.10a, 2026-10-28), for a coin only after its card regenerates; body = the move plus a pointer to the ticker (the grounded catalyst body was retired 2026-10-02; the card headline never was a body) | shares that pass's single batch-quote call | dedup key; carries `asset_type` so a coin opens the crypto screen |
+| insider Form 4 | hourly wake, acts after 18:00 ET; Form 4/A collapsed first, then the best event per (ticker, FILING date), newest date first | ~200/day (top-200 watchlist) | same job |
+| whale 13F + congress | same job, phase 2; 40 events PER KIND, spent only by filings that reached a follower | 0 (reads `whale_trades`) | `last_cursor` high-water mark, held under a filing whose follower read or claim failed or that the budget cut; one dedup key per filing, over ALL its tickers |
+| price alerts | 60s — every rule while the market is active (04:00–20:00 ET), crypto-only rules while it is closed; a confirmed delisting's rules are PAUSED (below) | 1 batch-quote/cycle, over the tickers that are not paused; 2 price-series calls for a ticker that jumped like a split (asked again after 10, 20, 40 … 60 min) | none — the dedup key is the lock |
+| profile match | daily, `PROFILE_MATCH_NOTIFY_HOUR_ET` | 0 (reads the shared signals cache) | `claim_notification_job` (a failed profile, tier or recent-lead read leaves the day open) + dedup key `profile_match:{day}:{user_id}`; a ticker that led this reader's alert in the last 14 days is skipped |
+| ticker move (`ticker_move`) | Updates insight sweeper PRICE pass, every 5 min (`updates_insight_sweeper.py`) — and, for coins only, its crypto-only off-hours pass every 30 min while the market is closed — when the σ-scored move lands in a jump tier (or, for an equity since 2026-11-27, a session move of 10% or more, `JUMP_FLOOR`) and the quote is usable — for an equity whatever happened to its card (capped, refused, claimed elsewhere; §9b.10a, 2026-10-28), for a coin only after its card regenerates; body = the move in its named session ("in the Dec 15 session"; a coin "over 24 hours") plus a pointer to the ticker (the grounded catalyst body was retired 2026-10-02; the card headline never was a body) | shares that pass's single batch-quote call | dedup key; carries `asset_type` so a coin opens the crypto screen |
 | research failed (`research_failed`) | inline, once the failure claim is won — the pipeline failed, or the sweeper refunds a dead run | 0 | dedup key `reportfail:{report_id}`; fires after the refund is attempted — after a refund LEAK it still fires with the credits line omitted (`refunded=False`) — so a paid-silent failure is impossible either way |
 
 Report-ready is placed AFTER the conditional completion write and AFTER the
-`DegradedReportError` raise, so a refunded report can never notify.
+`DegradedReportError` raise, so a refunded report can never notify. When that write raises, the
+row is re-read: a completion that landed (matched on `completed_at`) still notifies.
+
+**What the whale phase does not announce (2026-12-19).** `created_at` says when a row was
+stored, not when a trade was disclosed, so the phase leaves out a row added to a filing stored
+more than 3 days earlier (`is_late_backfill_row`), a copy of a trade FMP re-dated by a day
+(`collapse_redated_twins`, `drop_redated_repeats`; a failed history read sends the filing), and a
+disclosure older than `ALERT_MAX_AGE_DAYS` (14). The cursor still passes all of them. An unknown
+amount is left out of the copy, never $0; a 13F whose `trade_count` exceeds its stored rows says
+"Largest disclosed moves total $X" with no "+N more".
+
+**Price alert rules (2026-12-19).** The baseline is seeded from a live quote on create, on
+re-enable and on a new threshold; a failed quote leaves it NULL and never fails the request. Only
+`preference_off` and `cap_reached` move the baseline past a crossing that was not told; a failed
+claim writes nothing, and the next cycle retries under the same key. Symbols with no licensed live
+price (indexes, commodities, FX) are refused on create and re-enable (400 `INVALID_INPUT`); older
+such rules stay stored, silent and deletable. The limits (20 active, 3 per ticker) apply whenever
+a rule BECOMES active. The list returns every active rule first, then the newest 40 that are off.
+`format_alert_price` and iOS `PriceAlertDTO.priceLabel` print the same text: up to six significant
+digits under $1. The bell sheet says when "My Price Alerts" is off, and offers to turn it on.
+
+**Price alerts across a stock split (2026-12-19, owner: "Convert and tell them").** A split used to
+read as a crossing: a "below $150" rule on a $300 stock fired on a 3-for-1 split, and a one-shot
+rule was switched off. Before any rule is evaluated, a price rule whose reading jumped 15% down or
+40% up since the last one (or whose last reading sits that far from the quote's `previousClose`)
+is judged by `price_alert_splits.judge`. REAL: evaluated as usual. SPLIT: the line and the last
+reading are divided by the ratio, for every price rule on the ticker whether it would have fired
+or not, and the user gets one `price_alert_split` notice per ticker ("NVDA split 3-for-1" / "Your
+alert moved from below $150.00 to below $50.00."), which waits out quiet hours. HOLD (an outage,
+or FMP not restated yet): no state write, judged again next cycle. The ratio is the traded close
+over the restated close on the last session before the split (exact for the 4 splits measured), or
+the traded close over the quote's previous close until the series are restated; the date the series
+would give the split is never used alone. The notice is claimed BEFORE the conversion, and an
+unrecorded notice holds it; the conversion is fenced on the old line, so two instances or an edit
+never convert twice. No migration. Not covered: a split of about 15% or less, and a split day on
+which FMP serves the new price before it restates either figure.
 
 **Price alerts on a delisted ticker (2026-11-13, owner: "approve phase 2 too").** A rule whose
 ticker is a CONFIRMED delisting (§10) has no live price to watch. `POST /alerts/price` refuses a
@@ -7135,8 +7204,8 @@ toggle disabled.
 
 The whale phase reads `whale_trades` by `created_at`, so neither whale writer may ever
 RE-CREATE a row that survives a re-derivation: a 13F quarter is upserted in place and only
-the trades it no longer derives are deleted (`_prune_stale_13f_trades`, 13F groups only —
-two PTRs disclosed on one date share a congressional group). Both writers diff the SAME
+the trades it no longer derives are deleted (`_prune_stale_13f_trades`; politicians have their
+own plan, below). Both writers diff the SAME
 share positions (`_whale_common.thirteen_f_share_positions`: put/call and principal rows
 dropped, per-manager rows summed, a 13F-HR/A replacing its original) and build their
 holdings from them (`thirteen_f_holdings`, since 2026-10-09: a 13F values an option at its
@@ -7165,6 +7234,59 @@ more than 5% of the book publishes no donut and no `raw_hash`, so the next sweep
 missing donut, never a wrong one. A re-derivation of a trade group already stored for the
 quarter posts no new "Large whale move" banner (`_persist(suppress_alert=…)`).
 
+**13F (2026-12-19): one diff.** Both writers call `_whale_13f_diff.diff_13f_quarters`, and the
+words written from a filing come from the same module. Securities are matched by CUSIP first
+(`align_13f_symbols`), so a symbol FMP lost or renamed is not an exit plus a new position. Split
+suspects are looked up largest first; one over the cap is withheld when a split could explain
+it, and one whose lookup FAILED is withheld on any move a split could hide, with no `raw_hash`,
+and its stored trades stay until a later night answers (deleted and re-created, they would be
+announced again). That waiting ends on the second failed run later than `SPLIT_RETRY_DAYS` (120) after
+the quarter's end: a stock FMP has no prices for never answers, and the filing is then closed with
+the change still withheld. The
+nightly sweep looks up every suspect (cap 1,500). A quarter whose every change was withheld says "could not be confirmed", never
+"no changes". Share rows without a symbol or a share count are a bad extract
+(`readable_13f_book`), never an empty book: both writers stop and keep what is stored. A filing
+of only puts and calls is a real one, and closes every share position. Older quarters are
+re-derived only by hand (`hydrate_whales --rederive-13f`), and only when everything was read.
+Pershing Square's holdings moved to CIK 0002026053 for 2026-Q2. `full_book_13f_dates` drops the
+quarters in which that filer reported Howard Hughes alone, for both writers and the by-hand run.
+
+**Risk badge (2026-12-19).** `_whale_common.risk_profile_13f`: the average share of the book replaced
+per quarter (the smaller of dollars bought and dollars sold, FMP's `turnoverAlternate*`, up to four
+consecutive quarters) cut at 5%, 20% and 50%, one level up when one stock is 40% of the book or more.
+A quarter that bought half the book and sold nothing is a book starting, not trading. No badge for a
+politician, a quarter that was not compared, or no readable figure; FMP failing keeps the stored one.
+No label says "safe".
+
+**Politicians (2026-12-19): one derivation, one sync plan.** Both writers call
+`_whale_congress.build_congress_book`; `hydrate_whales` and `whale_service` hold no copy of the
+walk. The book is walked per ticker AND owner (a member's own exit does not close the spouse's
+position); only a disclosed full sale is "Closed"; options, bonds, crypto and private holdings
+stay in the trade list with their kind in the name ("NVIDIA Corporation · Options") but are
+never stock holdings; an amended filing contributes only what it adds; same-day lots of one
+ticker are summed into one row and one range; every trade of a filing is stored (the old top-50
+cut was unstable among equal ranges, so a sweep added rows to an announced filing).
+`change_percent` is what the newest filing changed, 0 elsewhere. FMP moves a disclosure's or a
+trade's date by a day and back, and stored rows are keyed on both, so `pin_to_stored_dates`
+puts each filing on the dates it was FIRST stored under before anything is written, and
+`plan_congress_sync` then repairs rows in place, adds, and removes re-dated copies (two groups
+are one filing only when their trades match on ticker, direction, range and date, counted both
+ways). A filing on or before the oldest disclosure date the feed still holds may be cut short
+there, so nothing in it is rewritten or removed. An empty page in the middle of the feed is a
+lost page (`_fetch_congress_pages`), never the end of it. A failed read of the
+stored rows writes no trade group. `congressional_raw_hash` carries
+`CONGRESS_DERIVATION_VERSION`. A "Large whale move" banner is posted only for a filing not
+stored before, under its own date or as a copy a day beside it, and disclosed within 14 days. Readers that treat
+"recently stored" as news use `_whale_row_rules` (a row stored days after its group is a
+backfill; a re-dated repeat is not a new trade).
+
+**The sweep's writes run off the event loop** (`_persist` → `_persist_sync` in a thread), one
+writer per whale at a time (`whale_service.whale_write_lock`, shared with the live profile
+build). Both writers store the snapshot WITHOUT its `raw_hash` and stamp the hash last, only
+when every table landed: a deploy in the middle used to leave a half-written whale the next
+sweep skipped as unchanged. A sweep in which more than 20% of the roster failed (`hydrate_whales.sweep_outage`) is
+recorded as a failure, so a later hourly wake retries it the same day.
+
 ### 11.5 Quiet hours DEFER, they never drop
 
 A notification inside the window is claimed and parked (`push_state='deferred'`,
@@ -7172,7 +7294,13 @@ A notification inside the window is claimed and parked (`push_state='deferred'`,
 dedicated **24/7** loop flushes it — not the Updates sweeper, whose full pass is gated
 on `is_market_active()` and would be asleep when a European user's 07:00 arrives (its
 crypto-only off-hours pass sweeps coins every 30 min; it flushes nothing).
-Cross-instance safety via `claim_due_notifications` + `FOR UPDATE SKIP LOCKED`. Rows
+Cross-instance safety via `claim_due_notifications` + `FOR UPDATE SKIP LOCKED`. Due rows are read
+before that claim, so when its reply is lost a cycle at least 10 minutes later (an overlapping instance
+may be sending those very rows) returns exactly the rows it took
+(`pending`, attempts one higher) to `deferred`; a requeue write that never landed is retried the
+same way and counted as `stranded`. That memory is per process: a restart loses it. A device list
+that could not be read, or an APNs failure that certainly sent nothing, requeues the row under
+`MAX_FLUSH_ATTEMPTS`. Rows
 parked past `NOTIFICATION_MAX_DEFER_HOURS` are failed, not sent: a 14-hour-late
 "AAPL moved 8%" is misinformation.
 
@@ -7243,7 +7371,7 @@ send (Recommended)").** Before a held `active_portfolio` or `whale_followers` ro
 `flush_deferred` asks again whether its reader is still its audience
 (`_audience_at_wake`): the route's ticker in the ACTIVE portfolio, or the follow of the
 route's `whale_id`. A lost row ends `failed` with `suppressed on flush: ticker no longer in
-the active portfolio` / `no longer follows this investor` (its inbox row stays; nothing is
+the active portfolio` / `no longer follows this investor, or the plan hides them` (its inbox row stays; nothing is
 charged to the cap). A whale body worded "in your portfolio" whose route ticker left the
 active portfolio (or could not be re-read) goes out, and is reworded in the inbox, as the
 whole-filing form — the follower keeps the alert, never a claim no longer true. The two
@@ -7293,6 +7421,24 @@ the "there is no notification but it still shows 1" report.
 4. `POST /admin/notifications/test` — real send, calling admin's devices only.
 5. `xcrun simctl push` — the entire client half (categories, interruption level,
    routing, badge, cold launch) with no backend and no device.
+
+**The iOS half (2026-12-19).**
+
+- *Registration.* Re-asserted on every foreground, at most once per 10 minutes for a token the
+  server already confirmed. The token is stashed BEFORE the POST and cleared only on
+  `registered: true`; `registered: false` is a failure. Sign-out detaches the stashed token first
+  and waits at most 5 s for a registration in flight. "This device isn't registered" is shown only
+  when nothing is in progress.
+- *Settings copy* names each audience of §11.1, and while Quiet Hours was never touched the screen
+  discloses the 10 PM to 7 AM earnings hold. It never writes the key to do so: storing it ends the hold.
+- *Inbox.* Everything is marked read only after the first page landed while the reader is still
+  there; it is sent when the badge is above 0 OR a loaded unread row is not `deferred`, and a held
+  row keeps its dot. Dots last one visit. Page fetches are fenced by a list generation and read
+  confirmations by a session epoch. Under a filter, three pages in a row that add nothing visible
+  stop the automatic paging and offer "Load more". Rows fold by kind, ticker and `whale_id`.
+- *Taps and sign-out.* Session end removes delivered notifications from Notification Center. A
+  parked tap is dropped after 10 minutes, or when a known different account signs in. A mark-read
+  that did not reach the server is retried on sign-in, session heal and foreground.
 
 ### 11.7 Regulatory posture
 
@@ -7695,8 +7841,8 @@ costs a buzz outright are listed in `earnings_live_sender`'s docstring. With eit
   and a failed settings read claims a night-hold kind on a guess, which the wake settles (§11.6).
 - A failed watcher read gives the report's key back and ends the round
   (`notify_watchers(strict=True)` raises `WatcherLookupFailed`), and the ticker goes behind every
-  other report until a read of it works; a failed claim or device read after that read is not
-  retried. At most 60 sends a round (`MAX_SENDS_PER_ROUND`), oldest report first, so a report dated
+  other report until a read of it works. A failed claim raises the same way since 2026-12-19, and
+  the retry tells only users who hold no key; a failed device read parks the row (§11.2). At most 60 sends a round (`MAX_SENDS_PER_ROUND`), oldest report first, so a report dated
   twice goes out under its first date. Tickers past the 1,000-row watched read get no live push,
   with a WARNING.
 - Copy is informational (§11.7). A lock-screen banner sits outside the authenticated app, which is

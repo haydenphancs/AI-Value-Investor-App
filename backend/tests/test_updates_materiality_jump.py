@@ -589,3 +589,24 @@ def test_the_cap_and_the_cooldown_still_bind_a_web_only_card():
 
 def test_an_mwcb_day_still_suspends_a_web_only_card():
     assert _web_only(market_change_percent=-8.0).reason == "mwcb_market_only"
+
+
+# ── a cash-like fund's payout is not a jump (2026-12-19) ───────────────────
+
+@pytest.mark.parametrize("pct, sigma, expected", [
+    (-0.33, 0.00075, None),             # SGOV on its ex-distribution day: z 4.4 unfloored
+    (0.03, 0.00012, None),              # "+0.0%" used to read Unusual
+    (-0.6, 0.00075, TIER_UNUSUAL),      # 2.4 floored sigmas: still a jump (no 1% minimum)
+    (-0.8, 0.00075, TIER_EXTREME),
+    (-4.0, 0.02, TIER_UNUSUAL),         # an ordinary stock is untouched by the floor
+    (5.0, None, None),                  # no sigma: the fixed band, as before
+    (5.0, 0.0, None),
+    (5.0, float("nan"), None),
+])
+def test_jump_band_floors_a_tiny_sigma(pct, sigma, expected):
+    assert jump_band(pct, sigma, 1e8, is_market_scope=False) == expected
+
+
+def test_the_sigma_floor_never_reaches_the_fingerprint_class():
+    # `classify_move` feeds the card fingerprint: flooring it would re-bill calm tickers' cards.
+    assert classify_move(-0.33, 0.00075) == TIER_EXTREME

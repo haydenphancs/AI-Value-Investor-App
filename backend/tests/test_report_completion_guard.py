@@ -212,3 +212,71 @@ async def test_the_failure_stamp_leaves_the_loop_thread_too(monkeypatch):
     stamps = [t for st, err, t in seen if err]
     assert stamps and loop_thread not in stamps
     assert not any(st == "failed" for st, _err, _t in seen), "generate_report stamped 'failed'"
+
+
+# ── the write lands, its reply is lost (2026-12-19) ───────────────────────────
+
+import httpx  # noqa: E402
+
+
+def _lost_reply(monkeypatch, row):
+    """The completion UPDATE raises; `row(sent)` is what the re-read then finds (or raises)."""
+    svc, upsert, notify = _service(matched=True, monkeypatch=monkeypatch)
+    monkeypatch.setattr("app.utils.supabase_errors.time.sleep", lambda _s: None)
+    sent: dict = {}
+    q = svc.supabase
+
+    def _update(data):
+        sent.update(data)
+        w = MagicMock()
+        w.eq.return_value = w.in_.return_value = w
+        w.execute.side_effect = httpx.ReadTimeout("reply lost")
+        return w
+
+    r = MagicMock()
+    r.eq.return_value = r.limit.return_value = r
+
+    def _read():
+        got = row(sent)
+        if isinstance(got, Exception):
+            raise got
+        return MagicMock(data=got)
+
+    r.execute.side_effect = _read
+    q.update = _update
+    q.select = lambda *_: r
+    return svc, upsert, notify
+
+
+def _as_postgres(stamp):
+    return stamp.replace("+00:00", "+00")
+
+
+@pytest.mark.asyncio
+async def test_a_completion_whose_reply_was_lost_is_still_delivered(monkeypatch):
+    svc, upsert, notify = _lost_reply(monkeypatch, lambda sent: [
+        {"status": "completed", "is_refunded": False,
+         "completed_at": _as_postgres(sent["completed_at"])}])
+    assert await svc.generate_report("rid", "AAPL", "warren_buffett", "u1") is True
+    upsert.assert_awaited_once()
+    notify.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("row", [
+    lambda s: [{"status": "processing", "is_refunded": False, "completed_at": None}],
+    lambda s: [{"status": "completed", "is_refunded": True, "completed_at": s["completed_at"]}],
+    lambda s: [{"status": "failed", "is_refunded": True, "completed_at": None}],
+    lambda s: [{"status": "completed", "is_refunded": False,
+                "completed_at": "2026-01-01T00:00:00+00:00"}],          # another worker's
+    lambda s: [{"status": "completed", "is_refunded": False, "completed_at": "junk"}],
+    lambda s: [],
+    lambda s: RuntimeError("the re-read failed too"),
+])
+async def test_any_other_row_raises_the_original_error(monkeypatch, row):
+    """The raise is what refunds: it must survive, unchanged, unless the row proves delivery."""
+    svc, upsert, notify = _lost_reply(monkeypatch, row)
+    with pytest.raises(httpx.ReadTimeout):
+        await svc.generate_report("rid", "AAPL", "warren_buffett", "u1")
+    upsert.assert_not_called()
+    notify.assert_not_awaited()

@@ -24,4 +24,4 @@ The Action Plan
 
 Stress-Test Your Moat: Open the Tracking tab and isolate your highest-conviction assets. Run a mental stress test: If a black swan event cuts the valuation of these assets by 50% for the next three years, does it force you to liquidate your positions to survive? If your lifestyle or liquidity depends on those assets remaining perfectly stable, aggressively reconfigure your exposure to increase your cash buffer.
 
-Hunt for the Breaking Point: Do not just research why a company will succeed; actively research how it could die. Navigate to your Research tab. Use your Deep Research agent to to identify hidden liabilities, heavy debt burdens, or the bear case. Let the agent uncover the exact scenarios where the company's margin of safety collapses.
+Hunt for the Breaking Point: Do not just research why a company will succeed; actively research how it could die. Navigate to your Research tab. Use your Deep Research agent to identify hidden liabilities, heavy debt burdens, or the bear case. Let the agent uncover the exact scenarios where the company's margin of safety collapses.

@@ -55,7 +55,8 @@ struct AudioStatusIsland: View {
             // The mini player's disc, scaled to the pill. A drawing, not a Button — the whole pill
             // is the control, so the target is the pill rather than a 20pt glyph.
             PlayPauseCircle(
-                isPlaying: audioManager.isPlaying,
+                isPlaying: audioManager.showsPauseControl,
+                showsRetry: audioManager.playbackErrorMessage != nil,
                 diameter: discDiameter,
                 glyphFont: AppTypography.iconXS
             )
@@ -98,7 +99,8 @@ struct AudioStatusIsland: View {
     }
 
     private var spokenLabel: String {
-        let action = audioManager.isPlaying ? "Pause" : "Play"
+        if audioManager.playbackErrorMessage != nil { return audioManager.transportLabel }
+        let action = audioManager.showsPauseControl ? "Pause" : "Play"
         guard let title = audioManager.currentEpisode?.title else { return "\(action) narration" }
         return "\(action) \(title)"
     }

@@ -363,3 +363,54 @@ def test_these_scans_are_not_vacuous():
     block = _decl_block(stripped, "private var isPaused")
     assert 0 < len(block) < len(stripped)
     assert "var body" not in block, "the bounder over-ran into the next declaration"
+
+
+# ── the live row belongs to today (deep check 2026-12-19) ────────────────────
+
+
+def test_yesterdays_live_chips_are_never_shown():
+    """The server's chips say "today" ("Why is X up 15% today?"). Kept in memory overnight, they
+    were still drawn the next morning while the refetch was pending, failing or offline."""
+    store = _code(_STORE)
+    live = _decl_block(store, "var globalStarters: [String]")
+    assert re.search(
+        r"if let remote, !remote\.globalStarters\.isEmpty, isRemoteCurrent \{", live
+    ), "the live row must require a payload for the current ET day"
+    current = _decl_block(store, "private var isRemoteCurrent: Bool")
+    assert "Self.currentETDate()" in current
+    # EITHER date: on a device with a wrong clock the server's never equals ours, and requiring
+    # it alone would hide the live chips from that user for good.
+    assert re.search(
+        r"remoteTradingDate == today \|\| remoteRequestedDay == today", current
+    )
+
+
+def test_the_requested_day_moves_with_the_payload():
+    store = _code(_STORE)
+    load = _decl_block(store, "private func load(expecting day: String)")
+    assert load.index("remote = payload") < load.index("remoteRequestedDay = day")
+    assert 'remoteRequestedDay = ""' in _decl_block(store, "func clearForEndedSession()")
+
+
+def test_a_failed_first_fetch_of_a_new_day_is_retried_on_the_next_open():
+    prefetch = _decl_block(_code(_STORE), "func prefetch() async")
+    gate = prefetch[prefetch.index("if let last = lastAttemptAt"):]
+    condition = gate[: gate.index("{")]
+    assert "minimumRetryInterval" in condition
+    assert "isRemoteCurrent" in condition, (
+        "with yesterday's payload in hand, one failure held the new day back for five minutes"
+    )
+
+
+def test_a_server_fallback_is_shown_but_does_not_end_the_day():
+    prefetch = _decl_block(_code(_STORE), "func prefetch() async")
+    assert re.search(
+        r"if let remote, remoteTradingDate == today, !remote\.isFallback \{ return \}", prefetch
+    )
+    dto = _decl_block(
+        _code(_IOS / "Models/ChatStartersModels.swift"), "struct ChatStartersDTO"
+    )
+    assert 'case isFallback = "is_fallback"' in dto
+    assert re.search(r"isFallback = \(try\? c\.decode\(Bool\.self, forKey: \.isFallback\)\) \?\? false", dto), (
+        "a server that does not send the key must decode as a normal day"
+    )

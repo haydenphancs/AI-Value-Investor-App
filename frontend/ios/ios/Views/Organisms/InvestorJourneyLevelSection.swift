@@ -27,7 +27,8 @@ struct InvestorJourneyLevelSection: View {
                 // cards can now grow with the text, and a taller one must not vertically offset
                 // its neighbours. Without it the HStack centres them and the row looks ragged.
                 HStack(alignment: .top, spacing: AppSpacing.md) {
-                    ForEach(levelProgress.lessons) { lesson in
+                    // By TITLE, the stable key: `Lesson.id` is a new UUID on every rebuild.
+                    ForEach(levelProgress.lessons, id: \.title) { lesson in
                         LessonCard(lesson: lesson) {
                             onLessonTap?(lesson)
                         }

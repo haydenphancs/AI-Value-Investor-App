@@ -75,12 +75,12 @@ final class NotificationSettingsViewModel: ObservableObject {
                 NotificationToggleSpec(
                     key: "notify_watchlist_changes",
                     title: "Unusual Price Moves",
-                    subtitle: "When a stock you track moves far more than it normally does"
+                    subtitle: "When a stock in your active portfolio moves far more than it normally does"
                 ),
                 NotificationToggleSpec(
                     key: "notify_price_alerts",
                     title: "My Price Alerts",
-                    subtitle: "Targets you set yourself, from the bell on any ticker"
+                    subtitle: "Targets you set yourself, from the bell on a stock, ETF or crypto"
                 ),
             ]
         ),
@@ -94,7 +94,7 @@ final class NotificationSettingsViewModel: ObservableObject {
                 NotificationToggleSpec(
                     key: "notify_earnings_upcoming",
                     title: "Reporting Tomorrow",
-                    subtitle: "A heads-up the day before a company you track reports"
+                    subtitle: "A heads-up the day before a company in your active portfolio reports"
                 ),
                 // Owner request 2026-10-29. Every report, the moment its first figure lands;
                 // the row below stays for people who only want the big surprises. One push
@@ -102,7 +102,7 @@ final class NotificationSettingsViewModel: ObservableObject {
                 NotificationToggleSpec(
                     key: "notify_earnings_live",
                     title: "Live Results",
-                    subtitle: "The moment a company you track reports: EPS and revenue vs. estimates"
+                    subtitle: "The moment a company in your active portfolio reports: EPS and revenue vs. estimates"
                 ),
                 NotificationToggleSpec(
                     key: "notify_earnings_surprises",
@@ -121,17 +121,17 @@ final class NotificationSettingsViewModel: ObservableObject {
                 NotificationToggleSpec(
                     key: "notify_smart_money_insider",
                     title: "Insider Trades",
-                    subtitle: "Form 4 buys and sells above $100K"
+                    subtitle: "Form 4 buys and sells above $100K at companies in your active portfolio"
                 ),
                 NotificationToggleSpec(
                     key: "notify_smart_money_whale",
                     title: "Congressional Trades",
-                    subtitle: "Disclosed trades by members of Congress"
+                    subtitle: "Disclosed trades by members of Congress you follow"
                 ),
                 NotificationToggleSpec(
                     key: "notify_smart_money_institutional",
                     title: "Institutional Filings",
-                    subtitle: "13F filings — disclosed up to 45 days after the trade"
+                    subtitle: "13F filings from investors you follow, up to 45 days after the quarter ends"
                 ),
             ]
         ),
@@ -147,8 +147,9 @@ final class NotificationSettingsViewModel: ObservableObject {
                     title: "Signals in Your Topics",
                     // Informational, never directive (SYSTEM_DESIGN_GUIDELINES §11.7):
                     // describes what happened in an area they follow, and makes no claim
-                    // that anything is worth owning.
-                    subtitle: "When institutions or Congress are active in an area you follow"
+                    // that anything is worth owning. Names the three topics the matcher can
+                    // use, and both things the sender requires (plan, consent).
+                    subtitle: "Activity by institutions and Congress, and earnings surprises, in Technology, Energy or Healthcare if you follow them. Needs Pro or Max, with Personalized Explanations on in Settings."
                 ),
             ]
         ),
@@ -182,7 +183,13 @@ final class NotificationSettingsViewModel: ObservableObject {
 
     @Published var toggles: [String: Bool] = [:]
     @Published var permission: UNAuthorizationStatus = .notDetermined
+    /// False until iOS has answered once: `.notDetermined` above is a placeholder until then,
+    /// and the banner would draw it as "Turn on notifications" for someone who already did.
+    @Published private(set) var permissionLoaded = false
     @Published var quietHoursEnabled: Bool = false
+    /// Quiet hours were never set either way, so the server holds earnings results overnight
+    /// (`night_hold_by_default`). ⚠️ Read-only: storing a value to say so would END that hold.
+    @Published private(set) var quietHoursNeverSet = false
     @Published var quietStart: Date = NotificationSettingsViewModel.time(from: "22:00")
     @Published var quietEnd: Date = NotificationSettingsViewModel.time(from: "07:00")
 
@@ -207,6 +214,11 @@ final class NotificationSettingsViewModel: ObservableObject {
 
     // MARK: Lifecycle
 
+    /// Loaded here, not only in the screen's `.task`, so the first frame shows the real values.
+    init() {
+        load()
+    }
+
     /// Read every declared key out of UserDefaults, applying each key's declared default
     /// when it has never been set.
     ///
@@ -229,6 +241,7 @@ final class NotificationSettingsViewModel: ObservableObject {
         }
         toggles = next
 
+        quietHoursNeverSet = defaults.object(forKey: "notify_quiet_hours_enabled") == nil
         quietHoursEnabled = defaults.object(forKey: "notify_quiet_hours_enabled") as? Bool
             ?? NotificationsSettingsView.preferenceDefaults["notify_quiet_hours_enabled"] ?? false
         quietStart = Self.time(from: defaults.string(forKey: "notify_quiet_start")
@@ -240,11 +253,14 @@ final class NotificationSettingsViewModel: ObservableObject {
     func refreshPermission() async {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         permission = settings.authorizationStatus
+        permissionLoaded = true
         // Only meaningful once iOS has said yes: before that, "no token" is the expected
-        // state and saying so would be noise.
+        // state and saying so would be noise. The same while a registration is on its way:
+        // `.caydexPushRegistrationChanged` re-runs this when it settles.
         deviceUnregistered = (settings.authorizationStatus == .authorized
                               || settings.authorizationStatus == .provisional)
             && !PushNotificationManager.shared.hasRegisteredToken
+            && !PushNotificationManager.shared.isRegistering
     }
 
     /// Ask for permission when the user has never been asked.
@@ -267,7 +283,7 @@ final class NotificationSettingsViewModel: ObservableObject {
 
     func binding(for key: String) -> Binding<Bool> {
         Binding(
-            get: { self.toggles[key] ?? true },
+            get: { self.toggles[key] ?? NotificationsSettingsView.preferenceDefaults[key] ?? true },
             set: { self.setToggle(key, $0) }
         )
     }
@@ -297,6 +313,7 @@ final class NotificationSettingsViewModel: ObservableObject {
         quietHoursEnabled = value
         let defaults = UserDefaults.standard
         defaults.set(value, forKey: "notify_quiet_hours_enabled")
+        quietHoursNeverSet = false
         // Record the window the screen is SHOWING, but only an end that has never been stored —
         // the first time quiet hours are switched on, so the backend evaluates the hours the
         // user sees. A stored end is left alone: rewriting it from this copy is the revert above.

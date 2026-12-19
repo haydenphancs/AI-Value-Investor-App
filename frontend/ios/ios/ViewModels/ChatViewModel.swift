@@ -300,6 +300,8 @@ class ChatViewModel: ObservableObject {
         let context: String?
         let contextType: ChatContextType?
         let referenceId: String?
+        /// See `sendMessage(_:fromRefusedQuestion:)`.
+        var fromRefusedQuestion = false
     }
 
     /// Set when a send is blocked awaiting consent; the view presents the consent sheet.
@@ -322,14 +324,30 @@ class ChatViewModel: ObservableObject {
                 referenceId: pending.referenceId
             )
         } else {
-            sendMessage(pending.message)
+            sendMessage(pending.message, fromRefusedQuestion: pending.fromRefusedQuestion)
         }
     }
 
     /// Consent declined → discard the held send. Nothing was transmitted.
-    func declineAIConsent() {
+    ///
+    /// A held NEW conversation keeps its SUBJECT: that subject lived only in the pending send,
+    /// so dropping it whole left an ungrounded chat, and the next question typed there (allowed
+    /// this time) went out with no book or stock attached. Returns the question, so the screen
+    /// can put it back in the input.
+    @discardableResult
+    func declineAIConsent() -> String? {
         needsAIConsent = false
+        guard let pending = pendingConsentSend else { return nil }
         pendingConsentSend = nil
+        if pending.startsNewConversation {
+            prepareGroundedConversation(
+                stockId: pending.stockId,
+                context: pending.context,
+                contextType: pending.contextType,
+                referenceId: pending.referenceId
+            )
+        }
+        return pending.message
     }
 
     /// Records a blocked send. Returns true when the caller must stop.
@@ -339,6 +357,35 @@ class ChatViewModel: ObservableObject {
         needsAIConsent = true
         return true
     }
+
+    // MARK: - A question refused while an earlier answer is running
+
+    /// The question `startNewConversation` last refused because a turn was in flight, with its
+    /// own subject. The reading screens clear their bar and present the chat whatever the answer
+    /// was, so without this the typed question vanished.
+    @Published private var refusedSeed: PendingChatSend?
+
+    /// Keep a refused question, unless it is the one being answered right now: a double-tap on a
+    /// canned-question button must not leave that question in the input as a draft. The same WORDS
+    /// about another subject ("Explain this", one core later) are a different question.
+    private func keepRefusedSeed(_ seed: PendingChatSend) {
+        let inFlight: String? = messages.last(where: { $0.role == .user })?.plainText
+        let isSameSubject = seed.contextType == currentContextType
+            && seed.referenceId == currentReferenceId
+            && seed.context == currentContext
+        guard inFlight != seed.message || !isSameSubject else { return }
+        refusedSeed = seed
+    }
+
+    /// Forget the refused question: it was sent, or the user erased it from the input.
+    func dropRefusedSeed() {
+        refusedSeed = nil
+    }
+
+    /// The refused question, for the input of the chat being opened. It stays until it is sent,
+    /// erased, or replaced by a newer question or another conversation, so closing the chat before
+    /// its turn came does not lose it.
+    var refusedQuestion: String? { refusedSeed?.message }
 
     // MARK: - Line-by-line reveal buffer
     //
@@ -369,7 +416,8 @@ class ChatViewModel: ObservableObject {
     ///
     /// Bumped by every operation that makes an in-flight seed obsolete: starting a new one,
     /// resetting, and loading a conversation from history. The seed captures it before its
-    /// `createChatSession` await and compares afterwards.
+    /// `createChatSession` await and compares afterwards. A history load is fenced by the same
+    /// counter (`loadConversation`), for the same reason.
     ///
     /// It exists because `currentSessionId == nil` cannot express "is this seed still the
     /// current one" once ANY conversation has been created. This view model is owned by the
@@ -405,6 +453,7 @@ class ChatViewModel: ObservableObject {
         referenceId: String? = nil,
         starterChips: [SuggestionChip] = []
     ) {
+        dropRefusedSeed()
         // Re-tapping the SAME subject resumes the conversation rather than destroying it —
         // the host owns this view model as a @StateObject precisely so a chat survives
         // dismissal. Only the grounding text is refreshed (the digest can change as the
@@ -426,6 +475,7 @@ class ChatViewModel: ObservableObject {
 
         currentSessionId = nil
         messages = []
+        isLoadingSession = false
         isAITyping = false
         isStreaming = false
         streamingMessageId = nil
@@ -453,7 +503,9 @@ class ChatViewModel: ObservableObject {
     /// card and the lesson action share one view model, tapping "Ask Cay AI about this
     /// lesson" would open the book chat and discard the lesson entirely.
     ///
-    /// `@discardableResult` so the eight callers that cannot hit that race are unchanged.
+    /// A refused question is kept with its subject until a newer one replaces it (`keepRefusedSeed`). A caller
+    /// may therefore ignore the result, clear its bar and present — the chat then opens on the
+    /// running answer with the question in its input — or check it and keep the text itself.
     @discardableResult
     func startNewConversation(
         firstMessage: String,
@@ -467,7 +519,14 @@ class ChatViewModel: ObservableObject {
         // from creating a duplicate backend session and overwriting `messages`. isAITyping is reset
         // by resetConversation()/loadConversation(), so a genuine new chat from a settled state passes.
         // FALSE: nothing was seeded, so presenting would show the previous conversation.
-        guard !isAITyping else { return false }
+        guard !isAITyping else {
+            keepRefusedSeed(PendingChatSend(
+                message: firstMessage, startsNewConversation: true,
+                stockId: stockId, context: context,
+                contextType: contextType, referenceId: referenceId
+            ))
+            return false
+        }
 
         // Third-party AI consent gate (App Review 5.1.2(i)). Placed AFTER the in-flight
         // guard but BEFORE any state mutation or network call, so a held send leaves the
@@ -480,7 +539,14 @@ class ChatViewModel: ObservableObject {
             contextType: contextType, referenceId: referenceId
         )) { return true }
 
+        dropRefusedSeed()
         errorMessage = nil
+        // A history row still loading is superseded (the bump below fences it), and only the
+        // current load clears this flag: left set, it would refuse every later send.
+        isLoadingSession = false
+        // Not the previous conversation's id: if the create below fails, the retry must open a
+        // new session, not post this question into the old one.
+        currentSessionId = nil
         currentStockId = stockId
         currentSessionType = stockId != nil ? "STOCK" : "NORMAL"
         currentContext = context
@@ -573,7 +639,10 @@ class ChatViewModel: ObservableObject {
     }
 
     /// Send a message in the current conversation.
-    func sendMessage(_ text: String) {
+    ///
+    /// - Parameter fromRefusedQuestion: the text was written from `refusedQuestion`, even if it was
+    ///   edited since, so it goes out on that question's subject.
+    func sendMessage(_ text: String, fromRefusedQuestion: Bool = false) {
         // Count only — the message body is user-typed text and must NEVER become
         // an analytics prop. `contextType` is a fixed enum, so it is safe.
         Analytics.shared.track(.chatSent, [
@@ -585,7 +654,8 @@ class ChatViewModel: ObservableObject {
         // carries its own gate — this is not a funnel.
         if holdForConsent(PendingChatSend(
             message: text, startsNewConversation: false,
-            stockId: nil, context: nil, contextType: nil, referenceId: nil
+            stockId: nil, context: nil, contextType: nil, referenceId: nil,
+            fromRefusedQuestion: fromRefusedQuestion
         )) { return }
 
         // One message in flight at a time. `isAITyping` is true both while the AI is replying AND
@@ -601,6 +671,25 @@ class ChatViewModel: ObservableObject {
         // find — the PREVIOUS question, now showing the new text above the old answer, with
         // the new question absent. The load's catch resets the flag, so the gate releases.
         guard !isAITyping, !isLoadingSession else { return }
+
+        // The refused question, now sent from the chat input: it keeps the subject it was typed
+        // on. Same subject → this conversation, on the passage now on screen; another one → its
+        // own conversation, or a question about article B would be answered from article A.
+        if let held = refusedSeed, fromRefusedQuestion {
+            dropRefusedSeed()
+            if held.contextType == currentContextType, held.referenceId == currentReferenceId {
+                currentContext = held.context
+            } else {
+                startNewConversation(
+                    firstMessage: text,
+                    stockId: held.stockId,
+                    context: held.context,
+                    contextType: held.contextType,
+                    referenceId: held.referenceId
+                )
+                return
+            }
+        }
 
         guard let sessionId = currentSessionId else {
             // No session yet — start a new conversation.
@@ -647,6 +736,9 @@ class ChatViewModel: ObservableObject {
         // Invalidate any in-flight seed: the user has navigated into a different conversation,
         // so a late-returning createChatSession must not adopt this screen.
         seedGeneration &+= 1
+        // This load's own ticket: whatever supersedes it bumps the counter again.
+        let load = seedGeneration
+        dropRefusedSeed()
         currentSessionId = sessionId
         // Clear the OUTGOING conversation's grounding here, not in the success branch.
         // `currentSessionId` moves to the new session immediately, but these six fields
@@ -676,6 +768,15 @@ class ChatViewModel: ObservableObject {
                     endpoint: .getChatHistory(sessionId: sessionId),
                     responseType: ChatHistoryDTO.self
                 )
+                // Superseded (another row, New chat, a new question, sign-out): writing now would
+                // put this transcript and its grounding under whatever is open, and the next paid
+                // question would go out about the wrong subject. The GENERATION, not
+                // `currentSessionId`, decides: two taps on one row share the id. The flag is left
+                // alone, because a newer load may own it.
+                guard load == seedGeneration else {
+                    print("⚠️ [ChatVM] Discarding superseded history load for \(sessionId)")
+                    return
+                }
 
                 messages = history.messages.map { $0.toRichChatMessage() }
                 currentSessionType = history.session.sessionType ?? "NORMAL"
@@ -693,7 +794,8 @@ class ChatViewModel: ObservableObject {
                 print("✅ [ChatVM] Loaded \(messages.count) messages for session \(sessionId)")
 
             } catch {
-                print("❌ [ChatVM] Failed to load conversation: \(error)")
+                print("❌ [ChatVM] Failed to load conversation \(sessionId): \(error)")
+                guard load == seedGeneration else { return }
                 isLoadingSession = false
                 errorMessage = "Failed to load conversation."
             }
@@ -895,6 +997,7 @@ class ChatViewModel: ObservableObject {
         // `respondTask.cancel()` alone is not enough: cancellation is cooperative, and the
         // seed can already be past its await when this runs.
         seedGeneration &+= 1
+        dropRefusedSeed()
         currentSessionId = nil
         currentStockId = nil
         currentSessionType = "NORMAL"
@@ -904,6 +1007,8 @@ class ChatViewModel: ObservableObject {
         contextGrounded = nil
         starterChips = []
         messages = []
+        // A history load in flight was just superseded, so nothing else will clear this.
+        isLoadingSession = false
         isAITyping = false
         isStreaming = false
         streamingMessageId = nil
@@ -931,6 +1036,11 @@ class ChatViewModel: ObservableObject {
         // replay the previous account's text under the new one (`grantAIConsentAndResume`).
         needsAIConsent = false
         pendingConsentSend = nil
+        // A walk still in flight would publish the ended account's chat titles into the lists
+        // cleared below.
+        historyLoadTask?.cancel()
+        historyLoadTask = nil
+        isLoadingHistory = false
         historySessions = []
         historyGroups = []
         historyLoadFailed = false
@@ -1489,13 +1599,16 @@ class ChatViewModel: ObservableObject {
         let delays: [UInt64] = mayRegenerate ? [0] : [0, 2, 5, 10, 15, 15]
         for (i, delaySeconds) in delays.enumerated() {
             if delaySeconds > 0 { try? await Task.sleep(nanoseconds: delaySeconds * 1_000_000_000) }
+            // Superseded (here and twice below): whatever replaced this turn has already set
+            // `isAITyping` for itself. Clearing it from here unlocked the send button, and hid
+            // the typing dots, under the NEW question.
             guard sessionId == currentSessionId, !Task.isCancelled else {
-                refreshCreditsAfterAbandonedTurn(); isAITyping = false; return
+                refreshCreditsAfterAbandonedTurn(); return
             }
             switch await fetchHistoryForReconcile(sessionId: sessionId) {
             case .fetched(let history):
                 guard sessionId == currentSessionId else {
-                    refreshCreditsAfterAbandonedTurn(); isAITyping = false; return
+                    refreshCreditsAfterAbandonedTurn(); return
                 }
                 if Self.historyContainsTurn(history.messages, userMessage: target,
                                             knownAssistantServerIds: known) {
@@ -1514,7 +1627,7 @@ class ChatViewModel: ObservableObject {
             case .unavailable(let error):
                 // See the non-stream arm: a cancelled read is not an unconfirmed turn.
                 guard sessionId == currentSessionId, !Task.isCancelled else {
-                    refreshCreditsAfterAbandonedTurn(); isAITyping = false; return
+                    refreshCreditsAfterAbandonedTurn(); return
                 }
                 print("⚠️ [ChatVM] Reconcile could not read history — NOT regenerating: \(error)")
                 isAITyping = false

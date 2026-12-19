@@ -20,6 +20,7 @@ Pure: `_sign_batch_sync` is monkeypatched throughout. Never touches Supabase.
 from __future__ import annotations
 
 import asyncio
+import time
 
 import pytest
 
@@ -514,3 +515,187 @@ def test_the_one_url_convenience_stays_deleted():
         assert "allowed" in inspect.signature(fn).parameters, (
             "sign_url is back without a product scope"
         )
+
+
+# ── a hung Storage: one deadline per caller, one thread per outage ───────────
+
+_BUCKET = "journey-media"
+
+
+def _hung_signer(monkeypatch, seconds=0.4):
+    import threading
+    started: list[str] = []
+    release = threading.Event()
+
+    def _hang(bucket, paths):
+        started.append(bucket)
+        release.wait(seconds)
+        return {}
+
+    monkeypatch.setattr(urls, "_sign_batch_sync", _hang)
+    return started, release
+
+
+@pytest.mark.asyncio
+async def test_callers_queued_behind_a_hung_mint_do_not_wait_in_line(monkeypatch):
+    """Each queued caller used to wait for the lock AND then start its own full timeout, so the
+    tenth one waited ten timeouts (and leaked a thread each)."""
+    started, release = _hung_signer(monkeypatch, seconds=3)
+    begin = time.monotonic()
+    out = await asyncio.gather(*(
+        urls.sign_many([(_BUCKET, f"audio/{i}.m4a")], allowed=[_BUCKET], timeout_seconds=0.2)
+        for i in range(10)
+    ))
+    took = time.monotonic() - begin
+    release.set()
+    assert out == [{}] * 10
+    assert took < 0.8, f"10 callers took {took:.2f}s behind a 0.2s timeout"
+    assert len(started) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_queued_caller_with_a_longer_limit_waits_for_the_running_mint_only(monkeypatch):
+    """Never a second thread beside a hung one, and never past the caller's own limit."""
+    started, release = _hung_signer(monkeypatch, seconds=3)
+    short = asyncio.create_task(
+        urls.sign_many([(_BUCKET, "audio/a.m4a")], allowed=[_BUCKET], timeout_seconds=0.1))
+    await asyncio.sleep(0.02)
+    long = asyncio.create_task(
+        urls.sign_many([(_BUCKET, "audio/b.m4a")], allowed=[_BUCKET], timeout_seconds=0.6))
+    begin = time.monotonic()
+    assert await short == {} and await long == {}
+    release.set()
+    assert time.monotonic() - begin < 1.0 and len(started) == 1
+
+
+def _slow_signer(monkeypatch, seconds, answer=None):
+    started: list = []
+
+    def _slow(bucket, paths):
+        started.append(list(paths))
+        time.sleep(seconds)
+        if answer is not None:
+            raise answer
+        out = {p: f"https://s/{p}?token=t" for p in paths}
+        for p, u in out.items():
+            urls._cache[(bucket, p)] = (time.time(), u)
+        return out
+
+    monkeypatch.setattr(urls, "_sign_batch_sync", _slow)
+    return started
+
+
+@pytest.mark.asyncio
+async def test_a_slow_answer_still_reaches_everyone_queued_behind_it(monkeypatch):
+    """Storage answers just after the first caller's limit. The ones queued behind it have time
+    left; treated as failures, they all went without a URL it was about to bank."""
+    started = _slow_signer(monkeypatch, 0.6)
+    pair = (_BUCKET, "audio/a.m4a")
+
+    async def ask(delay):
+        await asyncio.sleep(delay)
+        return await urls.sign_many([pair], allowed=[_BUCKET], timeout_seconds=0.5)
+
+    first, second, third = await asyncio.gather(ask(0), ask(0.25), ask(0.4))
+    assert first == {} and set(second) == {pair} and set(third) == {pair}
+    assert len(started) == 1, "one mint serves all three"
+
+
+@pytest.mark.asyncio
+async def test_a_caller_that_hangs_up_leaves_its_mint_to_the_queue(monkeypatch):
+    started = _slow_signer(monkeypatch, 0.3)
+    pair = (_BUCKET, "audio/a.m4a")
+    first = asyncio.create_task(urls.sign_many([pair], allowed=[_BUCKET], timeout_seconds=2))
+    await asyncio.sleep(0.05)
+    second = asyncio.create_task(urls.sign_many([pair], allowed=[_BUCKET], timeout_seconds=2))
+    await asyncio.sleep(0.05)
+    first.cancel()
+    assert set(await second) == {pair} and len(started) == 1
+    assert not urls._lock_for(_BUCKET).locked()
+
+
+@pytest.mark.asyncio
+async def test_a_definite_failure_releases_the_queue_at_once(monkeypatch):
+    started = _slow_signer(monkeypatch, 0.1, answer=RuntimeError("storage is down"))
+    begin = time.monotonic()
+    out = await asyncio.gather(*(
+        urls.sign_many([(_BUCKET, f"audio/{i}.m4a")], allowed=[_BUCKET], timeout_seconds=2)
+        for i in range(5)))
+    assert out == [{}] * 5 and time.monotonic() - begin < 0.6 and len(started) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_wait_for_the_lock_counts_against_the_callers_own_limit(monkeypatch):
+    """A book's audio URL waits up to 10 s for one bucket; a lesson queued behind it must still
+    leave after its own, shorter limit."""
+    started, release = _hung_signer(monkeypatch, seconds=3)
+    long = asyncio.create_task(
+        urls.sign_many([(_BUCKET, "audio/a.m4a")], allowed=[_BUCKET], timeout_seconds=1.5))
+    await asyncio.sleep(0.02)
+    begin = time.monotonic()
+    assert await urls.sign_many([(_BUCKET, "audio/b.m4a")], allowed=[_BUCKET], timeout_seconds=0.1) == {}
+    assert time.monotonic() - begin < 0.8
+    release.set()
+    await long
+    assert len(started) == 1 and not urls._lock_for(_BUCKET).locked()
+
+
+@pytest.mark.asyncio
+async def test_the_mint_gets_only_the_time_the_queue_left(monkeypatch):
+    def _slow(_bucket, paths):
+        time.sleep(0.6 if paths == ["audio/a.m4a"] else 1.6)
+        return {p: f"https://s/{p}?token=t" for p in paths}
+
+    monkeypatch.setattr(urls, "_sign_batch_sync", _slow)
+    first = asyncio.create_task(
+        urls.sign_many([(_BUCKET, "audio/a.m4a")], allowed=[_BUCKET], timeout_seconds=5))
+    await asyncio.sleep(0.02)
+    begin = time.monotonic()
+    assert await urls.sign_many([(_BUCKET, "audio/b.m4a")], allowed=[_BUCKET], timeout_seconds=0.8) == {}
+    assert time.monotonic() - begin < 1.1
+    assert len(await first) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_retry_after_the_failure_really_signs(monkeypatch):
+    """The failure mark is only for callers already queued: AudioManager's refresh after an
+    outage arrives later and must reach Storage."""
+    started, release = _hung_signer(monkeypatch, seconds=3)
+    pair = (_BUCKET, "audio/a.m4a")
+    assert await urls.sign_many([pair], allowed=[_BUCKET], timeout_seconds=0.05) == {}
+    release.set()
+    monkeypatch.setattr(urls, "_sign_batch_sync", lambda b, paths: {p: f"https://s/{p}?token=t" for p in paths})
+    assert (await urls.sign_many([pair], allowed=[_BUCKET]))[pair].endswith("token=t")
+
+
+class _Storage:
+    """`storage.from_(bucket).create_signed_urls` answering `rows`, or raising it."""
+
+    def __init__(self, rows):
+        self.rows = rows
+        self.storage = self
+
+    def from_(self, _bucket):
+        return self
+
+    def create_signed_urls(self, paths, *_a, **_k):
+        if isinstance(self.rows, Exception):
+            raise self.rows
+        return self.rows
+
+
+def test_only_an_unanswered_batch_marks_the_bucket_failed(monkeypatch):
+    """A missing clip is a per-item error row from a Storage that IS answering. Marking the bucket
+    for it would leave every queued caller's own clips unsigned."""
+    import app.database as database
+    for module in (urls, database):
+        if hasattr(module, "get_supabase"):
+            monkeypatch.setattr(module, "get_supabase", lambda: storage)
+
+    storage = _Storage([{"path": "gone.m4a", "error": "Object not found", "signedURL": None}])
+    assert urls._sign_batch_sync(_BUCKET, ["gone.m4a"]) == {}
+    assert _BUCKET not in urls._failed_at
+
+    storage = _Storage(RuntimeError("storage is down"))
+    assert urls._sign_batch_sync(_BUCKET, ["a.m4a"]) == {}
+    assert _BUCKET in urls._failed_at

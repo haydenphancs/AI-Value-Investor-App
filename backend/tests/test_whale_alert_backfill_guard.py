@@ -46,6 +46,7 @@ class _FakeQuery:
     def gte(self, *a, **k): return self
     def order(self, *a, **k): return self
     def limit(self, *a, **k): return self
+    def range(self, *a, **k): return self
 
     def execute(self):
         class _R:
@@ -129,8 +130,8 @@ def test_backfilled_older_quarter_is_excluded(monkeypatch):
 ])
 def test_the_floor_is_the_previous_quarters_first_day(monkeypatch, today, kept, dropped):
     alerts = _alerts(monkeypatch, [
-        _row(date=kept, ticker="KEEP", company_name="Keep"),
-        _row(date=dropped, ticker="DROP", company_name="Drop"),
+        _row(date=kept, ticker="KEEP", company_name="Keep", created_at=today.isoformat()),
+        _row(date=dropped, ticker="DROP", company_name="Drop", created_at=today.isoformat()),
     ], today=today)
     assert len(alerts) == 1
     assert {i.ticker for i in alerts[0].whale_trade_items} == {"KEEP"}

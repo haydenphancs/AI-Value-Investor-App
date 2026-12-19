@@ -13,7 +13,8 @@ No Supabase, no APNs — both are stubbed.
 """
 
 import asyncio
-from datetime import datetime, timezone
+import re
+from datetime import date, datetime, timezone
 
 import pytest
 
@@ -474,7 +475,9 @@ async def test_the_card_headline_is_never_the_alert_body(monkeypatch):
             None, quote={"changePercentage": -9.0},
         )
         assert len(calls) == 1
-        assert calls[0]["body"] == "Down 9.0% in today's session. Open NVDA for the latest coverage."
+        assert re.fullmatch(
+            r"Down 9\.0% in the [A-Z][a-z]{2} \d{1,2} session\. Open NVDA for the latest coverage\.",
+            calls[0]["body"])
         assert "beats" not in calls[0]["body"]
 
 
@@ -489,13 +492,13 @@ async def test_the_card_headline_is_never_the_alert_body(monkeypatch):
 def _body(cp, scope="TER"):
     from app.services.updates_insight_sweeper import InsightSweeper
 
-    return InsightSweeper._alert_body(scope, cp)
+    return InsightSweeper._alert_body(scope, cp, date(2026, 9, 14))
 
 
 def test_the_body_is_the_move_plus_a_pointer():
-    assert _body(7.65, scope="INTC") == "Up 7.7% in today's session. Open INTC for the latest coverage."
-    assert _body(-0.06, scope="INTC") == "Down 0.1% in today's session. Open INTC for the latest coverage."
-    assert _body(-13.3) == "Down 13.3% in today's session. Open TER for the latest coverage."
+    assert _body(7.65, scope="INTC") == "Up 7.7% in the Sep 14 session. Open INTC for the latest coverage."
+    assert _body(-0.06, scope="INTC") == "Down 0.1% in the Sep 14 session. Open INTC for the latest coverage."
+    assert _body(-13.3) == "Down 13.3% in the Sep 14 session. Open TER for the latest coverage."
 
 
 # ── a move belongs to its SESSION, not to the calendar day it was read on ────────
@@ -552,7 +555,7 @@ async def test_a_current_session_move_still_alerts(monkeypatch):
     )
     assert len(calls) == 1
     assert calls[0]["title"] == "TER -6.1%"
-    assert calls[0]["body"] == "Down 6.1% in today's session. Open TER for the latest coverage."
+    assert calls[0]["body"] == "Down 6.1% in the Sep 15 session. Open TER for the latest coverage."
 
 
 @pytest.mark.asyncio
@@ -571,7 +574,9 @@ async def test_an_unstamped_row_keeps_alerting(monkeypatch):
 
     monkeypatch.setattr(pds, "get_push_dispatch_service", lambda: _Spy())
 
-    await _sweeper()._notify_watchers(
+    sweeper = _sweeper()
+    sweeper._coin_told = lambda *_: frozenset()
+    await sweeper._notify_watchers(
         "BTCUSD", _Decision(TIER_EXTREME), {"headline": "h"}, _TUESDAY_0403_ET,
         quote={"changePercentage": 5.0},
     )

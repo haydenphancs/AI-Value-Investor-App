@@ -285,7 +285,8 @@ def _check_the_alert_dto_decodes_the_paused_keys(src: Dict[str, str]) -> None:
 
 def _check_the_row_shows_paused_and_disables_its_toggle(src: Dict[str, str]) -> None:
     row = _braced(_code(src, "row"), r"struct PriceAlertRuleRow: View \{")
-    assert "private var isPaused: Bool { alert.isPausedForDelisting }" in row
+    # An index / commodity rule has no live price either (2026-12-19), so it pauses the same way.
+    assert "private var isPaused: Bool { alert.isPausedForDelisting || alert.hasNoLivePrice }" in row
     assert "private var isLive: Bool { alert.isActive && !isPaused }" in row, (
         "a paused rule still draws the 'armed and waiting' glyph colour")
     activity = _flat(_call(row, "ActivityRow("))

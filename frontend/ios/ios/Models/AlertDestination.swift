@@ -271,7 +271,7 @@ extension AlertDestination {
                     TickerDestination(tab: .holders, section: .congress))
         // Deliberately no extra tab: these are about the ticker as a whole, or about something
         // that is not on the ticker screen at all.
-        case "price_alert", "research_complete", "research_failed", "profile_match":
+        case "price_alert", "price_alert_split", "research_complete", "research_failed", "profile_match":
             return nil
         default:
             return nil
@@ -289,7 +289,14 @@ extension AlertDestination {
     /// item, not to the card — a single action at the bottom could only ever mean one of them.
     ///
     /// Always `.stock`: 13F filings, Form 4s, analyst ratings and earnings are equity-only.
-    static func destinations(forRollupItem ticker: String, in alert: AppAlert) -> [AlertDestination] {
+    ///
+    /// `isCongress`: a whale card also carries members' disclosures. Those lead to the Congress
+    /// section, as the `congress_trade` notification does, not to the 13F holders.
+    static func destinations(
+        forRollupItem ticker: String,
+        in alert: AppAlert,
+        isCongress: Bool = false
+    ) -> [AlertDestination] {
         let symbol = ticker.uppercased()
         guard !symbol.isEmpty else { return [] }
 
@@ -303,6 +310,9 @@ extension AlertDestination {
 
         let tab: (String, String, TickerDestination)? = {
             switch alert {
+            case .whaleTrade where isCongress:
+                return ("Congress trades", "building.columns.fill",
+                        TickerDestination(tab: .holders, section: .congress))
             case .whaleTrade:
                 return ("Institutional holders", "building.columns.fill",
                         TickerDestination(tab: .holders, section: .institutions))

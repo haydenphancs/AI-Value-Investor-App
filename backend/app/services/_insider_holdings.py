@@ -55,6 +55,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.services._insider_common import (
+    _display_name,
     _filing_date,
     _finite_number,
     _form_type,
@@ -62,7 +63,6 @@ from app.services._insider_common import (
     clean_role_title,
     insider_reporter_key,
     is_equity_line,
-    normalize_insider_name,
     share_class_multiple,
 )
 
@@ -88,14 +88,6 @@ MAX_CANDIDATES = 8
 INACTIVE_AFTER_DAYS = 730
 #: People left out (by the cap or as stale) are NAMED, up to this many per list.
 MAX_NAMED = 40
-# A name that is an entity, not a person: `normalize_insider_name` reorders "LAST FIRST", which
-# turns "Magnetar Financial LLC" into "Financial Llc Magnetar". (Not "co": a surname token.)
-_ENTITY_RE = re.compile(
-    r"\b(?:llc|l\.l\.c|lp|l\.p|llp|inc|corp|corporation|company|fund|funds|trust|partners"
-    r"|partnership|holdings|capital|management|ltd|limited|group|advisors|advisers|investments"
-    r"|associates|foundation|bank|plc|gmbh|n\.v|s\.a)\b",
-    re.I,
-)
 
 
 def holding_value(value: Any) -> Optional[float]:
@@ -513,14 +505,6 @@ def _cap(values: List[float]) -> Tuple[float, ...]:
 
 def _number(value: Optional[float]) -> Optional[float]:
     return None if value is None else round(float(value), 4)
-
-
-def _display_name(raw: Any) -> str:
-    """A person's name as 'First Middle Last'; an entity's (LLC, fund, trust…) as filed."""
-    if isinstance(raw, str) and _ENTITY_RE.search(raw):
-        text = " ".join(raw.split())
-        return text.title() if text.isupper() else text
-    return normalize_insider_name(raw)
 
 
 def _entry(

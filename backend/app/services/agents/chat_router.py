@@ -6,6 +6,7 @@ fast path). NEVER raises: any failure / bad JSON / quota falls back to the gener
 single mode, so routing can never break the chat.
 """
 
+import asyncio
 import json
 import logging
 from typing import Any, Dict, List
@@ -17,6 +18,9 @@ logger = logging.getLogger(__name__)
 
 # A small/cheap model keeps the pre-answer routing latency low.
 _ROUTER_MODEL = "gemini-2.5-flash-lite"
+# Routing is a hint (healthy: ~0.4 s). The client's own retry ladder may spend minutes on an
+# overloaded model, and the whole turn waits for this call.
+_ROUTER_TIMEOUT_SECONDS = 6.0
 _ROUTER_SYSTEM = (
     "You classify investing questions for an assistant. Output STRICT JSON only. "
     "Never mention being an AI, a model, or any provider."
@@ -86,7 +90,10 @@ async def route_question(gemini: Any, user_message: str) -> Dict[str, Any]:
             "- 'education' for concept explanations; 'general' if nothing else fits.\n"
             'Return ONLY JSON: {"specialists": ["lens", ...], "cross_domain": true|false}'
         )
-        res = await gemini.generate_json(prompt, system_instruction=_ROUTER_SYSTEM, model_name=_ROUTER_MODEL)
+        res = await asyncio.wait_for(
+            gemini.generate_json(prompt, system_instruction=_ROUTER_SYSTEM, model_name=_ROUTER_MODEL),
+            timeout=_ROUTER_TIMEOUT_SECONDS,
+        )
         text = (res or {}).get("text") or ""
         if not text.strip():
             # A blocked or empty answer is a classification that never happened. Reading it

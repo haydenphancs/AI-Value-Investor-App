@@ -145,6 +145,16 @@ check("completion_ignored_when_muted", P.shouldHonorCompletion(muted: true, curr
 check("stale_completion_ignored", P.shouldHonorCompletion(muted: false, currentIndex: 6, narratedIndex: 5), false)
 check("index_zero_completion", P.shouldHonorCompletion(muted: false, currentIndex: 0, narratedIndex: 0), true)
 
+// --- Settings -> Autoplay Next, and the beat between cards --------------------------------
+check("autoplay_on_arms", P.shouldArmAutoAdvance(autoplayNext: true, muted: false), true)
+check("autoplay_off_never_arms", P.shouldArmAutoAdvance(autoplayNext: false, muted: false), false)
+check("muted_never_arms", P.shouldArmAutoAdvance(autoplayNext: true, muted: true), false)
+check("autoplay_off_and_muted", P.shouldArmAutoAdvance(autoplayNext: false, muted: true), false)
+// The session must outlive the gap to the next card, or other apps' music plays in every gap.
+check("session_outlives_clip_gap", P.sessionReleaseAfterClip > P.advanceDelayAfterClip + 0.5, true)
+check("session_outlives_silent_gap", P.sessionReleaseAfterClip > P.advanceDelayForSilentCard + 0.5, true)
+check("closing_gives_it_back_sooner", P.sessionReleaseAfterStop < P.sessionReleaseAfterClip, true)
+
 print("DONE|\(failures)")
 """
 
@@ -191,7 +201,7 @@ def test_the_harness_actually_asserted_something(swift_output: str):
     assert len(oks) >= 45, f"only {len(oks)} checks ran — the harness was truncated"
     for required in ("paused_then_navigated_restarts", "advance_armed_tap_pauses",
                      "muted_but_playing_shows_pause", "stale_completion_ignored",
-                     "combos_enumerated"):
+                     "combos_enumerated", "autoplay_off_never_arms", "session_outlives_clip_gap"):
         assert required in oks, f"the {required} case did not run"
 
 
@@ -217,7 +227,7 @@ def test_a_muted_card_never_schedules_the_auto_advance():
     at = body.find("LessonNarrationPolicy.cardStart(muted: narrationMuted)")
     silent = _block_after(body[at:], "else")
     assert "return" in silent
-    for banned in ("scheduleAutoAdvance", "playClip", "speak(", "resume("):
+    for banned in ("scheduleAutoAdvance", "armAutoAdvanceIfWanted", "playClip", "speak(", "resume("):
         assert banned not in silent, f"the muted branch calls {banned}"
 
 
@@ -225,7 +235,7 @@ def test_the_narration_completion_is_honoured_only_for_its_own_unmuted_card():
     body = _block_after(_code(VIEW), "private func startReadingCurrentCard()")
     closure = _block_after(body, "let onFinished")
     guard = closure.find("LessonNarrationPolicy.shouldHonorCompletion(")
-    arm = closure.find("scheduleAutoAdvance(delay: 1.5)")
+    arm = closure.find("armAutoAdvanceIfWanted(delay: LessonNarrationPolicy.advanceDelayAfterClip)")
     assert 0 <= guard < arm, closure
     assert "narratedIndex: narratedIndex" in closure and "muted: narrationMuted" in closure
     assert "let narratedIndex = currentIndex" in body
@@ -287,7 +297,55 @@ def test_mute_is_per_presentation_state():
     """Per lesson (developer decision): view @State, never persisted."""
     code = _code(VIEW)
     assert "@State private var narrationMuted = false" in code
-    assert "AppStorage" not in code and "UserDefaults" not in code
+    assert "AppStorage" not in code
+    arming = _block_after(code, "private func armAutoAdvanceIfWanted(")
+    assert code.count("UserDefaults") == arming.count("UserDefaults") == 1, (
+        "the only stored setting this view reads is Autoplay Next")
+
+
+# ---------------------------------------------------------------------------------------------
+# 2b. Autoplay Next, and the Lock Screen / headphone controls
+# ---------------------------------------------------------------------------------------------
+
+def test_every_auto_advance_asks_the_autoplay_setting_first():
+    """Settings -> Playback -> "Autoplay Next" was read by nothing at all."""
+    code = _code(VIEW)
+    arming = _block_after(code, "private func armAutoAdvanceIfWanted(")
+    assert 'UserDefaults.standard.object(forKey: "autoplay_next") as? Bool ?? true' in arming, (
+        "an unset key must mean ON: `bool(forKey:)` reads it as false and stops every lesson")
+    guard = arming.find("guard LessonNarrationPolicy.shouldArmAutoAdvance(")
+    assert 0 <= guard < arming.find("scheduleAutoAdvance(delay: delay)"), arming
+    assert "autoplayNext: autoplayNext" in arming and "muted: narrationMuted" in arming
+    # Declaration + the gated call: no card arms the timer directly.
+    assert code.count("scheduleAutoAdvance(") == 2, "a card arms the advance around the setting"
+    assert "armAutoAdvanceIfWanted(delay: LessonNarrationPolicy.advanceDelayForSilentCard)" in code
+
+
+def test_the_lesson_takes_and_returns_the_system_controls():
+    code = _code(VIEW)
+    report = _block_after(code, "private func reportToSystemControls()")
+    assert "AudioManager.shared.lessonNarrationChanged(" in report and "id: presentationId" in report
+    assert "isPlaying: voiceManager.isPlaying" in report
+    for hook in (".onAppear", ".onChange(of: voiceManager.isPlaying)"):
+        assert "reportToSystemControls()" in _block_after(code, hook), hook
+    assert "AudioManager.shared.lessonNarrationEnded(id: presentationId)" in _block_after(
+        code, ".onDisappear"), "a closed lesson would keep the Lock Screen for good"
+    assert "handleRemoteTransport(command)" in _block_after(
+        code, ".onReceive(AudioManager.shared.lessonTransport)")
+
+
+def test_a_remote_press_asks_for_a_state_and_never_the_engine_directly():
+    body = _block_after(_code(VIEW), "private func handleRemoteTransport(")
+    assert re.match(r"\{\s*guard !isCompletionCard else \{ return \}", body), (
+        "a press on the completion card would replay the last narrated card under it")
+    squashed = re.sub(r"\s+", " ", body)
+    assert "case .play where showsPause: return" in squashed, "Play while playing would pause"
+    silent = squashed[squashed.index("case .pause where !showsPause:"):
+                      squashed.index("case .play, .pause, .toggle:")]
+    assert "narrationMuted = true" in silent and "togglePlayPause" not in silent, (
+        "Pause while already silent would start the narration")
+    assert "case .play, .pause, .toggle: togglePlayPause()" in squashed
+    assert "resume(" not in body, "resume() with nothing loaded replays the PREVIOUS card"
 
 
 # ---------------------------------------------------------------------------------------------

@@ -500,20 +500,38 @@ async def test_the_sweep_hands_the_watchlist_name_to_the_guard(_sweep_env):
     assert sweep.generated["CRWV"]["company_name"] == "CoreWeave, Inc."
 
 
+def _coin_sweep(reason):
+    """A COIN jumper: the one alert still sent from inside generation (a stock's is sent before
+    any card is written, whatever becomes of it — test_updates_insight_sweeper_jump)."""
+    class _Quotes:
+        async def get_batch_quotes_bulk(self, symbols):
+            return [{"symbol": "ETHUSD", "price": 100.0, "changePercentage": -12.0,
+                     "marketCap": 4e11}]
+
+    sweep = _Sweep(reason)
+    sweep.price = PriceFromFMPFake(_Quotes())
+
+    async def _universe():
+        return ["ETHUSD"]
+
+    sweep._universe = _universe
+    return sweep
+
+
 @pytest.mark.asyncio
 async def test_a_price_guard_refusal_still_alerts_the_watchers(_sweep_env):
     """A big mover's coverage is often nothing but price talk — the day the guard refuses
     the card is the day the alert matters, and the alert never reads the card."""
-    sweep = _Sweep("price_guard: headline: \"shares slip\"")
+    sweep = _coin_sweep("price_guard: headline: \"shares slip\"")
     await sweep.run_sweep(refresh_news=False)
-    assert sweep.notified == [("CRWV", None)]
+    assert sweep.notified == [("ETHUSD", None)]
 
 
 @pytest.mark.asyncio
 async def test_any_other_refusal_does_not_alert(_sweep_env):
-    sweep = _Sweep("conclusion_guard: figure $5,000")
+    sweep = _coin_sweep("conclusion_guard: figure $5,000")
     await sweep.run_sweep(refresh_news=False)
-    assert sweep.notified == []
+    assert sweep.generated and sweep.notified == []
 
 
 # ── a refused day is not a quiet day (widget + Ask Cay move attribution) ─────────

@@ -111,18 +111,51 @@ enum NotificationInboxSection {
                     }
                 }
             )
-            .task {
+            // Keyed on paging progress: a page that adds no visible row (a filter is on) leaves
+            // these rows in place, and an un-keyed task would never ask for the next one.
+            .task(id: "\(viewModel.pagingKey)|\(groups.count)") {
                 guard group.items.contains(where: { pagingTrigger.contains($0.id) }) else {
                     return
                 }
-                await viewModel.loadNextPage()
+                await viewModel.autoLoadNextPage(renderedRows: groups.count)
             }
         }
 
+        pagingFooter(viewModel: viewModel, renderedRows: groups.count)
+    }
+
+    /// Paging for a list whose loaded rows are ALL hidden (a filter, or the section's own
+    /// suppression): there is no row to carry the trigger, and later pages may hold matches.
+    @ViewBuilder
+    static func emptyListPaging(viewModel: NotificationInboxViewModel) -> some View {
+        if viewModel.hasNextPage {
+            VStack(spacing: 0) {
+                // A real view, so the task below has something to appear with.
+                Color.clear.frame(height: 1)
+                pagingFooter(viewModel: viewModel, renderedRows: 0)
+            }
+            .frame(maxWidth: .infinity)
+            .task(id: viewModel.pagingKey) {
+                await viewModel.autoLoadNextPage(renderedRows: 0)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private static func pagingFooter(
+        viewModel: NotificationInboxViewModel, renderedRows: Int
+    ) -> some View {
         if viewModel.isLoadingMore {
             ProgressView()
                 .tint(AppColors.textSecondary)
                 .padding(.vertical, AppSpacing.lg)
+        } else if viewModel.needsManualPaging(renderedRows: renderedRows) {
+            Button("Load more") {
+                Task { await viewModel.loadNextPage() }
+            }
+            .font(AppTypography.bodySmallEmphasis)
+            .foregroundColor(AppColors.primaryBlue)
+            .padding(.vertical, AppSpacing.lg)
         }
     }
 
@@ -177,7 +210,8 @@ enum NotificationInboxSection {
         guard !AlertDestination.isReport(item) else { return nil }
         let ticker = (item.route["ticker"] ?? "").uppercased()
         guard !ticker.isEmpty else { return nil }
-        return "\(item.kind)|\(ticker)"
+        // Two investors trading one stock are two events, each with its own profile to open.
+        return "\(item.kind)|\(ticker)|\(item.route["whale_id"] ?? "")"
     }
 
     /// Relative time, plus a note ONLY while the buzz is held back.

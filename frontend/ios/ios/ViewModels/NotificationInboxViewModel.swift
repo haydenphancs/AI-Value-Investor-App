@@ -56,6 +56,26 @@ final class NotificationInboxViewModel: ObservableObject {
     /// Keyset cursor. `nil` after a load means there is no next page.
     private var nextCursor: String?
     private var loadTask: Task<Void, Never>?
+    /// Whether the latest `load()` put a page on screen.
+    private var lastLoadApplied = false
+    private var pageTask: Task<Void, Never>?
+    /// Bumped whenever the list is replaced or cleared. A page fetched under an older one would
+    /// be spliced onto a list it does not continue, so it is dropped (as `CreditHistoryViewModel`).
+    private var pageGeneration = 0
+    /// Bumped only by `reset()`: a read confirmed after it belongs to the ended session. Not
+    /// `readEpoch`, which every optimistic read moves.
+    private var sessionEpoch = 0
+    /// Bumped when the user leaves the list. See `loadAndWait`.
+    private var viewingEpoch = 0
+    /// Automatic pages in a row that added no visible row, and the row count they were asked at.
+    private var fruitlessAutoPages = 0
+    private var autoPageRows: Int?
+    /// The rendered row count at which automatic paging gave up (too many fruitless pages, or a
+    /// failure). The list then offers "Load more" instead of silently ending.
+    @Published private var pagingPausedAtRows: Int?
+    private static let maxFruitlessAutoPages = 3
+    /// Dedup keys of opened pushes whose mark-read did not reach the server. In memory only.
+    private var heldReadKeys: Set<String> = []
     /// True for the duration of `performLoad`. `loadTask != nil` cannot answer this — a completed
     /// Task is neither nil nor cancelled, so that test would be true forever after the first load.
     private var isFullLoadInFlight = false
@@ -79,6 +99,9 @@ final class NotificationInboxViewModel: ObservableObject {
     /// let the older response win and show stale rows.
     func load() {
         loadTask?.cancel()
+        invalidatePaging()
+        isFullLoadInFlight = true
+        lastLoadApplied = false
         loadTask = Task { [weak self] in
             await self?.performLoad()
         }
@@ -90,14 +113,20 @@ final class NotificationInboxViewModel: ObservableObject {
     /// is what clears the badge — and it cannot do that before the first page lands.
     /// Sequencing on `state` instead would miss the case where the page is ALREADY loaded on
     /// re-entry, since `.onChange` does not fire when nothing changed.
-    func loadAndWait() async {
+    ///
+    /// Returns whether this load put a page in front of a user who is still looking. Never infer
+    /// that from `state`: a superseded or cancelled load leaves the old `.loaded` behind.
+    func loadAndWait() async -> Bool {
         load()
-        await loadTask?.value
+        let visit = viewingEpoch
+        let mine = loadTask
+        await mine?.value
+        return mine?.isCancelled == false && lastLoadApplied && visit == viewingEpoch
     }
 
     private func performLoad() async {
-        isFullLoadInFlight = true
-        defer { isFullLoadInFlight = false }
+        // A cancelled load has been replaced (or reset), and the flag is its successor's.
+        defer { if !Task.isCancelled { isFullLoadInFlight = false } }
         // THREE outcomes, not two — "not armed right now" is not "signed out" — and all three
         // are decided from the OUTCOME of the request, never from a pre-flight `auth.status`
         // read (the same shape as `HomeDashboardViewModel.performLoad` and
@@ -116,11 +145,13 @@ final class NotificationInboxViewModel: ObservableObject {
         do {
             let page = try await repository.fetchNotifications(limit: 30, before: nil)
             guard !Task.isCancelled else { return }
+            invalidatePaging()
             items = page.items
             unreadCount = page.unreadCount
             nextCursor = page.nextCursor
             state = page.items.isEmpty ? .empty : .loaded
             AppState.notificationUnreadDidChange(unreadCount)
+            lastLoadApplied = true
         } catch {
             guard !Task.isCancelled else { return }
             // ⚠️ `catch is CancellationError` does NOT work against APIClient — it wraps
@@ -165,22 +196,81 @@ final class NotificationInboxViewModel: ObservableObject {
     /// the last five decoded rows can all be hidden, so no visible row ever satisfies the test and
     /// the list just ends, with matching rows unfetched on the next page. The view knows what it
     /// actually drew; this does not.
+    ///
+    /// This is also the "Load more" button, so it re-arms automatic paging.
     func loadNextPage() async {
-        guard let cursor = nextCursor, !isLoadingMore else { return }
+        fruitlessAutoPages = 0
+        pagingPausedAtRows = nil
+        await fetchNextPage()
+    }
 
+    /// Changes whenever a page lands or the list is replaced; the trigger rows key on it.
+    var pagingKey: String { "\(pageGeneration)|\(nextCursor ?? "")" }
+
+    /// The next page, asked for by the rows on screen. Bounded: a rare filter would otherwise
+    /// walk the whole inbox 30 rows at a time with nothing new to show for it.
+    func autoLoadNextPage(renderedRows: Int) async {
+        guard nextCursor != nil, !isLoadingMore, !isFullLoadInFlight,
+              pagingPausedAtRows != renderedRows else { return }
+        fruitlessAutoPages = autoPageRows == renderedRows ? fruitlessAutoPages + 1 : 0
+        autoPageRows = renderedRows
+        guard fruitlessAutoPages < Self.maxFruitlessAutoPages else {
+            pagingPausedAtRows = renderedRows
+            return
+        }
+        await fetchNextPage()
+    }
+
+    var hasNextPage: Bool { nextCursor != nil }
+
+    func needsManualPaging(renderedRows: Int) -> Bool {
+        nextCursor != nil && pagingPausedAtRows == renderedRows
+    }
+
+    /// In a Task of its own: the caller is a row's `.task`, which SwiftUI cancels when that row
+    /// scrolls away.
+    private func fetchNextPage() async {
+        guard let cursor = nextCursor, !isLoadingMore, !isFullLoadInFlight else { return }
         isLoadingMore = true
-        defer { isLoadingMore = false }
+        let started = pageGeneration
+        let task = Task { await performNextPage(cursor: cursor, generation: started) }
+        pageTask = task
+        await task.value
+    }
+
+    /// Drop any page in flight and its UI state. See `pageGeneration`.
+    private func invalidatePaging() {
+        pageGeneration &+= 1
+        pageTask?.cancel()
+        pageTask = nil
+        isLoadingMore = false
+        fruitlessAutoPages = 0
+        autoPageRows = nil
+        pagingPausedAtRows = nil
+    }
+
+    private func performNextPage(cursor: String, generation started: Int) async {
+        // Only the generation that started this owns the spinner.
+        defer { if started == pageGeneration { isLoadingMore = false } }
+        let reads = readEpoch
         do {
             let page = try await repository.fetchNotifications(limit: 30, before: cursor)
+            guard started == pageGeneration else { return }
             // De-duplicate by id: keyset paging on a non-unique timestamp can legitimately
             // repeat a row at a page boundary, and a duplicate `Identifiable` id inside a
             // SwiftUI List is a runtime problem, not a cosmetic one.
             let known = Set(items.map(\.id))
             items.append(contentsOf: page.items.filter { !known.contains($0.id) })
-            unreadCount = page.unreadCount
             nextCursor = page.nextCursor
-            AppState.notificationUnreadDidChange(unreadCount)
+            // Counted before a read that landed meanwhile (the mark-all on open): do not put the
+            // badge back.
+            if reads == readEpoch {
+                unreadCount = page.unreadCount
+                AppState.notificationUnreadDidChange(unreadCount)
+            }
         } catch {
+            guard started == pageGeneration else { return }
+            pagingPausedAtRows = autoPageRows
             // Non-fatal: the rows already on screen stay. Report so it is not silent —
             // a pagination failure that says nothing looks like "that's all there is".
             AppActions.shared.reportMutationFailure(
@@ -214,6 +304,8 @@ final class NotificationInboxViewModel: ObservableObject {
         guard AppActions.shared.isSignedIn else { return }
         // A full page load is authoritative and already publishes; racing it buys nothing.
         guard !isFullLoadInFlight else { return }
+        // First, so the count read below already includes them.
+        await retryHeldReads()
 
         let epoch = readEpoch
         do {
@@ -240,20 +332,29 @@ final class NotificationInboxViewModel: ObservableObject {
     /// nothing is written to disk here, and the authoritative unread count comes back
     /// from the same call.
     func markRead(_ item: NotificationEventDTO) async {
+        // Before the guard: after the mark-all on open the row IS read, and only this snapshot
+        // still lights its dot.
+        if unreadOnOpen.contains(item.id) { unreadOnOpen.remove(item.id) }
         guard !item.isRead else { return }
+        let session = sessionEpoch
         applyOptimisticRead(ids: [item.id])
-        do {
-            let result = try await repository.markRead(ids: [item.id])
-            unreadCount = result.unreadCount
-            AppState.notificationUnreadDidChange(unreadCount)
-        } catch {
-            // Reload rather than guess: the badge is the one piece of state a user sees
-            // without opening the app, and a wrong one is worse than a brief spinner.
-            AppActions.shared.reportMutationFailure(
-                AppError.from(error), action: "mark that notification read"
-            )
-            load()
-        }
+        // In a Task of its own, so a screen dismissed mid-request cannot abort the read.
+        await Task {
+            do {
+                let result = try await repository.markRead(ids: [item.id])
+                guard session == sessionEpoch else { return }
+                unreadCount = result.unreadCount
+                AppState.notificationUnreadDidChange(unreadCount)
+            } catch {
+                guard session == sessionEpoch else { return }
+                // Reload rather than guess: the badge is the one piece of state a user sees
+                // without opening the app, and a wrong one is worse than a brief spinner.
+                AppActions.shared.reportMutationFailure(
+                    AppError.from(error), action: "mark that notification read"
+                )
+                load()
+            }
+        }.value
     }
 
     /// Mark read from the notification's own "Mark as Read" button.
@@ -273,7 +374,9 @@ final class NotificationInboxViewModel: ObservableObject {
     /// the Keychain, the two deliberately diverge during `.restoring`) and skip if absent.
     ///
     /// Skipping costs nothing durable: opening Alerts marks everything read on sight, so
-    /// the state converges the next time the user looks.
+    /// the state converges the next time the user looks. A push OPENED straight into its screen
+    /// also comes through here, and there the badge would come back for the alert on screen, so
+    /// a read that did not land is held and retried (`retryHeldReads`).
     ///
     /// ⚠️ NO OPTIMISTIC LOCAL DECREMENT. There was one — `unreadCount = max(0, unreadCount
     /// - 1)` — and on the path this method exists for it WIPED the badge instead of
@@ -295,12 +398,17 @@ final class NotificationInboxViewModel: ObservableObject {
             log.warning("mark-as-read tapped but the payload carried no dedup_key")
             return
         }
+        let session = sessionEpoch
         guard await APIClient.shared.currentAuthToken() != nil else {
             log.info("mark-as-read deferred: no auth token in memory (background launch)")
+            holdRead(dedupKey, session: session)
             return
         }
         do {
             let result = try await repository.markRead(dedupKeys: [dedupKey])
+            guard session == sessionEpoch else { return }
+            // A tap also starts a count read; one answered before this write must not land on top.
+            readEpoch &+= 1
             unreadCount = result.unreadCount
             AppState.notificationUnreadDidChange(unreadCount)
         } catch {
@@ -309,28 +417,73 @@ final class NotificationInboxViewModel: ObservableObject {
             // auth.md §6, and self-healing: Alerts marks everything read on sight.
             let appError = AppError.from(error)
             log.warning("mark-as-read from notification failed: \(appError.message, privacy: .public)")
+            holdRead(dedupKey, session: session)
         }
     }
 
-    func markAllRead() async {
-        guard unreadCount > 0 else { return }
-        applyOptimisticRead(ids: items.filter { !$0.isRead }.map(\.id))
-        do {
-            let result = try await repository.markAllRead()
-            unreadCount = result.unreadCount
-            AppState.notificationUnreadDidChange(unreadCount)
-            // Everything is read, so nothing should still be sitting in Notification Center.
-            // Leaving them there is the mirror of the phantom badge: the user clears the app
-            // and still finds a stack of banners describing alerts they have already seen.
-            if unreadCount == 0 {
-                UNUserNotificationCenter.current().removeAllDeliveredNotifications()
-            }
-        } catch {
-            AppActions.shared.reportMutationFailure(
-                AppError.from(error), action: "mark your notifications read"
-            )
-            load()
+    /// Only for a session that exists (signed in or healing) and has not ended since: a dedup
+    /// key is not unique across accounts, so one held at the sign-in wall could mark the NEXT
+    /// user's own row read.
+    private func holdRead(_ dedupKey: String, session: Int) {
+        guard session == sessionEpoch,
+              AppActions.shared.isSignedIn || AppActions.shared.isRestoringSession else { return }
+        heldReadKeys.insert(dedupKey)
+    }
+
+    /// Send the reads that did not land: on every unread refresh (sign-in, foreground) and when a
+    /// session heals. No request when nothing is held. A failure holds the key again.
+    func retryHeldReads() async {
+        guard !heldReadKeys.isEmpty else { return }
+        let keys = heldReadKeys
+        heldReadKeys = []
+        let session = sessionEpoch
+        for key in keys {
+            guard session == sessionEpoch else { return }
+            await markReadFromNotificationAction(dedupKey: key)
         }
+    }
+
+    /// The loaded rows a mark-all changes. A held (`deferred`) one is left unread by the server
+    /// until it is sent: counting it would post again on every visit, and marking it read here
+    /// would hide its dot once it is delivered.
+    private var markableItems: [NotificationEventDTO] {
+        items.filter { !$0.isRead && $0.deliveryState != "deferred" }
+    }
+
+    /// Is there a row a mark-all would change?
+    ///
+    /// NOT just the badge number: that counts delivered pushes only, so a user with no registered
+    /// phone has a whole inbox unread at count 0.
+    private var hasUnreadToMark: Bool {
+        unreadCount > 0 || !markableItems.isEmpty
+    }
+
+    func markAllRead() async {
+        guard hasUnreadToMark else { return }
+        let session = sessionEpoch
+        applyOptimisticRead(ids: markableItems.map(\.id))
+        // In a Task of its own: the caller is a view's `.task`, cancelled when the user leaves.
+        await Task {
+            do {
+                let result = try await repository.markAllRead()
+                guard session == sessionEpoch else { return }
+                heldReadKeys = []
+                unreadCount = result.unreadCount
+                AppState.notificationUnreadDidChange(unreadCount)
+                // Everything is read, so nothing should still be sitting in Notification Center.
+                // Leaving them there is the mirror of the phantom badge: the user clears the app
+                // and still finds a stack of banners describing alerts they have already seen.
+                if unreadCount == 0 {
+                    UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+                }
+            } catch {
+                guard session == sessionEpoch else { return }
+                AppActions.shared.reportMutationFailure(
+                    AppError.from(error), action: "mark your notifications read"
+                )
+                load()
+            }
+        }.value
     }
 
     /// In-memory only. `NotificationEventDTO` is immutable and decode-only, so the read
@@ -371,8 +524,8 @@ final class NotificationInboxViewModel: ObservableObject {
     /// Mark everything read because the user is LOOKING at the list.
     ///
     /// Separate from `markAllRead()` — that one is the explicit toolbar action and carries no
-    /// snapshot. Safe to call on every appearance; the snapshot only ever grows within a
-    /// viewing session.
+    /// snapshot. Safe to call on every appearance; the snapshot grows within a viewing session
+    /// and ends with it (`endViewingSession`).
     ///
     /// ⚠️ **Reconciles the icon badge even when there is nothing to mark.** It used to
     /// `guard unreadCount > 0` and return, which made the screen whose entire job is to clear
@@ -381,12 +534,19 @@ final class NotificationInboxViewModel: ObservableObject {
     /// `reset()`, and from any load that failed — and it is what the phantom "1" report was.
     /// Publishing a 0 we already believe costs one local write and is idempotent.
     func markAllReadOnView() async {
-        guard unreadCount > 0 else {
+        guard hasUnreadToMark else {
             AppState.notificationUnreadDidChange(unreadCount)
             return
         }
         unreadOnOpen.formUnion(items.filter { !isRead($0) }.map(\.id))
         await markAllRead()
+    }
+
+    /// The user left the list, so its rows are no longer "new". Not done by a load: a refresh
+    /// must not blank the dots of someone still looking.
+    func endViewingSession() {
+        viewingEpoch &+= 1
+        if !unreadOnOpen.isEmpty { unreadOnOpen = [] }
     }
 
     /// Clear everything when the session ends.
@@ -395,7 +555,11 @@ final class NotificationInboxViewModel: ObservableObject {
     /// the next account to sign in on this device inherits the previous user's rows.
     func reset() {
         loadTask?.cancel()
+        isFullLoadInFlight = false
+        invalidatePaging()
+        sessionEpoch &+= 1
         readEpoch &+= 1
+        heldReadKeys = []
         items = []
         unreadCount = 0
         nextCursor = nil

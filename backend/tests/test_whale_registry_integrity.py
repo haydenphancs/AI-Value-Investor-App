@@ -239,3 +239,54 @@ def test_an_active_whale_carries_no_stale_note():
         assert not (whale.get("status_note") or "").strip(), (
             f"{whale['name']}: is active but still carries a status_note"
         )
+
+
+# ── Politicians against the congressional roster ─────────────────────────────
+
+
+def _sitting(name, members):
+    """Is ``name`` ("First Last") a CURRENT member, on first AND last name?"""
+    first, _, last = name.partition(" ")
+    for m in members:
+        if not m.get("current") or m["last"].casefold() != last.casefold():
+            continue
+        official = (m.get("official_full") or "").split()
+        if first.casefold() in {m["first"].casefold(), *(p.casefold() for p in official[:1])}:
+            return True
+    return False
+
+
+def test_a_politician_who_left_congress_is_marked_inactive():
+    """Markwayne Mullin was listed as an active senator for months after leaving the Senate:
+    a feed of old trades looks exactly like a quiet member.
+
+    Failing after a new Congress is seated is the POINT. Refresh `data/congress_roster.json`
+    (`scripts/refresh_congress_roster.py`) after 3 January 2027, then give each departed
+    member `"status": "inactive"`, a past-tense title and a `status_note`."""
+    roster_path = os.path.join(os.path.dirname(__file__), "..", "data", "congress_roster.json")
+    with open(roster_path, encoding="utf-8") as f:
+        members = json.load(f)["members"]
+    for whale in _load():
+        if whale["category"] != "politicians":
+            continue
+        inactive = (whale.get("status") or "").strip().lower() == "inactive"
+        assert _sitting(whale["name"], members) is not inactive, (
+            f"{whale['name']}: sitting member = {not inactive} in the registry, but "
+            "data/congress_roster.json says otherwise"
+        )
+        assert whale["title"].startswith("Former ") is inactive, whale["name"]
+
+
+def test_the_roster_match_needs_the_first_name_too():
+    """Kevin Mullin (CA) is a sitting representative: a surname match would call Markwayne one."""
+    members = [{"first": "Kevin", "last": "Mullin", "official_full": "Kevin Mullin", "current": True},
+               {"first": "Markwayne", "last": "Mullin", "official_full": "Markwayne Mullin", "current": False}]
+    assert _sitting("Kevin Mullin", members) and not _sitting("Markwayne Mullin", members)
+
+
+def test_district_and_holdings_claims_that_were_wrong_stay_fixed():
+    by_name = {w["name"]: w for w in _load()}
+    cisneros = by_name["Gilbert Cisneros"]
+    assert "(CA-31)" in cisneros["title"] and "31st district" in cisneros["description"]
+    # A bio that lists positions goes stale with the next 13F (Microsoft was sold).
+    assert "Microsoft, " not in by_name["Bill Gates"]["description"]

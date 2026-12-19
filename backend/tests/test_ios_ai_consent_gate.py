@@ -119,7 +119,7 @@ def _decl_block(src: str, header: str) -> str:
 _SEND_PATHS = {
     # header → (network token, state-mutation token)
     "func startNewConversation(": ("createChatSession", "messages = [userMessage]"),
-    "func sendMessage(_ text: String)": ("respond(sessionId:", "messages.append(userMessage)"),
+    "func sendMessage(_ text: String": ("respond(sessionId:", "messages.append(userMessage)"),
 }
 
 

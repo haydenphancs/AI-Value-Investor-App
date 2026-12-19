@@ -1,6 +1,6 @@
 """The Trillion-Dollar Club jobs: what the loops in ``scheduler.py`` run.
 
-``run_daily(now)`` — two stages, both must succeed for the run to count:
+``run_daily(now)`` (every 3 days) — two stages, both must succeed for the run to count:
 
 1. **Membership** for every registry row. An FMP-sized company (``cap_source`` ``fmp_us`` /
    ``fmp_adr``) is replayed from up to 260 DATED closes of
@@ -17,7 +17,7 @@
    such as a delisted symbol, is not a failed run).
 2. **13F filings** for ``use_13f`` companies only (the owner's opt-in; joining the club never
    turns ingestion on). Per CIK: ``dates`` fetched STRICTLY; the newest listed quarter every
-   day, plus any of the newest ``MAX_QUARTERS`` that is missing or ``degraded``. A quarter
+   run, plus any of the newest ``MAX_QUARTERS`` that is missing or ``degraded``. A quarter
    whose raw extract hashes to the stored ``raw_hash`` with a ``complete`` build is
    skipped. Quarter N-1 is always fetched LIVE (never read back from the table) — memoised
    within one run only, so a quarter fetched for its own hash check is not fetched twice.
@@ -47,7 +47,7 @@
    other classes as ``symbol_aliases``.
 
 Both runs log ``trillion club STALE`` at ERROR when a published company's membership has not
-been refreshed for more than 3 days (the early warning before the request path's 7-day hide).
+been refreshed for more than 4 days (the early warning before the request path's 7-day hide).
 
 Isolation: nothing here creates a ``whales`` row or touches follows, pushes, alerts or the
 notification tables — a company's 13F is not an investor's "trade". A test pins it (imports
@@ -98,7 +98,7 @@ MAX_QUARTERS = 4
 #: The weekly job re-hashes a quarter for this long after its quarter end.
 REHASH_WINDOW_DAYS = 365
 #: ERROR "trillion club STALE" when a published company's membership is older than this.
-STALE_ERROR_AFTER = timedelta(days=3)
+STALE_ERROR_AFTER = timedelta(days=rules.CHECK_EVERY_DAYS + 1)
 #: WARNING when a hand-entered cap (Aramco, Samsung) is older than this.
 MANUAL_CAP_WARN_DAYS = 45
 #: Discovery floor (the club line is $1T; the screen looks a little below it). Applied to
@@ -1114,12 +1114,45 @@ async def _discovery_stage(companies: Sequence[Company], registry_rows: Sequence
         aliases = r.get("symbol_aliases") or []
         logger.warning(
             "trillion club DISCOVERED %s%s (%s) at about $%s (intraday, discovery only) — "
-            "inserted UNPUBLISHED as slug %r with use_13f off. Review it in Studio (card_kind, "
-            "ciks, stakes) before publishing; the daily job now tracks its membership.",
+            "inserted UNPUBLISHED as slug %r with use_13f off. Once it has held $1T for 10 closes "
+            "the review bot asks the owner to Add or Skip it.",
             r.get("cap_symbol"),
             f" (other share classes as symbol_aliases: {', '.join(aliases)})" if aliases else "",
             r.get("display_name"), f"{cap / 1e12:.2f}T" if cap else "?", slug,
         )
+
+
+async def _identify_stage(companies: Sequence[Company], fmp: Any, store: Any, summary: Dict[str, Any]) -> None:
+    """The SEC CIK of an unpublished ``auto`` company at or near the line, read once from FMP's
+    profile: the screener carries none, and without it the stake finder cannot search the company.
+    Never fails the run — the company just waits, unsearched, for the next one."""
+    found: List[str] = []
+    for c in companies:
+        if (c.published or c.ciks or c.membership_mode != rules.MODE_AUTO or not c.cap_symbol
+                or not (c.prior.is_member or c.prior.closes_at_or_above > 0)):
+            continue
+        try:
+            profile = await fmp.get_company_profile(c.cap_symbol)
+            raw = profile.get("cik") if isinstance(profile, Mapping) else None
+            got = norm_symbol(profile.get("symbol")) if isinstance(profile, Mapping) else None
+            cik = str(raw).strip().zfill(10) if isinstance(raw, (str, int)) and not isinstance(raw, bool) else ""
+            if got != c.cap_symbol or not _CIK_RE.match(cik) or int(cik) == 0:
+                logger.warning("trillion club: no usable SEC CIK for %s (%s) — symbol %r, cik %r; its stakes "
+                               "are not searched", c.slug, c.cap_symbol, got, raw)
+                continue
+            if any(cik in o.ciks for o in companies):
+                logger.warning("trillion club: CIK %s of %s already belongs to another registry row — not set",
+                               cik, c.slug)
+                continue
+            if await store.set_found_cik(c.slug, cik):
+                found.append(c.slug)
+                summary["items"] += 1
+                logger.info("trillion club: %s files with SEC as CIK %s", c.slug, cik)
+        except Exception as e:
+            logger.warning("trillion club: the CIK lookup for %s failed (%s: %s) — tried again next run",
+                           c.slug, type(e).__name__, e)
+    if found:
+        summary["identified"] = found
 
 
 # ── Entry points ─────────────────────────────────────────────────────────────────────
@@ -1149,6 +1182,7 @@ async def run_daily(now: datetime, *, fmp: Any = None, db: Any = None, actions: 
         summary.setdefault("membership", {"ok": False})
         _fail(summary, summary["membership"], f"membership crashed: {type(e).__name__}: {e}")
     _log_stale(companies, checked, now, summary)
+    await _identify_stage(companies, fmp, store, summary)
     try:
         await _filings_stage(companies, fmp, store, actions, now, summary,
                              mode=DAILY, stage_name="filings")

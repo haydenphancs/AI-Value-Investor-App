@@ -2482,6 +2482,10 @@ async def handle_update(update: Any) -> Dict[str, Any]:
         # The Trillion Club stake finder (plan 2026-10-28) rides this bot too: `z:<verb>:<finding uuid>` — `z`
         # is no marketing verb letter either. Same rule as Learn: only AFTER the owner allow-list, fenced off.
         return await _dispatch_stakes(cq_id, chat_id, from_id, message, cq["data"])
+    if isinstance(cq.get("data"), str) and cq["data"].startswith(COMPANY_CALLBACK_PREFIX):
+        # A new Trillion Club company's Add / Skip (2026-12-18): `tc:<a|s>:<slug>`. Same rule: only AFTER the
+        # owner allow-list, fenced off.
+        return await _dispatch_company(cq_id, chat_id, from_id, message, cq["data"])
     if isinstance(cq.get("data"), str) and cq["data"].startswith(NEXT_CALLBACK_PREFIX):
         # "🔄 Next company" (migration 215): `nx:<a|y|k|r>:<run uuid>` — its own two-letter grammar (no single letter
         # is left). Only AFTER the owner allow-list, like `y:` and `z:`.
@@ -2590,6 +2594,29 @@ async def _dispatch_stakes(cq_id: str, chat_id: int, from_id: int, message: Dict
         await _answer(cq_id, "Could not record that — tap again")
         return {"ok": True, "outcome": "error", "stakes": True}
     return {"ok": True, "stakes": True, "decided": bool(decided)}
+
+
+#: Callback data of a new Trillion Club company (`app/services/trillion_club/company_review.py`). Two letters, like
+#: `nx:`; a test pins it free of every other grammar.
+COMPANY_CALLBACK_PREFIX = "tc:"
+
+
+async def _dispatch_company(cq_id: str, chat_id: int, from_id: int, message: Dict[str, Any],
+                            data: str) -> Dict[str, Any]:
+    """Hand an owner's `tc:` tap to the company review (lazy import, like `_dispatch_stakes`)."""
+    try:
+        from app.services.trillion_club.company_review import handle_company_callback
+
+        decided = await handle_company_callback(cq_id=cq_id, chat_id=chat_id, from_id=from_id, message=message,
+                                                data=data)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        logger.error("marketing review webhook: the company review tap FAILED (%s: %s) data=%r from_id=%s — "
+                     "nothing decided", type(e).__name__, e, data[:80], from_id, exc_info=True)
+        await _answer(cq_id, "Could not record that — tap again")
+        return {"ok": True, "outcome": "error", "company": True}
+    return {"ok": True, "company": True, "decided": bool(decided)}
 
 
 # ── the webhook, "🔄 Next company" (migration 215) ──────────────────────────────────────────────────────────────────

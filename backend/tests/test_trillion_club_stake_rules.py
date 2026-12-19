@@ -119,7 +119,8 @@ def _world_run(*, notifier=None, configs=None, fake=None, sec=None, now: datetim
     sec = sec or B.FakeSEC()
     notifier = notifier or B.FakeNotifier()
     summary = asyncio.run(SF.run_stakes(now, sec=sec, store=StakeStore(fake), notifier=notifier,
-                                        member_configs=configs or B.CONFIGS, club_store=TrillionClubStore(fake)))
+                                        member_configs=configs or B.CONFIGS, club_store=TrillionClubStore(fake),
+                                        derive_settings=False))
     assert fake.misuse == []
     return summary, fake, sec, notifier
 
@@ -171,7 +172,8 @@ def test_gate_2_the_real_registry_searches_every_listed_published_member():
 
 
 @pytest.mark.parametrize("change, why", [
-    ({"published": False}, "unpublished"),
+    ({"published": False, "is_member": False}, "unpublished, and not in the club"),
+    ({"published": False, "membership_mode": "force_out"}, "unpublished, and the owner said Skip"),
     ({"membership_mode": "force_out"}, "not an effective member"),
     ({"is_member": False}, "not an effective member"),
     ({"card_kind": "whale_link"}, "a whale link"),
@@ -190,12 +192,12 @@ def test_gate_2_a_member_missing_from_the_filers_file_gets_a_monthly_line():
     lines, _marks, _dedupe = SF._digest_lines([], [], ctx=ctx(), now=first, waiting=0, alerts=[], missing=missing)
     assert lines == ["• NVIDIA: stake finder not enabled (not in trillion_club_filers.json)"]
     lines, *_ = SF._digest_lines([], [], ctx=ctx(), now=NOW, waiting=0, alerts=[], missing=missing)
-    assert lines == [], "only on the first day of a month"
+    assert lines == [], "only on the first run of a month"
 
 
 def test_gate_2_a_member_out_of_scope_makes_no_sec_call(monkeypatch):
     fake = F.make_fake(include_stakes=False)
-    fake.admin_update(F.COMPANIES, {"slug": "nvidia"}, {"published": False})
+    fake.admin_update(F.COMPANIES, {"slug": "nvidia"}, {"published": False, "membership_mode": "force_out"})
     summary, _f, sec, _n = _world_run(fake=fake, configs={"nvidia": B.CONFIGS["nvidia"]})
     assert summary["ok"] is True and sec.calls == []
 
@@ -801,7 +803,7 @@ def test_gates_8_to_10_never_run_for_a_proposal(monkeypatch):
                row=row(investee_name="Beta Systems", investee_cusip=beta_cusip, investee_us_symbol="BETA",
                        investee_cik="0009000003"))
     asyncio.run(run.consume(beta, "s1"))
-    assert calls[0] == {"exclude": None, "filed_on": date(2026, 10, 20)}, "the auto row asks first, with its date"
+    assert calls[0] == {"exclude": None, "filed_on": date(2026, 10, 20), "slug": "nvidia"}, "the auto row asks first, with its date"
     assert all(c["filed_on"] == date(2026, 10, 20) for c in calls), "and the publish gates ask again"
 
 
@@ -1057,8 +1059,8 @@ def test_the_runs_new_skips_and_the_monday_weekly_summary():
     lines, *_ = SF._digest_lines([_heads(9)], skipped, ctx=ctx(), now=monday + timedelta(hours=1), waiting=0,
                                  alerts=[], missing=[])
     assert "• This week's skips — Noise Co: 5" in lines and len(lines) == 2
-    tuesday = monday + timedelta(days=1)
-    lines, *_ = SF._digest_lines([_heads(9)], skipped, ctx=ctx(), now=tuesday, waiting=0, alerts=[], missing=[])
+    thursday = monday + timedelta(days=3)
+    lines, *_ = SF._digest_lines([_heads(9)], skipped, ctx=ctx(), now=thursday, waiting=0, alerts=[], missing=[])
     assert not any("This week's skips" in line or "Skipped (recorded" in line for line in lines)
 
 
@@ -1109,7 +1111,8 @@ def test_the_public_api_has_the_contract_signatures():
     import inspect
 
     sig = inspect.signature(SF.run_stakes)
-    assert list(sig.parameters) == ["now", "sec", "store", "notifier", "member_configs", "club_store"]
+    assert list(sig.parameters) == ["now", "sec", "store", "notifier", "member_configs", "club_store", "derive_settings"]
+    assert sig.parameters["derive_settings"].default is True, "production searches members the file leaves out"
     assert all(sig.parameters[p].default is None for p in ("sec", "store", "notifier", "member_configs", "club_store"))
     sig = inspect.signature(SF.apply_owner_decision)
     assert list(sig.parameters)[:5] == ["verb", "finding_id", "message_id", "now", "store"]

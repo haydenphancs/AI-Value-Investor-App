@@ -1615,14 +1615,14 @@ class Settings(BaseSettings):
 
     # Home "Trillion-Dollar Club Bets" (migration 175): what the $1T companies own in other
     # companies. BOTH off until migration 175 is applied and seeded. ENABLED gates the Home
-    # section and the detail route; JOBS_ENABLED gates the daily/weekly loops (membership
+    # section and the detail route; JOBS_ENABLED gates the 3-day / weekly loops (membership
     # from dated market-cap closes + 13F builds). Kill switches that need no deploy: the
     # `notification_job_state` rows `trillion_club_daily` / `trillion_club_weekly`.
     TRILLION_CLUB_ENABLED: bool = False
     TRILLION_CLUB_JOBS_ENABLED: bool = False
 
     # ── Trillion Club stake finder (migration 205, `services/trillion_club/stake_finder.py`) ──
-    # A daily 18:30 ET job reads SEC filings — a member's own Schedule 13D/13G (structured XML)
+    # An 18:30 ET job, every 3 days, reads SEC filings — a member's own Schedule 13D/13G (structured XML)
     # and other companies' filings found through EDGAR full-text search — and turns a newly
     # disclosed stake into an AUTO row (a member's plain-share 13D/13G only), a one-tap Telegram
     # PROPOSAL, or a digest HEADS-UP. Also needs TRILLION_CLUB_JOBS_ENABLED, SEC_EDGAR_USER_AGENT
@@ -1637,7 +1637,7 @@ class Settings(BaseSettings):
     # as proposals. Blank = never; malformed = an ERROR and never. A string parsed at call time,
     # so a bad value can never stop the deploy. Moving it forward also resets the breaker.
     TRILLION_CLUB_STAKE_AUTO_SINCE: str = ""
-    # How far back each daily run searches; the findings ledger makes the overlap free.
+    # How far back each run searches; the findings ledger makes the overlap free.
     TRILLION_CLUB_STAKE_LOOKBACK_DAYS: int = Field(45, ge=7, le=120)
 
     # ── Wiser weekly content engine (migration 204, `services/learn_weekly/`) ─────────────────

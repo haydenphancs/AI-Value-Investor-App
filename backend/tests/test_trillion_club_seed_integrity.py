@@ -40,7 +40,7 @@ from scripts import seed_trillion_club as seed_mod
 BACKEND = Path(__file__).resolve().parents[1]
 MIGRATION = BACKEND / "database" / "migrations" / "175_trillion_club.sql"
 SEED_JSON = BACKEND / "data" / "trillion_club_seed.json"
-TODAY = date(2026, 9, 24)
+TODAY = date(2026, 12, 18)
 
 _NEW_TABLES = ("trillion_club_companies", "trillion_club_stakes", "trillion_club_filings")
 
@@ -377,6 +377,7 @@ _EDGAR_CIKS = {
     "tesla": "0001318605", "micron": "0000723125", "berkshire": "0001067983",
     "eli-lilly": "0000059478", "amd": "0000002488", "sk-hynix": "0002120882",
     "jpmorgan": "0000019617", "walmart": "0000104169", "samsung": "0000879316",
+    "ant": "0002130357",  # Anthropic, PBC — checked 2026-12-18
 }
 
 
@@ -390,11 +391,11 @@ def test_ciks_are_ten_digit_and_match_edgar(seed):
     assert aramco["ciks"] == []  # no SEC filings at all
 
 
-def test_the_roster_is_the_sixteen_members_plus_an_unpublished_watch_list(seed):
+def test_the_roster_is_the_seventeen_members_plus_an_unpublished_watch_list(seed):
     published = {c["slug"] for c in seed["companies"] if c["published"]}
     assert published == {
         "nvidia", "apple", "alphabet", "microsoft", "amazon", "tsmc", "spacex", "meta",
-        "broadcom", "saudi-aramco", "tesla", "samsung", "micron", "berkshire", "eli-lilly", "amd"}
+        "broadcom", "saudi-aramco", "tesla", "samsung", "micron", "berkshire", "eli-lilly", "amd", "ant"}
     assert {c["slug"] for c in seed["companies"] if not c["published"]} == {
         "sk-hynix", "jpmorgan", "walmart"}
     kinds = {c["slug"]: c["card_kind"] for c in seed["companies"]}
@@ -668,7 +669,7 @@ _MUTATIONS = [
     ("as-of-bad", _mut_stake("tesla", "SpaceX", as_of="2026-13-01"), "as_of"),
     ("as-of-us-format", _mut_stake("tesla", "SpaceX", as_of="Jun 30, 2026"), "as_of"),
     ("as-of-after-verify", _mut_stake("tesla", "SpaceX", as_of="2026-09-30"), "after verified_on"),
-    ("verified-future", _mut_stake("tesla", "SpaceX", verified_on="2026-09-25", as_of="2026-06-30"), "in the future"),
+    ("verified-future", _mut_stake("tesla", "SpaceX", verified_on="2026-12-19", as_of="2026-06-30"), "in the future"),
     ("verified-missing", _mut_stake("tesla", "SpaceX", verified_on=None), "verified_on"),
     ("listed-since-bad", _mut_stake("tesla", "SpaceX", listed_since="June 2026"), "listed_since"),
     ("url-http", _mut_stake("tesla", "SpaceX", source_url="http://www.sec.gov/x"), "https"),

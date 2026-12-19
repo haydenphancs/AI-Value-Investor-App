@@ -1392,6 +1392,10 @@ def brand_band_violations(card_src: str, brand_src: str) -> List[str]:
         out.append("the oversized logo can resize the tile or cover the name")
     if "brand" in _closure_after(card, "private var textBand: some View").lower():
         out.append("text sits on the brand colour")
+    # Softened in the one place both screens read (owner: "less vivid").
+    if ".mix(with: neutral, by: softening)" not in _closure_after(
+            brand_src, "static func color(for slug: String) -> Color"):
+        out.append("the brand colours are back at full strength")
     seed = json.loads((BACKEND / "data/trillion_club_seed.json").read_text())
     known = set(re.findall(r'^\s*"([a-z-]+)": Color\(', brand_src, re.M))
     missing = {c["slug"] for c in seed["companies"] if c["published"]} - known
@@ -1412,6 +1416,7 @@ def test_brand_band_guard_fires():
         (".overlay(alignment: .topTrailing) {", ".background {"),
     ]:
         assert brand_band_violations(_replace_once(card, old, new), brand), old
+    assert brand_band_violations(card, _replace_once(brand, ".mix(with: neutral, by: softening)", ""))
     assert brand_band_violations(card, _replace_once(brand, '"samsung": Color(', '"samsungg": Color('))
 
 

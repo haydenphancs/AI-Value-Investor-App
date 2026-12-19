@@ -69,7 +69,7 @@ _BASE: Dict[str, Any] = {}
 
 
 def _base_snapshot() -> Dict[str, List[Dict[str, Any]]]:
-    """The real registry + the real 132 seed stakes, loaded once and restored per test."""
+    """The real registry + the real 136 seed stakes, loaded once and restored per test."""
     if "snap" not in _BASE:
         _BASE["snap"] = F.make_fake().snapshot()
     return _BASE["snap"]
@@ -585,7 +585,7 @@ def test_the_fake_refuses_175s_not_nulls_and_company_and_filing_checks(fake):
 def test_the_seed_helper_loads_the_real_seed_as_the_seed_script_leaves_it(fake):
     seed = json.loads(F.SEED_JSON.read_text(encoding="utf-8"))
     stakes = fake.rows(STAKES)
-    assert len(fake.rows(COMPANIES)) == len(seed["companies"]) == 19 and len(stakes) == len(seed["stakes"]) == 132
+    assert len(fake.rows(COMPANIES)) == len(seed["companies"]) == 20 and len(stakes) == len(seed["stakes"]) == 136
     assert {r["origin"] for r in stakes} == {"seed"}
     assert all(r["finding_id"] is r["withdrawn_at"] is r["owner_kept_at"] is r["investee_cik"] is None for r in stakes)
     members = {r["slug"] for r in fake.rows(COMPANIES) if r["is_member"]}
@@ -606,7 +606,7 @@ async def test_the_club_store_reads_the_fakes_registry(fake):
 
     rows = await TrillionClubStore(fake).read_companies()
     companies = [jobs.parse_company(r) for r in rows]
-    assert [co.slug for co in companies] == sorted(co.slug for co in companies) and len(companies) == 19
+    assert [co.slug for co in companies] == sorted(co.slug for co in companies) and len(companies) == 20
     members = {co.slug for co in companies if co.effective_member}
     assert {"nvidia", "alphabet", "saudi-aramco", "samsung"} <= members and "sk-hynix" not in members
 
@@ -758,7 +758,7 @@ async def test_a_hook_runs_before_the_write_and_its_own_writes_are_marked_inject
 @pytest.mark.asyncio
 async def test_read_stakes_returns_every_row_in_id_order_with_every_column(store, fake):
     rows = await store.read_stakes()
-    assert len(rows) == 132 and [r["id"] for r in rows] == sorted(r["id"] for r in fake.rows(STAKES))
+    assert len(rows) == 136 and [r["id"] for r in rows] == sorted(r["id"] for r in fake.rows(STAKES))
     assert all(tuple(r) == SS.STAKE_READ_COLUMNS for r in rows)
 
 
@@ -767,17 +767,17 @@ async def test_table_reads_page_past_a_server_clamp_below_the_page_size():
     small = F.FakeSupabase(max_rows=7)
     small.restore(_base_snapshot())
     rows = await StakeStore(small).read_stakes()
-    assert len(rows) == 132 and len({r["id"] for r in rows}) == 132
-    assert len(small.reads(STAKES)) == 132 // 7 + 2        # full pages, the short one, the empty one
+    assert len(rows) == 136 and len({r["id"] for r in rows}) == 136
+    assert len(small.reads(STAKES)) == 136 // 7 + 2        # full pages, the short one, the empty one
 
 
 @pytest.mark.asyncio
 async def test_reaching_a_ceiling_raises_instead_of_returning_a_sample(store, fake, monkeypatch):
-    monkeypatch.setattr(SS, "MAX_STAKE_ROWS", 132)
+    monkeypatch.setattr(SS, "MAX_STAKE_ROWS", 136)
     with pytest.raises(StakeStoreError, match="ceiling"):
         await store.read_stakes()
-    monkeypatch.setattr(SS, "MAX_STAKE_ROWS", 133)
-    assert len(await store.read_stakes()) == 132
+    monkeypatch.setattr(SS, "MAX_STAKE_ROWS", 137)
+    assert len(await store.read_stakes()) == 136
     monkeypatch.setattr(SS, "MAX_FINDING_ROWS", 2)
     for n in range(2):
         await new_finding(store, accession=acc(n))

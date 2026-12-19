@@ -1,7 +1,7 @@
 {
  "version": 1,
- "reviewed_on": "2026-10-28",
- "note": "Reviewed settings for the Trillion Club stake finder (app/services/trillion_club/stake_finder.py). s1_filers = the CIKs whose OWN-ACCOUNT Schedule 13D/13G filings belong to the member (an affiliate LLC such as Google LLC files Alphabet's); names = every reporting-person name the member's own line may carry, including SEC's conformed spelling; s2_aliases = full legal names searched in other companies' filings (never a bare word). A member left out of this file gets no automatic search at all (one monthly heads-up). Never copy these CIKs into trillion_club_companies.ciks: that column drives 13F ingestion. CIKs and conformed names verified against data.sec.gov submissions on 2026-10-28. Berkshire (whale_link: its holdings show on the whale profile), JPMorgan (client-asset 13Gs), Walmart and SK hynix (unpublished) are deliberately absent. intermediates = reviewed holding companies inside the member's own chain that co-report its block on a joint 13D/13G (verified on Google LLC's SpaceX and TeraWulf 13Gs): never searched, never the member's own line.",
+ "reviewed_on": "2026-12-18",
+ "note": "Reviewed settings for the Trillion Club stake finder (app/services/trillion_club/stake_finder.py). s1_filers = the CIKs whose OWN-ACCOUNT Schedule 13D/13G filings belong to the member (an affiliate LLC such as Google LLC files Alphabet's); names = every reporting-person name the member's own line may carry, including SEC's conformed spelling; s2_aliases = full legal names searched in other companies' filings (never a bare word). A member left out of this file gets no automatic search at all (one monthly heads-up). Never copy these CIKs into trillion_club_companies.ciks: that column drives 13F ingestion. CIKs and conformed names verified against data.sec.gov submissions on 2026-10-28 (Anthropic: 2026-12-18). Berkshire (whale_link: its holdings show on the whale profile), JPMorgan (client-asset 13Gs), Walmart and SK hynix (unpublished) are deliberately absent. intermediates = reviewed holding companies inside the member's own chain that co-report its block on a joint 13D/13G (verified on Google LLC's SpaceX and TeraWulf 13Gs): never searched, never the member's own line.",
  "members": [
   {
    "slug": "nvidia",
@@ -124,6 +124,14 @@
    "names": ["Saudi Arabian Oil Company"],
    "s1_filers": [],
    "s2_aliases": ["Saudi Arabian Oil Company"],
+   "intermediates": []
+  },
+  {
+   "slug": "ant",
+   "source_name": "Anthropic",
+   "names": ["Anthropic, PBC"],
+   "s1_filers": [{"cik": "0002130357", "role": "member", "names": ["Anthropic, PBC"], "types": ["CO"]}],
+   "s2_aliases": ["Anthropic, PBC"],
    "intermediates": []
   }
  ]

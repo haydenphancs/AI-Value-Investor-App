@@ -1021,7 +1021,7 @@ class StakeStore:
     async def read_findings_for_pair(self, slug: str, investee_cik: str) -> List[Dict[str, Any]]:
         """Every finding of ONE (member, investee CIK) pair, any status, oldest first — the exit
         filings on file for the pair (the publish gates and the Publish tap refuse a row dated on
-        or before the newest one) and the Monday re-check's "superseding filing" test. One paged
+        or before the newest one) and the weekly re-check's "superseding filing" test. One paged
         read over the (company_slug, investee_cik) index; raises at ``MAX_FINDING_ROWS``."""
         slug = _slug(slug)
         cik = _cik(investee_cik, "investee_cik")
@@ -1262,7 +1262,7 @@ class StakeStore:
         return await self._stake_write(f"unpublish auto stake={sid}", sid, query, decide)
 
     async def bump_verified_on(self, stake_id: str, finding_id: str, day: date, *, now: datetime) -> bool:
-        """The Monday re-check's pass: ``verified_on=day`` on a LIVE machine row of this
+        """The weekly re-check's pass: ``verified_on=day`` on a LIVE machine row of this
         finding (id + finding_id + origin IN machine + published=true)."""
         sid, fid = _uuid(stake_id, "stake_id"), _uuid(finding_id, "finding_id")
         if isinstance(day, datetime) or not isinstance(day, date):

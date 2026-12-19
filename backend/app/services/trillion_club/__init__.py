@@ -10,7 +10,7 @@ Package layout (see ``backend/app/services/trillion_club_service.py`` for the re
   per-accession normalisation (a 13F-HR/A folds into the original quarter), symbol
   resolution, profiles, split restatement and the quarter-over-quarter share diff.
 * ``store`` / ``jobs`` / ``scheduler`` — Supabase I/O and the daily/weekly loops (plus the
-  daily 18:30 ET stake-finder loop).
+  every-3-days 18:30 ET stake-finder loop).
 * The stake finder (migration 205) — finds a member's newly disclosed stakes in SEC filings:
   ``stake_contracts`` (vocabulary, the filers file, the Telegram callback grammar),
   ``stake_names`` (name / class / ticker / CUSIP helpers), ``stake_rules`` (the stake

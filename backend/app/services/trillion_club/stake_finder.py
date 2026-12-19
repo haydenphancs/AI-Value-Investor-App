@@ -3,7 +3,7 @@
 Three entry points (plan ``~/.claude/plans/eventual-prancing-pebble.md`` v3; the ledger and its
 rules are ``backend/database/migrations/205_trillion_club_stake_finder.sql``):
 
-* ``run_stakes(now)`` — the daily 18:30 ET run (``scheduler._stakes_tick``), Mondays with the
+* ``run_stakes(now)`` — the 18:30 ET run, every 3 days (``scheduler._stakes_tick``), once a week with the
   re-check of the published machine rows;
 * ``apply_owner_decision(verb, finding_id, …)`` — what ONE owner tap in Telegram does
   (``stake_review.handle_stake_callback``: Withdraw, Keep, Publish, Dismiss);
@@ -22,7 +22,7 @@ ONE RUN, IN ORDER
    publish — and the run returns ``ok=False`` naming why.
 2. The registry: published, effective members that are not ``whale_link`` and are listed in
    ``backend/data/trillion_club_filers.json``. A published member missing from that file gets one
-   ``not_enabled`` digest line on the first day of each month. An unreadable filers file is an
+   ``not_enabled`` digest line on the first run of each month. An unreadable filers file is an
    ERROR: no SEC stage runs (reconcile, expiry and the digest still do).
 3. RECONCILE, before any SEC call (so it runs when SEC is throttled or the run later stops on an
    SEC error). Every write is fenced on origin + finding_id:
@@ -52,7 +52,7 @@ ONE RUN, IN ORDER
    accession, each document read (≤ 12 MiB) and classified by ``stake_templates`` in ONE
    ``asyncio.to_thread`` call (the text conversion and the regexes hold the GIL). The best result
    per accession wins (proposal > heads-up > skipped; ties by document order).
-6. Mondays ET: the re-check of every published machine row (a definite pass bumps
+6. Once a week (the run that falls on a Monday-Wednesday ET, ``_weekly_run``): the re-check of every published machine row (a definite pass bumps
    ``verified_on``; a Form 25 / 15 after ``as_of`` is a loud note with Withdraw; anything else —
    an error, an open circuit, a ticker that changed, a private row whose issuer now lists a U.S.
    ticker, a member's own newer 13D/13G of the pair in ANY status (an exit, other facts) —
@@ -61,7 +61,7 @@ ONE RUN, IN ORDER
 8. The SILENT digest: new heads-ups (deduped per (member, investee CIK, reason) for
    ``DIGEST_DEDUPE_DAYS`` against delivered lines; indications of interest merged across members
    and filings), expiries, hand-overs, Studio deletes, waiting notes, cap / breaker alerts, the
-   not-enabled lines, today's skipped count and, on Mondays, the week's skips per investee.
+   not-enabled lines, today's skipped count and, on the weekly run, the week's skips per investee.
    A line is marked delivered only after the digest was sent.
 
 THE GATES (plan v3; each failure downgrades or skips, never drops silently)
@@ -147,6 +147,7 @@ from app.integrations.sec_edgar import (
     normalize_accession,
     normalize_cik,
 )
+from app.services.trillion_club.rules import CHECK_EVERY_DAYS
 from app.services.trillion_club.stake_contracts import (
     CALLBACK_VERBS,
     DECISION_DELETED_IN_STUDIO,
@@ -197,6 +198,7 @@ from app.services.trillion_club.stake_contracts import (
     MemberConfig,
     TapResult,
     load_member_configs,
+    parse_member_configs,
 )
 from app.services.trillion_club.stake_names import (
     INVESTEE_NAME_MAX,
@@ -245,6 +247,9 @@ logger = logging.getLogger(__name__)
 
 #: The reviewed member file (backend/data/trillion_club_filers.json).
 FILERS_PATH = Path(__file__).resolve().parents[3] / "data" / "trillion_club_filers.json"
+#: Members that must never get automatic settings. JPMorgan is a fiduciary filer: its 13Gs report
+#: CLIENT assets, so every one would arrive as a proposal.
+NEVER_DERIVE = frozenset({"berkshire", "jpmorgan"})
 
 #: One run's wall-clock budget (the scheduler's backstop cancels at 50 minutes).
 RUN_DEADLINE_SECONDS = 40 * 60
@@ -265,7 +270,7 @@ DIGEST_MAX_LINES = 60
 #: the splitter fills each at least half way, so 12,000 units stay ≤ 6 parts — under
 #: stake_review.MAX_DIGEST_PARTS (8), whose backstop drops lines. Overflow waits, unmarked.
 DIGEST_MAX_UNITS = 12_000
-#: Investees listed in the Monday summary of the week's skips.
+#: Investees listed in the weekly summary of the week's skips.
 WEEKLY_SKIP_LINES = 20
 #: A ``publishing`` finding older than this belongs to reconcile (the tap died mid-way).
 PUBLISHING_STALE_SECONDS = 600
@@ -1779,6 +1784,48 @@ def _parse_hit(item: Any) -> Optional[_Hit]:
 # ── classify_only (the preview) ──────────────────────────────────────────────────────────
 
 
+def _weekly_run(today: date) -> bool:
+    """The run that carries the weekly extras (the re-check, the week's skips). Runs are
+    ``scheduler.CHECK_EVERY_DAYS`` (3) days apart, so exactly one lands on Monday-Wednesday; a plain
+    "is it Monday" would hold only every third week."""
+    return today.weekday() < CHECK_EVERY_DAYS
+
+
+def _monthly_run(today: date) -> bool:
+    """The first run of a month, by the same reasoning."""
+    return today.day <= CHECK_EVERY_DAYS
+
+
+def awaiting_review(co: Any) -> bool:
+    """A company the jobs found (or the owner parked unpublished) that is now a member and waits for
+    the owner's Add or Skip (``company_review``). Skip is ``membership_mode`` force_out."""
+    return not co.published and co.membership_mode == "auto" and co.effective_member
+
+
+def derive_config(co: Any, subs: Any, taken_ciks: Iterable[str]) -> MemberConfig:
+    """Search settings for a member the reviewed file does not list, from its own CIK and the name
+    SEC has for it — through the file's own validator, so nothing looser than a reviewed entry can
+    be built. ``ValueError`` when they cannot be. A one-word legal name gets no full-text search
+    (it would match thousands of filings); its own 13D/13Gs are still read."""
+    cik = co.ciks[0]
+    name = subs.get("name") if isinstance(subs, Mapping) else None
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("SEC has no company name for it")
+    name = " ".join(name.split())
+    if cik in set(taken_ciks):
+        raise ValueError(f"CIK {cik} already belongs to another member")
+    member = {
+        "slug": co.slug, "source_name": co.display_name[:40].strip(), "names": [name],
+        "s1_filers": [{"cik": cik, "role": "member", "names": [name], "types": ["CO"]}],
+        "s2_aliases": [name], "intermediates": [],
+    }
+    try:
+        return parse_member_configs({"version": 1, "members": [member]})[co.slug]
+    except ValueError:
+        member["s2_aliases"] = []
+        return parse_member_configs({"version": 1, "members": [member]})[co.slug]
+
+
 def _parse_registry(rows: Iterable[Any], fail: Optional[Callable[[str, str], None]] = None
                     ) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
     """``({slug: jobs.Company}, {slug: raw row})``; a malformed row is skipped loudly."""
@@ -1803,17 +1850,18 @@ def _parse_registry(rows: Iterable[Any], fail: Optional[Callable[[str, str], Non
 
 
 def _in_scope(companies: Mapping[str, Any], configs: Mapping[str, MemberConfig]) -> Tuple[List[MemberConfig], List[str]]:
-    """Gate 2: (the members to search, sorted by slug; the published members missing from the
-    filers file)."""
+    """Gate 2: (the members to search, sorted by slug; the published members with no settings). A
+    member still waiting for the owner's Add (``awaiting_review``) is searched too, so its stakes
+    are on file when the owner decides."""
     members: List[MemberConfig] = []
     missing: List[str] = []
     for slug in sorted(companies):
         co = companies[slug]
-        if not co.published or not co.effective_member or co.card_kind == "whale_link":
+        if not co.effective_member or co.card_kind == "whale_link" or not (co.published or awaiting_review(co)):
             continue
         if slug in configs:
             members.append(configs[slug])
-        else:
+        elif co.published:
             missing.append(slug)
     for slug in sorted(set(configs) - set(companies)):
         logger.warning("%s the filers file lists %r, which is not in the registry", _TAG, slug)
@@ -1949,7 +1997,8 @@ class _Run:
     """One ``run_stakes`` call: its clients, its summary and the state machine's steps."""
 
     def __init__(self, now: datetime, *, sec: Any, store: Any, notifier: Any,
-                 configs: Optional[Mapping[str, MemberConfig]], configs_error: Optional[str], club_store: Any):
+                 configs: Optional[Mapping[str, MemberConfig]], configs_error: Optional[str], club_store: Any,
+                 derive_settings: bool = True):
         self.now = now
         self.today = now.astimezone(ET).date()
         self.store = store
@@ -1957,6 +2006,9 @@ class _Run:
         self.club = club_store
         self.configs: Dict[str, MemberConfig] = dict(configs or {})
         self.configs_error = configs_error
+        self.derive_settings = derive_settings
+        #: Members whose settings ``_derive_configs`` made: their finds are always proposals.
+        self.derived: Set[str] = set()
         self.sec = _SecGate(sec, deadline=_monotonic() + RUN_DEADLINE_SECONDS)
         self.summary: Dict[str, Any] = {
             "job": "stakes", "now": now.isoformat(), "ok": True, "items": 0, "failures": [], "stages": {},
@@ -2059,11 +2111,13 @@ class _Run:
         if self.configs_error:
             self.fail("filers", f"the filers file is unusable ({self.configs_error}) — no SEC stage ran")
         else:
+            if self.derive_settings:
+                await self._run_stage("settings", lambda: self._derive_configs(companies))
             members, self.missing = _in_scope(companies, self.configs)
             if self.missing:
-                # The digest line goes out on the 1st of each month (no ledger row can carry a
+                # The digest line goes out on the first run of each month (no ledger row can carry a
                 # 30-day marker for a member with no filing); the log says it every run.
-                (logger.warning if self.today.day == 1 else logger.info)(
+                (logger.warning if _monthly_run(self.today) else logger.info)(
                     "[tc-stakes-registry] published members not in %s — never searched: %s", FILERS_PATH.name,
                     ", ".join(self.missing))
             await self._refresh()
@@ -2072,10 +2126,33 @@ class _Run:
                 known=self._known, holdings=self._member_holdings, fail=self.fail)
             await self._run_stage("s1", lambda: self.s1(disc, members))
             await self._run_stage("s2", lambda: self.s2(disc, members))
-            if self.today.weekday() == 0:
+            if _weekly_run(self.today):
                 await self._run_stage("recheck", lambda: self.recheck(disc))
         await self._run_stage("expiry", self.expiry)
         await self._run_stage("digest", self.digest)
+
+    async def _derive_configs(self, companies: Mapping[str, Any]) -> None:
+        """Settings for every in-scope member the reviewed file leaves out (a company added from
+        Telegram, or waiting for its Add). Nothing is stored: each run rebuilds them."""
+        for slug in sorted(companies):
+            co = companies[slug]
+            if (slug in self.configs or slug in NEVER_DERIVE or not co.ciks or co.card_kind == "whale_link"
+                    or not co.effective_member or not (co.published or awaiting_review(co))):
+                continue
+            try:
+                subs = await self.sec.submissions(co.ciks[0])
+                cfg = derive_config(co, subs, [c for o in self.configs.values() for c in o.filer_ciks])
+            except SECException as e:
+                self.fail("settings", f"{slug}: SEC submissions failed ({_err(e)}) — not searched this run")
+                continue
+            except ValueError as e:
+                logger.warning("[tc-stakes-settings] %s: no automatic search settings (%s) — add it to %s", slug, e,
+                               FILERS_PATH.name)
+                continue
+            self.configs[slug] = cfg
+            self.ctx.configs[slug] = cfg
+            self.derived.add(slug)
+            self.count("settings", "derived")
 
     async def _run_stage(self, name: str, fn: Callable[[], Any]) -> None:
         self.stage(name)
@@ -2143,7 +2220,7 @@ class _Run:
                 await self._load_exits(raw.slug, raw.investee_cik)
             d = _decide(raw, self.ctx)
             if d.action == "insert" and d.outcome == OUTCOME_AUTO:
-                reason = await self.auto_gate(exclude=None, filed_on=raw.filed_on)
+                reason = await self.auto_gate(exclude=None, filed_on=raw.filed_on, slug=raw.slug)
                 if reason:
                     self.count(stage, f"downgraded_{reason}")
                     if reason == "volume_cap":
@@ -2437,19 +2514,24 @@ class _Run:
                                       origin=ORIGIN_AUTO, company_rows=self.ctx.company_rows, today=self.today)
         if problem5:
             return _GateFail("heads_up", "validator", problem5)
-        reason = await self.auto_gate(exclude=fid, filed_on=_as_date(f.get("filed_on")))
+        reason = await self.auto_gate(exclude=fid, filed_on=_as_date(f.get("filed_on")), slug=slug)
         if reason:
             return _GateFail("proposal", reason, REASONS[reason])
         return None
 
-    async def auto_gate(self, *, exclude: Optional[str], filed_on: Optional[date] = None) -> Optional[str]:
+    async def auto_gate(self, *, exclude: Optional[str], filed_on: Optional[date] = None,
+                        slug: Optional[str] = None) -> Optional[str]:
         """Gates 8-10 for one auto row, from the ledger: volume, breaker, tier, AUTO_SINCE.
 
         Gate 8 counts auto PUBLISHES on the day they go live (review B WO-1 / GI-1): every other
         auto finding still on its way to a publish (new / staged / noted, whatever its
         created_at — a publish in waiting, today at the earliest), plus every auto finding whose
         ``published_at`` falls in today's ET day (the day cap) or the last 7 days (the week cap).
-        ``exclude`` is the finding being gated."""
+        ``exclude`` is the finding being gated. A member outside the reviewed file never
+        auto-publishes: its settings were made by code (``tier_off``: the reason codes are a closed
+        list in migration 205)."""
+        if slug in self.derived:
+            return "tier_off"
         tiers = parse_auto_tiers(settings.TRILLION_CLUB_STAKE_AUTO_TIERS)
         since = parse_auto_since(settings.TRILLION_CLUB_STAKE_AUTO_SINCE)
         week_start = self.now - timedelta(days=7)
@@ -2998,13 +3080,15 @@ class _Run:
             async for raw in disc.s2(cfg, others):
                 await self.consume(raw, "s2")
 
-    # ── the Monday re-check ──
+    # ── the weekly re-check ──
 
     async def recheck(self, disc: _Discovery) -> None:
         for s in sorted(self.ctx.stakes.values(), key=lambda r: str(r.get("id"))):
             if (s.get("origin") not in MACHINE_ORIGINS or s.get("published") is not True
                     or s.get("withdrawn_at") is not None or not s.get("finding_id")):
                 continue
+            if _as_date(s.get("verified_on")) == self.today:
+                continue   # published or checked earlier today: nothing to re-verify
             self.count("recheck", "rows")
             try:
                 await self._recheck_one(disc, s)
@@ -3099,7 +3183,7 @@ class _Run:
         if not self.take_loud():
             return
         detail = _meta(f.get("proposed_row"), "_detail") or "a filing after the row's as-of date"
-        text = (f"Monday re-check: {stake.get('investee_name')} — {detail}. The row stays live until you decide; "
+        text = (f"Weekly re-check: {stake.get('investee_name')} — {detail}. The row stays live until you decide; "
                 "Withdraw takes it down.")
         mid = await self.notifier.send_lifecycle_note(self.present(f), _stake_columns(stake), text=text,
                                                       offer_withdraw=stake.get("withdrawn_at") is None)
@@ -3170,7 +3254,7 @@ _DECIDING_STATUSES = frozenset({STATUS_NEW, STATUS_STAGED, STATUS_NOTED, STATUS_
 
 
 def _superseding_filing(pair: Iterable[Mapping[str, Any]], s: Mapping[str, Any]) -> Optional[str]:
-    """Why the Monday re-check may NOT call a live row verified, from ALL of its pair's findings
+    """Why the weekly re-check may NOT call a live row verified, from ALL of its pair's findings
     (any status) — or None. In order: an exit filing of the member dated on or after the row's
     as_of; another finding of the pair still being decided; the member's own 13D/13G filed after
     the row's as_of whose facts differ (a dismissed or expired update included) or that holds no
@@ -3355,7 +3439,7 @@ def _digest_lines(pending: Sequence[Mapping[str, Any]], recent: Sequence[Mapping
     for a in rolled:
         _, slug, acc = a.split(":", 2)
         extras.append(f"• A Publish tap did not finish — back to a proposal: {ctx.display(slug)} {acc}")
-    if today.day == 1:
+    if _monthly_run(today):
         for slug in missing:
             extras.append(f"• {ctx.display(slug)}: stake finder not enabled (not in trillion_club_filers.json)")
     # The skip count is of THIS run's new skips (their created_at is the run's `now`): a retried
@@ -3368,8 +3452,8 @@ def _digest_lines(pending: Sequence[Mapping[str, Any]], recent: Sequence[Mapping
             by_reason[str(f.get("reason"))] = by_reason.get(str(f.get("reason")), 0) + 1
         parts = ", ".join(f"{r} {n}" for r, n in sorted(by_reason.items(), key=lambda kv: (-kv[1], kv[0])))
         extras.append(f"• Skipped (recorded, not shown): {len(skipped_now)} new ({parts})")
-    if today.weekday() == 0 and (entries or extras):
-        # The Monday summary rides with a digest that has news; it never sends one alone.
+    if _weekly_run(today) and (entries or extras):
+        # The weekly summary rides with a digest that has news; it never sends one alone.
         week_start = now - timedelta(days=7)
         per: Dict[str, int] = {}
         for f in recent:
@@ -3420,7 +3504,8 @@ def _default_notifier() -> Any:
 
 
 async def run_stakes(now: datetime, *, sec: Any = None, store: Any = None, notifier: Any = None,
-                     member_configs: Optional[Mapping[str, MemberConfig]] = None, club_store: Any = None) -> Dict[str, Any]:
+                     member_configs: Optional[Mapping[str, MemberConfig]] = None, club_store: Any = None,
+                     derive_settings: bool = True) -> Dict[str, Any]:
     """One run of the stake finder (the module docstring has the order). Returns
     ``{"job": "stakes", "now", "ok", "items", "failures", "stages"}`` — ``ok`` is True only when
     every stage completed; ``jobs.failure_text`` reads it. Raises only for a naive ``now``."""
@@ -3441,7 +3526,8 @@ async def run_stakes(now: datetime, *, sec: Any = None, store: Any = None, notif
             notifier = NullNotifier()
     run = _Run(now, sec=sec if sec is not None else sec_edgar.get_sec_edgar_client(),
                store=store if store is not None else StakeStore(), notifier=notifier, configs=member_configs,
-               configs_error=configs_error, club_store=club_store if club_store is not None else TrillionClubStore())
+               configs_error=configs_error, club_store=club_store if club_store is not None else TrillionClubStore(),
+               derive_settings=derive_settings)
     try:
         await run.go()
     except asyncio.CancelledError:

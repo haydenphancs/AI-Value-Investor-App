@@ -1,6 +1,7 @@
 """Background loops for the Trillion-Dollar Club jobs (spawned from ``main.lifespan``, Railway only).
 
-* DAILY at 07:00 ET, every calendar day — membership from dated market-cap closes, then the
+* DAILY (the job's name; since 2026-12-18 it runs every ``CHECK_EVERY_DAYS`` = 3 days) at
+  07:00 ET — membership from dated market-cap closes, then the
   13F builds for the owner-opted-in filers (``jobs.run_daily``). 07:00 is before the open,
   so the newest dated close is the previous session's, final. A deploy or failure later in
   the day catches up on the next wake.
@@ -9,12 +10,14 @@
   or no instance up) is not caught up later in the week: the day-keyed claim cannot tell
   "ran this week" from "ran today", and the next Monday does the same work — nothing it does
   is time-critical.
-* STAKE FINDER, every day at 18:30 ET — the stakes a member newly disclosed in SEC filings
+* STAKE FINDER, every 3 days at 18:30 ET — the stakes a member newly disclosed in SEC filings
   (``stake_finder.run_stakes``, migration 205). 18:30 ET picks up the filings accepted during
   the day (EDGAR full-text indexing was seen within minutes, but is not guaranteed; the
-  finder's lookback window and its findings ledger make a late index harmless). On Mondays
-  the same run adds the re-check of the published machine rows — the finder decides that
-  from ``now``, so the schedule has one slot. ``TRILLION_CLUB_STAKE_FINDER_ENABLED`` (default
+  finder's lookback window and its findings ledger make a late index harmless). Once a
+  week the same run adds the re-check of the published machine rows — the finder decides that
+  from ``now``, so the schedule has one slot. After it, ``company_review`` asks the owner about a
+  new member (Add / Skip) and reminds them of a hand-kept value about to expire; while the finder
+  is off, the daily job asks instead. ``TRILLION_CLUB_STAKE_FINDER_ENABLED`` (default
   False) is read before anything else: while it is off a wake does no I/O and never imports
   the finder. A failed run — no delivered Withdraw note means nothing was published — retries
   hourly within the same attempt cap, and a run still going after
@@ -34,6 +37,9 @@ Exactly-once and bounded, three layers:
      would re-run hourly all day. At most ``MAX_ATTEMPTS_PER_DAY`` claimed runs per job, per
      ET day, per instance.
 
+The 3 days are counted from the ledger's last SUCCESS (``run_day``), not from a fixed calendar, so a
+run that failed all day is due again the next morning instead of three days later.
+
 ``run.success`` is the summary's ``ok``: True only when EVERY stage of the run succeeded. A
 partial run leaves ``run_day`` unset (with the failures as ``last_error``), and the next wake
 retries within the attempt cap.
@@ -47,6 +53,7 @@ from datetime import date, datetime, time as dtime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, Mapping, Optional, Set
 
 from app.config import settings
+from app.services.trillion_club.rules import CHECK_EVERY_DAYS
 from app.utils.market_hours import ET
 
 logger = logging.getLogger(__name__)
@@ -59,7 +66,7 @@ TIMEZONE_NAME = "America/New_York"
 DAILY_TIME_ET = dtime(7, 0)
 WEEKLY_TIME_ET = dtime(8, 0)
 WEEKLY_WEEKDAY = 0                      # Monday
-STAKES_TIME_ET = dtime(18, 30)          # every day; Mondays the run adds the re-check
+STAKES_TIME_ET = dtime(18, 30)          # every 3 days; once a week the run adds the re-check
 RETRY_SECONDS = 3600
 MAX_ATTEMPTS_PER_DAY = 3
 MAX_IDLE_SLEEP_SECONDS = 6 * 3600       # re-read the enable flag at least this often
@@ -155,8 +162,18 @@ def _attempts_left(counter: Dict[date, int], today: date) -> int:
     return MAX_ATTEMPTS_PER_DAY - counter.get(today, 0)
 
 
-def _ran_today(state: Mapping[str, Any], today: date) -> bool:
-    return str(state.get("run_day") or "")[:10] == today.isoformat()
+def _not_due_yet(state: Mapping[str, Any], today: date, every_days: int) -> bool:
+    """The job succeeded less than ``every_days`` ET days ago (1 = it already ran today). A missing,
+    unreadable or FUTURE ``run_day`` is "due": a bad ledger value must not stop the job for good."""
+    raw = str(state.get("run_day") or "")[:10]
+    if not raw:
+        return False
+    try:
+        age = (today - date.fromisoformat(raw)).days
+    except ValueError:
+        logger.warning("trillion club: unreadable run_day %r in the job ledger — treated as due", raw)
+        return False
+    return 0 <= age < every_days
 
 
 def _items_written(summary: Any, label: str) -> int:
@@ -220,6 +237,7 @@ async def _tick(
     stale_seconds: int,
     run: Callable[[datetime], Awaitable[Dict[str, Any]]],
     run_timeout: Optional[float] = None,
+    every_days: int = 1,
 ) -> Optional[float]:
     """One wake of any of the three loops. Returns seconds to sleep, or None = until the next
     slot. ``run_timeout`` is the backstop of ``_bounded_run`` (None = none)."""
@@ -241,7 +259,7 @@ async def _tick(
         logger.info("trillion club %s: disabled by the operator kill switch "
                     "(notification_job_state.enabled) — skipping", label)
         return None
-    if _ran_today(state, today):
+    if _not_due_yet(state, today, every_days):
         return None
 
     summary: Optional[Dict[str, Any]] = None
@@ -272,12 +290,32 @@ async def _tick(
     return RETRY_SECONDS
 
 
+def _then_ask(run: Callable[[datetime], Awaitable[Any]]) -> Callable[[datetime], Awaitable[Any]]:
+    """``run``, then the owner's questions (``company_review.notify_owner``). A question that could
+    not be sent never turns a finished run into a failed one: it is asked again at the next run."""
+    async def both(now: datetime) -> Any:
+        summary = await run(now)
+        try:
+            from app.services.trillion_club.company_review import notify_owner
+
+            await notify_owner(now)
+        except Exception as e:
+            logger.error("trillion club: asking the owner about new companies failed (%s: %s)",
+                         type(e).__name__, e, exc_info=True)
+        return summary
+
+    return both
+
+
 async def _daily_tick(now: datetime) -> Optional[float]:
     from app.services.trillion_club.jobs import run_daily
 
+    # The stake finder asks after its own search, with the stakes it found; only while it is off
+    # does this job ask.
+    run = run_daily if settings.TRILLION_CLUB_STAKE_FINDER_ENABLED else _then_ask(run_daily)
     return await _tick(now, job=JOB_TRILLION_CLUB_DAILY, label="daily", due=daily_due,
                        counter=_daily_attempts, stale_seconds=_DAILY_STALE_SECONDS,
-                       run=run_daily)
+                       run=run, every_days=CHECK_EVERY_DAYS)
 
 
 async def _weekly_tick(now: datetime) -> Optional[float]:
@@ -317,11 +355,11 @@ async def _stakes_tick(
     if run is None:
         from app.services.trillion_club.stake_finder import run_stakes
 
-        run = run_stakes
+        run = _then_ask(run_stakes)
     return await _tick(now, job=JOB_TRILLION_CLUB_STAKE_FINDER, label="stake finder",
                        due=stakes_due, counter=_stakes_attempts,
                        stale_seconds=_STAKES_STALE_SECONDS, run=run,
-                       run_timeout=_STAKES_RUN_BACKSTOP_SECONDS)
+                       run_timeout=_STAKES_RUN_BACKSTOP_SECONDS, every_days=CHECK_EVERY_DAYS)
 
 
 # ── Loops ─────────────────────────────────────────────────────────────────────────────

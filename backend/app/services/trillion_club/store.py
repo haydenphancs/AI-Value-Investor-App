@@ -5,7 +5,8 @@ synchronous and Railway runs one uvicorn worker), and every statement is idempot
 construction, which is what makes that retry safe:
 
 * reads;
-* a slug-keyed UPDATE with a fixed payload (the membership columns);
+* a slug-keyed UPDATE with a fixed payload (the membership columns, a found CIK, the owner's
+  Add or Skip — the last two only on a row still unpublished);
 * an UPSERT on the ``(cik, period)`` primary key (a built 13F snapshot);
 * an INSERT … ON CONFLICT (slug) DO NOTHING (a discovered company, always unpublished).
 
@@ -28,6 +29,7 @@ from datetime import date, datetime
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from app.services.trillion_club.rules import MembershipState
+from app.utils.market_hours import ET
 from app.utils.supabase_errors import retry_idempotent_async
 
 logger = logging.getLogger(__name__)
@@ -220,6 +222,36 @@ class TrillionClubStore:
         if not isinstance(data, list):
             raise TrillionClubStoreError(op, TypeError(f"expected a list, got {type(data).__name__}"))
         return [str(r["slug"]) for r in data if isinstance(r, dict) and r.get("slug")]
+
+    async def set_found_cik(self, slug: str, cik: str) -> bool:
+        """Fill the empty ``ciks`` of an UNPUBLISHED company the discovery found. False when the row
+        no longer qualifies (an owner edit wins)."""
+        if not isinstance(slug, str) or not _SLUG_RE.match(slug) or not isinstance(cik, str) or not _CIK_RE.match(cik):
+            raise ValueError(f"set_found_cik: bad slug {slug!r} or cik {cik!r}")
+        op = f"set cik slug={slug}"
+        data = await self._run(
+            op, lambda: self._db().table(COMPANIES_TABLE).update({"ciks": [cik]})
+            .eq("slug", slug).eq("published", False).eq("ciks", "{}"),
+        )
+        return bool(data)
+
+    async def decide_company(self, slug: str, *, add: bool, now: datetime) -> bool:
+        """The owner's Add (publish) or Skip (``membership_mode`` force_out, so it is never asked
+        about again). ONE conditional UPDATE on a row still waiting — unpublished and ``auto`` — so a
+        second tap, or a tap on an old message, changes nothing and answers False."""
+        if not isinstance(slug, str) or not _SLUG_RE.match(slug):
+            raise ValueError(f"decide_company: bad slug {slug!r}")
+        stamp = _aware(now, "now")
+        payload: Dict[str, Any] = {"published": True} if add else {"membership_mode": "force_out"}
+        payload.update(reviewed_on=stamp.astimezone(ET).date().isoformat(), updated_at=stamp.isoformat())
+        op = f"{'add' if add else 'skip'} company slug={slug}"
+        data = await self._run(
+            op, lambda: self._db().table(COMPANIES_TABLE).update(payload)
+            .eq("slug", slug).eq("published", False).eq("membership_mode", "auto"),
+        )
+        if data is not None and not isinstance(data, list):
+            raise TrillionClubStoreError(op, TypeError(f"expected a list, got {type(data).__name__}"))
+        return bool(data)
 
     # ── Filings ──────────────────────────────────────────────────────────────────────
 

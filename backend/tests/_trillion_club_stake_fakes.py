@@ -633,6 +633,9 @@ class FakeSupabase:
     175 + 205 define them. Pass it as the client: ``StakeStore(fake)``,
     ``TrillionClubStore(fake)``."""
 
+    #: The finder never writes a company; the owner's Add / Skip (``company_review``) does.
+    allow_company_updates = False
+
     def __init__(self, *, max_rows: int = DEFAULT_MAX_ROWS, forbid_event_loop: bool = True,
                  clock_start: datetime = datetime(2026, 10, 28, 12, 0, tzinfo=UTC)):
         self.max_rows = max_rows
@@ -927,7 +930,7 @@ class FakeSupabase:
 
     def _update(self, stmt: Statement, body: Any, *, admin: bool = False) -> List[Dict[str, Any]]:
         table = stmt.table
-        if not admin and table in (COMPANIES, FILINGS):
+        if not admin and (table == FILINGS or (table == COMPANIES and not self.allow_company_updates)):
             self._misuse(f"an UPDATE of {table} is not modelled (the finder never writes it)")
         if not stmt.filters:
             raise api_error("21000", "UPDATE requires a WHERE clause")

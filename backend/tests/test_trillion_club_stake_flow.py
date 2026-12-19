@@ -90,7 +90,8 @@ class World:
 
     def run(self, now: datetime = NOW) -> Dict[str, Any]:
         summary = asyncio.run(SF.run_stakes(now, sec=self.sec, store=StakeStore(self.fake), notifier=self.notifier,
-                                            member_configs=self.configs, club_store=TrillionClubStore(self.fake)))
+                                            member_configs=self.configs, club_store=TrillionClubStore(self.fake),
+                                            derive_settings=False))
         assert self.fake.misuse == [], self.fake.misuse
         assert jobs.failure_text(summary) == (None if summary["ok"] else jobs.failure_text(summary))
         return summary
@@ -748,7 +749,7 @@ def test_monday_a_definite_pass_bumps_verified_on(_on):
 def test_not_monday_nothing_is_rechecked(_on):
     w = World()
     live_acme(w)
-    w.run(NOW + timedelta(days=1))
+    w.run(NOW + timedelta(days=1))          # a Thursday: not the weekly run
     assert w.stake()["verified_on"] == "2026-10-28"
 
 

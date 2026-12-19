@@ -12,7 +12,13 @@ import SwiftUI
 /// green mark). Decoration only: no text sits on it, so it carries no contrast duty. A new
 /// member without an entry gets the neutral slate until one is added.
 enum ClubBrand {
-    static func color(for slug: String) -> Color { colors[slug] ?? neutral }
+    /// Toned down toward the slate, so a row of them stays calm (owner, 2026-12-18: "back to the
+    /// original color, but less vivid").
+    static func color(for slug: String) -> Color {
+        (colors[slug] ?? neutral).mix(with: neutral, by: softening)
+    }
+
+    private static let softening: Double = 0.4
 
     static let neutral = Color(lightHex: "7C879C", darkHex: "7C879C")
 
@@ -33,6 +39,7 @@ enum ClubBrand {
         "berkshire": Color(lightHex: "3B3F9E", darkHex: "5A5FD0"),
         "eli-lilly": Color(lightHex: "D52B1E", darkHex: "D52B1E"),
         "amd": Color(lightHex: "00A878", darkHex: "00A878"),
+        "ant": Color(lightHex: "D97757", darkHex: "D97757"),
     ]
 }
 

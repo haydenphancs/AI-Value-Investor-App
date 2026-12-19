@@ -39,6 +39,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import httpx
+from unittest.mock import AsyncMock
+
 import pytest
 from postgrest import SyncPostgrestClient
 
@@ -605,6 +607,9 @@ def ledger(monkeypatch):
     monkeypatch.setattr(settings, "TRILLION_CLUB_JOBS_ENABLED", True)
     monkeypatch.setattr(S, "_daily_attempts", {})
     monkeypatch.setattr(S, "_weekly_attempts", {})
+    # The owner's questions have their own suite (test_trillion_club_company_review.py); unstubbed,
+    # the tick builds a real Supabase client (caught by conftest's network guard, 2026-12-18).
+    monkeypatch.setattr("app.services.trillion_club.company_review.notify_owner", AsyncMock())
     return types.SimpleNamespace(wire=wire, sb=sb, clock=clock)
 
 
@@ -828,15 +833,17 @@ async def test_a_dead_instances_weekly_claim_is_taken_over_only_after_the_hour(l
 
 
 @pytest.mark.asyncio
-async def test_a_late_evening_success_does_not_swallow_the_next_et_days_run(ledger, monkeypatch):
-    """23:30 EDT on Sep 23 is already Sep 24 in UTC. The ledger day must be the ET day, or the
-    07:00 ET run on Sep 24 is skipped as 'already ran today'."""
+async def test_a_late_evening_success_is_recorded_on_the_et_day_and_counts_three_days_from_it(ledger, monkeypatch):
+    """23:30 EDT on Sep 23 is already Sep 24 in UTC. The ledger day must be the ET day, or
+    the next run comes a day late."""
     runs = scripted(monkeypatch, "run_daily", [OK])
     late = utc(2026, 9, 24, 3, 30)
     assert await tick_as(ledger, {}, late) is None
     assert ledger.wire.ledger(S.JOB_TRILLION_CLUB_DAILY)["run_day"] == "2026-09-23"
-    assert await tick_as(ledger, {}, NOW) is None
-    assert len(runs) == 2 and ledger.wire.ledger(S.JOB_TRILLION_CLUB_DAILY)["run_day"] == "2026-09-24"
+    for days, done in ((0, 1), (1, 1), (2, 2)):                   # Sep 24 and 25: not yet; Sep 26: due
+        assert await tick_as(ledger, {}, NOW + timedelta(days=days)) is None
+        assert len(runs) == done
+    assert ledger.wire.ledger(S.JOB_TRILLION_CLUB_DAILY)["run_day"] == "2026-09-26"
 
 
 @pytest.mark.asyncio
@@ -1039,8 +1046,10 @@ async def test_a_late_evening_stake_success_is_recorded_on_the_et_day(stakes):
     assert await stakes_tick_as(stakes, {}, late, run) is None
     row = stakes.wire.ledger(S.JOB_TRILLION_CLUB_STAKE_FINDER)
     assert row["run_day"] == "2026-10-28"
-    assert await stakes_tick_as(stakes, {}, SLOT + timedelta(days=1), run) is None
-    assert len(runs) == 2 and row["run_day"] == "2026-10-29"
+    assert await stakes_tick_as(stakes, {}, SLOT + timedelta(days=2), run) is None
+    assert len(runs) == 1, "two days after a success: not due"
+    assert await stakes_tick_as(stakes, {}, SLOT + timedelta(days=3), run) is None
+    assert len(runs) == 2 and row["run_day"] == "2026-10-31"
 
 
 @pytest.mark.asyncio
@@ -1068,9 +1077,9 @@ async def test_the_three_jobs_keep_their_own_ledger_rows(stakes, monkeypatch):
     morning = utc(2026, 10, 29, 11, 0)                                    # 07:00 EDT Oct 29
     assert await tick_as(stakes, {}, morning) is None
     assert len(daily_runs) == 1 and daily["run_day"] == "2026-10-29"
-    assert await stakes_tick_as(stakes, {}, SLOT + timedelta(days=1), run) is None
+    assert await stakes_tick_as(stakes, {}, SLOT + timedelta(days=3), run) is None
     assert len(runs) == 2
-    assert stakes.wire.ledger(S.JOB_TRILLION_CLUB_STAKE_FINDER)["run_day"] == "2026-10-29"
+    assert stakes.wire.ledger(S.JOB_TRILLION_CLUB_STAKE_FINDER)["run_day"] == "2026-10-31"
 
 
 @pytest.mark.asyncio
@@ -1360,12 +1369,12 @@ def _stale_run(stamp, *, run=daily, published=True):
 
 
 @pytest.mark.parametrize("stamp, stale", [
-    ((NOW - timedelta(days=3)).isoformat(), False),                    # exactly 3 days: not yet
-    ((NOW - timedelta(days=3, seconds=1)).isoformat(), True),
-    ("2026-09-21T11:00:00Z", False),                                   # 'Z' form, exactly 3 days
-    ("2026-09-21T10:59:59Z", True),
+    ((NOW - timedelta(days=4)).isoformat(), False),                    # exactly 4 days: not yet
+    ((NOW - timedelta(days=4, seconds=1)).isoformat(), True),
+    ("2026-09-20T11:00:00Z", False),                                   # 'Z' form, exactly 4 days
+    ("2026-09-20T10:59:59Z", True),
     ("2026-09-23T11:00:00", False),                                    # naive -> read as UTC
-    ("2026-09-20T11:00:00", True),
+    ("2026-09-19T11:00:00", True),
     ("not a timestamp", True),                                         # unparseable = never
     (None, True),
 ])
@@ -1374,7 +1383,7 @@ def test_stale_threshold_boundaries(stamp, stale):
 
 
 def test_weekly_reports_stale_from_the_stored_stamps_and_ignores_unpublished(caplog):
-    assert _stale_run((NOW - timedelta(days=4)).isoformat(), run=weekly)
+    assert _stale_run((NOW - timedelta(days=5)).isoformat(), run=weekly)
     assert _stale_run((NOW - timedelta(days=40)).isoformat(), run=weekly, published=False) == []
     assert [r for r in caplog.records if "trillion club STALE" in r.getMessage()
             and r.levelno == logging.ERROR]

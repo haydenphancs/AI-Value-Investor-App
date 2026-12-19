@@ -75,7 +75,7 @@ VALUE_CARD = IOS / "Views" / "Molecules" / "ClubValueHistoryCard.swift"
 VIEW_FILES = [SECTION, CARD, CHIP, ROW, LOGO_TILE, STAKE_ROW, VALUE_CARD, INFO, DETAIL]
 CLUB_SWIFT_FILES = [MODELS, DETAIL_VM, *VIEW_FILES]
 
-TODAY = date(2026, 9, 24)
+TODAY = date(2026, 12, 18)
 COMPANIES = "trillion_club_companies"
 STAKES = "trillion_club_stakes"
 

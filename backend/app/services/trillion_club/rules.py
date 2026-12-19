@@ -56,6 +56,11 @@ MAX_REPLAY_ROWS = 260
 #: completed session. An older series (a symbol FMP stopped updating, a delisting) must
 #: not keep re-asserting membership as if it were today's answer.
 MAX_CLOSE_STALENESS_DAYS = 7
+#: The membership and stake runs are this many days apart (owner, 2026-12-18: "no need for every
+#: days, 3 days at a time are okay"). Membership replays DATED closes, so a run judges every close
+#: since the last one and the gap changes no join or leave date. Must stay well under the read
+#: path's 7-day staleness hide: three failed days after a due run still leave a fourth.
+CHECK_EVERY_DAYS = 3
 
 MODE_AUTO = "auto"
 MODE_FORCE_IN = "force_in"
@@ -562,7 +567,7 @@ def accession_from_link(link: Any) -> Optional[str]:
 
 __all__ = [
     "THRESHOLD_USD", "JOIN_CLOSES", "LEAVE_CLOSES", "MIN_ROWS", "MAX_REPLAY_ROWS",
-    "MAX_CLOSE_STALENESS_DAYS", "MODE_AUTO", "MODE_FORCE_IN", "MODE_FORCE_OUT",
+    "MAX_CLOSE_STALENESS_DAYS", "CHECK_EVERY_DAYS", "MODE_AUTO", "MODE_FORCE_IN", "MODE_FORCE_OUT",
     "MEMBERSHIP_MODES", "MembershipState", "NOT_A_MEMBER", "evaluate_membership",
     "period_label", "parse_period", "quarter_end", "previous_quarter", "next_quarter",
     "quarter_of", "federal_holidays", "is_federal_business_day",

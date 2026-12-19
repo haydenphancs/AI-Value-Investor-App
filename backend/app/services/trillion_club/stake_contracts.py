@@ -166,7 +166,7 @@ REASONS: Dict[str, str] = {
     "update": "a newer filing changes a row on file",
     "exit": "the member reported 5% or less",
     "deleted_in_studio": "the row was deleted in Studio",
-    "recheck_negative": "the Monday re-check found a problem",
+    "recheck_negative": "the weekly re-check found a problem",
 }
 REASON_CODES: Tuple[str, ...] = tuple(REASONS)
 

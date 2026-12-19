@@ -45,6 +45,8 @@ from collections import defaultdict
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 import app.database as database
@@ -371,6 +373,9 @@ def ledger(monkeypatch):
     monkeypatch.setattr(S, "_weekly_attempts", {})
     monkeypatch.setattr(S, "_stakes_attempts", {})
     monkeypatch.setattr(S, "_logged_once", set())
+    # The owner's questions have their own suite (test_trillion_club_company_review.py); unstubbed,
+    # the tick builds a real Supabase client (caught by conftest's network guard, 2026-12-18).
+    monkeypatch.setattr("app.services.trillion_club.company_review.notify_owner", AsyncMock())
     return lg
 
 
@@ -1302,11 +1307,11 @@ def _stale_messages(caplog):
             if r.levelno == logging.ERROR and "trillion club STALE" in r.getMessage()]
 
 
-def test_stale_error_names_a_published_company_not_refreshed_for_3_days(caplog):
+def test_stale_error_names_a_published_company_not_refreshed_for_4_days(caplog):
     fmp = FakeFMP()
     fmp.history = {"OLD": history("OLD", 2 * T, n=5), "NEW": history("NEW", 2 * T)}
     store = FakeStore([
-        company("old", cap_symbol="OLD", checked_at=NOW - timedelta(days=4)),
+        company("old", cap_symbol="OLD", checked_at=NOW - timedelta(days=5)),
         company("new", cap_symbol="NEW", checked_at=NOW - timedelta(days=9)),     # refreshed now
         company("never", cap_symbol="NEVER"),                                     # no history, never checked
         company("hidden", cap_symbol="HID", published=False, checked_at=NOW - timedelta(days=30)),
@@ -1318,10 +1323,10 @@ def test_stale_error_names_a_published_company_not_refreshed_for_3_days(caplog):
     assert [x.split(" ")[0] for x in s["stale"]] == ["old", "never"]
 
 
-def test_no_stale_error_at_under_3_days(caplog):
+def test_no_stale_error_at_under_4_days(caplog):
     fmp = FakeFMP()
     fmp.history = {"OLD": history("OLD", 2 * T, n=5)}
-    store = FakeStore([company("old", cap_symbol="OLD", checked_at=NOW - timedelta(days=2, hours=23))])
+    store = FakeStore([company("old", cap_symbol="OLD", checked_at=NOW - timedelta(days=3, hours=23))])
     daily(fmp, store)
     assert _stale_messages(caplog) == []
 

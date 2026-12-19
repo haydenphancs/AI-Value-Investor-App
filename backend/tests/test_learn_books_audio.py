@@ -11,7 +11,9 @@ would notice if they stopped agreeing.
 """
 from __future__ import annotations
 
+import logging
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -25,8 +27,9 @@ _SWIFT = _REPO / "frontend/ios/ios/Models/BookAudioContent.swift"
 
 
 @pytest.fixture(autouse=True)
-def _clean_cache():
+def _clean_cache(monkeypatch):
     urls.reset_cache_for_tests()
+    monkeypatch.setattr(svc, "_consecutive_failures", 0)
     yield
     urls.reset_cache_for_tests()
 
@@ -115,6 +118,72 @@ async def test_a_total_signing_failure_is_not_a_plain_unlocked_empty_envelope(mo
     out = await svc.get_books_audio(unlocked=True, tier_required=None)
     plain_empty = BooksAudioResponse(books=[], audio_locked=False, tier_required=None)
     assert out.model_dump_json() != plain_empty.model_dump_json()
+
+
+def _levels(caplog) -> list[int]:
+    return [r.levelno for r in caplog.records
+            if r.name == svc.logger.name and "signed 0 of" in r.getMessage()]
+
+
+@pytest.mark.asyncio
+async def test_one_missed_signing_warns_and_only_a_repeat_alerts(monkeypatch, caplog):
+    """ERROR is what reaches Sentry and Discord. 2026-12-18: one slow answer on a server two
+    minutes old paged the owner, though the next request signed normally."""
+    caplog.set_level(logging.INFO)
+    good = lambda bucket, paths: {p: f"https://x/object/sign/{p}?token=t" for p in paths}  # noqa: E731
+    bad = lambda bucket, paths: {}  # noqa: E731
+
+    monkeypatch.setattr(urls, "_sign_batch_sync", bad)
+    await svc.get_books_audio(unlocked=True, tier_required=None)
+    assert _levels(caplog) == [logging.WARNING]
+
+    # A locked caller signs nothing, so it must not end the run of failures.
+    await svc.get_books_audio(unlocked=False, tier_required="pro")
+    await svc.get_books_audio(unlocked=True, tier_required=None)
+    await svc.get_books_audio(unlocked=True, tier_required=None)
+    assert _levels(caplog) == [logging.WARNING, logging.ERROR, logging.ERROR]
+
+    # A success ends it: the next isolated miss is a WARNING again.
+    monkeypatch.setattr(urls, "_sign_batch_sync", good)
+    assert (await svc.get_books_audio(unlocked=True, tier_required=None)).books
+    urls.reset_cache_for_tests()
+    monkeypatch.setattr(urls, "_sign_batch_sync", bad)
+    await svc.get_books_audio(unlocked=True, tier_required=None)
+    assert _levels(caplog)[-1] == logging.WARNING
+
+
+@pytest.mark.asyncio
+async def test_books_outwait_the_shared_signing_limit(monkeypatch):
+    """The incident: Storage answered, but after the shared limit had already given up."""
+    monkeypatch.setattr(urls, "_SIGN_TIMEOUT_SECONDS", 0.01)
+
+    def _slow(bucket, paths):
+        time.sleep(0.15)
+        return {p: f"https://x/storage/v1/object/sign/{bucket}/{p}?token=t" for p in paths}
+    monkeypatch.setattr(urls, "_sign_batch_sync", _slow)
+
+    out = await svc.get_books_audio(unlocked=True, tier_required=None)
+    assert len(out.books) == len(svc.BOOK_AUDIO_CATALOG)
+    assert out.temporarily_unavailable is False
+
+
+@pytest.mark.asyncio
+async def test_a_hung_storage_call_still_gives_up(monkeypatch):
+    monkeypatch.setattr(svc, "_SIGN_TIMEOUT_SECONDS", 0.01)
+
+    def _hung(bucket, paths):
+        time.sleep(0.2)
+        return {}
+    monkeypatch.setattr(urls, "_sign_batch_sync", _hung)
+
+    out = await svc.get_books_audio(unlocked=True, tier_required=None)
+    assert out.books == [] and out.temporarily_unavailable is True
+
+
+def test_two_waits_in_a_row_fit_inside_the_apps_request_timeout():
+    """A caller can wait out another caller's attempt on the bucket lock, then its own."""
+    assert urls._SIGN_TIMEOUT_SECONDS < svc._SIGN_TIMEOUT_SECONDS
+    assert 2 * svc._SIGN_TIMEOUT_SECONDS <= 20
 
 
 @pytest.mark.asyncio

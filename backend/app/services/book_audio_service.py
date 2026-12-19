@@ -33,6 +33,19 @@ _MANIFEST_DIR = Path(__file__).resolve().parents[2] / "data" / "book_audio"
 # same bucket, and two string literals can drift.
 _BUCKET = BOOK_BUCKET
 
+# Longer than the signer's 4 s default, because here the signatures ARE the response: there is
+# no lesson text waiting behind them and no stored URL to fall back to, so giving up early
+# buys nothing and silences all ten books. 2026-12-18 (PYTHON-FASTAPI-5M): two minutes after a
+# deploy, with the boot warm-ups loading Supabase, Storage answered ~3 s after the 4 s limit.
+# Must stay well under the app's 30 s request timeout, lock wait included (two waits = 20 s).
+_SIGN_TIMEOUT_SECONDS = 10.0
+
+# One miss heals itself (the app keeps its cached URLs and re-fetches on the next open or tap,
+# and the abandoned worker banks what it minted), so it is a WARNING. A second in a row means
+# signing is really down: ERROR, which is what reaches Sentry and Discord.
+_FAILURES_BEFORE_ERROR = 2
+_consecutive_failures = 0
+
 
 def _load_catalog() -> Dict[int, str]:
     """curriculum_order -> object path within `book-media` (e.g. "audio/1_rich-dad.m4a")."""
@@ -86,6 +99,7 @@ async def get_books_audio(*, unlocked: bool, tier_required: str | None) -> Books
     URL on the wire to fall back to — the client treats a missing order as "no narration"
     and refuses playback, which is the safe direction.
     """
+    global _consecutive_failures
     if not unlocked:
         return BooksAudioResponse(books=[], audio_locked=True, tier_required=tier_required)
 
@@ -103,7 +117,9 @@ async def get_books_audio(*, unlocked: bool, tier_required: str | None) -> Books
         )
 
     pairs = [(_BUCKET, object_path) for object_path in BOOK_AUDIO_CATALOG.values()]
-    signed = await sign_many(pairs, allowed={BOOK_BUCKET})
+    signed = await sign_many(
+        pairs, allowed={BOOK_BUCKET}, timeout_seconds=_SIGN_TIMEOUT_SECONDS,
+    )
 
     books: List[BookAudioURLResponse] = []
     for order in sorted(BOOK_AUDIO_CATALOG):
@@ -119,17 +135,20 @@ async def get_books_audio(*, unlocked: bool, tier_required: str | None) -> Books
     if not books:
         # Every book failed to sign while the catalog is non-empty — that is an outage, not
         # an empty library, and the two must not look identical on the wire (see
-        # `BooksAudioResponse.temporarily_unavailable`). Logged at ERROR because a silent
-        # unlocked-empty response is exactly the shape that would wipe the client's memo.
-        logger.error(
-            "book_audio_service: signed 0 of %d book objects — returning "
+        # `BooksAudioResponse.temporarily_unavailable`).
+        _consecutive_failures += 1
+        logger.log(
+            logging.ERROR if _consecutive_failures >= _FAILURES_BEFORE_ERROR
+            else logging.WARNING,
+            "book_audio_service: signed 0 of %d book objects (%d in a row) — returning "
             "temporarily_unavailable so the client keeps its cached URLs",
-            len(BOOK_AUDIO_CATALOG),
+            len(BOOK_AUDIO_CATALOG), _consecutive_failures,
         )
         return BooksAudioResponse(
             books=[], audio_locked=False, tier_required=None, temporarily_unavailable=True
         )
 
+    _consecutive_failures = 0
     return BooksAudioResponse(books=books, audio_locked=False, tier_required=None)
 
 

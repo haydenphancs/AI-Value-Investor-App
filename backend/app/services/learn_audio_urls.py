@@ -242,7 +242,9 @@ def _sign_batch_sync(bucket: str, paths: List[str]) -> Dict[str, str]:
     return out
 
 
-async def _sign_bucket(bucket: str, paths: Set[str]) -> Dict[str, str]:
+async def _sign_bucket(
+    bucket: str, paths: Set[str], timeout_seconds: Optional[float] = None,
+) -> Dict[str, str]:
     """Mint every missing signature for one bucket, deduping concurrent callers.
 
     The dedup is a per-bucket lock rather than a shared future because callers ask for
@@ -250,7 +252,10 @@ async def _sign_bucket(bucket: str, paths: Set[str]) -> Dict[str, str]:
     the lock and re-checking the cache inside it means a burst of cold requests mints each
     path once, and later arrivals do no I/O at all — whereas a single shared future would
     have to be keyed on the exact path set to be correct.
+
+    ``timeout_seconds`` None means `_SIGN_TIMEOUT_SECONDS`, read at call time.
     """
+    timeout = _SIGN_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
     async with _lock_for(bucket):
         now = time.time()
         missing = sorted(p for p in paths if _cached(bucket, p, now) is None)
@@ -260,7 +265,7 @@ async def _sign_bucket(bucket: str, paths: Set[str]) -> Dict[str, str]:
                 # catches it and degrades exactly like any other signing failure.
                 signed = await asyncio.wait_for(
                     asyncio.to_thread(_sign_batch_sync, bucket, missing),
-                    timeout=_SIGN_TIMEOUT_SECONDS,
+                    timeout=timeout,
                 )
                 minted_at = time.time()
                 for path, url in signed.items():
@@ -289,6 +294,7 @@ async def _sign_bucket(bucket: str, paths: Set[str]) -> Dict[str, str]:
 
 async def sign_many(
     pairs: Iterable[Tuple[str, str]], *, allowed: Iterable[str],
+    timeout_seconds: Optional[float] = None,
 ) -> Dict[Tuple[str, str], str]:
     """Mint (or reuse) signed URLs for every ``(bucket, object_path)`` given.
 
@@ -303,6 +309,10 @@ async def sign_many(
 
     A pair that could not be signed is simply ABSENT from the result; the caller then leaves
     that URL as it found it.
+
+    ``timeout_seconds`` overrides how long this caller waits for one bucket (default
+    `_SIGN_TIMEOUT_SECONDS`). Only a response that carries nothing BUT signed URLs should
+    raise it: on /journey and /money-moves the lesson text waits behind the signatures.
     """
     now = time.time()
     result: Dict[Tuple[str, str], str] = {}
@@ -327,7 +337,7 @@ async def sign_many(
 
     buckets = sorted(wanted)
     minted = await asyncio.gather(
-        *(_sign_bucket(b, wanted[b]) for b in buckets),
+        *(_sign_bucket(b, wanted[b], timeout_seconds) for b in buckets),
         return_exceptions=True,
     )
     for bucket, got in zip(buckets, minted):

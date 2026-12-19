@@ -1,5 +1,6 @@
 """
-The public website's search basics: robots.txt, sitemap.xml, the icon and the page images
+The public website's search basics: robots.txt, sitemap.xml, the icon, the page images and
+the page's fonts
 (SYSTEM_DESIGN_GUIDELINES §12.6, rules marketing.md §8).
 
 Root routes on caydexinvest.com, so anyone may call them. They serve constants and a FIXED list of
@@ -53,8 +54,9 @@ SITEMAP_XML = (
 
 #: Built by `scripts/build_site_images.py` from the App Store screenshot set (invented tickers).
 _IMAGE_DIR = Path(__file__).resolve().parents[1] / "templates" / "site" / "img"
+_FONT_DIR = _IMAGE_DIR.parent / "fonts"
 _FAVICON = "favicon.ico"
-#: The ONLY names `/site/{name}` answers. A lookup, never a path join on request text.
+#: With SITE_FONTS, the ONLY names `/site/{name}` answers. A lookup, never a path join on request text.
 SITE_IMAGES: Dict[str, str] = {
     "icon.png": "image/png",
     "share.jpg": "image/jpeg",
@@ -65,7 +67,17 @@ SITE_IMAGES: Dict[str, str] = {
     "portfolio.webp": "image/webp",
     "learn.webp": "image/webp",
 }
+#: The landing page's type (owner 2026-12-19). Both families are SIL OFL 1.1: their licence texts sit
+#: beside the files and must stay there. D-DIN is a RESERVED name: never subset or edit those two files
+#: without renaming the font. `bai-jamjuree` is Google Fonts' Latin file, weight 600.
+SITE_FONTS: Dict[str, str] = {
+    "bai-jamjuree.woff2": "font/woff2",
+    "d-din.woff2": "font/woff2",
+    "d-din-bold.woff2": "font/woff2",
+}
 _IMAGE_CACHE = "public, max-age=86400"
+#: A font never changes under its name: a new version gets a new file name.
+_FONT_CACHE = "public, max-age=31536000, immutable"
 _TEXT_CACHE = "public, max-age=3600"
 
 
@@ -87,6 +99,22 @@ def _image_response(name: str, media_type: str) -> Response:
     return Response(content=body, media_type=media_type, headers={"Cache-Control": _IMAGE_CACHE})
 
 
+@lru_cache(maxsize=None)
+def _read_font(name: str) -> bytes:
+    """As `_read_image`, for SITE_FONTS."""
+    return (_FONT_DIR / name).read_bytes()
+
+
+def _font_response(name: str, media_type: str) -> Response:
+    try:
+        body = _read_font(name)
+    except OSError as e:
+        logger.error("Site font %s could not be read from %s: %s: %s",
+                     name, _FONT_DIR, type(e).__name__, e)
+        raise StarletteHTTPException(status_code=404, detail="font is unavailable") from e
+    return Response(content=body, media_type=media_type, headers={"Cache-Control": _FONT_CACHE})
+
+
 @router.api_route("/robots.txt", methods=["GET", "HEAD"])
 async def robots_txt() -> PlainTextResponse:
     return PlainTextResponse(ROBOTS_TXT, headers={"Cache-Control": _TEXT_CACHE})
@@ -104,7 +132,9 @@ async def favicon() -> Response:
 
 
 @router.api_route("/site/{name}", methods=["GET", "HEAD"])
-async def site_image(name: str) -> Response:
+async def site_file(name: str) -> Response:
+    if name in SITE_FONTS:
+        return _font_response(name, SITE_FONTS[name])
     media_type = SITE_IMAGES.get(name)
     if media_type is None:
         raise StarletteHTTPException(status_code=404, detail="Not Found")

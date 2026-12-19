@@ -2837,10 +2837,11 @@ app.include_router(api_router, prefix="/api/v1")
 # Docker build context is `backend/`.
 _SITE_DIR = Path(__file__).resolve().parents[0] / "templates" / "site"
 
-# Strict: the page has no script, no external resource and no form. Set on this response only
+# Strict: the page has no script, no external resource and no form; its fonts are our own files
+# (`public_site.SITE_FONTS`). Set on this response only
 # — the JSON API and the legal pages are unaffected.
 _LANDING_CSP = (
-    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; "
+    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self'; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 

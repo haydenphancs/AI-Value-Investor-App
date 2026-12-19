@@ -135,6 +135,11 @@ class ResearchViewModel: ObservableObject {
     /// applied only when it is newer than the last one applied.
     private var reportsRequestSeq = 0
     private var reportsAppliedSeq = 0
+    /// How many reports one list read asks for (`loadReports`), newest first.
+    private static let reportsPageSize = 50
+    /// The last list read came back full, so the account may hold older reports that are not
+    /// loaded. "Select All" cannot reach those, and the delete confirmation says so.
+    private var isReportsPageFull = false
 
     /// Bumped on every identity change, so a load that started under the previous identity
     /// never stamps `lastLoadedAt` for the new one.
@@ -669,7 +674,7 @@ class ResearchViewModel: ObservableObject {
         print("📋 ResearchVM: Loading reports from backend...")
         do {
             let backendReports: [BackendReportListItem] = try await apiClient.request(
-                endpoint: .getMyReports(limit: 50),
+                endpoint: .getMyReports(limit: 50),   // keep equal to `reportsPageSize`
                 responseType: [BackendReportListItem].self
             )
             // Older than the last APPLIED outcome: a newer answer is already on screen. Dropped
@@ -704,6 +709,7 @@ class ResearchViewModel: ObservableObject {
             applyClientSideTimeoutPass(serverTruth: true)
             sortReports()
             applyLiveProgress()   // keep the in-flight row at the live stream %
+            isReportsPageFull = backendReports.count >= Self.reportsPageSize
             noteCreditMovingChanges(in: backendReports)
         } catch {
             // NEVER fabricate. This used to fall back to `AnalysisReport.mockReports` when the
@@ -1526,13 +1532,61 @@ class ResearchViewModel: ObservableObject {
         }
     }
 
+    /// Server ids of the rows the list is showing right now (search + persona tags applied).
+    /// Select All works on these, never on `reports`: a row a filter is hiding must not be
+    /// swept into a delete the user cannot see.
+    private var visibleReportIds: Set<String> {
+        Set(filteredReports.compactMap(\.backendId))
+    }
+
+    var canSelectAllReports: Bool { !visibleReportIds.isEmpty }
+
+    var areAllVisibleReportsSelected: Bool {
+        let visible = visibleReportIds
+        return !visible.isEmpty && visible.isSubset(of: selectedReportIds)
+    }
+
+    /// Select every visible report; when they all are already, clear the WHOLE selection
+    /// (hidden picks included), so "Deselect All" can never leave something behind.
+    func toggleSelectAllReports() {
+        if areAllVisibleReportsSelected {
+            selectedReportIds.removeAll()
+        } else {
+            selectedReportIds.formUnion(visibleReportIds)
+        }
+    }
+
+    /// Body of the delete confirmation. Select All makes it easy to include a report that is
+    /// still generating, or one picked before a filter hid it, so both are named here — and it
+    /// reaches only the loaded page, so older reports turning up afterwards is said up front.
+    var deleteConfirmMessage: String {
+        var lines: [String] = []
+        let generating = reports.filter { report in
+            report.status == .processing
+                && (report.backendId.map { selectedReportIds.contains($0) } ?? false)
+        }.count
+        if generating > 0 {
+            lines.append("\(generating) still generating will be cancelled.")
+        }
+        let hidden = selectedReportIds.subtracting(visibleReportIds).count
+        if hidden > 0 {
+            lines.append("\(hidden) not shown by your current filter.")
+        }
+        if isReportsPageFull && areAllVisibleReportsSelected {
+            lines.append("Only your newest \(Self.reportsPageSize) reports are loaded at a time. Any older ones will appear after this.")
+        }
+        lines.append("This can't be undone.")
+        return lines.joined(separator: " ")
+    }
+
     func exitSelectionMode() {
         isSelectingReports = false
         selectedReportIds.removeAll()
     }
 
-    /// Delete every selected report. Fans out parallel DELETEs against the
-    /// existing per-report endpoint (soft-delete, idempotent → safe to parallel).
+    /// Delete every selected report. Fans out DELETEs, at most `maxParallelDeletes` at a
+    /// time (Select All can pick the whole list), against the existing per-report endpoint
+    /// (soft-delete, idempotent → safe to parallel).
     /// Rows are removed optimistically and seeded into `dismissedReportIds` so a
     /// subsequent poll/loadReports() can't resurrect them. On partial failure the
     /// failed ids are un-dismissed and the list is reconciled via loadReports().
@@ -1573,8 +1627,11 @@ class ResearchViewModel: ObservableObject {
         enum Outcome: Sendable { case deleted, failed, completedInstead }
         var failedIds: [String] = []
         var keptIds: [String] = []
+        let maxParallelDeletes = 6
         await withTaskGroup(of: (String, Outcome).self) { group in
-            for rid in ids {
+            var pending = ids[...]
+            func startNext() {
+                guard let rid = pending.popFirst() else { return }
                 let forRetry = clientFlipped.contains(rid)
                 group.addTask { [apiClient] in
                     do {
@@ -1591,7 +1648,9 @@ class ResearchViewModel: ObservableObject {
                     }
                 }
             }
+            for _ in 0..<maxParallelDeletes { startNext() }
             for await (rid, outcome) in group {
+                startNext()
                 switch outcome {
                 case .deleted:
                     // The list endpoint hides deleted rows, so nothing would ever clear
@@ -1617,9 +1676,10 @@ class ResearchViewModel: ObservableObject {
         creditBalance = nil
         await loadCredits()
 
-        if !failedIds.isEmpty || !keptIds.isEmpty {
-            await loadReports()   // reconcile: rows that failed to delete (or finished) reappear
-        }
+        // Always reconcile. Rows that failed to delete (or finished) reappear, and older
+        // reports move up: the list holds the newest 50, so after Select All an account with
+        // more would otherwise sit on "No analyses yet".
+        await loadReports()
         if !failedIds.isEmpty {
             let n = failedIds.count
             self.error = "Couldn't delete \(n) report\(n == 1 ? "" : "s"). Please try again."

@@ -2,10 +2,10 @@
 //  ReportsSelectionBar.swift
 //  ios
 //
-//  Molecule: Bottom action bar shown in Reports selection mode. Hosts the
-//  destructive "Delete (N Selected)" button. Mirrors ArticleActionBar's
-//  glassmorphism + top shadow so it reads as a floating bottom bar above
-//  the app tab bar.
+//  Molecule: Bottom action bar shown in Reports selection mode. Hosts
+//  "Select All" / "Deselect All" beside the destructive "Delete (N Selected)"
+//  button. Both float above the app tab bar, not in the list header, because
+//  the header scrolls away with the list.
 //
 
 import SwiftUI
@@ -13,13 +13,38 @@ import SwiftUI
 struct ReportsSelectionBar: View {
     let selectedCount: Int
     var isDeleting: Bool = false
+    /// False when no row on screen can be selected (a filter matched nothing).
+    var canSelectAll: Bool = true
+    var areAllSelected: Bool = false
+    var onToggleSelectAll: (() -> Void)?
     var onDelete: (() -> Void)?
 
     private var isEnabled: Bool { selectedCount > 0 && !isDeleting }
 
     var body: some View {
-        HStack {
+        HStack(spacing: AppSpacing.sm) {
             Spacer()
+            Button(action: { onToggleSelectAll?() }) {
+                HStack(spacing: AppSpacing.xs) {
+                    Image(systemName: areAllSelected ? "circle" : "checkmark.circle")
+                        .font(AppTypography.iconSmall).fontWeight(.semibold)
+                        // VoiceOver reads a checkmark symbol as "Selected" on the button.
+                        .accessibilityHidden(true)
+                    Text(areAllSelected ? "Deselect All" : "Select All")
+                        .font(AppTypography.labelSmallEmphasis)
+                }
+                .foregroundColor(AppColors.primaryBlue)
+                .padding(.horizontal, AppSpacing.lg)
+                .padding(.vertical, AppSpacing.sm)
+                // The outline is what separates this pill from the report card it floats over.
+                .background(Capsule().fill(AppColors.cardBackgroundLight))
+                .overlay(Capsule().strokeBorder(AppColors.primaryBlue, lineWidth: 1))
+                .shadow(color: AppColors.shadowKey, radius: 6, y: 2)
+                .opacity(canSelectAll && !isDeleting ? 1 : 0.4)
+            }
+            .buttonStyle(PlainButtonStyle())
+            .disabled(!canSelectAll || isDeleting)
+
             Button(action: { onDelete?() }) {
                 HStack(spacing: AppSpacing.xs) {
                     if isDeleting {
@@ -64,7 +89,7 @@ struct ReportsSelectionBar: View {
     VStack(spacing: 0) {
         Spacer()
         ReportsSelectionBar(selectedCount: 0)
-        ReportsSelectionBar(selectedCount: 3)
+        ReportsSelectionBar(selectedCount: 3, areAllSelected: true)
         ReportsSelectionBar(selectedCount: 1, isDeleting: true)
     }
     .background(AppColors.background)

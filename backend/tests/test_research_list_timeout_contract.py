@@ -418,6 +418,49 @@ def test_bulk_delete_sends_the_retry_intent_only_for_client_flipped_cards_and_ke
     assert "failedIds.append(rid)" not in kept, "a finished report is not a failed delete"
 
 
+# ── Select All ───────────────────────────────────────────────────────────────────────
+
+
+def test_select_all_covers_only_the_rows_on_screen():
+    """`reports` also holds rows the search box or a persona tag is hiding: selecting those
+    would delete paid reports the user cannot see."""
+    src = _strip_swift_comments(_VM.read_text(encoding="utf-8"))
+    visible = _brace_block(src, "private var visibleReportIds: Set<String>")
+    assert "filteredReports.compactMap(\\.backendId)" in visible
+    toggle = _brace_block(src, "func toggleSelectAllReports()")
+    assert "selectedReportIds.formUnion(visibleReportIds)" in toggle
+    assert "selectedReportIds.removeAll()" in toggle
+    # An empty filter result is not "all selected" (the empty set is a subset of anything).
+    assert "!visible.isEmpty && visible.isSubset(of: selectedReportIds)" in _brace_block(
+        src, "var areAllVisibleReportsSelected: Bool")
+
+
+def test_the_delete_confirmation_says_when_older_reports_are_not_loaded():
+    """Select All reaches only the loaded page. Without the note, older reports showing up
+    after "delete all" read as the delete having failed (owner, 2026-12-19)."""
+    src = _strip_swift_comments(_VM.read_text(encoding="utf-8"))
+    size = re.search(r"static let reportsPageSize = (\d+)", src).group(1)
+    assert re.findall(r"\.getMyReports\(limit:\s*(\d+)\)", src) == [size]
+    assert "isReportsPageFull = backendReports.count >= Self.reportsPageSize" in _brace_block(
+        src, "func loadReports() async")
+    message = _brace_block(src, "var deleteConfirmMessage: String")
+    note = _brace_block(message, "if isReportsPageFull && areAllVisibleReportsSelected")
+    assert "Self.reportsPageSize" in note
+
+
+def test_bulk_delete_is_bounded_and_always_reloads_the_list():
+    """Select All can pick the whole list: the DELETEs go out a few at a time, every id is still sent
+    (one starts per answer), and the list is re-read because it only holds the newest 50."""
+    src = _strip_swift_comments(_VM.read_text(encoding="utf-8"))
+    bulk = _brace_block(src, "func deleteSelectedReports() async")
+    group = _brace_block(bulk, "await withTaskGroup")
+    assert "for _ in 0..<maxParallelDeletes { startNext() }" in group
+    assert "startNext()" in _brace_block(group, "for await (rid, outcome) in group")
+    tail = bulk[bulk.index(group) + len(group) + 1:]  # +1: past the closing brace
+    reload_at = tail.index("await loadReports()")
+    assert tail[:reload_at].count("{") == tail[:reload_at].count("}"), "the reload is conditional"
+
+
 # ── The status monitor tolerates a transient miss ───────────────────────────────────
 
 

@@ -700,7 +700,7 @@ struct ResearchViewWithBinding: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("This can't be undone.")
+            Text(viewModel.deleteConfirmMessage)
         }
         .alert("Error", isPresented: Binding(
             get: { viewModel.error != nil },
@@ -854,6 +854,9 @@ struct ResearchViewWithBinding: View {
                 ReportsSelectionBar(
                     selectedCount: viewModel.selectedReportCount,
                     isDeleting: viewModel.isDeletingReports,
+                    canSelectAll: viewModel.canSelectAllReports,
+                    areAllSelected: viewModel.areAllVisibleReportsSelected,
+                    onToggleSelectAll: { viewModel.toggleSelectAllReports() },
                     onDelete: { viewModel.showDeleteConfirm = true }
                 )
                 // Above the root's mini player while audio plays. That capsule is parked over

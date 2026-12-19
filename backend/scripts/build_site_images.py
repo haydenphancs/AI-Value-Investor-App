@@ -70,7 +70,7 @@ def _share_image() -> Image.Image:
     head = ImageFont.truetype(str(FONT), 76)
     draw.text((80, 250), "Research,", font=head, fill=WHITE)
     draw.text((80, 338), "not hype.", font=head, fill=ACCENT)
-    draw.text((80, 470), "Company research in plain English", font=ImageFont.truetype(str(FONT), 30),
+    draw.text((80, 470), "Company research for real investors", font=ImageFont.truetype(str(FONT), 30),
               fill=SOFT)
     phone = _phone("03-research", (360, 782))
     x, y = 760, 70

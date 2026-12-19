@@ -93,7 +93,9 @@ from app.dependencies import (
     MarketFanoutRateLimit,
 )
 from app.services.ticker_data_cache import warm_ticker_collection
-from app.services.price_service import price_source, profile_change_is_current
+from app.services.price_service import (
+    get_price_service, price_source, profile_change_is_current,
+)
 from app.services.listing_status_service import (
     PAID_DOOR_WAIT,
     get_delisted,
@@ -622,6 +624,9 @@ async def get_stock_details(ticker: str):
         # None decodes as nil and the header shows no change.
         if not profile_change_is_current(profile):
             profile = {**profile, "change": None, "changePercentage": None}
+        # The day change is measured from the PLAIN previous close on every surface; the raw
+        # profile's is dividend-adjusted on an ex-dividend day.
+        profile = await get_price_service().with_plain_change(profile)
 
         response = normalize_fmp_response(profile)
 

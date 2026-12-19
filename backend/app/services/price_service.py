@@ -34,6 +34,14 @@ call sites a change of *which function they call*, not a rewrite of how each one
 fields, which is the difference between a mechanical diff and 27 chances to introduce a
 subtle bug.
 
+THE DAY CHANGE HAS ONE DEFINITION (owner, 2026-12-19: "Plain close")
+--------------------------------------------------------------------
+Price minus the PLAIN official close of the session before it, never a dividend-adjusted
+one, whichever endpoint priced the symbol. `profile`'s own `change` is measured from the
+dividend-ADJUSTED close on an ex-dividend day, so a single quote is re-anchored on the
+stored close (`PriceService.with_plain_change`). Before that, SPY read +1.15% on Home and
++1.48% on its own page for 2026-12-18, and PCAR ($1.80 dividend) +0.34% against +2.12%.
+
 TWO INVARIANTS, both learned the hard way in this repo
 ------------------------------------------------------
 1. **An unknown number is ``None``, never ``0.0``.** A missing previous close means the
@@ -125,6 +133,16 @@ _QUOTE_CLOSED_TTL = _UNIVERSE_CLOSED_TTL
 _CLOSED_WINDOW_QUOTE_EXCHANGES = frozenset({
     "NASDAQ", "NYSE", "AMEX", "NYSE AMERICAN", "NYSE ARCA", "NYSEARCA", "BATS", "CBOE",
 })
+
+# ── The plain-close rule for a single quote (`PriceService.with_plain_change`) ────────
+# How far FMP's implied previous close (price - change) may sit from the stored plain close
+# and still be the same close less a dividend. Further apart it is not a dividend: on a
+# split day the stored close is still pre-split (a 5-for-4 split is already 20%), and
+# dividing by it would print a fabricated crash, so FMP's own change stays.
+_PLAIN_CLOSE_MAX_GAP = 0.15
+# The stored-close read is one indexed lookup, cached for an hour. A slow database must not
+# hold a price back: past this the quote keeps FMP's change.
+_PLAIN_CLOSE_TIMEOUT = 1.5
 
 # Crypto quotes come from CoinGecko, whose Basic plan is 100,000 calls/MONTH — a
 # sustained 2.3/minute, not the 300/minute burst ceiling. That budget, not latency, is
@@ -965,6 +983,86 @@ class PriceService:
                 out["changeSession"] = session
         return out
 
+    # ── the plain-close rule for profile rows ─────────────────────────────────────
+
+    @classmethod
+    def _rebase_on_plain_close(
+        cls, row: Dict[str, Any], snap: Optional[Dict[str, Any]],
+        now: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
+        """`row` with its day change measured from the PLAIN previous close, or `row` itself.
+
+        `row` is a `/stable/profile` row or a quote shaped from one. Never mutated: callers
+        hold it in caches. The denominator is the batch path's own (`_pick_denominator`), so
+        the two paths cannot disagree about which close it is. FMP's change is kept when
+        there is nothing sound to replace it with:
+
+        - no usable price or change (an inactive listing's change stays unknown);
+        - no stored close, or one a session behind;
+        - a live session with the price exactly ON the stored close: either a flat stock or
+          a feed still carrying the last session, and only FMP's change tells which;
+        - the two closes further apart than a dividend (`_PLAIN_CLOSE_MAX_GAP`): a split.
+        """
+        price = _positive_price(row.get("price"))
+        change = _finite(row.get("change"))
+        if price is None or change is None or not snap:
+            return row
+        prev = cls._pick_denominator(price, snap, now)
+        if prev is None or prev <= 0:
+            return row
+        close = _finite(snap.get("close"))
+        if (
+            close is not None
+            and abs(price - close) <= max(abs(close), 1.0) * 1e-9
+            and not cls._no_session_since_close(snap, now)
+        ):
+            return row
+        implied = price - change
+        if abs(implied - prev) > prev * _PLAIN_CLOSE_MAX_GAP:
+            logger.info(
+                "price_service: %s — FMP's previous close %.4f and the stored close %.4f are "
+                "too far apart for a dividend (a split?); keeping FMP's change",
+                row.get("symbol"), implied, prev,
+            )
+            return row
+        plain = price - prev
+        pct = (plain / prev) * 100.0
+        out = {**row, "change": plain, "changePercentage": pct}
+        # Only where the row already carries them: a raw profile has neither key.
+        if "changesPercentage" in row:
+            out["changesPercentage"] = pct
+        if "previousClose" in row:
+            out["previousClose"] = prev
+        return out
+
+    async def with_plain_change(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        """`_rebase_on_plain_close` with the stored close looked up. Never raises.
+
+        US-listed stocks and ETFs only. The session rules behind the stored close are the US
+        calendar's, so a London or Tokyo listing keeps FMP's change, as does a mutual fund
+        (one NAV a day, published after the close ingest). An unknown exchange does too.
+        """
+        if not isinstance(row, dict):
+            return row
+        sym = str(row.get("symbol") or "").strip().upper()
+        if (
+            not sym
+            or row.get("isFund")
+            or str(row.get("exchange") or "").strip().upper() not in _CLOSED_WINDOW_QUOTE_EXCHANGES
+            or _finite(row.get("change")) is None
+        ):
+            return row
+        try:
+            snaps = await asyncio.wait_for(
+                self.get_close_snapshots([sym]), _PLAIN_CLOSE_TIMEOUT)
+            return self._rebase_on_plain_close(row, snaps.get(sym))
+        except Exception as e:
+            logger.warning(
+                "price_service: plain close for %s unavailable (%s: %s) — keeping FMP's "
+                "change, dividend-adjusted on an ex-dividend day", sym, type(e).__name__, e,
+            )
+            return row
+
     # ── single symbol ─────────────────────────────────────────────────────────────
 
     async def get_quote(self, symbol: str) -> Dict[str, Any]:
@@ -1028,6 +1126,7 @@ class PriceService:
         quote = self._from_profile(rows[0])
         if quote is None:
             return {}, False
+        quote = await self.with_plain_change(quote)
         _cache_set(key, quote)
         return quote, False
 
@@ -1055,6 +1154,7 @@ class PriceService:
         quote = self._from_profile(rows[0])
         if quote is None:
             return {}
+        quote = await self.with_plain_change(quote)
         _cache_set(key, quote)
         return quote
 

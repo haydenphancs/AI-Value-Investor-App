@@ -58,7 +58,9 @@ from app.utils.market_hours import (
 )
 from app.integrations.fmp_entitlements import is_blocked_symbol
 from app.services.asset_class import profile_is_fund, uses_coingecko_price
-from app.services.price_service import price_source, profile_change_is_current
+from app.services.price_service import (
+    get_price_service, price_source, profile_change_is_current,
+)
 from app.services.listing_status_service import DelistedListing, get_delisted
 from app.services.market_movers_service import get_market_movers_service
 # The close-cycle boundary every close-aligned cache in the app shares (weekday 18:00 ET).
@@ -110,6 +112,15 @@ _CACHE_TTL = _VOLATILE_TTL     # default TTL for general cache
 # process (one entry per ticker×range×key-type). Eviction is least-recently-
 # written; a miss just re-fetches, so there's no correctness impact.
 _CACHE_MAX_ENTRIES = 1024
+
+
+async def _profile_for_change(quote: Any, profile: Dict[str, Any]) -> Dict[str, Any]:
+    """The profile, its day change on the PLAIN previous close when the header will fall
+    back to it. No read at all when the quote already carries the change (the normal case):
+    `get_quote` applied the same rule."""
+    if isinstance(quote, dict) and quote.get("change") is not None:
+        return profile
+    return await get_price_service().with_plain_change(profile)
 
 
 def _cache_get(key: str, ttl: float = _CACHE_TTL) -> Optional[Any]:
@@ -1326,6 +1337,9 @@ class StockOverviewService:
         # never raises, but `return_exceptions=True` makes the isinstance check free.
         if isinstance(session_ohl, dict) and session_ohl and isinstance(volatile.get("quote"), dict):
             volatile = {**volatile, "quote": {**volatile["quote"], **session_ohl}}
+        if isinstance(fundamentals.get("profile"), dict):
+            fundamentals["profile"] = await _profile_for_change(
+                volatile.get("quote"), fundamentals["profile"])
         # Override cached sector/industry perf with fresh data
         if not isinstance(live_sector_perf, Exception) and isinstance(live_sector_perf, list) and live_sector_perf:
             fundamentals["sector_perf"] = live_sector_perf
@@ -2227,6 +2241,7 @@ class StockOverviewService:
             profile = {}
         profile = profile or {}
         quote = (vol.get("quote") or {}) if isinstance(vol, dict) else {}
+        profile = await _profile_for_change(quote, profile)
 
         # Same price extraction as the full builder (_build_full_response).
         price = _safe_float(quote, "price") or _safe_float(profile, "price")

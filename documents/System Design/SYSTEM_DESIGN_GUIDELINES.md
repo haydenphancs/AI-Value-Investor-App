@@ -2023,7 +2023,15 @@ Three tables added by the 2026-09 FMP-entitlement rebuild follow the same rule.
 `batch-eod` close and the one before it, keyed by `symbol` with their `trade_date`s —
 never the live tick; it is the denominator every batch day-change is computed against,
 and a reader that finds a `trade_date` older than the previous session treats the
-change as unknown rather than serve a multi-session move. `corporate_action_cache`
+change as unknown rather than serve a multi-session move. **The daily change has one
+definition on every surface** (owner, 2026-12-19: "Plain close"): price minus the PLAIN
+previous close, never a dividend-adjusted one. FMP's company profile measures its own
+`change` from the dividend-adjusted close on an ex-dividend day (2026-12-18: SPY +1.48%
+against +1.15%, PCAR +2.12% against +0.34%), so every single-symbol quote is re-anchored on
+this table (`PriceService.with_plain_change`: the stock, ETF and index-proxy headers, chat,
+reports). FMP's change is kept for a foreign or OTC listing and a mutual fund, when the
+stored close is missing or stale, and when the two closes are over 15% apart (a split day:
+the stored close is still pre-split). `corporate_action_cache`
 holds split / dividend events DERIVED from two entitled price series for a closed
 window; a derivation that could not be performed is stored in NEITHER tier, because a
 stored `[]` is byte-identical to "no split". The same derivation fills the ETF dividend

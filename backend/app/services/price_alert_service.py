@@ -62,14 +62,19 @@ from app.services.price_alert_engine import (
 )
 from app.services.price_alert_splits import (
     HOLD,
+    SAME_DAY,
+    SMALL_READ_SECONDS,
     SPLIT,
     Verdict,
     convert_price,
     could_be_a_split,
+    created_on,
     judge,
+    moved_enough,
     read_bars,
     read_on,
-    split_name,
+    small_split,
+    split_title,
     without_series,
 )
 from app.services.push_dispatch_service import (
@@ -686,6 +691,60 @@ class PriceAlertService:
             )
             return {str(r.get("id")): Verdict(HOLD, why="check_failed") for r, *_ in jumped}
 
+    async def _small_split_verdicts(
+        self, rules: List[dict], by_symbol: Dict[str, Dict[str, Any]],
+    ) -> Dict[str, Verdict]:
+        """{rule id: SPLIT} for the price-level rules on a ticker whose rule is about to fire on
+        what FMP CONFIRMS is a small split (`small_split`). Never raises and never holds: whatever
+        cannot be confirmed in `SMALL_READ_SECONDS` is absent, and fires as usual."""
+        try:
+            session = session_trading_date()
+            level: Dict[str, List[Tuple[dict, float, float]]] = {}
+            firing: set = set()
+            for rule in rules:
+                symbol = str(rule.get("ticker") or "").upper()
+                quote = by_symbol.get(symbol)
+                last = finite_price(rule.get("last_price"))
+                price = finite_price((quote or {}).get("price"))
+                if (rule.get("kind") not in (KIND_ABOVE, KIND_BELOW) or last is None
+                        or price is None or uses_coingecko_price(symbol)):
+                    continue
+                level.setdefault(symbol, []).append((rule, last, price))
+                if moved_enough(last, price) and self._decide(rule, quote).fire:
+                    firing.add(symbol)
+            if not firing:
+                return {}
+            series = await read_bars(
+                {s: min(read_on(r, session) for r, *_ in level[s]) for s in firing}, session,
+                wait_seconds=SMALL_READ_SECONDS, otherwise="evaluated without the split check",
+            )
+            out: Dict[str, Verdict] = {}
+            for symbol in sorted(firing):
+                for rule, last, price in level[symbol] if series.get(symbol) else ():
+                    verdict = small_split(
+                        last=last, price=price, bars=series[symbol] or [],
+                        seen_on=read_on(rule, session), created_on=created_on(rule, session),
+                        session=session)
+                    if verdict is None:
+                        continue
+                    if verdict.why == SAME_DAY:
+                        # A price that slips back to the old share count after the conversion
+                        # looks the same. Converted here, or the user already told: not again.
+                        if (rule.get("id"), verdict.since) in self.__dict__.get("_converted", ()):
+                            continue
+                        if await asyncio.to_thread(self._was_claimed, str(rule["user_id"]),
+                                                   self.split_key(symbol, verdict)) is not False:
+                            continue
+                        verdict = replace(verdict, why="small_split")
+                    out[str(rule.get("id"))] = verdict
+            logger.info("price alerts: %d ticker(s) about to fire checked for a small split, %d "
+                        "rule(s) are one", len(firing), len(out))
+            return out
+        except Exception as e:
+            logger.exception("price alerts: small-split check failed (%s: %s) — the rules are "
+                             "evaluated without it", type(e).__name__, e)
+            return {}
+
     async def _previous_close(self, symbol: str, quote: Dict[str, Any]) -> Optional[float]:
         """The quote's previous close, else the single-symbol quote's when its price is on the
         same share count. A stock with no stored close has none on the batch row."""
@@ -715,8 +774,7 @@ class PriceAlertService:
     @staticmethod
     def split_copy(symbol: str, moved: List[Tuple[dict, float]], multiplier: float) -> Tuple[str, str]:
         """The notice for the rules of one user a split moved: ``moved`` = (rule, its new line)."""
-        name = split_name(multiplier)
-        title = f"{symbol} split {name}" if name else f"{symbol} had a stock split"
+        title = split_title(symbol, multiplier)
 
         def _side(rule: dict) -> str:
             return "above" if rule.get("kind") == KIND_ABOVE else "below"
@@ -730,6 +788,11 @@ class PriceAlertService:
                            f"{_side(rule)} {format_alert_price(new)}.")
         parts = "; ".join(f"{_side(r)} {_line(r)} is now {format_alert_price(n)}" for r, n in moved)
         return title, f"Your {len(moved)} alerts moved with it: {parts}."
+
+    @staticmethod
+    def split_key(symbol: str, verdict: Verdict) -> str:
+        """One notice per user, ticker and split."""
+        return f"pa-split:{symbol}:{verdict.since}:{verdict.multiplier:.6g}"
 
     async def _apply_split(self, rules: List[dict], verdict: Verdict, dispatcher: Any) -> int:
         """Convert one user's rules on one ticker to the new share count and tell them once.
@@ -745,7 +808,7 @@ class PriceAlertService:
                  for r in rules if finite_price(r.get("threshold"))]
         if not moved:
             return 0
-        key = f"pa-split:{symbol}:{verdict.since}:{verdict.multiplier:.6g}"
+        key = self.split_key(symbol, verdict)
         title, body = self.split_copy(symbol, moved, verdict.multiplier)
         outcomes: Dict[str, str] = {}
         delivered = await dispatcher.notify_users(
@@ -801,10 +864,32 @@ class PriceAlertService:
                 rule.get("id"), rule.get("ticker"), verdict.multiplier, rule["threshold"], line,
                 "" if rows else " (already changed, left alone)",
             )
+            if rows:
+                self.__dict__.setdefault("_converted", set()).add((rule.get("id"), verdict.since))
             return bool(rows)
         logger.warning("price alerts: id=%s %s could not be converted for a split: both lines are "
                        "taken", rule.get("id"), rule.get("ticker"))
         return False
+
+    @staticmethod
+    def _decide(rule: dict, quote: Optional[Dict[str, Any]]) -> AlertDecision:
+        return evaluate_alert(
+            kind=rule.get("kind") or "",
+            threshold=rule.get("threshold"),
+            repeat_mode=rule.get("repeat_mode") or "once",
+            armed=bool(rule.get("armed", True)),
+            last_price=rule.get("last_price"),
+            price=(quote or {}).get("price"),
+            # Session-aware, NOT the raw field. A `daily` percent_move rule keys its
+            # dedup on the ET date, and pre-market — before the ticker's first print
+            # — the batch row still carries YESTERDAY's whole-session change (the
+            # screener price is yesterday's close). Read raw, that re-fired the rule
+            # at 04:00 ET for a move that already fired the day before. A prior
+            # session's change reads as None here → `no_percent_reading` → hold.
+            # Price-level rules are untouched: `price` is the live price either way.
+            change_percent=session_change_percent(quote),
+            rearm_pct=settings.PRICE_ALERT_REARM_PCT,
+        )
 
     async def evaluate_once(self, *, only_round_the_clock: bool = False) -> Dict[str, int]:
         """One evaluation cycle. Never raises.
@@ -871,8 +956,10 @@ class PriceAlertService:
         dispatcher = get_push_dispatch_service()
 
         # ── SPLITS, before any rule is evaluated: a split never fires a price rule.
-        verdicts = await self._split_verdicts(
-            [r for r in rules if str(r.get("ticker") or "").upper() not in paused], by_symbol)
+        live = [r for r in rules if str(r.get("ticker") or "").upper() not in paused]
+        verdicts = await self._split_verdicts(live, by_symbol)
+        verdicts = {**verdicts, **(await self._small_split_verdicts(
+            [r for r in live if str(r.get("id")) not in verdicts], by_symbol))}
         splits: Dict[Tuple[Any, ...], List[dict]] = {}
         for rule in rules:
             verdict = verdicts.get(str(rule.get("id")))
@@ -897,23 +984,7 @@ class PriceAlertService:
             # A ticker missing from the bulk response (delisted mid-session, halted, or
             # simply not returned) yields no observation. `evaluate_alert` holds the
             # baseline rather than clobbering it — see the engine's decision 4.
-            decision = evaluate_alert(
-                kind=rule.get("kind") or "",
-                threshold=rule.get("threshold"),
-                repeat_mode=rule.get("repeat_mode") or "once",
-                armed=bool(rule.get("armed", True)),
-                last_price=rule.get("last_price"),
-                price=(quote or {}).get("price"),
-                # Session-aware, NOT the raw field. A `daily` percent_move rule keys its
-                # dedup on the ET date, and pre-market — before the ticker's first print
-                # — the batch row still carries YESTERDAY's whole-session change (the
-                # screener price is yesterday's close). Read raw, that re-fired the rule
-                # at 04:00 ET for a move that already fired the day before. A prior
-                # session's change reads as None here → `no_percent_reading` → hold.
-                # Price-level rules are untouched: `price` is the live price either way.
-                change_percent=session_change_percent(quote),
-                rearm_pct=settings.PRICE_ALERT_REARM_PCT,
-            )
+            decision = self._decide(rule, quote)
 
             if not decision.fire:
                 # Nothing was read, so nothing is written: `updated_at` dates the last reading,

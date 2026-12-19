@@ -343,7 +343,7 @@ async def test_a_genuine_crossing_still_fires(world):
 
 @pytest.mark.asyncio
 async def test_an_ordinary_crossing_costs_no_extra_call(world):
-    w = world([_rule(threshold=290.0)], 285.0, 300.0, FORWARD)
+    w = world([_rule(threshold=299.0)], 298.0, 300.0, FORWARD)
     assert (await w.svc.evaluate_once())["fired"] == 1
     assert w.series.calls == 0 and w.svc.price.singles == 0
 
@@ -492,3 +492,224 @@ async def test_the_daily_basis_read_joins_by_date_and_tells_failure_from_empty(m
     rows["raw"] = []
     assert await read("SPLT", "2026-12-01", "2026-12-18") is None
     assert await read("BTCUSD", "2026-12-01", "2026-12-18") == []
+
+
+# ── small splits: checked only when a rule is about to fire, and never held ─────────────
+
+# FMP, measured 2026-12-19: Tootsie Roll's 3% and Landmark Bancorp's 5% stock dividends.
+DIVIDENDS = {
+    "TR": (1.03, "2026-03-04", [("2026-03-02", 42.97, 41.72), ("2026-03-03", 42.05, 40.83),
+                                ("2026-03-04", 43.2, 41.94), ("2026-03-05", 41.39, 41.39)]),
+    "LARK": (1.05, "2026-12-01", [("2026-11-27", 31.92, 30.4), ("2026-11-30", 32.15, 30.62),
+                                  ("2026-12-01", 32.36, 30.82), ("2026-12-02", 30.7, 30.7)]),
+}
+OLD = "2026-01-05T15:00:00+00:00"
+FRI_0400_UTC = "2026-12-18T09:00:00+00:00"       # 04:00 ET on the split's own day
+
+
+def _small(last, price, bars, seen=THU, made=date(2026, 1, 5), session=FRI):
+    return sp.small_split(last=last, price=price, bars=bars, seen_on=seen, created_on=made,
+                          session=session)
+
+
+@pytest.mark.parametrize("symbol", DIVIDENDS)
+@pytest.mark.parametrize("with_today", [True, False])
+def test_the_two_measured_stock_dividends_are_found_exactly(symbol, with_today):
+    ratio, day, bars = DIVIDENDS[symbol]
+    first_new = date.fromisoformat(bars[-1][0])
+    got = _small(bars[-2][1], bars[-1][1], bars if with_today else bars[:-1],
+                 seen=date.fromisoformat(day), session=first_new)
+    assert (got.kind, got.multiplier, got.since) == (sp.SPLIT, ratio, day)
+
+
+@pytest.mark.parametrize("percent", sp._STOCK_DIVIDENDS)
+def test_every_stock_dividend_is_named_through_cents_rounding(percent):
+    m = 1 + percent / 100
+    bars = [(d, t, round(r, 2)) for d, t, r in _series(21.37, 20.11, 20.83, m=m)]
+    assert _small(20.83, round(20.83 / m, 2), bars).multiplier == m
+
+
+@pytest.mark.parametrize("why, last, price, bars, over", [
+    ("no split", 102, 97, _series(101, 103, 102), {}),
+    ("no history", 102, 97, [], {}),
+    ("only today's close", 102, 97, _series(102, m=1.05, last=FRI), {}),
+    ("a spin-off", 102, 98, _series(101, 103, 102, m=1.0433), {}),
+    ("a spin-off close to 25%", 102, 85, _series(101, 103, 102, m=1.252967), {}),
+    ("cents rounding on a penny stock", .31, .29, [("2026-12-16", .3, .3),
+                                                   ("2026-12-17", .31, .307)], {}),
+    ("the price has not switched yet", 102, 101, _series(101, 103, 102, m=1.05), {}),
+    ("the move goes the other way", 102, 107, _series(101, 103, 102, m=1.05), {}),
+    ("read after the split", 102, 97, _series(101, 102, m=1.05, last=date(2026, 12, 15))
+     + _series(97, 98, last=THU), {}),
+    ("the rule was made after the split", 102, 97, _series(101, 103, 102, m=1.05), {"made": FRI}),
+    ("read on the day, on the new count", 97.2, 92.5, _series(101, 103, 102, m=1.05),
+     {"seen": FRI}),
+])
+def test_what_is_not_a_confirmed_small_split_is_left_to_fire(why, last, price, bars, over):
+    assert _small(last, price, bars, **over) is None, why
+
+
+def test_cents_rounding_averages_out_over_the_closes_before_the_split():
+    traded = [3.93, 4.05, 3.99, 4.11, 4.02, 3.95, 4.07, 4.01, 4.09, 3.93]
+    bars = [(d, t, round(r, 2)) for d, t, r in _series(*traded, m=1.05)]
+    assert abs(bars[-1][1] / bars[-1][2] / 1.05 - 1) > sp._STOCK_DIVIDEND_TOLERANCE
+    assert _small(3.93, 3.74, bars).multiplier == 1.05
+
+
+def test_closes_fmp_divided_twice_do_not_blur_the_ratio():
+    (d1, t1, r1), (d2, t2, r2), newest = _series(101, 103, 102, m=1.05)
+    bars = [(d1, t1 * 1.05, r1), (d2, t2 * 1.05, r2), newest]
+    assert _small(102, 97, bars).multiplier == 1.05
+
+
+def test_a_reading_on_the_split_day_is_the_old_close_only_when_it_sits_on_it():
+    bars = _series(101, 103, 102, m=1.05)
+    assert _small(102, 97.1, bars, seen=FRI).why == sp.SAME_DAY
+    assert _small(102, 97.1, bars, seen=THU).why == "small_split"
+
+
+def test_a_big_split_hidden_by_a_big_day_is_found_too():
+    # 5-for-4 on a day up 8%: -13.6%, inside the band `judge` leaves alone.
+    assert not sp.could_be_a_split(100.0, 86.4, 100.0)
+    assert _small(100, 86.4, _series(101, 102, 100, m=1.25)).multiplier == 1.25
+
+
+def test_a_reverse_split_hidden_by_a_fall_is_found_too():
+    # 2-for-3 reverse on a day down 13%: +30%, inside the band `judge` leaves alone.
+    assert not sp.could_be_a_split(10.0, 13.0, 10.0) and sp.moved_enough(10.0, 13.0)
+    assert _small(10.0, 13.0, _series(10.1, 10.2, 10.0, m=2 / 3)).multiplier == pytest.approx(2 / 3)
+
+
+def test_titles():
+    assert [sp.split_title("X", m) for m in (3.0, .1, 1.25, 1.05, 1.075, 1.125, 1.71)] == [
+        "X split 3-for-1", "X split 1-for-10 reverse", "X split 5-for-4",
+        "X paid a 5% stock dividend", "X paid a 7.5% stock dividend",
+        "X paid a 12.5% stock dividend", "X had a stock split"]
+
+
+def _near_rule(i=1, **over):
+    return _rule(i, **{"threshold": 100.0, "last_price": 102.0, "created_at": OLD, **over})
+
+
+FIVE = _series(101, 103, 102, m=1.05)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read_at", [THU_CLOSE_UTC, FRI_0400_UTC])
+@pytest.mark.parametrize("repeat", ["once", "daily"])
+async def test_a_small_split_moves_every_rule_on_the_ticker_and_fires_none(world, repeat, read_at):
+    w = world([_near_rule(repeat_mode=repeat, updated_at=read_at),
+               _near_rule(2, kind="price_above", threshold=120.0, armed=False, updated_at=read_at),
+               _near_rule(3, user_id="u2", threshold=60.0, updated_at=read_at)], 97.0, 102.0, FIVE)
+    stats = await w.svc.evaluate_once()
+    assert (stats["fired"], stats["converted"], stats["held"]) == (0, 3, 0)
+    assert [w.db.rules[f"r{i}"]["threshold"] for i in (1, 2, 3)] == [95.24, 114.29, 57.14]
+    assert w.db.rules["r1"]["last_price"] == pytest.approx(97.142857)
+    assert w.db.rules["r1"]["is_active"] and w.db.rules["r2"]["armed"] is False
+    assert [(s[0], s[1], s[2]) for s in w.push.sent] == [
+        (u, KIND_PRICE_ALERT_SPLIT, "SPLT paid a 5% stock dividend") for u in ("u1", "u2")]
+    # The moved line is live.
+    assert (await w.svc.evaluate_once())["fired"] == 0
+    w.svc.price.quote["price"] = 95.0
+    assert (await w.svc.evaluate_once())["fired"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bars", [None, [], RuntimeError("FMP down"), _series(101, 103, 102)])
+async def test_an_unconfirmed_small_drop_fires_in_the_same_cycle(world, bars):
+    w = world([_near_rule()], 97.0, 102.0, bars)
+    stats = await w.svc.evaluate_once()
+    assert (stats["fired"], stats["held"], stats["converted"]) == (1, 0, 0)
+    assert w.push.sent[0][1] == KIND_PRICE_ALERT and w.series.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_a_slow_read_never_delays_the_alert_to_the_next_cycle(world, monkeypatch):
+    w = world([_near_rule()], 97.0, 102.0, FIVE)
+    monkeypatch.setattr(svc_mod, "SMALL_READ_SECONDS", 0.02)
+    gate = asyncio.Event()
+
+    async def slow(*_a):
+        await gate.wait()
+        return FIVE
+    monkeypatch.setattr(w.series, "get_daily_basis_or_none", slow)
+    assert (await asyncio.wait_for(w.svc.evaluate_once(), 2))["fired"] == 1
+    gate.set()
+    await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_a_broken_check_fires_as_usual(world, monkeypatch):
+    w = world([_near_rule()], 97.0, 102.0, FIVE)
+    monkeypatch.setattr(svc_mod, "small_split", lambda **_k: 1 / 0)
+    assert (await w.svc.evaluate_once())["fired"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rules, price", [
+    ([_near_rule()], 101.0),                                        # nothing fires
+    ([_near_rule(last_price=100.4)], 99.9),                         # a move under 1%
+    ([_near_rule(kind="price_above", threshold=105.0)], 110.0),     # a rise no split explains
+    ([_near_rule(armed=False)], 97.0),                              # latched
+    ([_near_rule(last_price=None)], 97.0),                          # the first reading
+    ([_near_rule(kind="percent_move", threshold=1.0)], 97.0),
+    ([_near_rule(ticker="BTCUSD", asset_type="crypto")], 97.0),
+])
+async def test_the_small_check_costs_nothing_unless_a_price_rule_is_about_to_fire(
+        world, rules, price):
+    w = world(rules, price, 102.0, FIVE)
+    await w.svc.evaluate_once()
+    assert w.series.calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verdict", ["ok", "preference_off"])
+async def test_a_price_that_slips_back_to_the_old_count_never_converts_twice(world, verdict):
+    w = world([_near_rule(updated_at=FRI_0400_UTC, repeat_mode="daily")], 97.0, 102.0, FIVE,
+              verdict=verdict)
+    assert (await w.svc.evaluate_once())["converted"] == 1
+    w.db.rules["r1"].update(last_price=102.0, updated_at=FRI_0400_UTC)
+    w.svc.price.quote["price"] = 95.0
+    assert (await w.svc.evaluate_once())["converted"] == 0
+    assert w.db.rules["r1"]["threshold"] == 95.24
+
+
+@pytest.mark.asyncio
+async def test_after_a_restart_the_ledger_stops_the_second_conversion(world):
+    w = world([_near_rule(updated_at=FRI_0400_UTC, threshold=95.24)], 95.0, 102.0, FIVE)
+    w.db.ledger.add(("u1", "pa-split:SPLT:2026-12-17:1.05"))
+    stats = await w.svc.evaluate_once()
+    assert (stats["converted"], stats["fired"]) == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_ledger_never_converts_on_a_guess(world, monkeypatch):
+    w = world([_near_rule(updated_at=FRI_0400_UTC)], 97.0, 102.0, FIVE)
+    monkeypatch.setattr(PriceAlertService, "_was_claimed", lambda self, *_a: None)
+    assert (await w.svc.evaluate_once())["converted"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_rule_made_after_the_split_fires_while_the_old_one_moves(world):
+    w = world([_near_rule(1), _near_rule(2, user_id="u2", created_at=FRI_0400_UTC)],
+              97.0, 102.0, FIVE)
+    stats = await w.svc.evaluate_once()
+    assert (stats["converted"], stats["fired"]) == (1, 1)
+    assert w.db.rules["r2"]["threshold"] == 100.0
+
+
+@pytest.mark.asyncio
+async def test_a_real_fall_on_the_split_day_still_fires_one_cycle_later(world):
+    w = world([_near_rule()], 92.0, 102.0, FIVE)           # -5% more than the split explains
+    assert (await w.svc.evaluate_once())["converted"] == 1
+    assert (await w.svc.evaluate_once())["fired"] == 1
+
+
+@pytest.mark.asyncio
+async def test_rules_read_on_different_days_share_one_notice(world):
+    w = world([_near_rule(1, updated_at=THU_CLOSE_UTC),
+               _near_rule(2, threshold=80.0, updated_at=FRI_0400_UTC)], 97.0, 102.0, FIVE)
+    assert (await w.svc.evaluate_once())["converted"] == 2
+    (_, _, _, body, _), = w.push.sent
+    assert body == ("Your 2 alerts moved with it: below $100.00 is now $95.24; "
+                    "below $80.00 is now $76.19.")

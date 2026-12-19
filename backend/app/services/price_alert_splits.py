@@ -28,12 +28,21 @@ EVIDENCE, strongest first
   (`PriceService.batch_previous_closes`): it sits beside the last reading on an ordinary day and
   away from it by the split's ratio on a split day. It answers before the series are restated.
 
-COST: two FMP calls per ticker that jumped, remembered and asked again after 10, 20, 40 ... 60
-minutes. Minute-to-minute moves that large are rare outside a split.
+SMALL SPLITS (owner, 2026-12-19: "Build the safe check")
+--------------------------------------------------------
+A 5% stock dividend moves the price like an ordinary day, so a jump cannot give it away. When a
+price rule is ABOUT TO FIRE on a fall of more than 1% (or a rise of more than 15%, for a reverse
+split) between two readings, `small_split` looks for the split in the same series first. Confirmed: every price rule on that ticker converts, with the
+same notice. Anything else (no split, not restated yet, unreadable, slow): the rule FIRES. It never
+holds one, because a real earnings drop of the same size must not wait. Measured 2026-12-19: FMP
+restates stock dividends (TR 3%, LARK 5%), each close within 2e-4 of the ratio.
 
-NOT COVERED: a split too small to look like one (a stock dividend of about 15% or less), the same
-limit the day change has; and a split day on which FMP restates NEITHER figure before it serves
-the new price, which then looks exactly like a crash.
+COST: two FMP calls per ticker that jumped or is about to fire on such a move, remembered and asked
+again after 10, 20, 40 ... 60 minutes.
+
+NOT COVERED: a small split FMP has not restated when the rule fires, or one whose rules are not
+about to fire (they keep the old line); and a large split on which FMP restates NEITHER figure
+before it serves the new price, which then looks exactly like a crash.
 """
 
 from __future__ import annotations
@@ -62,6 +71,7 @@ logger = logging.getLogger(__name__)
 Bar = Tuple[str, float, float]
 
 REAL, SPLIT, HOLD = "real", "split", "hold"
+SAME_DAY = "small_split_same_day"
 
 #: Two prices this close (as a ratio, either way round) are the same price on the same share count.
 _NEAR = math.log(1 / 0.85)
@@ -72,10 +82,21 @@ _STEP_EPS = 0.05
 _MOVED = 0.05
 #: A price can slip back to the old share count for this long after a split's first session.
 _FLAP_DAYS = 3
+#: A move between two readings that could hide a small split. Down: more than 1% (a stock dividend
+#: is 2% or more). Up: only a reverse split does that, and those start near +50%.
+_SMALL_DROP, _SMALL_RISE = -0.01, 0.15
+#: A session's two closes this far apart can be a stock dividend; below it, cents rounding.
+_SMALL_STEP_EPS = 0.015
+#: Stock dividends, in percent of the shares held. The shared classifier cannot name them (it
+#: takes 21-for-20 for a spin-off), so they are named here, and only when the closes fit this well.
+_STOCK_DIVIDENDS = (2, 3, 4, 5, 6, 7, 7.5, 8, 10, 12, 12.5, 15, 20)
+_STOCK_DIVIDEND_TOLERANCE = 5e-4
 _WINDOW_LEAD_DAYS = 10
 _WINDOW_MAX_DAYS = 400
 
 _READ_BUDGET_SECONDS = 10.0
+#: A rule about to fire waits this long for its small-split check, then fires.
+SMALL_READ_SECONDS = 4.0
 _CONCURRENCY = 4
 _MAX_READS = 40
 _MEMO_OK_SECONDS, _MEMO_FAILED_SECONDS, _MEMO_MAX_SECONDS = 600.0, 60.0, 3600.0
@@ -194,6 +215,60 @@ def _from_old_basis(last: float, price: float, multiplier: float, day: str) -> V
     return Verdict(SPLIT, multiplier, day, "split")
 
 
+def moved_enough(last: float, price: float) -> bool:
+    """Could this move hide a small split at all? Keeps an ordinary crossing instant and free."""
+    move = price / last - 1.0
+    return move < _SMALL_DROP or move > _SMALL_RISE
+
+
+def _step_multiplier(bars: Sequence[Bar], i: int) -> float:
+    """The split behind session ``i``'s two closes, or 1.0 when it is not one. The closes before it
+    that show the same ratio are added up, so rounding to the cent averages out."""
+    observed = bars[i][1] / bars[i][2]
+    traded = restated = 0.0
+    for _, t, r in reversed(bars[max(0, i - 9):i + 1]):
+        if abs(t / r / observed - 1.0) > 5e-3:
+            break
+        traded, restated = traded + t, restated + r
+    pooled = traded / restated
+    for percent in _STOCK_DIVIDENDS:
+        known = 1 + percent / 100
+        if abs(pooled / known - 1.0) <= _STOCK_DIVIDEND_TOLERANCE:
+            return known
+    return share_multiplier(pooled)
+
+
+def small_split(
+    *, last: float, price: float, bars: Sequence[Bar], seen_on: date, created_on: date,
+    session: date,
+) -> Optional[Verdict]:
+    """The CONFIRMED split that a move too small for `judge` is, or None. Pure, and never HOLD.
+
+    A verdict with ``why == SAME_DAY`` comes from a reading made after the last old session: the
+    rule may have been converted already, which the caller must rule out.
+    """
+    bars = [b for b in bars if b[0] <= session.isoformat()]
+    step = next((i for i in range(len(bars) - 1, -1, -1)
+                 if abs(bars[i][1] / bars[i][2] - 1.0) > _SMALL_STEP_EPS), None)
+    if step is None or bars[step][0] >= session.isoformat():
+        return None
+    day, traded, _ = bars[step]
+    last_old = date.fromisoformat(day)
+    first_new = date.fromisoformat(bars[step + 1][0]) if step + 1 < len(bars) else session
+    if created_on > last_old or seen_on > first_new:
+        return None                     # the line, or the reading, is on the new share count
+    multiplier = _step_multiplier(bars, step)
+    if not _closer(price, last / multiplier, last):
+        return None                     # a spin-off (1.0); or the live price has not switched yet
+    if seen_on <= last_old:
+        return Verdict(SPLIT, multiplier, day, "small_split")
+    # Read on the split's own day. Before the first trade the quote still carries the old close,
+    # so only a reading that sits on that close is taken for one.
+    if abs(math.log(last / traded)) > abs(math.log(multiplier)) / 2:
+        return None
+    return Verdict(SPLIT, multiplier, day, SAME_DAY)
+
+
 def convert_price(value: float, multiplier: float) -> float:
     """``value`` per old share, per new share, at the precision a price is typed with."""
     out = value / multiplier
@@ -207,6 +282,16 @@ def split_name(multiplier: float) -> Optional[str]:
         return None
     name = f"{ratio.numerator}-for-{ratio.denominator}"
     return name if multiplier > 1 else f"{name} reverse"
+
+
+def split_title(symbol: str, multiplier: float) -> str:
+    name = split_name(multiplier)
+    if name:
+        return f"{symbol} split {name}"
+    percent = (multiplier - 1.0) * 100.0
+    if any(abs(percent - known) < 1e-6 for known in _STOCK_DIVIDENDS):
+        return f"{symbol} paid a {percent:.4g}% stock dividend"
+    return f"{symbol} had a stock split"
 
 
 # ── reads ───────────────────────────────────────────────────────────────────────────────
@@ -246,8 +331,8 @@ async def _read(symbol: str, start: str, end: str, gate: asyncio.Semaphore) -> N
         async with gate:
             bars = await corporate_actions_source().get_daily_basis_or_none(symbol, start, end)
     except Exception as e:  # noqa: BLE001 — "could not read": the rules are held
-        logger.warning("price alerts: split history failed for %s (%s: %s) — its price rules are "
-                       "held", symbol, type(e).__name__, e)
+        logger.warning("price alerts: split history failed for %s (%s: %s) — its price rules "
+                       "are judged without it", symbol, type(e).__name__, e)
     now = time.monotonic()
     old = _memo.pop(symbol, None)
     same = old is not None and (old.bars is None) == (bars is None)
@@ -262,17 +347,21 @@ async def _read(symbol: str, start: str, end: str, gate: asyncio.Semaphore) -> N
         _unreadable_since.pop(gone, None)
 
 
-async def read_bars(wanted: Mapping[str, date], session: date) -> Dict[str, Optional[List[Bar]]]:
+async def read_bars(
+    wanted: Mapping[str, date], session: date, *, wait_seconds: Optional[float] = None,
+    otherwise: str = "held until the next cycle",
+) -> Dict[str, Optional[List[Bar]]]:
     """symbol -> its daily closes from before ``wanted[symbol]``; None where they could not be read
-    in time. Never raises."""
+    in time. ``otherwise`` is what the caller does about those, for the log. Never raises."""
+    budget = _READ_BUDGET_SECONDS if wait_seconds is None else wait_seconds
     gate = asyncio.Semaphore(_CONCURRENCY)
     floor = session - timedelta(days=_WINDOW_MAX_DAYS)
     starts = {s: max(d - timedelta(days=_WINDOW_LEAD_DAYS), floor).isoformat()
               for s, d in wanted.items()}
     due = [s for s in sorted(wanted) if not _fresh(_memo.get(s), starts[s])]
     if len(due) > _MAX_READS:
-        logger.warning("price alerts: %d tickers jumped like a split, past the cap of %d reads; "
-                       "the rest are held until the next cycle", len(due), _MAX_READS)
+        logger.warning("price alerts: %d tickers to check for a split, past the cap of %d reads; "
+                       "the rest are %s", len(due), _MAX_READS, otherwise)
     tasks = []
     for symbol in due[:_MAX_READS]:
         task = _running.get(symbol)
@@ -284,10 +373,10 @@ async def read_bars(wanted: Mapping[str, date], session: date) -> Dict[str, Opti
                 lambda t, s=symbol: _running.pop(s, None) if _running.get(s) is t else None)
         tasks.append(task)
     if tasks:
-        _done, late = await asyncio.wait(tasks, timeout=_READ_BUDGET_SECONDS)
+        _done, late = await asyncio.wait(tasks, timeout=budget)
         if late:
-            logger.warning("price alerts: %d split-history read(s) took over %.0fs — held until "
-                           "the next cycle", len(late), _READ_BUDGET_SECONDS)
+            logger.warning("price alerts: %d split-history read(s) took over %.0fs — %s",
+                           len(late), budget, otherwise)
     return {s: (_memo[s].bars if _fresh(_memo.get(s), starts[s]) else None) for s in wanted}
 
 
@@ -303,7 +392,16 @@ def without_series(symbol: str, last: float, previous_close: Optional[float]) ->
 def read_on(rule: Mapping[str, Any], session: date) -> date:
     """The US Eastern day of the rule's last reading. `updated_at` moves with every stored reading
     and every edit, and stays put while a rule is held."""
-    for key in ("updated_at", "created_at"):
+    return _day_of(rule, ("updated_at", "created_at"), session)
+
+
+def created_on(rule: Mapping[str, Any], session: date) -> date:
+    """The US Eastern day the rule was made; ``session`` when unknown."""
+    return _day_of(rule, ("created_at",), session)
+
+
+def _day_of(rule: Mapping[str, Any], keys: Sequence[str], session: date) -> date:
+    for key in keys:
         raw = rule.get(key)
         try:
             at = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))

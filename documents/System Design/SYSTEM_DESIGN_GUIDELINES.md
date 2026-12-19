@@ -7140,7 +7140,7 @@ Migration 089 exists because two of these were mixed once already.
 | live earnings (`earnings_live`, then the live-timed `earnings_result`; §11.8) — both switches ship **off** | the live loop's FMP tick, every 60 s: `earnings_live` on the first round after a watched report's first figure lands (a filing's figure on the next FMP tick), `earnings_result` once FMP's own adjusted EPS stands past the 5% bar; only for a report dated today or yesterday (`earnings_sender.in_result_window`), at most 60 sends a round | 0 of its own: it reads the records the live loop keeps (§11.8 Costs) | the dedup key `earnings_result:{SYM}:{date}` (`earnings_sender.result_dedup_key`), shared by both kinds and the daily pass, and a user holding the key of the same symbol's report on another day out to the trading day either side is left out (`earnings_sender.neighbouring_result_keys`) — one push per report |
 | insider Form 4 | hourly wake, acts after 18:00 ET; Form 4/A collapsed first, then the best event per (ticker, FILING date), newest date first | ~200/day (top-200 watchlist) | same job |
 | whale 13F + congress | same job, phase 2; 40 events PER KIND, spent only by filings that reached a follower | 0 (reads `whale_trades`) | `last_cursor` high-water mark, held under a filing whose follower read or claim failed or that the budget cut; one dedup key per filing, over ALL its tickers |
-| price alerts | 60s — every rule while the market is active (04:00–20:00 ET), crypto-only rules while it is closed; a confirmed delisting's rules are PAUSED (below) | 1 batch-quote/cycle, over the tickers that are not paused; 2 price-series calls for a ticker that jumped like a split (asked again after 10, 20, 40 … 60 min) | none — the dedup key is the lock |
+| price alerts | 60s — every rule while the market is active (04:00–20:00 ET), crypto-only rules while it is closed; a confirmed delisting's rules are PAUSED (below) | 1 batch-quote/cycle, over the tickers that are not paused; 2 price-series calls for a ticker that jumped like a split, or is about to fire on a fall of more than 1% (asked again after 10, 20, 40 … 60 min) | none — the dedup key is the lock |
 | profile match | daily, `PROFILE_MATCH_NOTIFY_HOUR_ET` | 0 (reads the shared signals cache) | `claim_notification_job` (a failed profile, tier or recent-lead read leaves the day open) + dedup key `profile_match:{day}:{user_id}`; a ticker that led this reader's alert in the last 14 days is skipped |
 | ticker move (`ticker_move`) | Updates insight sweeper PRICE pass, every 5 min (`updates_insight_sweeper.py`) — and, for coins only, its crypto-only off-hours pass every 30 min while the market is closed — when the σ-scored move lands in a jump tier (or, for an equity since 2026-11-27, a session move of 10% or more, `JUMP_FLOOR`) and the quote is usable — for an equity whatever happened to its card (capped, refused, claimed elsewhere; §9b.10a, 2026-10-28), for a coin only after its card regenerates; body = the move in its named session ("in the Dec 15 session"; a coin "over 24 hours") plus a pointer to the ticker (the grounded catalyst body was retired 2026-10-02; the card headline never was a body) | shares that pass's single batch-quote call | dedup key; carries `asset_type` so a coin opens the crypto screen |
 | research failed (`research_failed`) | inline, once the failure claim is won — the pipeline failed, or the sweeper refunds a dead run | 0 | dedup key `reportfail:{report_id}`; fires after the refund is attempted — after a refund LEAK it still fires with the credits line omitted (`refunded=False`) — so a paid-silent failure is impossible either way |
@@ -7180,8 +7180,17 @@ over the restated close on the last session before the split (exact for the 4 sp
 the traded close over the quote's previous close until the series are restated; the date the series
 would give the split is never used alone. The notice is claimed BEFORE the conversion, and an
 unrecorded notice holds it; the conversion is fenced on the old line, so two instances or an edit
-never convert twice. No migration. Not covered: a split of about 15% or less, and a split day on
-which FMP serves the new price before it restates either figure.
+never convert twice. No migration. Not covered: a split day on which FMP serves the new price
+before it restates either figure.
+
+*Small splits (owner, 2026-12-19: "Build the safe check").* A stock dividend moves the price like an
+ordinary day, so it is looked for only when a price rule is ABOUT TO FIRE on a fall of more than 1%
+(or a rise of more than 15%) between two readings: `price_alert_splits.small_split` reads the same
+two series, for at most 4 s. Confirmed: every price rule on that ticker converts under the same
+notice ("XYZ paid a 5% stock dividend"). Anything else fires in the same cycle; this check never
+HOLDS a rule, so a real earnings fall is not delayed. Rules made after the split, and rules already
+converted, are left alone. Not covered: a small split FMP has not restated yet, and rules that were
+not about to fire (they keep the old line).
 
 **Price alerts on a delisted ticker (2026-11-13, owner: "approve phase 2 too").** A rule whose
 ticker is a CONFIRMED delisting (§10) has no live price to watch. `POST /alerts/price` refuses a

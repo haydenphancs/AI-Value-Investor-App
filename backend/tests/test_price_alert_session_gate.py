@@ -101,7 +101,11 @@ async def test_price_level_rules_are_untouched_by_the_session_stamp():
     seen pre-market against a prior-session stamp still fires."""
     row = _ter(-13.3, PRIOR.isoformat())
     rule = _rule(kind="price_below", threshold=400.0, last_price=428.0, repeat_mode="once")
-    stats, dispatcher, persisted = await _run([row], [rule])
+
+    async def no_split(*_a, **_k):                  # the small-split check reads the price history
+        return {"TER": []}
+    with patch.object(mod, "read_bars", no_split):
+        stats, dispatcher, persisted = await _run([row], [rule])
     assert stats["fired"] == 1 and len(dispatcher.sent) == 1
 
 
@@ -115,10 +119,13 @@ def test_the_engine_holds_on_none_rather_than_treating_it_as_zero():
 
 def test_the_call_site_reads_the_change_through_the_session_helper():
     """Source pin: the engine cannot know which session a number belongs to, so the
-    translation has to happen at the ONE call site that has the row. A revert to the raw
-    field passes every engine test and re-opens the 4 AM re-fire."""
+    translation has to happen at the ONE place that builds a decision (`_decide`). A revert to
+    the raw field passes every engine test and re-opens the 4 AM re-fire."""
     import inspect
 
-    src = inspect.getsource(PriceAlertService.evaluate_once)
+    assert "decision = self._decide(rule, quote)" in inspect.getsource(
+        PriceAlertService.evaluate_once)
+    assert inspect.getsource(mod).count("= evaluate_alert(") == 0
+    src = inspect.getsource(PriceAlertService._decide)
     assert "change_percent=session_change_percent(quote)" in src
     assert 'change_percent=(quote or {}).get("changePercentage")' not in src

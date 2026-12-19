@@ -180,7 +180,7 @@ struct TrillionClubInfoSheet: View {
             legendRow(
                 label: "Increased / Decreased shares",
                 detail: "More or fewer shares than the quarter before \u{2014} counted in shares, so a "
-                    + "holding whose value moved only with its price has no tag."
+                    + "holding whose value moved only with its price says \u{201C}Same shares\u{201D}."
             )
             if let action = ClubChangeKind.corporateAction.helpText {
                 legendRow(label: "Corporate action", detail: action + ".")
@@ -188,7 +188,7 @@ struct TrillionClubInfoSheet: View {
             legendRow(
                 label: "Other stakes",
                 detail: "Private stakes, shares listed outside the U.S., commitments and other "
-                    + "stakes not on a 13F \u{2014} each with the source that disclosed it and its date."
+                    + "stakes not on a 13F \u{2014} each with its date. Every document is listed under Sources."
             )
             legendRow(
                 label: "Stakes that came with a deal",

@@ -2,12 +2,12 @@
 //  ClubStakeRow.swift
 //  ios
 //
-//  Molecule: one stake outside the 13F — logo or letter, name, what it is and where it was
-//  disclosed on the left; the disclosed figure and what that figure means on the right.
+//  Molecule: one stake outside the 13F — logo or letter, name, what it is and the date it
+//  describes on the left; the disclosed figure and what that figure means on the right.
 //
 //  The WHOLE row is one tap: a listed company opens its stock page, anything else opens the
-//  document the figure comes from. A listed row keeps its source reachable through a separate
-//  small button BESIDE the main one (never a Button inside a Button).
+//  document the figure comes from. Every document is also in the screen's Sources list, so no
+//  row carries a second button: one used to push the amounts of listed rows out of line.
 //
 //  Nothing here may read as shares held when it is not: `rowKindLine` always says what the
 //  stake is ("Commitment, not a holding"), and an amount is only drawn with its basis.
@@ -29,18 +29,6 @@ struct ClubStakeRow: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(stake.accessibilityText)
                     .accessibilityHint("Opens \(symbol)")
-                if let url = stake.sourceURL {
-                    Button { onOpenSource(url) } label: {
-                        Image(systemName: "doc.text")
-                            .font(AppTypography.iconSmall)
-                            .foregroundColor(AppColors.primaryBlue)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Source: \(stake.sourceTitle)")
-                    .accessibilityHint("Opens the source document")
-                }
             } else if let url = stake.sourceURL {
                 Button { onOpenSource(url) } label: { content }
                     .buttonStyle(.plain)
@@ -77,8 +65,7 @@ struct ClubStakeRow: View {
                     }
                 }
                 if dynamicTypeSize.isAccessibilitySize { figure(.leading) }
-                // Under both columns: a filing's name needs the whole width.
-                Text(stake.sourceLine)
+                Text(stake.dateLine)
                     .font(AppTypography.caption)
                     .foregroundColor(AppColors.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -91,10 +78,7 @@ struct ClubStakeRow: View {
             }
             .multilineTextAlignment(.leading)
         }
-        .padding(.vertical, AppSpacing.md)
-        .padding(.leading, AppSpacing.md)
-        // The source button brings its own 44pt, so a listed row gives up its trailing inset.
-        .padding(.trailing, stake.symbol != nil && stake.sourceURL != nil ? 0 : AppSpacing.md)
+        .padding(AppSpacing.md)
         .contentShape(Rectangle())
     }
 

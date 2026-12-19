@@ -1167,7 +1167,7 @@ nonisolated extension ClubPosition {
         case .newlyReported:
             return ClubShareChangeTag(text: "Newly reported", direction: .new)
         case .unchanged:
-            return ClubShareChangeTag(text: "No change", direction: .unchanged)
+            return ClubShareChangeTag(text: "Same shares", direction: .unchanged)
         case .corporateAction:
             return ClubShareChangeTag(text: "Corporate action", direction: .other)
         case .noLongerReported, .unknown:
@@ -1237,27 +1237,6 @@ nonisolated struct ClubShareChangeTag: Equatable, Sendable {
     enum Direction: Sendable { case up, down, new, other, unchanged }
     let text: String
     let direction: Direction
-}
-
-/// One chip on the "What changed" card: "SPCX +6%".
-nonisolated struct ClubChangeChip: Identifiable, Sendable {
-    let id: String
-    let text: String
-    let direction: ClubShareChangeTag.Direction
-    let accessibilityText: String
-}
-
-/// The "What changed" card: written by code from the filing's own numbers.
-nonisolated struct ClubWhatChanged: Sendable {
-    /// "Filed Nov 16".
-    let filedText: String?
-    let headline: String
-    let body: String?
-    let chips: [ClubChangeChip]
-    /// "No longer reported: Arm Holdings" — holdings with no row to carry a chip.
-    let goneText: String?
-    /// "Change in number of shares since Jun 30." — only when a chip shows a percent.
-    let footnote: String?
 }
 
 /// One bar of "Value of its stock holdings".
@@ -1454,11 +1433,9 @@ nonisolated extension ClubStake {
 
     var hasFigure: Bool { figureMain != nil }
 
-    /// "Microsoft 10-K (FY2026), Jun 30, 2026" — the row's source line.
-    var sourceLine: String {
-        // Many titles already end in the date ("NVIDIA 10-Q (quarter ended Jul 26, 2026)").
-        sourceTitle.contains(asOf.long) ? sourceTitle : "\(sourceTitle), \(asOf.long)"
-    }
+    /// "As of Aug 1, 2026" — the date the figure describes, usually a quarter end. Never
+    /// "Released": a report comes out weeks later. The document itself is under Sources.
+    var dateLine: String { "As of \(asOf.long)" }
 
     var accessibilityText: String {
         [investeeName, rowFigureText, sourceText, staleText].compactMap { $0 }.joined(separator: ". ")
@@ -1512,6 +1489,7 @@ nonisolated struct TrillionClubCompany: Identifiable, Sendable {
     /// listing with a known exchange suffix). nil → a letter tile, never a guessed
     /// pseudo-ticker (which could pull a DIFFERENT listed company's logo).
     let logoSymbol: String?
+    /// Sent by the server, drawn by nothing since the header took the brand colour (2026-12-18).
     let imageURL: URL?
     let detailSymbol: String?
     let marketCap: Double?
@@ -1674,12 +1652,14 @@ nonisolated extension TrillionClubCompany {
         }
     }
 
-    /// "Holdings as of Jun 30, 2026" — the detail's one line about the filing: a 13F is a
-    /// quarter-end snapshot, weeks old by the time it is filed. Only for a 13F filer with a
-    /// filing on file and a readable quarter-end date; nothing is claimed otherwise.
+    /// "Holdings as of Sep 30, 2026 · Filed Nov 16" — the detail's one line about the filing:
+    /// a 13F is a quarter-end snapshot, weeks old by the time it is filed, so the filing day
+    /// alone would misdate the share counts. Only for a 13F filer with a filing on file and a
+    /// readable quarter-end date; an unknown filing day simply drops out.
     var holdingsAsOfLine: String? {
         guard kind == .thirteenF, hasFilingOnFile, let periodEnd else { return nil }
-        return "Holdings as of \(periodEnd.long)"
+        let asOf = "Holdings as of \(periodEnd.long)"
+        return filedOn.map { "\(asOf) · Filed \($0.short(relativeTo: periodEnd))" } ?? asOf
     }
 
     /// "Next 13F due by Nov 16, 2026" — the legal deadline, not a promise of a date.
@@ -1812,6 +1792,60 @@ nonisolated extension TrillionClubGroup {
     }
 }
 
+/// One document behind a company's stakes: "Intel 8-K", "Dec 29, 2025".
+nonisolated struct ClubSource: Identifiable, Hashable, Sendable {
+    let url: URL
+    let name: String
+    let date: String
+    /// The companies it was read for, for VoiceOver.
+    let investees: [String]
+
+    var id: URL { url }
+
+    var accessibilityText: String {
+        "\(name), \(date). About \(investees.joined(separator: ", "))"
+    }
+
+    private static let datedNote = #"\s*\([^()]*\b[A-Z][a-z]{2} \d{1,2}, \d{4}\)"#
+    private static let day = #"[A-Z][a-z]{2} \d{1,2}, \d{4}"#
+
+    static func list(from stakes: [ClubStake]) -> [ClubSource] {
+        var order: [URL] = []
+        var byURL: [URL: [ClubStake]] = [:]
+        for stake in stakes {
+            guard let url = stake.sourceURL else { continue }
+            if byURL[url] == nil { order.append(url) }
+            byURL[url, default: []].append(stake)
+        }
+        let sources = order.compactMap { url -> ClubSource? in
+            guard let group = byURL[url], let first = group.first else { return nil }
+            let label = split(first.sourceTitle, asOf: first.asOf.long)
+            var investees: [String] = []
+            for stake in group where !investees.contains(stake.investeeName) { investees.append(stake.investeeName) }
+            return ClubSource(url: url, name: label.name, date: label.date, investees: investees)
+        }
+        // Two different documents under one name and date (Berkshire's Japan filings) would
+        // read as a repeated line, so each says which company it is about.
+        let counts = Dictionary(grouping: sources) { "\($0.name)|\($0.date)" }.mapValues(\.count)
+        return sources.map { source in
+            guard (counts["\(source.name)|\(source.date)"] ?? 0) > 1, let about = source.investees.first
+            else { return source }
+            return ClubSource(url: source.url, name: "\(source.name): \(about)",
+                              date: source.date, investees: source.investees)
+        }
+    }
+
+    /// "Intel 8-K (Dec 29, 2025)" → "Intel 8-K" + "Dec 29, 2025". A title that carries no day
+    /// ("Meta 10-K (FY2025)") stays whole, beside the date its figure describes.
+    private static func split(_ title: String, asOf: String) -> (name: String, date: String) {
+        guard let note = title.range(of: datedNote, options: .regularExpression),
+              let found = title[note].range(of: day, options: .regularExpression)
+        else { return (title, asOf) }
+        let name = title.replacingCharacters(in: note, with: "").trimmingCharacters(in: .whitespaces)
+        return (name.isEmpty ? title : name, String(title[found]))
+    }
+}
+
 /// A company's drill-down.
 nonisolated struct TrillionClubDetail: Sendable {
     let company: TrillionClubCompany
@@ -1879,7 +1913,7 @@ nonisolated extension TrillionClubDetail {
         )
     }
 
-    /// The 13F half of the screen (what changed, the value chart, the holdings list) — only for
+    /// The 13F half of the screen (the value chart, the holdings list) — only for
     /// a 13F filer with a filing on file. Without one, each would describe a filing that does
     /// not exist ("No U.S.-listed holdings on this filing."); the screen groups the disclosed
     /// stakes instead.
@@ -1901,8 +1935,9 @@ nonisolated extension TrillionClubDetail {
         }
     }
 
-    /// Notes attached to 13F rows (a deal, a 13G figure) — shown under Holdings.
-    var holdingNotes: [ClubStake] { stakes.filter { $0.kind == .on13FNote } }
+    /// Every document this screen's figures come from, once each, in the order of the stakes.
+    /// Filing notes on 13F rows (a deal, a 13G figure) appear here only, as their document.
+    var sources: [ClubSource] { ClubSource.list(from: otherStakes + stakes.filter { $0.kind == .on13FNote }) }
 
     /// Everything else — "Private and other stakes" (the card's `otherStakeCount`).
     var otherStakes: [ClubStake] { stakes.filter { $0.kind != .on13FNote } }
@@ -1936,103 +1971,6 @@ nonisolated extension TrillionClubDetail {
     /// "All 8 holdings".
     var holdingsTitle: String {
         holdingsTotal > 1 ? "All \(TrillionClubFormat.grouped(holdingsTotal)) holdings" : "Holdings"
-    }
-
-    // MARK: What changed
-
-    /// The card under the hero, or nil when there is no filing (or nothing true to say).
-    ///
-    /// Free and Pro read the same card: the server sends every changed row to both. Only the
-    /// "down from $63.4B" half needs an earlier quarter, which is Pro, and simply drops out.
-    var whatChanged: ClubWhatChanged? {
-        guard showsThirteenF else { return nil }
-        let valued = valueSentence
-        let headline: String
-        if company.positionCount == 0, let none = company.holdingsStatLine {
-            headline = none + "."
-        } else if let sentence = changeSentence {
-            headline = sentence
-        } else if let valued {
-            return ClubWhatChanged(filedText: filedText, headline: valued, body: nil, chips: [],
-                                   goneText: nil, footnote: nil)
-        } else {
-            return nil
-        }
-        let chips = changeChips
-        let hasPercent = chips.contains { $0.text.hasSuffix("%") }
-        return ClubWhatChanged(
-            filedText: filedText, headline: headline, body: valued, chips: chips, goneText: noLongerReportedText,
-            footnote: hasPercent ? "Change in number of shares\(sincePrevious)." : nil)
-    }
-
-    private var filedText: String? {
-        company.filedOn.map { "Filed \($0.short(relativeTo: company.periodEnd))" }
-    }
-
-    /// " since Jun 30", or "" when the server named no earlier quarter.
-    private var sincePrevious: String {
-        company.prevPeriod?.endDate.map { " since \($0.short(relativeTo: company.periodEnd))" } ?? ""
-    }
-
-    /// "NVIDIA cut its shares in 3 companies and added to 1." Share counts only, and only after
-    /// a real quarter-on-quarter comparison; a gap or a first filing says that instead.
-    private var changeSentence: String? {
-        guard company.comparison == .quarter else { return company.changeLine }
-        guard let counts = company.changeCounts else { return nil }
-        func companies(_ n: Int) -> String { n == 1 ? "1 company" : "\(TrillionClubFormat.grouped(n)) companies" }
-        func holdings(_ n: Int) -> String { n == 1 ? "1 holding" : "\(TrillionClubFormat.grouped(n)) holdings" }
-        var clauses: [String] = []
-        if counts.decreased > 0 { clauses.append("cut its shares in \(companies(counts.decreased))") }
-        if counts.increased > 0 {
-            clauses.append(counts.decreased > 0 ? "added to \(TrillionClubFormat.grouped(counts.increased))"
-                           : "added shares in \(companies(counts.increased))")
-        }
-        if counts.newlyReported > 0 {
-            clauses.append(counts.newlyReported == 1 ? "reported 1 new holding"
-                           : "reported \(TrillionClubFormat.grouped(counts.newlyReported)) new holdings")
-        }
-        if counts.noLongerReported > 0 { clauses.append("no longer lists \(holdings(counts.noLongerReported))") }
-        if clauses.isEmpty {
-            return counts.corporateAction > 0
-                ? "\(holdings(counts.corporateAction)) changed through a split, merger or similar event."
-                : "No share-count changes\(sincePrevious)."
-        }
-        let last = clauses.removeLast()
-        let sentence = clauses.isEmpty ? last : clauses.joined(separator: ", ") + " and " + last
-        return "\(company.name) \(sentence)."
-    }
-
-    /// "Its U.S.-listed stocks were valued at $48.3B on Sep 30, down from $63.4B on Jun 30."
-    private var valueSentence: String? {
-        guard company.positionCount != 0, let total = company.totalValue, total > 0,
-              let now = TrillionClubFormat.dollars(total), let end = company.periodEnd else { return nil }
-        let base = "Its U.S.-listed stocks were valued at \(now) on \(end.short(relativeTo: company.filedOn))"
-        guard let prev = company.prevPeriod, company.comparison == .quarter,
-              let point = history.first(where: { $0.period == prev }), let before = point.totalValue, before > 0,
-              let then = TrillionClubFormat.dollars(before),
-              let day = (point.periodEnd ?? prev.endDate)?.short(relativeTo: end) else { return base + "." }
-        guard then != now else { return "\(base), about the same as on \(day)." }
-        return "\(base), \(total > before ? "up" : "down") from \(then) on \(day)."
-    }
-
-    /// One chip per changed holding that is still held. The ones that left the filing have no
-    /// row and no percent, so they are one line of names (`noLongerReportedText`).
-    private var changeChips: [ClubChangeChip] {
-        changes.compactMap { row in
-            guard let tag = row.shareChangeTag else { return nil }
-            let name = row.symbol ?? row.name
-            let what: String
-            switch tag.direction {
-            case .up, .down:
-                what = TrillionClubFormat.shareChangePercent(from: row.prevShares, to: row.shares)
-                    ?? tag.text.lowercased()
-            case .new: what = "new"
-            case .other: what = "split or merger"
-            case .unchanged: return nil
-            }
-            return ClubChangeChip(id: row.id, text: "\(name) \(what)", direction: tag.direction,
-                                  accessibilityText: row.accessibilityText)
-        }
     }
 
     // MARK: Value of its stock holdings

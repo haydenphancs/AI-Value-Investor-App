@@ -35,6 +35,7 @@ What is pinned, and why:
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Callable, Iterable, List, Tuple
@@ -54,7 +55,8 @@ CHIP = IOS / "Views/Molecules/ClubStakeChip.swift"
 ROW = IOS / "Views/Molecules/ClubHoldingRow.swift"
 LOGO_TILE = IOS / "Views/Molecules/ClubLogoTile.swift"
 STAKE_ROW = IOS / "Views/Molecules/ClubStakeRow.swift"
-CHANGED = IOS / "Views/Molecules/ClubWhatChangedCard.swift"
+SOURCE_ROW = IOS / "Views/Molecules/ClubSourceRow.swift"
+BRAND = IOS / "Views/Molecules/ClubBrand.swift"
 VALUE_CARD = IOS / "Views/Molecules/ClubValueHistoryCard.swift"
 INFO = IOS / "Views/Molecules/TrillionClubInfoSheet.swift"
 DETAIL = IOS / "Views/Screens/TrillionClubDetailView.swift"
@@ -65,7 +67,7 @@ ENDPOINT = IOS / "Core/Services/APIEndpoint.swift"
 APP_ERROR = IOS / "Core/Utilities/AppError.swift"
 SUBSCRIPTION = IOS / "Models/SubscriptionModels.swift"
 
-VIEW_FILES = [SECTION, CARD, CHIP, ROW, LOGO_TILE, STAKE_ROW, CHANGED, VALUE_CARD, INFO, DETAIL]
+VIEW_FILES = [SECTION, CARD, CHIP, ROW, LOGO_TILE, STAKE_ROW, SOURCE_ROW, VALUE_CARD, INFO, DETAIL]
 NEW_FILES = [MODELS, *VIEW_FILES, DETAIL_VM]
 
 
@@ -910,7 +912,7 @@ def chip_group_violations(chip_src: str, card_src: str, detail_src: str) -> List
     return out
 
 
-@pytest.mark.parametrize("path,has_flow", [(ROW, False), (DETAIL, False), (CHANGED, True), (CHIP, True), (INFO, True),
+@pytest.mark.parametrize("path,has_flow", [(ROW, False), (DETAIL, False), (CHIP, True), (INFO, True),
                                            (CARD, False)], ids=lambda p: getattr(p, "name", str(p)))
 def test_no_sentence_inside_a_flow_layout(path, has_flow):
     """The card lays its chips out only through `ClubChipGroup` (no FlowLayout of its own)."""
@@ -924,9 +926,6 @@ def test_no_screen_draws_stake_chips():
 
 
 def test_flow_guards_fire():
-    changed = _replace_once(_src(CHANGED), "                    ForEach(visibleChips) { chip in\n",
-                            "                    Text(summary.headline)\n                    ForEach(visibleChips) { chip in\n")
-    assert flow_violations(changed)
     card = _replace_once(_src(CARD), "Text(company.cardLine)",
                          "FlowLayout(spacing: AppSpacing.xs) { ForEach(chips) { ClubStakeChip(chip: $0) } }")
     assert flow_violations(card) and chip_group_violations(_src(CHIP), card, _src(DETAIL))
@@ -938,8 +937,8 @@ def test_flow_guards_fire():
     assert chip_group_violations(_src(CHIP), _src(CARD), detail)
 
 
-# ── 7.7 Text on the photo header clears 4.5:1 over ANY photo ───────────────────────
-# The photo is remote and may be white, so the contrast must come from the scrim alone.
+# ── 7.7 Text on the header clears 4.5:1 over ANY brand colour ─────────────────────
+# Judged as if the colour were white, so the contrast must come from the scrim alone.
 
 
 def _token_hex(theme_src: str, name: str) -> Tuple[str, str]:
@@ -965,9 +964,8 @@ def _contrast(a, b) -> float:
 
 
 def hero_contrast(detail_src: str, theme_src: str) -> Tuple[float, float]:
-    """(title ink over the scrim's bottom half, button glyph over its disc), on a WHITE photo.
-    The title block is bottom-aligned in a 300pt header, so its top sits at the middle stop or
-    lower at ordinary text sizes; the middle stop must clear large text (3:1) by itself."""
+    """(title ink over the scrim's bottom stop, button glyph over its disc), over WHITE.
+    The title block is the header's last child, under the logo, so it sits in the lower third."""
     detail = type_body(_code(detail_src), "TrillionClubDetailView")
     hero = _closure_after(detail, "private func hero(_ detail: TrillionClubDetail) -> some View")
     stops = [float(x) for x in re.findall(r"\.black\.opacity\(([\d.]+)\)", hero)]
@@ -981,7 +979,7 @@ def hero_contrast(detail_src: str, theme_src: str) -> Tuple[float, float]:
     return over(stops[2]), over(disc)
 
 
-def test_hero_text_is_legible_over_a_white_photo():
+def test_hero_text_is_legible_over_white():
     title, button = hero_contrast(_src(DETAIL), _src(THEME))
     assert title >= 7 and button >= 4.5, (title, button)
 
@@ -1011,7 +1009,7 @@ def heading_violations(info_src: str, detail_src: str) -> List[str]:
     if ".accessibilityAddTraits(.isHeader)" not in _chain_after(
             _closure_after(detail, "private func sectionTitle("), "Text(title)"):
         out.append("the detail's section titles are not headings")
-    for decl in ("private func holdingsSection(", "private func stakesSection("):
+    for decl in ("private func holdingsSection(", "private func stakesSection(", "private func sourcesSection("):
         if "sectionTitle(" not in _closure_after(detail, decl):
             out.append(f"{decl} draws its own title")
     return out
@@ -1119,9 +1117,10 @@ def rendering_rule_violations(detail_src: str, card_src: str, models_src: str) -
             or "isLocked: detail.showsHistoryLock" not in filer or re.search(r"detail\.isLocked\b", filer):
         out.append("the value card's lock shows with nothing behind it")
     # Change state reaches the screen only through the model, which empties `changes` after a
-    # gap or a first filing: the rows' chips and `whatChanged` (every changed row, both plans).
-    if "if let summary = detail.whatChanged {" not in filer or "ClubWhatChangedCard(summary: summary)" not in filer:
-        out.append("the What changed card is not the model's")
+    # gap or a first filing: the rows' tags, and the line naming the holdings that left. (The
+    # "What changed" card repeated the rows and was removed on 2026-12-18.)
+    if "if let gone = detail.noLongerReportedText {" not in _closure_after(detail, "private func holdingsSection("):
+        out.append("a holding that left the filing is named nowhere")
     if re.search(r"\bdetail\.changes\b", detail):
         out.append("the detail reads change rows itself instead of through the model's rules")
     holdings = _closure_after(detail, "private func holdingsSection(")
@@ -1161,7 +1160,7 @@ def test_rendering_rule_guard_fires():
                      ("if detail.showsHistoryLock || !detail.valuePoints.isEmpty {",
                       "if detail.isLocked || !detail.valuePoints.isEmpty {"),
                      ("if let asOf = detail.company.holdingsAsOfLine {", "if let asOf = Optional<String>.none {"),
-                     ("if let summary = detail.whatChanged {", "if let summary = Optional<ClubWhatChanged>.none {"),
+                     ("if let gone = detail.noLongerReportedText {", "if let gone = Optional<String>.none {"),
                      ("        holdingsSection(detail)\n",
                       "        holdingsSection(detail)\n        Text(detail.company.changeLine ?? \"\")\n"),
                      ("        holdingsSection(detail)\n",
@@ -1185,7 +1184,7 @@ def stake_row_violations(row_src: str) -> List[str]:
     row = type_body(_code(row_src), "ClubStakeRow")
     content = _closure_after(row, "private var content: some View")
     out = []
-    for text in ("Text(stake.rowName)", "Text(stake.rowKindLine)", "Text(stake.sourceLine)"):
+    for text in ("Text(stake.rowName)", "Text(stake.rowKindLine)", "Text(stake.dateLine)"):
         if text not in content:
             out.append(f"the stake row lost {text}")
     stale = re.search(r"if let (\w+) = stake\.staleText \{", content)
@@ -1212,7 +1211,7 @@ def test_stake_row_guard_fires():
     for old, new in [
         ("Text(stake.rowName)", "Text(stake.investeeName)"),
         ("Text(stake.rowKindLine)", "Text(stake.figureText ?? \"\")"),
-        ("Text(stake.sourceLine)", "EmptyView()"),
+        ("Text(stake.dateLine)", "EmptyView()"),
         ("if let stale = stake.staleText {", "if let stale = Optional<String>.none {"),
         ("if let basis = stake.figureBasis {", "if let basis = Optional<String>.none {"),
     ]:
@@ -1253,7 +1252,7 @@ def open_and_logo_violations(detail_src: str, row_src: str, stake_src: str, tile
     body = _closure_after(stake, "var body: some View")
     if "if let symbol = stake.symbol {" not in body or "onOpenTicker(symbol)" not in body:
         out.append("a listed stake does not open its stock page")
-    if "} else if let url = stake.sourceURL {" not in body or body.count("onOpenSource(url)") != 2:
+    if "} else if let url = stake.sourceURL {" not in body or body.count("onOpenSource(url)") != 1:
         out.append("a stake's source document cannot be opened")
     if "CompanyLogoView(ticker: symbol, size: size, fallbackText: monogram)" not in _code(tile_src):
         out.append("the logo's placeholder is not the monogram")
@@ -1311,7 +1310,8 @@ def fold_violations(detail_src: str) -> List[str]:
     if not re.search(r"if isOpen \{\s*openLists\.remove\(list\)\s*foldedList = list\s*\}", fold):
         out.append("an open list cannot be folded back")
     for name, anchor, title in (("holdings", "private func holdingsSection(", ".id(list)"),
-                                ("stakes and notes", "private func stakesSection(", ".id(title)")):
+                                ("sources", "private func sourcesSection(", ".id(list)"),
+                                ("stakes", "private func stakesSection(", ".id(title)")):
         body = _closure_after(detail, anchor)
         if not re.search(r"if folds \{\s*foldRow\(", body):
             out.append(f"the {name} list loses its fold row once open")
@@ -1332,9 +1332,127 @@ def test_fold_guard_fires():
     for old, new in [
         ("openLists.remove(list)", "openLists.insert(list)"),
         ("foldRow(\"See all \\(all.count) holdings\"", "Text(\"See all \\(all.count) holdings\""),
-        ("foldRow(stakes.count == 1", "Text(stakes.count == 1"),
+        ("foldRow(\"See all \\(stakes.count) stakes\"", "Text(\"See all \\(stakes.count) stakes\""),
         (".id(title)", ""),
-        (".id(list)", ""),
+        ("foldRow(\"See all \\(sources.count) sources\"", "Text(\"See all \\(sources.count) sources\""),
         ("proxy.scrollTo(list, anchor: UnitPoint(x: 0, y: 0.16))", "()"),
     ]:
         assert fold_violations(_replace_once(src, old, new)), old
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════
+# 10. Sources (owner, 2026-12-18: rows show just the date; documents are a plain list)
+# ══════════════════════════════════════════════════════════════════════════════════════
+
+
+def source_violations(detail_src: str, stake_src: str, source_src: str) -> List[str]:
+    out = []
+    detail = type_body(_code(detail_src), "TrillionClubDetailView")
+    stake = type_body(_code(stake_src), "ClubStakeRow")
+    row = type_body(_code(source_src), "ClubSourceRow")
+    # On EVERY card, not only a 13F one: the rows no longer name their document.
+    if "sourcesSection(detail.sources)" not in _closure_after(detail, "private func sections("):
+        out.append("a screen no longer lists the documents its figures come from")
+    if "holdingNotes" in detail:
+        out.append("the filing notes are drawn as rows again")
+    if "Button { onOpen(source.url) }" not in row:
+        out.append("a source cannot be opened")
+    if "ClubLogoTile" in row or "CompanyLogoView" in row:
+        out.append("a source row draws a logo")
+    if "Image(" in stake or ".padding(.trailing" in stake:
+        out.append("something beside the amount can push it out of line")
+    return out
+
+
+def test_sources_are_listed_and_amounts_line_up():
+    assert source_violations(_src(DETAIL), _src(STAKE_ROW), _src(SOURCE_ROW)) == []
+
+
+def test_source_guard_fires():
+    d, s, r = _src(DETAIL), _src(STAKE_ROW), _src(SOURCE_ROW)
+    assert source_violations(_replace_once(d, "sourcesSection(detail.sources)", "EmptyView()"), s, r)
+    assert source_violations(d, _replace_once(s, ".padding(AppSpacing.md)", ".padding(.trailing, 0)"), r)
+    assert source_violations(d, s, _replace_once(r, "Button { onOpen(source.url) }", "Button { }"))
+    assert source_violations(d, s, _replace_once(r, "Text(source.date)", "ClubLogoTile(symbol: nil, monogram: source.date)"))
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════
+# 11. The Home tile: big logo on the brand colour (owner, 2026-12-18: "use the 3")
+# ══════════════════════════════════════════════════════════════════════════════════════
+
+
+def brand_band_violations(card_src: str, brand_src: str) -> List[str]:
+    card = type_body(_code(card_src), "TrillionClubCard")
+    out = []
+    band = _closure_after(card, "private var logoBand: some View")
+    if "ClubBrand.color(for: company.slug)" not in band:
+        out.append("the band lost the company's brand colour")
+    # In an overlay (never the tile's layout) and clipped (it hangs past the band on purpose).
+    if ".overlay(alignment: .topTrailing) {" not in band or ".clipped()" not in band:
+        out.append("the oversized logo can resize the tile or cover the name")
+    if "brand" in _closure_after(card, "private var textBand: some View").lower():
+        out.append("text sits on the brand colour")
+    seed = json.loads((BACKEND / "data/trillion_club_seed.json").read_text())
+    known = set(re.findall(r'^\s*"([a-z-]+)": Color\(', brand_src, re.M))
+    missing = {c["slug"] for c in seed["companies"] if c["published"]} - known
+    if missing:
+        out.append(f"no brand colour for {sorted(missing)}")
+    return out
+
+
+def test_the_tile_is_a_big_logo_on_its_brand_colour():
+    assert brand_band_violations(_src(CARD), _src(BRAND)) == []
+
+
+def test_brand_band_guard_fires():
+    card, brand = _src(CARD), _src(BRAND)
+    for old, new in [
+        ("ClubBrand.color(for: company.slug)", "ClubBrand.neutral"),
+        ("            .clipped()\n", ""),
+        (".overlay(alignment: .topTrailing) {", ".background {"),
+    ]:
+        assert brand_band_violations(_replace_once(card, old, new), brand), old
+    assert brand_band_violations(card, _replace_once(brand, '"samsung": Color(', '"samsungg": Color('))
+
+
+# ── 11b. The company page's header is the same picture (owner, 2026-12-18: "i pick A") ──
+
+
+def brand_header_violations(detail_src: str) -> List[str]:
+    detail = type_body(_code(detail_src), "TrillionClubDetailView")
+    hero = _closure_after(detail, "private func hero(_ detail: TrillionClubDetail) -> some View")
+    title = _closure_after(detail, "private func heroTitle(")
+    out = []
+    if "heroWash(ClubBrand.color(for: company.slug))" not in hero:
+        out.append("the header is not the company's brand colour")
+    if "AsyncImage" in detail or "imageURL" in detail:
+        out.append("the header draws an Emerging Frontiers photo again")
+    if "ClubLogoTile(" in title or "CompanyLogoView(" in title:
+        out.append("the logo is on the header twice")
+    # Stacked in layout, below the floating buttons: white text can never cross a white logo.
+    stack = _closure_after(hero, "return VStack(alignment: .leading, spacing: AppSpacing.xs)")
+    if not re.match(r"\{?\s*heroLogo\(company\)\s*\.padding\(\.top, topInset \+ Self\.floatingButtonsHeight\)", stack) \
+            or stack.count("heroTitle(detail") != 2:
+        out.append("the logo can cover the text or the buttons")
+    if "{ $0.safeAreaInsets.top } action: { topInset = $0 }" not in detail:
+        out.append("the header no longer knows the status bar's height")
+    if ".clipped()" not in hero:
+        out.append("the logo hangs past the screen")
+    return out
+
+
+def test_the_header_is_the_tiles_picture():
+    assert brand_header_violations(_src(DETAIL)) == []
+
+
+def test_brand_header_guard_fires():
+    src = _src(DETAIL)
+    for old, new in [
+        ("heroWash(ClubBrand.color(for: company.slug))", "AsyncImage(url: company.imageURL)"),
+        ("        return VStack(alignment: .leading, spacing: 2) {\n            HStack(spacing: AppSpacing.sm) {\n                Text(company.name)",
+         "        return VStack(alignment: .leading, spacing: 2) {\n            HStack(spacing: AppSpacing.sm) {\n"
+         "                ClubLogoTile(symbol: company.logoSymbol, monogram: company.monogram)\n                Text(company.name)"),
+        ("                .padding(.top, topInset + Self.floatingButtonsHeight)\n", ""),
+        ("{ $0.safeAreaInsets.top }", "{ _ in 0 }"),
+    ]:
+        assert brand_header_violations(_replace_once(src, old, new)), old

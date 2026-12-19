@@ -71,9 +71,8 @@ DETAIL_VM = IOS / "ViewModels" / "TrillionClubDetailViewModel.swift"
 LOGO_ATOM = IOS / "Views" / "Atoms" / "CompanyLogoView.swift"
 LOGO_TILE = IOS / "Views" / "Molecules" / "ClubLogoTile.swift"
 STAKE_ROW = IOS / "Views" / "Molecules" / "ClubStakeRow.swift"
-CHANGED = IOS / "Views" / "Molecules" / "ClubWhatChangedCard.swift"
 VALUE_CARD = IOS / "Views" / "Molecules" / "ClubValueHistoryCard.swift"
-VIEW_FILES = [SECTION, CARD, CHIP, ROW, LOGO_TILE, STAKE_ROW, CHANGED, VALUE_CARD, INFO, DETAIL]
+VIEW_FILES = [SECTION, CARD, CHIP, ROW, LOGO_TILE, STAKE_ROW, VALUE_CARD, INFO, DETAIL]
 CLUB_SWIFT_FILES = [MODELS, DETAIL_VM, *VIEW_FILES]
 
 TODAY = date(2026, 9, 24)
@@ -1923,10 +1922,8 @@ def test_icon_guard_fires():
     # The Home tile has no glyph of its own since 2026-09-24; the info sheet's intro icon
     # sits in no Button, so un-hiding it must be reported.
     assert unlabelled_icons(_drop_hide_after(_src(INFO), 'Image(systemName: "building.columns.fill")'))
-    # A stake row's source button is a bare glyph: without its label it must be reported.
-    stake = _src(STAKE_ROW)
-    label = '.accessibilityLabel("Source: \\(stake.sourceTitle)")'
-    assert label in stake and unlabelled_icons(stake.replace(label, "", 1))
+    # A fold row's chevron sits inside a Button that has text but no label of its own.
+    assert unlabelled_icons(_drop_hide_after(src, 'Image(systemName: isOpen ? "chevron.up"'))
 
 
 def test_the_floating_buttons_are_labelled():

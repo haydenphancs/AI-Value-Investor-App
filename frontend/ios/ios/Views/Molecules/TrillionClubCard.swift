@@ -2,9 +2,10 @@
 //  TrillionClubCard.swift
 //  ios
 //
-//  Molecule: one company tile in Home › "Trillion-Dollar Club Bets", shaped like an Emerging
-//  Frontiers tile (`TrendingThemeTile`): a fixed logo band on top, then the company's name and
-//  ONE grey line — "8 holdings · 2 stakes". Everything else (holdings, stakes, sources, dates)
+//  Molecule: one company tile in Home › "Trillion-Dollar Club Bets", the size of an Emerging
+//  Frontiers tile (`TrendingThemeTile`) but never a photo like one: a fixed band in the
+//  company's brand colour with its logo large across it, then the company's name and ONE grey
+//  line — "8 holdings · 2 stakes". Everything else (holdings, stakes, sources, dates)
 //  is one tap away on the detail screen. The 2026-09-24 redesign replaced a 292pt card that
 //  carried all of it and read as a wall of text.
 //
@@ -19,8 +20,8 @@
 //  Saudi Aramco. No symbol → the monogram tile.
 //
 //  THE WHOLE TILE IS THE TAP TARGET: the label fills the tile (`maxHeight: .infinity` +
-//  `contentShape`), so no strip of it ignores a tap. Neutral ink only — nothing on a tile is
-//  good or bad news (pinned by test_ios_trillion_club_guards.py).
+//  `contentShape`), so no strip of it ignores a tap. Neutral INK only — nothing on a tile is
+//  good or bad news, and the brand colour sits behind the logo, never behind or in text (pinned by test_ios_trillion_club_guards.py).
 //
 
 import SwiftUI
@@ -33,8 +34,8 @@ struct TrillionClubCard: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     /// The logo band's fixed height — half of what keeps every tile the same size.
-    static let bandHeight: CGFloat = 96
-    private static let logoSize: CGFloat = 56
+    static let bandHeight: CGFloat = 104
+    private static let logoSize: CGFloat = 104
     /// Frontiers' tile radius, so the two sections read as one family.
     private static let cornerRadius: CGFloat = 15
 
@@ -59,12 +60,25 @@ struct TrillionClubCard: View {
 
     // MARK: - Logo band
 
+    /// The company's own logo, large and tilted, running off the corner of a band in its brand
+    /// colour (owner, 2026-12-18: "use the 3"). Drawn in an overlay, so it never sizes the tile.
     private var logoBand: some View {
-        Color.clear
+        let brand = ClubBrand.color(for: company.slug)
+        return Color.clear
             .frame(maxWidth: .infinity)
             .frame(height: Self.bandHeight)
-            .background(AppColors.cardBackgroundLight)
-            .overlay { logo }
+            .background(
+                LinearGradient(colors: [brand.opacity(0.62), brand.opacity(0.22)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            )
+            .overlay(alignment: .topTrailing) {
+                logo
+                    .rotationEffect(.degrees(-8))
+                    .offset(x: 14, y: 18)
+            }
+            .clipped()
+            // In light mode the logo's white tile would run straight into the white text band.
+            .overlay(alignment: .bottom) { AppColors.divider.frame(height: 1) }
     }
 
     @ViewBuilder
@@ -74,14 +88,11 @@ struct TrillionClubCard: View {
                 .accessibilityHidden(true)
         } else {
             Text(company.monogram)
-                .font(AppTypography.heading)
+                .font(.system(size: Self.logoSize * 0.4, weight: .bold))
                 .foregroundColor(AppColors.textSecondary)
                 .frame(width: Self.logoSize, height: Self.logoSize)
-                // `cardBackground`, not `cardBackgroundNested`: the nested fill IS the band's
-                // colour in dark (#252B3B on #252B3B, and `cardEdge` is clear there), which
-                // left a floating letter with no tile.
                 .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    RoundedRectangle(cornerRadius: Self.logoSize * 0.25, style: .continuous)
                         .cardFill(AppColors.cardBackground)
                 )
                 .accessibilityHidden(true)

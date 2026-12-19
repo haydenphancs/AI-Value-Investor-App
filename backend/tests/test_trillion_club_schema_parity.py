@@ -967,6 +967,13 @@ check("more.below_card", company(#"""
 // The detail's one filing line: the quarter-end date, only for a filer with a filing on file.
 check("asof.filer", company(#"{"slug": "n", "name": "N", "card_kind": "thirteen_f", "period": "2026-Q2", "period_end": "2026-06-30"}"#)?.holdingsAsOfLine,
       "Holdings as of Jun 30, 2026")
+func asOfLine(_ end: String, _ filed: String) -> String? {
+    company("{\"slug\": \"n\", \"name\": \"N\", \"card_kind\": \"thirteen_f\", \"period\": \"2026-Q3\", \"period_end\": \"\(end)\", \"filed_on\": \"\(filed)\"}")?.holdingsAsOfLine
+}
+check("asof.filed", asOfLine("2026-09-30", "2026-11-16"), "Holdings as of Sep 30, 2026 · Filed Nov 16")
+check("asof.filed_next_year", asOfLine("2026-12-31", "2027-02-16"), "Holdings as of Dec 31, 2026 · Filed Feb 16, 2027")
+check("asof.bad_filed_day", asOfLine("2026-09-30", "2026-11-31"), "Holdings as of Sep 30, 2026")
+check("asof.filed_without_quarter_end", asOfLine("2026-09-31", "2026-11-16"), nil)
 check("asof.first_run", company(#"{"slug": "n", "name": "N", "card_kind": "thirteen_f"}"#)?.holdingsAsOfLine, nil)
 check("asof.no_13f", company(#"{"slug": "m", "name": "Microsoft", "card_kind": "no_thirteen_f", "period_end": "2026-06-30"}"#)?.holdingsAsOfLine, nil)
 check("asof.non_us", company(#"{"slug": "s", "name": "Samsung", "card_kind": "non_us", "period_end": "2026-06-30"}"#)?.holdingsAsOfLine, nil)
@@ -1033,8 +1040,7 @@ let freeDetail = detail(#"""
              {"name": "Nokia", "symbol": "NOK", "change": "corporate_action"},
              {"name": "Snowflake", "change": "no_longer_reported"}]}
 """#)
-check("changed.free_chips", freeDetail?.whatChanged.map { $0.chips.map(\.text).joined(separator: " | ") },
-      nil)   // no counts and no total on this payload → no sentence → no card
+check("gone.free", freeDetail?.noLongerReportedText, "No longer reported: Snowflake")
 // Same 13F row under two spellings of its name: the symbol joins them, and both read the same.
 let joined = detail(#"""
 {"company": {"slug": "n", "name": "N", "card_kind": "thirteen_f", "period": "2026-Q2", "comparison": "quarter"},
@@ -1051,7 +1057,6 @@ for comparison in ["gap", "first_filing"] {
      "changes": [{"name": "Arm Holdings", "change": "no_longer_reported"}]}
     """#)
     check("gone.\(comparison)", uncompared?.noLongerReportedText, nil)
-    check("chips.\(comparison)", String(uncompared?.whatChanged?.chips.count ?? 0), "0")
     checkTrue("chips.\(comparison).no_tag", uncompared?.holdings.first?.shareChangeTag == nil
               && uncompared?.holdings.first?.newlyListedText == nil)
     checkTrue("short.\(comparison).no_pill", uncompared?.holdings.first?.change == nil)
@@ -1180,7 +1185,7 @@ func tagOf(_ json: String) -> String? {
 check("tag.more", tagOf(#"{"name": "A", "change": "increased"}"#), "More shares/up")
 check("tag.fewer", tagOf(#"{"name": "A", "change": "decreased"}"#), "Fewer shares/down")
 check("tag.new", tagOf(#"{"name": "A", "change": "newly_reported"}"#), "Newly reported/new")
-check("tag.same", tagOf(#"{"name": "A", "change": "unchanged"}"#), "No change/unchanged")
+check("tag.same", tagOf(#"{"name": "A", "change": "unchanged"}"#), "Same shares/unchanged")
 check("tag.corp", tagOf(#"{"name": "A", "change": "corporate_action"}"#), "Corporate action/other")
 check("tag.unknown", tagOf(#"{"name": "A", "change": "rumoured"}"#), nil)
 
@@ -1189,12 +1194,7 @@ func filer(_ extra: String, _ rest: String = "") -> TrillionClubDetail? {
 }
 let pro = filer(#", "comparison": "quarter", "position_count": 8, "total_value": 48330000000, "change_counts": {"decreased": 3, "increased": 1}"#,
                 #", "history": [{"period": "2026-Q2", "period_end": "2026-06-30", "total_value": 63440000000}, {"period": "2025-Q4", "total_value": 10000000000}, {"period": "2026-Q1"}], "changes": [{"name": "Synopsys", "symbol": "SNPS", "shares": 45, "prev_shares": 100, "change": "decreased"}, {"name": "Arm", "change": "no_longer_reported"}]"#)
-check("what.filed", pro?.whatChanged?.filedText, "Filed Nov 16")
-check("what.headline", pro?.whatChanged?.headline, "NVIDIA cut its shares in 3 companies and added to 1.")
-check("what.body", pro?.whatChanged?.body, "Its U.S.-listed stocks were valued at $48.3B on Sep 30, down from $63.4B on Jun 30.")
-check("what.gone", pro?.whatChanged?.goneText, "No longer reported: Arm")
-check("what.chips", String(pro?.whatChanged?.chips.count ?? -1), "1")
-check("what.footnote", pro?.whatChanged?.footnote, "Change in number of shares since Jun 30.")
+check("pro.gone", pro?.noLongerReportedText, "No longer reported: Arm")
 check("value.points", pro?.valuePoints.map { "\($0.label) \($0.valueText) \($0.isLatest)" }.joined(separator: " | "),
       "Dec ’25 $10B false | Jun ’26 $63.4B false | Sep ’26 $48.3B true")
 checkTrue("value.fractions", pro?.valuePoints.allSatisfy { (0...1).contains($0.fraction) } == true)
@@ -1204,12 +1204,6 @@ check("value.zeroes", String(filer(#", "total_value": 0"#, #", "history": [{"per
 let longHistory = (1...4).flatMap { q in [2023, 2024, 2025].map { "{\"period\": \"\($0)-Q\(q)\", \"total_value\": \($0)}" } }
 let many = filer(#", "total_value": 2026"#, ", \"history\": [" + longHistory.joined(separator: ",") + "]")
 check("value.capped_and_sorted", many?.valuePoints.map(\.label).joined(separator: ","), "Mar ’25,Jun ’25,Sep ’25,Dec ’25,Sep ’26")
-check("what.no_changes", filer(#", "comparison": "quarter", "change_counts": {"unchanged": 8}"#)?.whatChanged?.headline, "No share-count changes since Jun 30.")
-check("what.gap", filer(#", "comparison": "gap""#)?.whatChanged?.headline, "No filing for the quarter before Q3 2026 to compare with.")
-check("what.first", filer(#", "comparison": "first_filing", "total_value": 2000000000"#)?.whatChanged?.headline, "First 13F on file — no earlier quarter to compare")
-check("what.nothing_known", filer("")?.whatChanged?.headline, nil)
-check("what.free_has_no_before", filer(#", "comparison": "quarter", "total_value": 48330000000, "change_counts": {"increased": 1}"#)?.whatChanged?.body,
-      "Its U.S.-listed stocks were valued at $48.3B on Sep 30.")
 check("title.locked", filer("", #", "holdings": [{"name": "A"}, {"name": "B"}, {"name": "C"}], "locked_holdings_count": 5"#)?.holdingsTitle, "All 8 holdings")
 check("title.one", filer("", #", "holdings": [{"name": "A"}]"#)?.holdingsTitle, "Holdings")
 checkTrue("placeholder.any_index", (0..<12).allSatisfy { ClubPosition.lockedPlaceholder($0).symbol == nil && !ClubPosition.lockedPlaceholder($0).name.isEmpty })
@@ -1228,13 +1222,33 @@ check("groups.largest", msft?.largestDisclosedStake?.investeeName, "OpenAI")
 check("groups.titles", msft?.stakeGroups.map(\.title).joined(separator: " | "), "Other stakes it owns | Promised or optional | Size not disclosed")
 check("groups.members", msft?.stakeGroups.map { $0.stakes.map(\.investeeName).joined(separator: ",") }.joined(separator: " | "), "Wayve | Anthropic,Nebius | Mistral")
 check("groups.hero", msft?.heroCountsLine, "5 disclosed stakes")
-checkTrue("groups.no_13f_parts", msft?.whatChanged == nil && msft?.valuePoints.isEmpty == true)
+checkTrue("groups.no_13f_parts", msft?.holdingsTitle != nil && msft?.showsThirteenF == false && msft?.valuePoints.isEmpty == true)
 check("groups.kind_on_commitment", msft?.stakes[2].rowKindLine, "Commitment, not a holding")
 check("groups.bad_logo_symbol", msft?.stakes.last?.logoSymbol, nil)
-check("source.date_once", stakeRowOf(#"{"investee_name": "X", "kind": "private", "as_of": "2026-07-26", "source_title": "NVIDIA 10-Q (quarter ended Jul 26, 2026)"}"#)?.sourceLine,
-      "NVIDIA 10-Q (quarter ended Jul 26, 2026)")
-check("source.date_added", stakeRowOf(#"{"investee_name": "X", "kind": "private", "as_of": "2026-07-26", "source_title": "NVIDIA 10-Q"}"#)?.sourceLine,
-      "NVIDIA 10-Q, Jul 26, 2026")
+check("source.date_line", stakeRowOf(#"{"investee_name": "X", "kind": "private", "as_of": "2026-07-26", "source_title": "NVIDIA 10-Q (quarter ended Jul 26, 2026)"}"#)?.dateLine,
+      "As of Jul 26, 2026")
+func src(_ title: String, _ url: String, _ who: String = "X", _ kind: String = "private") -> String {
+    "{\"investee_name\": \"\(who)\", \"kind\": \"\(kind)\", \"as_of\": \"2026-06-30\", \"source_title\": \"\(title)\", \"source_url\": \"\(url)\"}"
+}
+func sourcesOf(_ rows: String...) -> String? {
+    detail("{\"company\": {\"slug\": \"m\", \"name\": \"M\", \"card_kind\": \"thirteen_f\"}, \"stakes\": [\(rows.joined(separator: ","))]}")?
+        .sources.map { "\($0.name) @ \($0.date)" }.joined(separator: " | ")
+}
+for (title, want) in [
+    ("Intel 8-K (Dec 29, 2025)", "Intel 8-K @ Dec 29, 2025"),
+    ("Lumentum 10-K (fiscal year ended Jun 27, 2026)", "Lumentum 10-K @ Jun 27, 2026"),
+    ("Meta 10-K (FY2025)", "Meta 10-K (FY2025) @ Jun 30, 2026"),
+    ("LSEG Annual Report 2025 (substantial shareholders)", "LSEG Annual Report 2025 (substantial shareholders) @ Jun 30, 2026"),
+    ("Sony and TSMC joint release, TSMC 6-K (Aug 11, 2026)", "Sony and TSMC joint release, TSMC 6-K @ Aug 11, 2026"),
+    ("(Aug 11, 2026)", "(Aug 11, 2026) @ Aug 11, 2026"),
+    ("Broken (Aug 11, 2026", "Broken (Aug 11, 2026 @ Jun 30, 2026"),
+] { check("sources.split \(title)", sourcesOf(src(title, "https://a.com/1")), want) }
+check("sources.one_per_document", sourcesOf(src("NVIDIA 10-Q", "https://a.com/1", "A"), src("NVIDIA 10-Q", "https://a.com/1", "B")), "NVIDIA 10-Q @ Jun 30, 2026")
+check("sources.twins_named", sourcesOf(src("NICO report", "https://a.com/1", "Mitsui"), src("NICO report", "https://a.com/2", "Itochu")),
+      "NICO report: Mitsui @ Jun 30, 2026 | NICO report: Itochu @ Jun 30, 2026")
+check("sources.notes_last", sourcesOf(src("Note doc", "https://a.com/1", "A", "on_13f_note"), src("Stake doc", "https://a.com/2", "B")),
+      "Stake doc @ Jun 30, 2026 | Note doc @ Jun 30, 2026")
+check("sources.bad_url_left_out", sourcesOf(src("Doc", "javascript:alert(1)")), "")
 for (raw, kind, name, line) in [
     ("Marvell Technology (convertible preferred)", "us_listed_off_13f", "Marvell Technology", "Convertible preferred, not regular shares"),
     ("Corning (pre-funded warrant)", "us_listed_off_13f", "Corning", "Pre-funded warrant, not regular shares"),

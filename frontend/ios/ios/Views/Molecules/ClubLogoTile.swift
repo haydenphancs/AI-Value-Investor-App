@@ -21,7 +21,7 @@ struct ClubLogoTile: View {
                 .accessibilityHidden(true)
         } else {
             Text(monogram)
-                .font(AppTypography.bodyEmphasis)
+                .font(size > 60 ? .system(size: size * 0.4, weight: .bold) : AppTypography.bodyEmphasis)
                 .foregroundColor(AppColors.textSecondary)
                 .frame(width: size, height: size)
                 .background(

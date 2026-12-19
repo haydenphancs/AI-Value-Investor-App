@@ -62,7 +62,7 @@ struct TrillionClubSection: View {
                 .contentMargins(.horizontal, AppSpacing.lg, for: .scrollContent)
                 // No section footer (owner 2026-12-08): Home already ends with the
                 // "Educational analysis · not financial advice" disclaimer, and the detail
-                // screen keeps `TrillionClubCopy.detailFooter`.
+                // screen ends with the same line.
             }
         }
     }

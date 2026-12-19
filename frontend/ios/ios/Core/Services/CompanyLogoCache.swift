@@ -48,13 +48,13 @@ nonisolated enum CompanyLogoFetchResult: Sendable {
 final class CompanyLogoCache {
     static let shared = CompanyLogoCache()
 
-    /// Longest side kept, in pixels: the largest tile (TrillionClubCard, 56 pt) at @3x, with
-    /// headroom. The CDN serves 100 or 250 px PNGs; `ImageDownsampler` never upscales.
-    nonisolated static let maxPixelSize: CGFloat = 192
+    /// Longest side kept, in pixels: the largest tile (TrillionClubCard, 104 pt with a
+    /// 71 pt logo inside) at @3x, capped near the CDN's own size. The CDN serves 100 or 250 px PNGs; `ImageDownsampler` never upscales.
+    nonisolated static let maxPixelSize: CGFloat = 250
     /// How long a symbol the CDN has no logo for is not asked for again.
     static let noLogoTTL: TimeInterval = 10 * 60
-    /// Decoded-logo byte budget. A 192 px RGBA logo is ~147 KB, a 100 px one ~40 KB.
-    static let maxBytes = 16 * 1024 * 1024
+    /// Decoded-logo byte budget. A 250 px RGBA logo is ~244 KB, a 100 px one ~40 KB.
+    static let maxBytes = 24 * 1024 * 1024
 
     private var images: [String: UIImage] = [:]
     /// Insertion order, oldest first: what `store` evicts.

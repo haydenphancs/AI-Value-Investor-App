@@ -4,8 +4,8 @@
 //
 //  Screen: one Trillion-Dollar Club company's stakes, opened from its Home tile
 //  (GET /home/trillion-club/{slug}). Redesigned 2026-12-18 to sit beside Emerging Frontiers
-//  (owner: "combine A and B"): a photo header, then for a 13F filer WITH A FILING ON FILE
-//  "What changed", "Value of its stock holdings", the holdings list, and "Private and other
+//  (owner: "combine A and B"): a header in the company's brand colour with its big logo, then for a 13F filer WITH A FILING ON FILE
+//  "Value of its stock holdings", the holdings list, and "Private and other
 //  stakes" on one scroll — no segments. Every other company (including a 13F filer whose first
 //  filing has not been processed) gets its stakes grouped by what is known about them.
 //
@@ -38,6 +38,7 @@ private struct TrillionClubProfileTarget: Identifiable {
 struct TrillionClubDetailView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @StateObject private var viewModel: TrillionClubDetailViewModel
 
     /// Lists the reader opened past their first few rows, by title.
@@ -53,11 +54,18 @@ struct TrillionClubDetailView: View {
     @State private var showPaywall = false
     @State private var showInfo = false
     @State private var isPastHero = false
+    /// The status bar's height: the header draws under it, so the header must know it.
+    @State private var topInset: CGFloat = 59
 
     /// A long filing (Alphabet lists dozens) opens on its largest positions.
     private static let holdingsLimit = 10
     private static let lockedRowsLimit = 5
-    private static let heroHeight: CGFloat = 300
+    private static let sourcesLimit = 4
+    private static let heroLogoSize: CGFloat = 116
+    /// The floating buttons' row (8 + 44) and a gap, below the status bar.
+    private static let floatingButtonsHeight: CGFloat = 58
+    /// Scrolled this far, the header is leaving the top of the screen.
+    private static let heroScrollLimit: CGFloat = 180
 
     init(slug: String) {
         _viewModel = StateObject(wrappedValue: TrillionClubDetailViewModel(slug: slug))
@@ -71,6 +79,7 @@ struct TrillionClubDetailView: View {
     var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topInset = $0 }
             .background(AppColors.background.ignoresSafeArea())
             .overlay(alignment: .top) { statusBarBand }
             .overlay(alignment: .top) { floatingButtons }
@@ -126,8 +135,8 @@ struct TrillionClubDetailView: View {
                             .padding(.horizontal, AppSpacing.lg)
                     }
                 }
-                .ignoresSafeArea(edges: .top)   // the photo bleeds under the status bar
-                .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > Self.heroHeight - 120 } action: { _, past in
+                .ignoresSafeArea(edges: .top)   // the brand colour bleeds under the status bar
+                .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > Self.heroScrollLimit } action: { _, past in
                     isPastHero = past
                 }
                 .onChange(of: foldedList) { _, list in
@@ -156,6 +165,8 @@ struct TrillionClubDetailView: View {
                 stakesOnly(detail)
             }
 
+            sourcesSection(detail.sources)
+
             if detail.company.kind == .whaleLink, let whaleId = detail.company.whaleId {
                 profileButton(whaleId: whaleId, name: detail.company.name)
             }
@@ -167,10 +178,15 @@ struct TrillionClubDetailView: View {
 
     // MARK: - Hero
 
+    /// The Home tile, opened: the company's brand colour with its logo large and tilted off the
+    /// right edge (owner, 2026-12-18: "i pick A"). That logo is the only one, so none sits by the
+    /// name. Logo and text are stacked in layout, never overlaid: at any text size or name
+    /// length the header grows instead of running white text over a white logo.
     private func hero(_ detail: TrillionClubDetail) -> some View {
         let company = detail.company
-        return VStack(alignment: .leading, spacing: 0) {
-            Spacer(minLength: 120)
+        return VStack(alignment: .leading, spacing: AppSpacing.xs) {
+            heroLogo(company)
+                .padding(.top, topInset + Self.floatingButtonsHeight)
             if let symbol = company.detailSymbol {
                 Button {
                     openTicker(symbol, name: company.name)
@@ -183,13 +199,13 @@ struct TrillionClubDetailView: View {
                 heroTitle(detail, opens: false)
             }
         }
-        .padding(AppSpacing.lg)
-        .frame(maxWidth: .infinity, minHeight: Self.heroHeight, alignment: .bottomLeading)
+        .padding([.horizontal, .bottom], AppSpacing.lg)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            // The ink's contrast comes from this scrim, not from the photo behind it: over a
-            // white photo the 0.78 stop alone keeps white text above 11:1.
+            // The ink's contrast comes from this scrim, not from the colour behind it: over
+            // white the 0.78 stop alone keeps white text above 11:1.
             ZStack {
-                heroImage(company)
+                heroWash(ClubBrand.color(for: company.slug))
                 LinearGradient(
                     colors: [.black.opacity(0.1), .black.opacity(0.4), .black.opacity(0.78)],
                     startPoint: .top, endPoint: .bottom
@@ -197,65 +213,77 @@ struct TrillionClubDetailView: View {
             }
             .accessibilityHidden(true)
         }
+        .overlay(alignment: .top) { statusBarFade }
         .clipped()
+    }
+
+    /// In light mode the clock is black, and so is most of the header: the page colour fades in
+    /// behind the status bar. Dark mode's white clock needs nothing.
+    @ViewBuilder
+    private var statusBarFade: some View {
+        if colorScheme == .light {
+            LinearGradient(stops: [.init(color: AppColors.background.opacity(0.75), location: 0),
+                                   .init(color: AppColors.background.opacity(0.6), location: 0.6),
+                                   .init(color: AppColors.background.opacity(0), location: 1)],
+                           startPoint: .top, endPoint: .bottom)
+                .frame(height: topInset + AppSpacing.sm)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    /// Opens the stock page like the name does. Decorative to VoiceOver: the name says it.
+    private func heroLogo(_ company: TrillionClubCompany) -> some View {
+        Button {
+            if let symbol = company.detailSymbol { openTicker(symbol, name: company.name) }
+        } label: {
+            ClubLogoTile(symbol: company.logoSymbol, monogram: company.monogram, size: Self.heroLogoSize)
+        }
+        .buttonStyle(.plain)
+        .rotationEffect(.degrees(-8))
+        .offset(x: AppSpacing.lg + 22)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .accessibilityHidden(true)
+    }
+
+    /// The tile's gradient over black, so the header looks the same in light and dark mode.
+    private func heroWash(_ brand: Color) -> some View {
+        Color.black.overlay {
+            LinearGradient(colors: [brand.opacity(0.75), brand.opacity(0.35)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
     }
 
     private func heroTitle(_ detail: TrillionClubDetail, opens: Bool) -> some View {
         let company = detail.company
         let lines = [company.marketValueLine, detail.heroCountsLine].compactMap { $0 }
-        return HStack(spacing: AppSpacing.md) {
-            ClubLogoTile(symbol: company.logoSymbol, monogram: company.monogram, size: 52)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: AppSpacing.sm) {
-                    Text(company.name)
-                        .font(AppTypography.titleLarge)
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: AppSpacing.sm) {
+                Text(company.name)
+                    .font(AppTypography.titleLarge)
+                    .foregroundColor(AppColors.textOnAccent)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                if opens {
+                    Image(systemName: "chevron.right")
+                        .font(AppTypography.iconSmall)
                         .foregroundColor(AppColors.textOnAccent)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
-                    if opens {
-                        Image(systemName: "chevron.right")
-                            .font(AppTypography.iconSmall)
-                            .foregroundColor(AppColors.textOnAccent)
-                            .accessibilityHidden(true)
-                    }
-                }
-                ForEach(lines, id: \.self) { line in
-                    Text(line)
-                        .font(AppTypography.bodySmall)
-                        .foregroundColor(AppColors.textOnAccent.opacity(0.9))
-                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityHidden(true)
                 }
             }
-            .multilineTextAlignment(.leading)
-            Spacer(minLength: 0)
+            ForEach(lines, id: \.self) { line in
+                Text(line)
+                    .font(AppTypography.bodySmall)
+                    .foregroundColor(AppColors.textOnAccent.opacity(0.9))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 
-    /// `Color.clear` takes the hero's size and the photo fills it as an overlay, so a wide
-    /// picture can never widen the screen.
-    private func heroImage(_ company: TrillionClubCompany) -> some View {
-        Color.clear
-            .overlay {
-                AsyncImage(url: company.imageURL) { phase in
-                    if let image = phase.image {
-                        image.resizable().aspectRatio(contentMode: .fill)
-                    } else {
-                        heroFallback   // no photo, loading and failure alike
-                    }
-                }
-            }
-            .clipped()
-    }
-
-    private var heroFallback: some View {
-        LinearGradient(
-            colors: [AppColors.primaryFill.opacity(0.85), AppColors.primaryFill.opacity(0.55)],
-            startPoint: .topLeading, endPoint: .bottomTrailing
-        )
-    }
-
-    /// Once the photo has scrolled away, rows would run under the clock: the status bar takes
+    /// Once the header has scrolled away, rows would run under the clock: the status bar takes
     /// the page colour instead. Zero height — only its background reaches into the safe area.
     @ViewBuilder
     private var statusBarBand: some View {
@@ -313,9 +341,6 @@ struct TrillionClubDetailView: View {
 
     @ViewBuilder
     private func thirteenF(_ detail: TrillionClubDetail) -> some View {
-        if let summary = detail.whatChanged {
-            ClubWhatChangedCard(summary: summary)
-        }
         // A lock only over something: with no earlier quarter withheld a Free caller sees no
         // card, exactly like a Pro caller with one quarter on file — never a pitch for nothing.
         if detail.showsHistoryLock || !detail.valuePoints.isEmpty {
@@ -324,9 +349,7 @@ struct TrillionClubDetailView: View {
             }
         }
         holdingsSection(detail)
-        stakesSection("Private and other stakes", detail.otherStakes, limit: 4, noun: "stakes")
-        // Deal terms and 13G figures about holdings already in the list above, so closed.
-        stakesSection("Filing notes on its holdings", detail.holdingNotes, limit: 0, noun: "notes")
+        stakesSection("Private and other stakes", detail.otherStakes, limit: 4)
     }
 
     private func holdingsSection(_ detail: TrillionClubDetail) -> some View {
@@ -363,6 +386,13 @@ struct TrillionClubDetailView: View {
                         lockedHoldingsRow(locked, count: detail.lockedHoldingsCount)
                     }
                 }
+            }
+            // A holding that left the filing has no row to carry a tag, so it is named here.
+            if let gone = detail.noLongerReportedText {
+                Text(gone)
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -421,20 +451,20 @@ struct TrillionClubDetailView: View {
             emptyText("No disclosed stakes on file yet.")
         }
         if let largest = detail.largestDisclosedStake {
-            stakesSection("Largest amount it disclosed", [largest], limit: 1, noun: "stakes")
+            stakesSection("Largest amount it disclosed", [largest], limit: 1)
         }
         ForEach(detail.stakeGroups) { group in
-            stakesSection(group.title, group.stakes, limit: 6, noun: "stakes")
+            stakesSection(group.title, group.stakes, limit: 6)
         }
     }
 
     // MARK: - Stakes
 
     @ViewBuilder
-    private func stakesSection(_ title: String, _ stakes: [ClubStake], limit: Int, noun: String) -> some View {
+    private func stakesSection(_ title: String, _ stakes: [ClubStake], limit: Int) -> some View {
         if !stakes.isEmpty {
             // Hiding one row behind a button saves nothing, so a list one over its limit opens.
-            let folds = limit == 0 || stakes.count > limit + 1
+            let folds = stakes.count > limit + 1
             let shown = !folds || openLists.contains(title) ? stakes : Array(stakes.prefix(limit))
             VStack(alignment: .leading, spacing: AppSpacing.md) {
                 sectionTitle(title)
@@ -447,8 +477,7 @@ struct TrillionClubDetailView: View {
                         }
                     }
                     if folds {
-                        foldRow(stakes.count == 1 ? "See 1 note" : "See all \(stakes.count) \(noun)",
-                                list: title)
+                        foldRow("See all \(stakes.count) stakes", list: title)
                     }
                 }
             }
@@ -461,6 +490,32 @@ struct TrillionClubDetailView: View {
             onOpenTicker: { openTicker($0, name: stake.investeeName) },
             onOpenSource: { openExternal($0, into: &browserLink, action: "open that source") }
         )
+    }
+
+    // MARK: - Sources
+
+    /// The documents behind the figures above: names and dates only.
+    @ViewBuilder
+    private func sourcesSection(_ sources: [ClubSource]) -> some View {
+        if !sources.isEmpty {
+            let list = "sources"
+            let folds = sources.count > Self.sourcesLimit + 1
+            let shown = !folds || openLists.contains(list) ? sources : Array(sources.prefix(Self.sourcesLimit))
+            VStack(alignment: .leading, spacing: AppSpacing.md) {
+                sectionTitle("Sources")
+                    .id(list)
+                listCard {
+                    ForEach(shown) { source in
+                        ClubSourceRow(source: source) {
+                            openExternal($0, into: &browserLink, action: "open that source")
+                        }
+                    }
+                    if folds {
+                        foldRow("See all \(sources.count) sources", list: list)
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Pieces
@@ -542,15 +597,11 @@ struct TrillionClubDetailView: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
+    /// The app-wide disclaimer alone (owner, 2026-12-18); the "not a recommendation" sentence
+    /// is in this screen's ⓘ sheet.
     private var footer: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            Text(TrillionClubCopy.detailFooter)
-                .font(AppTypography.caption)
-                .foregroundColor(AppColors.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
-            InlineDisclaimerNotice()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        InlineDisclaimerNotice()
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func errorState(_ message: String) -> some View {

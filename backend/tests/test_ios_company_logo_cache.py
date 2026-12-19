@@ -507,8 +507,8 @@ def test_fetch_remembers_only_the_cdns_own_no_logo():
     assert "try await session.data(from: url)" in fetch, "not the real fetch (`session.data(from: url)` missing)"
 
     px = re.search(r"static\s+let\s+maxPixelSize\s*:\s*CGFloat\s*=\s*(\d+)\b", cache)
-    assert px and 168 <= int(px.group(1)) <= 256, (
-        "maxPixelSize must cover the largest tile (TrillionClubCard 56 pt @3x = 168 px) and keep "
+    assert px and 213 <= int(px.group(1)) <= 256, (
+        "maxPixelSize must cover the largest tile (TrillionClubCard, a 71 pt logo @3x = 213 px) and keep "
         "no more than the CDN's 250 px PNGs")
     assert _has(fetch, "ImageDownsampler.downsample(data, maxPixelSize: Self.maxPixelSize)"), (
         "logos must decode at display size through ImageDownsampler (eager, off-main, never upscales)")
@@ -893,7 +893,7 @@ _MUTATIONS = [
      test_cache_is_main_actor_readable_and_bounded, "the byte count must give back a replaced or evicted logo"),
     (_CACHE, "            store(image, for: symbol)\n", "            images[symbol] = image\n",
      test_cache_is_main_actor_readable_and_bounded, "the logo store is written outside store(_:for:)"),
-    (_CACHE, "static let maxBytes = 16 * 1024 * 1024", "static let maxBytes = 512 * 1024 * 1024",
+    (_CACHE, "static let maxBytes = 24 * 1024 * 1024", "static let maxBytes = 512 * 1024 * 1024",
      test_cache_is_main_actor_readable_and_bounded, "the logo byte budget must stay small"),
     (_CACHE, "ticker.uppercased().trimmingCharacters(in: .whitespacesAndNewlines)", "ticker",
      test_cache_is_main_actor_readable_and_bounded, "the cache key must be the trimmed, uppercased symbol"),
@@ -938,7 +938,7 @@ _MUTATIONS = [
     # ── cache: fetch verdicts ──
     (_CACHE, "status == 404 || status == 410", "!(200..<300).contains(status)",
      test_fetch_remembers_only_the_cdns_own_no_logo, "only 404/410 mean 'no logo'"),
-    (_CACHE, "maxPixelSize: CGFloat = 192", "maxPixelSize: CGFloat = 96",
+    (_CACHE, "maxPixelSize: CGFloat = 250", "maxPixelSize: CGFloat = 96",
      test_fetch_remembers_only_the_cdns_own_no_logo, "maxPixelSize must cover the largest tile"),
     (_CACHE, "ImageDownsampler.downsample(data, maxPixelSize: Self.maxPixelSize)", "UIImage(data: data)?.cgImage",
      test_fetch_remembers_only_the_cdns_own_no_logo, "logos must decode at display size"),
@@ -1069,7 +1069,7 @@ _MUTATIONS = [
      test_cache_is_main_actor_readable_and_bounded,
      "nothing may run ahead of store(_:for:)'s write"),
     # A "memory diet" budget: ~7 logos, so a Reports list evicts on scroll (M3).
-    (_CACHE, "static let maxBytes = 16 * 1024 * 1024", "static let maxBytes = 1 * 1024 * 1024",
+    (_CACHE, "static let maxBytes = 24 * 1024 * 1024", "static let maxBytes = 1 * 1024 * 1024",
      test_cache_is_main_actor_readable_and_bounded, "the logo byte budget must stay between 8 and 32 MB"),
     # FMP's legacy logo path, drawn through a new per-view AsyncImage (M7).
     (_ASSET_ROW, "import SwiftUI\n",

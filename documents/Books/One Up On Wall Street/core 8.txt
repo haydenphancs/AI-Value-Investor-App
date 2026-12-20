@@ -7,9 +7,9 @@ Most investors treat the Balance Sheet like a terms-and-conditions document—th
 The Debt Detective
  Peter Lynch approached the balance sheet not like an accountant, but like a detective at a crime scene. He wasn't looking for "perfect" numbers; he was looking for the "murder weapon"—usually Debt.
 
-He tells the story of Chrysler in the early 1980s. Everyone thought the company was dead. The stock was trading at miserable lows. But Lynch dug into the debt structure and found a crucial detail that the market missed: Chrysler’s debt was mostly "funded debt" (long-term bonds), not "bank debt" (loans the bank can call in immediately). This meant Chrysler had time to turn the ship around. The banks couldn't force them into bankruptcy overnight.
+He tells the story of Chrysler in the early 1980s. Everyone thought the company was dead. The stock was trading at miserable lows. But Lynch looked at the money and found a crucial detail that the market missed: Chrysler had about one billion dollars in cash, and the government had guaranteed more than one billion dollars of its loans. This meant Chrysler had time to turn the ship around. Lynch also taught that the kind of debt matters. With "bank debt," the bank can ask for its money back at any time. With "funded debt" (long-term bonds), nobody can call it in as long as the company pays the interest.
 
-He also obsessed over Inventory. Lynch would look at a company’s sales growth versus its inventory growth. If sales were up 10% but inventory was up 30%, he ran for the exit. Why? Because it meant the company was stuffing warehouses with products nobody wanted. In the retail world, unsold inventory is like rotting fish—the longer it sits, the more it stinks, and eventually, you have to pay someone to take it away (mark it down to zero). He viewed a buildup of inventory as the single most reliable "sell signal" in the market, often appearing months before the stock price collapsed.
+He also obsessed over Inventory. Lynch would look at a company’s sales growth versus its inventory growth. If sales were up 10% but inventory was up 30%, he ran for the exit. Why was that so bad? Because it meant the company was stuffing warehouses with products nobody wanted. In the retail world, unsold inventory is like rotting fish—the longer it sits, the more it stinks, and eventually, you have to pay someone to take it away (mark it down to zero). He viewed a buildup of inventory as a clear warning sign, often appearing months before the stock price collapsed.
 
 The ZIRP Zombie Apocalypse
 
@@ -21,7 +21,7 @@ Today, "Financial Forensics" means looking past the "Adjusted EBITDA" (which Cha
 
 The Action Plan
 
-The "Net Cash" Calculation: Before buying, take Cash & Equivalents and subtract Long-Term Debt. If the number is positive, the company has a "fortress balance sheet" (like Google or Apple). If it’s deeply negative, check the interest rate on that debt.
+The "Net Cash" Calculation: Before buying, take Cash plus Short-Term Investments and subtract Long-Term Debt. If the number is positive, the company has a "fortress balance sheet." It could pay off that debt and still have money left. If it’s deeply negative, check the interest rate on that debt.
 
 The Inventory Red Flag: Check the last quarterly report. Did "Inventory" grow faster than "Revenue"? If yes, be careful.
 

@@ -5,7 +5,7 @@ You watch the keynote. The CEO strides across the stage in a leather jacket, pro
 
 The "Clam" Test
 
-Philip Fisher had a ruthless litmus test for management: The "Clam" Factor. He tells the story of management teams that were the darlings of Wall Street—friendly, accessible, and constantly issuing press releases—as long as the charts were green. But the moment a factory burned down or a product failed, the phone lines went dead. They "clammed up." Fisher instantly sold these stocks.
+Philip Fisher had a ruthless litmus test for management: The "Clam" Factor. He tells the story of management teams that were the darlings of Wall Street—friendly, accessible, and constantly issuing press releases—as long as the charts were green. But the moment a factory burned down or a product failed, the phone lines went dead. They "clammed up." Fisher stayed away from companies like that.
 
 He realized that a management team that hides from its shareholders during a crisis lacks the fundamental integrity to build long-term wealth. He hunted for the rare leaders who were more talkative when losing money than when making it. For Fisher, candor in a crisis was the only true indicator of a company’s survival instinct.
 
@@ -17,6 +17,6 @@ Today, you must analyze how a CEO handles "technical debt" and remote culture. W
 
 The Action Plan
 
-The "Bad News" Audit: Find the last time the company's stock dropped 10% in a single day. Find the CEO's statement or tweet from that exact day. If they blamed "macroeconomics" or the "Fed" instead of their own execution, sell the stock.
+The "Bad News" Audit: Find the last time the company's stock dropped 10% in a single day. Find the CEO's statement or tweet from that exact day. If they blamed "macroeconomics" or the "Fed" instead of their own execution, treat it as a warning sign, and look closer.
 
 The "Insider" Divergence: Check the insider trading logs. If the CEO is talking about "record growth" on TV, but the CFO (Chief Financial Officer) is quietly selling shares, trust the CFO’s fear over the CEO’s optimism.

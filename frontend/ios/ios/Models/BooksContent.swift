@@ -255,7 +255,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The author illustrates this with a story from the recession. While everyone else was screaming that the sky was falling, the author saw a clearance sale. He recounts finding a house in Phoenix during a market crash. The home was worth $65,000, but the owner was desperate, and the bank was foreclosing. The price? $20,000.")
+                    content: .text("The author illustrates this with a story from the recession. While everyone else was screaming that the sky was falling, the author saw a clearance sale. He recounts finding a house in Phoenix during a market crash. The home was worth $75,000, but the owner was desperate, and the bank was foreclosing. The price? $20,000.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -265,7 +265,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("But he didn't let that stop him. He borrowed the $2,000 down payment from a friend for 90 days for $200 interest. He bought the house, advertised it, and sold it for $60,000 within a few weeks. He paid back the friend, paid the bank, and pocketed $40,000. He didn’t work for that money; he invented it. He used his financial intelligence to bridge the gap between a seller in pain and a buyer in need.")
+                    content: .text("But he didn't let that stop him. He borrowed the $2,000 down payment from a friend for 90 days for $200 interest. He bought the house, advertised it, and sold it for $60,000 almost at once, with no money down. The buyer signed a note, a promise to pay him over time. That deal added $40,000 to his asset column. It was not cash in his pocket. It was money owed to him, with interest. He didn’t work for that money; he invented it. He used his financial intelligence to bridge the gap between a seller in pain and a buyer in need.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -304,7 +304,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 190,
+            audioDurationSeconds: 201,
             currentProgress: 0.0
         )
         cores[5] = CoreChapterContent(
@@ -336,7 +336,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("She was insulted. She packed her briefcase, snapping, \"I am a serious writer, not a used-car salesman.\" The author gently pointed to a book on the table. He said, \"Look at the cover. It says 'Best-Selling Author,' not 'Best-Writing Author'.\"")
+                    content: .text("She was insulted. She began packing her briefcase. Why, she asked, should someone with her degree go to school to learn how to sell? The author gently pointed to the notes she had written about him. They said \"best-selling author,\" he told her, not \"best-writing author.\"")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -374,13 +374,13 @@ extension CoreChapterContent {
                         ),
                         ActionStep(
                             title: "The Skill Swap",
-                            description: "Do not quit your job yet. instead, volunteer for a project that forces you to learn a skill you hate. If you are a quiet coder, force yourself to pitch the project to stakeholders. If you are a talkative salesperson, force yourself to learn the CRM data analytics.",
+                            description: "Do not quit your job yet. Instead, volunteer for a project that forces you to learn a skill you hate. If you are a quiet coder, force yourself to pitch the project to stakeholders. If you are a talkative salesperson, force yourself to learn the CRM data analytics.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 205,
+            audioDurationSeconds: 208,
             currentProgress: 0.0
         )
         cores[6] = CoreChapterContent(
@@ -412,7 +412,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("He contrasts this with the \"Chicken Littles\" of the world—the cynics who run around yelling, \"The sky is falling!\" whenever there is a rumor of a recession. He explains that cynics criticize, but winners analyze. Criticism blinds you; analysis opens your eyes. He tells the story of finding a great real estate deal, only to have a \"smart\" friend talk him out of it because \"prices might drop.\" The prices went up, and the friend stayed poor. The lesson? \"Don't let the noise of the world drown out the whisper of opportunity.\"")
+                    content: .text("He contrasts this with the \"Chicken Littles\" of the world—the cynics who run around yelling, \"The sky is falling!\" whenever there is a rumor of a recession. He explains that cynics criticize, but winners analyze. Criticism blinds you; analysis opens your eyes. He tells the story of finding a great townhouse deal for a friend. The friend agreed to buy, then backed out, because a neighbor told him it was a bad deal. The neighbor was not even an investor. Prices went up, and the friend missed out. The lesson? Don't let the noise of the world drown out the whisper of opportunity.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -451,7 +451,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 179,
+            audioDurationSeconds: 184,
             currentProgress: 0.0
         )
         cores[7] = CoreChapterContent(
@@ -483,7 +483,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("\"I don't want to work for someone else for the rest of my life.\" \"I don't want to be told when I can go on vacation.\" \"I don't want to miss my child’s soccer game because of a conference call.\"")
+                    content: .text("He didn't want to work all his life. He didn't like being an employee. And he hated that his own father was always too busy working to come to his football games.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -521,7 +521,7 @@ extension CoreChapterContent {
                         ),
                         ActionStep(
                             title: "The $50 Commitment",
-                            description: "Do not wait for $10,000. Tomorrow morning, open a brokerage or crypto account and buy $50 of any asset you have researched. The amount doesn't matter; breaking the seal of \"Consumer\" to become an \"Investor\" matters.",
+                            description: "Do not wait for $10,000. Tomorrow morning, pick one asset you have researched, and write down why it might deserve your first $50. When you are ready, consider starting that small. The amount doesn't matter; breaking the seal of \"Consumer\" to become an \"Investor\" matters.",
                             isCompleted: false
                         ),
                         ActionStep(
@@ -592,7 +592,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("In the modern era, this distinction is harder to see because the casino has moved into your pocket. Trading apps shower you with digital confetti when you execute a trade, conditioning you to crave action over analysis. We see this in the \"Crypto Craze\" or the \"AI Gold Rush.\" Buying a digital token because you hope a billionaire tweets about it is not investing; it is the \"Greater Fool Theory\"—hoping someone else will pay more for your mistake. The danger today isn't just market volatility; it’s the user interface of your life designed to make speculation feel like strategy. If your asset relies entirely on hype to succeed, you aren't investing in a business; you're investing in a narrative.")
+                    content: .text("In the modern era, this distinction is harder to see because the casino has moved into your pocket. Trading apps reward you with bright colors, badges, and alerts, conditioning you to crave action over analysis. We see this in the \"Crypto Craze\" or the \"AI Gold Rush.\" Buying a digital token because you hope a billionaire tweets about it is not investing; it is the \"Greater Fool Theory\"—hoping someone else will pay more for your mistake. The danger today isn't just market volatility; it’s the user interface of your life designed to make speculation feel like strategy. If your asset relies entirely on hype to succeed, you aren't investing in a business; you're investing in a narrative.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -616,7 +616,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 182,
+            audioDurationSeconds: 181,
             currentProgress: 0.0
         )
         cores[2] = CoreChapterContent(
@@ -643,12 +643,12 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The author illustrates this with a brutal reality check from the first half of the 20th century. He tells the story of the \"Conservative Investor\" who, traumatized by market crashes, put 100% of his wealth into high-grade bonds. This man felt prudent. He collected his fixed interest checks like clockwork. But while he was staring at the stable numbers on his statements, the world around him changed.")
+                    content: .text("The author illustrates this with a brutal reality check from the first half of the 20th century. Picture a careful investor who, scared by market crashes, put 100% of his wealth into high-grade bonds. This man felt prudent. He collected his fixed interest checks like clockwork. But while he was staring at the stable numbers on his statements, the world around him changed.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The price of bread, housing, and energy doubled. The \"yardstick\" of money had shrunk. The author points out that by the time this investor needed to spend his principal, it had lost half its purchasing power. The man hadn't lost dollars; he had lost lifestyle. The \"safe\" investment was actually a trap that guaranteed he would be poorer at the end than when he started. The author’s lesson is stark: Inflation is a thief that works in the dark, and keeping all your money in \"safe\" cash is not prudence—it is a decision to let the thief empty your house while you watch.")
+                    content: .text("The price of bread, housing, and energy doubled. The \"yardstick\" of money had shrunk. By the time this investor needed to spend his principal, it had lost half its purchasing power. The man hadn't lost dollars; he had lost lifestyle. The \"safe\" investment was actually a trap that guaranteed he would be poorer at the end than when he started. The author’s lesson is stark: Inflation is a thief that works in the dark, and keeping all your money in \"safe\" cash is not prudence—it is a decision to let the thief empty your house while you watch.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -658,7 +658,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Today, this enemy is even more deceptive. You open a High-Yield Savings Account (HYSA) offering 5% and think you are winning. You aren’t. You are barely treading water. If inflation is running at 3.5% and the tax man takes another 1.5% of your gains, your real return is zero. You are running on a financial treadmill just to stay in the same place.")
+                    content: .text("Today, this enemy is even more deceptive. You open a High-Yield Savings Account (HYSA) offering 5% and think you are winning. You aren’t. You are barely treading water. If inflation is running at 3.5% and taxes take another 1.5 points out of that 5%, your real return is zero. You are running on a financial treadmill just to stay in the same place.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -666,7 +666,7 @@ extension CoreChapterContent {
                     content: .text("Furthermore, the \"basket of goods\" has changed. The author worried about the price of milk; you need to worry about the cost of healthcare, college tuition, and prime real estate, which often inflate significantly faster than the government's official CPI numbers. If you are paying 1% to a financial advisor to manage a portfolio of cash and bonds that yields 4%, you are essentially paying someone to manage your slow bankruptcy. In a world of unlimited fiat currency printing, holding cash is like holding a melting ice cube. You cannot save your way to wealth in a currency that is designed to depreciate.")
                 ),
             ],
-            audioDurationSeconds: 189,
+            audioDurationSeconds: 185,
             currentProgress: 0.0
         )
         cores[3] = CoreChapterContent(
@@ -718,7 +718,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Consider the \"Flash Crash\" or the meme-stock frenzy. These are Mr. Market on steroids—millions of people reacting to a viral sentiment rather than business fundamentals. If you own an S&P 500 ETF, you own the 500 biggest companies in America. Did the value of Coca-Cola or Microsoft actually drop 20% in a week because of a geopolitical rumor? No. Their factories didn't burn down. Their customers didn't vanish. Only the price tag changed. If you react to the notification, you are letting the algorithm trade against you. You must view volatility not as risk, but as the fee you pay for higher returns.")
+                    content: .text("Consider the \"Flash Crash\" or the meme-stock frenzy. These are Mr. Market on steroids—crowds and trading programs reacting to each other rather than to business fundamentals. If you own an S&P 500 ETF, you own the 500 biggest companies in America. Did the value of Coca-Cola or Microsoft actually drop 20% in a week because of a geopolitical rumor? No. Their factories didn't burn down. Their customers didn't vanish. Only the price tag changed. If you react to the notification, you are letting the algorithm trade against you. You must view volatility not as risk, but as the fee you pay for higher returns.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -769,7 +769,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The author suggests a baseline split of 50% stocks and 50% bonds. This is your \"Fortress.\" When the stock market crashes and people are jumping out of windows, your bonds hold their value, and your portfolio only drops half as much as the market. You sleep well. When the market booms and your neighbor is bragging about his gains, your stocks participate in the rally. You never fully lose, and you never miss out. The genius is in the maintenance: if stocks go up and become 60% of your portfolio, you simply sell some stocks and buy bonds to get back to 50/50. This forces you to do the one thing everyone fails at: sell high and buy low, automatically.")
+                    content: .text("The author suggests a baseline split of 50% stocks and 50% bonds. This is your \"Fortress.\" When the stock market crashes and people are jumping out of windows, your bonds usually hold up much better, and your portfolio often drops only about half as much as the market. You sleep well. When the market booms and your neighbor is bragging about his gains, your stocks participate in the rally. You never fully lose, and you never miss out. The genius is in the maintenance: if stocks go up and become 60% of your portfolio, you simply sell some stocks and buy bonds to get back to 50/50. This forces you to do the one thing everyone fails at: sell high and buy low, automatically.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -784,10 +784,10 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Instead of picking \"winners\" (which is hard), you buy the entire S&P 500 or a Total World Stock ETF. You own Apple, Microsoft, Amazon, and 4,000 other companies. If one goes bankrupt, you don't even notice. If a new AI giant emerges, you automatically own it. This is the \"Boglehead\" philosophy (named after Jack Bogle, who popularized index funds), which is the modern spiritual successor to Graham’s Defensive strategy. It accepts that you cannot predict the future, so you simply own the entire economy. It turns investing from a stress-inducing hunt for \"the next Bitcoin\" into a boring, reliable utility bill that pays you.")
+                    content: .text("Instead of picking \"winners\" (which is hard), you buy the entire S&P 500 or a Total World Stock ETF. You own Apple, Microsoft, Amazon, and hundreds or even thousands of other companies. If one goes bankrupt, you don't even notice. If a new AI giant emerges, you automatically own it. This is the \"Boglehead\" philosophy (named after Jack Bogle, who popularized index funds), which is the modern spiritual successor to Graham’s Defensive strategy. It accepts that you cannot predict the future, so you simply own the entire economy. It turns investing from a stress-inducing hunt for \"the next Bitcoin\" into a boring, reliable utility bill that pays you.")
                 ),
             ],
-            audioDurationSeconds: 193,
+            audioDurationSeconds: 196,
             currentProgress: 0.0
         )
         cores[5] = CoreChapterContent(
@@ -880,12 +880,12 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The author saw this coming decades ago. He identified the fatal flaw in how mutual funds are sold: Performance Chasing. He describes the \"Hot Hand\" fallacy—the investor who looks at a list of funds, picks the one that went up 50% last year, and assumes it will do the same next year.")
+                    content: .text("The author saw this coming decades ago. He identified the fatal flaw in how mutual funds are sold: Performance Chasing. He describes the investor who looks at a list of funds, picks the one that went up 50% last year, and assumes it will do the same next year.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Graham warns that \"past performance is not a guarantee of future results\" isn't just a legal disclaimer; it is an iron law. He observed that funds with spectacular returns usually achieved them by taking spectacular risks or getting lucky in a specific sector. Once that sector cools off, the \"genius\" manager looks like a fool, and the investor who bought in at the top suffers the crash. The author’s solution was brutal honesty: most funds are just expensive marketing machines designed to gather assets, not to generate alpha.")
+                    content: .text("Today every fund ad carries the line \"past performance is not a guarantee of future results.\" Graham's chapter shows why that line is true. He observed that funds with spectacular returns usually achieved them by taking spectacular risks or getting lucky in a specific sector. Once that sector cools off, the \"genius\" manager looks like a fool, and the investor who bought in at the top suffers the crash. The author’s advice was calm and practical: do not chase the fund with the hottest record. Even a large, well-run fund will rarely do much better than the market average.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -900,10 +900,10 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The \"Wiser\" analysis, championed by Graham’s disciple John Bogle, is that you should stop looking for the needle in the haystack and just buy the haystack. The modern S&P 500 Index Fund allows you to fire the manager. Instead of paying 1.5% for a human to guess which stocks will go up, you pay 0.03% to a computer to own all the stocks. In a world where information is instant, the \"edge\" that active managers used to have is gone. By indexing, you guarantee you will outperform 90% of professional investors simply by refusing to pay their salaries.")
+                    content: .text("The \"Wiser\" analysis, championed by John Bogle, the man who made index funds popular, is that you should stop looking for the needle in the haystack and just buy the haystack. The modern S&P 500 Index Fund allows you to fire the manager. Instead of paying 1.5% for a human to guess which stocks will go up, you pay 0.03% to a computer to own all the stocks. In a world where information is instant, the \"edge\" that active managers used to have is gone. Over long periods, index funds have beaten close to 90% of professional fund managers, largely because they cost so little.")
                 ),
             ],
-            audioDurationSeconds: 174,
+            audioDurationSeconds: 180,
             currentProgress: 0.0
         )
         cores[7] = CoreChapterContent(
@@ -925,12 +925,12 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The author exposes this by taking us into the dark room of corporate accounting. He tells the story of the \"Big Bath\"—a trick where a new CEO arrives and immediately writes off every possible bad investment, lawsuit, and mistake in a single quarter. This makes the company look terrible for three months (which the CEO blames on the previous guy), but it clears the decks so that future earnings look artificially explosive.")
+                    content: .text("The author exposes this by taking us into the dark room of corporate accounting. He shows how companies use big \"special charges\" to move their losses around. Today the trick is called the \"Big Bath\": a new CEO arrives and immediately writes off every possible bad investment, lawsuit, and mistake in a single quarter. This makes the company look terrible for three months (which the CEO blames on the previous guy), but it clears the decks so that future earnings look artificially explosive.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Graham warns us to ignore \"Pro Forma\" earnings—earnings that exclude \"bad stuff.\" He likens it to a man saying he saved $1,000 this month, provided you ignore the $5,000 he spent on gambling because that was a \"one-time event.\" The author’s solution is to distrust the Income Statement and focus on the Balance Sheet and the dividend record. If a company says it is making millions but isn't paying dividends or building up cash, the author asks: \"Where is the money?\"")
+                    content: .text("Today you will also meet \"Pro Forma\" earnings—earnings that exclude \"bad stuff.\" It is like a man saying he saved $1,000 this month, provided you ignore the $5,000 he spent on gambling because that was a \"one-time event.\" The author’s solution is to never trust a single year of earnings. He looks at the average over seven to ten years, with those special charges counted in. And if a company says it is making millions but isn't paying dividends or building up cash, ask yourself: Where is the money?")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -958,13 +958,13 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "The Dilution Check",
-                            description: "Open Yahoo Finance website, in the income statement, look at the \"Weighted Average Shares Outstanding\" over the last 3 years. If the number of shares is going up every year, management is funding the company by printing stock—slowly stealing the company from you.",
+                            description: "Open the Yahoo Finance website and find the company's income statement. Look at the \"Diluted Average Shares\" over the last 3 years. If the number of shares is going up every year, management is funding the company by printing stock—slowly stealing the company from you.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 177,
+            audioDurationSeconds: 186,
             currentProgress: 0.0
         )
         cores[8] = CoreChapterContent(
@@ -991,12 +991,12 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The author shatters this illusion by playing a game of \"Spot the Difference.\" He takes two companies in the same industry—often a popular \"glamour\" stock and an unloved \"boring\" stock—and places their financials side-by-side, stripping away their names.")
+                    content: .text("The author shatters this illusion by playing a game of \"Spot the Difference.\" He takes pairs of companies that sit next to each other on the stock exchange list—often a popular \"glamour\" stock and an unloved \"boring\" stock—and places their financials side by side.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("He tells the story of Company A (the darling) which trades at 40 times its earnings, and Company B (the outcast) which trades at 10 times its earnings. Company A has a great story, but its balance sheet is loaded with debt. Company B is boring, but it has zero debt and twice the cash reserves. The author reveals that to justify its price, Company A would have to grow at a miraculous rate for a decade, while Company B just has to stay alive to make you money. By forcing a head-to-head comparison, the \"obvious\" choice often flips. The glamour stock is revealed as a speculation; the boring stock is revealed as the investment.")
+                    content: .text("Picture Company A (the darling), which trades at 40 times its earnings, and Company B (the outcast), which trades at 10 times its earnings. Company A has a great story, but its balance sheet is loaded with debt. Company B is boring, but it has zero debt and twice the cash reserves. To justify its price, Company A would have to grow at a miraculous rate for a decade, while Company B just has to stay alive to make you money. By forcing a head-to-head comparison, the \"obvious\" choice often flips. The glamour stock is revealed as a speculation; the boring stock is revealed as the investment.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -1122,10 +1122,10 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("You can apply Graham’s screen to filter out the noise of the modern tech bubble. While you might relax the P/E ratio slightly for high-quality tech giants (who have asset-light models), the core principle remains: Profits matter. Dividends matter. A company like Uber or Airbnb in their early years would have been rejected by this screen—and Graham would be fine with that. He would rather miss a Google than suffer a WeWork. Today, you can automate this by looking at \"Dividend Aristocrats\" or \"Quality Factor\" ETFs, which effectively run this code for you.")
+                    content: .text("You can apply Graham’s screen to filter out the noise of the modern tech bubble. While you might relax the P/E ratio slightly for high-quality tech giants (who have asset-light models), the core principle remains: Profits matter. Dividends matter. A company like Uber or Airbnb in their early years would have been rejected by this screen—and Graham would be fine with that. He would rather miss a Google than suffer a WeWork. Today, you can automate this by looking at \"Dividend Aristocrats\" or \"Quality Factor\" ETFs, which check for some of the same signs of quality. But they do not check the price, so you still have to do that part yourself.")
                 ),
             ],
-            audioDurationSeconds: 178,
+            audioDurationSeconds: 185,
             currentProgress: 0.0
         )
         cores[10] = CoreChapterContent(
@@ -1228,7 +1228,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Imagine a boring company that decides to become \"exciting\" by buying up random businesses—a steel mill, an airline, a rental car agency. On paper, their revenue explodes. The CEO looks like a genius. But the author peels back the curtain to reveal the rot: they paid for these acquisitions with overpriced stock and massive debt. The \"growth\" was an illusion created by merging sloppy businesses together. The \"Synergy\" they promised never happened. When the economy slowed down, the debt remained, but the cash flow vanished. The stock, once a darling of Wall Street, went to zero. The lesson? Complexity is often a mask for fraud. If you cannot understand how a company makes money in two sentences, it probably doesn't.")
+                    content: .text("Imagine a boring company that decides to become \"exciting\" by buying up random businesses—a steel mill, an airline, a rental car agency. On paper, their revenue explodes. The CEO looks like a genius. But the author peels back the curtain to reveal the rot: they paid for these acquisitions with overpriced stock and massive debt. The \"growth\" was an illusion created by merging sloppy businesses together. The \"Synergy\" they promised never happened. When the economy slowed down, the debt remained, but the cash flow vanished. The stock, once a darling of Wall Street, lost about 95% of its value. The lesson? Complexity is often a mask for fraud. If you cannot understand how a company makes money in two sentences, it probably doesn't.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -1243,7 +1243,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Consider the recent \"SPAC\" (Special Purpose Acquisition Company) mania. Companies with zero revenue were taken public based on PowerPoint slides projecting trillions in future profit. Or look at the \"WeWork\" disaster, where the company invented a metric called \"Community Adjusted EBITDA\" to pretend that renting desks at a loss was actually profitable. They removed the \"bad\" costs (like rent and marketing) to show a \"good\" number. This is not accounting; it is fiction. If a company pivots its entire business model to the latest buzzword (like adding \"Blockchain\" in 2017 or \"AI\" in 2024) without a working product, run. They are selling you stock, not software.")
+                    content: .text("Consider the recent \"SPAC\" (Special Purpose Acquisition Company) mania. Companies with zero revenue were taken public based on PowerPoint slides projecting billions in future sales. Or look at the \"WeWork\" disaster, where the company invented a metric called \"Community Adjusted EBITDA\" to pretend that renting desks at a loss was actually profitable. They removed the \"bad\" costs (like marketing and head office costs) to show a \"good\" number. This is not accounting; it is fiction. If a company pivots its entire business model to the latest buzzword (like adding \"Blockchain\" in 2017 or \"AI\" in 2024) without a working product, run. They are selling you stock, not software.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -1262,7 +1262,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 174,
+            audioDurationSeconds: 176,
             currentProgress: 0.0
         )
         cores[12] = CoreChapterContent(
@@ -1289,17 +1289,17 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The author boils down the secret of investment success into three words: Margin of Safety. To explain it, he leaves the world of finance and enters the world of engineering.")
+                    content: .text("The author boils down the secret of investment success into three words: Margin of Safety. To explain it, his most famous student, Warren Buffett, borrowed a picture from the world of engineering.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("He tells the story of building a bridge. If you need a bridge to support a 10,000-pound truck, do you build it to hold exactly 10,000 pounds? No. If the truck is slightly heavier or the steel is slightly weaker, the bridge collapses. You build it to hold 30,000 pounds. That extra 20,000 pounds of capacity is your \"Margin of Safety.\" It is the buffer that allows for rust, bad weather, and human error.")
+                    content: .text("In a 1984 talk, printed at the back of the book, Buffett spoke about building a bridge. If you need a bridge to support a 10,000-pound truck, do you build it to hold exactly 10,000 pounds? No. If the truck is slightly heavier or the steel is slightly weaker, the bridge collapses. You build it to hold 30,000 pounds. That extra 20,000 pounds of capacity is your \"Margin of Safety.\" It is the buffer that allows for rust, bad weather, and human error.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("In investing, this means if you calculate a business is worth $100 a share (its \"intrinsic value\"), you do not pay $100. You pay $60. That $40 gap is your protection. It means the company can have a bad year, the economy can tank, or your math can be wrong, and you still won't lose money. If things go right, you make a fortune. If things go wrong, you break even. You win by refusing to pay full price for value.")
+                    content: .text("In investing, this means if you calculate a business is worth $100 a share (its \"intrinsic value\"), you do not pay $100. You pay $60. That $40 gap is your protection. It means the company can have a bad year, the economy can tank, or your math can be wrong, and you still have a good chance of coming out fine. It is not a promise. You can still lose money on one stock, and that is why the author tells you to own many. You win by refusing to pay full price for value.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -1314,7 +1314,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Consider the investors who bought \"safe\" tech stocks at 100 times earnings in 2021 because \"rates will stay low forever.\" They had zero Margin of Safety. When rates rose, their portfolios fell 70%. Contrast this with the investor who bought energy stocks when oil was negative in 2020. They bought assets for pennies on the dollar. Even if the transition to green energy happens faster than expected, they bought so cheaply that they can't lose. In a world of algorithms and AI trading, the Margin of Safety is your humility. It is the admission that you don't know what will happen next, so you demand a discount to compensate for your ignorance.")
+                    content: .text("Consider the investors who bought \"safe\" tech stocks at 100 times earnings in 2021 because \"rates will stay low forever.\" They had zero Margin of Safety. When rates rose, their portfolios fell 70%. Contrast this with the investor who bought energy stocks when oil was negative in 2020. They bought assets for pennies on the dollar. Even if the transition to green energy happens faster than expected, their low price gives them a lot of room to be wrong. In a world of algorithms and AI trading, the Margin of Safety is your humility. It is the admission that you don't know what will happen next, so you demand a discount to compensate for your ignorance.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -1332,13 +1332,13 @@ extension CoreChapterContent {
                         ),
                         ActionStep(
                             title: "The Cash Bunker",
-                            description: "Keep 10-20% of your portfolio in short-term government bonds or cash equivalents. This is not for \"safety\"; this is your ammunition. When the market crashes and creates a massive Margin of Safety in great companies, you need dry powder to deploy.",
+                            description: "If you follow the half-and-half plan from Core 4, your bonds already do this job. If you hold mostly stocks, consider keeping part of your money in short-term government bonds or cash. It is your safety, and it is also your ammunition. When the market crashes and creates a massive Margin of Safety in great companies, you need dry powder to deploy.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 211,
+            audioDurationSeconds: 231,
             currentProgress: 0.0
         )
         books[2] = cores
@@ -1552,7 +1552,7 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "Establish Your \"Enough\"",
-                            description: "Navigate to the Wiser tab, use the AI chat to document what \"enough\" looks like for your actual life—not your internet persona. Let Caydex AI help you visualize your future and write down the specific lifestyle you are trying to fund. Once your system is engineered to hit that specific target, the noise of other people's money becomes entirely irrelevant.",
+                            description: "Navigate to the Wiser tab, use the AI chat to document what \"enough\" looks like for your actual life—not your internet persona. Let Cay AI help you visualize your future and write down the specific lifestyle you are trying to fund. Once your system is engineered to hit that specific target, the noise of other people's money becomes entirely irrelevant.",
                             isCompleted: false
                         ),
                     ])
@@ -1650,7 +1650,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The author illustrates this catastrophic failure to shift gears through the haunting story of Jesse Livermore. In the early 20th century, Livermore was arguably the greatest stock trader alive. When the catastrophic market crash of 1929 hit, wiping out a generation of wealth and plunging the nation into the Great Depression, Livermore’s wife locked their doors, assuming they were completely ruined like everyone else in their social circle. But Livermore returned home with unbelievable news: he had aggressively shorted the market. While the world burned, Livermore made the modern equivalent of over three billion dollars in a single week.")
+                    content: .text("The author illustrates this catastrophic failure to shift gears through the haunting story of Jesse Livermore. In the early 20th century, Livermore was arguably the greatest stock trader alive. When the catastrophic market crash of 1929 hit, wiping out a generation of wealth and plunging the nation into the Great Depression, Livermore’s wife met him at the door in tears, sure they were ruined like everyone else they knew. But Livermore returned home with unbelievable news: he had aggressively shorted the market. While the world burned, Livermore made the modern equivalent of over three billion dollars in a single day.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -1680,7 +1680,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Today, having room for error isn't just about keeping a percentage of your portfolio in cash. It is about structural, psychological defense. It means asking yourself what happens if the remote work trend completely reverses, commercial real estate collapses, and the specific tech sector you are heavily exposed to experiences a decade-long winter. A modern margin of safety means recognizing that the unprecedented will happen. If you have leveraged yourself to the absolute maximum to capture the upside of the current AI super-cycle, you have left yourself zero room for error when the inevitable, unpredictable macro-shock arrives, that lack of a safety net will force you to liquidate your positions at the absolute worst time just to survive. You must be skeptical enough to build a massive financial moat today, precisely so you can afford to be optimistic about the decades to come.")
+                    content: .text("Today, having room for error isn't just about keeping a percentage of your portfolio in cash. It is about structural, psychological defense. It means asking yourself what happens if the remote work trend completely reverses, commercial real estate collapses, and the specific tech sector you are heavily exposed to experiences a decade-long winter. A modern margin of safety means recognizing that the unprecedented will happen. If you have leveraged yourself to the absolute maximum to capture the upside of the current AI super-cycle, you have left yourself zero room for error. When the inevitable, unpredictable macro-shock arrives, that lack of a safety net will force you to liquidate your positions at the absolute worst time just to survive. You must be skeptical enough to build a massive financial moat today, precisely so you can afford to be optimistic about the decades to come.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -1704,7 +1704,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 366,
+            audioDurationSeconds: 367,
             currentProgress: 0.0
         )
         cores[6] = CoreChapterContent(
@@ -1736,7 +1736,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("To illustrate this, the author points to a massive, multi-decade study of elderly populations. When researchers asked thousands of elderly people what the secret to a happy life was, almost none of them said \"working hard to make enough money to buy things.\" None of them cared about the size of their former houses or the prestige of their titles. The overwhelmingly common denominator for happiness was having quality time, strong relationships, and the autonomy to dictate their own schedules.")
+                    content: .text("To illustrate this, the author points to a book by Karl Pillemer, who studies aging. He interviewed about a thousand older Americans about what they had learned in life. Not one of them said the secret to happiness was working hard to earn money and buy things. None of them cared about the size of their former houses or the prestige of their titles. The overwhelmingly common denominator for happiness was having quality time, strong relationships, and the autonomy to dictate their own schedules.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -1774,7 +1774,7 @@ extension CoreChapterContent {
                     content: .text("In today's world, where algorithms can execute trades in milliseconds and remote work blurs the line between the office and the bedroom, your time is under constant siege. If you are using your portfolio just to fund a more expensive lifestyle, you are missing his point. You should be using your portfolio to buy yourself out of the modern grind. Your wealth is measured not by what you can purchase, but by how many months you can truly \"live\" without asking anyone for permission!")
                 ),
             ],
-            audioDurationSeconds: 293,
+            audioDurationSeconds: 295,
             currentProgress: 0.0
         )
         cores[7] = CoreChapterContent(
@@ -2050,7 +2050,7 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "Demand the boring version",
-                            description: "Financial news is mathematically engineered to terrify you into clicking. Open your Updates tab and rely strictly on the AI summaries. Let the system strip out the apocalyptic adjectives and give you the cold, boring facts in three simple bullet points.",
+                            description: "Financial news is mathematically engineered to terrify you into clicking. Open your Updates tab and rely strictly on the AI summaries. Let the system strip out the apocalyptic adjectives and give you the cold, boring facts in a few short bullet points.",
                             isCompleted: false
                         ),
                     ])
@@ -2131,18 +2131,18 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "Interrogate the Valuation",
-                            description: "Whenever you feel yourself falling in love with a company's narrative, open the Research tab and generate a Deep Research Report. Don't stop at the executive summary. Scroll aggressively past the pros and force yourself to read the Valuation Analysis and the cons list first. If the AI flags the stock as severely \"Overvalued\" with a negative margin of safety, the risk is too high. Think again!",
+                            description: "Whenever you feel yourself falling in love with a company's narrative, open the Research tab and generate a Deep Research Report. Don't stop at the executive summary. Scroll past the Bull Case, and force yourself to read the Bear Case and the Valuation & Institutions section first. If the price looks far above what the business seems to be worth, the risk may be too high. Think again!",
                             isCompleted: false
                         ),
                         ActionStep(
                             title: "Chat with the Cold Truth",
-                            description: "When an internet guru promises a revolutionary new paradigm that \"changes the rules of investing,\" open the Wiser tab to chat with Caydex AI, with a simple question: \"Has this kind of market narrative happened before, and how does it usually end?\". Let the vector-stored logic of history throw cold water on the hot mirage.",
+                            description: "When an internet guru promises a revolutionary new paradigm that \"changes the rules of investing,\" open the Wiser tab to chat with Cay AI, with a simple question: \"Has this kind of market narrative happened before, and how does it usually end?\". Let the vector-stored logic of history throw cold water on the hot mirage.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 288,
+            audioDurationSeconds: 289,
             currentProgress: 0.0
         )
         cores[12] = CoreChapterContent(
@@ -2247,12 +2247,12 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Peter Lynch, the legend who ran the Magellan Fund, used to laugh about this. He described the \"institutional imperative\" that paralyzes professional fund managers. Imagine a fund manager at a cocktail party. He explains that he can’t just buy a stock because it’s profitable; he has to buy what is \"acceptable.\"")
+                    content: .text("Peter Lynch, the legend who ran the Magellan Fund, used to laugh about this. He described the unwritten rules that paralyze professional fund managers. Imagine a fund manager at a cocktail party. He explains that he can’t just buy a stock because it’s profitable; he has to buy what is \"acceptable.\"")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Lynch famously noted that \"You never get fired for losing money on IBM.\" If a manager buys IBM and it tanks, his boss shrugs—everyone holds IBM. But if that same manager buys a small, obscure company like a donut chain or a motel franchise, and that tanks? He’s fired for gambling. By the time an institution is \"allowed\" to buy a high-growth stock, the company has usually been performing well for years. The \"Smart Money\" is actually the \"Late Money.\" They are forced to wait until the coast is clear, leaving the biggest gains on the table for the flexible amateur who saw the lines out the door three years earlier.")
+                    content: .text("Lynch said there was an unwritten rule on Wall Street: you will never lose your job for losing your client's money in IBM. If a manager buys IBM and it tanks, his boss shrugs—everyone holds IBM. But if that same manager buys a small, obscure company like a donut chain or a motel franchise, and that tanks? He’s fired for gambling. By the time an institution is \"allowed\" to buy a high-growth stock, the company has usually been performing well for years. The \"Smart Money\" is actually the \"Late Money.\" They are forced to wait until the coast is clear, leaving the biggest gains on the table for the flexible amateur who saw the lines out the door three years earlier.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -2267,7 +2267,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Think about the early days of Zoom or specialized AI tools. You might use a new piece of software at work every day, loving how it solves a problem. Meanwhile, Wall Street analysts can’t cover it yet because it’s too small, and the ETFs can’t buy it because it’s not in the S&P 500. This creates a massive inefficiency. While the algorithms are fighting over fractions of a penny on Tesla, you have free reign in the under-followed small-cap market. Your lack of a \"compliance department\" is your greatest competitive advantage.")
+                    content: .text("Think about the early days of Zoom or specialized AI tools. You might use a new piece of software at work every day, loving how it solves a problem. Meanwhile, few Wall Street analysts cover it yet because it’s small, and the giant S&P 500 funds can’t buy it because it’s not in their index. This creates a massive inefficiency. While the algorithms are fighting over fractions of a penny on Tesla, you have free rein in the under-followed small-cap market. Your lack of a \"compliance department\" is your greatest competitive advantage.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -2285,13 +2285,13 @@ extension CoreChapterContent {
                         ),
                         ActionStep(
                             title: "Identify the Institutional Blindspot",
-                            description: "Look at the products you use that are essential but \"boring\" or too small for the news to cover. If an ETF can't buy it yet, put it on your watchlist.",
+                            description: "Look at the products you use that are essential but \"boring\" or too small for the news to cover. If the big S&P 500 funds don't own it yet, put it on your watchlist.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 183,
+            audioDurationSeconds: 188,
             currentProgress: 0.0
         )
         cores[2] = CoreChapterContent(
@@ -2323,7 +2323,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Lynch tells the story of the frantic calls he’d get during market crashes. Even when his fund, Magellan, was the best performing in the world, the average investor in his fund actually lost money. Why? because they bought in when he was on the cover of a magazine and sold out the moment the market dipped. They treated the stock market like a savings account that pays 15% interest. It doesn't. He explains that the most important organ for investing isn't the brain; it's the stomach. If you are susceptible to selling everything in a panic because \"The Big One\" is coming, you should never buy a stock in the first place. You are better off in a money market fund than being right about a company but wrong about your own psychology.")
+                    content: .text("Lynch tells the story of the frantic calls he’d get during market crashes. Even when his fund, Magellan, was the best performing in the world, the average investor in his fund made far less than the fund itself. Why did that happen? Because they bought in when he was on the cover of a magazine and sold out the moment the market dipped. They treated the stock market like a savings account that pays 15% interest. It doesn't. He explains that the most important organ for investing isn't the brain; it's the stomach. If you are susceptible to selling everything in a panic because \"The Big One\" is coming, you should never buy a stock in the first place. You are better off in a money market fund than being right about a company but wrong about your own psychology.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -2351,7 +2351,7 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "The \"Sleep Well\" Check",
-                            description: "If you wake up worrying about a stock, sell down to the \"sleeping point.\"",
+                            description: "If you wake up worrying about a stock, you may own too much of it. Think about what size would let you sleep.",
                             isCompleted: false
                         ),
                         ActionStep(
@@ -2362,7 +2362,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 194,
+            audioDurationSeconds: 200,
             currentProgress: 0.0
         )
         cores[3] = CoreChapterContent(
@@ -2389,12 +2389,12 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Peter Lynch loved to poke fun at the \"The Great Worry.\" He tells the story of how, in the 1950s, people were terrified of a nuclear war and a depression; in the 1970s, it was oil prices; in the 1980s, it was Japan taking over the world. There was never a year where a sensible person couldn’t find a dozen logical reasons to sell everything and hide under the bed.")
+                    content: .text("Peter Lynch loved to poke fun at all this worry. He tells the story of how, in the 1950s, people were terrified of a nuclear war and a depression; in the 1970s, it was oil prices; in the 1980s, it was Japan taking over the world. There was never a year where a sensible person couldn’t find a dozen logical reasons to sell everything and hide under the bed.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Lynch illustrated this with his \"Cocktail Party Theory.\" When he’d go to a party during a market bottom, no one wanted to talk about stocks; they talked about dentistry or the weather. When the market was up 15%, they’d ask him for tips. When the market was at a dangerous peak, they were giving him tips. His point was simple: the crowd is always reacting to what has happened, not what will happen. He famously said, \"If you could predict the economy, you'd be a billionaire.\" Since you can't, you must ignore the macro and focus entirely on the micro: the specific earnings of the company in front of you.")
+                    content: .text("Lynch illustrated this with his \"Cocktail Party Theory.\" When he’d go to a party during a market bottom, no one wanted to talk about stocks; they talked about dentistry or the weather. When the market was up 30%, they’d ask him for tips. When the market was at a dangerous peak, they were giving him tips. His point was simple: the crowd is always reacting to what has happened, not what will happen. He joked that if economists could predict recessions and interest rates two times in a row, they would all be millionaires. And you can't do it either. Since you can't, you must ignore the macro and focus entirely on the micro: the specific earnings of the company in front of you.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -2409,7 +2409,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Think about the COVID-19 crash. Macro-economists predicted a decade-long depression. If you listened to the macro noise, you sold everything. But if you ignored the economy and looked at the micro, you saw that companies like Zoom, Peloton, and Amazon were seeing explosive, unprecedented demand. The economy was closed, but specific businesses were booming. The same applies to AI today. While pundits argue about a \"soft landing\" or \"hard landing\" for the GDP, specific companies are deploying LLMs and revolutionizing productivity regardless of what the Fed does next week.")
+                    content: .text("Think about the COVID-19 crash. A few famous economists warned of a long depression. If you listened to the macro noise, you sold everything. But if you ignored the economy and looked at the micro, you saw that companies like Zoom, Peloton, and Amazon were seeing explosive, unprecedented demand. The economy was closed, but specific businesses were booming. The same applies to AI today. While pundits argue about a \"soft landing\" or \"hard landing\" for the GDP, specific companies are deploying LLMs and revolutionizing productivity regardless of what the Fed does next week.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -2428,7 +2428,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 182,
+            audioDurationSeconds: 189,
             currentProgress: 0.0
         )
         cores[4] = CoreChapterContent(
@@ -2488,7 +2488,7 @@ extension CoreChapterContent {
                         ),
                         ActionStep(
                             title: "The \"Workplace Edge\"",
-                            description: "What software or hardware does your company buy that actually works? What is the industry standard that everyone hates? (Short candidate).",
+                            description: "What software or hardware does your company buy that actually works? What is the industry standard that everyone hates? (A company to stay away from).",
                             isCompleted: false
                         ),
                         ActionStep(
@@ -2499,7 +2499,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 201,
+            audioDurationSeconds: 203,
             currentProgress: 0.0
         )
         cores[5] = CoreChapterContent(
@@ -2531,7 +2531,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Lynch loved SCI because it hit every single one of his \"Perfect Stock\" criteria: it had a boring name, it did something disagreeable (nobody likes thinking about death), and rumors about the industry were depressing. Wall Street analysts refused to cover it because they didn't want to call their clients and say, \"I've got a great deal on coffins.\" Because the pros ignored it, the stock price stayed low relative to its earnings for years, allowing Lynch to buy in cheap while the company quietly bought up mom-and-pop funeral homes across the country, compounding its value in the shadows. He jokingly said if he could find a company with a name like \"Bob’s Toxic Waste & Septic Tank Cleaning,\" he’d buy it immediately.")
+                    content: .text("Lynch loved SCI because it hit every single one of his \"Perfect Stock\" criteria: it had a boring name, it did something disagreeable (nobody likes thinking about death), and rumors about the industry were depressing. Wall Street analysts refused to cover it because they didn't want to call their clients and say, \"I've got a great deal on coffins.\" Because the pros ignored it, the stock price stayed low relative to its earnings for years, allowing Lynch to buy in cheap while the company quietly bought up mom-and-pop funeral homes across the country, compounding its value in the shadows. He even made up his perfect company. He called it \"Cajun Cleansers,\" and its boring job was to remove mildew stains from furniture, rare books, and curtains.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -2565,7 +2565,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 173,
+            audioDurationSeconds: 174,
             currentProgress: 0.0
         )
         cores[6] = CoreChapterContent(
@@ -2615,38 +2615,23 @@ extension CoreChapterContent {
                     content: .text("The Action Plan")
                 ),
                 CoreChapterSection(
-                    type: .heading,
-                    title: nil,
-                    content: .text("Match the Strategy")
-                ),
-                CoreChapterSection(
-                    type: .paragraph,
-                    title: nil,
-                    content: .text("Cyclicals (Chips, Energy, Crypto): Sell when P/E is low (earnings are at peak).")
-                ),
-                CoreChapterSection(
-                    type: .paragraph,
-                    title: nil,
-                    content: .text("Fast Growers (AI, SaaS): Hold as long as the earnings growth story is intact.")
-                ),
-                CoreChapterSection(
-                    type: .paragraph,
-                    title: nil,
-                    content: .text("Stalwarts (Big Tech): Sell if the valuation gets absurd (e.g., 80x earnings).")
-                ),
-                CoreChapterSection(
                     type: .actionPlan,
                     title: nil,
                     content: .actionPlan([
                         ActionStep(
                             title: "Audit Your Portfolio",
-                            description: "Go through every stock you own and write one of the six categories next to it. If you can't categorize it, sell it.",
+                            description: "Go through every stock you own and write one of the six categories next to it. If you can't categorize it, you don't know the company well enough yet. Study it more.",
+                            isCompleted: false
+                        ),
+                        ActionStep(
+                            title: "Match the Strategy to the Type",
+                            description: "For Cyclicals (Chips, Energy, Crypto Miners), be careful when the P/E is low, because earnings may be at their peak. For Fast Growers (AI, SaaS), hold on as long as the earnings growth story is intact. For Stalwarts (Big Tech), think about selling if the valuation gets absurd (e.g., 50x earnings).",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 172,
+            audioDurationSeconds: 182,
             currentProgress: 0.0
         )
         cores[7] = CoreChapterContent(
@@ -2663,7 +2648,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("You are hypnotized by the wrong number. You wake up, check your phone, and see a stock price. It’s up $5. You feel brilliant. It’s down $10. You feel like a failure. You are letting the market’s mood swings dictate your emotional state. This is because you view a stock as a piece of paper that magically changes value, rather than what it actually is: a claim on a stream of cash. If you don't know exactly how the company makes a dollar of profit, you are walking blindfolded into traffic.")
+                    content: .text("You are hypnotized by the wrong number. You wake up, check your phone, and see a stock price. It went up $5, and you feel brilliant. The next day it falls $10, and you feel like a failure. You are letting the market’s mood swings dictate your emotional state. This is because you view a stock as a piece of paper that magically changes value, rather than what it actually is: a claim on a stream of cash. If you don't know exactly how the company makes a dollar of profit, you are walking blindfolded into traffic.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -2678,7 +2663,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("He loved to show charts where the stock price line wobbled all over the place like a drunk, while the earnings line climbed steadily upward like a staircase. His point? The drunk (price) eventually has to come home to the staircase (earnings). If a company’s earnings grow by 20% a year for a decade, the stock price will eventually follow, regardless of wars, recessions, or bad moods on Wall Street. He famously said, \"If you can’t predict the earnings, you can’t predict the stock.\" He didn't care about the \"story\" unless the story ended in a check being cashed.")
+                    content: .text("He loved to show charts where the stock price line wobbled all over the place like a drunk, while the earnings line climbed steadily upward like a staircase. His point? The drunk (price) eventually has to come home to the staircase (earnings). If a company’s earnings grow by 20% a year for a decade, the stock price will eventually follow, regardless of wars, recessions, or bad moods on Wall Street. He said that people may bet on the hourly wiggles in a stock, but in the long run it is the earnings that move it. He didn't care about the \"story\" unless the story ended in a check being cashed.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -2712,7 +2697,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 176,
+            audioDurationSeconds: 183,
             currentProgress: 0.0
         )
         cores[8] = CoreChapterContent(
@@ -2749,12 +2734,12 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("He tells the story of Chrysler in the early 1980s. Everyone thought the company was dead. The stock was trading at miserable lows. But Lynch dug into the debt structure and found a crucial detail that the market missed: Chrysler’s debt was mostly \"funded debt\" (long-term bonds), not \"bank debt\" (loans the bank can call in immediately). This meant Chrysler had time to turn the ship around. The banks couldn't force them into bankruptcy overnight.")
+                    content: .text("He tells the story of Chrysler in the early 1980s. Everyone thought the company was dead. The stock was trading at miserable lows. But Lynch looked at the money and found a crucial detail that the market missed: Chrysler had about one billion dollars in cash, and the government had guaranteed more than one billion dollars of its loans. This meant Chrysler had time to turn the ship around. Lynch also taught that the kind of debt matters. With \"bank debt,\" the bank can ask for its money back at any time. With \"funded debt\" (long-term bonds), nobody can call it in as long as the company pays the interest.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("He also obsessed over Inventory. Lynch would look at a company’s sales growth versus its inventory growth. If sales were up 10% but inventory was up 30%, he ran for the exit. Why? Because it meant the company was stuffing warehouses with products nobody wanted. In the retail world, unsold inventory is like rotting fish—the longer it sits, the more it stinks, and eventually, you have to pay someone to take it away (mark it down to zero). He viewed a buildup of inventory as the single most reliable \"sell signal\" in the market, often appearing months before the stock price collapsed.")
+                    content: .text("He also obsessed over Inventory. Lynch would look at a company’s sales growth versus its inventory growth. If sales were up 10% but inventory was up 30%, he ran for the exit. Why was that so bad? Because it meant the company was stuffing warehouses with products nobody wanted. In the retail world, unsold inventory is like rotting fish—the longer it sits, the more it stinks, and eventually, you have to pay someone to take it away (mark it down to zero). He viewed a buildup of inventory as a clear warning sign, often appearing months before the stock price collapsed.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -2787,7 +2772,7 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "The \"Net Cash\" Calculation",
-                            description: "Before buying, take Cash & Equivalents and subtract Long-Term Debt. If the number is positive, the company has a \"fortress balance sheet\" (like Google or Apple). If it’s deeply negative, check the interest rate on that debt.",
+                            description: "Before buying, take Cash plus Short-Term Investments and subtract Long-Term Debt. If the number is positive, the company has a \"fortress balance sheet.\" It could pay off that debt and still have money left. If it’s deeply negative, check the interest rate on that debt.",
                             isCompleted: false
                         ),
                         ActionStep(
@@ -2803,7 +2788,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 252,
+            audioDurationSeconds: 269,
             currentProgress: 0.0
         )
         cores[9] = CoreChapterContent(
@@ -2835,12 +2820,12 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("He tells the story of companies that were printing money in a boring, profitable niche (like making razors or cigarettes) and then decided to \"diversify\" by buying completely unrelated businesses—like a razor company buying a turkey farm. Lynch viewed a high dividend not just as a payout, but as a \"discipline.\" If a company commits to paying a dividend, the CEO can't waste that cash on a foolish acquisition. The money is gone; it’s in your pocket.")
+                    content: .text("He tells the story of companies that were printing money in a boring, profitable niche (like making razors or cigarettes) and then decided to \"diversify\" by buying completely unrelated businesses—like General Mills, the cereal company, buying toy makers and clothing stores. Lynch viewed a high dividend not just as a payout, but as a \"discipline.\" If a company commits to paying a dividend, the CEO can't waste that cash on a foolish acquisition. The money is gone; it’s in your pocket.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("He loved the \"dull\" management teams that simply raised the dividend every year. It was a signal that the business was real. He famously said that while companies can fake earnings with accounting tricks, \"dividends don't lie.\" You either have the cash to pay them, or you don't.")
+                    content: .text("He loved the \"dull\" management teams that simply raised the dividend every year. It was a signal that the business was real. Another famous investor, Geraldine Weiss, said it best: companies can fake earnings with accounting tricks, but \"dividends don't lie.\" You either have the cash to pay them, or you don't.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -2850,7 +2835,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("In the modern tech world, \"Diworsification\" has a new face: \"Moonshots.\" Look at Meta (Facebook) in 2021-2022. They were generating billions in ad revenue, but instead of returning it to shareholders, they burned billions trying to build the \"Metaverse.\" The stock collapsed. It was only when Mark Zuckerberg cut costs and initiated a dividend in 2024 that the market truly forgave him.")
+                    content: .text("In the modern tech world, \"Diworsification\" has a new face: \"Moonshots.\" Look at Meta (Facebook) in 2021 and 2022. They were generating billions in ad revenue, but they burned billions of it trying to build the \"Metaverse.\" The stock collapsed. It was only when Mark Zuckerberg cut costs in 2023 that the market began to forgive him. A year later, Meta paid its first dividend.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -2874,7 +2859,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 174,
+            audioDurationSeconds: 178,
             currentProgress: 0.0
         )
         cores[10] = CoreChapterContent(
@@ -2906,7 +2891,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Peter Lynch viewed portfolio management as gardening. He argued that there is no magic number of stocks to own, but there is a magic rule: only own what you can follow. He mocked the idea of \"diversification\" for its own sake, calling it \"diworsification.\"")
+                    content: .text("Peter Lynch viewed portfolio management as gardening. He argued that there is no magic number of stocks to own, but there is a magic rule: only own what you can follow. He mocked the idea of \"diversification\" for its own sake, calling it a \"foolish diversity.\"")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -2939,13 +2924,13 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "The 5-Stock Rule",
-                            description: "Can you name 5 specific reasons why you own a stock? If you have 20 stocks, you probably can't do this for all of them. Consolidate.",
+                            description: "Can you name 5 specific reasons why you own a stock? If you have 20 stocks, you probably can't do this for all of them. If so, think about owning fewer.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 176,
+            audioDurationSeconds: 178,
             currentProgress: 0.0
         )
         cores[11] = CoreChapterContent(
@@ -2987,7 +2972,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("In the modern world, \"stories\" rot faster than ever. Technology accelerates the lifecycle of companies. Think about BlackBerry. For years, it was the standard for business communication. It was a \"Fast Grower.\" Then the iPhone launched. The story didn't just change; it evaporated overnight. Investors who re-evaluated the \"moat\" (physical keyboards vs. touchscreens) got out. Those who relied on past glory (\"Everyone uses BBM!\") lost everything. The same happened with Peloton. The \"story\" was: \"Everyone is working out at home forever.\" Then gyms reopened. The story broke. If you didn't re-evaluate immediately when vaccines rolled out, you rode the stock all the way down. Today, you must watch for \"AI Disruption.\" Is your \"Stalwart\" software company about to be automated away by a Large Language Model? If the fundamental \"why\" of your investment is threatened by a new technology, you must sell before the earnings report confirms the damage.")
+                    content: .text("In the modern world, \"stories\" rot faster than ever. Technology accelerates the lifecycle of companies. Think about BlackBerry. For years, it was the standard for business communication. It was a \"Fast Grower.\" Then the iPhone launched. The story didn't just change; it evaporated overnight. Investors who re-evaluated the \"moat\" (physical keyboards vs. touchscreens) got out. Those who relied on past glory (\"Everyone uses BBM!\") lost everything. The same happened with Peloton. The \"story\" was: \"Everyone is working out at home forever.\" Then gyms reopened. The story broke. If you didn't re-evaluate immediately when vaccines rolled out, you rode the stock all the way down. Today, you must watch for \"AI Disruption.\" Is your \"Stalwart\" software company about to be automated away by a Large Language Model? If the fundamental \"why\" of your investment is threatened by a new technology, you should recheck the whole story now, and not wait for the earnings report to confirm the damage.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -3011,7 +2996,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 185,
+            audioDurationSeconds: 188,
             currentProgress: 0.0
         )
         cores[12] = CoreChapterContent(
@@ -3043,7 +3028,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("He tells the story of the Cyclical Trap. Amateur investors love to buy Cyclicals (like auto companies or steel mills) when the P/E ratio is low, thinking they are getting a bargain. Lynch whispered the exact opposite: \"Sell the Cyclical when the P/E is low.\" Why? Because for a Cyclical, a low P/E means earnings are at a record high, the economy is booming, and everything is perfect. This is the top. The only place to go is down. Conversely, he advised holding Fast Growers (like a young Walmart or Taco Bell) even if the P/E looked high, provided the growth story was still intact. As long as they were opening new stores and same-store sales were rising, he held on. He didn't sell because the stock went up; he sold only when the company stopped growing or the valuation became mathematically impossible (like a Stalwart trading at 50x earnings).")
+                    content: .text("He tells the story of the Cyclical Trap. Amateur investors love to buy Cyclicals (like auto companies or steel mills) when the P/E ratio is low, thinking they are getting a bargain. Lynch taught the exact opposite: with a Cyclical, a low P/E can be a warning to get out. Why? Because for a Cyclical, a low P/E means earnings are at a record high, the economy is booming, and everything is perfect. This is the top. The only place to go is down. Conversely, he advised holding Fast Growers (like a young Walmart or Taco Bell) even if the P/E looked high, provided the growth story was still intact. As long as they were opening new stores and same-store sales were rising, he held on. He didn't sell because the stock went up; he sold only when the company stopped growing or the valuation became mathematically impossible (like a Stalwart trading at 50x earnings).")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -3063,7 +3048,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Wall Street has spent billions constructing an illusion designed to intimidate you, desperate to make you believe that beating the market requires a team of analysts, expensive terminals, or complex deep learning models predicting price movements. In reality, their massive size and rigid institutional compliance rules are their fatal flaws, forcing them to buy late and locking them out of the most lucrative early-stage growth. By stripping away the macroeconomic noise and ignoring the seduction of \"sexy\" trends, you’ve discovered that your greatest competitive moat is your own daily life. The \"Smart Money\" is handcuffed, but you—the observant amateur—have the agility to spot the next massive winner in your shopping cart, your software stack, or your local neighborhood long before the index funds are allowed to buy in.")
+                    content: .text("Wall Street has spent billions constructing an illusion designed to intimidate you, desperate to make you believe that beating the market requires a team of analysts, expensive terminals, or complex deep learning models predicting price movements. In reality, their massive size and rigid institutional compliance rules are their fatal flaws, forcing them to buy late and locking them out of the most lucrative early-stage growth. By stripping away the macroeconomic noise and ignoring the seduction of \"sexy\" trends, you’ve discovered that your greatest competitive moat is your own daily life. The \"Smart Money\" is handcuffed, but you—the observant amateur—have the agility to spot the next massive winner in your shopping cart, your software stack, or your local neighborhood long before the big S&P 500 funds are allowed to buy in.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -3071,7 +3056,7 @@ extension CoreChapterContent {
                     content: .text("Tomorrow morning, when the opening bell rings and the financial networks scream about the next imminent crisis, you are no longer the market's prey. You now operate with a ruthless, resilient system: you know how to leverage your local knowledge, run the financial forensics on an earnings engine, and execute strict exit protocols based on a company's true category rather than its stock price. You are no longer playing their gamified, high-frequency casino; you are playing the quiet, patient game of business ownership. So, trust the balance sheet, and just look around you—the edge has been yours the whole time, and now you finally know how to master it.")
                 ),
             ],
-            audioDurationSeconds: 281,
+            audioDurationSeconds: 284,
             currentProgress: 0.0
         )
         books[4] = cores
@@ -3101,7 +3086,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Philip Fisher didn’t trust the menu. He coined the term \"Scuttlebutt\"—an old naval term for the gossip around the water cooler. Fisher’s genius wasn't in analyzing balance sheets, but in acting like a detective. He believed that the most honest information about a company (Company A) never came from Company A itself.")
+                    content: .text("Philip Fisher didn’t trust the menu. He called his method \"Scuttlebutt\"—an old naval term for the gossip around the water barrel. Fisher’s genius wasn't in analyzing balance sheets, but in acting like a detective. He believed that the most honest information about a company (Company A) never came from Company A itself.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -3187,12 +3172,12 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Philip Fisher refused to invest in \"lab experiments.\" He tells the story of visiting companies where the R&D department was treated like royalty—pristine labs, unlimited budgets, geniuses in white coats. But when he asked about the sales organization, the executives would wave it off as a necessary evil. Fisher would immediately walk away.")
+                    content: .text("Philip Fisher refused to invest in \"lab experiments.\" One of his famous fifteen points asks a simple question: does the company have an above-average sales organization? He warned that very few products are so good that they reach their full sales without expert selling.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("He knew that without a ruthless, efficient mechanism to educate the customer, innovation is just an expensive hobby. He looked for companies that treated their salespeople with the same reverence as their scientists. Fisher realized that a \"profit squeeze\" rarely comes from high manufacturing costs; it comes from an inefficient sales team that burns cash trying to find customers. The \"Common Stock\" winner wasn't just an inventor; it was a master storyteller.")
+                    content: .text("He knew that without a ruthless, efficient mechanism to educate the customer, innovation is just an expensive hobby. He looked for companies that treated their salespeople with the same reverence as their scientists. Fisher believed that good production, good research, and good selling are all needed. If one is weak, the company will struggle. The \"Common Stock\" winner wasn't just an inventor; it was a master storyteller.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -3231,7 +3216,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 205,
+            audioDurationSeconds: 200,
             currentProgress: 0.0
         )
         cores[3] = CoreChapterContent(
@@ -3258,7 +3243,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Philip Fisher had a ruthless litmus test for management: The \"Clam\" Factor. He tells the story of management teams that were the darlings of Wall Street—friendly, accessible, and constantly issuing press releases—as long as the charts were green. But the moment a factory burned down or a product failed, the phone lines went dead. They \"clammed up.\" Fisher instantly sold these stocks.")
+                    content: .text("Philip Fisher had a ruthless litmus test for management: The \"Clam\" Factor. He tells the story of management teams that were the darlings of Wall Street—friendly, accessible, and constantly issuing press releases—as long as the charts were green. But the moment a factory burned down or a product failed, the phone lines went dead. They \"clammed up.\" Fisher stayed away from companies like that.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -3291,7 +3276,7 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "The \"Bad News\" Audit",
-                            description: "Find the last time the company's stock dropped 10% in a single day. Find the CEO's statement or tweet from that exact day. If they blamed \"macroeconomics\" or the \"Fed\" instead of their own execution, sell the stock.",
+                            description: "Find the last time the company's stock dropped 10% in a single day. Find the CEO's statement or tweet from that exact day. If they blamed \"macroeconomics\" or the \"Fed\" instead of their own execution, treat it as a warning sign, and look closer.",
                             isCompleted: false
                         ),
                         ActionStep(
@@ -3302,7 +3287,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 190,
+            audioDurationSeconds: 193,
             currentProgress: 0.0
         )
         cores[4] = CoreChapterContent(
@@ -3319,7 +3304,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Here is how you lose a fortune while trying to save lunch money. You find the perfect company. You’ve done the \"Scuttlebutt.\" You know it’s the next big thing. The stock is trading at $50.50. You, trying to be a \"smart\" trader, put in a limit order at $50.00. You want that psychological win of getting a bargain. The stock dips to $50.05, then turns around and runs to $500. You missed a 1,000% return because you were haggling over 50 cents. Most investors fail not because they pick the wrong stock, but because they treat a generational asset like a used car, refusing to buy unless the sticker price is slashed.")
+                    content: .text("Here is how you lose a fortune while trying to save lunch money. You find the perfect company. You’ve done the \"Scuttlebutt.\" You know it’s the next big thing. The stock is trading at $50.50. You, trying to be a \"smart\" trader, put in a limit order at $50.00. You want that psychological win of getting a bargain. The stock dips to $50.05, then turns around and runs to $500. You missed a gain of almost 900% because you were haggling over 50 cents. Most investors fail not because they pick the wrong stock, but because they treat a generational asset like a used car, refusing to buy unless the sticker price is slashed.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -3334,7 +3319,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("He placed his limit order and waited. The stock hovered, touched $35.25, and then the earnings report came out. It skyrocketed. Decades later, that company had split multiple times and was worth millions. The investor had been \"right\" about everything—the product, the management, the growth—except the price. Fisher’s rule became absolute: If the company is truly a \"Common Stock\" compounder, the current price is almost irrelevant in the long run. Buying \"at the market\" is the only way to ensure you actually get a seat on the rocket.")
+                    content: .text("He placed his order for 100 shares at $35.00 and waited. The stock never sold at $35.00 again. Almost twenty-five years later, counting the splits and stock dividends, each of those shares was worth more than $500. To save $50, he gave up more than $46,000. The investor had been \"right\" about everything—the product, the management, the growth—except the price. Fisher’s rule became absolute: If the company is truly a \"Common Stock\" compounder, the current price is almost irrelevant in the long run. Buying \"at the market\" is the only way to ensure you actually get a seat on the rocket.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -3357,18 +3342,18 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "The \"Market Order\" Rule",
-                            description: "If you have high conviction (Core 1, 2, & 3 are met), never use a Limit Order to try and save 1-2%. Hit \"Market Buy.\" The risk of missing the boat is mathematically higher than the risk of overpaying by 2%.",
+                            description: "If you have high conviction (Core 1, 2, & 3 are met), don't let a difference of 1% or 2% in price keep you out of a great company. Fisher's lesson is simple: the cost of missing a great company can be far bigger than the cost of paying a little more.",
                             isCompleted: false
                         ),
                         ActionStep(
                             title: "The \"Glitch\" Entry",
-                            description: "Set alerts for \"non-fundamental\" crashes. If a solid company drops 15% because of a broader market panic (like a generic \"inflation scare\") or a temporary technical outage, that is your only valid \"timing\" signal. Buy the panic, ignore the price.",
+                            description: "Set alerts for \"non-fundamental\" crashes. If a solid company drops 15% because of a broader market panic (like a generic \"inflation scare\") or a temporary technical outage, that is your only valid \"timing\" signal. That is the time to study the company again, while others panic.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 191,
+            audioDurationSeconds: 204,
             currentProgress: 0.0
         )
         cores[5] = CoreChapterContent(
@@ -3390,17 +3375,17 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("The Accidental Billionaire")
+                    content: .text("The Classmate Deal")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Philip Fisher noticed something strange about the wealthiest families he advised. They didn't get rich by being smart traders; they got rich because they were \"trapped.\" In Fisher's time, capital gains taxes were incredibly high—sometimes over 25-30% on paper profits. He tells the story of investors who bought a great company, watched it double, and wanted to sell. But when they calculated the tax bill, they realized they would lose a third of their wealth to the IRS. So, they gritted their teeth and held.")
+                    content: .text("Philip Fisher explained this with a simple story. Imagine it is the day you finish college. All your classmates need cash right now. Each one offers you the same deal: give me money today, and I will give you a share of everything I earn for the rest of my life. You pick the classmates you believe in most. Ten years later, one of them is a huge success.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Ten years later, that \"forced holding\" had turned a double into a 50-bagger. The tax code had accidentally immunized them against their own stupidity. Fisher realized that the only time to sell a company is when the business changes (Core 1, 2, or 3 breaks), never because the price has gone up. If the job of the company is to grow, your job is to do nothing.")
+                    content: .text("Then someone offers you six times your money for that deal. Would you sell it, just because it went up, and give the money to a classmate who is going nowhere? Of course not. But investors do this with stocks every day. Fisher gave only three good reasons to sell: you made a mistake when you bought, the business has changed for the worse (Core 1, 2, or 3 breaks), or you have found a clearly better company. A higher price alone is never a reason. And when you do sell a winner, you also pay tax on the gain. If the job of the company is to grow, your job is to do nothing.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -3428,13 +3413,13 @@ extension CoreChapterContent {
                         ),
                         ActionStep(
                             title: "The \"Broken Gear\" Rule",
-                            description: "The only valid sell signal is if the \"Engine\" (Core 2) or the \"Management\" (Core 3) is broken. If the CEO leaves or the product stops growing, sell immediately, regardless of the price.",
+                            description: "The most important sell signal is if the \"Engine\" (Core 2) or the \"Management\" (Core 3) is broken. If the CEO leaves or the product stops growing, check again if your reasons for owning the stock are still true, whatever the price is.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 184,
+            audioDurationSeconds: 201,
             currentProgress: 0.0
         )
         cores[6] = CoreChapterContent(
@@ -3486,7 +3471,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The \"Narrative\" vs. Numbers: Look at Netflix in 2022. The narrative was \"streaming is over.\" The stock crashed. But the numbers (subscribers, revenue per user) showed the engine was still running. If you listened to the noise, you sold. If you looked at the \"Engine\" (Core 2), you bought.")
+                    content: .text("The \"Narrative\" vs. Numbers: Look at Netflix in 2022. The narrative was \"streaming is over.\" The stock crashed. But the numbers told a calmer story. Netflix did lose subscribers for two quarters, but it was still making billions in profit, and by the autumn it was growing again. If you listened to the noise, you sold. If you looked at the \"Engine\" (Core 2), you bought.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -3504,13 +3489,13 @@ extension CoreChapterContent {
                         ),
                         ActionStep(
                             title: "The \"Quarterly\" Rule",
-                            description: "Only check your stock prices once every 3 months, right after the earnings report. If the company hit its numbers, close the app. If the price is down but the numbers are up, buy more.",
+                            description: "Only check your stock prices once every 3 months, right after the earnings report. If the company hit its numbers, close the app. If the price is down but the numbers are up, find out why before you do anything.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 187,
+            audioDurationSeconds: 196,
             currentProgress: 0.0
         )
         books[5] = cores
@@ -3588,7 +3573,7 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "Calculate the Croupier's Cut",
-                            description: "Log into your current accounts. Locate the \"Expense Ratio\" for every fund you own. If any number is above 0.5%, you are actively donating your future wealth to a Helper. Mark it for consideration more.",
+                            description: "Log into your current accounts. Locate the \"Expense Ratio\" for every fund you own. If any number is above 0.5%, you are actively donating your future wealth to a Helper. Mark it for a closer look.",
                             isCompleted: false
                         ),
                         ActionStep(
@@ -3599,7 +3584,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 217,
+            audioDurationSeconds: 218,
             currentProgress: 0.0
         )
         cores[2] = CoreChapterContent(
@@ -3631,7 +3616,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The author, channeling the wisdom of his mentor, tells us that the stock market is actually two separate games played on the same field.")
+                    content: .text("The author, borrowing an idea from the business school dean Roger Martin, tells us that the stock market is actually two separate games played on the same field.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -3674,13 +3659,13 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "The Moat Test",
-                            description: "Before you believe a hype cycle, run a Deep Research Report using the Quality Compounder agent. If the AI analysis cannot find a durable competitive advantage, you are gambling. Be careful!",
+                            description: "Before you believe a hype cycle, run a Deep Research Report using the Quality Compounder agent. If the AI analysis cannot find a durable competitive advantage, you are gambling, so be careful.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 200,
+            audioDurationSeconds: 202,
             currentProgress: 0.0
         )
         cores[3] = CoreChapterContent(
@@ -3717,7 +3702,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("This means the average investor only takes home 8%. For you to get 12%, someone else must get 6%. It is a mathematical certainty. The author describes the industry as a \"Giant Scam\" where the managers convince you they can find the winning stocks. But the data shows that over 15 or 20 years, almost no manager consistently wins. They are just flipping coins, and eventually, their luck runs out. The only winner is the house. The author acknowledges that yes, there are \"stars\"—the Warren Buffetts and Peter Lynchs of the world. But here is the catch: For every Buffett, there are a thousand managers who thought they were Buffett and failed.")
+                    content: .text("This means the average investor only takes home 8%. For you to get 12%, someone else must get 4%. It is a mathematical certainty. The author quotes Jack Meyer, who ran Harvard's endowment and called the investment business a \"giant scam.\" Its managers convince you they can find the winning stocks. But the data shows that over 15 or 20 years, almost no manager consistently wins. They are just flipping coins, and eventually, their luck runs out. The only winner is the house. The author acknowledges that yes, there are \"stars\"—the Warren Buffetts and Peter Lynchs of the world. But here is the catch: For every Buffett, there are a thousand managers who thought they were Buffett and failed.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -3750,18 +3735,18 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "The \"Whale\" Reality Check",
-                            description: "Go to the Whale Tracking tab in your app. Look for a stock where one major fund (e.g., a Hedge Fund) is buying and another is selling. Witness the zero-sum game in real-time: two \"geniuses\" betting against each other. Realize that if they can't agree, your odds of outsmarting them are near zero.",
+                            description: "Open the Tracking tab and tap Whales. Look for a stock where one major fund (e.g., a Hedge Fund) is buying and another is selling. Witness the zero-sum game in their latest filings: two \"geniuses\" betting against each other. Realize that if they can't agree, your odds of outsmarting them are near zero.",
                             isCompleted: false
                         ),
                         ActionStep(
                             title: "Diversify Your Survival",
-                            description: "Check your Portfolio Insights widget for your Diversification Score. If the score warns that you are heavily concentrated in one sector (e.g., \"90% Tech\"), you are trying to beat the dealer. Rebalance until the score indicates you own the \"House\" (the broad economy), not just a few risky tables.",
+                            description: "Open the Tracking tab, turn on Portfolio Insights, and read the Diversification card. If it shows that you are heavily concentrated in one sector (e.g., \"90% Tech\"), you are trying to beat the dealer. Ask yourself what it would take to own the \"House\" (the broad economy), not just a few risky tables.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 227,
+            audioDurationSeconds: 231,
             currentProgress: 0.0
         )
         cores[4] = CoreChapterContent(
@@ -3808,7 +3793,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The result? You don't lose 2.5% of your fortune. You lose nearly 65% of it. Yes, you heard that right, nearly 65%! The financial system—the \"croupiers\"—ends up taking two-thirds of the pie, leaving you, the one who took all the risk and put up all the capital, with the crumbs. The author’s lesson is stark: In investing, you get what you don't pay for. Costs are the only variable you can control with 100% certainty.")
+                    content: .text("The result? You don't lose 2.5% of your fortune. You lose nearly 70% of it. Yes, you heard that right, nearly 70%! The financial system—the \"croupiers\"—ends up taking more than two-thirds of the pie, leaving you, the one who took all the risk and put up all the capital, with the crumbs. The author’s lesson is stark: In investing, you get what you don't pay for. Costs are the only variable you can control with 100% certainty.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -3847,7 +3832,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 195,
+            audioDurationSeconds: 196,
             currentProgress: 0.0
         )
         cores[5] = CoreChapterContent(
@@ -3909,10 +3894,10 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The same applies to the \"Sector Rotation\" game in stocks. You sell your \"Clean Energy\" ETF because it's down to buy a \"Data Center\" ETF because it's hot. You are converting potential long-term capital gains (taxed at ~15-20%) into short-term gains (taxed at ~37%). You are sprinting up an escalator that is moving down.")
+                    content: .text("The same applies to the \"Sector Rotation\" game in stocks. You sell your \"Clean Energy\" ETF after a quick gain to buy a \"Data Center\" ETF because it's hot. You are converting potential long-term capital gains (usually taxed at 15% or 20%) into short-term gains (taxed at up to 37%). You are sprinting up an escalator that is moving down.")
                 ),
             ],
-            audioDurationSeconds: 181,
+            audioDurationSeconds: 184,
             currentProgress: 0.0
         )
         cores[6] = CoreChapterContent(
@@ -3949,7 +3934,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Then, gravity took over. The \"Reversion to the Mean\" kicked in. The Manhattan Fund didn't just underperform; it collapsed, losing 90% of its assets over the next few decades. The author uses this tragedy to illustrate a statistical certainty: \"Yesterday’s winners are tomorrow’s losers.\" The 5-star rating you see today is almost statistically guaranteed to become a 3-star or 1-star rating within five years. The \"Star\" system doesn't predict the future; it merely records the past.")
+                    content: .text("Then, gravity took over. The \"Reversion to the Mean\" kicked in. The Manhattan Fund didn't just underperform; it collapsed, losing 90% of its assets over the next few years. The author uses this tragedy to illustrate a statistical certainty: \"Yesterday’s winners are tomorrow’s losers.\" In one study, only about one in seven funds with a 5-star rating still had it ten years later. The \"Star\" system doesn't predict the future; it merely records the past.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -3969,10 +3954,10 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("But look closer. These funds often concentrate their bets on high-risk, unprofitable tech stocks. When interest rates rise or the hype cycle breaks (as we saw in 2022), the \"Disruptor\" funds crash harder than the market. If you bought in after the 5-star year—which is what 90% of retail investors do—you didn't buy the disruption; you paid for the bag. The \"Siren Song\" today is amplified by algorithms that feed you news about whoever is winning right now, blinding you to the cliff edge they are approaching.")
+                    content: .text("But look closer. These funds often concentrate their bets on high-risk, unprofitable tech stocks. When interest rates rise or the hype cycle breaks (as we saw in 2022), the \"Disruptor\" funds crash harder than the market. If you bought in after the 5-star year—which is what many retail investors do—you didn't buy the disruption; you paid for the bag. The \"Siren Song\" today is amplified by algorithms that feed you news about whoever is winning right now, blinding you to the cliff edge they are approaching.")
                 ),
             ],
-            audioDurationSeconds: 180,
+            audioDurationSeconds: 179,
             currentProgress: 0.0
         )
         cores[7] = CoreChapterContent(
@@ -4009,7 +3994,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("He tells the story of the \"Laziest Man in the Room.\" Imagine two investors. The first is the \"Picker.\" He is frantic. He reads annual reports until 2:00 AM, pays huge fees to managers, and constantly swaps one stock for another, trying to guess which company will survive. The second is the \"Haystack Owner.\" He is boring. He buys a single fund that owns a tiny slice of every public company in America. He goes to sleep.")
+                    content: .text("To see why it works, imagine two investors. The first is the \"Picker.\" He is frantic. He reads annual reports until 2:00 AM, pays huge fees to managers, and constantly swaps one stock for another, trying to guess which company will survive. The second is the \"Haystack Owner.\" He is boring. He buys a single fund that owns a tiny slice of every public company in America. He goes to sleep.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -4029,7 +4014,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("In the last few years, if you tried to be clever and pick \"undervalued\" small-cap stocks, or if you bet heavily on a specific niche like \"Solar Energy\" or \"Electric Vehicles,\" you likely lost money. Why? Because the market's entire return was driven by just those seven massive AI-adjacent companies. If you didn't own them, you didn't win.")
+                    content: .text("In 2023 and 2024, if you tried to be clever and pick \"undervalued\" small-cap stocks, or if you bet heavily on a specific niche like \"Solar Energy\" or \"Electric Vehicles,\" you likely fell behind the market. Why? Because more than half of the market's return came from just those seven massive AI-adjacent companies. If you didn't own them, it was very hard to keep up.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -4047,13 +4032,13 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "The \"Haystack\" Audit",
-                            description: "Go to your Tracking Tab and look at the Diversification Score widget. The Instruction: If your score is low (e.g., heavily weighted in \"Tech\" or \"Crypto\"), you are holding a handful of grass, not the haystack. You are exposed to the risk of a single fire wiping you out. Aim for a score that reflects the broad economy.",
+                            description: "Open the Tracking tab, turn on Portfolio Insights, and look at the Diversification card. The Instruction: If your score is low (e.g., heavily weighted in \"Tech\" or \"Crypto\"), you are holding a handful of grass, not the haystack. You are exposed to the risk of a single fire wiping you out. Aim for a mix that reflects the broad economy.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 263,
+            audioDurationSeconds: 264,
             currentProgress: 0.0
         )
         cores[8] = CoreChapterContent(
@@ -4085,12 +4070,12 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The author, a historian of market folly, tells the story of the \"Nifty Fifty\" mania of the early 1970s. These were the \"AI darlings\" of their day—companies like Polaroid, Xerox, and Avon. They were considered \"one-decision\" stocks: buy them at any price and never sell. They traded at 80 or 90 times their earnings because investors believed their growth was infinite.")
+                    content: .text("The author, a historian of market folly, tells the story of the \"Nifty Fifty\" mania of the early 1970s. These were the \"AI darlings\" of their day—companies like Polaroid, Xerox, and Avon. They were considered \"one-decision\" stocks: buy them at any price and never sell. The most expensive ones traded at 80 or 90 times their earnings because investors believed their growth was infinite.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Then, the \"Iron Law of Reversion to the Mean\" (RTM) kicked in. Bogle explains RTM as the gravitational force of finance. Corporate returns always gravitate back to the average over time. The \"Nifty Fifty\" didn't just stop going up; they collapsed, losing 80% to 90% of their value. The companies were fine—Xerox didn't go out of business—but their valuations had detached from reality. The lesson? Trees do not grow to the sky. If a stock's price leaves its earnings behind, gravity will eventually pull it back down—usually with violence.")
+                    content: .text("Then, the \"Iron Law of Reversion to the Mean\" (RTM) kicked in. Bogle explains RTM as the gravitational force of finance. Corporate returns always gravitate back to the average over time. The \"Nifty Fifty\" didn't just stop going up; they collapsed, with famous names losing about 70% to 90% of their value. The companies were fine—Xerox didn't go out of business—but their valuations had detached from reality. The lesson? Trees do not grow to the sky. If a stock's price leaves its earnings behind, gravity will eventually pull it back down—usually with violence.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -4113,7 +4098,7 @@ extension CoreChapterContent {
                     content: .text("We saw this recently with stocks like Super Micro Computer (SMCI) or various \"Altcoins.\" They went vertical, creating instant millionaires on paper. Then, RTM arrived. One bad earnings report, one regulatory headline, and the stock fell 50% in weeks. The \"Law of Gravity\" applies to everyone—even the company building the future. If the P/E ratio is expanding faster than the profits, you are essentially defying gravity without a parachute. When you buy into a \"Trade War\" beneficiary or a \"Remote Work\" darling after it has already tripled, you are not investing; you are volunteering to be the bag holder for the smart money that is already exiting.")
                 ),
             ],
-            audioDurationSeconds: 189,
+            audioDurationSeconds: 192,
             currentProgress: 0.0
         )
         cores[9] = CoreChapterContent(
@@ -4150,7 +4135,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Bogle argued that Bonds act as the \"Anchor to Windward\" (or the ballast in the ship). When the hurricane hits and stock prices are crashing, bonds usually hold their value or even go up (as investors flee to safety). He tells the story of the \"Balanced Investor.\" While the aggressive \"Growth Investor\" is watching his net worth get cut in half during a crash—and is likely puking up his shares in a panic—the Balanced Investor looks at his bonds. They are steady. They offer a psychological cushion that allows him to say, \"I am down, but I am not out.\" The bonds don't drive the return; they ensure you survive the journey long enough to get the return.")
+                    content: .text("Bogle argued that Bonds act as the \"Anchor to Windward\" (or the ballast in the ship). When the hurricane hits and stock prices are crashing, bonds usually hold their value or even go up (as investors flee to safety). Picture a \"Balanced Investor.\" While the aggressive \"Growth Investor\" is watching his net worth get cut in half during a crash—and is likely puking up his shares in a panic—the Balanced Investor looks at his bonds. They are steady. They offer a psychological cushion that allows him to say, \"I am down, but I am not out.\" The bonds don't drive the return; they ensure you survive the journey long enough to get the return.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -4170,7 +4155,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Similarly, \"High Yield\" fintech savings accounts or \"Stablecoin\" lending protocols are not bonds. They carry platform risk and regulatory risk. True bonds (like U.S. Treasuries) are the only asset class that historically behaves differently than stocks during a recession. If your portfolio is 100% Tesla, NVIDIA, and Solana, you don't have a portfolio; you have a single, leveraged bet on \"Risk On\" sentiment. When the mood changes, you have nowhere to hide.")
+                    content: .text("Similarly, \"High Yield\" fintech savings accounts or \"Stablecoin\" lending protocols are not bonds. They carry platform risk and regulatory risk. True bonds (like U.S. Treasuries) have often held steady, or even gone up, when stocks fell in a recession. If your portfolio is 100% Tesla, NVIDIA, and Solana, you don't have a portfolio; you have a single, leveraged bet on \"Risk On\" sentiment. When the mood changes, you have nowhere to hide.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -4189,7 +4174,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 218,
+            audioDurationSeconds: 216,
             currentProgress: 0.0
         )
         cores[10] = CoreChapterContent(
@@ -4221,12 +4206,12 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The author, John Bogle, had a complicated relationship with the ETF. He actually invented the precursor to it—the index fund. But when the first ETFs launched (like the \"Spider\" or SPY), he was horrified. He called them a \"Purist's Nightmare.\"")
+                    content: .text("The author, John Bogle, had a complicated relationship with the ETF. He actually launched the first index mutual fund for everyday investors. But when the first ETFs launched (like the \"Spider\" or SPY), he was horrified. He later called the ETF a wolf in sheep's clothing.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("He tells the story of the ETF as a tool that was corrupted by its own utility. Bogle compared the traditional index fund to a \"reliable family sedan\"—boring, safe, and gets you to your destination (retirement). He compared the ETF to a \"sawed-off shotgun.\" It is a powerful tool if you are a professional hunter (a trader), but if you leave it lying around the house, you are likely to blow your foot off.")
+                    content: .text("He tells the story of the ETF as a tool that was corrupted by its own utility. Think of the traditional index fund as a family sedan—boring, safe, and gets you to your destination (retirement). Bogle compared the ETF to a Purdey shotgun, a famous and very fine hunting gun. It is a powerful tool if you are a professional hunter (a trader), but if you leave it lying around the house, you are likely to blow your foot off.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -4246,7 +4231,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Wall Street knows you are smart enough to avoid high-fee mutual funds. So, they repackage active management as \"Thematic ETFs.\" You see funds for \"AI & Robotics,\" \"Clean Energy,\" \"Work From Home,\" or \"Next Gen Internet.\" These funds charge 0.60% or 0.75%—ten times more than a standard S&P 500 ETF.")
+                    content: .text("Wall Street knows you are smart enough to avoid high-fee mutual funds. So, they repackage active management as \"Thematic ETFs.\" You see funds for \"AI & Robotics,\" \"Clean Energy,\" \"Work From Home,\" or \"Next Gen Internet.\" These funds charge 0.60% or 0.75%—at least twenty times as much as a cheap S&P 500 ETF.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -4256,15 +4241,21 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("The \"Fee\" Audit")
+                    content: .text("The Action Plan")
                 ),
                 CoreChapterSection(
-                    type: .paragraph,
+                    type: .actionPlan,
                     title: nil,
-                    content: .text("Search for any niche or thematic fund you are watching and locate the Net Yield in the Snapshots. The Instruction: If the number is above 0.20%, stop. Ask yourself: \"Am I paying this premium for better performance, or just for a cool name?\" Compare it to a standard Total Market ETF (usually 0.03%). If the gap is huge, the value proposition is likely zero.")
-                ),
+                    content: .actionPlan([
+                        ActionStep(
+                            title: "The \"Fee\" Audit",
+                            description: "Search for any niche or thematic fund you are watching and locate the Net Yield in the Snapshots. The Instruction: If the fee on that card is above 0.20%, stop. Ask yourself: \"Am I paying this premium for better performance, or just for a cool name?\" Compare it to a standard Total Market ETF (usually 0.03%). If the gap is huge, the value proposition is likely zero.",
+                            isCompleted: false
+                        ),
+                    ])
+                )
             ],
-            audioDurationSeconds: 239,
+            audioDurationSeconds: 248,
             currentProgress: 0.0
         )
         cores[11] = CoreChapterContent(
@@ -4389,22 +4380,17 @@ extension CoreChapterContent {
                     content: .text("The Action Plan")
                 ),
                 CoreChapterSection(
-                    type: .heading,
-                    title: nil,
-                    content: .text("The \"Jargon\" Detector")
-                ),
-                CoreChapterSection(
-                    type: .paragraph,
-                    title: nil,
-                    content: .text("If an advisor suggests a complex product like an \"Indexed Annuity\" or a \"Structured Note,\" open the Chat Tab. The Instruction: Type: \"Explain the fees and downside caps of [Product Name] like I'm 12.\" The AI will strip away the sales language. If the product sounds like a trap after the translation, be careful!")
-                ),
-                CoreChapterSection(
                     type: .actionPlan,
                     title: nil,
                     content: .actionPlan([
                         ActionStep(
                             title: "The \"Second Opinion\" Protocol (Deep Research)",
-                            description: "Next time your advisor (or a YouTube guru) pitches a stock, don't just nod. Open your Research tab and run a report using the Quality Compounder agent. The Instruction: Compare the AI report's unbiased \"Cons\" list with the advisor's pitch. If the advisor glossed over the risks that the AI found in seconds, you know that Caydex has your back.",
+                            description: "Next time your advisor (or a YouTube guru) pitches a stock, don't just nod. Open your Research tab and run a report using the Quality Compounder agent. The Instruction: Compare the report's \"Bear Case\" with the advisor's pitch. If the advisor glossed over the risks that the AI found in seconds, you know that Caydex has your back.",
+                            isCompleted: false
+                        ),
+                        ActionStep(
+                            title: "The \"Jargon\" Detector",
+                            description: "If an advisor suggests a complex product like an \"Indexed Annuity\" or a \"Structured Note,\" open a chat with Cay AI. The Instruction: Type: \"Explain the fees and downside caps of [Product Name] like I'm 12.\" The AI will strip away the sales language. If the product sounds like a trap after the translation, be careful!",
                             isCompleted: false
                         ),
                     ])
@@ -4432,7 +4418,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("In the modern financial markets, this survival instinct is a suicide pact. When the S&P 500 drops 20% in a month, or when a headline screams about \"Hyperinflation,\" your amygdala—the lizard brain—hijacks your logic. It screams, \"Don't just stand there, do something! Sell! Hedge! Buy gold! Move to cash!\" You feel a physical, visceral guilt if you are not taking action to \"fix\" the problem.")
+                    content: .text("In the modern financial markets, this survival instinct is a suicide pact. When the S&P 500 drops 20% in a month, or when a headline screams about \"Hyperinflation,\" your amygdala—the lizard brain—hijacks your logic. It screams, \"Don't just stand there, do something! Sell it all, hedge it, buy gold, move to cash!\" You feel a physical, visceral guilt if you are not taking action to \"fix\" the problem.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -4447,7 +4433,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The author, John Bogle, was a student of history as much as he was a student of finance. To solve this behavioral trap, he often pointed to the ancient Greek myth of Odysseus and the Sirens.")
+                    content: .text("The author, John Bogle, had a simple rule for this behavioral trap: stay the course. To see why it works, think of the ancient Greek myth of Odysseus and the Sirens.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -4462,7 +4448,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Bogle argued that the Index Fund is the modern investor’s \"mast.\" By buying the entire market and committing to hold it \"forever,\" you are tying yourself to the mast of American capitalism. You are admitting that you cannot predict the squalls of the market or the seductive song of the next \"hot stock.\" The beeswax is your refusal to engage with daily market noise. The strategy is not to outsmart the Sirens; it is to remove your ability to grab the wheel when you are emotionally compromised. The investor who is \"tied to the mast\" of the index survives the crash; the one who thinks he can steer through the rocks always drowns.")
+                    content: .text("Bogle's Index Fund can be the modern investor’s \"mast.\" By buying the entire market and committing to hold it \"forever,\" you are tying yourself to the mast of American capitalism. You are admitting that you cannot predict the squalls of the market or the seductive song of the next \"hot stock.\" The beeswax is your refusal to engage with daily market noise. The strategy is not to outsmart the Sirens; it is to remove your ability to grab the wheel when you are emotionally compromised. The investor who is \"tied to the mast\" of the index survives the crash; the one who thinks he can steer through the rocks always drowns.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -4482,7 +4468,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("We are living through a \"Notification Tsunami.\" You wake up to a red alert: \"Crypto Crash: Bitcoin down 12% in 20 minutes.\" Then a push notification from a news app: \"Fed Chair Warns of 'Pain' Ahead.\" Then you open X (Twitter) and see a respected \"Finfluencer\" posting a chart that looks like a cliff, captioned \"It’s over.\" This constant barrage is weaponized psychology. It keeps your cortisol levels high and your finger hovering over the \"Sell\" button. The modern Siren song is the \"Gamification of Panic.\" Trading apps shower you with confetti when you buy and red flashing lights when you lose, treating your financial future like a dopamine-loop video game.")
+                    content: .text("We are living through a \"Notification Tsunami.\" You wake up to a red alert: \"Crypto Crash: Bitcoin down 12% in 20 minutes.\" Then a push notification from a news app: \"Fed Chair Warns of 'Pain' Ahead.\" Then you open X (Twitter) and see a respected \"Finfluencer\" posting a chart that looks like a cliff, captioned \"It’s over.\" This constant barrage is weaponized psychology. It keeps your cortisol levels high and your finger hovering over the \"Sell\" button. The modern Siren song is the \"Gamification of Panic.\" Trading apps cheer you with badges and bright green when you win, and flash red when you lose, treating your financial future like a dopamine-loop video game.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -4490,7 +4476,7 @@ extension CoreChapterContent {
                     content: .text("In an age of hyper-reactive AI, your edge isn't speed—it's \"stillness\". Algorithms are designed to fight over the noise of the millisecond; you win by ruthlessly committing to the silence of the decade!")
                 ),
             ],
-            audioDurationSeconds: 316,
+            audioDurationSeconds: 315,
             currentProgress: 0.0
         )
         books[6] = cores
@@ -4616,7 +4602,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The mechanism is identical to the 1600s: Innovation + Easy Money + Fear of Missing Out (FOMO). The modern trap is the phrase, \"This time is different.\" You will hear, \"But crypto is the future of money!\" or \"AI is the new electricity!\" The author would remind you: The internet was the future in 1999, but 95% of dot-com companies still went to zero. Being right about the technology does not mean you are right about the price.")
+                    content: .text("The mechanism is identical to the 1600s: Innovation + Easy Money + Fear of Missing Out (FOMO). The modern trap is the phrase, \"This time is different.\" You will hear, \"But crypto is the future of money!\" or \"AI is the new electricity!\" The author would remind you: The internet was the future in 1999, but about half of the dot-com companies were gone within five years. Being right about the technology does not mean you are right about the price.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -4629,7 +4615,7 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "The \"Cocktail Party\" Indicator",
-                            description: "The next time a taxi driver, a barber, or a random relative gives you a \"hot tip\" on a specific asset, take it as a sell signal. When the general public is \"all in,\" there is no one left to buy.",
+                            description: "The next time a taxi driver, a barber, or a random relative gives you a \"hot tip\" on a specific asset, take it as a warning sign. When the general public is \"all in,\" there is no one left to buy.",
                             isCompleted: false
                         ),
                         ActionStep(
@@ -4640,7 +4626,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 187,
+            audioDurationSeconds: 188,
             currentProgress: 0.0
         )
         cores[3] = CoreChapterContent(
@@ -4743,7 +4729,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("This wasn’t a joke; it was a mathematical gauntlet. He explains that even the smartest fundamental analysts are often wrong because of \"Random Events.\" A company might have a perfect balance sheet today, but tomorrow a factory burns down, a CEO gets indicted, or a new law bans their product. These are \"unknown unknowns.\" The author tells the story of how analysts loved the \"Nifty Fifty\"—the blue-chip stocks of the 1970s that could \"never fail.\" Xerox, Polaroid, Avon. They had great fundamentals. But the market changed, technology shifted, and those \"safe\" stocks crashed by 80-90%. The lesson? Even valid information is useless if the market has already priced it in or if random chaos strikes tomorrow.")
+                    content: .text("This wasn’t a joke; it was a mathematical gauntlet. He explains that even the smartest fundamental analysts are often wrong because of \"Random Events.\" A company might have a perfect balance sheet today, but tomorrow a factory burns down, a CEO gets indicted, or a new law bans their product. These are \"unknown unknowns.\" The author tells the story of how analysts loved the \"Nifty Fifty\"—the blue-chip stocks of the 1970s that could \"never fail.\" Xerox, Polaroid, Avon. They had great fundamentals. But investors had paid crazy prices for them, as much as 90 times earnings, and those \"safe\" stocks crashed by 70% to 90%. The lesson? Even valid information is useless if the market has already priced it in or if random chaos strikes tomorrow.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -4758,7 +4744,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The modern \"Fundamental Illusion\" is thinking you can out-analyze a market that is 90% machine-driven. You might think NVIDIA or the latest Quantum Computing stock is undervalued based on its P/E ratio. But the market isn't pricing it on P/E; it's pricing it on liquidity flows and macroeconomic sentiment. You are playing chess while the market is playing a slot machine. The fundamental data is real, but its predictive power is largely a mirage in the short term.")
+                    content: .text("The modern \"Fundamental Illusion\" is thinking you can out-analyze a market where machines do most of the trading. You might think NVIDIA or the latest Quantum Computing stock is undervalued based on its P/E ratio. But the market isn't pricing it on P/E; it's pricing it on liquidity flows and macroeconomic sentiment. You are playing chess while the market is playing a slot machine. The fundamental data is real, but its predictive power is largely a mirage in the short term.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -4782,7 +4768,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 190,
+            audioDurationSeconds: 196,
             currentProgress: 0.0
         )
         cores[5] = CoreChapterContent(
@@ -4814,7 +4800,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("This is the essence of the Efficient Market Hypothesis (EMH). The author explains that news travels so fast—instantly—that prices adjust immediately. By the time you hear good news about a company, the stock price has already gone up to reflect it. There are no \"free lunches\" (or $100 bills) lying around waiting for you to find them. The market is an \"Efficiency Engine\" that devours information and spits out the correct price before you can even click \"Buy.\"")
+                    content: .text("This is the essence of the Efficient Market Hypothesis (EMH). The author explains that news travels so fast—instantly—that prices adjust immediately. By the time you hear good news about a company, the stock price has already gone up to reflect it. There are no \"free lunches\" (or $100 bills) lying around waiting for you to find them. The market is an \"Efficiency Engine\" that devours information and spits out a new price before you can even click \"Buy.\"")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -4847,13 +4833,13 @@ extension CoreChapterContent {
                         ),
                         ActionStep(
                             title: "The Index Commitment",
-                            description: "Accept that \"Average\" is actually \"Elite.\" By buying a total market index fund, you guarantee you will outperform the vast majority of professional pickers who waste money trying to beat the efficiency.",
+                            description: "Accept that \"Average\" is actually \"Elite.\" By buying a total market index fund, you follow a plan that has beaten most professional stock pickers over long periods. These are people who waste money trying to beat the efficiency.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 188,
+            audioDurationSeconds: 190,
             currentProgress: 0.0
         )
         cores[6] = CoreChapterContent(
@@ -4989,7 +4975,7 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "The \"0.20% Line in the Sand\"",
-                            description: "Check the Expense Ratio of every \"Smart\" or \"Factor\" ETF you own. If you are paying more than 0.20% per year, you are likely being harvested. Sell it and buy the \"dumb\" version.",
+                            description: "Check the Expense Ratio of every \"Smart\" or \"Factor\" ETF you own. If you are paying more than 0.20% per year, you are likely being harvested. Compare it with the cheap \"dumb\" version, and think about the tax before you switch.",
                             isCompleted: false
                         ),
                         ActionStep(
@@ -5000,7 +4986,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 178,
+            audioDurationSeconds: 182,
             currentProgress: 0.0
         )
         cores[8] = CoreChapterContent(
@@ -5042,7 +5028,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The financial industry has weaponized your biology against you. Trading apps are no longer tools; they are video games. When you buy a stock, confetti explodes on the screen. When you check your crypto portfolio, the numbers flash in bright green or red, specifically designed to trigger a dopamine loop.")
+                    content: .text("The financial industry has weaponized your biology against you. Trading apps are no longer tools; they are video games. One famous app even used to drop confetti on the screen when you made your first trade. When you check your crypto portfolio, the numbers flash in bright green or red, specifically designed to trigger a dopamine loop.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -5065,13 +5051,13 @@ extension CoreChapterContent {
                         ),
                         ActionStep(
                             title: "The \"Kill the Loser\" Audit",
-                            description: "Look at your portfolio. Identify the stock with the biggest loss. Ask yourself: \"If I didn't own this today, would I buy it at this price?\" If the answer is \"No,\" sell it immediately. Take the tax loss and move on.",
+                            description: "Look at your portfolio. Identify the stock with the biggest loss. Ask yourself: \"If I didn't own this today, would I buy it at this price?\" If the answer is \"No,\" ask yourself why you still own it. Wait your 24 hours, then decide. A loss you take may also lower your taxes.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 200,
+            audioDurationSeconds: 208,
             currentProgress: 0.0
         )
         cores[9] = CoreChapterContent(
@@ -5131,18 +5117,18 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "The \"0.10%\" Ultimatum",
-                            description: "Check the Expense Ratio of your main funds. If you are paying more than 0.10% (10 basis points) for a U.S. stock fund, you are being ripped off. Move to a low-cost provider immediately.",
+                            description: "Check the Expense Ratio of your main funds. If you are paying more than 0.10% (10 basis points) for a U.S. stock fund, you are being ripped off. Compare it with low-cost funds, and think about the tax before you switch.",
                             isCompleted: false
                         ),
                         ActionStep(
                             title: "The \"Set and Forget\" Order",
-                            description: "Automate a monthly transfer into a Total Market Index Fund. Do not look at the price. Do not read the news. Just buy. The only way to lose with this strategy is to stop.",
+                            description: "Consider setting up a monthly transfer into a Total Market Index Fund. Then you don't have to look at the price, or read the news, before each one. The market will fall sometimes, even for years. The biggest mistake is to stop when it does.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 203,
+            audioDurationSeconds: 210,
             currentProgress: 0.0
         )
         cores[10] = CoreChapterContent(
@@ -5236,14 +5222,19 @@ extension CoreChapterContent {
                     content: .text("Here is the friction: most investors treat the stock market like a casino and their shares like betting chips. They obsess over the flashing numbers (the price), completely detached from the reality of what those numbers represent. When the \"chip\" value drops, they panic and fold. This is the \"Renter’s Mentality\"—you are just renting a position on a chart, hoping to pass it to a greater fool for a profit. This detachment is the single greatest cause of wealth destruction. You cannot weather a storm if you don't even know what house you are living in.")
                 ),
                 CoreChapterSection(
-                    type: .paragraph,
+                    type: .heading,
                     title: nil,
-                    content: .text("The \"Silent Partner\" Letter Buffett flips this dynamic by ignoring the stock market entirely. In his foundational Owner-Related Business Principles, he tells a simple but radical story: imagine Berkshire Hathaway isn't a publicly traded corporation, but a private family partnership.")
+                    content: .text("The \"Silent Partner\" Letter")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("He posits that he is the managing partner, and you are the silent partner. You aren't a \"shareholder\"—a faceless source of capital to be exploited—you are a co-owner. Buffett famously notes that he treats his investors as if they were his own sisters and aunts. An owner of a private farm doesn't check the price of their land every day; they check the weather and the crop yield. Buffett teaches that if you wouldn't be comfortable owning a stock if the market closed down for five years, you shouldn't own it for five minutes.")
+                    content: .text("Buffett flips this dynamic by ignoring the stock market entirely. In his foundational Owner-Related Business Principles, he tells a simple but radical story: imagine Berkshire Hathaway isn't a publicly traded corporation, but a private family partnership.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("He posits that he is the managing partner, and you are the silent partner. You aren't a \"shareholder\"—a faceless source of capital to be exploited—you are a co-owner. Buffett famously says he writes to his investors as if he were writing to his own sisters. An owner of a private farm doesn't check the price of their land every day; they check the weather and the crop yield. Buffett teaches that if you aren't willing to own a stock for ten years, you shouldn't even think about owning it for ten minutes.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -5253,7 +5244,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("In the modern era, \"Adopting the Owner's Mindset\" is harder—and more profitable—than ever. Financial apps have weaponized the \"Renter's Mentality\" through gamification. When you buy a stock on a modern app and see confetti explode, or panic-sell because a crypto coin dropped 15% in an hour, you are falling into the trap Buffett warned against.")
+                    content: .text("In the modern era, \"Adopting the Owner's Mindset\" is harder—and more profitable—than ever. Financial apps have weaponized the \"Renter's Mentality\" through gamification. When you buy a stock because an alert flashed on your phone, or panic-sell because a crypto coin dropped 15% in an hour, you are falling into the trap Buffett warned against.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -5277,7 +5268,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 157,
+            audioDurationSeconds: 156,
             currentProgress: 0.0
         )
         cores[2] = CoreChapterContent(
@@ -5337,17 +5328,28 @@ extension CoreChapterContent {
                     content: .text("Consider the recent AI boom. A company might show high EBITDA, but if they have to spend billions every year on new GPU clusters just to keep their model relevant, their Owner Earnings might be negative. They are running on a treadmill, running faster and faster just to stay in the same place.")
                 ),
                 CoreChapterSection(
-                    type: .paragraph,
+                    type: .heading,
                     title: nil,
-                    content: .text("The Capex Check: Open the Cash Flow Statement and compare \"Capital Expenditures\" (under Investing) to \"Depreciation\" (under Operating). If Capex is consistently higher than Depreciation, the company is burning cash just to stay alive rather than generating wealth for you—proceed with extreme caution.")
+                    content: .text("The Action Plan")
                 ),
                 CoreChapterSection(
-                    type: .paragraph,
+                    type: .actionPlan,
                     title: nil,
-                    content: .text("The \"Real\" P/E: Ignore the standard P/E ratio found on finance sites. Calculate \"Price to Free Cash Flow\" by dividing Market Cap by (Operating Cash Flow minus Capital Expenditures) to see the true multiple you are paying for the cash the business actually generates.")
-                ),
+                    content: .actionPlan([
+                        ActionStep(
+                            title: "The Capex Check",
+                            description: "Open the Cash Flow Statement and compare \"Capital Expenditures\" (under Investing) to \"Depreciation\" (under Operating). If Capex is consistently higher than Depreciation, ask why. A growing company may be building for the future. But if sales are flat, the company may be burning cash just to stay alive, so be very careful.",
+                            isCompleted: false
+                        ),
+                        ActionStep(
+                            title: "The \"Real\" P/E",
+                            description: "Ignore the standard P/E ratio found on finance sites. Calculate \"Price to Free Cash Flow\" by dividing Market Cap by (Operating Cash Flow minus Capital Expenditures) to see the true multiple you are paying for the cash the business actually generates.",
+                            isCompleted: false
+                        ),
+                    ])
+                )
             ],
-            audioDurationSeconds: 201,
+            audioDurationSeconds: 207,
             currentProgress: 0.0
         )
         cores[3] = CoreChapterContent(
@@ -5470,7 +5472,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Modern apps have gamified this manic behavior. They use bright red colors and downward arrows to trigger a cortisol spike (fear) and bright green confetti to trigger dopamine (greed). In the world of Crypto and 24-hour trading, Mr. Market never sleeps; he is on a permanent bender. If you check your portfolio five times a day, you are inviting a manic-depressive into your brain five times a day to scream at you. The \"wiser\" investor realizes that volatility is not risk—it is the fee you pay for entrance. If you can decouple your mood from the color of the pixels on your screen, you have an insurmountable advantage over the algorithm-addicted masses.")
+                    content: .text("Modern apps have gamified this manic behavior. They use bright red colors and downward arrows to trigger a cortisol spike (fear) and bright green numbers to trigger dopamine (greed). In the world of Crypto and 24-hour trading, Mr. Market never sleeps; he is on a permanent bender. If you check your portfolio five times a day, you are inviting a manic-depressive into your brain five times a day to scream at you. The \"wiser\" investor realizes that volatility is not risk—it is the fee you pay for entrance. If you can decouple your mood from the color of the pixels on your screen, you have an insurmountable advantage over the algorithm-addicted masses.")
                 ),
             ],
             audioDurationSeconds: 173,
@@ -5581,7 +5583,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("He compares it to a teenager smoking to look cool. The Imperative dictates that if an investment banker proposes a deal, the CEO will find a way to justify it. If a competitor expands, the CEO will expand. Buffett famously noted that this force is so strong it can make a group of brilliant people do things that any one of them, acting alone, would call insane. He teaches us that the rarest asset in business is not intelligence—it is the courage to say \"no\" when everyone else is shouting \"yes.\"")
+                    content: .text("He once mocked copycat boardrooms for using a child's excuse: all the other kids have one. The Imperative dictates that if an investment banker proposes a deal, the CEO will find a way to justify it. If a competitor expands, the CEO will expand. Buffett wrote that clear thinking often wilts when this force comes into play. He teaches us that the rarest asset in business is not intelligence—it is the courage to say \"no\" when everyone else is shouting \"yes.\"")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -5604,7 +5606,7 @@ extension CoreChapterContent {
                     content: .text("Consider the Metaverse hype cycle of 2021. Facebook changed its name to Meta, and suddenly, every Fortune 500 company felt the Imperative to buy virtual real estate. Billions of dollars of shareholder capital were incinerated in months because CEOs were terrified of missing out on a future they didn't even understand. A \"wiser\" investor spots these waves of hysteria. When a CEO uses the latest buzzword 50 times on an earnings call but cannot explain the unit economics, they are not innovating; they are succumbing to the Imperative.")
                 ),
             ],
-            audioDurationSeconds: 169,
+            audioDurationSeconds: 165,
             currentProgress: 0.0
         )
         books[8] = cores
@@ -5717,13 +5719,13 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "Document the Tantrum",
-                            description: "The next time a world-class asset on your watchlist drops 10% in a week, open the your note. Write down the exact news headline that triggered the panic. Then, ask Caydex AI one question: \"Did this event permanently damage the cash-generating power of the business, or is Mr. Market just having a bad day?\" If it is merely a mood swing, you have found your target.",
+                            description: "The next time a world-class asset on your watchlist drops 10% in a week, open your notes. Write down the exact news headline that triggered the panic. Then, ask Cay AI one question: \"Did this event permanently damage the cash-generating power of the business, or is Mr. Market just having a bad day?\" If it is merely a mood swing, you have found your target.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 252,
+            audioDurationSeconds: 251,
             currentProgress: 0.0
         )
         cores[3] = CoreChapterContent(
@@ -5735,7 +5737,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Let me pull back the curtain on the greatest psychological trap in modern finance. In today’s hyper-connected, digital world, the financial industry has successfully gamified the accumulation of wealth. We swipe on glass screens, we tap glowing buttons, and we watch confetti explode when a trade executes. This frictionless environment has created a fatal, widespread delusion. People now treat stocks as nothing more than blinking ticker symbols or digital casino chips.")
+                    content: .text("Let me pull back the curtain on the greatest psychological trap in modern finance. In today’s hyper-connected, digital world, the financial industry has successfully gamified the accumulation of wealth. We swipe on glass screens, we tap glowing buttons, and our screens light up when a trade goes through. This frictionless environment has created a fatal, widespread delusion. People now treat stocks as nothing more than blinking ticker symbols or digital casino chips.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -5780,7 +5782,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("But as a disciplined insider, you must brutally strip away the narrative and interrogate the engine. Let’s say this highly-hyped data center company has divided itself into 100 million shares, and last year it generated $50 million in actual profit. That means each share earned exactly $0.50. If Mr. Market is asking you to pay $300 for one of those shares, your Earnings Yield is a microscopic 0.16%.")
+                    content: .text("But as a disciplined insider, you must brutally strip away the narrative and interrogate the engine. Let’s say this highly-hyped data center company has divided itself into 100 million shares, and last year it generated $50 million in actual profit. That means each share earned exactly $0.50. If Mr. Market is asking you to pay $300 for one of those shares, your Earnings Yield is a microscopic 0.17%.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -5793,17 +5795,12 @@ extension CoreChapterContent {
                     content: .text("The Action Plan")
                 ),
                 CoreChapterSection(
-                    type: .paragraph,
-                    title: nil,
-                    content: .text("Here is how you wire this cash-focused discipline into your routine tomorrow:")
-                ),
-                CoreChapterSection(
                     type: .actionPlan,
                     title: nil,
                     content: .actionPlan([
                         ActionStep(
                             title: "The Yield Interrogation",
-                            description: "Open the app’s screening tool and pull up the three most \"exciting\" companies on your current watchlist. Locate their \"Earnings Yield\" metric immediately. If that yield doesn't definitively crush the risk-free bond rate you established in Core 1, aggressively delete them from your watchlist. You do not fund bad math.",
+                            description: "Pull up the three most \"exciting\" companies on your current watchlist. On each company's page, open the Price card in Snapshots and find its \"Earnings Yield\". If that yield doesn't definitively crush the risk-free bond rate you established in Core 1, aggressively delete them from your watchlist. You do not fund bad math.",
                             isCompleted: false
                         ),
                         ActionStep(
@@ -5814,69 +5811,114 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 384,
+            audioDurationSeconds: 381,
             currentProgress: 0.0
         )
         cores[4] = CoreChapterContent(
             chapterNumber: 4,
-            chapterTitle: "The Steamroller and the Pennies",
+            chapterTitle: "The Gum Shop and the Broccoli Stand",
             bookTitle: "The Little Book that Still Beats the Market",
             bookAuthor: "Joel Greenblatt",
             sections: [
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Most retail investors fail because they step onto a battlefield where they are mathematically guaranteed to lose. When two companies announce a corporate merger, the target's stock price instantly jumps to just below the final acquisition price. The tiny gap left over is the \"arbitrage spread.\" Amateurs and overconfident professionals alike crowd into this space, risking massive amounts of capital to capture a tiny, fleeting percentage.")
+                    content: .text("Two people each hand you a business plan. Both need $400,000 to open one store. The first store will earn $200,000 a year. The second will earn $10,000 a year. Nobody needs a finance degree to choose between them.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Chasing this spread today is the equivalent of picking up pennies in front of an algorithmic steamroller. In a chaotic market environment defined by intense regulatory scrutiny and high-frequency trading, traditional risk arbitrage is a fool's errand. You are competing against armies of specialized lawyers and heavily armed institutions. If the deal goes through, your reward is a tiny sliver of profit. But if the deal breaks due to a financing glitch, a regulatory block, or a macro-economic shock, the stock collapses and your capital is obliterated. It is an asymmetrical trap.")
+                    content: .text("Yet in the stock market, people make the wrong choice every day. They look at the price chart, the headlines, or how fast sales are growing. They forget to ask the question that separates a great business from a poor one. How much money does this company have to put in, and how much does it get back?")
                 ),
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("The Sinkhole and the Sweetener")
+                    content: .text("The Shop That Pays for Itself")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The author learned this lesson the hard way during the acquisition of Florida Cypress Gardens by Harcourt Brace Jovanovich. It looked like a flawless, guaranteed deal. The financing was secure, the shareholder votes were locked up, and the synergy was obvious.")
+                    content: .text("Joel Greenblatt answers that question with the same gum seller you met in Core 3. Jason wants to open another gum shop. It costs him $400,000 to build the store, fill the shelves and open the doors. Every year, that one shop earns $200,000. So for each dollar Jason puts in, he gets 50 cents back, every single year. Greenblatt calls this the Return on Capital, and here it is 50%. In two years, the shop has paid for itself.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Then, the earth literally opened up. A massive sinkhole swallowed the theme park's main pavilion just weeks before the closing date. The deal was thrown into jeopardy, and the author found himself staring at a potential $6.42 loss just to capture an 80-cent profit. The lesson was brutal and clear: \"Don't try this at home.\"")
+                    content: .text("Then Greenblatt introduces Jimbo. Jimbo's big idea is a store called Just Broccoli. It also costs $400,000 to open, and it earns $10,000 a year. That is a Return on Capital of 2.5%. Remember the 6% government bond from Core 1? Jimbo could have bought the bond, stayed in bed, and earned more than twice as much.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The brilliant alternative is to completely ignore the merger spread and focus exclusively on \"Merger Securities.\" Sometimes, to win a bidding war, an acquiring company exhausts its cash and common stock, forcing it to pay target shareholders with strange \"sweeteners\". These can take the form of preferred stock, warrants, or complex contingent value rights (CVRs).")
-                ),
-                CoreChapterSection(
-                    type: .paragraph,
-                    title: nil,
-                    content: .text("When these bizarre securities are distributed, absolute chaos ensues. The author paints a picture of an investor who owned an agriculture stock, suddenly receiving complex 9% bonds due in 2010. They do not want them. More importantly, the massive institutional funds cannot keep them. Because a mutual fund manager is strictly mandated to own equities, their compliance department legally forbids them from retaining bizarre debt instruments or warrants. Both the amateur and the professional have the exact same reaction: they blindly unload the new securities as fast as humanly possible, entirely ignoring their fundamental value.")
+                    content: .text("The lesson is simple. A company that earns high returns on the money it puts to work is usually a good business. A company that earns low returns is usually a poor one, however exciting its story sounds.")
                 ),
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("The Algorithmic Blind Spot")
+                    content: .text("Why a Good Business Gets Better")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Today, this dynamic is exacerbated by the sheer velocity of automated passive investing. Consider a massive, traditional infrastructure company getting acquired by a dominant force in the Data Center and Artificial Intelligence space. To close the deal, the acquirer pays in cash, plus a complex \"warrant\" tied to the future completion of a new Clean Energy microgrid.")
+                    content: .text("High returns matter twice. They matter today, because the business makes more from what it already owns. And they matter tomorrow, because of what happens to the profit.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("When the deal finalizes, the traditional infrastructure ETFs and conservative dividend funds receive millions of these Clean Energy warrants. The tracking algorithms driving these ETFs are incapable of processing this anomaly. The warrants do not fit the sector mandate, they lack historical volatility data, and they pay no current yield.")
+                    content: .text("Suppose Jason and Jimbo each have $400,000 of profit to invest. Jason opens one more gum shop and adds $200,000 a year to his earnings. Jimbo opens one more broccoli store and adds $10,000 a year. They spent the same money and did the same amount of work. One of them grew twenty times faster.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The machine's only programmed response is to immediately purge the unrecognized asset from the portfolio. This creates a spectacular, localized crash in the price of the warrants. While the financial media hyperventilates over the size of the overall merger, you are waiting in the shadows. You can scoop up these orphaned instruments for pennies on the dollar, capitalizing entirely on the fact that an algorithm was forced to throw them in the trash.")
+                    content: .text("That is what a great business can do that an ordinary one can't. It can take its own profit, put it back to work at a high rate, and do it again. Each new shop helps pay for the next one. Jimbo would serve his owners better by giving them the cash.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("But there is a catch. Jason can only keep growing like this while there are good places left to open another shop. When you look at any company, ask how much room it still has to grow.")
+                ),
+                CoreChapterSection(
+                    type: .heading,
+                    title: nil,
+                    content: .text("The Crowd at the Door")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("There is a second catch, and it is bigger. If Jason earns 50% a year selling gum, people will notice.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Picture a rival opening across the street with the same gum at a lower price. Jason has to cut his prices too, so his 50% becomes 40%. A third shop opens, and it becomes 30%. Nothing stops this from going on until selling gum is no better than owning a bond. That is how a free market works. High profits are an invitation, and somebody always accepts it.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("So when a company keeps earning high returns year after year, something must be holding the crowd back. Greenblatt points to a few things it might be. It could be a new idea that nobody has copied yet. It could be a product that is simply better. It could be a name people trust, so they pay a little more without thinking about it. Or it could be a position so strong that a newcomer can't catch up, like a marketplace where every buyer goes because every seller is already there.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Investors often call that protection a moat, like the water around a castle. If Jason has one, his 50% can last. If he doesn't, you are looking at a very good year, not a very good business.")
+                ),
+                CoreChapterSection(
+                    type: .heading,
+                    title: nil,
+                    content: .text("The Modern Context: Growing Fast and Going Nowhere")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Today, growth gets all the attention. A company doubles its sales and the crowd cheers. But growth has a cost, and the cost is often hidden.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Imagine two companies that each grow profit by $100 million this year. The first spent $200 million to do it. The second spent $4 billion on giant data centers. The headlines will look the same. The businesses are not the same at all. The first one earned 50 cents on each new dollar, like the gum shop. The second earned two and a half cents, like the broccoli.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("This doesn't mean heavy spending is always a mistake. Sometimes the payoff takes years to arrive. But somebody has to ask when it arrives and how big it will be. A story about the future is not an answer. A number is.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -5888,24 +5930,24 @@ extension CoreChapterContent {
                     title: nil,
                     content: .actionPlan([
                         ActionStep(
-                            title: "Command the Deep Research Agent",
-                            description: "Tomorrow, configure your iOS app to scan the \"Live News Feed\" for complex acquisitions involving multiple payment methods. Deploy your AI agent to audit the SEC proxy statement specifically for the words \"warrants,\" \"preferred,\" or \"contingent value rights.\"",
+                            title: "Find the Gum Shop",
+                            description: "Pick two companies from the same industry and open the Snapshots on each page. Compare Return on Equity on the Profitability card. It is a close cousin of Return on Capital, but heavy debt can make it look better than it is, so check the Financial Health card as well.",
                             isCompleted: false
                         ),
                         ActionStep(
-                            title: "Ignore the Spread",
-                            description: "When a major acquisition is announced, absolutely refuse to participate in the traditional arbitrage game. Leave the tiny, dangerous percentage gains to the institutional steamrollers.",
+                            title: "Name the Protection",
+                            description: "Choose a company you admire and finish this sentence in your own words: \"A rival can't easily copy this because...\" If you get stuck, read the Industry and Competitive Moat section of its research report. If you still can't finish the sentence, write that down. It is an honest answer, and a useful one.",
                             isCompleted: false
                         ),
                         ActionStep(
-                            title: "Capture the Purge",
-                            description: "Wait patiently for the merger to finalize and the strange \"sweeteners\" to be distributed. Let the institutional funds and rigid ETFs blindly liquidate their un-mandated assets. Once the liquidation pressure breaks the price, move in and accumulate the discarded securities at a steep discount to their intrinsic value.",
+                            title: "Ask About the Next Dollar",
+                            description: "Ask Cay AI two questions about the same company. Where is it spending its profit now? And what has that spending earned so far? You want to learn whether the next store looks like gum or like broccoli.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 289,
+            audioDurationSeconds: 394,
             currentProgress: 0.0
         )
         cores[5] = CoreChapterContent(
@@ -5932,7 +5974,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("You already own the first number. In Core 3, we met Earnings Yield: what a business earns, compared with the price you pay for it. Jason's Gum Shops earned $1.20 for every $12 share, which is a yield of 10%. The higher the yield, the more profit you get for your money.")
+                    content: .text("You already know the first number. In Core 3, we met Earnings Yield: what a business earns, compared with the price you pay for it. Jason's Gum Shops earned $1.20 for every $12 share, which is a yield of 10%. The higher the yield, the more profit you get for your money.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -5947,22 +5989,17 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The second number is Return on Capital. It asks one blunt question: for all the money tied up in this business, how much does it earn each year?")
+                    content: .text("The second number is Return on Capital, the one you met in Core 4. It asks how much a business earns each year on the money tied up in it. Jason's gum shop earned 50%. Jimbo's broccoli store earned 2.5%.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Go back to the gum shops. Say it costs Jason $400,000 to open one store, counting the building, the displays and the gum on the shelves. If that store earns $200,000 a year, its return on capital is 50%. Every dollar he puts in brings back 50 cents, year after year.")
+                    content: .text("On its own, this number can fool you too. Everyone can see that the gum shop is the better business, so everyone wants to own it. Pay too much for a wonderful company and you can still end up with a poor investment.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Now imagine a shop that sells nothing but broccoli. It also costs $400,000 to open, but it earns just $10,000 a year. That is a return of 2.5%. The 6% government bond from Core 1 would pay you more than twice as much, and you would never have to wash a vegetable.")
-                ),
-                CoreChapterSection(
-                    type: .paragraph,
-                    title: nil,
-                    content: .text("A business that can earn 50% and then open another store and do it again is rare. It usually means the company has something its rivals can't easily copy, like a trusted name or a better product. Without that protection, competitors move in and the high returns fade.")
+                    content: .text("So each number covers for the other. One keeps you from paying too much. The other keeps you from buying junk.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -6040,7 +6077,7 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "Ask Both Questions",
-                            description: "Pick one company you follow and open the Snapshots on its page. Find Earnings Yield on the Price card and Return on Equity on the Profitability card. Return on Equity is a close cousin of Return on Capital, but heavy debt can make it look better than it is, so check the Financial Health card as well.",
+                            description: "Pick one company you follow and open the Snapshots on its page. Find Earnings Yield on the Price card and Return on Equity on the Profitability card. As in Core 4, Return on Equity stands in for Return on Capital, so check the Financial Health card for heavy debt as well.",
                             isCompleted: false
                         ),
                         ActionStep(
@@ -6056,7 +6093,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 450,
+            audioDurationSeconds: 418,
             currentProgress: 0.0
         )
         books[9] = cores
@@ -6147,17 +6184,17 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("The Hundred-Dollar Bill on the Sidewalk")
+                    content: .text("The Ten-Dollar Bill on the Sidewalk")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("In The Most Important Thing, Howard Marks destroys this myth of perfect efficiency with a classic industry joke. A strict academic finance professor and his student are walking down the street. The student looks down, points, and says, \"Look, a hundred-dollar bill on the sidewalk!\" The professor doesn't even break his stride to look. \"Don't bother,\" he replies. \"If it were a real hundred-dollar bill, someone else would have already picked it up.\"")
+                    content: .text("In The Most Important Thing, Howard Marks destroys this myth of perfect efficiency with a classic industry joke. A strict academic finance professor and his student are walking down the street. The student looks down, points, and says, \"Look, a ten-dollar bill on the sidewalk!\" The professor doesn't even break his stride to look. \"Don't bother,\" he replies. \"If it were a real ten-dollar bill, someone else would have already picked it up.\"")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The professor is blinded by his own rigid theory. Marks uses this to illustrate a profound truth: the market is usually efficient, but it is not always efficient. Because it is driven by human fear and human greed, the pendulum of sentiment swings much too far in both directions. In moments of panic, investors indiscriminately dump brilliant businesses at bargain prices. In moments of euphoric mania, they pay absurd premiums for absolute garbage. Your entire job as a strategist is to wander the sidewalks during these rare moments of emotional extremism and calmly pick up the hundred-dollar bills that everyone else is too terrified or too distracted to claim.")
+                    content: .text("The professor is blinded by his own rigid theory. Marks uses this to illustrate a profound truth: the market is usually efficient, but it is not always efficient. Because it is driven by human fear and human greed, the pendulum of sentiment swings much too far in both directions. In moments of panic, investors indiscriminately dump brilliant businesses at bargain prices. In moments of euphoric mania, they pay absurd premiums for absolute garbage. Your entire job as a strategist is to wander the sidewalks during these rare moments of emotional extremism and calmly pick up the ten-dollar bills that everyone else is too terrified or too distracted to claim.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -6184,19 +6221,19 @@ extension CoreChapterContent {
                     title: nil,
                     content: .actionPlan([
                         ActionStep(
-                            title: "Deploy the Contrarian Agent",
-                            description: "Find a company that recently suffered a massive, headline-driven price drop. Run a Deep Research report. Focus exclusively on the generated \"Pros and Cons\" list and \"Competitive Moat\" modules to determine if the core business survived the panic.",
+                            title: "Study the Damage",
+                            description: "Find a company that recently suffered a massive, headline-driven price drop. Open its research report, or generate one with the Deep Value Skeptic agent, which uses credits. Focus on the Bull Case, the Bear Case, and the \"Industry & Competitive Moat\" module to determine if the core business survived the panic.",
                             isCompleted: false
                         ),
                         ActionStep(
                             title: "Track the Quiet Money",
-                            description: "Ignore the noisy retail crowd. Navigate to the Whales tab and filter for Hedge Fund activity. Watch what the silent, institutional capital is secretly accumulating while the public is distracted by the latest tech rally. See what they do, not what they say!",
+                            description: "Ignore the noisy retail crowd. Open the Tracking tab and tap Whales. Find Most Popular, tap See All, and choose Institutions. Watch what the silent, institutional capital is secretly accumulating while the public is distracted by the latest tech rally. See what they do, not what they say!",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 236,
+            audioDurationSeconds: 242,
             currentProgress: 0.0
         )
         cores[3] = CoreChapterContent(
@@ -6223,7 +6260,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("But Marks points out the catastrophic flaw in that logic. Because everyone universally agreed they were flawless, their prices were bid up to astronomical, euphoric multiples. When the reality of the 1970s market crash hit, those investors were decimated. The companies themselves mostly survived, and many continued to grow their underlying revenues, but the investors still lost fortunes. Why? Because, as Marks coldly reminds us, there is no such thing as a good asset regardless of price. Value is what the business generates in cash; price is what you surrender to get it. When price aggressively disconnects from value, the risk of permanent loss becomes absolute.")
+                    content: .text("But Marks points out the catastrophic flaw in that logic. Because everyone universally agreed they were flawless, their prices were bid up to astronomical, euphoric multiples. When the reality of the 1970s market crash hit, those investors were decimated. The companies themselves mostly survived, and many continued to grow their underlying revenues, but the investors still lost fortunes. Why did that happen? Because, as Marks coldly reminds us, there is no such thing as a good asset regardless of price. Value is what the business generates in cash; price is what you surrender to get it. When price aggressively disconnects from value, the risk of permanent loss becomes absolute.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -6251,18 +6288,18 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "Force the Fundamental View",
-                            description: "When looking at an asset's chart, ignore purely speculative technical indicators. Instead, enable permitted overlays like Historical P/E Ratios or \"Fair Value\" Corridors to see if the current price has completely severed ties with historical reality.",
+                            description: "When looking at a company, ignore purely speculative technical indicators. Instead, open the Price card in Snapshots and compare its P/E with the average for similar companies, to see if the current price has lost touch with reality.",
                             isCompleted: false
                         ),
                         ActionStep(
                             title: "Interrogate the AI",
-                            description: "Open the Wiser tab, which serves as your education hub. Use the interactive chat functionality to ask the Caydex agent directly: \"Is this company's current valuation justified by its historical cash flow?\". Force the system to strip away the narrative.",
+                            description: "Open the Wiser tab, which serves as your education hub. Use the interactive chat functionality to ask Cay AI directly: \"Is this company's current valuation justified by its historical cash flow?\". Force the system to strip away the narrative.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 204,
+            audioDurationSeconds: 206,
             currentProgress: 0.0
         )
         cores[4] = CoreChapterContent(
@@ -6289,7 +6326,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("But Marks argues that true risk cannot be quantified by past price wiggles. Risk, in the real world, is one thing and one thing only: the probability of a permanent loss of capital.")
+                    content: .text("But Marks argues that true risk cannot be quantified by past price wiggles. There are many kinds of risk, but in the real world one matters most: the probability of a permanent loss of capital.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
@@ -6309,7 +6346,7 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("But what about the traditional investor who acquired \"safe\" long-term government bonds in 2020? Those bonds barely bounced around day-to-day, but thanks to explosive inflation and rapidly rising interest rates, they inflicted a slow, silent, and permanent destruction of purchasing power. The bondholders experienced almost zero volatility, yet suffered a catastrophic loss of real wealth. Today, the greatest danger isn't acquiring something that bounces violently; it's acquiring a structurally flawed asset—like a dying legacy tech company or an overpriced bond—that goes down slowly and simply never comes back.")
+                    content: .text("But what about the traditional investor who acquired \"safe\" long-term government bonds in 2020? Almost nobody called those bonds dangerous, and the government never missed a payment. But thanks to explosive inflation and rapidly rising interest rates, their price fell by about half from its 2020 high in about three years. Anyone who had to sell locked in a catastrophic loss of real wealth. Today, the greatest danger isn't acquiring something that bounces violently; it's acquiring a structurally flawed asset—like a dying legacy tech company or an overpriced bond—that goes down slowly and simply never comes back.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -6328,7 +6365,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 209,
+            audioDurationSeconds: 213,
             currentProgress: 0.0
         )
         cores[5] = CoreChapterContent(
@@ -6388,13 +6425,13 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "Audit Your Firewall",
-                            description: "Navigate to the Tracking tab and check your \"Diversification Score\" widget. You are not trying to perfectly smooth out your daily chart; you are checking your sector allocation to ensure that a localized failure in one industry doesn't result in total, irrecoverable ruin.",
+                            description: "Open the Tracking tab, enter how much you own of each holding, and turn on Portfolio Insights. Then check the Diversification card. You are not trying to perfectly smooth out your daily chart; you are checking your sector allocation to ensure that a localized failure in one industry doesn't result in total, irrecoverable ruin.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 240,
+            audioDurationSeconds: 244,
             currentProgress: 0.0
         )
         cores[6] = CoreChapterContent(
@@ -6448,8 +6485,8 @@ extension CoreChapterContent {
                     title: nil,
                     content: .actionPlan([
                         ActionStep(
-                            title: "Check the Macro Weather",
-                            description: "Open the Tracking tab, tap Alerts, and review the \"Upcoming\" section. Do not try to predict the upcoming macroeconomic events. Instead, observe what the consensus expects and stress-test your portfolio against the exact opposite outcome.",
+                            title: "Check the Weather Ahead",
+                            description: "Open the Tracking tab, tap Alerts, and review the \"Upcoming\" section. It shows the next earnings dates for the companies you track. Do not try to predict the results. Instead, observe what the consensus expects and stress-test your portfolio against the exact opposite outcome.",
                             isCompleted: false
                         ),
                         ActionStep(
@@ -6460,7 +6497,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 240,
+            audioDurationSeconds: 244,
             currentProgress: 0.0
         )
         cores[7] = CoreChapterContent(
@@ -6878,13 +6915,13 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "The \"Competence Interrogation\"",
-                            description: "The next time you feel the urge to capitalize on a trending narrative (like a new AI infrastructure company), open your Chat tab. The Instruction: Force yourself to teach the business model to the AI. Type: \"Here is how [Company] generates free cash flow, and here is exactly why their competitors cannot steal their margins. Critique my thesis.\" If you cannot write that prompt clearly, or if the AI instantly demolishes your logic, you are swinging at a pitch outside your zone!",
+                            description: "The next time you feel the urge to capitalize on a trending narrative (like a new AI infrastructure company), open a chat with Cay AI. The Instruction: Force yourself to teach the business model to the AI. Type: \"Here is how [Company] generates free cash flow, and here is exactly why their competitors cannot steal their margins. Critique my thesis.\" If you cannot write that prompt clearly, or if the AI instantly demolishes your logic, you are swinging at a pitch outside your zone!",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 327,
+            audioDurationSeconds: 328,
             currentProgress: 0.0
         )
         cores[11] = CoreChapterContent(
@@ -6964,7 +7001,7 @@ extension CoreChapterContent {
                     content: .actionPlan([
                         ActionStep(
                             title: "The \"Alternative History\" Stress Test",
-                            description: "Before taking a heavy position in a company you are certain will succeed, open your Chat tab.",
+                            description: "Before taking a heavy position in a company you are certain will succeed, open a chat with Cay AI.",
                             isCompleted: false
                         ),
                         ActionStep(
@@ -6975,7 +7012,7 @@ extension CoreChapterContent {
                     ])
                 )
             ],
-            audioDurationSeconds: 274,
+            audioDurationSeconds: 275,
             currentProgress: 0.0
         )
         cores[12] = CoreChapterContent(
@@ -7403,7 +7440,7 @@ extension BookCoreChapter {
             BookCoreChapter(number: 4, title: "Leveraging Your Daily Routine", description: "You probably think the best stock tips are hidden in a locked room on Wall Street, guarded by men in $5,000 suits whispering about…"),
             BookCoreChapter(number: 5, title: "The \"Perfect Stock\" Profile", description: "You are addicted to \"sexy.\" You want to own the company that’s curing cancer, mining asteroids, or inventing the next iPhone. You…"),
             BookCoreChapter(number: 6, title: "The Six Categories of Opportunity", description: "You are judging a fish by its ability to climb a tree. You buy a utility company and get angry when it doesn't double in six month…"),
-            BookCoreChapter(number: 7, title: "The Earnings Engine", description: "You are hypnotized by the wrong number. You wake up, check your phone, and see a stock price. It’s up $5. You feel brilliant. It’s…"),
+            BookCoreChapter(number: 7, title: "The Earnings Engine", description: "You are hypnotized by the wrong number. You wake up, check your phone, and see a stock price. It went up $5, and you feel brillian…"),
             BookCoreChapter(number: 8, title: "Financial Forensics", description: "You are driving a sports car at 150 miles per hour, but you’ve taped over the fuel gauge because \"math is boring.\" You love the sp…"),
             BookCoreChapter(number: 9, title: "Assessing Management & Dividends", description: "You love a charismatic CEO. You watch them on TV, radiating confidence, talking about \"synergies\" and \"ecosystems,\" and you think,…"),
             BookCoreChapter(number: 10, title: "Designing the Allocation", description: "You are likely guilty of the most destructive habit in investing: \"Cutting the flowers and watering the weeds.\" You buy a stock, a…"),
@@ -7457,7 +7494,7 @@ extension BookCoreChapter {
             BookCoreChapter(number: 1, title: "The Grand Illusion of Wall Street", description: "Listen closely. We are navigating an era of unprecedented financial chaos. Between inflation silently eating away your purchasing…"),
             BookCoreChapter(number: 2, title: "The Myth of the Rational Machine", description: "In the realms of computer science and finance, we are trained to search for elegant algorithms and rational models to predict beha…"),
             BookCoreChapter(number: 3, title: "The Casino Chip Delusion", description: "Let me pull back the curtain on the greatest psychological trap in modern finance. In today’s hyper-connected, digital world, the…"),
-            BookCoreChapter(number: 4, title: "The Steamroller and the Pennies", description: "Most retail investors fail because they step onto a battlefield where they are mathematically guaranteed to lose. When two compani…"),
+            BookCoreChapter(number: 4, title: "The Gum Shop and the Broccoli Stand", description: "Two people each hand you a business plan. Both need $400,000 to open one store. The first store will earn $200,000 a year. The sec…"),
             BookCoreChapter(number: 5, title: "The Magic Formula: Good Companies at Bargain Prices", description: "Picture a store with two shelves. One shelf holds beautiful things at outrageous prices. The other holds junk at a huge discount.…"),
         ],
         10: [
@@ -7482,15 +7519,15 @@ extension BookCoreChapter {
 extension LibraryBook {
     /// Total read time (minutes) per book, computed from the authored core content.
     static let readMinutesByOrder: [Int: Int] = [
-        1: 22,  // Rich Dad Poor Dad
-        2: 38,  // The Intelligent Investor
+        1: 23,  // Rich Dad Poor Dad
+        2: 39,  // The Intelligent Investor
         3: 56,  // The Psychology of Money
-        4: 39,  // One Up On Wall Street
-        5: 19,  // Common Stocks and Uncommon Profits
+        4: 40,  // One Up On Wall Street
+        5: 20,  // Common Stocks and Uncommon Profits
         6: 48,  // The Little Book of Common Sense Investing
         7: 32,  // A Random Walk Down Wall Street
         8: 19,  // The Essays of Warren Buffett
-        9: 27,  // The Little Book that Still Beats the Market
+        9: 28,  // The Little Book that Still Beats the Market
         10: 65,  // The Most Important Thing
     ]
 }

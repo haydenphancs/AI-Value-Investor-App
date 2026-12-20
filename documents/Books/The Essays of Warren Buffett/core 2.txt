@@ -19,6 +19,8 @@ Modern tech companies (SaaS, AI, Gig Economy) often report massive losses but cl
 
 Consider the recent AI boom. A company might show high EBITDA, but if they have to spend billions every year on new GPU clusters just to keep their model relevant, their Owner Earnings might be negative. They are running on a treadmill, running faster and faster just to stay in the same place.
 
-The Capex Check: Open the Cash Flow Statement and compare "Capital Expenditures" (under Investing) to "Depreciation" (under Operating). If Capex is consistently higher than Depreciation, the company is burning cash just to stay alive rather than generating wealth for you—proceed with extreme caution.
+The Action Plan
+
+The Capex Check: Open the Cash Flow Statement and compare "Capital Expenditures" (under Investing) to "Depreciation" (under Operating). If Capex is consistently higher than Depreciation, ask why. A growing company may be building for the future. But if sales are flat, the company may be burning cash just to stay alive, so be very careful.
 
 The "Real" P/E: Ignore the standard P/E ratio found on finance sites. Calculate "Price to Free Cash Flow" by dividing Market Cap by (Operating Cash Flow minus Capital Expenditures) to see the true multiple you are paying for the cash the business actually generates.

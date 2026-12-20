@@ -3,14 +3,14 @@
   "book_title": "One Up On Wall Street",
   "author": "Peter Lynch",
   "slug": "one-up-on-wall-street",
-  "audio_file": "4_one-up-on-wall-street.m4a",
+  "audio_file": "4_one-up-on-wall-street-r3.m4a",
   "voice": "clone:oneup_core2",
   "engine": "chatterbox",
   "target_wpm": null,
   "pitch_semitones": 0,
   "break_seconds": 2.5,
-  "total_seconds": 2361.3,
-  "total_label": "39:21",
+  "total_seconds": 2400.53,
+  "total_label": "40:01",
   "cores": [
     {
       "number": 1,
@@ -21,69 +21,76 @@
     {
       "number": 2,
       "title": "The Mirror Test & Risk Tolerance",
-      "start_seconds": 184.86,
-      "start_label": "3:05"
+      "start_seconds": 187.84,
+      "start_label": "3:08"
     },
     {
       "number": 3,
       "title": "Ignoring the Macro Noise",
-      "start_seconds": 368.24,
-      "start_label": "6:08"
+      "start_seconds": 375.99,
+      "start_label": "6:16"
     },
     {
       "number": 4,
       "title": "Leveraging Your Daily Routine",
-      "start_seconds": 549.78,
-      "start_label": "9:10"
+      "start_seconds": 560.51,
+      "start_label": "9:21"
     },
     {
       "number": 5,
       "title": "The \"Perfect Stock\" Profile",
-      "start_seconds": 750.04,
-      "start_label": "12:30"
+      "start_seconds": 762.41,
+      "start_label": "12:42"
     },
     {
       "number": 6,
       "title": "The Six Categories of Opportunity",
-      "start_seconds": 927.06,
-      "start_label": "15:27"
+      "start_seconds": 941.33,
+      "start_label": "15:41"
     },
     {
       "number": 7,
       "title": "The Earnings Engine",
-      "start_seconds": 1107.48,
-      "start_label": "18:27"
+      "start_seconds": 1127.73,
+      "start_label": "18:48"
     },
     {
       "number": 8,
       "title": "Financial Forensics",
-      "start_seconds": 1281.3,
-      "start_label": "21:21"
+      "start_seconds": 1303.71,
+      "start_label": "21:44"
     },
     {
       "number": 9,
       "title": "Assessing Management & Dividends",
-      "start_seconds": 1535.32,
-      "start_label": "25:35"
+      "start_seconds": 1562.01,
+      "start_label": "26:02"
     },
     {
       "number": 10,
       "title": "Designing the Allocation",
-      "start_seconds": 1712.46,
-      "start_label": "28:32"
+      "start_seconds": 1744.77,
+      "start_label": "29:05"
     },
     {
       "number": 11,
       "title": "The Re-Evaluation Loop",
-      "start_seconds": 1895.88,
-      "start_label": "31:36"
+      "start_seconds": 1929.82,
+      "start_label": "32:10"
     },
     {
       "number": 12,
       "title": "The Exit Protocols",
-      "start_seconds": 2092.62,
-      "start_label": "34:53"
+      "start_seconds": 2128.13,
+      "start_label": "35:28"
     }
   ],
-  "audio_url": "https://gutlnhsjxrkxvrbqbbqq.supabase.co/storage/v1/object/public/book-media/audio/4_one-up-on-wall-street.m4a?"
+  "audio_url": "https://gutlnhsjxrkxvrbqbbqq.supabase.co/storage/v1/object/public/book-media/audio/4_one-up-on-wall-street-r3.m4a?",
+  "revision": 3,
+  "previous_audio": [
+    {
+      "revision": 1,
+      "audio_file": "4_one-up-on-wall-street.m4a"
+    }
+  ]
 }

@@ -289,34 +289,24 @@
         "isHeading": false,
         "sentences": [
           {
-            "text": "Joel Greenblatt shatters this illusion using a brilliant concept originally conceived by Benjamin Graham: imagine you are a partner in a business with a deeply unstable, wildly emotional guy named Mr.",
-            "start": 286.862,
-            "end": 298.822
+            "text": "Joel Greenblatt shatters this illusion using a brilliant concept originally conceived by Benjamin Graham: imagine you are a partner in a business with a deeply unstable, wildly emotional guy named Mr. Market.",
+            "start": 286.432,
+            "end": 299.213
           },
           {
-            "text": "Market.",
-            "start": 298.942,
-            "end": 300.122
-          },
-          {
-            "text": "Every single day, Mr.",
-            "start": 300.562,
-            "end": 302.143
-          },
-          {
-            "text": "Market knocks on your door and offers to acquire your half of the business, or part with his half, at a specific price.",
-            "start": 303.803,
-            "end": 310.263
+            "text": "Every single day, Mr. Market knocks on your door and offers to acquire your half of the business, or part with his half, at a specific price.",
+            "start": 299.213,
+            "end": 307.273
           },
           {
             "text": "Some days, he is absolutely euphoric, convinced the business is invincible, and he names an absurdly high price.",
-            "start": 310.803,
-            "end": 317.363
+            "start": 307.523,
+            "end": 314.083
           },
           {
             "text": "Other days, he is profoundly depressed, terrified of the future, and offers to part with his stake for pennies on the dollar.",
-            "start": 318.043,
-            "end": 324.463
+            "start": 314.763,
+            "end": 321.183
           }
         ]
       },
@@ -325,53 +315,38 @@
         "sentences": [
           {
             "text": "Greenblatt notes that in a single year, a massive company like General Motors might be valued at $30 billion one month, and $60 billion just a few months later.",
-            "start": 324.943,
-            "end": 333.904
+            "start": 321.663,
+            "end": 330.624
           },
           {
             "text": "Did the intrinsic value of GM\u2019s factories, inventory, and global operations magically double in 90 days?",
-            "start": 334.424,
-            "end": 340.784
+            "start": 331.144,
+            "end": 337.504
           },
           {
             "text": "Absolutely not.",
-            "start": 341.124,
-            "end": 342.284
+            "start": 337.844,
+            "end": 339.004
           },
           {
-            "text": "The business didn't change; Mr.",
-            "start": 342.804,
-            "end": 344.924
-          },
-          {
-            "text": "Market's mood changed.",
-            "start": 345.384,
-            "end": 346.604
+            "text": "The business didn't change; Mr. Market's mood changed.",
+            "start": 339.324,
+            "end": 342.824
           },
           {
             "text": "Your entire edge comes from exploiting these depressive panics to acquire pieces of a business with a massive \"margin of safety\"\u2014securing your stake at a steep discount to true value.",
-            "start": 347.024,
-            "end": 356.765
+            "start": 342.994,
+            "end": 352.735
           },
           {
-            "text": "And while Mr.",
-            "start": 357.325,
-            "end": 358.205
+            "text": "And while Mr. Market is an emotional basket case in the short term, over the long haul, facts and reality take over.",
+            "start": 353.055,
+            "end": 360.356
           },
           {
-            "text": "Market is an emotional basket case in the short term, over the long haul, facts and reality take over.",
-            "start": 358.625,
-            "end": 364.785
-          },
-          {
-            "text": "Greenblatt promises that if you wait him out\u2014usually within two to three years\u2014Mr.",
-            "start": 365.565,
-            "end": 370.345
-          },
-          {
-            "text": "Market will eventually sober up and pay a fair price for that value.",
-            "start": 370.805,
-            "end": 374.525
+            "text": "Greenblatt promises that if you wait him out\u2014usually within two to three years\u2014Mr. Market will eventually sober up and pay a fair price for that value.",
+            "start": 360.356,
+            "end": 369.016
           }
         ]
       },
@@ -380,8 +355,8 @@
         "sentences": [
           {
             "text": "The Modern Context: Bidding on Dusty Garages in the Digital Age",
-            "start": 375.185,
-            "end": 378.986
+            "start": 369.316,
+            "end": 373.117
           }
         ]
       },
@@ -390,23 +365,18 @@
         "sentences": [
           {
             "text": "Let's look at the absolute circus happening today.",
-            "start": 379.606,
-            "end": 382.366
+            "start": 373.737,
+            "end": 376.497
           },
           {
             "text": "The financial media and online forums are relentlessly hyping the inevitable future of EVTOL flying cars and speculative crypto protocols.",
-            "start": 382.926,
-            "end": 392.106
+            "start": 377.057,
+            "end": 386.237
           },
           {
-            "text": "Mr.",
-            "start": 392.766,
-            "end": 393.126
-          },
-          {
-            "text": "Market hears this noise, gets swept up in the mania, and suddenly prices a fundamentally unprofitable electric vehicle startup\u2014essentially a dusty garage with a sleek 3D rendering\u2014as if it has already conquered the global auto industry.",
-            "start": 393.606,
-            "end": 408.087
+            "text": "Mr. Market hears this noise, gets swept up in the mania, and suddenly prices a fundamentally unprofitable electric vehicle startup\u2014essentially a dusty garage with a sleek 3D rendering\u2014as if it has already conquered the global auto industry.",
+            "start": 386.757,
+            "end": 401.858
           }
         ]
       },
@@ -414,39 +384,34 @@
         "isHeading": false,
         "sentences": [
           {
-            "text": "Conversely, when a minor supply chain glitch hits or trade war headlines spook the algorithmic trading bots, Mr.",
-            "start": 408.867,
-            "end": 415.267
-          },
-          {
-            "text": "Market panics.",
-            "start": 416.007,
-            "end": 416.827
+            "text": "Conversely, when a minor supply chain glitch hits or trade war headlines spook the algorithmic trading bots, Mr. Market panics.",
+            "start": 401.858,
+            "end": 409.838
           },
           {
             "text": "He instantly slashes the valuations of cash-gushing, world-class clean energy infrastructure firms or established robotics leaders by 40%.",
-            "start": 417.227,
-            "end": 425.347
+            "start": 409.928,
+            "end": 418.048
           },
           {
             "text": "The speed of the modern digital market only amplifies this manic-depression.",
-            "start": 426.767,
-            "end": 430.968
+            "start": 419.468,
+            "end": 423.669
           },
           {
             "text": "Whether it's the 24/7 hype cycle of decentralized finance or the flood of capital into thematic remote-work ETFs, the herd is reacting strictly to mood swings, not to math.",
-            "start": 431.508,
-            "end": 442.908
+            "start": 424.209,
+            "end": 435.609
           },
           {
             "text": "The secret isn't outsmarting the technology; it\u2019s recognizing that the manic-depressive pricing engine hasn't changed a bit.",
-            "start": 443.468,
-            "end": 449.928
+            "start": 436.169,
+            "end": 442.629
           },
           {
             "text": "You must wait patiently in the shadows for the inevitable panic, snatch up the gold beneath the gloss, and let time force the market back to reality.",
-            "start": 450.388,
-            "end": 458.629
+            "start": 443.089,
+            "end": 451.33
           }
         ]
       }
@@ -457,28 +422,28 @@
         "sentences": [
           {
             "text": "Let me pull back the curtain on the greatest psychological trap in modern finance.",
-            "start": 500.15,
-            "end": 504.37
+            "start": 490.812,
+            "end": 495.032
           },
           {
             "text": "In today\u2019s hyper-connected, digital world, the financial industry has successfully gamified the accumulation of wealth.",
-            "start": 504.891,
-            "end": 511.471
+            "start": 495.553,
+            "end": 502.133
           },
           {
-            "text": "We swipe on glass screens, we tap glowing buttons, and we watch confetti explode when a trade executes.",
-            "start": 512.211,
-            "end": 517.751
+            "text": "We swipe on glass screens, we tap glowing buttons, and our screens light up when a trade goes through.",
+            "start": 502.593,
+            "end": 508.794
           },
           {
             "text": "This frictionless environment has created a fatal, widespread delusion.",
-            "start": 518.331,
-            "end": 522.111
+            "start": 508.974,
+            "end": 512.754
           },
           {
             "text": "People now treat stocks as nothing more than blinking ticker symbols or digital casino chips.",
-            "start": 522.711,
-            "end": 528.012
+            "start": 513.354,
+            "end": 518.655
           }
         ]
       },
@@ -487,33 +452,33 @@
         "sentences": [
           {
             "text": "They bet on a ticker because a social media influencer promised it was the next revolutionary disruption, entirely disconnected from what that ticker actually represents in the physical world.",
-            "start": 528.792,
-            "end": 539.232
+            "start": 519.435,
+            "end": 529.875
           },
           {
             "text": "They stare at the jagged lines on a chart, completely blind to the fact that they are looking at real companies with factories, supply chains, employees, and cash registers.",
-            "start": 539.632,
-            "end": 549.313
+            "start": 530.275,
+            "end": 539.956
           },
           {
             "text": "This massive disconnect is why the herd is constantly slaughtered when the market shifts.",
-            "start": 550.113,
-            "end": 554.513
+            "start": 540.756,
+            "end": 545.156
           },
           {
             "text": "They panic when the line goes down and chase blindly when the line goes up because they have forgotten the foundational truth of the entire system: a stock is not a magical lottery ticket.",
-            "start": 555.333,
-            "end": 565.394
+            "start": 545.976,
+            "end": 556.037
           },
           {
             "text": "It is a legally binding ownership percentage in a living, breathing, cash-generating enterprise.",
-            "start": 565.954,
-            "end": 571.294
+            "start": 556.597,
+            "end": 561.937
           },
           {
             "text": "Until you rewire your brain to see the factory behind the flashing red and green numbers, you will always be a victim of the casino.",
-            "start": 571.714,
-            "end": 578.714
+            "start": 562.357,
+            "end": 569.357
           }
         ]
       },
@@ -522,8 +487,8 @@
         "sentences": [
           {
             "text": "The Math of the Schoolyard Hustle",
-            "start": 579.574,
-            "end": 581.135
+            "start": 570.217,
+            "end": 571.778
           }
         ]
       },
@@ -532,28 +497,28 @@
         "sentences": [
           {
             "text": "Joel Greenblatt cuts through Wall Street\u2019s intentional complexity by ignoring complicated financial jargon and telling a simple story about a sixth-grade hustler named Jason.",
-            "start": 581.695,
-            "end": 590.735
+            "start": 572.338,
+            "end": 581.378
           },
           {
             "text": "Jason runs a tight, highly profitable operation in his schoolyard.",
-            "start": 591.295,
-            "end": 595.155
+            "start": 581.938,
+            "end": 585.798
           },
           {
             "text": "He buys packs of gum for 25 cents.",
-            "start": 595.615,
-            "end": 597.975
+            "start": 586.258,
+            "end": 588.618
           },
           {
             "text": "With five sticks to a pack, Jason ruthlessly unloads individual sticks to his trapped classmates for 25 cents each.",
-            "start": 598.395,
-            "end": 605.796
+            "start": 589.038,
+            "end": 596.439
           },
           {
             "text": "He pulls in $1.25 per pack, leaving him with $1 of pure, unadulterated profit every time he empties a wrapper.",
-            "start": 606.436,
-            "end": 613.276
+            "start": 597.079,
+            "end": 603.919
           }
         ]
       },
@@ -562,18 +527,18 @@
         "sentences": [
           {
             "text": "Now, imagine Jason grows up and scales this operation into a wildly successful corporate chain called \"Jason\u2019s Gum Shops\".",
-            "start": 614.056,
-            "end": 621.277
+            "start": 604.699,
+            "end": 611.92
           },
           {
             "text": "He eventually wants to raise capital for himself, so he decides to divide his business into 1 million equal shares.",
-            "start": 621.757,
-            "end": 628.297
+            "start": 612.4,
+            "end": 618.94
           },
           {
             "text": "He offers these shares to you for $12 apiece, valuing the entire business at $12 million.",
-            "start": 628.897,
-            "end": 634.537
+            "start": 619.54,
+            "end": 625.18
           }
         ]
       },
@@ -582,28 +547,28 @@
         "sentences": [
           {
             "text": "How do you know if $12 is a brilliant bargain or a massive rip-off?",
-            "start": 635.217,
-            "end": 639.178
+            "start": 625.86,
+            "end": 629.821
           },
           {
             "text": "You ignore the stock price in isolation and look under the hood at the engine.",
-            "start": 639.618,
-            "end": 643.498
+            "start": 630.261,
+            "end": 634.141
           },
           {
             "text": "Jason\u2019s chain generated $10 million in sales last year.",
-            "start": 644.078,
-            "end": 647.638
+            "start": 634.721,
+            "end": 638.281
           },
           {
             "text": "But sales aren't cash in your pocket.",
-            "start": 648.078,
-            "end": 649.858
+            "start": 638.721,
+            "end": 640.501
           },
           {
             "text": "After paying $6 million for the actual gum, spending another $2 million on rent, employee wages, and electricity, and handing over 40% in taxes to the government, Jason\u2019s Gum Shops produced exactly $1.2 million in cold, hard net income.",
-            "start": 650.238,
-            "end": 664.679
+            "start": 640.881,
+            "end": 655.322
           }
         ]
       },
@@ -612,33 +577,33 @@
         "sentences": [
           {
             "text": "Because Jason divided the business into 1 million shares, each individual share is entitled to exactly $1.20 of that profit.",
-            "start": 665.299,
-            "end": 672.719
+            "start": 655.942,
+            "end": 663.362
           },
           {
             "text": "If you pay $12 for a share that earns $1.20, your return on that investment in the first year is exactly 10%.",
-            "start": 673.319,
-            "end": 679.52
+            "start": 663.962,
+            "end": 670.163
           },
           {
             "text": "Greenblatt calls this the \"Earnings Yield\".",
-            "start": 680.9,
-            "end": 683.38
+            "start": 671.543,
+            "end": 674.023
           },
           {
             "text": "It is the ultimate truth serum.",
-            "start": 684.04,
-            "end": 685.6
+            "start": 674.683,
+            "end": 676.243
           },
           {
             "text": "You then compare this 10% yield against the 6% return you could get risk-free from a 10-year U.S. government bond to decide if the risk is worth your capital.",
-            "start": 686.18,
-            "end": 696.321
+            "start": 676.823,
+            "end": 686.964
           },
           {
             "text": "You aren't guessing where a stock chart is headed; you are calculating exactly how much cash your specific slice of the business generates relative to the price tag.",
-            "start": 696.901,
-            "end": 705.741
+            "start": 687.544,
+            "end": 696.384
           }
         ]
       },
@@ -647,8 +612,8 @@
         "sentences": [
           {
             "text": "The Modern Context: Piercing the Silicon Mirage",
-            "start": 706.241,
-            "end": 709.421
+            "start": 696.884,
+            "end": 700.064
           }
         ]
       },
@@ -657,23 +622,23 @@
         "sentences": [
           {
             "text": "Let\u2019s drag this math out of the gum shop and into the modern arena.",
-            "start": 710.341,
-            "end": 713.761
+            "start": 700.984,
+            "end": 704.404
           },
           {
             "text": "Right now, the market is absolutely obsessed with the infrastructure of tomorrow.",
-            "start": 714.282,
-            "end": 718.402
+            "start": 704.925,
+            "end": 709.045
           },
           {
             "text": "We are witnessing massive waves of capital flowing into next-generation data centers, autonomous logistics networks, and clean energy conglomerates.",
-            "start": 718.862,
-            "end": 728.022
+            "start": 709.505,
+            "end": 718.665
           },
           {
             "text": "The financial media will scream that a cloud-computing firm trading at $300 a share is a \"must-own\" asset simply because the digital revolution is inevitable.",
-            "start": 728.722,
-            "end": 738.483
+            "start": 719.365,
+            "end": 729.126
           }
         ]
       },
@@ -682,28 +647,23 @@
         "sentences": [
           {
             "text": "But as a disciplined insider, you must brutally strip away the narrative and interrogate the engine.",
-            "start": 738.923,
-            "end": 744.263
+            "start": 729.566,
+            "end": 734.906
           },
           {
             "text": "Let\u2019s say this highly-hyped data center company has divided itself into 100 million shares, and last year it generated $50 million in actual profit.",
-            "start": 744.663,
-            "end": 753.404
+            "start": 735.306,
+            "end": 744.047
           },
           {
             "text": "That means each share earned exactly $0.50.",
-            "start": 753.964,
-            "end": 756.144
+            "start": 744.607,
+            "end": 746.787
           },
           {
-            "text": "If Mr.",
-            "start": 757.844,
-            "end": 758.604
-          },
-          {
-            "text": "Market is asking you to pay $300 for one of those shares, your Earnings Yield is a microscopic 0.16%.",
-            "start": 759.164,
-            "end": 765.144
+            "text": "If Mr. Market is asking you to pay $300 for one of those shares, your Earnings Yield is a microscopic 0.17%.",
+            "start": 748.217,
+            "end": 757.458
           }
         ]
       },
@@ -712,48 +672,38 @@
         "sentences": [
           {
             "text": "Think about the sheer insanity of that math.",
-            "start": 767.084,
-            "end": 769.404
+            "start": 757.708,
+            "end": 760.028
           },
           {
             "text": "You are taking on the massive, unpredictable risk of a highly competitive, capital-intensive technology sector to earn a fraction of a single percent in real cash generation.",
-            "start": 769.964,
-            "end": 780.485
+            "start": 760.588,
+            "end": 771.109
           },
           {
             "text": "Meanwhile, a boring, guaranteed government bond is paying out significantly more.",
-            "start": 780.965,
-            "end": 785.465
+            "start": 771.589,
+            "end": 776.089
           },
           {
             "text": "The crowd is so blinded by the story of remote work and cloud expansion that they are willingly stepping into a mathematical death trap.",
-            "start": 786.085,
-            "end": 793.266
+            "start": 776.709,
+            "end": 783.89
           },
           {
             "text": "Mastering Earnings Yield gives you financial X-ray vision.",
-            "start": 793.806,
-            "end": 797.186
+            "start": 784.43,
+            "end": 787.81
           },
           {
             "text": "It allows you to look at a hyped EV manufacturer, a new decentralized finance protocol, or a boring industrial supply company, and immediately calculate the actual cash reality underneath the gloss.",
-            "start": 797.866,
-            "end": 810.867
+            "start": 788.49,
+            "end": 801.491
           },
           {
             "text": "It forces you to ask: \"Am I acquiring a cash-generating engine, or am I just overpaying for a cool story?\"",
-            "start": 811.627,
-            "end": 817.627
-          }
-        ]
-      },
-      {
-        "isHeading": false,
-        "sentences": [
-          {
-            "text": "Here is how you wire this cash-focused discipline into your routine tomorrow:",
-            "start": 818.367,
-            "end": 823.447
+            "start": 802.251,
+            "end": 808.251
           }
         ]
       }
@@ -763,24 +713,29 @@
         "isHeading": false,
         "sentences": [
           {
-            "text": "Most retail investors fail because they step onto a battlefield where they are mathematically guaranteed to lose.",
-            "start": 880.65,
-            "end": 886.75
+            "text": "Two people each hand you a business plan.",
+            "start": 868.428,
+            "end": 870.968
           },
           {
-            "text": "When two companies announce a corporate merger, the target's stock price instantly jumps to just below the final acquisition price.",
-            "start": 887.21,
-            "end": 894.091
+            "text": "Both need $400,000 to open one store.",
+            "start": 870.968,
+            "end": 874.588
           },
           {
-            "text": "The tiny gap left over is the \"arbitrage spread.\"",
-            "start": 894.871,
-            "end": 897.731
+            "text": "The first store will earn $200,000 a year.",
+            "start": 874.588,
+            "end": 878.178
           },
           {
-            "text": "Amateurs and overconfident professionals alike crowd into this space, risking massive amounts of capital to capture a tiny, fleeting percentage.",
-            "start": 898.351,
-            "end": 906.091
+            "text": "The second will earn $10,000 a year.",
+            "start": 878.178,
+            "end": 881.238
+          },
+          {
+            "text": "Nobody needs a finance degree to choose between them.",
+            "start": 881.238,
+            "end": 884.338
           }
         ]
       },
@@ -788,34 +743,24 @@
         "isHeading": false,
         "sentences": [
           {
-            "text": "Chasing this spread today is the equivalent of picking up pennies in front of an algorithmic steamroller.",
-            "start": 906.631,
-            "end": 911.731
+            "text": "Yet in the stock market, people make the wrong choice every day.",
+            "start": 884.338,
+            "end": 888.278
           },
           {
-            "text": "In a chaotic market environment defined by intense regulatory scrutiny and high-frequency trading, traditional risk arbitrage is a fool's errand.",
-            "start": 912.431,
-            "end": 920.831
+            "text": "They look at the price chart, the headlines, or how fast sales are growing.",
+            "start": 888.278,
+            "end": 892.659
           },
           {
-            "text": "You are competing against armies of specialized lawyers and heavily armed institutions.",
-            "start": 921.371,
-            "end": 926.212
+            "text": "They forget to ask the question that separates a great business from a poor one.",
+            "start": 892.659,
+            "end": 896.839
           },
           {
-            "text": "If the deal goes through, your reward is a tiny sliver of profit.",
-            "start": 927.052,
-            "end": 930.752
-          },
-          {
-            "text": "But if the deal breaks due to a financing glitch, a regulatory block, or a macro-economic shock, the stock collapses and your capital is obliterated.",
-            "start": 931.392,
-            "end": 941.152
-          },
-          {
-            "text": "It is an asymmetrical trap.",
-            "start": 941.712,
-            "end": 943.312
+            "text": "How much money does this company have to put in, and how much does it get back?",
+            "start": 896.839,
+            "end": 901.739
           }
         ]
       },
@@ -823,9 +768,9 @@
         "isHeading": true,
         "sentences": [
           {
-            "text": "The Sinkhole and the Sweetener",
-            "start": 943.672,
-            "end": 945.172
+            "text": "The Shop That Pays for Itself",
+            "start": 901.739,
+            "end": 903.879
           }
         ]
       },
@@ -833,19 +778,39 @@
         "isHeading": false,
         "sentences": [
           {
-            "text": "The author learned this lesson the hard way during the acquisition of Florida Cypress Gardens by Harcourt Brace Jovanovich.",
-            "start": 945.832,
-            "end": 951.812
+            "text": "Joel Greenblatt answers that question with the same gum seller you met in Core 3.",
+            "start": 903.879,
+            "end": 909.149
           },
           {
-            "text": "It looked like a flawless, guaranteed deal.",
-            "start": 952.273,
-            "end": 954.513
+            "text": "Jason wants to open another gum shop.",
+            "start": 909.149,
+            "end": 912.05
           },
           {
-            "text": "The financing was secure, the shareholder votes were locked up, and the synergy was obvious.",
-            "start": 954.953,
-            "end": 960.073
+            "text": "It costs him $400,000 to build the store, fill the shelves and open the doors.",
+            "start": 912.05,
+            "end": 917.71
+          },
+          {
+            "text": "Every year, that one shop earns $200,000.",
+            "start": 917.71,
+            "end": 921.81
+          },
+          {
+            "text": "So for each dollar Jason puts in, he gets 50 cents back, every single year.",
+            "start": 921.81,
+            "end": 927.07
+          },
+          {
+            "text": "Greenblatt calls this the Return on Capital, and here it is 50%.",
+            "start": 927.07,
+            "end": 932.44
+          },
+          {
+            "text": "In two years, the shop has paid for itself.",
+            "start": 932.44,
+            "end": 935.341
           }
         ]
       },
@@ -853,24 +818,34 @@
         "isHeading": false,
         "sentences": [
           {
-            "text": "Then, the earth literally opened up.",
-            "start": 960.533,
-            "end": 962.873
+            "text": "Then Greenblatt introduces Jimbo.",
+            "start": 935.341,
+            "end": 938.371
           },
           {
-            "text": "A massive sinkhole swallowed the theme park's main pavilion just weeks before the closing date.",
-            "start": 963.393,
-            "end": 968.273
+            "text": "Jimbo's big idea is a store called Just Broccoli.",
+            "start": 938.371,
+            "end": 942.211
           },
           {
-            "text": "The deal was thrown into jeopardy, and the author found himself staring at a potential $6.42 loss just to capture an 80-cent profit.",
-            "start": 968.753,
-            "end": 976.353
+            "text": "It also costs $400,000 to open, and it earns $10,000 a year.",
+            "start": 942.211,
+            "end": 947.991
           },
           {
-            "text": "The lesson was brutal and clear: \"Don't try this at home.\"",
-            "start": 976.953,
-            "end": 980.033
+            "text": "That is a Return on Capital of 2.5%.",
+            "start": 947.991,
+            "end": 951.861
+          },
+          {
+            "text": "Remember the 6% government bond from Core 1?",
+            "start": 951.861,
+            "end": 955.001
+          },
+          {
+            "text": "Jimbo could have bought the bond, stayed in bed, and earned more than twice as much.",
+            "start": 955.001,
+            "end": 959.582
           }
         ]
       },
@@ -878,54 +853,19 @@
         "isHeading": false,
         "sentences": [
           {
-            "text": "The brilliant alternative is to completely ignore the merger spread and focus exclusively on \"Merger Securities.\"",
-            "start": 980.473,
-            "end": 987.434
+            "text": "The lesson is simple.",
+            "start": 959.582,
+            "end": 961.082
           },
           {
-            "text": "Sometimes, to win a bidding war, an acquiring company exhausts its cash and common stock, forcing it to pay target shareholders with strange \"sweeteners\".",
-            "start": 988.034,
-            "end": 996.794
+            "text": "A company that earns high returns on the money it puts to work is usually a good business.",
+            "start": 961.082,
+            "end": 966.742
           },
           {
-            "text": "These can take the form of preferred stock, warrants, or complex contingent value rights (CVRs).",
-            "start": 997.374,
-            "end": 1002.914
-          }
-        ]
-      },
-      {
-        "isHeading": false,
-        "sentences": [
-          {
-            "text": "When these bizarre securities are distributed, absolute chaos ensues.",
-            "start": 1003.554,
-            "end": 1007.634
-          },
-          {
-            "text": "The author paints a picture of an investor who owned an agriculture stock, suddenly receiving complex 9% bonds due in 2010.",
-            "start": 1008.194,
-            "end": 1015.495
-          },
-          {
-            "text": "They do not want them.",
-            "start": 1016.935,
-            "end": 1018.135
-          },
-          {
-            "text": "More importantly, the massive institutional funds cannot keep them.",
-            "start": 1018.895,
-            "end": 1022.795
-          },
-          {
-            "text": "Because a mutual fund manager is strictly mandated to own equities, their compliance department legally forbids them from retaining bizarre debt instruments or warrants.",
-            "start": 1023.275,
-            "end": 1031.935
-          },
-          {
-            "text": "Both the amateur and the professional have the exact same reaction: they blindly unload the new securities as fast as humanly possible, entirely ignoring their fundamental value.",
-            "start": 1032.495,
-            "end": 1042.975
+            "text": "A company that earns low returns is usually a poor one, however exciting its story sounds.",
+            "start": 966.742,
+            "end": 972.522
           }
         ]
       },
@@ -933,9 +873,9 @@
         "isHeading": true,
         "sentences": [
           {
-            "text": "The Algorithmic Blind Spot",
-            "start": 1043.515,
-            "end": 1045.156
+            "text": "Why a Good Business Gets Better",
+            "start": 972.522,
+            "end": 975.102
           }
         ]
       },
@@ -943,19 +883,19 @@
         "isHeading": false,
         "sentences": [
           {
-            "text": "Today, this dynamic is exacerbated by the sheer velocity of automated passive investing.",
-            "start": 1045.696,
-            "end": 1051.156
+            "text": "High returns matter twice.",
+            "start": 975.102,
+            "end": 976.762
           },
           {
-            "text": "Consider a massive, traditional infrastructure company getting acquired by a dominant force in the Data Center and Artificial Intelligence space.",
-            "start": 1051.556,
-            "end": 1060.136
+            "text": "They matter today, because the business makes more from what it already owns.",
+            "start": 976.762,
+            "end": 981.143
           },
           {
-            "text": "To close the deal, the acquirer pays in cash, plus a complex \"warrant\" tied to the future completion of a new Clean Energy microgrid.",
-            "start": 1060.876,
-            "end": 1069.556
+            "text": "And they matter tomorrow, because of what happens to the profit.",
+            "start": 981.143,
+            "end": 984.723
           }
         ]
       },
@@ -963,19 +903,29 @@
         "isHeading": false,
         "sentences": [
           {
-            "text": "When the deal finalizes, the traditional infrastructure ETFs and conservative dividend funds receive millions of these Clean Energy warrants.",
-            "start": 1070.136,
-            "end": 1078.097
+            "text": "Suppose Jason and Jimbo each have $400,000 of profit to invest.",
+            "start": 984.723,
+            "end": 989.863
           },
           {
-            "text": "The tracking algorithms driving these ETFs are incapable of processing this anomaly.",
-            "start": 1078.637,
-            "end": 1083.477
+            "text": "Jason opens one more gum shop and adds $200,000 a year to his earnings.",
+            "start": 989.863,
+            "end": 995.593
           },
           {
-            "text": "The warrants do not fit the sector mandate, they lack historical volatility data, and they pay no current yield.",
-            "start": 1083.917,
-            "end": 1089.597
+            "text": "Jimbo opens one more broccoli store and adds $10,000 a year.",
+            "start": 995.593,
+            "end": 1000.133
+          },
+          {
+            "text": "They spent the same money and did the same amount of work.",
+            "start": 1000.133,
+            "end": 1003.354
+          },
+          {
+            "text": "One of them grew twenty times faster.",
+            "start": 1003.354,
+            "end": 1006.374
           }
         ]
       },
@@ -983,24 +933,259 @@
         "isHeading": false,
         "sentences": [
           {
-            "text": "The machine's only programmed response is to immediately purge the unrecognized asset from the portfolio.",
-            "start": 1090.117,
-            "end": 1095.897
+            "text": "That is what a great business can do that an ordinary one can't.",
+            "start": 1006.374,
+            "end": 1010.514
           },
           {
-            "text": "This creates a spectacular, localized crash in the price of the warrants.",
-            "start": 1096.577,
-            "end": 1100.857
+            "text": "It can take its own profit, put it back to work at a high rate, and do it again.",
+            "start": 1010.514,
+            "end": 1015.324
           },
           {
-            "text": "While the financial media hyperventilates over the size of the overall merger, you are waiting in the shadows.",
-            "start": 1101.357,
-            "end": 1107.738
+            "text": "Each new shop helps pay for the next one.",
+            "start": 1015.324,
+            "end": 1017.944
           },
           {
-            "text": "You can scoop up these orphaned instruments for pennies on the dollar, capitalizing entirely on the fact that an algorithm was forced to throw them in the trash.",
-            "start": 1108.578,
-            "end": 1119.418
+            "text": "Jimbo would serve his owners better by giving them the cash.",
+            "start": 1017.944,
+            "end": 1021.574
+          }
+        ]
+      },
+      {
+        "isHeading": false,
+        "sentences": [
+          {
+            "text": "But there is a catch.",
+            "start": 1021.574,
+            "end": 1023.354
+          },
+          {
+            "text": "Jason can only keep growing like this while there are good places left to open another shop.",
+            "start": 1023.354,
+            "end": 1028.775
+          },
+          {
+            "text": "When you look at any company, ask how much room it still has to grow.",
+            "start": 1028.775,
+            "end": 1033.155
+          }
+        ]
+      },
+      {
+        "isHeading": true,
+        "sentences": [
+          {
+            "text": "The Crowd at the Door",
+            "start": 1033.155,
+            "end": 1034.735
+          }
+        ]
+      },
+      {
+        "isHeading": false,
+        "sentences": [
+          {
+            "text": "There is a second catch, and it is bigger.",
+            "start": 1034.735,
+            "end": 1037.195
+          },
+          {
+            "text": "If Jason earns 50% a year selling gum, people will notice.",
+            "start": 1037.195,
+            "end": 1041.535
+          }
+        ]
+      },
+      {
+        "isHeading": false,
+        "sentences": [
+          {
+            "text": "Picture a rival opening across the street with the same gum at a lower price.",
+            "start": 1041.535,
+            "end": 1046.595
+          },
+          {
+            "text": "Jason has to cut his prices too, so his 50% becomes 40%.",
+            "start": 1046.595,
+            "end": 1052.136
+          },
+          {
+            "text": "A third shop opens, and it becomes 30%.",
+            "start": 1052.136,
+            "end": 1055.716
+          },
+          {
+            "text": "Nothing stops this from going on until selling gum is no better than owning a bond.",
+            "start": 1055.716,
+            "end": 1061.256
+          },
+          {
+            "text": "That is how a free market works.",
+            "start": 1061.256,
+            "end": 1063.516
+          },
+          {
+            "text": "High profits are an invitation, and somebody always accepts it.",
+            "start": 1063.516,
+            "end": 1067.596
+          }
+        ]
+      },
+      {
+        "isHeading": false,
+        "sentences": [
+          {
+            "text": "So when a company keeps earning high returns year after year, something must be holding the crowd back.",
+            "start": 1067.596,
+            "end": 1074.017
+          },
+          {
+            "text": "Greenblatt points to a few things it might be.",
+            "start": 1074.017,
+            "end": 1076.787
+          },
+          {
+            "text": "It could be a new idea that nobody has copied yet.",
+            "start": 1076.787,
+            "end": 1079.997
+          },
+          {
+            "text": "It could be a product that is simply better.",
+            "start": 1079.997,
+            "end": 1082.577
+          },
+          {
+            "text": "It could be a name people trust, so they pay a little more without thinking about it.",
+            "start": 1082.577,
+            "end": 1086.997
+          },
+          {
+            "text": "Or it could be a position so strong that a newcomer can't catch up, like a marketplace where every buyer goes because every seller is already there.",
+            "start": 1086.997,
+            "end": 1095.698
+          }
+        ]
+      },
+      {
+        "isHeading": false,
+        "sentences": [
+          {
+            "text": "Investors often call that protection a moat, like the water around a castle.",
+            "start": 1095.698,
+            "end": 1100.758
+          },
+          {
+            "text": "If Jason has one, his 50% can last.",
+            "start": 1100.758,
+            "end": 1103.818
+          },
+          {
+            "text": "If he doesn't, you are looking at a very good year, not a very good business.",
+            "start": 1103.818,
+            "end": 1108.678
+          }
+        ]
+      },
+      {
+        "isHeading": true,
+        "sentences": [
+          {
+            "text": "The Modern Context: Growing Fast and Going Nowhere",
+            "start": 1108.678,
+            "end": 1112.618
+          }
+        ]
+      },
+      {
+        "isHeading": false,
+        "sentences": [
+          {
+            "text": "Today, growth gets all the attention.",
+            "start": 1112.618,
+            "end": 1115.079
+          },
+          {
+            "text": "A company doubles its sales and the crowd cheers.",
+            "start": 1115.079,
+            "end": 1118.499
+          },
+          {
+            "text": "But growth has a cost, and the cost is often hidden.",
+            "start": 1118.499,
+            "end": 1121.839
+          }
+        ]
+      },
+      {
+        "isHeading": false,
+        "sentences": [
+          {
+            "text": "Imagine two companies that each grow profit by $100 million this year.",
+            "start": 1121.839,
+            "end": 1127.059
+          },
+          {
+            "text": "The first spent $200 million to do it.",
+            "start": 1127.059,
+            "end": 1130.119
+          },
+          {
+            "text": "The second spent $4 billion on giant data centers.",
+            "start": 1130.119,
+            "end": 1134.499
+          },
+          {
+            "text": "The headlines will look the same.",
+            "start": 1134.499,
+            "end": 1136.589
+          },
+          {
+            "text": "The businesses are not the same at all.",
+            "start": 1136.589,
+            "end": 1139.17
+          },
+          {
+            "text": "The first one earned 50 cents on each new dollar, like the gum shop.",
+            "start": 1139.17,
+            "end": 1143.43
+          },
+          {
+            "text": "The second earned two and a half cents, like the broccoli.",
+            "start": 1143.43,
+            "end": 1146.73
+          }
+        ]
+      },
+      {
+        "isHeading": false,
+        "sentences": [
+          {
+            "text": "This doesn't mean heavy spending is always a mistake.",
+            "start": 1146.73,
+            "end": 1149.87
+          },
+          {
+            "text": "Sometimes the payoff takes years to arrive.",
+            "start": 1149.87,
+            "end": 1152.97
+          },
+          {
+            "text": "But somebody has to ask when it arrives and how big it will be.",
+            "start": 1152.97,
+            "end": 1156.75
+          },
+          {
+            "text": "A story about the future is not an answer.",
+            "start": 1156.75,
+            "end": 1159.631
+          },
+          {
+            "text": "A number is.",
+            "start": 1159.631,
+            "end": 1160.851
           }
         ]
       }
@@ -1011,38 +1196,38 @@
         "sentences": [
           {
             "text": "Picture a store with two shelves.",
-            "start": 1185.38,
-            "end": 1187.72
+            "start": 1228.543,
+            "end": 1230.883
           },
           {
             "text": "One shelf holds beautiful things at outrageous prices.",
-            "start": 1187.72,
-            "end": 1191.5
+            "start": 1230.883,
+            "end": 1234.663
           },
           {
             "text": "The other holds junk at a huge discount.",
-            "start": 1191.5,
-            "end": 1194.5
+            "start": 1234.663,
+            "end": 1237.663
           },
           {
             "text": "Most investors spend their whole lives standing at one shelf or the other.",
-            "start": 1194.5,
-            "end": 1199.15
+            "start": 1237.663,
+            "end": 1242.313
           },
           {
             "text": "The first crowd chases famous companies and never asks what they cost.",
-            "start": 1199.15,
-            "end": 1203.61
+            "start": 1242.313,
+            "end": 1246.773
           },
           {
             "text": "The second crowd chases low prices and never asks why they are low.",
-            "start": 1203.61,
-            "end": 1208.07
+            "start": 1246.773,
+            "end": 1251.233
           },
           {
             "text": "Both crowds are looking at half the picture.",
-            "start": 1208.07,
-            "end": 1210.65
+            "start": 1251.233,
+            "end": 1253.813
           }
         ]
       },
@@ -1051,23 +1236,23 @@
         "sentences": [
           {
             "text": "Joel Greenblatt's answer is almost embarrassingly simple: insist on both.",
-            "start": 1210.65,
-            "end": 1215.63
+            "start": 1253.813,
+            "end": 1258.793
           },
           {
             "text": "A good company, and a good price.",
-            "start": 1215.63,
-            "end": 1218.09
+            "start": 1258.793,
+            "end": 1261.253
           },
           {
             "text": "Then let two numbers do the choosing, so your moods don't have to.",
-            "start": 1218.09,
-            "end": 1222.91
+            "start": 1261.253,
+            "end": 1266.073
           },
           {
             "text": "He calls it the Magic Formula, and there isn't a drop of magic in it.",
-            "start": 1222.91,
-            "end": 1227.45
+            "start": 1266.073,
+            "end": 1270.613
           }
         ]
       },
@@ -1076,8 +1261,8 @@
         "sentences": [
           {
             "text": "Number One: Is It Cheap",
-            "start": 1227.45,
-            "end": 1229.63
+            "start": 1270.613,
+            "end": 1272.793
           }
         ]
       },
@@ -1085,24 +1270,24 @@
         "isHeading": false,
         "sentences": [
           {
-            "text": "You already own the first number.",
-            "start": 1229.63,
-            "end": 1231.67
+            "text": "You already know the first number.",
+            "start": 1272.793,
+            "end": 1275.113
           },
           {
             "text": "In Core 3, we met Earnings Yield: what a business earns, compared with the price you pay for it.",
-            "start": 1231.67,
-            "end": 1237.25
+            "start": 1275.113,
+            "end": 1280.693
           },
           {
             "text": "Jason's Gum Shops earned $1.20 for every $12 share, which is a yield of 10%.",
-            "start": 1237.25,
-            "end": 1243.67
+            "start": 1280.693,
+            "end": 1287.113
           },
           {
             "text": "The higher the yield, the more profit you get for your money.",
-            "start": 1243.67,
-            "end": 1247.371
+            "start": 1287.113,
+            "end": 1290.813
           }
         ]
       },
@@ -1111,18 +1296,18 @@
         "sentences": [
           {
             "text": "But a high yield on its own can be a trap.",
-            "start": 1247.371,
-            "end": 1250.181
+            "start": 1290.813,
+            "end": 1293.623
           },
           {
             "text": "Sometimes a business looks cheap because it is falling apart, and last year's profit is never coming back.",
-            "start": 1250.181,
-            "end": 1256.481
+            "start": 1293.623,
+            "end": 1299.923
           },
           {
             "text": "That is why you need the second number.",
-            "start": 1256.481,
-            "end": 1258.901
+            "start": 1299.923,
+            "end": 1302.343
           }
         ]
       },
@@ -1131,8 +1316,8 @@
         "sentences": [
           {
             "text": "Number Two: Is It Good",
-            "start": 1258.901,
-            "end": 1261.041
+            "start": 1302.343,
+            "end": 1304.483
           }
         ]
       },
@@ -1140,14 +1325,24 @@
         "isHeading": false,
         "sentences": [
           {
-            "text": "The second number is Return on Capital.",
-            "start": 1261.041,
-            "end": 1263.941
+            "text": "The second number is Return on Capital, the one you met in Core 4.",
+            "start": 1304.483,
+            "end": 1309.293
           },
           {
-            "text": "It asks one blunt question: for all the money tied up in this business, how much does it earn each year?",
-            "start": 1263.941,
-            "end": 1269.881
+            "text": "It asks how much a business earns each year on the money tied up in it.",
+            "start": 1309.293,
+            "end": 1314.033
+          },
+          {
+            "text": "Jason's gum shop earned 50%.",
+            "start": 1314.033,
+            "end": 1316.893
+          },
+          {
+            "text": "Jimbo's broccoli store earned 2.5%.",
+            "start": 1316.893,
+            "end": 1320.553
           }
         ]
       },
@@ -1155,24 +1350,19 @@
         "isHeading": false,
         "sentences": [
           {
-            "text": "Go back to the gum shops.",
-            "start": 1269.881,
-            "end": 1271.621
+            "text": "On its own, this number can fool you too.",
+            "start": 1320.553,
+            "end": 1323.413
           },
           {
-            "text": "Say it costs Jason $400,000 to open one store, counting the building, the displays and the gum on the shelves.",
-            "start": 1271.621,
-            "end": 1279.881
+            "text": "Everyone can see that the gum shop is the better business, so everyone wants to own it.",
+            "start": 1323.413,
+            "end": 1328.313
           },
           {
-            "text": "If that store earns $200,000 a year, its return on capital is 50%.",
-            "start": 1279.881,
-            "end": 1285.841
-          },
-          {
-            "text": "Every dollar he puts in brings back 50 cents, year after year.",
-            "start": 1285.841,
-            "end": 1290.031
+            "text": "Pay too much for a wonderful company and you can still end up with a poor investment.",
+            "start": 1328.313,
+            "end": 1333.453
           }
         ]
       },
@@ -1180,44 +1370,19 @@
         "isHeading": false,
         "sentences": [
           {
-            "text": "Now imagine a shop that sells nothing but broccoli.",
-            "start": 1290.031,
-            "end": 1293.331
+            "text": "So each number covers for the other.",
+            "start": 1333.453,
+            "end": 1335.753
           },
           {
-            "text": "It also costs $400,000 to open, but it earns just $10,000 a year.",
-            "start": 1293.331,
-            "end": 1299.161
+            "text": "One keeps you from paying too much.",
+            "start": 1335.753,
+            "end": 1337.893
           },
           {
-            "text": "That is a return of 2.5%.",
-            "start": 1299.161,
-            "end": 1302.021
-          },
-          {
-            "text": "The 6% government bond from Core 1 would pay you more than twice as much, and you would never have to wash a vegetable.",
-            "start": 1302.021,
-            "end": 1309.311
-          }
-        ]
-      },
-      {
-        "isHeading": false,
-        "sentences": [
-          {
-            "text": "A business that can earn 50% and then open another store and do it again is rare.",
-            "start": 1309.311,
-            "end": 1315.091
-          },
-          {
-            "text": "It usually means the company has something its rivals can't easily copy, like a trusted name or a better product.",
-            "start": 1315.091,
-            "end": 1322.271
-          },
-          {
-            "text": "Without that protection, competitors move in and the high returns fade.",
-            "start": 1322.271,
-            "end": 1326.701
+            "text": "The other keeps you from buying junk.",
+            "start": 1337.893,
+            "end": 1340.393
           }
         ]
       },
@@ -1226,8 +1391,8 @@
         "sentences": [
           {
             "text": "Letting the Numbers Vote",
-            "start": 1326.701,
-            "end": 1328.521
+            "start": 1340.393,
+            "end": 1342.213
           }
         ]
       },
@@ -1236,33 +1401,33 @@
         "sentences": [
           {
             "text": "Here is how the formula works.",
-            "start": 1328.521,
-            "end": 1330.661
+            "start": 1342.213,
+            "end": 1344.353
           },
           {
             "text": "Start with a long list of companies.",
-            "start": 1330.661,
-            "end": 1333.041
+            "start": 1344.353,
+            "end": 1346.733
           },
           {
             "text": "Greenblatt used the 3,500 largest in the United States, and he left out banks, insurers and utilities, because these two numbers don't describe them well.",
-            "start": 1333.041,
-            "end": 1342.981
+            "start": 1346.733,
+            "end": 1356.673
           },
           {
             "text": "Then rank the whole list twice: once from the highest Return on Capital to the lowest, and once from the highest Earnings Yield to the lowest.",
-            "start": 1342.981,
-            "end": 1351.601
+            "start": 1356.673,
+            "end": 1365.293
           },
           {
             "text": "Add each company's two ranks together.",
-            "start": 1351.601,
-            "end": 1354.331
+            "start": 1365.293,
+            "end": 1368.022
           },
           {
             "text": "The lowest total wins.",
-            "start": 1354.331,
-            "end": 1355.911
+            "start": 1368.022,
+            "end": 1369.602
           }
         ]
       },
@@ -1271,43 +1436,43 @@
         "sentences": [
           {
             "text": "Try it with a made-up list of 100 companies.",
-            "start": 1355.911,
-            "end": 1358.811
+            "start": 1369.602,
+            "end": 1372.502
           },
           {
             "text": "The Star is the best business on the list, so it ranks 1st for quality.",
-            "start": 1358.811,
-            "end": 1363.311
+            "start": 1372.502,
+            "end": 1377.002
           },
           {
             "text": "But it is so expensive that it ranks 90th for price, and its total is 91.",
-            "start": 1363.311,
-            "end": 1368.311
+            "start": 1377.002,
+            "end": 1382.002
           },
           {
             "text": "The Wreck is the second cheapest, so it ranks 2nd for price.",
-            "start": 1368.311,
-            "end": 1372.171
+            "start": 1382.002,
+            "end": 1385.862
           },
           {
             "text": "But it ranks 95th for quality, and its total is 97.",
-            "start": 1372.171,
-            "end": 1376.461
+            "start": 1385.862,
+            "end": 1390.152
           },
           {
             "text": "Then there is Steady, a company nobody talks about.",
-            "start": 1376.461,
-            "end": 1379.762
+            "start": 1390.152,
+            "end": 1393.452
           },
           {
             "text": "It ranks 12th for quality and 15th for price.",
-            "start": 1379.762,
-            "end": 1383.262
+            "start": 1393.452,
+            "end": 1396.952
           },
           {
             "text": "Its total is 27, and it beats them both.",
-            "start": 1383.262,
-            "end": 1386.362
+            "start": 1396.952,
+            "end": 1400.052
           }
         ]
       },
@@ -1316,18 +1481,18 @@
         "sentences": [
           {
             "text": "Notice what won.",
-            "start": 1386.362,
-            "end": 1387.742
+            "start": 1400.052,
+            "end": 1401.432
           },
           {
             "text": "Not the best company, and not the cheapest one.",
-            "start": 1387.742,
-            "end": 1390.362
+            "start": 1401.432,
+            "end": 1404.052
           },
           {
             "text": "The winner was the best mix of the two.",
-            "start": 1390.362,
-            "end": 1392.992
+            "start": 1404.052,
+            "end": 1406.682
           }
         ]
       },
@@ -1336,18 +1501,18 @@
         "sentences": [
           {
             "text": "One more detail matters.",
-            "start": 1392.992,
-            "end": 1394.852
+            "start": 1406.682,
+            "end": 1408.542
           },
           {
             "text": "In the full version, both numbers use profit before interest and taxes, and the price includes the company's debt.",
-            "start": 1394.852,
-            "end": 1401.712
+            "start": 1408.542,
+            "end": 1415.402
           },
           {
             "text": "That puts a company with heavy debt and a company with none on a level field.",
-            "start": 1401.712,
-            "end": 1406.762
+            "start": 1415.402,
+            "end": 1420.452
           }
         ]
       },
@@ -1356,28 +1521,28 @@
         "sentences": [
           {
             "text": "And you never bet on a single winner.",
-            "start": 1406.762,
-            "end": 1409.022
+            "start": 1420.452,
+            "end": 1422.712
           },
           {
             "text": "The book's plan is to own 20 to 30 of the top-ranked companies, adding a few at a time over the first year.",
-            "start": 1409.022,
-            "end": 1415.202
+            "start": 1422.712,
+            "end": 1428.892
           },
           {
             "text": "Each one is held for about a year, and then the list is run again.",
-            "start": 1415.202,
-            "end": 1419.032
+            "start": 1428.892,
+            "end": 1432.722
           },
           {
             "text": "Any single pick can go wrong, and many do.",
-            "start": 1419.032,
-            "end": 1422.112
+            "start": 1432.722,
+            "end": 1435.802
           },
           {
             "text": "The formula only has to be right on average.",
-            "start": 1422.112,
-            "end": 1425.222
+            "start": 1435.802,
+            "end": 1438.912
           }
         ]
       },
@@ -1386,8 +1551,8 @@
         "sentences": [
           {
             "text": "The Price of Being Patient",
-            "start": 1425.222,
-            "end": 1427.122
+            "start": 1438.912,
+            "end": 1440.812
           }
         ]
       },
@@ -1396,28 +1561,28 @@
         "sentences": [
           {
             "text": "In Greenblatt's own test, covering 1988 through 2004, a portfolio of about 30 top-ranked stocks returned roughly 30.8% a year.",
-            "start": 1427.122,
-            "end": 1437.142
+            "start": 1440.812,
+            "end": 1450.832
           },
           {
             "text": "The S&P 500 returned about 12.4%.",
-            "start": 1437.142,
-            "end": 1441.522
+            "start": 1450.832,
+            "end": 1455.212
           },
           {
             "text": "Read that number with care.",
-            "start": 1441.522,
-            "end": 1443.572
+            "start": 1455.212,
+            "end": 1457.262
           },
           {
             "text": "It comes from running the rules on old data, not from money that people actually earned.",
-            "start": 1443.572,
-            "end": 1448.632
+            "start": 1457.262,
+            "end": 1462.322
           },
           {
             "text": "Researchers who tested the idea later mostly found smaller gains, and in some stretches they found no advantage at all.",
-            "start": 1448.632,
-            "end": 1456.082
+            "start": 1462.322,
+            "end": 1469.772
           }
         ]
       },
@@ -1426,18 +1591,18 @@
         "sentences": [
           {
             "text": "Even in his winning test, the ride was rough.",
-            "start": 1456.082,
-            "end": 1459.012
+            "start": 1469.772,
+            "end": 1472.702
           },
           {
             "text": "The formula fell behind the market in about five of every twelve months, and in about one of every four full years.",
-            "start": 1459.012,
-            "end": 1466.232
+            "start": 1472.702,
+            "end": 1479.922
           },
           {
             "text": "At one point it trailed for three years in a row.",
-            "start": 1466.232,
-            "end": 1469.092
+            "start": 1479.922,
+            "end": 1482.782
           }
         ]
       },
@@ -1446,38 +1611,38 @@
         "sentences": [
           {
             "text": "Put yourself inside that.",
-            "start": 1469.092,
-            "end": 1471.072
+            "start": 1482.782,
+            "end": 1484.762
           },
           {
             "text": "Year one, you are behind.",
-            "start": 1471.072,
-            "end": 1473.212
+            "start": 1484.762,
+            "end": 1486.902
           },
           {
             "text": "Year two, your friends are bragging about the hot stock you refused to touch, and you are still behind.",
-            "start": 1473.212,
-            "end": 1478.992
+            "start": 1486.902,
+            "end": 1492.682
           },
           {
             "text": "Most people quit right there.",
-            "start": 1478.992,
-            "end": 1480.852
+            "start": 1492.682,
+            "end": 1494.542
           },
           {
             "text": "Greenblatt's argument is that this pain is exactly what protects the idea.",
-            "start": 1480.852,
-            "end": 1485.832
+            "start": 1494.542,
+            "end": 1499.522
           },
           {
             "text": "If it worked every month, everyone would pile in and the bargains would disappear.",
-            "start": 1485.832,
-            "end": 1490.212
+            "start": 1499.522,
+            "end": 1503.902
           },
           {
             "text": "He may be right, but no formula comes with a guarantee.",
-            "start": 1490.212,
-            "end": 1493.892
+            "start": 1503.902,
+            "end": 1507.582
           }
         ]
       },
@@ -1486,8 +1651,8 @@
         "sentences": [
           {
             "text": "The Modern Context: Excitement Is Not a Number",
-            "start": 1493.892,
-            "end": 1497.392
+            "start": 1507.582,
+            "end": 1511.082
           }
         ]
       },
@@ -1496,33 +1661,33 @@
         "sentences": [
           {
             "text": "Today's market sorts companies by story.",
-            "start": 1497.392,
-            "end": 1500.052
+            "start": 1511.082,
+            "end": 1513.742
           },
           {
             "text": "Giant data centers get the headlines, while a company that makes cardboard boxes gets a yawn.",
-            "start": 1500.052,
-            "end": 1505.992
+            "start": 1513.742,
+            "end": 1519.682
           },
           {
             "text": "The formula doesn't care.",
-            "start": 1505.992,
-            "end": 1507.892
+            "start": 1519.682,
+            "end": 1521.582
           },
           {
             "text": "It asks the data center company the same two questions it asks the box maker.",
-            "start": 1507.892,
-            "end": 1512.953
+            "start": 1521.582,
+            "end": 1526.642
           },
           {
             "text": "How much do you earn on all the money you are spending?",
-            "start": 1512.953,
-            "end": 1516.213
+            "start": 1526.642,
+            "end": 1529.902
           },
           {
             "text": "And how much am I paying for that profit?",
-            "start": 1516.213,
-            "end": 1518.913
+            "start": 1529.902,
+            "end": 1532.602
           }
         ]
       },
@@ -1531,18 +1696,18 @@
         "sentences": [
           {
             "text": "Sometimes the exciting company passes.",
-            "start": 1518.913,
-            "end": 1521.773
+            "start": 1532.602,
+            "end": 1535.462
           },
           {
             "text": "Sometimes the boring one does.",
-            "start": 1521.773,
-            "end": 1524.073
+            "start": 1535.462,
+            "end": 1537.762
           },
           {
             "text": "Neither gets extra credit for its story.",
-            "start": 1524.073,
-            "end": 1526.813
+            "start": 1537.762,
+            "end": 1540.502
           }
         ]
       }

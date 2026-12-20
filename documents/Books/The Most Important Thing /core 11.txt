@@ -23,5 +23,5 @@ You can feed ten years of pristine market data into a deep learning architecture
 Your model cannot predict a sudden supply chain embargo on microchips, an overnight Trade War tariff, or a global pandemic that freezes the economy. When a highly leveraged bet on a Clean Energy ETF skyrockets, the investor praises their flawless algorithmic strategy. They completely ignore the alternative history where a single political vote swung the other way and bankrupted the sector. In modern finance, we build incredibly complex tools to predict the future, forgetting that the future is heavily dictated by random, unquantifiable variables. If your strategy relies on absolute precision rather than a massive margin of safety, you are just a coin flipper with a supercomputer.
 
 The Action Plan
-The "Alternative History" Stress Test: Before taking a heavy position in a company you are certain will succeed, open your Chat tab.
+The "Alternative History" Stress Test: Before taking a heavy position in a company you are certain will succeed, open a chat with Cay AI.
 The Instruction: Prompt the AI: "Give me three highly improbable 'black swan' events that would completely destroy the business model of [Ticker]." Force yourself to look at the alternative histories where your "sure thing" goes to zero. If your portfolio cannot survive those scenarios, do more research!

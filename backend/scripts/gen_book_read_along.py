@@ -42,12 +42,21 @@ BREAK = gba.BREAK_SECONDS
 # the whitespace is consumed) so the spans rejoin to the original text. Good enough for prose.
 _SENT = re.compile(r'(?:(?<=[.!?])|(?<=[.!?]["”’]))\s+(?=["“‘A-Z0-9])')
 
+_ABBREVIATION = re.compile(r"(?:^|[^A-Za-z.])(?:Mr|Mrs|Ms|Dr|Prof|vs|U\.S|U\.K)\.$")
+
 
 def split_sentences(text: str) -> list[str]:
     text = text.strip()
     if not text:
         return []
-    return [s.strip() for s in _SENT.split(text) if s.strip()]
+    out: list[str] = []
+    for part in (s.strip() for s in _SENT.split(text) if s.strip()):
+        # "Mr. Market" is one name: split there, the voice was handed a lone "Mr." and dropped it.
+        if out and _ABBREVIATION.search(out[-1]):
+            out[-1] += " " + part
+        else:
+            out.append(part)
+    return out
 
 
 def narrated_blocks(sections):

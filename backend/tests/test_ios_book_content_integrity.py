@@ -211,6 +211,38 @@ def test_steps_name_what_the_app_shows():
     assert agents and set(agents) <= shown, (agents, shown)
 
 
+@pytest.mark.parametrize("label", [
+    r"[Cc]hat [Tt]ab\b", r"Caydex AI\b", r"Caydex agent", r"Diversification Score", r"[Ss]creening tool",
+    r"Whale Tracking", r"Contrarian Agent", r"Hedge Fund activity", r"(?:Pros and Cons|\"?[Cc]ons\"?) list",
+    r"Fair Value\W* Corridor",
+])
+def test_no_step_names_a_screen_the_app_does_not_have(label):
+    """2026-12-19: 17 steps sent the reader to a tab, list or tool that is not in the app."""
+    assert not _hits(label)
+
+
+def test_nothing_is_left_loose_under_the_action_plan():
+    """A step broken over two lines is no step: the app draws it as a stray heading and paragraph, and
+    the narration, which stops at that heading, never says it."""
+    loose = []
+    for core, c in CONTENT.items():
+        kinds = [(k, t) for k, t in c["sections"] if k != "actionPlan"]
+        at = next((i for i, (k, t) in enumerate(kinds) if k == "heading" and re.search(r"action\s+plan", t, re.I)), None)
+        if at is not None:
+            loose += [(core, t[:60]) for _, t in kinds[at + 1:]]
+            assert c["steps"], core
+    assert not loose, loose
+
+
+@pytest.mark.parametrize("claim", [
+    r"(?<!re)sell (?:it|them|the stock) immediately", r"[Hh]it \"?Market Buy", r"[Bb]uy the panic",
+    r"[Yy]ou (?:will |can )?guarantee you will outperform", r"can't lose\.", r"won't lose money\.",
+    r"confetti (?:explode|when you (?:buy|execute))",
+])
+def test_no_flat_order_to_trade_and_no_promise(claim):
+    assert not _hits(claim)
+
+
 def test_the_alerts_section_a_step_points_at_exists():
     steps = [t for _, k, t in _all_text() if k == "step" and "tap Alerts" in t]
     assert len(steps) == 1

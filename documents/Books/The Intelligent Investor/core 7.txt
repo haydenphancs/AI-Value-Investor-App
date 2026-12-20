@@ -4,9 +4,9 @@ The greatest lie on Wall Street is a single number: "EPS" (Earnings Per Share). 
 
 The Kitchen Sink Trap
 
-The author exposes this by taking us into the dark room of corporate accounting. He tells the story of the "Big Bath"—a trick where a new CEO arrives and immediately writes off every possible bad investment, lawsuit, and mistake in a single quarter. This makes the company look terrible for three months (which the CEO blames on the previous guy), but it clears the decks so that future earnings look artificially explosive.
+The author exposes this by taking us into the dark room of corporate accounting. He shows how companies use big "special charges" to move their losses around. Today the trick is called the "Big Bath": a new CEO arrives and immediately writes off every possible bad investment, lawsuit, and mistake in a single quarter. This makes the company look terrible for three months (which the CEO blames on the previous guy), but it clears the decks so that future earnings look artificially explosive.
 
-Graham warns us to ignore "Pro Forma" earnings—earnings that exclude "bad stuff." He likens it to a man saying he saved $1,000 this month, provided you ignore the $5,000 he spent on gambling because that was a "one-time event." The author’s solution is to distrust the Income Statement and focus on the Balance Sheet and the dividend record. If a company says it is making millions but isn't paying dividends or building up cash, the author asks: "Where is the money?"
+Today you will also meet "Pro Forma" earnings—earnings that exclude "bad stuff." It is like a man saying he saved $1,000 this month, provided you ignore the $5,000 he spent on gambling because that was a "one-time event." The author’s solution is to never trust a single year of earnings. He looks at the average over seven to ten years, with those special charges counted in. And if a company says it is making millions but isn't paying dividends or building up cash, ask yourself: Where is the money?
 
 The EBITDA Alibi
 
@@ -17,4 +17,4 @@ Consider the WeWork debacle, where the company used "Community Adjusted EBITDA" 
 The Protocol
 
 
-The Dilution Check: Open Yahoo Finance website, in the income statement, look at the "Weighted Average Shares Outstanding" over the last 3 years. If the number of shares is going up every year, management is funding the company by printing stock—slowly stealing the company from you.
+The Dilution Check: Open the Yahoo Finance website and find the company's income statement. Look at the "Diluted Average Shares" over the last 3 years. If the number of shares is going up every year, management is funding the company by printing stock—slowly stealing the company from you.

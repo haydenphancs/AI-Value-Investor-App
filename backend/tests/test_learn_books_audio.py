@@ -219,7 +219,8 @@ async def test_an_empty_catalog_is_also_flagged_temporarily_unavailable(monkeypa
 
 @pytest.mark.asyncio
 async def test_one_unsignable_book_does_not_take_the_others_with_it(monkeypatch):
-    skipped = svc.BOOK_AUDIO_CATALOG[min(svc.BOOK_AUDIO_CATALOG)]
+    book = min(svc.BOOK_AUDIO_CATALOG)
+    skipped = svc.object_path_for(book, svc.FIRST_REVISION)        # the file THIS caller gets: an older app, an older recording
 
     def _partial(bucket, paths):
         return {

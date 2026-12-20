@@ -3,14 +3,14 @@
   "book_title": "The Psychology of Money",
   "author": "Morgan Housel",
   "slug": "the-psychology-of-money",
-  "audio_file": "3_the-psychology-of-money.m4a",
+  "audio_file": "3_the-psychology-of-money-r3.m4a",
   "voice": "clone:psychology_puck",
   "engine": "chatterbox",
   "target_wpm": null,
   "pitch_semitones": -1,
   "break_seconds": 2.5,
-  "total_seconds": 3039.5,
-  "total_label": "50:40",
+  "total_seconds": 3030.16,
+  "total_label": "50:30",
   "cores": [
     {
       "number": 1,
@@ -21,69 +21,76 @@
     {
       "number": 2,
       "title": "The Illusion of Complete Control",
-      "start_seconds": 255.06,
-      "start_label": "4:15"
+      "start_seconds": 254.11,
+      "start_label": "4:14"
     },
     {
       "number": 3,
       "title": "The Moving Goalpost Syndrome",
-      "start_seconds": 476.48,
+      "start_seconds": 475.53,
       "start_label": "7:56"
     },
     {
       "number": 4,
       "title": "Ignite the Compounding Engine",
-      "start_seconds": 704.86,
-      "start_label": "11:45"
+      "start_seconds": 701.78,
+      "start_label": "11:42"
     },
     {
       "number": 5,
       "title": "The Schizophrenia of Wealth",
-      "start_seconds": 908.56,
-      "start_label": "15:09"
+      "start_seconds": 905.48,
+      "start_label": "15:05"
     },
     {
       "number": 6,
       "title": "The Invisible Chain",
-      "start_seconds": 1252.06,
-      "start_label": "20:52"
+      "start_seconds": 1246.81,
+      "start_label": "20:47"
     },
     {
       "number": 7,
       "title": "The Illusion of the Visible",
-      "start_seconds": 1498.56,
-      "start_label": "24:59"
+      "start_seconds": 1491.77,
+      "start_label": "24:52"
     },
     {
       "number": 8,
       "title": "The Map is Not the Territory",
-      "start_seconds": 1730.22,
-      "start_label": "28:50"
+      "start_seconds": 1723.43,
+      "start_label": "28:43"
     },
     {
       "number": 9,
       "title": "The Mirror Trap",
-      "start_seconds": 2028.24,
-      "start_label": "33:48"
+      "start_seconds": 2021.45,
+      "start_label": "33:41"
     },
     {
       "number": 10,
       "title": "The Intellectual Allure of Doom",
-      "start_seconds": 2234.58,
-      "start_label": "37:15"
+      "start_seconds": 2227.79,
+      "start_label": "37:08"
     },
     {
       "number": 11,
       "title": "The Mirage of Certainty",
-      "start_seconds": 2476.96,
-      "start_label": "41:17"
+      "start_seconds": 2469.33,
+      "start_label": "41:09"
     },
     {
       "number": 12,
       "title": "The Myth of the Master Key",
-      "start_seconds": 2748.3,
-      "start_label": "45:48"
+      "start_seconds": 2738.96,
+      "start_label": "45:39"
     }
   ],
-  "audio_url": "https://gutlnhsjxrkxvrbqbbqq.supabase.co/storage/v1/object/public/book-media/audio/3_the-psychology-of-money.m4a?"
+  "audio_url": "https://gutlnhsjxrkxvrbqbbqq.supabase.co/storage/v1/object/public/book-media/audio/3_the-psychology-of-money-r3.m4a?",
+  "revision": 3,
+  "previous_audio": [
+    {
+      "revision": 1,
+      "audio_file": "3_the-psychology-of-money.m4a"
+    }
+  ]
 }

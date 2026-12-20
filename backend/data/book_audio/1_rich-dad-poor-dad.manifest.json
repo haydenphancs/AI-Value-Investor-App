@@ -3,14 +3,14 @@
   "book_title": "Rich Dad Poor Dad",
   "author": "Robert T. Kiyosaki",
   "slug": "rich-dad-poor-dad",
-  "audio_file": "1_rich-dad-poor-dad.m4a",
+  "audio_file": "1_rich-dad-poor-dad-r3.m4a",
   "voice": "clone:rdpd_achird",
   "engine": "chatterbox",
   "target_wpm": null,
   "pitch_semitones": -1,
   "break_seconds": 2.5,
-  "total_seconds": 1385.68,
-  "total_label": "23:05",
+  "total_seconds": 1408.37,
+  "total_label": "23:28",
   "cores": [
     {
       "number": 1,
@@ -22,39 +22,46 @@
       "number": 2,
       "title": "Mastering the Financial Scorecard",
       "start_seconds": 192.97,
-      "start_label": "3:23"
+      "start_label": "3:13"
     },
     {
       "number": 3,
       "title": "The Corporate Shield Strategy",
       "start_seconds": 394.7,
-      "start_label": "6:54"
+      "start_label": "6:35"
     },
     {
       "number": 4,
       "title": "The Opportunity Hunter",
-      "start_seconds": 574.72,
-      "start_label": "10:03"
+      "start_seconds": 574.52,
+      "start_label": "9:35"
     },
     {
       "number": 5,
       "title": "Trading Security for Skills",
-      "start_seconds": 775.16,
-      "start_label": "13:34"
+      "start_seconds": 784.87,
+      "start_label": "13:05"
     },
     {
       "number": 6,
       "title": "Conquering the Inner Saboteur",
-      "start_seconds": 984.55,
-      "start_label": "17:14"
+      "start_seconds": 994.83,
+      "start_label": "16:35"
     },
     {
       "number": 7,
       "title": "The \"First 3 Steps\" Launchpad",
-      "start_seconds": 1180.27,
-      "start_label": "20:39"
+      "start_seconds": 1194.99,
+      "start_label": "19:55"
     }
   ],
   "speed_factor": 1.05,
-  "audio_url": "https://gutlnhsjxrkxvrbqbbqq.supabase.co/storage/v1/object/public/book-media/audio/1_rich-dad-poor-dad.m4a?"
+  "audio_url": "https://gutlnhsjxrkxvrbqbbqq.supabase.co/storage/v1/object/public/book-media/audio/1_rich-dad-poor-dad-r3.m4a?",
+  "revision": 3,
+  "previous_audio": [
+    {
+      "revision": 1,
+      "audio_file": "1_rich-dad-poor-dad.m4a"
+    }
+  ]
 }

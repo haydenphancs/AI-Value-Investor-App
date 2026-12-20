@@ -12,12 +12,6 @@ The Identity Crisis
 
 The Action Plan
 
-Audit Your Portfolio: Go through every stock you own and write one of the six categories next to it. If you can't categorize it, sell it.
+Audit Your Portfolio: Go through every stock you own and write one of the six categories next to it. If you can't categorize it, you don't know the company well enough yet. Study it more.
 
-Match the Strategy:
-
-Cyclicals (Chips, Energy, Crypto): Sell when P/E is low (earnings are at peak).
-
-Fast Growers (AI, SaaS): Hold as long as the earnings growth story is intact.
-
-Stalwarts (Big Tech): Sell if the valuation gets absurd (e.g., 80x earnings).
+Match the Strategy to the Type: For Cyclicals (Chips, Energy, Crypto Miners), be careful when the P/E is low, because earnings may be at their peak. For Fast Growers (AI, SaaS), hold on as long as the earnings growth story is intact. For Stalwarts (Big Tech), think about selling if the valuation gets absurd (e.g., 50x earnings).

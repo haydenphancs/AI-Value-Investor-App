@@ -6,19 +6,17 @@ Joel Greenblatt's answer is almost embarrassingly simple: insist on both. A good
 
 Number One: Is It Cheap
 
-You already own the first number. In Core 3, we met Earnings Yield: what a business earns, compared with the price you pay for it. Jason's Gum Shops earned $1.20 for every $12 share, which is a yield of 10%. The higher the yield, the more profit you get for your money.
+You already know the first number. In Core 3, we met Earnings Yield: what a business earns, compared with the price you pay for it. Jason's Gum Shops earned $1.20 for every $12 share, which is a yield of 10%. The higher the yield, the more profit you get for your money.
 
 But a high yield on its own can be a trap. Sometimes a business looks cheap because it is falling apart, and last year's profit is never coming back. That is why you need the second number.
 
 Number Two: Is It Good
 
-The second number is Return on Capital. It asks one blunt question: for all the money tied up in this business, how much does it earn each year?
+The second number is Return on Capital, the one you met in Core 4. It asks how much a business earns each year on the money tied up in it. Jason's gum shop earned 50%. Jimbo's broccoli store earned 2.5%.
 
-Go back to the gum shops. Say it costs Jason $400,000 to open one store, counting the building, the displays and the gum on the shelves. If that store earns $200,000 a year, its return on capital is 50%. Every dollar he puts in brings back 50 cents, year after year.
+On its own, this number can fool you too. Everyone can see that the gum shop is the better business, so everyone wants to own it. Pay too much for a wonderful company and you can still end up with a poor investment.
 
-Now imagine a shop that sells nothing but broccoli. It also costs $400,000 to open, but it earns just $10,000 a year. That is a return of 2.5%. The 6% government bond from Core 1 would pay you more than twice as much, and you would never have to wash a vegetable.
-
-A business that can earn 50% and then open another store and do it again is rare. It usually means the company has something its rivals can't easily copy, like a trusted name or a better product. Without that protection, competitors move in and the high returns fade.
+So each number covers for the other. One keeps you from paying too much. The other keeps you from buying junk.
 
 Letting the Numbers Vote
 
@@ -48,7 +46,7 @@ Sometimes the exciting company passes. Sometimes the boring one does. Neither ge
 
 The Action Plan
 
-Ask Both Questions: Pick one company you follow and open the Snapshots on its page. Find Earnings Yield on the Price card and Return on Equity on the Profitability card. Return on Equity is a close cousin of Return on Capital, but heavy debt can make it look better than it is, so check the Financial Health card as well.
+Ask Both Questions: Pick one company you follow and open the Snapshots on its page. Find Earnings Yield on the Price card and Return on Equity on the Profitability card. As in Core 4, Return on Equity stands in for Return on Capital, so check the Financial Health card for heavy debt as well.
 
 Run a Tiny Formula: Choose five companies from the same industry. Rank them from 1 to 5 on each number, giving 1 to the highest, then add the two ranks. The lowest total is not an order to invest. It simply tells you which company to study first.
 

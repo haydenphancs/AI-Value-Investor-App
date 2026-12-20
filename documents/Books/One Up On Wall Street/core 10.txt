@@ -5,7 +5,7 @@ You are likely guilty of the most destructive habit in investing: "Cutting the f
 So, you sell the winner and keep the loser. You have just penalized success and rewarded failure. Over time, this leaves you with a portfolio full of stagnant "weeds" and zero "flowers." You are managing your emotions, not your money.
 
 The Concentration Edge
- Peter Lynch viewed portfolio management as gardening. He argued that there is no magic number of stocks to own, but there is a magic rule: only own what you can follow. He mocked the idea of "diversification" for its own sake, calling it "diworsification."
+ Peter Lynch viewed portfolio management as gardening. He argued that there is no magic number of stocks to own, but there is a magic rule: only own what you can follow. He mocked the idea of "diversification" for its own sake, calling it a "foolish diversity."
 
 If you have a distinct "edge" in only one company, own one. If you find five great situations, own five. But don't buy a 10th stock just to "spread risk" if you don't know anything about it. Lynch’s strategy was to constantly rotate capital based on the "story," not the price. If a "Stalwart" (steady grower) went up 50% and got expensive, he would sell it to buy a "Fast Grower" or a "Turnaround" that was just starting its journey. He didn't sell because the price was up; he sold because the opportunity had shifted to a better category.
 
@@ -16,4 +16,4 @@ Similarly, "Crypto Diversification" is often a myth. Buying 20 different "altcoi
 
 The Action Plan
 
-The 5-Stock Rule: Can you name 5 specific reasons why you own a stock? If you have 20 stocks, you probably can't do this for all of them. Consolidate.
+The 5-Stock Rule: Can you name 5 specific reasons why you own a stock? If you have 20 stocks, you probably can't do this for all of them. If so, think about owning fewer.

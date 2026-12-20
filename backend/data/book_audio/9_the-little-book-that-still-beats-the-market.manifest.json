@@ -3,14 +3,14 @@
   "book_title": "The Little Book that Still Beats the Market",
   "author": "Joel Greenblatt",
   "slug": "the-little-book-that-still-beats-the-market",
-  "audio_file": "9_the-little-book-that-still-beats-the-market-r2.m4a",
+  "audio_file": "9_the-little-book-that-still-beats-the-market-r3.m4a",
   "voice": "clone:achird_patient_teacher+aged_v1_mature",
   "engine": "chatterbox",
   "target_wpm": null,
   "pitch_semitones": 0,
   "break_seconds": 2.5,
-  "total_seconds": 1587.05,
-  "total_label": "26:27",
+  "total_seconds": 1600.74,
+  "total_label": "26:41",
   "cores": [
     {
       "number": 1,
@@ -27,29 +27,33 @@
     {
       "number": 3,
       "title": "The Casino Chip Delusion",
-      "start_seconds": 495.03,
-      "start_label": "8:15"
+      "start_seconds": 485.69,
+      "start_label": "8:06"
     },
     {
       "number": 4,
-      "title": "The Steamroller and the Pennies",
-      "start_seconds": 875.95,
-      "start_label": "14:36"
+      "title": "The Gum Shop and the Broccoli Stand",
+      "start_seconds": 863.63,
+      "start_label": "14:24"
     },
     {
       "number": 5,
       "title": "The Magic Formula: Good Companies at Bargain Prices",
-      "start_seconds": 1180.88,
-      "start_label": "19:41"
+      "start_seconds": 1224.04,
+      "start_label": "20:24"
     }
   ],
   "aging_filter": "asetrate=24000*0.95,aresample=24000,atempo=1/0.95,treble=-2",
-  "audio_url": "https://gutlnhsjxrkxvrbqbbqq.supabase.co/storage/v1/object/public/book-media/audio/9_the-little-book-that-still-beats-the-market-r2.m4a?",
-  "revision": 2,
+  "audio_url": "https://gutlnhsjxrkxvrbqbbqq.supabase.co/storage/v1/object/public/book-media/audio/9_the-little-book-that-still-beats-the-market-r3.m4a?",
+  "revision": 3,
   "previous_audio": [
     {
       "revision": 1,
       "audio_file": "9_the-little-book-that-still-beats-the-market.m4a"
+    },
+    {
+      "revision": 2,
+      "audio_file": "9_the-little-book-that-still-beats-the-market-r2.m4a"
     }
   ]
 }

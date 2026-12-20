@@ -254,9 +254,9 @@
         "isHeading": true,
         "sentences": [
           {
-            "text": "The Hundred-Dollar Bill on the Sidewalk",
-            "start": 286.245,
-            "end": 288.105
+            "text": "The Ten-Dollar Bill on the Sidewalk",
+            "start": 286.155,
+            "end": 288.855
           }
         ]
       },
@@ -265,33 +265,33 @@
         "sentences": [
           {
             "text": "In The Most Important Thing, Howard Marks destroys this myth of perfect efficiency with a classic industry joke.",
-            "start": 288.785,
-            "end": 295.225
+            "start": 289.105,
+            "end": 295.545
           },
           {
             "text": "A strict academic finance professor and his student are walking down the street.",
-            "start": 295.905,
-            "end": 300.266
+            "start": 296.225,
+            "end": 300.586
           },
           {
-            "text": "The student looks down, points, and says, \"Look, a hundred-dollar bill on the sidewalk!\"",
-            "start": 300.906,
-            "end": 306.026
+            "text": "The student looks down, points, and says, \"Look, a ten-dollar bill on the sidewalk!\"",
+            "start": 300.926,
+            "end": 306.666
           },
           {
             "text": "The professor doesn't even break his stride to look.",
-            "start": 307.046,
-            "end": 309.226
+            "start": 307.036,
+            "end": 309.216
           },
           {
             "text": "\"Don't bother,\" he replies.",
-            "start": 309.787,
-            "end": 311.067
+            "start": 309.777,
+            "end": 311.057
           },
           {
-            "text": "\"If it were a real hundred-dollar bill, someone else would have already picked it up.\"",
-            "start": 311.987,
-            "end": 315.667
+            "text": "\"If it were a real ten-dollar bill, someone else would have already picked it up.\"",
+            "start": 311.537,
+            "end": 315.837
           }
         ]
       },
@@ -300,33 +300,33 @@
         "sentences": [
           {
             "text": "The professor is blinded by his own rigid theory.",
-            "start": 316.327,
-            "end": 319.087
+            "start": 316.307,
+            "end": 319.067
           },
           {
             "text": "Marks uses this to illustrate a profound truth: the market is usually efficient, but it is not always efficient.",
-            "start": 319.907,
-            "end": 326.508
+            "start": 319.887,
+            "end": 326.488
           },
           {
             "text": "Because it is driven by human fear and human greed, the pendulum of sentiment swings much too far in both directions.",
-            "start": 327.088,
-            "end": 333.808
+            "start": 327.068,
+            "end": 333.788
           },
           {
             "text": "In moments of panic, investors indiscriminately dump brilliant businesses at bargain prices.",
-            "start": 334.549,
-            "end": 339.669
+            "start": 334.529,
+            "end": 339.649
           },
           {
             "text": "In moments of euphoric mania, they pay absurd premiums for absolute garbage.",
-            "start": 340.449,
-            "end": 344.749
+            "start": 340.429,
+            "end": 344.729
           },
           {
-            "text": "Your entire job as a strategist is to wander the sidewalks during these rare moments of emotional extremism and calmly pick up the hundred-dollar bills that everyone else is too terrified or too distracted to claim.",
-            "start": 345.469,
-            "end": 356.01
+            "text": "Your entire job as a strategist is to wander the sidewalks during these rare moments of emotional extremism and calmly pick up the ten-dollar bills that everyone else is too terrified or too distracted to claim.",
+            "start": 345.199,
+            "end": 357.579
           }
         ]
       },
@@ -335,8 +335,8 @@
         "sentences": [
           {
             "text": "The Index Fund Avalanche",
-            "start": 356.67,
-            "end": 358.231
+            "start": 357.799,
+            "end": 359.36
           }
         ]
       },
@@ -345,23 +345,23 @@
         "sentences": [
           {
             "text": "Let\u2019s apply this to the madness of the modern tape.",
-            "start": 358.731,
-            "end": 361.251
+            "start": 359.86,
+            "end": 362.38
           },
           {
             "text": "Today, massive market failures are happening in plain sight, entirely manufactured by the rise of passive ETFs and algorithmic trading.",
-            "start": 361.691,
-            "end": 369.671
+            "start": 362.82,
+            "end": 370.8
           },
           {
             "text": "When a trillion dollars blindly flows into an S&P 500 index fund, that capital is forced to automatically allocate into the largest tech companies, regardless of their actual underlying valuation or fundamental reality.",
-            "start": 370.532,
-            "end": 383.373
+            "start": 371.661,
+            "end": 384.502
           },
           {
             "text": "This creates a self-fulfilling momentum bubble at the very top.",
-            "start": 384.293,
-            "end": 387.853
+            "start": 385.422,
+            "end": 388.982
           }
         ]
       },
@@ -370,28 +370,28 @@
         "sentences": [
           {
             "text": "But here is the secret: this passive avalanche leaves the rest of the market completely starved of capital and attention.",
-            "start": 388.433,
-            "end": 395.994
+            "start": 389.562,
+            "end": 397.123
           },
           {
             "text": "Boring, highly profitable mid-cap companies\u2014perhaps a regional logistics firm or a niche industrial supplier\u2014are completely ignored simply because they aren't part of the passive mega-trend.",
-            "start": 396.714,
-            "end": 407.295
+            "start": 397.843,
+            "end": 408.424
           },
           {
             "text": "Add in the wild, narrative-driven swings of Crypto, where billions in market cap are shifted by a single late-night tweet, and you have a landscape absolutely ripe with inefficiency.",
-            "start": 408.015,
-            "end": 418.475
+            "start": 409.144,
+            "end": 419.604
           },
           {
             "text": "The market routinely fails to price neglected assets correctly.",
-            "start": 419.396,
-            "end": 422.976
+            "start": 420.525,
+            "end": 424.105
           },
           {
             "text": "That failure is your precise entry point.",
-            "start": 424.036,
-            "end": 429.016
+            "start": 425.165,
+            "end": 427.814
           }
         ]
       }
@@ -402,33 +402,33 @@
         "sentences": [
           {
             "text": "Most people conflate a great company with a great investment.",
-            "start": 477.8,
-            "end": 480.861
+            "start": 485.844,
+            "end": 488.905
           },
           {
             "text": "It is the most expensive mistake in finance.",
-            "start": 481.681,
-            "end": 483.901
+            "start": 489.725,
+            "end": 491.945
           },
           {
             "text": "You see a business with a brilliant CEO, flawless products, and massive revenue growth, and your brain instantly short-circuits to, \"I need to own a piece of this.\"",
-            "start": 484.281,
-            "end": 494.082
+            "start": 492.325,
+            "end": 502.126
           },
           {
             "text": "But you are forgetting the invisible, unforgiving second variable.",
-            "start": 494.962,
-            "end": 498.302
+            "start": 503.006,
+            "end": 506.346
           },
           {
             "text": "A world-class company can be a toxic, wealth-destroying asset if the price tag is wrong.",
-            "start": 499.062,
-            "end": 504.063
+            "start": 507.106,
+            "end": 512.107
           },
           {
             "text": "This friction happens because we are biologically wired to seek out quality and safety, but we are rarely trained to calculate the mathematical relationship between cost and intrinsic worth.",
-            "start": 504.763,
-            "end": 515.164
+            "start": 512.807,
+            "end": 523.208
           }
         ]
       },
@@ -437,8 +437,8 @@
         "sentences": [
           {
             "text": "The Nifty Fifty Mirage",
-            "start": 515.764,
-            "end": 517.344
+            "start": 523.608,
+            "end": 526.148
           }
         ]
       },
@@ -447,23 +447,23 @@
         "sentences": [
           {
             "text": "In The Most Important Thing, Howard Marks illustrates this trap by pointing back to the \"Nifty Fifty\" era of the late 1960s.",
-            "start": 518.344,
-            "end": 525.425
+            "start": 526.658,
+            "end": 533.739
           },
           {
             "text": "The author tells the story of a time when institutional investors became blindly obsessed with fifty dominant, seemingly invincible corporations\u2014companies like IBM, Xerox, and Kodak.",
-            "start": 526.305,
-            "end": 537.406
+            "start": 534.619,
+            "end": 545.72
           },
           {
             "text": "The consensus was that these businesses were so exceptionally good, the price you paid for them simply didn't matter.",
-            "start": 538.146,
-            "end": 544.507
+            "start": 546.46,
+            "end": 552.821
           },
           {
             "text": "They were \"one-decision\" assets: you acquire them and never let go.",
-            "start": 545.167,
-            "end": 548.707
+            "start": 553.481,
+            "end": 557.021
           }
         ]
       },
@@ -472,43 +472,43 @@
         "sentences": [
           {
             "text": "But Marks points out the catastrophic flaw in that logic.",
-            "start": 549.367,
-            "end": 552.347
+            "start": 557.681,
+            "end": 560.661
           },
           {
             "text": "Because everyone universally agreed they were flawless, their prices were bid up to astronomical, euphoric multiples.",
-            "start": 552.947,
-            "end": 559.748
+            "start": 561.261,
+            "end": 568.062
           },
           {
             "text": "When the reality of the 1970s market crash hit, those investors were decimated.",
-            "start": 560.368,
-            "end": 564.888
+            "start": 568.682,
+            "end": 573.202
           },
           {
             "text": "The companies themselves mostly survived, and many continued to grow their underlying revenues, but the investors still lost fortunes.",
-            "start": 565.369,
-            "end": 572.849
+            "start": 573.683,
+            "end": 581.163
           },
           {
-            "text": "Why?",
-            "start": 573.329,
-            "end": 573.629
+            "text": "Why did that happen?",
+            "start": 581.493,
+            "end": 583.193
           },
           {
             "text": "Because, as Marks coldly reminds us, there is no such thing as a good asset regardless of price.",
-            "start": 574.089,
-            "end": 580.05
+            "start": 583.393,
+            "end": 589.354
           },
           {
             "text": "Value is what the business generates in cash; price is what you surrender to get it.",
-            "start": 580.77,
-            "end": 585.77
+            "start": 590.074,
+            "end": 595.074
           },
           {
             "text": "When price aggressively disconnects from value, the risk of permanent loss becomes absolute.",
-            "start": 586.49,
-            "end": 592.071
+            "start": 595.794,
+            "end": 601.375
           }
         ]
       },
@@ -517,8 +517,8 @@
         "sentences": [
           {
             "text": "The Price of the AI Future",
-            "start": 592.451,
-            "end": 594.311
+            "start": 601.755,
+            "end": 603.615
           }
         ]
       },
@@ -527,28 +527,28 @@
         "sentences": [
           {
             "text": "Look out the window at today's landscape.",
-            "start": 595.111,
-            "end": 596.871
+            "start": 604.415,
+            "end": 606.175
           },
           {
             "text": "We are living through an exact replica of this divergence with Artificial Intelligence and the massive build-out of data centers.",
-            "start": 597.391,
-            "end": 604.352
+            "start": 606.695,
+            "end": 613.656
           },
           {
             "text": "You don't need a PhD to know that AI is fundamentally rewiring the global economy.",
-            "start": 604.932,
-            "end": 609.313
+            "start": 614.236,
+            "end": 618.617
           },
           {
             "text": "The narrative is undeniable.",
-            "start": 609.993,
-            "end": 611.493
+            "start": 619.297,
+            "end": 620.797
           },
           {
             "text": "But when an AI infrastructure stock is trading at eighty times its forward revenue, the market is pricing in a future that requires absolute, uninterrupted perfection for the next two decades.",
-            "start": 612.233,
-            "end": 622.314
+            "start": 621.537,
+            "end": 631.618
           }
         ]
       },
@@ -557,13 +557,13 @@
         "sentences": [
           {
             "text": "Even if that company radically succeeds and dominates the cloud sector, your personal return on investment might be zero or deeply negative because you already paid for all of that future success upfront.",
-            "start": 623.094,
-            "end": 634.375
+            "start": 632.398,
+            "end": 643.679
           },
           {
             "text": "The modern trap is finding a genuinely disruptive, world-changing technology, but paying a price that mathematically guarantees a loss.",
-            "start": 635.175,
-            "end": 645.716
+            "start": 644.479,
+            "end": 652.534
           }
         ]
       }
@@ -574,43 +574,43 @@
         "sentences": [
           {
             "text": "The financial industry has brainwashed you with a mathematical lie.",
-            "start": 694.06,
-            "end": 698.56
+            "start": 700.254,
+            "end": 704.754
           },
           {
             "text": "They desperately want you to believe that \"risk\" simply means a bouncy chart.",
-            "start": 698.56,
-            "end": 704.06
+            "start": 704.754,
+            "end": 710.254
           },
           {
             "text": "If an asset's price swings wildly from day to day, they label it dangerous.",
-            "start": 704.06,
-            "end": 709.12
+            "start": 710.254,
+            "end": 715.314
           },
           {
             "text": "If it moves in a slow, predictable, almost flat line, they label it safe.",
-            "start": 709.12,
-            "end": 713.94
+            "start": 715.314,
+            "end": 720.134
           },
           {
             "text": "This is exactly why most retail investors fail: they are completely terrified of turbulence.",
-            "start": 713.94,
-            "end": 719.8
+            "start": 720.134,
+            "end": 725.994
           },
           {
             "text": "When they hit an air pocket and their portfolio drops 20% in a week, they vomit up their positions in sheer panic.",
-            "start": 719.8,
-            "end": 726.34
+            "start": 725.994,
+            "end": 732.534
           },
           {
             "text": "They believe they are strictly managing risk, but they are actually just converting temporary paper turbulence into a permanent, unrecoverable destruction of their own wealth.",
-            "start": 726.34,
-            "end": 735.78
+            "start": 732.534,
+            "end": 741.974
           },
           {
             "text": "They survive the bumpy flight by jumping out of the plane.",
-            "start": 735.78,
-            "end": 739.88
+            "start": 741.974,
+            "end": 746.074
           }
         ]
       },
@@ -619,8 +619,8 @@
         "sentences": [
           {
             "text": "The Mirage of the Sharpe Ratio",
-            "start": 739.88,
-            "end": 742.18
+            "start": 746.074,
+            "end": 748.374
           }
         ]
       },
@@ -629,13 +629,13 @@
         "sentences": [
           {
             "text": "In The Most Important Thing, Howard Marks completely dismantles this academic definition of risk.",
-            "start": 742.18,
-            "end": 748.2
+            "start": 748.374,
+            "end": 754.394
           },
           {
             "text": "The author tells the story of how finance professors and Wall Street institutions fell deeply in love with \"volatility\" as a metric simply because it can be easily measured and plugged into an elegant spreadsheet.",
-            "start": 748.2,
-            "end": 760.14
+            "start": 754.394,
+            "end": 766.334
           }
         ]
       },
@@ -644,13 +644,13 @@
         "sentences": [
           {
             "text": "But Marks argues that true risk cannot be quantified by past price wiggles.",
-            "start": 760.14,
-            "end": 765.2
+            "start": 766.334,
+            "end": 771.394
           },
           {
-            "text": "Risk, in the real world, is one thing and one thing only: the probability of a permanent loss of capital.",
-            "start": 765.2,
-            "end": 771.78
+            "text": "There are many kinds of risk, but in the real world one matters most: the probability of a permanent loss of capital.",
+            "start": 771.394,
+            "end": 778.454
           }
         ]
       },
@@ -659,33 +659,33 @@
         "sentences": [
           {
             "text": "Imagine driving over two bridges.",
-            "start": 771.78,
-            "end": 774.44
+            "start": 778.454,
+            "end": 781.114
           },
           {
             "text": "Bridge A is a shaky, wooden suspension bridge that sways violently in the wind, but its engineering is fundamentally sound and it will definitely get you across the gorge.",
-            "start": 774.44,
-            "end": 784.5
+            "start": 781.114,
+            "end": 791.174
           },
           {
             "text": "Bridge B is a remarkably smooth, freshly paved concrete highway that abruptly ends in a sheer drop off a cliff.",
-            "start": 784.5,
-            "end": 791.49
+            "start": 791.174,
+            "end": 798.164
           },
           {
             "text": "Academic finance tells you the wooden bridge is \"risky\" because it moves.",
-            "start": 791.49,
-            "end": 795.87
+            "start": 798.164,
+            "end": 802.544
           },
           {
             "text": "Marks tells you the smooth highway is the ultimate danger because it leads to a permanent zero.",
-            "start": 795.87,
-            "end": 802.25
+            "start": 802.544,
+            "end": 808.924
           },
           {
             "text": "Volatility is simply the emotional toll you pay to cross the bridge; permanent loss is failing to reach the other side.",
-            "start": 802.25,
-            "end": 809.11
+            "start": 808.924,
+            "end": 815.784
           }
         ]
       },
@@ -694,8 +694,8 @@
         "sentences": [
           {
             "text": "Surviving the Crypto Winter",
-            "start": 809.11,
-            "end": 811.41
+            "start": 815.784,
+            "end": 818.084
           }
         ]
       },
@@ -704,18 +704,18 @@
         "sentences": [
           {
             "text": "Look at the brutal reality of the modern cryptocurrency markets, specifically foundational assets like Bitcoin.",
-            "start": 811.41,
-            "end": 817.91
+            "start": 818.084,
+            "end": 824.584
           },
           {
             "text": "If you measure risk purely by volatility, it appears to be one of the most terrifying assets in human history, routinely suffering 60% to 80% drawdowns.",
-            "start": 817.91,
-            "end": 828.97
+            "start": 824.584,
+            "end": 835.644
           },
           {
             "text": "The first-level thinker screams that it is too dangerous to touch.",
-            "start": 828.97,
-            "end": 832.83
+            "start": 835.644,
+            "end": 839.504
           }
         ]
       },
@@ -724,23 +724,28 @@
         "sentences": [
           {
             "text": "But what about the traditional investor who acquired \"safe\" long-term government bonds in 2020?",
-            "start": 832.83,
-            "end": 839.17
+            "start": 839.504,
+            "end": 845.844
           },
           {
-            "text": "Those bonds barely bounced around day-to-day, but thanks to explosive inflation and rapidly rising interest rates, they inflicted a slow, silent, and permanent destruction of purchasing power.",
-            "start": 839.17,
-            "end": 851.79
+            "text": "Almost nobody called those bonds dangerous, and the government never missed a payment.",
+            "start": 845.844,
+            "end": 851.064
           },
           {
-            "text": "The bondholders experienced almost zero volatility, yet suffered a catastrophic loss of real wealth.",
-            "start": 851.79,
-            "end": 858.25
+            "text": "But thanks to explosive inflation and rapidly rising interest rates, their price fell by about half from its 2020 high in about three years.",
+            "start": 851.064,
+            "end": 860.964
+          },
+          {
+            "text": "Anyone who had to sell locked in a catastrophic loss of real wealth.",
+            "start": 860.964,
+            "end": 865.264
           },
           {
             "text": "Today, the greatest danger isn't acquiring something that bounces violently; it's acquiring a structurally flawed asset\u2014like a dying legacy tech company or an overpriced bond\u2014that goes down slowly and simply never comes back.",
-            "start": 858.25,
-            "end": 872.87
+            "start": 865.264,
+            "end": 879.884
           }
         ]
       }
@@ -751,18 +756,18 @@
         "sentences": [
           {
             "text": "Here is the silent trap most investors fall into: they treat risk like a binding contract.",
-            "start": 907.55,
-            "end": 912.571
+            "start": 914.564,
+            "end": 919.585
           },
           {
             "text": "They look at a highly speculative asset and tell themselves, \"If I am just brave enough to stomach the danger, the market mathematically owes me a massive payout.\"",
-            "start": 913.131,
-            "end": 922.452
+            "start": 920.145,
+            "end": 929.466
           },
           {
             "text": "They view risk as a tollbooth\u2014you pay with your peace of mind, and in exchange, you get handed a higher return.",
-            "start": 923.372,
-            "end": 930.112
+            "start": 930.386,
+            "end": 937.126
           }
         ]
       },
@@ -771,38 +776,38 @@
         "sentences": [
           {
             "text": "But the market does not reward bravery, and it certainly does not owe you a premium just because you took a reckless gamble.",
-            "start": 930.852,
-            "end": 937.053
+            "start": 937.866,
+            "end": 944.067
           },
           {
             "text": "If exposing your capital to a high probability of destruction actually guaranteed a higher return, it wouldn't be risky in the first place\u2014it would just be a high-yield savings account.",
-            "start": 937.633,
-            "end": 947.234
+            "start": 944.647,
+            "end": 954.248
           },
           {
             "text": "The friction here is that people conflate expected return with guaranteed outcome.",
-            "start": 947.934,
-            "end": 952.174
+            "start": 954.948,
+            "end": 959.188
           },
           {
             "text": "They engineer their portfolios assuming the best-case scenario is a certainty, completely forgetting that risk isn't a volume knob you turn up to get richer.",
-            "start": 952.814,
-            "end": 960.755
+            "start": 959.828,
+            "end": 967.769
           },
           {
             "text": "It is the very real, mathematical probability that your capital gets permanently wiped out.",
-            "start": 961.515,
-            "end": 966.655
+            "start": 968.529,
+            "end": 973.669
           },
           {
             "text": "You do not get paid for taking risk.",
-            "start": 967.255,
-            "end": 969.516
+            "start": 974.269,
+            "end": 976.53
           },
           {
             "text": "You only get paid if the risk happens to spare you.",
-            "start": 970.076,
-            "end": 972.476
+            "start": 977.09,
+            "end": 979.49
           }
         ]
       },
@@ -811,8 +816,8 @@
         "sentences": [
           {
             "text": "The Widening Bell Curve",
-            "start": 973.276,
-            "end": 974.456
+            "start": 980.29,
+            "end": 981.47
           }
         ]
       },
@@ -821,23 +826,23 @@
         "sentences": [
           {
             "text": "Howard Marks aggressively corrects this fatal misunderstanding.",
-            "start": 975.176,
-            "end": 978.836
+            "start": 982.19,
+            "end": 985.85
           },
           {
             "text": "He tells us to throw away the straight line and visualize risk as a bell curve of possible outcomes.",
-            "start": 979.656,
-            "end": 984.917
+            "start": 986.67,
+            "end": 991.931
           },
           {
             "text": "As you take on more risk, the expected return might move slightly higher, but the bell curve dramatically flattens and widens.",
-            "start": 985.537,
-            "end": 992.177
+            "start": 992.551,
+            "end": 999.191
           },
           {
             "text": "Most importantly, the left tail of that curve stretches deep into the territory of permanent, catastrophic loss.",
-            "start": 992.697,
-            "end": 999.438
+            "start": 999.711,
+            "end": 1006.452
           }
         ]
       },
@@ -846,33 +851,33 @@
         "sentences": [
           {
             "text": "The author stresses that superior investors do not succeed by possessing a magical crystal ball that predicts the future.",
-            "start": 1000.358,
-            "end": 1007.539
+            "start": 1007.372,
+            "end": 1014.553
           },
           {
             "text": "They succeed through absolute \"risk control.\"",
-            "start": 1008.319,
-            "end": 1010.839
+            "start": 1015.333,
+            "end": 1017.853
           },
           {
             "text": "They actively construct portfolios that can survive scenarios they didn't see coming.",
-            "start": 1011.639,
-            "end": 1015.759
+            "start": 1018.653,
+            "end": 1022.773
           },
           {
             "text": "Marks leverages the concept of alternative histories\u2014the invisible timelines of what could have happened.",
-            "start": 1016.379,
-            "end": 1022.16
+            "start": 1023.393,
+            "end": 1029.174
           },
           {
             "text": "Just because you drove a car blindfolded and didn't crash doesn't mean it was a brilliant strategy; it means you got lucky in this specific timeline.",
-            "start": 1022.56,
-            "end": 1030.421
+            "start": 1029.574,
+            "end": 1037.435
           },
           {
             "text": "The master investor demands a massive \"risk premium\" upfront\u2014acquiring an asset at a heavily discounted price\u2014to insure against the inevitable moments when the worst possible alternative history suddenly becomes reality.",
-            "start": 1031.001,
-            "end": 1042.862
+            "start": 1038.015,
+            "end": 1049.876
           }
         ]
       },
@@ -881,8 +886,8 @@
         "sentences": [
           {
             "text": "The Geopolitical Blind Spot",
-            "start": 1043.662,
-            "end": 1045.522
+            "start": 1050.676,
+            "end": 1052.536
           }
         ]
       },
@@ -891,23 +896,23 @@
         "sentences": [
           {
             "text": "Look at the current euphoria surrounding the Artificial Intelligence super-cycle.",
-            "start": 1046.202,
-            "end": 1049.802
+            "start": 1053.216,
+            "end": 1056.816
           },
           {
             "text": "Retail capital is flooding into a handful of GPU manufacturers and cloud providers, pricing them for absolute perfection.",
-            "start": 1050.662,
-            "end": 1056.883
+            "start": 1057.676,
+            "end": 1063.897
           },
           {
             "text": "The crowd assumes the only risk is temporary turbulence.",
-            "start": 1057.623,
-            "end": 1060.703
+            "start": 1064.637,
+            "end": 1067.717
           },
           {
             "text": "But they are entirely blind to the catastrophic left tail of the curve.",
-            "start": 1061.063,
-            "end": 1064.523
+            "start": 1068.077,
+            "end": 1071.537
           }
         ]
       },
@@ -916,33 +921,33 @@
         "sentences": [
           {
             "text": "What happens if a sudden geopolitical trade war blockades the specific semiconductor foundries that manufacture 90% of these advanced chips?",
-            "start": 1065.244,
-            "end": 1074.084
+            "start": 1072.258,
+            "end": 1081.098
           },
           {
             "text": "What if a global regulatory framework instantly criminalizes the massive data scraping techniques required to train these language models?",
-            "start": 1074.784,
-            "end": 1082.285
+            "start": 1081.798,
+            "end": 1089.299
           },
           {
             "text": "If your portfolio only survives if the perfect, uninterrupted AI future plays out, you haven't controlled your risk; you have simply closed your eyes.",
-            "start": 1083.065,
-            "end": 1092.106
+            "start": 1090.079,
+            "end": 1099.12
           },
           {
             "text": "Insuring against the unknown means recognizing that black swans are entirely unpredictable by definition.",
-            "start": 1092.886,
-            "end": 1098.886
+            "start": 1099.9,
+            "end": 1105.9
           },
           {
             "text": "You must structure your capital allocation so that a geopolitical shock or a sudden regulatory hammer in the tech sector doesn't permanently wipe you out.",
-            "start": 1099.546,
-            "end": 1108.387
+            "start": 1106.56,
+            "end": 1115.401
           },
           {
             "text": "You don't build a storm bunker because you know exactly when the tornado is coming; you build it because you acknowledge you cannot control the weather.",
-            "start": 1109.127,
-            "end": 1119.748
+            "start": 1116.141,
+            "end": 1123.215
           }
         ]
       }
@@ -953,33 +958,33 @@
         "sentences": [
           {
             "text": "Humans are desperately uncomfortable with uncertainty, which is why the financial industry makes billions selling the illusion of foresight.",
-            "start": 1146.13,
-            "end": 1153.63
+            "start": 1158.225,
+            "end": 1165.725
           },
           {
             "text": "You turn on the television, and a very confident analyst in a tailored suit tells you exactly where the S&P 500 will be in six months, or precisely what month the Federal Reserve will pivot.",
-            "start": 1153.63,
-            "end": 1165.97
+            "start": 1165.725,
+            "end": 1178.065
           },
           {
             "text": "The friction here is that macroeconomic forecasting is essentially a coin toss dressed up as science.",
-            "start": 1165.97,
-            "end": 1172.23
+            "start": 1178.065,
+            "end": 1184.325
           },
           {
             "text": "Amateurs fail because they build their entire financial architecture on a rigid prediction of a future they cannot possibly know.",
-            "start": 1172.23,
-            "end": 1179.12
+            "start": 1184.325,
+            "end": 1191.215
           },
           {
             "text": "When their prediction inevitably misses the mark, their portfolio shatters.",
-            "start": 1179.12,
-            "end": 1183.86
+            "start": 1191.215,
+            "end": 1195.955
           },
           {
             "text": "They waste all their analytical energy trying to guess what will happen next, instead of doing the much harder work of figuring out what is happening right now.",
-            "start": 1183.86,
-            "end": 1191.63
+            "start": 1195.955,
+            "end": 1203.725
           }
         ]
       },
@@ -988,8 +993,8 @@
         "sentences": [
           {
             "text": "The Temperature of the Room",
-            "start": 1191.63,
-            "end": 1193.69
+            "start": 1203.725,
+            "end": 1205.785
           }
         ]
       },
@@ -998,13 +1003,13 @@
         "sentences": [
           {
             "text": "In The Most Important Thing, Howard Marks aggressively dismisses the value of macro-forecasting.",
-            "start": 1193.69,
-            "end": 1199.79
+            "start": 1205.785,
+            "end": 1211.885
           },
           {
             "text": "He offers a liberating, ruthlessly pragmatic alternative: we never know where we are going, but we ought to know exactly where we are.",
-            "start": 1199.79,
-            "end": 1208.34
+            "start": 1211.885,
+            "end": 1220.435
           }
         ]
       },
@@ -1013,43 +1018,43 @@
         "sentences": [
           {
             "text": "Imagine you are deciding how to dress for the day.",
-            "start": 1208.34,
-            "end": 1211.51
+            "start": 1220.435,
+            "end": 1223.605
           },
           {
             "text": "You don't need a meteorologist to swear on their life that it will rain at exactly 2:15 PM next Tuesday.",
-            "start": 1211.51,
-            "end": 1217.73
+            "start": 1223.605,
+            "end": 1229.825
           },
           {
             "text": "You just need the situational awareness to look out the window and check the thermometer today.",
-            "start": 1217.73,
-            "end": 1223.03
+            "start": 1229.825,
+            "end": 1235.125
           },
           {
             "text": "If the sky is bruised and the air is heavy, you carry an umbrella.",
-            "start": 1223.03,
-            "end": 1227.05
+            "start": 1235.125,
+            "end": 1239.145
           },
           {
             "text": "Marks uses the metaphor of the pendulum\u2014a cycle that swings inevitably from extreme optimism and underpriced risk, to extreme pessimism and overpriced risk.",
-            "start": 1227.05,
-            "end": 1237.23
+            "start": 1239.145,
+            "end": 1249.325
           },
           {
             "text": "You do not need to predict the exact day the pendulum will reverse course; you simply need to measure how far it has swung.",
-            "start": 1237.23,
-            "end": 1244.23
+            "start": 1249.325,
+            "end": 1256.325
           },
           {
             "text": "When credit is cheap, deals are absurdly leveraged, and your neighbor is suddenly an expert on initial public offerings, the pendulum has swung to dangerous euphoria.",
-            "start": 1244.23,
-            "end": 1254.02
+            "start": 1256.325,
+            "end": 1266.115
           },
           {
             "text": "You don't predict the crash; you simply acknowledge the temperature of the room and adjust your exposure because the environment is mathematically hostile.",
-            "start": 1254.02,
-            "end": 1262.2
+            "start": 1266.115,
+            "end": 1274.295
           }
         ]
       },
@@ -1058,8 +1063,8 @@
         "sentences": [
           {
             "text": "The Zero-Interest Hangover",
-            "start": 1262.2,
-            "end": 1264.66
+            "start": 1274.295,
+            "end": 1276.755
           }
         ]
       },
@@ -1068,28 +1073,28 @@
         "sentences": [
           {
             "text": "Let\u2019s map this reality onto the modern tape.",
-            "start": 1264.66,
-            "end": 1267.6
+            "start": 1276.755,
+            "end": 1279.695
           },
           {
             "text": "For over a decade, we surfed a bizarre, artificial tide of zero-percent interest rates.",
-            "start": 1267.6,
-            "end": 1273.14
+            "start": 1279.695,
+            "end": 1285.235
           },
           {
             "text": "Money was practically free.",
-            "start": 1273.14,
-            "end": 1275.28
+            "start": 1285.235,
+            "end": 1287.375
           },
           {
             "text": "That specific macro tide lifted absolutely everything\u2014from profitless tech startups to speculative NFTs.",
-            "start": 1275.28,
-            "end": 1282.82
+            "start": 1287.375,
+            "end": 1294.915
           },
           {
             "text": "A whole generation of investors mistook a rising macro tide for their own financial genius.",
-            "start": 1282.82,
-            "end": 1288.84
+            "start": 1294.915,
+            "end": 1300.935
           }
         ]
       },
@@ -1098,38 +1103,38 @@
         "sentences": [
           {
             "text": "But then the pendulum violently swung.",
-            "start": 1288.84,
-            "end": 1291.9
+            "start": 1300.935,
+            "end": 1303.995
           },
           {
             "text": "Central banks cranked rates at a historic pace to fight inflation, and the tide rapidly went out.",
-            "start": 1291.9,
-            "end": 1298.28
+            "start": 1303.995,
+            "end": 1310.375
           },
           {
             "text": "The companies that relied entirely on cheap debt to survive were suddenly swimming naked.",
-            "start": 1298.28,
-            "end": 1303.66
+            "start": 1310.375,
+            "end": 1315.755
           },
           {
             "text": "Today, we are surfing a new tide defined by the massive, capital-intensive infrastructure build-out for Artificial Intelligence and a shifting geopolitical supply chain.",
-            "start": 1303.66,
-            "end": 1314.44
+            "start": 1315.755,
+            "end": 1326.535
           },
           {
             "text": "The first-level thinker is still sitting around trying to predict if the Fed will adjust rates by 25 basis points next quarter.",
-            "start": 1314.44,
-            "end": 1321.34
+            "start": 1326.535,
+            "end": 1333.435
           },
           {
             "text": "The master strategist isn't guessing; they are simply observing that the cost of capital has fundamentally changed.",
-            "start": 1321.34,
-            "end": 1328.0
+            "start": 1333.435,
+            "end": 1340.095
           },
           {
             "text": "They are quietly rotating away from legacy businesses dependent on cheap debt, favoring companies with fortified balance sheets that can self-fund their own data center expansions.",
-            "start": 1328.0,
-            "end": 1337.34
+            "start": 1340.095,
+            "end": 1349.435
           }
         ]
       }
@@ -1140,8 +1145,8 @@
         "sentences": [
           {
             "text": "The Pull You Can't See",
-            "start": 1388.81,
-            "end": 1390.51
+            "start": 1403.165,
+            "end": 1404.865
           }
         ]
       },
@@ -1150,18 +1155,18 @@
         "sentences": [
           {
             "text": "Nobody decides to panic.",
-            "start": 1390.51,
-            "end": 1392.57
+            "start": 1404.865,
+            "end": 1406.925
           },
           {
             "text": "Nobody wakes up and plans to be greedy.",
-            "start": 1392.57,
-            "end": 1395.51
+            "start": 1406.925,
+            "end": 1409.865
           },
           {
             "text": "It happens slowly, the way a current moves a swimmer who never notices the beach sliding away.",
-            "start": 1395.51,
-            "end": 1400.69
+            "start": 1409.865,
+            "end": 1415.045
           }
         ]
       },
@@ -1170,48 +1175,48 @@
         "sentences": [
           {
             "text": "Here is the friction.",
-            "start": 1400.69,
-            "end": 1402.51
+            "start": 1415.045,
+            "end": 1416.865
           },
           {
             "text": "When prices rise for a long time, you feel smarter, calmer and braver.",
-            "start": 1402.51,
-            "end": 1407.77
+            "start": 1416.865,
+            "end": 1422.125
           },
           {
             "text": "When they fall for a long time, you feel foolish, anxious and cautious.",
-            "start": 1407.77,
-            "end": 1412.65
+            "start": 1422.125,
+            "end": 1427.005
           },
           {
             "text": "Those feelings arrive at exactly the wrong moments.",
-            "start": 1412.65,
-            "end": 1415.83
+            "start": 1427.005,
+            "end": 1430.185
           },
           {
             "text": "You feel bravest when prices are high and the danger is greatest.",
-            "start": 1415.83,
-            "end": 1419.85
+            "start": 1430.185,
+            "end": 1434.205
           },
           {
             "text": "You feel most afraid when prices are low and much of the danger is already in the price.",
-            "start": 1419.85,
-            "end": 1425.28
+            "start": 1434.205,
+            "end": 1439.635
           },
           {
             "text": "Emotion in the market works like gravity.",
-            "start": 1425.28,
-            "end": 1427.98
+            "start": 1439.635,
+            "end": 1442.335
           },
           {
             "text": "You can't switch it off.",
-            "start": 1427.98,
-            "end": 1429.76
+            "start": 1442.335,
+            "end": 1444.115
           },
           {
             "text": "You can only learn which way it is pulling.",
-            "start": 1429.76,
-            "end": 1432.46
+            "start": 1444.115,
+            "end": 1446.815
           }
         ]
       },
@@ -1220,8 +1225,8 @@
         "sentences": [
           {
             "text": "The Pendulum That Never Rests",
-            "start": 1432.46,
-            "end": 1434.76
+            "start": 1446.815,
+            "end": 1449.115
           }
         ]
       },
@@ -1230,43 +1235,43 @@
         "sentences": [
           {
             "text": "In Core 6, Howard Marks used a pendulum to show where the market stands.",
-            "start": 1434.76,
-            "end": 1439.74
+            "start": 1449.115,
+            "end": 1454.095
           },
           {
             "text": "Now look at what moves it, which is how people feel.",
-            "start": 1439.74,
-            "end": 1443.28
+            "start": 1454.095,
+            "end": 1457.635
           },
           {
             "text": "On one side sit excitement, greed and easy belief.",
-            "start": 1443.28,
-            "end": 1447.18
+            "start": 1457.635,
+            "end": 1461.535
           },
           {
             "text": "On the other sit gloom, fear and doubt.",
-            "start": 1447.18,
-            "end": 1450.79
+            "start": 1461.535,
+            "end": 1465.145
           },
           {
             "text": "The middle of the arc is where things make sense.",
-            "start": 1450.79,
-            "end": 1454.11
+            "start": 1465.145,
+            "end": 1468.465
           },
           {
             "text": "If you averaged out every swing, you would land right there.",
-            "start": 1454.11,
-            "end": 1458.01
+            "start": 1468.465,
+            "end": 1472.365
           },
           {
             "text": "But look up on any given day and you will rarely catch the pendulum in the middle.",
-            "start": 1458.01,
-            "end": 1462.79
+            "start": 1472.365,
+            "end": 1477.145
           },
           {
             "text": "It is on its way out to one side, or on its way home from the other.",
-            "start": 1462.79,
-            "end": 1467.17
+            "start": 1477.145,
+            "end": 1481.525
           }
         ]
       },
@@ -1275,13 +1280,13 @@
         "sentences": [
           {
             "text": "Nobody can tell you where this swing will end, or which day it will turn.",
-            "start": 1467.17,
-            "end": 1471.15
+            "start": 1481.525,
+            "end": 1485.505
           },
           {
             "text": "What you can know is that no extreme has lasted for good.",
-            "start": 1471.15,
-            "end": 1475.13
+            "start": 1485.505,
+            "end": 1489.485
           }
         ]
       },
@@ -1290,33 +1295,33 @@
         "sentences": [
           {
             "text": "So how do you tell where it is?",
-            "start": 1475.13,
-            "end": 1477.43
+            "start": 1489.485,
+            "end": 1491.785
           },
           {
             "text": "Marks passes along a lesson he learned early in his career.",
-            "start": 1477.43,
-            "end": 1480.65
+            "start": 1491.785,
+            "end": 1495.005
           },
           {
             "text": "A bull market, which is a long stretch of rising prices, has three stages.",
-            "start": 1480.65,
-            "end": 1485.79
+            "start": 1495.005,
+            "end": 1500.145
           },
           {
             "text": "In the first, the news is still bad, and only a handful of careful observers expect a recovery.",
-            "start": 1485.79,
-            "end": 1492.05
+            "start": 1500.145,
+            "end": 1506.405
           },
           {
             "text": "In the second, the recovery is real and most people can see it.",
-            "start": 1492.05,
-            "end": 1496.63
+            "start": 1506.405,
+            "end": 1510.985
           },
           {
             "text": "In the third, nobody can imagine the good times ending.",
-            "start": 1496.63,
-            "end": 1500.28
+            "start": 1510.985,
+            "end": 1514.635
           }
         ]
       },
@@ -1325,28 +1330,28 @@
         "sentences": [
           {
             "text": "Years later he wrote the mirror image.",
-            "start": 1500.28,
-            "end": 1502.98
+            "start": 1514.635,
+            "end": 1517.335
           },
           {
             "text": "A bear market, a long stretch of falling prices, has three stages too.",
-            "start": 1502.98,
-            "end": 1507.56
+            "start": 1517.335,
+            "end": 1521.915
           },
           {
             "text": "First, while the party is still loud, a handful of careful observers start to worry.",
-            "start": 1507.56,
-            "end": 1512.82
+            "start": 1521.915,
+            "end": 1527.175
           },
           {
             "text": "Next, the trouble is real and most people can see it.",
-            "start": 1512.82,
-            "end": 1516.6
+            "start": 1527.175,
+            "end": 1530.955
           },
           {
             "text": "Finally, nobody can imagine the bad times ending.",
-            "start": 1516.6,
-            "end": 1520.05
+            "start": 1530.955,
+            "end": 1534.405
           }
         ]
       },
@@ -1355,28 +1360,28 @@
         "sentences": [
           {
             "text": "Think about who pays what.",
-            "start": 1520.05,
-            "end": 1522.23
+            "start": 1534.405,
+            "end": 1536.585
           },
           {
             "text": "In the first stage of a bull market, hope costs nothing, because nobody is paying for it.",
-            "start": 1522.23,
-            "end": 1527.77
+            "start": 1536.585,
+            "end": 1542.125
           },
           {
             "text": "By the third stage, the price includes a perfect future.",
-            "start": 1527.77,
-            "end": 1531.87
+            "start": 1542.125,
+            "end": 1546.225
           },
           {
             "text": "The business may be the same.",
-            "start": 1531.87,
-            "end": 1534.13
+            "start": 1546.225,
+            "end": 1548.485
           },
           {
             "text": "The mood is what changed.",
-            "start": 1534.13,
-            "end": 1535.83
+            "start": 1548.485,
+            "end": 1550.185
           }
         ]
       },
@@ -1385,8 +1390,8 @@
         "sentences": [
           {
             "text": "The Weaknesses the Pendulum Uses",
-            "start": 1535.83,
-            "end": 1538.13
+            "start": 1550.185,
+            "end": 1552.485
           }
         ]
       },
@@ -1395,18 +1400,18 @@
         "sentences": [
           {
             "text": "Marks argues that the biggest investing mistakes come from psychology, not from missing information.",
-            "start": 1538.13,
-            "end": 1544.19
+            "start": 1552.485,
+            "end": 1558.545
           },
           {
             "text": "Plenty of people read the same facts and study them well.",
-            "start": 1544.19,
-            "end": 1547.34
+            "start": 1558.545,
+            "end": 1561.695
           },
           {
             "text": "Then a feeling takes the wheel.",
-            "start": 1547.34,
-            "end": 1549.84
+            "start": 1561.695,
+            "end": 1564.195
           }
         ]
       },
@@ -1415,43 +1420,43 @@
         "sentences": [
           {
             "text": "He names the usual suspects.",
-            "start": 1549.84,
-            "end": 1551.66
+            "start": 1564.195,
+            "end": 1566.015
           },
           {
             "text": "Greed turns a sensible plan into a reckless one.",
-            "start": 1551.66,
-            "end": 1555.32
+            "start": 1566.015,
+            "end": 1569.675
           },
           {
             "text": "Fear grows into panic.",
-            "start": 1555.32,
-            "end": 1557.3
+            "start": 1569.675,
+            "end": 1571.655
           },
           {
             "text": "We stop doubting stories that sound too good, because we want them to be true.",
-            "start": 1557.3,
-            "end": 1561.88
+            "start": 1571.655,
+            "end": 1576.235
           },
           {
             "text": "We bend toward what the group thinks.",
-            "start": 1561.88,
-            "end": 1564.42
+            "start": 1576.235,
+            "end": 1578.775
           },
           {
             "text": "We envy people who are making more money than we are, even when we are doing fine.",
-            "start": 1564.42,
-            "end": 1569.36
+            "start": 1578.775,
+            "end": 1583.715
           },
           {
             "text": "Ego makes us take a chance to look brilliant.",
-            "start": 1569.36,
-            "end": 1572.06
+            "start": 1583.715,
+            "end": 1586.415
           },
           {
             "text": "And last comes capitulation, the moment a careful person finally gives up and joins the crowd, usually near the very end of the swing.",
-            "start": 1572.06,
-            "end": 1579.84
+            "start": 1586.415,
+            "end": 1594.195
           }
         ]
       },
@@ -1460,13 +1465,13 @@
         "sentences": [
           {
             "text": "Read that list again and be honest.",
-            "start": 1579.84,
-            "end": 1582.42
+            "start": 1594.195,
+            "end": 1596.775
           },
           {
             "text": "Most of us have one favorite.",
-            "start": 1582.42,
-            "end": 1584.72
+            "start": 1596.775,
+            "end": 1599.075
           }
         ]
       },
@@ -1475,8 +1480,8 @@
         "sentences": [
           {
             "text": "The Modern Context: A Pendulum in Your Pocket",
-            "start": 1584.72,
-            "end": 1588.21
+            "start": 1599.075,
+            "end": 1602.565
           }
         ]
       },
@@ -1485,28 +1490,28 @@
         "sentences": [
           {
             "text": "Not long ago, you met the market's mood once a day, in a newspaper.",
-            "start": 1588.21,
-            "end": 1592.79
+            "start": 1602.565,
+            "end": 1607.145
           },
           {
             "text": "Now it buzzes in your pocket.",
-            "start": 1592.79,
-            "end": 1594.97
+            "start": 1607.145,
+            "end": 1609.325
           },
           {
             "text": "Apps show you the biggest winners first.",
-            "start": 1594.97,
-            "end": 1597.63
+            "start": 1609.325,
+            "end": 1611.985
           },
           {
             "text": "Friends post their gains and stay quiet about their losses.",
-            "start": 1597.63,
-            "end": 1601.01
+            "start": 1611.985,
+            "end": 1615.365
           },
           {
             "text": "By lunchtime you can feel greedy, envious and afraid, all before you have learned one new fact about a business.",
-            "start": 1601.01,
-            "end": 1608.03
+            "start": 1615.365,
+            "end": 1622.385
           }
         ]
       },
@@ -1515,23 +1520,23 @@
         "sentences": [
           {
             "text": "None of that tells you what a company is worth.",
-            "start": 1608.03,
-            "end": 1610.69
+            "start": 1622.385,
+            "end": 1625.045
           },
           {
             "text": "It does tell you something useful, though: where the pendulum is.",
-            "start": 1610.69,
-            "end": 1614.07
+            "start": 1625.045,
+            "end": 1628.425
           },
           {
             "text": "When a whole feed agrees that a group of stocks can't lose, you are probably hearing the third stage.",
-            "start": 1614.07,
-            "end": 1619.85
+            "start": 1628.425,
+            "end": 1634.205
           },
           {
             "text": "Treat the noise as a reading of the crowd's temperature, not as advice.",
-            "start": 1619.85,
-            "end": 1624.23
+            "start": 1634.205,
+            "end": 1638.585
           }
         ]
       }
@@ -1542,8 +1547,8 @@
         "sentences": [
           {
             "text": "The Comfort Tax",
-            "start": 1674.44,
-            "end": 1675.98
+            "start": 1688.795,
+            "end": 1690.335
           }
         ]
       },
@@ -1552,33 +1557,33 @@
         "sentences": [
           {
             "text": "In normal life, agreement is a good sign.",
-            "start": 1675.98,
-            "end": 1679.16
+            "start": 1690.335,
+            "end": 1693.515
           },
           {
             "text": "If a thousand people love a restaurant, it is probably a good place to eat.",
-            "start": 1679.16,
-            "end": 1683.54
+            "start": 1693.515,
+            "end": 1697.895
           },
           {
             "text": "The stock market plays by different rules, because the crowd's opinion is already in the price.",
-            "start": 1683.54,
-            "end": 1688.96
+            "start": 1697.895,
+            "end": 1703.315
           },
           {
             "text": "By the time everyone agrees that a company is wonderful, everyone who wanted it has paid up for it.",
-            "start": 1688.96,
-            "end": 1694.5
+            "start": 1703.315,
+            "end": 1708.855
           },
           {
             "text": "Agreement feels safe, but it comes with a hidden charge.",
-            "start": 1694.5,
-            "end": 1698.0
+            "start": 1708.855,
+            "end": 1712.355
           },
           {
             "text": "Call it the comfort tax.",
-            "start": 1698.0,
-            "end": 1699.98
+            "start": 1712.355,
+            "end": 1714.335
           }
         ]
       },
@@ -1587,23 +1592,23 @@
         "sentences": [
           {
             "text": "Here is the friction.",
-            "start": 1699.98,
-            "end": 1701.8
+            "start": 1714.335,
+            "end": 1716.155
           },
           {
             "text": "If you do what everyone else does, you will get roughly what everyone else gets.",
-            "start": 1701.8,
-            "end": 1706.3
+            "start": 1716.155,
+            "end": 1720.655
           },
           {
             "text": "At the extremes you may get much worse, because the crowd is most united just before it is wrong.",
-            "start": 1706.3,
-            "end": 1712.2
+            "start": 1720.655,
+            "end": 1726.555
           },
           {
             "text": "Doing better means standing somewhere else, and standing alone feels awful.",
-            "start": 1712.2,
-            "end": 1717.06
+            "start": 1726.555,
+            "end": 1731.415
           }
         ]
       },
@@ -1612,8 +1617,8 @@
         "sentences": [
           {
             "text": "When Nobody Believed Anything Good",
-            "start": 1717.06,
-            "end": 1719.88
+            "start": 1731.415,
+            "end": 1734.235
           }
         ]
       },
@@ -1622,38 +1627,38 @@
         "sentences": [
           {
             "text": "October 2008 shows what that looks like.",
-            "start": 1719.88,
-            "end": 1723.06
+            "start": 1734.235,
+            "end": 1737.415
           },
           {
             "text": "The world was in a financial crisis.",
-            "start": 1723.06,
-            "end": 1725.64
+            "start": 1737.415,
+            "end": 1739.995
           },
           {
             "text": "A month earlier, Lehman Brothers, one of the biggest investment banks in America, had collapsed.",
-            "start": 1725.64,
-            "end": 1731.26
+            "start": 1739.995,
+            "end": 1745.615
           },
           {
             "text": "For weeks, prices had been tumbling.",
-            "start": 1731.26,
-            "end": 1734.16
+            "start": 1745.615,
+            "end": 1748.515
           },
           {
             "text": "In the middle of October, just after the first big bounce, Howard Marks wrote to his clients about something strange he had seen.",
-            "start": 1734.16,
-            "end": 1741.62
+            "start": 1748.515,
+            "end": 1755.975
           },
           {
             "text": "A few years before, people had swallowed every cheerful story they were told.",
-            "start": 1741.62,
-            "end": 1746.36
+            "start": 1755.975,
+            "end": 1760.715
           },
           {
             "text": "Now they were swallowing every terrible one.",
-            "start": 1746.36,
-            "end": 1749.3
+            "start": 1760.715,
+            "end": 1763.655
           }
         ]
       },
@@ -1662,43 +1667,43 @@
         "sentences": [
           {
             "text": "Marks had always told investors to be skeptics.",
-            "start": 1749.3,
-            "end": 1752.04
+            "start": 1763.655,
+            "end": 1766.395
           },
           {
             "text": "Most people think that means being gloomy, and he realized that was only half right.",
-            "start": 1752.04,
-            "end": 1756.78
+            "start": 1766.395,
+            "end": 1771.135
           },
           {
             "text": "Skepticism means not simply accepting what everyone believes.",
-            "start": 1756.78,
-            "end": 1761.04
+            "start": 1771.135,
+            "end": 1775.395
           },
           {
             "text": "When the crowd is wildly hopeful, a skeptic asks what could go wrong.",
-            "start": 1761.04,
-            "end": 1765.54
+            "start": 1775.395,
+            "end": 1779.895
           },
           {
             "text": "When the crowd is certain of disaster, the very same skeptic asks what could go right.",
-            "start": 1765.54,
-            "end": 1770.96
+            "start": 1779.895,
+            "end": 1785.315
           },
           {
             "text": "In those weeks, people kept accepting every horror story without question.",
-            "start": 1770.96,
-            "end": 1775.22
+            "start": 1785.315,
+            "end": 1789.575
           },
           {
             "text": "They thought they were being careful.",
-            "start": 1775.22,
-            "end": 1777.2
+            "start": 1789.575,
+            "end": 1791.555
           },
           {
             "text": "They were following a crowd.",
-            "start": 1777.2,
-            "end": 1778.9
+            "start": 1791.555,
+            "end": 1793.255
           }
         ]
       },
@@ -1707,33 +1712,33 @@
         "sentences": [
           {
             "text": "His reasoning was simple.",
-            "start": 1778.9,
-            "end": 1780.6
+            "start": 1793.255,
+            "end": 1794.955
           },
           {
             "text": "The terrible story might turn out to be true, but prices already assumed it.",
-            "start": 1780.6,
-            "end": 1785.1
+            "start": 1794.955,
+            "end": 1799.455
           },
           {
             "text": "If it turned out to be even a little too dark, there was a lot of room for prices to recover.",
-            "start": 1785.1,
-            "end": 1790.32
+            "start": 1799.455,
+            "end": 1804.675
           },
           {
             "text": "He did not claim to know where the bottom was, and he was right not to.",
-            "start": 1790.32,
-            "end": 1794.42
+            "start": 1804.675,
+            "end": 1808.775
           },
           {
             "text": "American stocks did not reach their low until the following March.",
-            "start": 1794.42,
-            "end": 1798.04
+            "start": 1808.775,
+            "end": 1812.395
           },
           {
             "text": "He only said that the odds had shifted.",
-            "start": 1798.04,
-            "end": 1800.3
+            "start": 1812.395,
+            "end": 1814.655
           }
         ]
       },
@@ -1742,8 +1747,8 @@
         "sentences": [
           {
             "text": "Being Different Is Not Enough",
-            "start": 1800.3,
-            "end": 1802.96
+            "start": 1814.655,
+            "end": 1817.315
           }
         ]
       },
@@ -1752,18 +1757,18 @@
         "sentences": [
           {
             "text": "This is where many would-be contrarians get hurt.",
-            "start": 1802.96,
-            "end": 1806.56
+            "start": 1817.315,
+            "end": 1820.915
           },
           {
             "text": "Doing the opposite of the crowd is easy, and it isn't a strategy.",
-            "start": 1806.56,
-            "end": 1810.06
+            "start": 1820.915,
+            "end": 1824.415
           },
           {
             "text": "Sometimes the crowd runs out of a building because the building is on fire.",
-            "start": 1810.06,
-            "end": 1814.08
+            "start": 1824.415,
+            "end": 1828.435
           }
         ]
       },
@@ -1772,28 +1777,28 @@
         "sentences": [
           {
             "text": "Marks asks for two things.",
-            "start": 1814.08,
-            "end": 1816.26
+            "start": 1828.435,
+            "end": 1830.615
           },
           {
             "text": "First, know what the crowd believes.",
-            "start": 1816.26,
-            "end": 1819.09
+            "start": 1830.615,
+            "end": 1833.445
           },
           {
             "text": "Second, know why it is wrong, with reasons and numbers behind you.",
-            "start": 1819.09,
-            "end": 1824.15
+            "start": 1833.445,
+            "end": 1838.505
           },
           {
             "text": "If you can't explain the mistake, you don't have an insight.",
-            "start": 1824.15,
-            "end": 1827.61
+            "start": 1838.505,
+            "end": 1841.965
           },
           {
             "text": "You just have an attitude.",
-            "start": 1827.61,
-            "end": 1829.31
+            "start": 1841.965,
+            "end": 1843.665
           }
         ]
       },
@@ -1802,53 +1807,53 @@
         "sentences": [
           {
             "text": "Then comes the hardest part, which is timing.",
-            "start": 1829.31,
-            "end": 1832.13
+            "start": 1843.665,
+            "end": 1846.485
           },
           {
             "text": "A stock that costs too much can go on rising for years.",
-            "start": 1832.13,
-            "end": 1836.35
+            "start": 1846.485,
+            "end": 1850.705
           },
           {
             "text": "A cheap one can keep getting cheaper.",
-            "start": 1836.35,
-            "end": 1838.61
+            "start": 1850.705,
+            "end": 1852.965
           },
           {
             "text": "Being too early can look exactly like being wrong, and it can feel that way for a long time.",
-            "start": 1838.61,
-            "end": 1843.82
+            "start": 1852.965,
+            "end": 1858.175
           },
           {
             "text": "There is an old warning: never try to catch a falling knife.",
-            "start": 1843.82,
-            "end": 1847.4
+            "start": 1858.175,
+            "end": 1861.755
           },
           {
             "text": "The knife is a stock whose price is still dropping.",
-            "start": 1847.4,
-            "end": 1850.5
+            "start": 1861.755,
+            "end": 1864.855
           },
           {
             "text": "Marks answers that catching falling knives, with care and skill, is the contrarian's job.",
-            "start": 1850.5,
-            "end": 1856.6
+            "start": 1864.855,
+            "end": 1870.955
           },
           {
             "text": "The low price exists because people are frightened, so by the time the fear is gone, the low price is usually gone too.",
-            "start": 1856.6,
-            "end": 1863.54
+            "start": 1870.955,
+            "end": 1877.895
           },
           {
             "text": "But notice the words care and skill.",
-            "start": 1863.54,
-            "end": 1867.12
+            "start": 1877.895,
+            "end": 1881.475
           },
           {
             "text": "They mean doing the homework first, and never betting so much that being early can ruin you.",
-            "start": 1867.12,
-            "end": 1872.3
+            "start": 1881.475,
+            "end": 1886.655
           }
         ]
       },
@@ -1857,8 +1862,8 @@
         "sentences": [
           {
             "text": "The Modern Context: The Echo in Your Feed",
-            "start": 1872.3,
-            "end": 1875.77
+            "start": 1886.655,
+            "end": 1890.125
           }
         ]
       },
@@ -1867,28 +1872,28 @@
         "sentences": [
           {
             "text": "Disagreeing is harder now, because your phone quietly builds a crowd around you.",
-            "start": 1875.77,
-            "end": 1880.59
+            "start": 1890.125,
+            "end": 1894.945
           },
           {
             "text": "Tap on two hopeful videos about a stock and you will be shown ten more.",
-            "start": 1880.59,
-            "end": 1884.61
+            "start": 1894.945,
+            "end": 1898.965
           },
           {
             "text": "After a week it seems as if the whole world agrees.",
-            "start": 1884.61,
-            "end": 1887.79
+            "start": 1898.965,
+            "end": 1902.145
           },
           {
             "text": "The whole world doesn't.",
-            "start": 1887.79,
-            "end": 1889.61
+            "start": 1902.145,
+            "end": 1903.965
           },
           {
             "text": "You are sitting in a room full of people who were picked because they agree with you.",
-            "start": 1889.61,
-            "end": 1894.43
+            "start": 1903.965,
+            "end": 1908.785
           }
         ]
       },
@@ -1897,23 +1902,23 @@
         "sentences": [
           {
             "text": "It works in both directions.",
-            "start": 1894.43,
-            "end": 1896.49
+            "start": 1908.785,
+            "end": 1910.845
           },
           {
             "text": "After a bad month, the same feed fills with disaster.",
-            "start": 1896.49,
-            "end": 1899.99
+            "start": 1910.845,
+            "end": 1914.345
           },
           {
             "text": "A good contrarian doesn't automatically bet against either one.",
-            "start": 1899.99,
-            "end": 1903.85
+            "start": 1914.345,
+            "end": 1918.205
           },
           {
             "text": "They notice how one-sided the room has become, and they go looking for the people who were never let in.",
-            "start": 1903.85,
-            "end": 1909.43
+            "start": 1918.205,
+            "end": 1923.785
           }
         ]
       }
@@ -1924,8 +1929,8 @@
         "sentences": [
           {
             "text": "The Beauty Contest",
-            "start": 1965.76,
-            "end": 1967.46
+            "start": 1980.115,
+            "end": 1981.815
           }
         ]
       },
@@ -1934,23 +1939,23 @@
         "sentences": [
           {
             "text": "Ask a room full of people to name a great investment and they will name great companies.",
-            "start": 1967.46,
-            "end": 1972.91
+            "start": 1981.815,
+            "end": 1987.265
           },
           {
             "text": "The famous ones.",
-            "start": 1972.91,
-            "end": 1974.37
+            "start": 1987.265,
+            "end": 1988.725
           },
           {
             "text": "The ones with beautiful products and proud owners.",
-            "start": 1974.37,
-            "end": 1977.59
+            "start": 1988.725,
+            "end": 1991.945
           },
           {
             "text": "It is a natural answer, and it skips the most important question.",
-            "start": 1977.59,
-            "end": 1981.85
+            "start": 1991.945,
+            "end": 1996.205
           }
         ]
       },
@@ -1959,28 +1964,28 @@
         "sentences": [
           {
             "text": "Here is the friction.",
-            "start": 1981.85,
-            "end": 1983.67
+            "start": 1996.205,
+            "end": 1998.025
           },
           {
             "text": "A bargain is not the same as a great company.",
-            "start": 1983.67,
-            "end": 1986.37
+            "start": 1998.025,
+            "end": 2000.725
           },
           {
             "text": "A bargain is anything that costs less than it is worth.",
-            "start": 1986.37,
-            "end": 1989.99
+            "start": 2000.725,
+            "end": 2004.345
           },
           {
             "text": "Something that everybody admires rarely sells for less than it is worth, because admiration pushes the price up.",
-            "start": 1989.99,
-            "end": 1996.85
+            "start": 2004.345,
+            "end": 2011.205
           },
           {
             "text": "So if you only search among the things everyone loves, you are searching in the one room where bargains are least likely to be.",
-            "start": 1996.85,
-            "end": 2004.59
+            "start": 2011.205,
+            "end": 2018.945
           }
         ]
       },
@@ -1989,8 +1994,8 @@
         "sentences": [
           {
             "text": "One Question That Changed a Career",
-            "start": 2004.59,
-            "end": 2007.69
+            "start": 2018.945,
+            "end": 2022.045
           }
         ]
       },
@@ -1999,33 +2004,33 @@
         "sentences": [
           {
             "text": "In 1978, Howard Marks was asked to work with what we now call high-yield bonds.",
-            "start": 2007.69,
-            "end": 2013.47
+            "start": 2022.045,
+            "end": 2027.825
           },
           {
             "text": "Most people called them junk.",
-            "start": 2013.47,
-            "end": 2015.45
+            "start": 2027.825,
+            "end": 2029.805
           },
           {
             "text": "These were loans to weaker companies.",
-            "start": 2015.45,
-            "end": 2017.71
+            "start": 2029.805,
+            "end": 2032.065
           },
           {
             "text": "Many respectable investors wouldn't touch them, and many others couldn't, because their own rules didn't allow it.",
-            "start": 2017.71,
-            "end": 2023.97
+            "start": 2032.065,
+            "end": 2038.325
           },
           {
             "text": "Even the rating agencies, the firms that grade how safe a loan is, warned people off.",
-            "start": 2023.97,
-            "end": 2030.23
+            "start": 2038.325,
+            "end": 2044.585
           },
           {
             "text": "One of them said, in effect, that a whole class of these bonds did not make a desirable investment.",
-            "start": 2030.23,
-            "end": 2036.29
+            "start": 2044.585,
+            "end": 2050.645
           }
         ]
       },
@@ -2034,23 +2039,23 @@
         "sentences": [
           {
             "text": "Marks had a simple question: at what price?",
-            "start": 2036.29,
-            "end": 2039.77
+            "start": 2050.645,
+            "end": 2054.125
           },
           {
             "text": "How can anyone call something a bad investment without first asking what it costs?",
-            "start": 2039.77,
-            "end": 2044.95
+            "start": 2054.125,
+            "end": 2059.305
           },
           {
             "text": "If the interest is high enough to pay for the companies that fail, and still leave a good return, then a collection of shaky loans can be a sensible investment.",
-            "start": 2044.95,
-            "end": 2053.61
+            "start": 2059.305,
+            "end": 2067.965
           },
           {
             "text": "And if the price is too high, the safest company in the world can be a terrible investment.",
-            "start": 2053.61,
-            "end": 2058.85
+            "start": 2067.965,
+            "end": 2073.205
           }
         ]
       },
@@ -2059,18 +2064,18 @@
         "sentences": [
           {
             "text": "He built a career on that question.",
-            "start": 2058.85,
-            "end": 2061.06
+            "start": 2073.205,
+            "end": 2075.415
           },
           {
             "text": "Pay too much, and even the finest company will disappoint you.",
-            "start": 2061.06,
-            "end": 2065.08
+            "start": 2075.415,
+            "end": 2079.435
           },
           {
             "text": "Pay little enough, and a surprising number of plain ones can work out well.",
-            "start": 2065.08,
-            "end": 2069.37
+            "start": 2079.435,
+            "end": 2083.725
           }
         ]
       },
@@ -2079,8 +2084,8 @@
         "sentences": [
           {
             "text": "Where Bargains Hide",
-            "start": 2069.37,
-            "end": 2071.19
+            "start": 2083.725,
+            "end": 2085.545
           }
         ]
       },
@@ -2089,38 +2094,38 @@
         "sentences": [
           {
             "text": "So where do you look?",
-            "start": 2071.19,
-            "end": 2072.97
+            "start": 2085.545,
+            "end": 2087.325
           },
           {
             "text": "Bargains tend to live where people don't want to go, or aren't allowed to go.",
-            "start": 2072.97,
-            "end": 2077.35
+            "start": 2087.325,
+            "end": 2091.705
           },
           {
             "text": "Something about them makes investors uncomfortable.",
-            "start": 2077.35,
-            "end": 2080.5
+            "start": 2091.705,
+            "end": 2094.855
           },
           {
             "text": "The business may be little known or hard to understand.",
-            "start": 2080.5,
-            "end": 2083.8
+            "start": 2094.855,
+            "end": 2098.155
           },
           {
             "text": "It may be boring.",
-            "start": 2083.8,
-            "end": 2085.26
+            "start": 2098.155,
+            "end": 2099.615
           },
           {
             "text": "It may have an ugly recent record, a real problem, or a bad reputation.",
-            "start": 2085.26,
-            "end": 2089.8
+            "start": 2099.615,
+            "end": 2104.155
           },
           {
             "text": "It may be something a careful professional would be embarrassed to explain to a client.",
-            "start": 2089.8,
-            "end": 2094.18
+            "start": 2104.155,
+            "end": 2108.535
           }
         ]
       },
@@ -2129,18 +2134,18 @@
         "sentences": [
           {
             "text": "Notice what most of these have in common.",
-            "start": 2094.18,
-            "end": 2096.44
+            "start": 2108.535,
+            "end": 2110.795
           },
           {
             "text": "They describe how people feel, not what the business is worth.",
-            "start": 2096.44,
-            "end": 2099.94
+            "start": 2110.795,
+            "end": 2114.295
           },
           {
             "text": "A bargain appears when the feeling is worse than the facts.",
-            "start": 2099.94,
-            "end": 2103.28
+            "start": 2114.295,
+            "end": 2117.635
           }
         ]
       },
@@ -2149,43 +2154,43 @@
         "sentences": [
           {
             "text": "But be careful, because most things that look ugly really are ugly.",
-            "start": 2103.28,
-            "end": 2107.54
+            "start": 2117.635,
+            "end": 2121.895
           },
           {
             "text": "A falling price is a clue, not a verdict.",
-            "start": 2107.54,
-            "end": 2110.96
+            "start": 2121.895,
+            "end": 2125.315
           },
           {
             "text": "That is why Marks treats the search as patient work.",
-            "start": 2110.96,
-            "end": 2114.18
+            "start": 2125.315,
+            "end": 2128.535
           },
           {
             "text": "You need a list of candidates.",
-            "start": 2114.18,
-            "end": 2116.24
+            "start": 2128.535,
+            "end": 2130.595
           },
           {
             "text": "You need an honest estimate of what each one is worth.",
-            "start": 2116.24,
-            "end": 2119.68
+            "start": 2130.595,
+            "end": 2134.035
           },
           {
             "text": "You need to compare that value with the price.",
-            "start": 2119.68,
-            "end": 2122.42
+            "start": 2134.035,
+            "end": 2136.775
           },
           {
             "text": "And you need to understand what could go wrong.",
-            "start": 2122.42,
-            "end": 2125.32
+            "start": 2136.775,
+            "end": 2139.675
           },
           {
             "text": "Then you pick the few best deals and leave the rest alone.",
-            "start": 2125.32,
-            "end": 2129.22
+            "start": 2139.675,
+            "end": 2143.575
           }
         ]
       },
@@ -2194,8 +2199,8 @@
         "sentences": [
           {
             "text": "The Modern Context: The Other Side of the Spotlight",
-            "start": 2129.22,
-            "end": 2132.91
+            "start": 2143.575,
+            "end": 2147.265
           }
         ]
       },
@@ -2204,18 +2209,18 @@
         "sentences": [
           {
             "text": "Attention is the most crowded thing in today's market.",
-            "start": 2132.91,
-            "end": 2136.29
+            "start": 2147.265,
+            "end": 2150.645
           },
           {
             "text": "A handful of exciting themes soak up the headlines, the videos and the arguments.",
-            "start": 2136.29,
-            "end": 2141.63
+            "start": 2150.645,
+            "end": 2155.985
           },
           {
             "text": "Everything else sits in the dark: the company that makes industrial pumps, the regional trucking firm, the old brand that had one bad year.",
-            "start": 2141.63,
-            "end": 2149.89
+            "start": 2155.985,
+            "end": 2164.245
           }
         ]
       },
@@ -2224,18 +2229,18 @@
         "sentences": [
           {
             "text": "Being ignored does not make a company cheap, and it certainly does not make it good.",
-            "start": 2149.89,
-            "end": 2154.87
+            "start": 2164.245,
+            "end": 2169.225
           },
           {
             "text": "It only means fewer people have checked.",
-            "start": 2154.87,
-            "end": 2157.09
+            "start": 2169.225,
+            "end": 2171.445
           },
           {
             "text": "That is an opening for anyone willing to read a dull annual report on a Tuesday night.",
-            "start": 2157.09,
-            "end": 2162.83
+            "start": 2171.445,
+            "end": 2177.185
           }
         ]
       },
@@ -2244,18 +2249,18 @@
         "sentences": [
           {
             "text": "There is a trap here too.",
-            "start": 2162.83,
-            "end": 2164.59
+            "start": 2177.185,
+            "end": 2178.945
           },
           {
             "text": "Some businesses are unloved because their world is disappearing.",
-            "start": 2164.59,
-            "end": 2168.21
+            "start": 2178.945,
+            "end": 2182.565
           },
           {
             "text": "The question that separates a bargain from a trap is whether the problem is temporary or permanent.",
-            "start": 2168.21,
-            "end": 2174.21
+            "start": 2182.565,
+            "end": 2188.565
           }
         ]
       }
@@ -2266,8 +2271,8 @@
         "sentences": [
           {
             "text": "The Myth of the Hustle",
-            "start": 2232.11,
-            "end": 2233.35
+            "start": 2246.465,
+            "end": 2247.705
           }
         ]
       },
@@ -2276,28 +2281,28 @@
         "sentences": [
           {
             "text": "There is a toxic lie baked into our culture that dictates how we measure success: we worship the \"hustle.\"",
-            "start": 2234.05,
-            "end": 2240.011
+            "start": 2248.405,
+            "end": 2254.366
           },
           {
             "text": "From the moment you enter the workforce, you are trained that activity equals progress.",
-            "start": 2240.851,
-            "end": 2245.291
+            "start": 2255.206,
+            "end": 2259.646
           },
           {
             "text": "If you want to get promoted, you work longer hours.",
-            "start": 2245.811,
-            "end": 2248.611
+            "start": 2260.166,
+            "end": 2262.966
           },
           {
             "text": "If you want to grow a business, you launch more products.",
-            "start": 2249.111,
-            "end": 2251.752
+            "start": 2263.466,
+            "end": 2266.107
           },
           {
             "text": "We are conditioned to believe that motion is the only antidote to failure.",
-            "start": 2252.372,
-            "end": 2256.352
+            "start": 2266.727,
+            "end": 2270.707
           }
         ]
       },
@@ -2306,38 +2311,38 @@
         "sentences": [
           {
             "text": "When you bring this \"hustle\" mentality into the financial markets, it becomes a weapon of mass wealth destruction.",
-            "start": 2256.792,
-            "end": 2262.852
+            "start": 2271.147,
+            "end": 2277.207
           },
           {
             "text": "The friction here is that your brain equates \"doing nothing\" with laziness and negligence.",
-            "start": 2263.552,
-            "end": 2269.493
+            "start": 2277.907,
+            "end": 2283.848
           },
           {
             "text": "When the market opens, you feel an overwhelming compulsion to scour the news, run screeners, and execute trades.",
-            "start": 2270.153,
-            "end": 2277.093
+            "start": 2284.508,
+            "end": 2291.448
           },
           {
             "text": "You feel like you must have an opinion on every macroeconomic event, every earnings report, and every geopolitical crisis.",
-            "start": 2277.793,
-            "end": 2285.154
+            "start": 2292.148,
+            "end": 2299.509
           },
           {
             "text": "Most people fail at investing because they treat it like a 9-to-5 job where they are paid piecework.",
-            "start": 2286.214,
-            "end": 2291.554
+            "start": 2300.569,
+            "end": 2305.909
           },
           {
             "text": "They believe that if they are not actively managing, tweaking, and reacting, they are falling behind.",
-            "start": 2292.114,
-            "end": 2297.954
+            "start": 2306.469,
+            "end": 2312.309
           },
           {
             "text": "The hardest insider secret to accept is that the stock market is the only domain on earth where extreme, bordering-on-lazy inactivity is the ultimate competitive advantage.",
-            "start": 2298.594,
-            "end": 2308.415
+            "start": 2312.949,
+            "end": 2322.77
           }
         ]
       },
@@ -2346,8 +2351,8 @@
         "sentences": [
           {
             "text": "The Umpire Without a Whistle",
-            "start": 2309.015,
-            "end": 2310.395
+            "start": 2323.37,
+            "end": 2324.75
           }
         ]
       },
@@ -2356,8 +2361,8 @@
         "sentences": [
           {
             "text": "The author addresses this psychological trap by borrowing a masterclass concept from Warren Buffett, who in turn borrowed it from the greatest baseball hitter of all time, Ted Williams.",
-            "start": 2310.955,
-            "end": 2321.236
+            "start": 2325.31,
+            "end": 2335.591
           }
         ]
       },
@@ -2366,28 +2371,28 @@
         "sentences": [
           {
             "text": "In his book The Science of Hitting, Ted Williams carved the strike zone into 77 distinct cells.",
-            "start": 2322.036,
-            "end": 2328.236
+            "start": 2336.391,
+            "end": 2342.591
           },
           {
             "text": "He calculated that if he only swung at pitches in his absolute \"sweet spot\" (the center cells), he would bat .400.",
-            "start": 2328.956,
-            "end": 2334.757
+            "start": 2343.311,
+            "end": 2349.112
           },
           {
             "text": "If he reached for pitches on the lower outside corner, his average would plummet to .230.",
-            "start": 2335.997,
-            "end": 2339.877
+            "start": 2350.352,
+            "end": 2354.232
           },
           {
             "text": "His secret was not a faster swing; it was the ruthless discipline of inaction.",
-            "start": 2341.437,
-            "end": 2345.637
+            "start": 2355.792,
+            "end": 2359.992
           },
           {
             "text": "He aggressively waited for the \"fat pitch.\"",
-            "start": 2346.277,
-            "end": 2348.258
+            "start": 2360.632,
+            "end": 2362.613
           }
         ]
       },
@@ -2396,8 +2401,8 @@
         "sentences": [
           {
             "text": "The author translates this to the financial world with one massive, beautiful advantage: In the stock market, there are no \"called strikes.\"",
-            "start": 2348.918,
-            "end": 2356.838
+            "start": 2363.273,
+            "end": 2371.193
           }
         ]
       },
@@ -2406,68 +2411,68 @@
         "sentences": [
           {
             "text": "Imagine standing at home plate.",
-            "start": 2357.478,
-            "end": 2359.438
+            "start": 2371.833,
+            "end": 2373.793
           },
           {
             "text": "The pitcher is Wall Street.",
-            "start": 2360.138,
-            "end": 2361.698
+            "start": 2374.493,
+            "end": 2376.053
           },
           {
             "text": "He throws a pitch called \"Brazilian Tech Startups.\"",
-            "start": 2362.378,
-            "end": 2365.079
+            "start": 2376.733,
+            "end": 2379.434
           },
           {
             "text": "It zips by.",
-            "start": 2365.579,
-            "end": 2366.239
+            "start": 2379.934,
+            "end": 2380.594
           },
           {
             "text": "You don't understand it.",
-            "start": 2366.859,
-            "end": 2367.819
+            "start": 2381.214,
+            "end": 2382.174
           },
           {
             "text": "In baseball, the umpire yells \"Strike one!\"",
-            "start": 2368.519,
-            "end": 2372.119
+            "start": 2382.874,
+            "end": 2386.474
           },
           {
             "text": "But in the stock market, the umpire is silent.",
-            "start": 2373.139,
-            "end": 2376.519
+            "start": 2387.494,
+            "end": 2390.874
           },
           {
             "text": "The pitcher throws \"European Bank Mergers.\"",
-            "start": 2377.199,
-            "end": 2379.28
+            "start": 2391.554,
+            "end": 2393.635
           },
           {
             "text": "You let it pass.",
-            "start": 2379.74,
-            "end": 2380.5
+            "start": 2394.095,
+            "end": 2394.855
           },
           {
             "text": "No penalty.",
-            "start": 2381.0,
-            "end": 2381.46
+            "start": 2395.355,
+            "end": 2395.815
           },
           {
             "text": "You can stand at the plate for five years, bat resting comfortably on your shoulder, watching tens of thousands of pitches sail by.",
-            "start": 2382.24,
-            "end": 2389.52
+            "start": 2396.595,
+            "end": 2403.875
           },
           {
             "text": "You only lose the game when your ego forces you to swing at a pitch you don't understand just because the crowd is cheering.",
-            "start": 2390.28,
-            "end": 2396.281
+            "start": 2404.635,
+            "end": 2410.636
           },
           {
             "text": "The true master acknowledges exactly what they don't know, builds a tiny circle of competence, and practices \"patient opportunism\"\u2014waiting years, if necessary, for the single, undeniable fat pitch where the odds are overwhelmingly in their favor.",
-            "start": 2397.001,
-            "end": 2411.202
+            "start": 2411.356,
+            "end": 2425.557
           }
         ]
       },
@@ -2476,8 +2481,8 @@
         "sentences": [
           {
             "text": "The Modern Context: The 24/7 Pitching Machine",
-            "start": 2411.942,
-            "end": 2415.102
+            "start": 2426.297,
+            "end": 2429.457
           }
         ]
       },
@@ -2486,8 +2491,8 @@
         "sentences": [
           {
             "text": "Today, the discipline of inaction is exponentially harder because you are no longer standing in a quiet baseball stadium; you are trapped inside a neon-lit, 24/7 pitching machine that never unplugs.",
-            "start": 2415.742,
-            "end": 2427.703
+            "start": 2430.097,
+            "end": 2442.058
           }
         ]
       },
@@ -2496,28 +2501,28 @@
         "sentences": [
           {
             "text": "The pitches are coming at 100 miles per hour, directly to your lock screen.",
-            "start": 2428.383,
-            "end": 2431.783
+            "start": 2442.738,
+            "end": 2446.138
           },
           {
             "text": "A new Crypto protocol launches, and your feed explodes with stories of teenagers becoming millionaires overnight.",
-            "start": 2432.283,
-            "end": 2438.543
+            "start": 2446.638,
+            "end": 2452.898
           },
           {
             "text": "The machine throws a \"Generative AI\" pitch.",
-            "start": 2439.283,
-            "end": 2441.643
+            "start": 2453.638,
+            "end": 2455.998
           },
           {
             "text": "Then a \"Space Exploration\" pitch.",
-            "start": 2442.163,
-            "end": 2444.064
+            "start": 2456.518,
+            "end": 2458.419
           },
           {
             "text": "Then a \"Work-from-Home\" disruptor pitch.",
-            "start": 2444.924,
-            "end": 2447.624
+            "start": 2459.279,
+            "end": 2461.979
           }
         ]
       },
@@ -2526,28 +2531,28 @@
         "sentences": [
           {
             "text": "The gamification of modern finance is designed to make you feel stupid for keeping your bat on your shoulder.",
-            "start": 2448.304,
-            "end": 2453.224
+            "start": 2462.659,
+            "end": 2467.579
           },
           {
             "text": "When a meme stock surges 400% in a week, the algorithmic echo chamber mocks your discipline.",
-            "start": 2453.784,
-            "end": 2459.385
+            "start": 2468.139,
+            "end": 2473.74
           },
           {
             "text": "The modern trap is the belief that because you have access to every global market, you must participate in every global market.",
-            "start": 2459.905,
-            "end": 2467.105
+            "start": 2474.26,
+            "end": 2481.46
           },
           {
             "text": "But think about the recent wreckage of the \"Metaverse\" trend or the SPAC boom.",
-            "start": 2467.765,
-            "end": 2471.685
+            "start": 2482.12,
+            "end": 2486.04
           },
           {
             "text": "The investors who felt the compulsion to swing at those pitches\u2014because they couldn't bear the FOMO\u2014crushed their portfolios.",
-            "start": 2472.445,
-            "end": 2479.086
+            "start": 2486.8,
+            "end": 2493.441
           }
         ]
       },
@@ -2556,23 +2561,23 @@
         "sentences": [
           {
             "text": "The modern superpower is looking at a wildly lucrative trend, admitting, \"I have absolutely no idea how this technology makes money,\" and going back to your things.",
-            "start": 2479.646,
-            "end": 2488.526
+            "start": 2494.001,
+            "end": 2502.881
           },
           {
             "text": "You do not have to conquer every sector.",
-            "start": 2489.266,
-            "end": 2491.267
+            "start": 2503.621,
+            "end": 2505.622
           },
           {
             "text": "You do not have to have an opinion on the Trade War's impact on microchips.",
-            "start": 2491.987,
-            "end": 2495.387
+            "start": 2506.342,
+            "end": 2509.742
           },
           {
             "text": "Your edge is letting 99% of the modern noise fly right past you, saving your capital for the rare, boring, undeniable pitch that lands perfectly in your tiny zone of understanding.",
-            "start": 2496.247,
-            "end": 2506.928
+            "start": 2510.602,
+            "end": 2521.283
           }
         ]
       }
@@ -2583,8 +2588,8 @@
         "sentences": [
           {
             "text": "The Genius Delusion",
-            "start": 2550.01,
-            "end": 2551.45
+            "start": 2565.793,
+            "end": 2567.233
           }
         ]
       },
@@ -2593,18 +2598,18 @@
         "sentences": [
           {
             "text": "There is a psychological trap in the financial world that quietly bankrupts the smartest people in the room: the asymmetry of ego.",
-            "start": 2551.97,
-            "end": 2559.271
+            "start": 2567.753,
+            "end": 2575.054
           },
           {
             "text": "When we lose money, we immediately blame external forces\u2014a sudden market crash, a corrupt CEO, or just bad luck.",
-            "start": 2560.031,
-            "end": 2567.611
+            "start": 2575.814,
+            "end": 2583.394
           },
           {
             "text": "But when we make money, we look in the mirror and see a financial genius.",
-            "start": 2568.132,
-            "end": 2571.692
+            "start": 2583.915,
+            "end": 2587.475
           }
         ]
       },
@@ -2613,33 +2618,33 @@
         "sentences": [
           {
             "text": "The friction here is that our brains are desperate to find cause and effect where there is only randomness.",
-            "start": 2572.552,
-            "end": 2577.432
+            "start": 2588.335,
+            "end": 2593.215
           },
           {
             "text": "We fail at investing because we confuse a good outcome with a good process.",
-            "start": 2578.172,
-            "end": 2582.433
+            "start": 2593.955,
+            "end": 2598.216
           },
           {
             "text": "You can make a brilliant, mathematically sound decision and still lose your shirt because of a freak geopolitical event.",
-            "start": 2583.153,
-            "end": 2589.373
+            "start": 2598.936,
+            "end": 2605.156
           },
           {
             "text": "Conversely, you can make a brain-dead, reckless gamble and become a millionaire because you happened to be in the right place at the right time.",
-            "start": 2590.093,
-            "end": 2597.894
+            "start": 2605.876,
+            "end": 2613.677
           },
           {
             "text": "The secret that Wall Street tries to bury is that a terrifying percentage of success is dictated by pure, unadulterated luck.",
-            "start": 2598.494,
-            "end": 2606.594
+            "start": 2614.277,
+            "end": 2622.377
           },
           {
             "text": "If you cannot separate your skill from your luck, arrogance will eventually convince you to bet the house on a coin toss you are mathematically guaranteed to lose.",
-            "start": 2607.294,
-            "end": 2615.675
+            "start": 2623.077,
+            "end": 2631.458
           }
         ]
       },
@@ -2648,8 +2653,8 @@
         "sentences": [
           {
             "text": "The National Coin-Flipping Tournament",
-            "start": 2616.275,
-            "end": 2618.995
+            "start": 2632.058,
+            "end": 2634.778
           }
         ]
       },
@@ -2658,8 +2663,8 @@
         "sentences": [
           {
             "text": "To illustrate the absurdity of confusing luck with skill, imagine a national coin-flipping tournament.",
-            "start": 2619.795,
-            "end": 2625.516
+            "start": 2635.578,
+            "end": 2641.299
           }
         ]
       },
@@ -2668,23 +2673,23 @@
         "sentences": [
           {
             "text": "Every single day, 330 million Americans wake up and flip a quarter.",
-            "start": 2625.956,
-            "end": 2631.216
+            "start": 2641.739,
+            "end": 2646.999
           },
           {
             "text": "If you guess heads or tails correctly, you advance to the next round.",
-            "start": 2632.196,
-            "end": 2635.576
+            "start": 2647.979,
+            "end": 2651.359
           },
           {
             "text": "If you guess wrong, you are eliminated.",
-            "start": 2636.157,
-            "end": 2638.597
+            "start": 2651.94,
+            "end": 2654.38
           },
           {
             "text": "By the law of probability, after about 20 days, there will be roughly 315 people who have guessed correctly 20 times in a row.",
-            "start": 2639.217,
-            "end": 2648.117
+            "start": 2655.0,
+            "end": 2663.9
           }
         ]
       },
@@ -2693,38 +2698,38 @@
         "sentences": [
           {
             "text": "Here is where the delusion kicks in.",
-            "start": 2648.917,
-            "end": 2650.758
+            "start": 2664.7,
+            "end": 2666.541
           },
           {
             "text": "Those 315 people will genuinely believe they have a \"gift.\"",
-            "start": 2651.498,
-            "end": 2655.238
+            "start": 2667.281,
+            "end": 2671.021
           },
           {
             "text": "They will start writing books titled The Art of the Toss.",
-            "start": 2655.898,
-            "end": 2658.938
+            "start": 2671.681,
+            "end": 2674.721
           },
           {
             "text": "They will sell premium newsletter subscriptions detailing their proprietary \"wrist-flick algorithms\" and atmospheric pressure analyses.",
-            "start": 2659.738,
-            "end": 2666.899
+            "start": 2675.521,
+            "end": 2682.682
           },
           {
             "text": "They will wear tailored suits and go on financial news networks to explain their genius.",
-            "start": 2667.639,
-            "end": 2672.379
+            "start": 2683.422,
+            "end": 2688.162
           },
           {
             "text": "But the brutal math dictates that someone had to win.",
-            "start": 2673.219,
-            "end": 2676.139
+            "start": 2689.002,
+            "end": 2691.922
           },
           {
             "text": "It wasn't skill; it was a statistical inevitability.",
-            "start": 2676.94,
-            "end": 2680.42
+            "start": 2692.723,
+            "end": 2696.203
           }
         ]
       },
@@ -2733,23 +2738,23 @@
         "sentences": [
           {
             "text": "The lesson is to acknowledge \"alternative histories.\"",
-            "start": 2681.06,
-            "end": 2683.3
+            "start": 2696.843,
+            "end": 2699.083
           },
           {
             "text": "For every wildly successful investor you see, there are a thousand invisible alternative realities where that exact same strategy wiped them out due to a single bad break.",
-            "start": 2683.94,
-            "end": 2693.561
+            "start": 2699.723,
+            "end": 2709.344
           },
           {
             "text": "To survive the coin toss, you don't need a better wrist flick.",
-            "start": 2694.121,
-            "end": 2696.981
+            "start": 2709.904,
+            "end": 2712.764
           },
           {
             "text": "You need a \"margin of safety\"\u2014a structural defense in your portfolio that ensures when you inevitably guess wrong, you don't get permanently eliminated from the game.",
-            "start": 2697.561,
-            "end": 2705.502
+            "start": 2713.344,
+            "end": 2721.285
           }
         ]
       },
@@ -2758,8 +2763,8 @@
         "sentences": [
           {
             "text": "The Modern Context: The Algorithm's Blind Spot",
-            "start": 2706.022,
-            "end": 2709.002
+            "start": 2721.805,
+            "end": 2724.785
           }
         ]
       },
@@ -2768,8 +2773,8 @@
         "sentences": [
           {
             "text": "Today, the delusion of skill has been amplified by the sheer processing power we have at our fingertips.",
-            "start": 2709.562,
-            "end": 2715.242
+            "start": 2725.345,
+            "end": 2731.025
           }
         ]
       },
@@ -2778,28 +2783,28 @@
         "sentences": [
           {
             "text": "You can feed ten years of pristine market data into a deep learning architecture, carefully tuning an LSTM or training an XGBoost model to find the perfect predictive pattern.",
-            "start": 2715.822,
-            "end": 2727.043
+            "start": 2731.605,
+            "end": 2742.826
           },
           {
             "text": "The backtesting looks flawless.",
-            "start": 2727.563,
-            "end": 2729.203
+            "start": 2743.346,
+            "end": 2744.986
           },
           {
             "text": "The precision and recall metrics suggest you have solved the market.",
-            "start": 2729.723,
-            "end": 2733.024
+            "start": 2745.506,
+            "end": 2748.807
           },
           {
             "text": "But here is the fatal flaw: models only train on the history that happened.",
-            "start": 2733.564,
-            "end": 2738.184
+            "start": 2749.347,
+            "end": 2753.967
           },
           {
             "text": "They cannot train on the history that almost happened.",
-            "start": 2738.744,
-            "end": 2741.504
+            "start": 2754.527,
+            "end": 2757.287
           }
         ]
       },
@@ -2808,28 +2813,28 @@
         "sentences": [
           {
             "text": "Your model cannot predict a sudden supply chain embargo on microchips, an overnight Trade War tariff, or a global pandemic that freezes the economy.",
-            "start": 2741.944,
-            "end": 2749.505
+            "start": 2757.727,
+            "end": 2765.288
           },
           {
             "text": "When a highly leveraged bet on a Clean Energy ETF skyrockets, the investor praises their flawless algorithmic strategy.",
-            "start": 2750.525,
-            "end": 2757.645
+            "start": 2766.308,
+            "end": 2773.428
           },
           {
             "text": "They completely ignore the alternative history where a single political vote swung the other way and bankrupted the sector.",
-            "start": 2758.426,
-            "end": 2764.366
+            "start": 2774.209,
+            "end": 2780.149
           },
           {
             "text": "In modern finance, we build incredibly complex tools to predict the future, forgetting that the future is heavily dictated by random, unquantifiable variables.",
-            "start": 2765.006,
-            "end": 2774.767
+            "start": 2780.789,
+            "end": 2790.55
           },
           {
             "text": "If your strategy relies on absolute precision rather than a massive margin of safety, you are just a coin flipper with a supercomputer.",
-            "start": 2775.507,
-            "end": 2784.747
+            "start": 2791.29,
+            "end": 2798.664
           }
         ]
       }
@@ -2840,8 +2845,8 @@
         "sentences": [
           {
             "text": "The Highlight Reel",
-            "start": 2822.09,
-            "end": 2823.39
+            "start": 2840.344,
+            "end": 2841.644
           }
         ]
       },
@@ -2850,18 +2855,18 @@
         "sentences": [
           {
             "text": "Everybody remembers the great shot.",
-            "start": 2823.39,
-            "end": 2825.65
+            "start": 2841.644,
+            "end": 2843.904
           },
           {
             "text": "We replay the winning goal, the last-second basket, the investor who spotted a giant when it was tiny.",
-            "start": 2825.65,
-            "end": 2831.63
+            "start": 2843.904,
+            "end": 2849.884
           },
           {
             "text": "Nobody makes a highlight reel of mistakes that didn't happen.",
-            "start": 2831.63,
-            "end": 2834.92
+            "start": 2849.884,
+            "end": 2853.174
           }
         ]
       },
@@ -2870,33 +2875,33 @@
         "sentences": [
           {
             "text": "Here is the friction.",
-            "start": 2834.92,
-            "end": 2836.74
+            "start": 2853.174,
+            "end": 2854.994
           },
           {
             "text": "Your attention goes to the winners, but your results depend just as much on the losers.",
-            "start": 2836.74,
-            "end": 2841.28
+            "start": 2854.994,
+            "end": 2859.534
           },
           {
             "text": "Lose 20% and you need a gain of 25% to get back to where you started.",
-            "start": 2841.28,
-            "end": 2847.29
+            "start": 2859.534,
+            "end": 2865.544
           },
           {
             "text": "Lose 50% and you need 100%, because $50 has to double to become $100 again.",
-            "start": 2847.29,
-            "end": 2855.47
+            "start": 2865.544,
+            "end": 2873.724
           },
           {
             "text": "The deeper the hole, the steeper the climb.",
-            "start": 2855.47,
-            "end": 2858.13
+            "start": 2873.724,
+            "end": 2876.384
           },
           {
             "text": "Avoiding a disaster isn't exciting, but it is worth more than it looks.",
-            "start": 2858.13,
-            "end": 2862.63
+            "start": 2876.384,
+            "end": 2880.884
           }
         ]
       },
@@ -2905,8 +2910,8 @@
         "sentences": [
           {
             "text": "Two Games With the Same Name",
-            "start": 2862.63,
-            "end": 2864.89
+            "start": 2880.884,
+            "end": 2883.144
           }
         ]
       },
@@ -2915,43 +2920,43 @@
         "sentences": [
           {
             "text": "Howard Marks borrows a lesson from tennis.",
-            "start": 2864.89,
-            "end": 2868.37
+            "start": 2883.144,
+            "end": 2886.624
           },
           {
             "text": "A scientist named Simon Ramo studied how the game is played and decided that it is really two different games.",
-            "start": 2868.37,
-            "end": 2874.91
+            "start": 2886.624,
+            "end": 2893.164
           },
           {
             "text": "Professionals win points.",
-            "start": 2874.91,
-            "end": 2877.45
+            "start": 2893.164,
+            "end": 2895.704
           },
           {
             "text": "They hit shots their opponents can't reach.",
-            "start": 2877.45,
-            "end": 2879.79
+            "start": 2895.704,
+            "end": 2898.044
           },
           {
             "text": "Ordinary players mostly lose points.",
-            "start": 2879.79,
-            "end": 2882.09
+            "start": 2898.044,
+            "end": 2900.344
           },
           {
             "text": "They hit the ball into the net, or out of the court, when nobody made them miss.",
-            "start": 2882.09,
-            "end": 2886.63
+            "start": 2900.344,
+            "end": 2904.884
           },
           {
             "text": "Those are called unforced errors.",
-            "start": 2886.63,
-            "end": 2889.53
+            "start": 2904.884,
+            "end": 2907.784
           },
           {
             "text": "The other person wins by simply keeping the ball in play.",
-            "start": 2889.53,
-            "end": 2893.0
+            "start": 2907.784,
+            "end": 2911.254
           }
         ]
       },
@@ -2960,18 +2965,18 @@
         "sentences": [
           {
             "text": "In 1975 a consultant to investment firms named Charles Ellis took that idea to the stock market.",
-            "start": 2893.0,
-            "end": 2899.86
+            "start": 2911.254,
+            "end": 2918.114
           },
           {
             "text": "He called investing a loser's game.",
-            "start": 2899.86,
-            "end": 2902.08
+            "start": 2918.114,
+            "end": 2920.334
           },
           {
             "text": "So many skilled people are competing that brilliant shots rarely work, and the result is often decided by who makes fewer mistakes.",
-            "start": 2902.08,
-            "end": 2910.42
+            "start": 2920.334,
+            "end": 2928.674
           }
         ]
       },
@@ -2980,38 +2985,38 @@
         "sentences": [
           {
             "text": "Marks agrees with a lot of this, and it shaped how he invests.",
-            "start": 2910.42,
-            "end": 2914.32
+            "start": 2928.674,
+            "end": 2932.574
           },
           {
             "text": "The motto of his firm, Oaktree, says that if you avoid the losers, the winners will take care of themselves.",
-            "start": 2914.32,
-            "end": 2920.1
+            "start": 2932.574,
+            "end": 2938.354
           },
           {
             "text": "But he adds a picture of his own.",
-            "start": 2920.1,
-            "end": 2922.28
+            "start": 2938.354,
+            "end": 2940.534
           },
           {
             "text": "Investing, he says, is not like American football, where one squad comes on to attack and another comes on to defend.",
-            "start": 2922.28,
-            "end": 2929.82
+            "start": 2940.534,
+            "end": 2948.074
           },
           {
             "text": "It is more like soccer, where nearly the same players handle both jobs from start to finish.",
-            "start": 2929.82,
-            "end": 2935.68
+            "start": 2948.074,
+            "end": 2953.934
           },
           {
             "text": "They have to attack and defend without ever knowing exactly when they will need each one.",
-            "start": 2935.68,
-            "end": 2940.98
+            "start": 2953.934,
+            "end": 2959.234
           },
           {
             "text": "So every investor has to choose a balance of offense and defense before the game starts, because nobody will call a time-out to let you switch.",
-            "start": 2940.98,
-            "end": 2950.59
+            "start": 2959.234,
+            "end": 2968.844
           }
         ]
       },
@@ -3020,8 +3025,8 @@
         "sentences": [
           {
             "text": "What Defense Looks Like",
-            "start": 2950.59,
-            "end": 2952.53
+            "start": 2968.844,
+            "end": 2970.784
           }
         ]
       },
@@ -3030,13 +3035,13 @@
         "sentences": [
           {
             "text": "Defense does not mean hiding your money under a mattress.",
-            "start": 2952.53,
-            "end": 2955.71
+            "start": 2970.784,
+            "end": 2973.964
           },
           {
             "text": "It has two parts.",
-            "start": 2955.71,
-            "end": 2957.17
+            "start": 2973.964,
+            "end": 2975.424
           }
         ]
       },
@@ -3045,18 +3050,18 @@
         "sentences": [
           {
             "text": "The first is keeping losers out.",
-            "start": 2957.17,
-            "end": 2959.59
+            "start": 2975.424,
+            "end": 2977.844
           },
           {
             "text": "That means doing the homework, setting a high standard and insisting on a fair price.",
-            "start": 2959.59,
-            "end": 2964.77
+            "start": 2977.844,
+            "end": 2983.024
           },
           {
             "text": "It means turning down investments that only work if everything goes right.",
-            "start": 2964.77,
-            "end": 2968.87
+            "start": 2983.024,
+            "end": 2987.124
           }
         ]
       },
@@ -3065,13 +3070,13 @@
         "sentences": [
           {
             "text": "The second is being ready for a terrible year.",
-            "start": 2968.87,
-            "end": 2972.05
+            "start": 2987.124,
+            "end": 2990.304
           },
           {
             "text": "That means spreading your money across different kinds of businesses, and staying away from borrowed money that could force you out at the worst moment.",
-            "start": 2972.05,
-            "end": 2980.02
+            "start": 2990.304,
+            "end": 2998.274
           }
         ]
       },
@@ -3080,33 +3085,33 @@
         "sentences": [
           {
             "text": "Both parts come down to one idea: margin for error.",
-            "start": 2980.02,
-            "end": 2983.16
+            "start": 2998.274,
+            "end": 3001.414
           },
           {
             "text": "It is the same cushion that Core 11 called a margin of safety.",
-            "start": 2983.16,
-            "end": 2987.02
+            "start": 3001.414,
+            "end": 3005.274
           },
           {
             "text": "Warren Buffett has a well-known picture for it.",
-            "start": 2987.02,
-            "end": 2989.92
+            "start": 3005.274,
+            "end": 3008.174
           },
           {
             "text": "If the trucks crossing your bridge weigh 10 tons, build the bridge to hold 30.",
-            "start": 2989.92,
-            "end": 2994.98
+            "start": 3008.174,
+            "end": 3013.234
           },
           {
             "text": "The extra strength looks like a waste on every normal day.",
-            "start": 2994.98,
-            "end": 2998.32
+            "start": 3013.234,
+            "end": 3016.574
           },
           {
             "text": "You only find out what it was for on the day something unexpected drives across.",
-            "start": 2998.32,
-            "end": 3002.86
+            "start": 3016.574,
+            "end": 3021.114
           }
         ]
       },
@@ -3115,33 +3120,33 @@
         "sentences": [
           {
             "text": "Margin for error has a cost.",
-            "start": 3002.86,
-            "end": 3005.12
+            "start": 3021.114,
+            "end": 3023.374
           },
           {
             "text": "In a roaring market, a defensive investor will often trail the bold ones, and will have to listen to them talk about it.",
-            "start": 3005.12,
-            "end": 3011.86
+            "start": 3023.374,
+            "end": 3030.114
           },
           {
             "text": "Marks is also clear that too much defense fails in its own way.",
-            "start": 3011.86,
-            "end": 3016.15
+            "start": 3030.114,
+            "end": 3034.404
           },
           {
             "text": "If you never take any risk, you will never earn much of a return.",
-            "start": 3016.15,
-            "end": 3020.13
+            "start": 3034.404,
+            "end": 3038.384
           },
           {
             "text": "The goal is not to avoid risk.",
-            "start": 3020.13,
-            "end": 3022.39
+            "start": 3038.384,
+            "end": 3040.644
           },
           {
             "text": "It is to avoid the kind that can knock you out of the game.",
-            "start": 3022.39,
-            "end": 3025.81
+            "start": 3040.644,
+            "end": 3044.064
           }
         ]
       },
@@ -3150,8 +3155,8 @@
         "sentences": [
           {
             "text": "The Modern Context: The One-Tap Mistake",
-            "start": 3025.81,
-            "end": 3029.28
+            "start": 3044.064,
+            "end": 3047.534
           }
         ]
       },
@@ -3160,18 +3165,18 @@
         "sentences": [
           {
             "text": "Making an unforced error used to take some effort.",
-            "start": 3029.28,
-            "end": 3032.66
+            "start": 3047.534,
+            "end": 3050.914
           },
           {
             "text": "You had to call a broker and say the order out loud.",
-            "start": 3032.66,
-            "end": 3035.76
+            "start": 3050.914,
+            "end": 3054.014
           },
           {
             "text": "Today it takes one tap, at midnight, while you are annoyed.",
-            "start": 3035.76,
-            "end": 3040.3
+            "start": 3054.014,
+            "end": 3058.554
           }
         ]
       },
@@ -3180,38 +3185,38 @@
         "sentences": [
           {
             "text": "The modern errors look familiar.",
-            "start": 3040.3,
-            "end": 3042.4
+            "start": 3058.554,
+            "end": 3060.654
           },
           {
             "text": "Too much money in one exciting idea.",
-            "start": 3042.4,
-            "end": 3045.62
+            "start": 3060.654,
+            "end": 3063.874
           },
           {
             "text": "Borrowing to make a bet bigger.",
-            "start": 3045.62,
-            "end": 3047.87
+            "start": 3063.874,
+            "end": 3066.124
           },
           {
             "text": "Trading because you are bored.",
-            "start": 3047.87,
-            "end": 3049.69
+            "start": 3066.124,
+            "end": 3067.944
           },
           {
             "text": "Jumping into something because a stranger sounded sure.",
-            "start": 3049.69,
-            "end": 3053.07
+            "start": 3067.944,
+            "end": 3071.324
           },
           {
             "text": "None of these are failures of intelligence.",
-            "start": 3053.07,
-            "end": 3055.77
+            "start": 3071.324,
+            "end": 3074.024
           },
           {
             "text": "They are balls hit into the net.",
-            "start": 3055.77,
-            "end": 3058.43
+            "start": 3074.024,
+            "end": 3076.684
           }
         ]
       }
@@ -3222,8 +3227,8 @@
         "sentences": [
           {
             "text": "When Everyone Wins",
-            "start": 3118.62,
-            "end": 3120.6
+            "start": 3136.874,
+            "end": 3138.854
           }
         ]
       },
@@ -3232,18 +3237,18 @@
         "sentences": [
           {
             "text": "In a strong market, almost everyone looks talented.",
-            "start": 3120.6,
-            "end": 3124.02
+            "start": 3138.854,
+            "end": 3142.274
           },
           {
             "text": "Your portfolio goes up, your friend's portfolio goes up, and so does the portfolio of the person who picks stocks by the color of the logo.",
-            "start": 3124.02,
-            "end": 3131.92
+            "start": 3142.274,
+            "end": 3150.174
           },
           {
             "text": "It is very easy to mistake a good market for a good investor.",
-            "start": 3131.92,
-            "end": 3135.66
+            "start": 3150.174,
+            "end": 3153.914
           }
         ]
       },
@@ -3252,33 +3257,33 @@
         "sentences": [
           {
             "text": "Here is the friction.",
-            "start": 3135.66,
-            "end": 3137.48
+            "start": 3153.914,
+            "end": 3155.734
           },
           {
             "text": "Earning more than the market in a good year proves very little.",
-            "start": 3137.48,
-            "end": 3141.04
+            "start": 3155.734,
+            "end": 3159.294
           },
           {
             "text": "Maybe you were skillful.",
-            "start": 3141.04,
-            "end": 3142.74
+            "start": 3159.294,
+            "end": 3160.994
           },
           {
             "text": "Or maybe you just took more risk, and risk happened to pay that year.",
-            "start": 3142.74,
-            "end": 3146.6
+            "start": 3160.994,
+            "end": 3164.854
           },
           {
             "text": "The bill for that risk arrives in the bad years.",
-            "start": 3146.6,
-            "end": 3150.1
+            "start": 3164.854,
+            "end": 3168.354
           },
           {
             "text": "You can't judge an investor, including yourself, until you have seen both.",
-            "start": 3150.1,
-            "end": 3154.6
+            "start": 3168.354,
+            "end": 3172.854
           }
         ]
       },
@@ -3287,8 +3292,8 @@
         "sentences": [
           {
             "text": "Skill and Volume",
-            "start": 3154.6,
-            "end": 3156.5
+            "start": 3172.854,
+            "end": 3174.754
           }
         ]
       },
@@ -3297,13 +3302,13 @@
         "sentences": [
           {
             "text": "Howard Marks separates two things that get mixed up all the time.",
-            "start": 3156.5,
-            "end": 3160.65
+            "start": 3174.754,
+            "end": 3178.904
           },
           {
             "text": "Investors use two Greek letters for them, and you don't need any Greek to follow along.",
-            "start": 3160.65,
-            "end": 3165.79
+            "start": 3178.904,
+            "end": 3184.044
           }
         ]
       },
@@ -3312,43 +3317,43 @@
         "sentences": [
           {
             "text": "The first is called beta.",
-            "start": 3165.79,
-            "end": 3167.77
+            "start": 3184.044,
+            "end": 3186.024
           },
           {
             "text": "Think of it as a volume knob.",
-            "start": 3167.77,
-            "end": 3169.55
+            "start": 3186.024,
+            "end": 3187.804
           },
           {
             "text": "Core 5 warned that you can't turn up the risk just to get richer, and this is why: the knob makes the losses louder along with the gains.",
-            "start": 3169.55,
-            "end": 3177.53
+            "start": 3187.804,
+            "end": 3195.784
           },
           {
             "text": "Beta tells you how strongly your portfolio moves when the market moves.",
-            "start": 3177.53,
-            "end": 3181.51
+            "start": 3195.784,
+            "end": 3199.764
           },
           {
             "text": "Turn it up and you get bigger gains and bigger losses.",
-            "start": 3181.51,
-            "end": 3185.29
+            "start": 3199.764,
+            "end": 3203.544
           },
           {
             "text": "Turn it down and both get smaller.",
-            "start": 3185.29,
-            "end": 3187.55
+            "start": 3203.544,
+            "end": 3205.804
           },
           {
             "text": "Turning a knob is not a skill.",
-            "start": 3187.55,
-            "end": 3189.99
+            "start": 3205.804,
+            "end": 3208.244
           },
           {
             "text": "Anyone can do it.",
-            "start": 3189.99,
-            "end": 3191.57
+            "start": 3208.244,
+            "end": 3209.824
           }
         ]
       },
@@ -3357,13 +3362,13 @@
         "sentences": [
           {
             "text": "The second is called alpha.",
-            "start": 3191.57,
-            "end": 3194.11
+            "start": 3209.824,
+            "end": 3212.364
           },
           {
             "text": "That is skill: the part of your result that came from judgment, and not from the market or the knob.",
-            "start": 3194.11,
-            "end": 3200.93
+            "start": 3212.364,
+            "end": 3219.184
           }
         ]
       },
@@ -3372,48 +3377,48 @@
         "sentences": [
           {
             "text": "Now here is the test.",
-            "start": 3200.93,
-            "end": 3203.39
+            "start": 3219.184,
+            "end": 3221.644
           },
           {
             "text": "An aggressive investor with no skill makes more in good markets and loses more in bad ones.",
-            "start": 3203.39,
-            "end": 3209.17
+            "start": 3221.644,
+            "end": 3227.424
           },
           {
             "text": "A cautious investor with no skill loses less in bad markets and makes less in good ones.",
-            "start": 3209.17,
-            "end": 3214.87
+            "start": 3227.424,
+            "end": 3233.124
           },
           {
             "text": "In both cases the good years and the bad years match.",
-            "start": 3214.87,
-            "end": 3219.17
+            "start": 3233.124,
+            "end": 3237.424
           },
           {
             "text": "Big gains come with big losses, and small losses come with small gains.",
-            "start": 3219.17,
-            "end": 3224.35
+            "start": 3237.424,
+            "end": 3242.604
           },
           {
             "text": "Nothing has been added.",
-            "start": 3224.35,
-            "end": 3226.05
+            "start": 3242.604,
+            "end": 3244.304
           },
           {
             "text": "Skill shows up only when the two sides stop matching, when an investor keeps most of the gains and takes a smaller share of the losses.",
-            "start": 3226.05,
-            "end": 3233.31
+            "start": 3244.304,
+            "end": 3251.564
           },
           {
             "text": "That uneven shape has a name.",
-            "start": 3233.31,
-            "end": 3235.97
+            "start": 3251.564,
+            "end": 3254.224
           },
           {
             "text": "It is called asymmetry.",
-            "start": 3235.97,
-            "end": 3237.79
+            "start": 3254.224,
+            "end": 3256.044
           }
         ]
       },
@@ -3422,8 +3427,8 @@
         "sentences": [
           {
             "text": "The Quiet Arithmetic",
-            "start": 3237.79,
-            "end": 3239.45
+            "start": 3256.044,
+            "end": 3257.704
           }
         ]
       },
@@ -3432,23 +3437,23 @@
         "sentences": [
           {
             "text": "Watch what a little asymmetry can do.",
-            "start": 3239.45,
-            "end": 3241.79
+            "start": 3257.704,
+            "end": 3260.044
           },
           {
             "text": "Imagine ten years that take turns, good then bad.",
-            "start": 3241.79,
-            "end": 3246.22
+            "start": 3260.044,
+            "end": 3264.474
           },
           {
             "text": "In every good year the market gains 10%.",
-            "start": 3246.22,
-            "end": 3249.4
+            "start": 3264.474,
+            "end": 3267.654
           },
           {
             "text": "In every bad year it loses 10%.",
-            "start": 3249.4,
-            "end": 3252.22
+            "start": 3267.654,
+            "end": 3270.474
           }
         ]
       },
@@ -3457,13 +3462,13 @@
         "sentences": [
           {
             "text": "Someone who simply matches the market and starts with $100 ends with about $95.",
-            "start": 3252.22,
-            "end": 3258.4
+            "start": 3270.474,
+            "end": 3276.654
           },
           {
             "text": "The losses bite a little harder than the gains, because each one comes off a bigger pile.",
-            "start": 3258.4,
-            "end": 3264.05
+            "start": 3276.654,
+            "end": 3282.304
           }
         ]
       },
@@ -3472,23 +3477,23 @@
         "sentences": [
           {
             "text": "Now imagine a careful investor who always trails in the good years, gaining just 9%.",
-            "start": 3264.05,
-            "end": 3270.11
+            "start": 3282.304,
+            "end": 3288.364
           },
           {
             "text": "In the bad years, she loses only 5%.",
-            "start": 3270.11,
-            "end": 3273.29
+            "start": 3288.364,
+            "end": 3291.544
           },
           {
             "text": "She never once has an exciting year.",
-            "start": 3273.29,
-            "end": 3276.19
+            "start": 3291.544,
+            "end": 3294.444
           },
           {
             "text": "After the same ten years, her $100 is worth about $119.",
-            "start": 3276.19,
-            "end": 3281.73
+            "start": 3294.444,
+            "end": 3299.984
           }
         ]
       },
@@ -3497,18 +3502,18 @@
         "sentences": [
           {
             "text": "She didn't win by flying higher.",
-            "start": 3281.73,
-            "end": 3284.07
+            "start": 3299.984,
+            "end": 3302.324
           },
           {
             "text": "She won by falling less.",
-            "start": 3284.07,
-            "end": 3286.13
+            "start": 3302.324,
+            "end": 3304.384
           },
           {
             "text": "These are made-up numbers, and real markets are never this tidy, but the arithmetic is real.",
-            "start": 3286.13,
-            "end": 3291.35
+            "start": 3304.384,
+            "end": 3309.604
           }
         ]
       },
@@ -3517,28 +3522,28 @@
         "sentences": [
           {
             "text": "This is the goal Marks describes: stay close to the market when things are good, and do better than the market when things are bad.",
-            "start": 3291.35,
-            "end": 3299.37
+            "start": 3309.604,
+            "end": 3317.624
           },
           {
             "text": "It sounds modest, and it is very hard to do.",
-            "start": 3299.37,
-            "end": 3302.87
+            "start": 3317.624,
+            "end": 3321.124
           },
           {
             "text": "It takes careful judgment about what things are worth, a price that leaves room for mistakes, and the patience to look ordinary for long stretches.",
-            "start": 3302.87,
-            "end": 3311.05
+            "start": 3321.124,
+            "end": 3329.304
           },
           {
             "text": "Most people who try don't manage it, and plenty of professionals fall short too.",
-            "start": 3311.05,
-            "end": 3315.63
+            "start": 3329.304,
+            "end": 3333.884
           },
           {
             "text": "Honest investors keep asking whether their own results come from skill or from the knob.",
-            "start": 3315.63,
-            "end": 3320.85
+            "start": 3333.884,
+            "end": 3339.104
           }
         ]
       },
@@ -3547,8 +3552,8 @@
         "sentences": [
           {
             "text": "The Modern Context: Everyone's a Genius on the Way Up",
-            "start": 3320.85,
-            "end": 3324.59
+            "start": 3339.104,
+            "end": 3342.844
           }
         ]
       },
@@ -3557,18 +3562,18 @@
         "sentences": [
           {
             "text": "Social media is full of results from good years.",
-            "start": 3324.59,
-            "end": 3327.81
+            "start": 3342.844,
+            "end": 3346.064
           },
           {
             "text": "A screenshot of a huge gain never tells you how big the bet was, what was borrowed, or what happened next.",
-            "start": 3327.81,
-            "end": 3334.43
+            "start": 3346.064,
+            "end": 3352.684
           },
           {
             "text": "It shows you the height of the jump and leaves out the landing.",
-            "start": 3334.43,
-            "end": 3337.85
+            "start": 3352.684,
+            "end": 3356.104
           }
         ]
       },
@@ -3577,28 +3582,28 @@
         "sentences": [
           {
             "text": "Today's products make the volume knob easy to turn without noticing.",
-            "start": 3337.85,
-            "end": 3341.87
+            "start": 3356.104,
+            "end": 3360.124
           },
           {
             "text": "Some funds are built to move two or three times as much as the market each day.",
-            "start": 3341.87,
-            "end": 3346.6
+            "start": 3360.124,
+            "end": 3364.854
           },
           {
             "text": "Options and borrowed money can do the same.",
-            "start": 3346.6,
-            "end": 3349.42
+            "start": 3364.854,
+            "end": 3367.674
           },
           {
             "text": "In a good month that looks like talent.",
-            "start": 3349.42,
-            "end": 3351.8
+            "start": 3367.674,
+            "end": 3370.054
           },
           {
             "text": "It is only volume.",
-            "start": 3351.8,
-            "end": 3353.5
+            "start": 3370.054,
+            "end": 3371.754
           }
         ]
       }
@@ -3609,8 +3614,8 @@
         "sentences": [
           {
             "text": "The Mistake You Haven't Met Yet",
-            "start": 3410.98,
-            "end": 3413.08
+            "start": 3429.234,
+            "end": 3431.334
           }
         ]
       },
@@ -3619,28 +3624,28 @@
         "sentences": [
           {
             "text": "You have made it to the last core.",
-            "start": 3413.08,
-            "end": 3415.78
+            "start": 3431.334,
+            "end": 3434.034
           },
           {
             "text": "You know about second-level thinking, price and value, risk, cycles and the pendulum.",
-            "start": 3415.78,
-            "end": 3421.52
+            "start": 3434.034,
+            "end": 3439.774
           },
           {
             "text": "So here is an uncomfortable thought to finish on.",
-            "start": 3421.52,
-            "end": 3425.1
+            "start": 3439.774,
+            "end": 3443.354
           },
           {
             "text": "Knowing all of it will not stop you from making mistakes.",
-            "start": 3425.1,
-            "end": 3429.08
+            "start": 3443.354,
+            "end": 3447.334
           },
           {
             "text": "It can only make them smaller, rarer and easier to spot.",
-            "start": 3429.08,
-            "end": 3432.74
+            "start": 3447.334,
+            "end": 3450.994
           }
         ]
       },
@@ -3649,18 +3654,18 @@
         "sentences": [
           {
             "text": "That is the final friction.",
-            "start": 3432.74,
-            "end": 3434.84
+            "start": 3450.994,
+            "end": 3453.094
           },
           {
             "text": "People expect wisdom to feel like certainty.",
-            "start": 3434.84,
-            "end": 3437.54
+            "start": 3453.094,
+            "end": 3455.794
           },
           {
             "text": "Howard Marks suggests that it feels more like staying alert.",
-            "start": 3437.54,
-            "end": 3441.48
+            "start": 3455.794,
+            "end": 3459.734
           }
         ]
       },
@@ -3669,8 +3674,8 @@
         "sentences": [
           {
             "text": "Two Kinds of Error",
-            "start": 3441.48,
-            "end": 3443.78
+            "start": 3459.734,
+            "end": 3462.034
           }
         ]
       },
@@ -3679,28 +3684,28 @@
         "sentences": [
           {
             "text": "Marks sorts investing mistakes into two groups.",
-            "start": 3443.78,
-            "end": 3447.68
+            "start": 3462.034,
+            "end": 3465.934
           },
           {
             "text": "The first kind is analytical.",
-            "start": 3447.68,
-            "end": 3450.22
+            "start": 3465.934,
+            "end": 3468.474
           },
           {
             "text": "You had too little information, or you got the numbers wrong, or you misread the business.",
-            "start": 3450.22,
-            "end": 3455.96
+            "start": 3468.474,
+            "end": 3474.214
           },
           {
             "text": "The second kind is psychological.",
-            "start": 3455.96,
-            "end": 3458.34
+            "start": 3474.214,
+            "end": 3476.594
           },
           {
             "text": "You had what you needed, and then greed, fear, envy or ego made the decision for you.",
-            "start": 3458.34,
-            "end": 3464.17
+            "start": 3476.594,
+            "end": 3482.424
           }
         ]
       },
@@ -3709,23 +3714,23 @@
         "sentences": [
           {
             "text": "There is one error he treats as special: a failure of imagination.",
-            "start": 3464.17,
-            "end": 3468.67
+            "start": 3482.424,
+            "end": 3486.924
           },
           {
             "text": "Most of us picture the future as a slightly different version of today.",
-            "start": 3468.67,
-            "end": 3472.45
+            "start": 3486.924,
+            "end": 3490.704
           },
           {
             "text": "We plan for the things that usually happen.",
-            "start": 3472.45,
-            "end": 3475.17
+            "start": 3490.704,
+            "end": 3493.424
           },
           {
             "text": "Then something happens that almost never does, and it turns out that our plan had no room for it.",
-            "start": 3475.17,
-            "end": 3480.39
+            "start": 3493.424,
+            "end": 3498.644
           }
         ]
       },
@@ -3734,33 +3739,33 @@
         "sentences": [
           {
             "text": "There is an old line about a six-foot man who drowned crossing a stream that was five feet deep on average.",
-            "start": 3480.39,
-            "end": 3486.65
+            "start": 3498.644,
+            "end": 3504.904
           },
           {
             "text": "The average was correct.",
-            "start": 3486.65,
-            "end": 3488.47
+            "start": 3504.904,
+            "end": 3506.724
           },
           {
             "text": "It just wasn't the part of the stream that mattered.",
-            "start": 3488.47,
-            "end": 3491.17
+            "start": 3506.724,
+            "end": 3509.424
           },
           {
             "text": "Investors drown the same way.",
-            "start": 3491.17,
-            "end": 3493.47
+            "start": 3509.424,
+            "end": 3511.724
           },
           {
             "text": "The average year is fine.",
-            "start": 3493.47,
-            "end": 3495.37
+            "start": 3511.724,
+            "end": 3513.624
           },
           {
             "text": "The trouble comes from the deep spot that nobody imagined.",
-            "start": 3495.37,
-            "end": 3499.19
+            "start": 3513.624,
+            "end": 3517.444
           }
         ]
       },
@@ -3769,28 +3774,28 @@
         "sentences": [
           {
             "text": "There is a second half to this that people often miss.",
-            "start": 3499.19,
-            "end": 3502.65
+            "start": 3517.444,
+            "end": 3520.904
           },
           {
             "text": "Things you think are separate can fall at the same time.",
-            "start": 3502.65,
-            "end": 3505.87
+            "start": 3520.904,
+            "end": 3524.124
           },
           {
             "text": "In the crisis of 2007 and 2008, investors owned many different investments and felt safely spread out.",
-            "start": 3505.87,
-            "end": 3512.88
+            "start": 3524.124,
+            "end": 3531.134
           },
           {
             "text": "When trouble came, a great many of them dropped together.",
-            "start": 3512.88,
-            "end": 3516.02
+            "start": 3531.134,
+            "end": 3534.274
           },
           {
             "text": "The same worried people owned them all, often with borrowed money, and they had to sell everything at the same time.",
-            "start": 3516.02,
-            "end": 3522.64
+            "start": 3534.274,
+            "end": 3540.894
           }
         ]
       },
@@ -3799,18 +3804,18 @@
         "sentences": [
           {
             "text": "Not every mistake is a loss, either.",
-            "start": 3522.64,
-            "end": 3524.9
+            "start": 3540.894,
+            "end": 3543.154
           },
           {
             "text": "Sitting out when things are truly cheap is also an error.",
-            "start": 3524.9,
-            "end": 3528.82
+            "start": 3543.154,
+            "end": 3547.074
           },
           {
             "text": "It just never shows up on a statement.",
-            "start": 3528.82,
-            "end": 3531.0
+            "start": 3547.074,
+            "end": 3549.254
           }
         ]
       },
@@ -3819,8 +3824,8 @@
         "sentences": [
           {
             "text": "The Board in Front of You",
-            "start": 3531.0,
-            "end": 3532.5
+            "start": 3549.254,
+            "end": 3550.754
           }
         ]
       },
@@ -3829,18 +3834,18 @@
         "sentences": [
           {
             "text": "A chess player doesn't win with one brilliant move.",
-            "start": 3532.5,
-            "end": 3535.52
+            "start": 3550.754,
+            "end": 3553.774
           },
           {
             "text": "They win by checking the same things on every turn, even when they are tired, and even when they are ahead.",
-            "start": 3535.52,
-            "end": 3541.89
+            "start": 3553.774,
+            "end": 3560.144
           },
           {
             "text": "Here is the whole course as that kind of check.",
-            "start": 3541.89,
-            "end": 3544.83
+            "start": 3560.144,
+            "end": 3563.084
           }
         ]
       },
@@ -3849,23 +3854,23 @@
         "sentences": [
           {
             "text": "Start with value.",
-            "start": 3544.83,
-            "end": 3547.01
+            "start": 3563.084,
+            "end": 3565.264
           },
           {
             "text": "Form your own view of what the business is worth, because everything else hangs on it.",
-            "start": 3547.01,
-            "end": 3552.32
+            "start": 3565.264,
+            "end": 3570.574
           },
           {
             "text": "Then look at the price.",
-            "start": 3552.32,
-            "end": 3554.86
+            "start": 3570.574,
+            "end": 3573.114
           },
           {
             "text": "A good company can be a bad investment, and an ugly one can be a good investment.",
-            "start": 3554.86,
-            "end": 3560.28
+            "start": 3573.114,
+            "end": 3578.534
           }
         ]
       },
@@ -3874,28 +3879,28 @@
         "sentences": [
           {
             "text": "Ask what everyone else believes, and whether you see something they don't.",
-            "start": 3560.28,
-            "end": 3564.14
+            "start": 3578.534,
+            "end": 3582.394
           },
           {
             "text": "Ask what could cause a loss you would never recover from.",
-            "start": 3564.14,
-            "end": 3567.76
+            "start": 3582.394,
+            "end": 3586.014
           },
           {
             "text": "Ask where the pendulum seems to be, without pretending to know where it goes next.",
-            "start": 3567.76,
-            "end": 3572.14
+            "start": 3586.014,
+            "end": 3590.394
           },
           {
             "text": "Leave room for being wrong.",
-            "start": 3572.14,
-            "end": 3574.4
+            "start": 3590.394,
+            "end": 3592.654
           },
           {
             "text": "Be patient when nothing is on sale, and accept that luck will sometimes make a bad decision look good and a good one look bad.",
-            "start": 3574.4,
-            "end": 3581.84
+            "start": 3592.654,
+            "end": 3600.094
           }
         ]
       },
@@ -3904,18 +3909,18 @@
         "sentences": [
           {
             "text": "None of these steps will tell you what happens tomorrow.",
-            "start": 3581.84,
-            "end": 3585.18
+            "start": 3600.094,
+            "end": 3603.434
           },
           {
             "text": "Together, they put the odds a little more on your side.",
-            "start": 3585.18,
-            "end": 3588.92
+            "start": 3603.434,
+            "end": 3607.174
           },
           {
             "text": "That is all anyone can honestly offer.",
-            "start": 3588.92,
-            "end": 3591.82
+            "start": 3607.174,
+            "end": 3610.074
           }
         ]
       },
@@ -3924,8 +3929,8 @@
         "sentences": [
           {
             "text": "The Modern Context: More Answers, Same Questions",
-            "start": 3591.82,
-            "end": 3595.72
+            "start": 3610.074,
+            "end": 3613.974
           }
         ]
       },
@@ -3934,23 +3939,23 @@
         "sentences": [
           {
             "text": "You have tools that professionals could only dream about a generation ago.",
-            "start": 3595.72,
-            "end": 3599.98
+            "start": 3613.974,
+            "end": 3618.234
           },
           {
             "text": "You can read a company's filings on the bus.",
-            "start": 3599.98,
-            "end": 3602.72
+            "start": 3618.234,
+            "end": 3620.974
           },
           {
             "text": "You can ask an AI to explain a balance sheet in plain words.",
-            "start": 3602.72,
-            "end": 3606.42
+            "start": 3620.974,
+            "end": 3624.674
           },
           {
             "text": "That is a real advantage, and it comes with a new version of an old danger.",
-            "start": 3606.42,
-            "end": 3611.39
+            "start": 3624.674,
+            "end": 3629.644
           }
         ]
       },
@@ -3959,23 +3964,23 @@
         "sentences": [
           {
             "text": "Fast answers feel like certainty.",
-            "start": 3611.39,
-            "end": 3614.09
+            "start": 3629.644,
+            "end": 3632.344
           },
           {
             "text": "A clean chart, a confident summary or a precise-looking score can make you stop asking questions too soon.",
-            "start": 3614.09,
-            "end": 3621.81
+            "start": 3632.344,
+            "end": 3640.064
           },
           {
             "text": "Use the tools to ask better questions, and to find the facts that disagree with you.",
-            "start": 3621.81,
-            "end": 3626.31
+            "start": 3640.064,
+            "end": 3644.564
           },
           {
             "text": "The judgment is still your job.",
-            "start": 3626.31,
-            "end": 3628.65
+            "start": 3644.564,
+            "end": 3646.904
           }
         ]
       },
@@ -3984,8 +3989,8 @@
         "sentences": [
           {
             "text": "Final Words",
-            "start": 3628.65,
-            "end": 3630.35
+            "start": 3646.904,
+            "end": 3648.604
           }
         ]
       },
@@ -3994,23 +3999,23 @@
         "sentences": [
           {
             "text": "Marks named his book The Most Important Thing, and then he filled it with one most important thing after another.",
-            "start": 3630.35,
-            "end": 3636.21
+            "start": 3648.604,
+            "end": 3654.464
           },
           {
             "text": "That is the joke, and it is also the lesson.",
-            "start": 3636.21,
-            "end": 3639.71
+            "start": 3654.464,
+            "end": 3657.964
           },
           {
             "text": "There is no single secret.",
-            "start": 3639.71,
-            "end": 3641.69
+            "start": 3657.964,
+            "end": 3659.944
           },
           {
             "text": "Value matters, and so do price, risk, patience and humility, and you have to keep all of them in your head at once.",
-            "start": 3641.69,
-            "end": 3648.95
+            "start": 3659.944,
+            "end": 3667.204
           }
         ]
       },
@@ -4019,28 +4024,28 @@
         "sentences": [
           {
             "text": "It shouldn't feel easy.",
-            "start": 3648.95,
-            "end": 3650.81
+            "start": 3667.204,
+            "end": 3669.064
           },
           {
             "text": "If it ever does, look around and check where the pendulum is.",
-            "start": 3650.81,
-            "end": 3654.91
+            "start": 3669.064,
+            "end": 3673.164
           },
           {
             "text": "Think a level deeper than the crowd.",
-            "start": 3654.91,
-            "end": 3657.25
+            "start": 3673.164,
+            "end": 3675.504
           },
           {
             "text": "Respect what you don't know.",
-            "start": 3657.25,
-            "end": 3659.23
+            "start": 3675.504,
+            "end": 3677.484
           },
           {
             "text": "And make sure that whatever comes next, you are still at the board to play it.",
-            "start": 3659.23,
-            "end": 3663.77
+            "start": 3677.484,
+            "end": 3682.024
           }
         ]
       }

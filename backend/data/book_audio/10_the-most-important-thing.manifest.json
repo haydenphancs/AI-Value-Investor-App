@@ -3,14 +3,14 @@
   "book_title": "The Most Important Thing",
   "author": "Howard Marks",
   "slug": "the-most-important-thing",
-  "audio_file": "10_the-most-important-thing-r2.m4a",
+  "audio_file": "10_the-most-important-thing-r3.m4a",
   "voice": "clone:sadaltager_contemplative",
   "engine": "chatterbox",
   "target_wpm": null,
   "pitch_semitones": 0,
   "break_seconds": 2.5,
-  "total_seconds": 3711.53,
-  "total_label": "61:52",
+  "total_seconds": 3729.78,
+  "total_label": "62:10",
   "cores": [
     {
       "number": 1,
@@ -27,82 +27,86 @@
     {
       "number": 3,
       "title": "The Fatal Halo Effect",
-      "start_seconds": 473.06,
-      "start_label": "7:53"
+      "start_seconds": 481.1,
+      "start_label": "8:01"
     },
     {
       "number": 4,
       "title": "The Volatility Illusion",
-      "start_seconds": 690.08,
-      "start_label": "11:30"
+      "start_seconds": 696.27,
+      "start_label": "11:36"
     },
     {
       "number": 5,
       "title": "The Illusion of the Risk-Reward Contract",
-      "start_seconds": 903.45,
-      "start_label": "15:03"
+      "start_seconds": 910.46,
+      "start_label": "15:10"
     },
     {
       "number": 6,
       "title": "The Crystal Ball Delusion",
-      "start_seconds": 1142.43,
-      "start_label": "19:02"
+      "start_seconds": 1154.52,
+      "start_label": "19:15"
     },
     {
       "number": 7,
       "title": "Combating Emotional Gravity",
-      "start_seconds": 1385.31,
-      "start_label": "23:05"
+      "start_seconds": 1399.66,
+      "start_label": "23:20"
     },
     {
       "number": 8,
       "title": "The Art of Aggressive Disagreement",
-      "start_seconds": 1670.82,
-      "start_label": "27:51"
+      "start_seconds": 1685.17,
+      "start_label": "28:05"
     },
     {
       "number": 9,
       "title": "Scavenging for Neglected Value",
-      "start_seconds": 1960.52,
-      "start_label": "32:41"
+      "start_seconds": 1974.87,
+      "start_label": "32:55"
     },
     {
       "number": 10,
       "title": "The Discipline of Inaction",
-      "start_seconds": 2226.93,
-      "start_label": "37:07"
+      "start_seconds": 2241.28,
+      "start_label": "37:21"
     },
     {
       "number": 11,
       "title": "Surviving the Coin Toss",
-      "start_seconds": 2546.75,
-      "start_label": "42:27"
+      "start_seconds": 2562.53,
+      "start_label": "42:43"
     },
     {
       "number": 12,
       "title": "Winning by Not Losing",
-      "start_seconds": 2818.67,
-      "start_label": "46:59"
+      "start_seconds": 2836.92,
+      "start_label": "47:17"
     },
     {
       "number": 13,
       "title": "Designing the Asymmetric Trade",
-      "start_seconds": 3114.88,
-      "start_label": "51:55"
+      "start_seconds": 3133.13,
+      "start_label": "52:13"
     },
     {
       "number": 14,
       "title": "The Final Checkmate",
-      "start_seconds": 3407.96,
-      "start_label": "56:48"
+      "start_seconds": 3426.21,
+      "start_label": "57:06"
     }
   ],
-  "audio_url": "https://gutlnhsjxrkxvrbqbbqq.supabase.co/storage/v1/object/public/book-media/audio/10_the-most-important-thing-r2.m4a?",
-  "revision": 2,
+  "audio_url": "https://gutlnhsjxrkxvrbqbbqq.supabase.co/storage/v1/object/public/book-media/audio/10_the-most-important-thing-r3.m4a?",
+  "revision": 3,
   "previous_audio": [
     {
       "revision": 1,
       "audio_file": "10_the-most-important-thing.m4a"
+    },
+    {
+      "revision": 2,
+      "audio_file": "10_the-most-important-thing-r2.m4a"
     }
   ]
 }

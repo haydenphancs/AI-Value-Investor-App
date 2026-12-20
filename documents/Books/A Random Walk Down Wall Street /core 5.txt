@@ -8,7 +8,7 @@ The $100 Bill on the Sidewalk
 The author illustrates this with a classic economist joke. Two economists are walking down the street. One spots a $100 bill lying on the ground. "Look!" he says. "A hundred dollars!" The other economist doesn't even stop walking. "It can't be real," he replies. "If it were a real $100 bill, someone would have already picked it up."
 
 
-This is the essence of the Efficient Market Hypothesis (EMH). The author explains that news travels so fast—instantly—that prices adjust immediately. By the time you hear good news about a company, the stock price has already gone up to reflect it. There are no "free lunches" (or $100 bills) lying around waiting for you to find them. The market is an "Efficiency Engine" that devours information and spits out the correct price before you can even click "Buy."
+This is the essence of the Efficient Market Hypothesis (EMH). The author explains that news travels so fast—instantly—that prices adjust immediately. By the time you hear good news about a company, the stock price has already gone up to reflect it. There are no "free lunches" (or $100 bills) lying around waiting for you to find them. The market is an "Efficiency Engine" that devours information and spits out a new price before you can even click "Buy."
 
 The Speed of Light
 
@@ -20,4 +20,4 @@ The Action Plan
 
 The "News Fade" Rule: When you see a headline like "Stock X Soars on Earnings Beat," do not buy. The move is over. You are buying the exhaust fumes, not the rocket.
 
-The Index Commitment: Accept that "Average" is actually "Elite." By buying a total market index fund, you guarantee you will outperform the vast majority of professional pickers who waste money trying to beat the efficiency.
+The Index Commitment: Accept that "Average" is actually "Elite." By buying a total market index fund, you follow a plan that has beaten most professional stock pickers over long periods. These are people who waste money trying to beat the efficiency.

@@ -554,12 +554,10 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
   5. To turn it OFF: set `UPDATES_JUMP_WEB_SEARCH_ENABLED=false` on the Railway web service and redeploy (also hides every stored web-written card, without deleting it). The reserve, the decoupled alert and the faster news stay on (no switch). A hidden row stays in `ai_insight_cache` until that ticker's next card, and a ticker that leaves the watched top 200 is never overwritten. If the web-written rows must go (say Brave asks), tell Claude (a one-off purge like migration 189).
   6. A week after the deploy (the `unknown_host=` count on each `UPDATES_JUMP_WEB_SEARCH` line = pages from a publisher Caydex does not name): `select c.scope, s->>'url' as page from ai_insight_cache c, jsonb_array_elements(c.sources) s where s->>'origin' = 'web';` — promo or content-farm sites → tell Claude.
   7. Still binding (Brave §3(b)(xiii)): never use web results — or chats that read a web-sourced card — to evaluate or tune the AI; no offline grading, calibration, benchmark or prompt tuning on them. The one exception, the run-time check of a web-only card against its pages, is an ACCEPTED RISK (your "Accept the risk", 2026-11-13): its verdict only decides which of that card's lines are shown; only counts are logged, never page or card text; nothing else is exempt. Standing rule: integrations.md (`brave_search.py`).
-- [ ] **Book Guides: seven new chapters (pushed 2026-12-19; waits for the next app version).** Book 9 core 5; book 10 cores 7, 8, 9, 12, 13, 14, plus new voice for book 10 cores 4 and 6. Order matters:
-  1. ✅ Both recordings are in Storage as NEW files (`…-r2.m4a`). Never delete or replace the old ones: apps already installed still play them.
-  2. ✅ Backend pushed 2026-12-19.
-  3. Ship the next app version, then play a minute of both books in it. Never roll the backend back below this push: a new app on an older backend cannot play books 9 and 10 (it says so; it never plays the wrong chapter).
-  4. Still to decide: book 9 core 4 (warrants, merger deals) seems to come from Greenblatt's other book, not this one. Your outline plans Return on Capital there.
-  5. Still old voice, new text: cores 3.1, 3.5, 6.2, 6.4, 6.10, 6.12, 7.2, 7.5.
+- [ ] **Book Guides: all 97 chapters corrected, 7 + 1 new chapters (waits for the next app version).** Order matters:
+  1. Every recording is in Storage as a NEW file (`…-r3.m4a`). Never delete or replace the older ones: apps already installed still play them.
+  2. The backend must be live before the app version: push, wait for the deploy.
+  3. Ship the next app version, then play a minute of two or three books in it. Never roll the backend back below this push: a new app on an older backend cannot play the books (it says so; it never plays the wrong chapter).
 
 - [ ] **Wiser weekly engine (built 2026-10-22, all switches OFF)** — plan `~/.claude/plans/improve-or-add-wiser-snoopy-sun.md`. LIVE (`LEARN_WEEKLY_DRY_RUN=false` confirmed 2026-11-05; W45 first live piece), no "AI-assisted" label (learn-content.md). In this order:
   Steps 1–3, 5, 9a: done (2026-10-23 → 2026-11-05). `learn-narrator` rebuild: `backend/learn_narrator/RUNBOOK.md` §5.

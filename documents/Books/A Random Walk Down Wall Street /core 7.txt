@@ -17,6 +17,6 @@ The danger today is "Overfitting." With supercomputers, I can find a correlation
 
 The Action Plan
 
-The "0.20% Line in the Sand": Check the Expense Ratio of every "Smart" or "Factor" ETF you own. If you are paying more than 0.20% per year, you are likely being harvested. Sell it and buy the "dumb" version.
+The "0.20% Line in the Sand": Check the Expense Ratio of every "Smart" or "Factor" ETF you own. If you are paying more than 0.20% per year, you are likely being harvested. Compare it with the cheap "dumb" version, and think about the tax before you switch.
 
 The "Complexity Penalty": If you cannot explain why a fund outperforms in one sentence (e.g., "It buys cheap companies"), do not buy it. If the strategy involves a "proprietary black box algorithm," run.

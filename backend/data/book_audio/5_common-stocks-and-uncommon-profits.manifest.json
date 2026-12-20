@@ -3,14 +3,14 @@
   "book_title": "Common Stocks and Uncommon Profits",
   "author": "Philip Fisher",
   "slug": "common-stocks-and-uncommon-profits",
-  "audio_file": "5_common-stocks-and-uncommon-profits.m4a",
+  "audio_file": "5_common-stocks-and-uncommon-profits-r3.m4a",
   "voice": "clone:schedar_scholarly_analyst",
   "engine": "chatterbox",
   "target_wpm": null,
   "pitch_semitones": 0,
   "break_seconds": 2.5,
-  "total_seconds": 1141.42,
-  "total_label": "19:01",
+  "total_seconds": 1148.01,
+  "total_label": "19:08",
   "cores": [
     {
       "number": 1,
@@ -21,33 +21,40 @@
     {
       "number": 2,
       "title": "Auditing the Engine (Sales & Innovation)",
-      "start_seconds": 189.42,
-      "start_label": "3:09"
+      "start_seconds": 183.87,
+      "start_label": "3:04"
     },
     {
       "number": 3,
       "title": "Decoding Management DNA",
-      "start_seconds": 395.36,
-      "start_label": "6:35"
+      "start_seconds": 383.59,
+      "start_label": "6:24"
     },
     {
       "number": 4,
       "title": "Sniper Entries & The Myth of Market Timing",
-      "start_seconds": 582.74,
-      "start_label": "9:43"
+      "start_seconds": 573.06,
+      "start_label": "9:33"
     },
     {
       "number": 5,
       "title": "The Art of the 'Forever Hold'",
-      "start_seconds": 779.52,
+      "start_seconds": 779.8,
       "start_label": "13:00"
     },
     {
       "number": 6,
       "title": "Immunizing Against Noise",
-      "start_seconds": 956.86,
-      "start_label": "15:57"
+      "start_seconds": 960.56,
+      "start_label": "16:01"
     }
   ],
-  "audio_url": "https://gutlnhsjxrkxvrbqbbqq.supabase.co/storage/v1/object/public/book-media/audio/5_common-stocks-and-uncommon-profits.m4a?"
+  "audio_url": "https://gutlnhsjxrkxvrbqbbqq.supabase.co/storage/v1/object/public/book-media/audio/5_common-stocks-and-uncommon-profits-r3.m4a?",
+  "revision": 3,
+  "previous_audio": [
+    {
+      "revision": 1,
+      "audio_file": "5_common-stocks-and-uncommon-profits.m4a"
+    }
+  ]
 }

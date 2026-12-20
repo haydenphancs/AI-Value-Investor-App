@@ -3,11 +3,11 @@ The "Taking Profits" Fallacy
 
 This is the most painful lesson you will ever learn: you will likely make more money from the one stock you didn't sell than from all the brilliant trades you did. The amateur investor feels an itch when a stock goes up 50%. They think, "I should take some chips off the table." They sell the winner and put that money into a "cheaper" stock that hasn't moved yet. This is called "watering the weeds and cutting the flowers." You are systematically killing your compounders to feed your losers.
 
-The Accidental Billionaire
+The Classmate Deal
 
-Philip Fisher noticed something strange about the wealthiest families he advised. They didn't get rich by being smart traders; they got rich because they were "trapped." In Fisher's time, capital gains taxes were incredibly high—sometimes over 25-30% on paper profits. He tells the story of investors who bought a great company, watched it double, and wanted to sell. But when they calculated the tax bill, they realized they would lose a third of their wealth to the IRS. So, they gritted their teeth and held.
+Philip Fisher explained this with a simple story. Imagine it is the day you finish college. All your classmates need cash right now. Each one offers you the same deal: give me money today, and I will give you a share of everything I earn for the rest of my life. You pick the classmates you believe in most. Ten years later, one of them is a huge success.
 
-Ten years later, that "forced holding" had turned a double into a 50-bagger. The tax code had accidentally immunized them against their own stupidity. Fisher realized that the only time to sell a company is when the business changes (Core 1, 2, or 3 breaks), never because the price has gone up. If the job of the company is to grow, your job is to do nothing.
+Then someone offers you six times your money for that deal. Would you sell it, just because it went up, and give the money to a classmate who is going nowhere? Of course not. But investors do this with stocks every day. Fisher gave only three good reasons to sell: you made a mistake when you bought, the business has changed for the worse (Core 1, 2, or 3 breaks), or you have found a clearly better company. A higher price alone is never a reason. And when you do sell a winner, you also pay tax on the gain. If the job of the company is to grow, your job is to do nothing.
 
 The Volatility Tax
 
@@ -17,4 +17,4 @@ The Action Plan
 
 The "Thesis Check": Before you hit sell, write down why. If your reason is "it's gone up too much" or "I want to buy a car," stop. You are cutting a flower.
 
-The "Broken Gear" Rule: The only valid sell signal is if the "Engine" (Core 2) or the "Management" (Core 3) is broken. If the CEO leaves or the product stops growing, sell immediately, regardless of the price.
+The "Broken Gear" Rule: The most important sell signal is if the "Engine" (Core 2) or the "Management" (Core 3) is broken. If the CEO leaves or the product stops growing, check again if your reasons for owning the stock are still true, whatever the price is.

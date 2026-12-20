@@ -8,23 +8,23 @@
         "sentences": [
           {
             "text": "Have you ever noticed how the smartest people in the room often make the most disastrous financial decisions?",
-            "start": 6.880539523212045,
-            "end": 12.16095357590966
+            "start": 6.881,
+            "end": 12.161
           },
           {
             "text": "The friction comes from a fundamental misunderstanding: we treat finance like it is physics.",
-            "start": 12.841006900878293,
-            "end": 17.261353513174402
+            "start": 12.841,
+            "end": 17.261
           },
           {
             "text": "We believe it operates on immutable laws, formulas, and perfectly rational answers.",
-            "start": 17.761392722710163,
-            "end": 23.10181148055207
+            "start": 17.761,
+            "end": 23.102
           },
           {
             "text": "We assume that if we just build a complex enough system\u2014perhaps engineering intricate data architecture to process market trends and chart the future\u2014we can perfectly conquer the market.",
-            "start": 23.841869510664992,
-            "end": 33.2026035131744
+            "start": 23.842,
+            "end": 33.203
           }
         ]
       },
@@ -33,33 +33,33 @@
         "sentences": [
           {
             "text": "But human beings aren't code.",
-            "start": 33.94266154328733,
-            "end": 35.34277132998745
+            "start": 33.943,
+            "end": 35.343
           },
           {
             "text": "We fail because we optimize for a spreadsheet instead of optimizing for a peaceful night's sleep.",
-            "start": 35.76280426599749,
-            "end": 40.523177540777915
+            "start": 35.763,
+            "end": 40.523
           },
           {
             "text": "When you design a flawless financial plan on a quiet Sunday afternoon, you are acting rationally.",
-            "start": 41.183229297365116,
-            "end": 45.68358218318695
+            "start": 41.183,
+            "end": 45.684
           },
           {
             "text": "When the market drops 15% on a Tuesday morning and your heart starts pounding, rationality evaporates.",
-            "start": 46.38363707653701,
-            "end": 52.584123274780424
+            "start": 46.384,
+            "end": 52.584
           },
           {
             "text": "The perfectly calculated plan shatters against the reality of human emotion.",
-            "start": 53.364184441656214,
-            "end": 57.32449498117942
+            "start": 53.364,
+            "end": 57.324
           },
           {
             "text": "The secret the industry tries to hide is that trying to be completely, coldly rational is actually a trap.",
-            "start": 57.76452948557089,
-            "end": 63.604987452948556
+            "start": 57.765,
+            "end": 63.605
           }
         ]
       },
@@ -68,8 +68,8 @@
         "sentences": [
           {
             "text": "The Fever of the Era",
-            "start": 64.12502823086575,
-            "end": 65.24511606022584
+            "start": 64.125,
+            "end": 65.245
           }
         ]
       },
@@ -78,23 +78,23 @@
         "sentences": [
           {
             "text": "The author tells a compelling story about how our personal history dictates our financial reality.",
-            "start": 65.92516938519448,
-            "end": 71.10557559598494
+            "start": 65.925,
+            "end": 71.106
           },
           {
             "text": "Imagine two different people.",
-            "start": 71.8656351944793,
-            "end": 73.1257340025094
+            "start": 71.866,
+            "end": 73.126
           },
           {
             "text": "One was born in 1950 and watched the stock market go essentially nowhere during their formative years in the 1970s.",
-            "start": 73.62577321204517,
-            "end": 79.76625470514429
+            "start": 73.626,
+            "end": 79.766
           },
           {
             "text": "The other was born in 1970 and came of age during the unstoppable roaring bull market of the 1990s.",
-            "start": 80.28629548306148,
-            "end": 85.9667409033877
+            "start": 80.286,
+            "end": 85.967
           }
         ]
       },
@@ -103,28 +103,28 @@
         "sentences": [
           {
             "text": "If you ask both of them about risk, you will get two entirely opposite answers.",
-            "start": 86.58678952321205,
-            "end": 90.74711574654955
+            "start": 86.587,
+            "end": 90.747
           },
           {
             "text": "And the fascinating part?",
-            "start": 91.40716750313676,
-            "end": 92.40724592220828
+            "start": 91.407,
+            "end": 92.407
           },
           {
             "text": "No one is crazy.",
-            "start": 92.90728513174405,
-            "end": 93.94736668757842
+            "start": 92.907,
+            "end": 93.947
           },
           {
             "text": "The author points out that every financial decision makes perfect sense to the person making it at that exact moment, heavily filtered through the tiny sliver of economic history they personally experienced.",
-            "start": 94.38740119196989,
-            "end": 104.10816342534504
+            "start": 94.387,
+            "end": 104.108
           },
           {
             "text": "We are all viewing money through a highly distorted, individualized lens.",
-            "start": 104.48819322459222,
-            "end": 108.20848494353827
+            "start": 104.488,
+            "end": 108.208
           }
         ]
       },
@@ -133,23 +133,23 @@
         "sentences": [
           {
             "text": "Because our lenses are so biased, the author argues that aiming for strict rationality is a vulnerability.",
-            "start": 108.92854140526975,
-            "end": 114.2889617314931
+            "start": 108.929,
+            "end": 114.289
           },
           {
             "text": "A purely rational investor might look at historical data and decide to leverage themselves to the absolute limit because the expected return is mathematically positive.",
-            "start": 114.78900094102886,
-            "end": 122.62961574654956
+            "start": 114.789,
+            "end": 122.63
           },
           {
             "text": "But a reasonable investor knows that if a sudden dip causes a margin call, or simply triggers enough anxiety to force a panic exit, the math is entirely useless.",
-            "start": 123.2496643663739,
-            "end": 131.45030740276036
+            "start": 123.25,
+            "end": 131.45
           },
           {
             "text": "You must aim for a strategy that is reasonable enough to let you stay in the game long-term, even if it isn't flawlessly rational on paper.",
-            "start": 132.35037797992473,
-            "end": 139.87096769134254
+            "start": 132.35,
+            "end": 139.871
           }
         ]
       },
@@ -158,8 +158,8 @@
         "sentences": [
           {
             "text": "Trading the Algorithm for the Human",
-            "start": 140.53101944792974,
-            "end": 142.01113550815558
+            "start": 140.531,
+            "end": 142.011
           }
         ]
       },
@@ -168,18 +168,18 @@
         "sentences": [
           {
             "text": "Let\u2019s drag this into the reality of right now.",
-            "start": 142.47117158092848,
-            "end": 144.3113158720201
+            "start": 142.471,
+            "end": 144.311
           },
           {
             "text": "We are living in an era of overwhelming technological acceleration.",
-            "start": 144.91136292346297,
-            "end": 148.9316781681305
+            "start": 144.911,
+            "end": 148.932
           },
           {
             "text": "AI infrastructure is booming, data centers are eating massive amounts of capital, and markets swing wildly based on geopolitical murmurs or the sudden movement of a single crypto whale.",
-            "start": 149.69173776662484,
-            "end": 160.57259096612296
+            "start": 149.692,
+            "end": 160.573
           }
         ]
       },
@@ -188,38 +188,38 @@
         "sentences": [
           {
             "text": "Today, you hold an unprecedented amount of analytical power right in your pocket.",
-            "start": 161.29264742785446,
-            "end": 166.1930316813049
+            "start": 161.293,
+            "end": 166.193
           },
           {
             "text": "You can deploy an autonomous Deep Research Agent to parse a decade of dense 10-K filings in minutes, and it might tell you exactly what you need to know about a company.",
-            "start": 166.81308030112925,
-            "end": 175.07372804265998
+            "start": 166.813,
+            "end": 175.074
           },
           {
             "text": "The AI feels no fear.",
-            "start": 175.47375941028858,
-            "end": 176.65385194479296
+            "start": 175.474,
+            "end": 176.654
           },
           {
             "text": "It doesn't sweat.",
-            "start": 176.99387860727728,
-            "end": 177.5939256587202
+            "start": 176.994,
+            "end": 177.594
           },
           {
             "text": "It only sees pure expected value and cold, hard rationality.",
-            "start": 178.15396957340025,
-            "end": 182.01427227101632
+            "start": 178.154,
+            "end": 182.014
           },
           {
             "text": "But you are the one who has to stare at the screen when a sudden supply chain shock causes those exact companies to plummet 20% in a week.",
-            "start": 182.7343287327478,
-            "end": 189.21483688833123
+            "start": 182.734,
+            "end": 189.215
           },
           {
             "text": "When you look at your phone and see those red numbers flashing across your live widget, the psychological pain immediately overrides the AI's logical blueprint.",
-            "start": 189.77488080301129,
-            "end": 197.31547208281054
+            "start": 189.775,
+            "end": 197.315
           }
         ]
       },
@@ -228,23 +228,23 @@
         "sentences": [
           {
             "text": "In today's world of frictionless, hyper-fast mobile finance, the ultimate edge isn't just having the most sophisticated data or the fastest alert system.",
-            "start": 197.7355050188206,
-            "end": 206.49619196988706
+            "start": 197.736,
+            "end": 206.496
           },
           {
             "text": "It is building a strategy that actively accommodates your own human flaws.",
-            "start": 207.1762452948557,
-            "end": 210.97654328732747
+            "start": 207.176,
+            "end": 210.977
           },
           {
             "text": "If maintaining a theoretically \"perfect\" portfolio keeps you staring at the ceiling at 2 AM, it is a catastrophic strategy for you.",
-            "start": 211.4565809284818,
-            "end": 218.01709535759096
+            "start": 211.457,
+            "end": 218.017
           },
           {
             "text": "Wealth isn't built by the person with the smartest data; it is built by the person who creates a framework reasonable enough to survive their own worst impulses.",
-            "start": 218.67714711417815,
-            "end": 229.15796894604767
+            "start": 218.677,
+            "end": 227.293
           }
         ]
       }
@@ -255,28 +255,28 @@
         "sentences": [
           {
             "text": "Listen closely.",
-            "start": 260.16046070460703,
-            "end": 260.7605149051491
+            "start": 259.214,
+            "end": 259.814
           },
           {
             "text": "The financial world is obsessed with the myth of the self-made visionary.",
-            "start": 261.30056368563686,
-            "end": 264.96089430894307
+            "start": 260.354,
+            "end": 264.014
           },
           {
             "text": "When we see someone accumulate massive wealth, our immediate instinct is to dissect their morning routine, their work ethic, and their precise execution.",
-            "start": 265.4009340560072,
-            "end": 272.7816007226739
+            "start": 264.454,
+            "end": 271.835
           },
           {
             "text": "We assume their success is a direct, one-to-one output of their intelligence.",
-            "start": 273.42165853658537,
-            "end": 277.0819891598916
+            "start": 272.475,
+            "end": 276.135
           },
           {
             "text": "Conversely, when we fail, we beat ourselves up, assuming we just weren't smart enough or didn't grind hard enough.",
-            "start": 277.78205239385727,
-            "end": 283.48256729900635
+            "start": 276.835,
+            "end": 282.536
           }
         ]
       },
@@ -285,23 +285,23 @@
         "sentences": [
           {
             "text": "This is the friction that breaks most investors.",
-            "start": 284.0626196928636,
-            "end": 286.3028220415537
+            "start": 283.116,
+            "end": 285.356
           },
           {
             "text": "We completely ignore the massive, invisible forces constantly acting upon our lives and our portfolios.",
-            "start": 286.9228780487805,
-            "end": 293.0234290876242
+            "start": 285.976,
+            "end": 292.077
           },
           {
             "text": "We look at the winners and try to perfectly replicate their exact steps, completely forgetting that it is impossible to replicate their exact circumstances.",
-            "start": 293.50347244805783,
-            "end": 301.46419150858173
+            "start": 292.557,
+            "end": 300.517
           },
           {
             "text": "When you believe you are in complete control of the outcome, every loss destroys your confidence, and every win inflates your ego to dangerous levels.",
-            "start": 302.00424028906957,
-            "end": 309.30489972899727
+            "start": 301.058,
+            "end": 308.358
           }
         ]
       },
@@ -310,8 +310,8 @@
         "sentences": [
           {
             "text": "The Tragic Flip of the Coin",
-            "start": 309.8649503161698,
-            "end": 311.1650677506775
+            "start": 308.918,
+            "end": 310.218
           }
         ]
       },
@@ -320,23 +320,23 @@
         "sentences": [
           {
             "text": "The author illustrates this profound truth with the story of Bill Gates and his high school friend, Kent Evans.",
-            "start": 311.60510749774164,
-            "end": 316.30553206865403
+            "start": 310.658,
+            "end": 315.359
           },
           {
             "text": "In 1968, Bill Gates attended Lakeside School, which happened to be one of the only high schools in the entire world with access to a computer.",
-            "start": 317.0656007226739,
-            "end": 324.36626016260163
+            "start": 316.119,
+            "end": 323.42
           },
           {
             "text": "The odds of a teenager having access to that kind of computing power at that time were roughly one in a million.",
-            "start": 325.10632700993676,
-            "end": 329.9067606142728
+            "start": 324.16,
+            "end": 328.96
           },
           {
             "text": "That extraordinary stroke of luck set the stage for the creation of Microsoft.",
-            "start": 330.3868039747064,
-            "end": 334.58718337850047
+            "start": 329.44,
+            "end": 333.64
           }
         ]
       },
@@ -345,28 +345,28 @@
         "sentences": [
           {
             "text": "But there is a darker half to this story.",
-            "start": 335.2872466124661,
-            "end": 337.1274128274616
+            "start": 334.341,
+            "end": 336.181
           },
           {
             "text": "Gates had a best friend named Kent Evans.",
-            "start": 337.74746883468833,
-            "end": 339.80765492321586
+            "start": 336.801,
+            "end": 338.861
           },
           {
             "text": "Kent was just as brilliant as Gates, just as obsessed with coding, and shared the exact same world-changing ambition.",
-            "start": 340.2676964769648,
-            "end": 346.28824028906956
+            "start": 339.321,
+            "end": 345.342
           },
           {
             "text": "But before they even graduated, Kent died in a tragic mountaineering accident.",
-            "start": 346.88829448961155,
-            "end": 351.24868834688345
+            "start": 345.942,
+            "end": 350.302
           },
           {
             "text": "The odds of a high school student dying on a mountain are also about one in a million.",
-            "start": 351.94875158084915,
-            "end": 355.6290840108401
+            "start": 351.002,
+            "end": 354.682
           }
         ]
       },
@@ -375,23 +375,23 @@
         "sentences": [
           {
             "text": "Gates experienced a one-in-a-million stroke of positive variance.",
-            "start": 356.00911833785005,
-            "end": 359.5094345076784
+            "start": 355.062,
+            "end": 358.563
           },
           {
             "text": "That is luck.",
-            "start": 359.94947425474254,
-            "end": 360.889559168925
+            "start": 359.003,
+            "end": 359.943
           },
           {
             "text": "Kent experienced a one-in-a-million stroke of negative variance.",
-            "start": 361.60962420957543,
-            "end": 364.9899295392954
+            "start": 360.663,
+            "end": 364.043
           },
           {
             "text": "That is risk.",
-            "start": 365.4099674796748,
-            "end": 366.05002529358626
+            "start": 364.463,
+            "end": 365.103
           }
         ]
       },
@@ -400,18 +400,18 @@
         "sentences": [
           {
             "text": "Luck and risk are siblings; they are doppelg\u00e4ngers.",
-            "start": 366.71008491418246,
-            "end": 369.8503685636856
+            "start": 365.763,
+            "end": 368.904
           },
           {
             "text": "The author reveals that outcomes are rarely just the result of individual effort.",
-            "start": 370.350413730804,
-            "end": 374.43078229448963
+            "start": 369.404,
+            "end": 373.484
           },
           {
             "text": "Furthermore, the vast majority of massive financial success is driven by \"tails\"\u2014extreme, rare outlier events.",
-            "start": 375.07084010840106,
-            "end": 382.87154471544716
+            "start": 374.124,
+            "end": 381.925
           }
         ]
       },
@@ -420,18 +420,18 @@
         "sentences": [
           {
             "text": "In finance, as in business, you can be completely wrong half the time and still make a fortune, provided your few successful ventures catch a massive tailwind.",
-            "start": 383.77162601626014,
-            "end": 392.23239024390244
+            "start": 382.825,
+            "end": 391.286
           },
           {
             "text": "You don't need to be right every time.",
-            "start": 392.8724480578139,
-            "end": 394.55259981933153
+            "start": 391.926,
+            "end": 393.606
           },
           {
             "text": "You just need to survive long enough to catch the right wave.",
-            "start": 394.892630532972,
-            "end": 397.1728364950316
+            "start": 393.946,
+            "end": 396.226
           }
         ]
       },
@@ -440,8 +440,8 @@
         "sentences": [
           {
             "text": "Catching the Algorithmic Tailwind",
-            "start": 397.7928925022584,
-            "end": 399.21302077687443
+            "start": 396.846,
+            "end": 398.266
           }
         ]
       },
@@ -450,23 +450,23 @@
         "sentences": [
           {
             "text": "Let's drag this into the reality of the modern market.",
-            "start": 399.61305691056907,
-            "end": 401.793253839205
+            "start": 398.666,
+            "end": 400.847
           },
           {
             "text": "Think about the explosive rise of AI and data center infrastructure over the last few years.",
-            "start": 402.1932899728997,
-            "end": 407.37375790424574
+            "start": 401.247,
+            "end": 406.427
           },
           {
             "text": "Someone who heavily allocated capital into specific GPU manufacturers five years ago might be parading around as a visionary genius today.",
-            "start": 408.09382294489615,
-            "end": 415.9345311653117
+            "start": 407.147,
+            "end": 414.988
           },
           {
             "text": "But were they truly predicting the exact trajectory of generative AI, or did they happen to be standing in the right sector right before a massive, unpredictable technological boom reshaped the global economy?",
-            "start": 416.6345943992773,
-            "end": 426.3954760614273
+            "start": 415.688,
+            "end": 425.449
           }
         ]
       },
@@ -475,18 +475,18 @@
         "sentences": [
           {
             "text": "If you try to flawlessly replicate their specific strategy now, assuming it was pure skill, you might end up swallowing the \"risk\" side of the coin just as the market cycle shifts.",
-            "start": 426.8755194218609,
-            "end": 436.19636133694667
+            "start": 425.929,
+            "end": 435.25
           },
           {
             "text": "In today\u2019s hyper-connected environment\u2014where a single regulatory shift in Clean Energy, a sudden breakthrough in decentralized networks, or an overnight geopolitical trade war can erase billions in value\u2014you cannot accurately predict the future.",
-            "start": 437.0164354110208,
-            "end": 450.8776874435411
+            "start": 436.07,
+            "end": 449.931
           },
           {
             "text": "The variables are too dense.",
-            "start": 451.5377470641373,
-            "end": 452.71785365853657
+            "start": 450.591,
+            "end": 451.771
           }
         ]
       },
@@ -495,23 +495,23 @@
         "sentences": [
           {
             "text": "Your objective is not to be a flawless oracle.",
-            "start": 453.1978970189702,
-            "end": 455.238081300813
+            "start": 452.251,
+            "end": 454.291
           },
           {
             "text": "Your objective is endurance.",
-            "start": 455.6981228545619,
-            "end": 457.638298102981
+            "start": 454.751,
+            "end": 456.692
           },
           {
             "text": "You must construct a system robust enough to weather the 99 terrible or mediocre days so that your capital is still sitting at the table when that 1 extraordinary day of massive returns finally arrives.",
-            "start": 458.318359530262,
-            "end": 469.45936585365854
+            "start": 457.372,
+            "end": 468.513
           },
           {
             "text": "The secret isn't predicting the tails; it's surviving the wait.",
-            "start": 470.1594290876242,
-            "end": 473.6597452574525
+            "start": 469.213,
+            "end": 472.713
           }
         ]
       }
@@ -522,43 +522,43 @@
         "sentences": [
           {
             "text": "Have you ever noticed that hitting your financial targets rarely feels as good as you thought it would?",
-            "start": 480.2403293046068,
-            "end": 484.30068488351725
+            "start": 479.294,
+            "end": 483.354
           },
           {
             "text": "You hustle, you scrape, you finally hit that magic number in your portfolio\u2014and within forty-eight hours, the satisfaction evaporates.",
-            "start": 484.74072341916275,
-            "end": 491.8813487475915
+            "start": 483.794,
+            "end": 490.935
           },
           {
             "text": "You immediately set a new, higher target.",
-            "start": 492.38139253809777,
-            "end": 494.5415817130846
+            "start": 491.435,
+            "end": 493.595
           },
           {
             "text": "The friction here is that most people believe wealth is a numbers game, but it is actually a psychology game.",
-            "start": 494.92161499386935,
-            "end": 500.442098441058
+            "start": 493.975,
+            "end": 499.495
           },
           {
             "text": "We fail at this because we allow our ego to scale linearly with our net worth.",
-            "start": 500.96214398318443,
-            "end": 504.98249605885445
+            "start": 500.015,
+            "end": 504.036
           },
           {
             "text": "We step onto a hedonic treadmill, convinced that if we just get a little bit more, we will finally arrive.",
-            "start": 505.4825398493607,
-            "end": 511.0430267997898
+            "start": 504.536,
+            "end": 510.096
           },
           {
             "text": "But the goalpost has wheels.",
-            "start": 511.72308635487826,
-            "end": 513.1232089682957
+            "start": 510.776,
+            "end": 512.177
           },
           {
             "text": "People destroy perfectly good financial plans, taking catastrophic risks, simply because they are playing a game of comparison they can never win.",
-            "start": 513.7232615169031,
-            "end": 521.1239096163952
+            "start": 512.777,
+            "end": 520.177
           }
         ]
       },
@@ -567,8 +567,8 @@
         "sentences": [
           {
             "text": "The Phantom in the Ferrari",
-            "start": 522.1239971974076,
-            "end": 523.2240935365213
+            "start": 521.177,
+            "end": 522.277
           }
         ]
       },
@@ -577,13 +577,13 @@
         "sentences": [
           {
             "text": "The author crystalizes this trap through a brilliant concept called the \"Man in the Car Paradox.\"",
-            "start": 523.764140830268,
-            "end": 528.424548957786
+            "start": 522.817,
+            "end": 527.478
           },
           {
             "text": "Imagine you are walking down the street and a sleek, roaring $200,000 Ferrari pulls up to the stoplight.",
-            "start": 529.2446207742162,
-            "end": 534.5250832019618
+            "start": 528.298,
+            "end": 533.578
           }
         ]
       },
@@ -592,23 +592,23 @@
         "sentences": [
           {
             "text": "What goes through your mind?",
-            "start": 534.9051164827465,
-            "end": 535.7851935540375
+            "start": 533.958,
+            "end": 534.838
           },
           {
             "text": "You almost never look at the driver and think, \"Wow, the guy driving that car is incredibly cool and successful.",
-            "start": 536.4852548607462,
-            "end": 542.4257750919601
+            "start": 535.539,
+            "end": 541.479
           },
           {
             "text": "I admire him.\"",
-            "start": 543.3258539148712,
-            "end": 544.0059134699598
+            "start": 542.379,
+            "end": 543.059
           },
           {
             "text": "Instead, you look at the car and think, \"If I had that car, people would think I am cool.\"",
-            "start": 544.6459695218077,
-            "end": 549.7064126817306
+            "start": 543.699,
+            "end": 548.76
           }
         ]
       },
@@ -617,38 +617,38 @@
         "sentences": [
           {
             "text": "Do you see the tragic irony?",
-            "start": 550.4864809949203,
-            "end": 551.6865860921353
+            "start": 549.54,
+            "end": 550.74
           },
           {
             "text": "The driver purchased the Ferrari explicitly to signal their wealth and command your admiration.",
-            "start": 552.2466351375022,
-            "end": 556.3269924680329
+            "start": 551.3,
+            "end": 555.38
           },
           {
             "text": "But you bypass the driver entirely, using their expensive possession as a mirror to reflect your own desires for status.",
-            "start": 556.9670485198809,
-            "end": 563.0475810124365
+            "start": 556.02,
+            "end": 562.101
           },
           {
             "text": "Nobody is as impressed with your stuff as you are.",
-            "start": 563.7476423191453,
-            "end": 566.0878472587143
+            "start": 562.801,
+            "end": 565.141
           },
           {
             "text": "The author also notes the tragic trajectory of incredibly wealthy executives\u2014people who already had hundreds of millions of dollars\u2014who committed financial crimes just to get a little bit more.",
-            "start": 566.7479050621826,
-            "end": 576.108724820459
+            "start": 565.801,
+            "end": 575.162
           },
           {
             "text": "They risked something they had and needed (their freedom and reputation) for something they didn't have and didn't need (a higher ranking on a billionaire's list).",
-            "start": 576.7687826239271,
-            "end": 584.7894850236469
+            "start": 575.822,
+            "end": 583.843
           },
           {
             "text": "They completely forgot how to define the word \"enough.\"",
-            "start": 585.3295323173936,
-            "end": 587.7897477666842
+            "start": 584.383,
+            "end": 586.843
           }
         ]
       },
@@ -657,8 +657,8 @@
         "sentences": [
           {
             "text": "Flexing in the Digital Colosseum",
-            "start": 588.3297950604309,
-            "end": 590.189957961114
+            "start": 587.383,
+            "end": 589.243
           }
         ]
       },
@@ -667,18 +667,18 @@
         "sentences": [
           {
             "text": "Let's pull this into the hyper-connected reality of today.",
-            "start": 590.6099947451393,
-            "end": 593.3102312138728
+            "start": 589.663,
+            "end": 592.364
           },
           {
             "text": "The \"Man in the Car\" is no longer just a guy at a stoplight; he is everywhere.",
-            "start": 593.7302679978981,
-            "end": 597.7306183219478
+            "start": 592.784,
+            "end": 596.784
           },
           {
             "text": "The ego trap has gone digital, frictionless, and infinite.",
-            "start": 598.310669118935,
-            "end": 601.8109756524785
+            "start": 597.364,
+            "end": 600.864
           }
         ]
       },
@@ -687,28 +687,28 @@
         "sentences": [
           {
             "text": "Fifteen years ago, you only had to compare your financial success to your immediate neighbors.",
-            "start": 602.5110369591873,
-            "end": 607.071436328604
+            "start": 601.564,
+            "end": 606.125
           },
           {
             "text": "Today, because of social media, remote work digital nomads, and viral trading communities, you are forced to compare your portfolio to the top 0.001% of the global internet.",
-            "start": 607.6714888772115,
-            "end": 618.172408477842
+            "start": 606.725,
+            "end": 617.226
           },
           {
             "text": "You might execute a brilliant, disciplined strategy, securing a solid, sustainable return on a clean energy ETF or a well-researched AI infrastructure play.",
-            "start": 618.972478542652,
-            "end": 628.0132702750044
+            "start": 618.026,
+            "end": 627.067
           },
           {
             "text": "You should be thrilled.",
-            "start": 628.4333070590296,
-            "end": 631.033534769662
+            "start": 627.277,
+            "end": 628.397
           },
           {
             "text": "But then you open your phone and see a 19-year-old who turned a stimulus check into millions by gambling on a decentralized crypto token.",
-            "start": 631.4335698020669,
-            "end": 638.274168856192
+            "start": 628.497,
+            "end": 635.337
           }
         ]
       },
@@ -717,33 +717,33 @@
         "sentences": [
           {
             "text": "Instantly, your very reasonable success feels like a failure.",
-            "start": 638.7142073918375,
-            "end": 641.894485899457
+            "start": 635.777,
+            "end": 638.957
           },
           {
             "text": "Your ego screams that you are falling behind.",
-            "start": 642.3345244351025,
-            "end": 644.2946960938868
+            "start": 639.398,
+            "end": 641.358
           },
           {
             "text": "In the modern market, the ultimate scarcity isn't capital or data; it is the psychological armor required to ignore what everyone else is doing.",
-            "start": 645.1347696619373,
-            "end": 653.2954843229988
+            "start": 642.198,
+            "end": 650.358
           },
           {
             "text": "If you let the viral screenshots of overnight tech millionaires dictate your baseline for success, you will eventually take uncharacteristic risks that blow up your entire life's work.",
-            "start": 653.9955456297075,
-            "end": 663.3163618847434
+            "start": 651.059,
+            "end": 660.379
           },
           {
             "text": "You have to realize that comparing your behind-the-scenes reality to someone else's curated highlight reel is a rigged game.",
-            "start": 664.0964301979332,
-            "end": 670.4169837099316
+            "start": 661.159,
+            "end": 667.48
           },
           {
             "text": "The only way to win is to refuse to play.",
-            "start": 670.8570222455771,
-            "end": 672.9572061657033
+            "start": 667.92,
+            "end": 670.02
           }
         ]
       }
@@ -754,8 +754,8 @@
         "sentences": [
           {
             "text": "The Curse of the Maximum Yield",
-            "start": 708.9203986645718,
-            "end": 710.3805420267086
+            "start": 705.841,
+            "end": 707.301
           }
         ]
       },
@@ -764,38 +764,38 @@
         "sentences": [
           {
             "text": "Here is a secret that the loudest voices in the financial media desperately want you to ignore: hunting for the highest possible return is usually what destroys your wealth.",
-            "start": 711.00060290652,
-            "end": 719.6014473684211
+            "start": 707.921,
+            "end": 716.522
           },
           {
             "text": "The friction here is rooted in our impatience.",
-            "start": 720.2615121759623,
-            "end": 722.4817301649647
+            "start": 717.182,
+            "end": 719.402
           },
           {
             "text": "We treat investing like a drag race, constantly scanning the horizon for the fastest-moving vehicle.",
-            "start": 722.8617674783975,
-            "end": 727.9022623723488
+            "start": 719.782,
+            "end": 724.822
           },
           {
             "text": "If one asset is up 20% and ours is only up 8%, we feel like we are losing.",
-            "start": 728.4223134328358,
-            "end": 732.8227454831108
+            "start": 725.342,
+            "end": 729.743
           },
           {
             "text": "So, we switch lanes.",
-            "start": 733.3227945797329,
-            "end": 734.6029202670857
+            "start": 730.243,
+            "end": 731.523
           },
           {
             "text": "We pivot.",
-            "start": 734.9229516889238,
-            "end": 735.3229909662215
+            "start": 731.843,
+            "end": 732.243
           },
           {
             "text": "We interrupt the process.",
-            "start": 735.7430322073841,
-            "end": 736.8431402199528
+            "start": 732.663,
+            "end": 733.763
           }
         ]
       },
@@ -804,33 +804,33 @@
         "sentences": [
           {
             "text": "But wealth creation isn't a drag race; it is a glacier.",
-            "start": 737.5832128829537,
-            "end": 740.4634956794972
+            "start": 734.503,
+            "end": 737.384
           },
           {
             "text": "Most people fail because they misunderstand the fundamental math of compounding.",
-            "start": 741.1635644147683,
-            "end": 745.3039709347997
+            "start": 738.084,
+            "end": 742.224
           },
           {
             "text": "They think compounding is about earning massive percentages every single year.",
-            "start": 745.9840377062059,
-            "end": 750.684499214454
+            "start": 742.904,
+            "end": 747.605
           },
           {
             "text": "It isn't.",
-            "start": 751.3245620581304,
-            "end": 751.7646052631579
+            "start": 748.245,
+            "end": 748.685
           },
           {
             "text": "Compounding is a stubborn, slow-moving machine that only requires one input to work its magic: unbroken, continuous time.",
-            "start": 752.26465435978,
-            "end": 759.9054045561666
+            "start": 749.185,
+            "end": 756.826
           },
           {
             "text": "Every time you panic, chase a new trend, or try to dodge a market dip, you unplug the machine and reset the clock to zero.",
-            "start": 760.6254752553025,
-            "end": 767.1661174391202
+            "start": 757.546,
+            "end": 764.086
           }
         ]
       },
@@ -839,8 +839,8 @@
         "sentences": [
           {
             "text": "The $81 Billion Birthday and the Price of Admission",
-            "start": 767.6661665357424,
-            "end": 770.5864532600157
+            "start": 764.586,
+            "end": 767.507
           }
         ]
       },
@@ -849,18 +849,18 @@
         "sentences": [
           {
             "text": "The author shatters this illusion by pointing to the most famous investor alive: Warren Buffett.",
-            "start": 771.0464984289081,
-            "end": 775.5269383346426
+            "start": 767.967,
+            "end": 772.447
           },
           {
             "text": "We attribute Buffett\u2019s fortune to supreme stock-picking intelligence.",
-            "start": 775.9869835035349,
-            "end": 779.48732717989
+            "start": 772.907,
+            "end": 776.407
           },
           {
             "text": "But the author reveals a staggering mathematical reality: of Buffett's roughly $84.5 billion net worth (at the time the book was written), $81.5 billion of it came after his 65th birthday.",
-            "start": 780.207397879026,
-            "end": 790.0683660644148
+            "start": 777.128,
+            "end": 786.989
           }
         ]
       },
@@ -869,23 +869,23 @@
         "sentences": [
           {
             "text": "Buffett isn't the greatest investor of all time because he had the highest annual returns.",
-            "start": 790.5884171249018,
-            "end": 794.5288040062844
+            "start": 787.509,
+            "end": 791.449
           },
           {
             "text": "In fact, there are quantitative fund managers who boast significantly higher average annual returns than him.",
-            "start": 795.1088609583661,
-            "end": 800.0693479968578
+            "start": 792.029,
+            "end": 796.99
           },
           {
             "text": "Buffett's secret is simply that he has been achieving good returns uninterrupted for three-quarters of a century.",
-            "start": 800.5293931657502,
-            "end": 805.2098527101335
+            "start": 797.45,
+            "end": 802.13
           },
           {
             "text": "He never stopped the engine.",
-            "start": 805.9699273369993,
-            "end": 807.0300314218382
+            "start": 802.89,
+            "end": 803.95
           }
         ]
       },
@@ -894,48 +894,48 @@
         "sentences": [
           {
             "text": "But how do you keep the engine running when the market collapses?",
-            "start": 808.1501413982718,
-            "end": 810.7103927729772
+            "start": 805.07,
+            "end": 807.631
           },
           {
             "text": "The author explains this through the metaphor of a \"fee versus a fine.\"",
-            "start": 811.1904399057345,
-            "end": 814.8107953652789
+            "start": 808.111,
+            "end": 811.731
           },
           {
             "text": "When you get a speeding ticket, that is a fine.",
-            "start": 815.3308464257659,
-            "end": 817.431052631579
+            "start": 812.251,
+            "end": 814.351
           },
           {
             "text": "It means you did something wrong; you are being punished and you should change your behavior.",
-            "start": 817.8510938727416,
-            "end": 821.9514964650432
+            "start": 814.771,
+            "end": 818.872
           },
           {
             "text": "But when you pay $150 to get into Disneyland, that is a fee.",
-            "start": 822.351535742341,
-            "end": 825.8118754909663
+            "start": 819.272,
+            "end": 822.732
           },
           {
             "text": "It is simply the price of admission to experience something great.",
-            "start": 826.371930479183,
-            "end": 829.7522623723488
+            "start": 823.292,
+            "end": 826.672
           },
           {
             "text": "Market volatility\u2014the agonizing 20% or 30% drops\u2014is not a fine.",
-            "start": 830.5523409269442,
-            "end": 835.9528711704635
+            "start": 827.473,
+            "end": 832.873
           },
           {
             "text": "It does not mean you made a mistake.",
-            "start": 836.4929241948154,
-            "end": 837.8330557737628
+            "start": 833.413,
+            "end": 834.753
           },
           {
             "text": "It is the unavoidable fee you must pay to access the theme park of long-term compounding.",
-            "start": 838.2931009426552,
-            "end": 843.2735899450117
+            "start": 835.213,
+            "end": 840.194
           }
         ]
       },
@@ -944,8 +944,8 @@
         "sentences": [
           {
             "text": "Weathering the AI Super-Cycle",
-            "start": 843.7736390416339,
-            "end": 845.4138000785546
+            "start": 840.694,
+            "end": 842.334
           }
         ]
       },
@@ -954,18 +954,18 @@
         "sentences": [
           {
             "text": "Let\u2019s contextualize this for the modern market.",
-            "start": 845.9138491751768,
-            "end": 848.0540593087196
+            "start": 842.834,
+            "end": 844.974
           },
           {
             "text": "We are currently watching a massive structural shift regarding artificial intelligence, autonomous networks, and global data center expansion.",
-            "start": 848.6341162608012,
-            "end": 855.8348232521603
+            "start": 845.554,
+            "end": 852.755
           },
           {
             "text": "The long-term trajectory of these technologies is incredibly profound.",
-            "start": 856.4348821681068,
-            "end": 859.9552278083268
+            "start": 853.355,
+            "end": 856.875
           }
         ]
       },
@@ -974,13 +974,13 @@
         "sentences": [
           {
             "text": "However, the day-to-day reality of participating in this super-cycle is brutal.",
-            "start": 860.615292615868,
-            "end": 865.0357266300078
+            "start": 857.535,
+            "end": 861.956
           },
           {
             "text": "A sudden semiconductor export restriction, a minor trade war whisper, or an unexpected shift in remote-work enterprise spending can send a perfectly healthy AI infrastructure company plummeting 35% in a single month.",
-            "start": 865.4957717989003,
-            "end": 877.7969795758052
+            "start": 862.416,
+            "end": 874.717
           }
         ]
       },
@@ -989,28 +989,28 @@
         "sentences": [
           {
             "text": "When modern investors see that flash crash on their screens, their instinct is to view it as a speeding ticket.",
-            "start": 878.2570247446976,
-            "end": 883.4375333857031
+            "start": 875.177,
+            "end": 880.358
           },
           {
             "text": "They think, \u201cI made a mistake, I need to exit immediately to stop the pain.\u201d",
-            "start": 884.0775962293794,
-            "end": 887.2779104477612
+            "start": 880.998,
+            "end": 884.198
           },
           {
             "text": "But if you truly understand the underlying thesis of the asset, that 35% drop is just the admission fee.",
-            "start": 888.1579968578162,
-            "end": 893.638534956795
+            "start": 885.078,
+            "end": 890.559
           },
           {
             "text": "If you refuse to pay the fee of modern market volatility, you will never be allowed to stay on the ride long enough to let the compounding engine do its actual work.",
-            "start": 894.158586017282,
-            "end": 902.1393695993715
+            "start": 891.079,
+            "end": 899.06
           },
           {
             "text": "You cannot get a multi-decade technological tailwind for free.",
-            "start": 902.6394186959938,
-            "end": 905.8397329143755
+            "start": 899.56,
+            "end": 902.76
           }
         ]
       }
@@ -1021,28 +1021,28 @@
         "sentences": [
           {
             "text": "Getting wealthy is glamorous; staying wealthy is agonizingly dull.",
-            "start": 911.1601513916385,
-            "end": 914.5403482007686
+            "start": 908.08,
+            "end": 911.461
           },
           {
             "text": "The financial world glorifies the ascent.",
-            "start": 915.1603843018515,
-            "end": 917.2405054151624
+            "start": 912.081,
+            "end": 914.161
           },
           {
             "text": "We obsess over the visionaries who see what no one else sees, the risk-takers who put everything on the line, and the bold optimists who look at a skeptical market and confidently declare, \"I am right, and everyone else is wrong.\"",
-            "start": 917.7805368580412,
-            "end": 929.6412274368231
+            "start": 914.701,
+            "end": 926.561
           },
           {
             "text": "Getting money absolutely demands this aggressive, forward-leaning posture.",
-            "start": 930.821296145336,
-            "end": 934.481509258181
+            "start": 927.741,
+            "end": 931.402
           },
           {
             "text": "You must be optimistic enough to believe that the future will be larger and more profitable than the past.",
-            "start": 935.2015511820193,
-            "end": 940.001830674275
+            "start": 932.122,
+            "end": 936.922
           }
         ]
       },
@@ -1051,38 +1051,38 @@
         "sentences": [
           {
             "text": "But here is the brutal friction that shatters most portfolios: the very psychological traits required to make money are the exact traits that will mathematically guarantee you lose it.",
-            "start": 940.4618574589496,
-            "end": 948.9023488994992
+            "start": 937.382,
+            "end": 945.823
           },
           {
             "text": "People fail because they treat wealth generation and wealth preservation as the exact same discipline.",
-            "start": 949.5223850005822,
-            "end": 954.7026866193082
+            "start": 946.443,
+            "end": 951.623
           },
           {
             "text": "They are not just different skills; they are polar opposites.",
-            "start": 955.242718062187,
-            "end": 958.0428810993361
+            "start": 952.163,
+            "end": 954.963
           },
           {
             "text": "To keep your wealth, you must undergo a complete psychological inversion.",
-            "start": 958.602913706766,
-            "end": 962.4031349714685
+            "start": 955.523,
+            "end": 959.323
           },
           {
             "text": "You have to trade your visionary optimism for a creeping, constant paranoia.",
-            "start": 963.2031815535111,
-            "end": 968.4034843367881
+            "start": 960.123,
+            "end": 965.324
           },
           {
             "text": "You must assume that your past success was largely a byproduct of a temporary tailwind, and that tomorrow's market is actively conspiring to take it all back.",
-            "start": 969.2035309188308,
-            "end": 978.2640584604634
+            "start": 966.124,
+            "end": 975.184
           },
           {
             "text": "When you refuse to shift gears\u2014when you keep your foot slammed on the accelerator of optimism after you have already won the race\u2014you eventually drive your portfolio straight off a cliff.",
-            "start": 979.0241027134039,
-            "end": 988.2846419005473
+            "start": 975.944,
+            "end": 985.205
           }
         ]
       },
@@ -1091,8 +1091,8 @@
         "sentences": [
           {
             "text": "The Ghost of Jesse Livermore and the Mechanics of Survival",
-            "start": 988.9646814952835,
-            "end": 991.8048468615348
+            "start": 985.885,
+            "end": 988.725
           }
         ]
       },
@@ -1101,28 +1101,28 @@
         "sentences": [
           {
             "text": "The author illustrates this catastrophic failure to shift gears through the haunting story of Jesse Livermore.",
-            "start": 992.4048817980668,
-            "end": 997.4851775940374
+            "start": 989.325,
+            "end": 994.405
           },
           {
             "text": "In the early 20th century, Livermore was arguably the greatest stock trader alive.",
-            "start": 998.1252148596716,
-            "end": 1002.1654500989868
+            "start": 995.045,
+            "end": 999.086
           },
           {
-            "text": "When the catastrophic market crash of 1929 hit, wiping out a generation of wealth and plunging the nation into the Great Depression, Livermore\u2019s wife locked their doors, assuming they were completely ruined like everyone else in their social circle.",
-            "start": 1002.8254885291719,
-            "end": 1014.2261523232793
+            "text": "When the catastrophic market crash of 1929 hit, wiping out a generation of wealth and plunging the nation into the Great Depression, Livermore\u2019s wife met him at the door in tears, sure they were ruined like everyone else they knew.",
+            "start": 999.286,
+            "end": 1011.606
           },
           {
             "text": "But Livermore returned home with unbelievable news: he had aggressively shorted the market.",
-            "start": 1014.6061744497496,
-            "end": 1018.8064190054733
+            "start": 1011.826,
+            "end": 1016.026
           },
           {
-            "text": "While the world burned, Livermore made the modern equivalent of over three billion dollars in a single week.",
-            "start": 1019.3864527774542,
-            "end": 1024.7267637125888
+            "text": "While the world burned, Livermore made the modern equivalent of over three billion dollars in a single day.",
+            "start": 1016.426,
+            "end": 1022.226
           }
         ]
       },
@@ -1131,33 +1131,33 @@
         "sentences": [
           {
             "text": "He had achieved the ultimate financial victory.",
-            "start": 1025.3668009782227,
-            "end": 1027.4069197624315
+            "start": 1022.576,
+            "end": 1024.616
           },
           {
             "text": "He was invincible.",
-            "start": 1027.9469512053104,
-            "end": 1029.06701642017
+            "start": 1025.156,
+            "end": 1026.276
           },
           {
             "text": "But Livermore could not turn off the risk-taking engine that made him a billionaire.",
-            "start": 1029.667051356702,
-            "end": 1033.2472598113427
+            "start": 1026.876,
+            "end": 1030.456
           },
           {
             "text": "He kept placing massive, highly leveraged, wildly optimistic bets on the market, assuming his own genius was a permanent shield.",
-            "start": 1033.7872912542214,
-            "end": 1040.7876988470944
+            "start": 1030.996,
+            "end": 1037.997
           },
           {
             "text": "He lacked the paranoia required to protect what he had built.",
-            "start": 1041.5077407709327,
-            "end": 1044.3079038080818
+            "start": 1038.717,
+            "end": 1041.517
           },
           {
             "text": "Four years later, Livermore had lost absolutely everything, culminating in tragedy.",
-            "start": 1045.1279515546755,
-            "end": 1049.828225224176
+            "start": 1042.337,
+            "end": 1047.037
           }
         ]
       },
@@ -1166,38 +1166,38 @@
         "sentences": [
           {
             "text": "This story perfectly highlights the author\u2019s concept of \"Room for Error,\" often called the margin of safety.",
-            "start": 1050.5882694771165,
-            "end": 1055.9685827413532
+            "start": 1047.797,
+            "end": 1053.178
           },
           {
             "text": "Room for error is the unspoken, unglamorous secret of the world's most enduring investors.",
-            "start": 1056.6486223360894,
-            "end": 1061.7489192966111
+            "start": 1053.858,
+            "end": 1058.958
           },
           {
             "text": "It is the understanding that your predictive models will eventually be wrong.",
-            "start": 1064.3690718528007,
-            "end": 1068.0492861301968
+            "start": 1061.578,
+            "end": 1065.258
           },
           {
             "text": "If your financial plan requires the market to perform exactly as you predicted in order for you to survive, you are playing Russian roulette.",
-            "start": 1068.8493327122394,
-            "end": 1076.1497577733783
+            "start": 1066.058,
+            "end": 1073.359
           },
           {
             "text": "Building an unbreakable defense means engineering a life and a portfolio that can endure a reality where your assumptions are completely shattered.",
-            "start": 1076.4897775707464,
-            "end": 1083.8302049609874
+            "start": 1073.699,
+            "end": 1081.039
           },
           {
             "text": "It is the realization that survival is not just one of the strategies; survival is the only foundation upon which compounding can actually work.",
-            "start": 1084.6102503784791,
-            "end": 1092.1106870851286
+            "start": 1081.819,
+            "end": 1089.32
           },
           {
             "text": "If you are forced out of the game during a downturn, your past brilliance is entirely erased.",
-            "start": 1092.6107161989053,
-            "end": 1097.2109840456503
+            "start": 1089.82,
+            "end": 1094.42
           }
         ]
       },
@@ -1206,8 +1206,8 @@
         "sentences": [
           {
             "text": "Surviving the Algorithmic Meat Grinder",
-            "start": 1097.8110189821823,
-            "end": 1099.8711389309422
+            "start": 1095.02,
+            "end": 1097.08
           }
         ]
       },
@@ -1216,23 +1216,23 @@
         "sentences": [
           {
             "text": "Fast forward to our current reality.",
-            "start": 1100.3911692092697,
-            "end": 1101.8512542214976
+            "start": 1097.6,
+            "end": 1099.06
           },
           {
             "text": "The velocity of money and the sheer speed of information have violently accelerated.",
-            "start": 1102.3912856643763,
-            "end": 1106.6515337137532
+            "start": 1099.6,
+            "end": 1103.861
           },
           {
             "text": "We are navigating an era of unprecedented leverage and hyperspeed narrative-driven markets.",
-            "start": 1107.0915593338768,
-            "end": 1111.8918388261325
+            "start": 1104.301,
+            "end": 1109.101
           },
           {
             "text": "Consider the billions of dollars currently flowing into AI infrastructure and massive data centers, the wild swings of clean energy ETFs reacting to a single regulatory rumor, or the chaotic, 24/7 global casino of cryptocurrency.",
-            "start": 1112.671884243624,
-            "end": 1126.352680796553
+            "start": 1109.881,
+            "end": 1123.562
           }
         ]
       },
@@ -1241,13 +1241,13 @@
         "sentences": [
           {
             "text": "In this hyper-connected environment, the illusion of safety is a dangerous and intoxicating trap.",
-            "start": 1126.9127134039827,
-            "end": 1132.8330581110981
+            "start": 1124.122,
+            "end": 1130.042
           },
           {
             "text": "People build complex, highly optimized portfolios that work flawlessly\u2014right up until a sudden geopolitical trade war severs a critical semiconductor supply chain, or an unforeseen algorithmic shift triggers a cascading flash crash across the network.",
-            "start": 1133.3130860603237,
-            "end": 1147.413907068825
+            "start": 1130.522,
+            "end": 1144.623
           }
         ]
       },
@@ -1256,33 +1256,38 @@
         "sentences": [
           {
             "text": "Today, having room for error isn't just about keeping a percentage of your portfolio in cash.",
-            "start": 1148.1339489926631,
-            "end": 1152.8942261558168
+            "start": 1145.343,
+            "end": 1150.103
           },
           {
             "text": "It is about structural, psychological defense.",
-            "start": 1153.4942610923488,
-            "end": 1156.4544334459065
+            "start": 1150.703,
+            "end": 1153.664
           },
           {
             "text": "It means asking yourself what happens if the remote work trend completely reverses, commercial real estate collapses, and the specific tech sector you are heavily exposed to experiences a decade-long winter.",
-            "start": 1157.3144835216024,
-            "end": 1167.7750925818095
+            "start": 1154.524,
+            "end": 1164.984
           },
           {
             "text": "A modern margin of safety means recognizing that the unprecedented will happen.",
-            "start": 1168.5751391638523,
-            "end": 1173.0353988587399
+            "start": 1165.784,
+            "end": 1170.245
           },
           {
-            "text": "If you have leveraged yourself to the absolute maximum to capture the upside of the current AI super-cycle, you have left yourself zero room for error when the inevitable, unpredictable macro-shock arrives, that lack of a safety net will force you to liquidate your positions at the absolute worst time just to survive.",
-            "start": 1173.8354454407825,
-            "end": 1191.2564597647606
+            "text": "If you have leveraged yourself to the absolute maximum to capture the upside of the current AI super-cycle, you have left yourself zero room for error.",
+            "start": 1170.544,
+            "end": 1178.524
+          },
+          {
+            "text": "When the inevitable, unpredictable macro-shock arrives, that lack of a safety net will force you to liquidate your positions at the absolute worst time just to survive.",
+            "start": 1178.524,
+            "end": 1187.604
           },
           {
             "text": "You must be skeptical enough to build a massive financial moat today, precisely so you can afford to be optimistic about the decades to come.",
-            "start": 1191.9364993594968,
-            "end": 1197.9168475602655
+            "start": 1188.075,
+            "end": 1194.055
           }
         ]
       }
@@ -1293,18 +1298,18 @@
         "sentences": [
           {
             "text": "Here is a reality most people completely misunderstand about capital: we are conditioned to view money strictly as a medium of exchange for physical goods.",
-            "start": 1254.8402255761116,
-            "end": 1263.5609331385913
+            "start": 1249.595,
+            "end": 1258.316
           },
           {
             "text": "You earn money to exchange it for a car, a house, a vacation, or a watch.",
-            "start": 1264.240988315482,
-            "end": 1268.4213274910742
+            "start": 1258.996,
+            "end": 1263.176
           },
           {
             "text": "The friction that traps almost every investor is the belief that if you are not actively spending your money on something tangible, that money is sitting idle and useless.",
-            "start": 1268.9813729308667,
-            "end": 1277.4420593962998
+            "start": 1263.736,
+            "end": 1272.197
           }
         ]
       },
@@ -1313,48 +1318,48 @@
         "sentences": [
           {
             "text": "Because of this, people only save with a specific purchase in mind.",
-            "start": 1278.16211781889,
-            "end": 1281.6624018175917
+            "start": 1272.917,
+            "end": 1276.417
           },
           {
             "text": "They save for a down payment.",
-            "start": 1282.1824440116845,
-            "end": 1283.4825494969166
+            "start": 1276.937,
+            "end": 1278.237
           },
           {
             "text": "They save for a wedding.",
-            "start": 1283.9025835767607,
-            "end": 1284.9826712106458
+            "start": 1278.657,
+            "end": 1279.738
           },
           {
             "text": "But when you only view money as a ticket to acquire things, you inevitably fall victim to lifestyle creep.",
-            "start": 1285.4627101590393,
-            "end": 1291.0831661798118
+            "start": 1280.218,
+            "end": 1285.838
           },
           {
             "text": "The moment your income increases, your desires stretch to match it.",
-            "start": 1291.5432035053555,
-            "end": 1294.903476144109
+            "start": 1286.298,
+            "end": 1289.658
           },
           {
             "text": "You upgrade your apartment, you upgrade your car, and suddenly your new, massive income is entirely spoken for.",
-            "start": 1295.4635215839012,
-            "end": 1301.7640327815643
+            "start": 1290.218,
+            "end": 1296.519
           },
           {
             "text": "You feel wealthy because you are surrounded by expensive items, but you are actually chained to a higher burn rate.",
-            "start": 1302.4840912041545,
-            "end": 1307.9245326192795
+            "start": 1297.239,
+            "end": 1302.679
           },
           {
             "text": "You are forced to work harder, take on more stress, and answer to more people just to maintain the baseline.",
-            "start": 1308.544582927621,
-            "end": 1313.9050178513469
+            "start": 1303.299,
+            "end": 1308.66
           },
           {
             "text": "You have succeeded in acquiring money, but you have failed to acquire the one thing money is actually designed to buy.",
-            "start": 1314.3650551768906,
-            "end": 1320.4455485232068
+            "start": 1309.12,
+            "end": 1315.2
           }
         ]
       },
@@ -1363,8 +1368,8 @@
         "sentences": [
           {
             "text": "The Highest Dividend",
-            "start": 1321.1256037000974,
-            "end": 1321.9256686140864
+            "start": 1315.88,
+            "end": 1316.681
           }
         ]
       },
@@ -1373,13 +1378,13 @@
         "sentences": [
           {
             "text": "The author shatters this consumption mindset by revealing what he considers the single greatest intrinsic value of a dollar.",
-            "start": 1322.3657043167802,
-            "end": 1329.1062512171372
+            "start": 1317.121,
+            "end": 1323.861
           },
           {
             "text": "He argues that the absolute highest dividend money can possibly pay is the ability to control your own time.",
-            "start": 1329.766304771178,
-            "end": 1334.9267234664069
+            "start": 1324.521,
+            "end": 1329.682
           }
         ]
       },
@@ -1387,24 +1392,29 @@
         "isHeading": false,
         "sentences": [
           {
-            "text": "To illustrate this, the author points to a massive, multi-decade study of elderly populations.",
-            "start": 1335.3267559234014,
-            "end": 1340.947211944174
+            "text": "To illustrate this, the author points to a book by Karl Pillemer, who studies aging.",
+            "start": 1329.812,
+            "end": 1333.852
           },
           {
-            "text": "When researchers asked thousands of elderly people what the secret to a happy life was, almost none of them said \"working hard to make enough money to buy things.\"",
-            "start": 1341.4672541382668,
-            "end": 1349.1078740668613
+            "text": "He interviewed about a thousand older Americans about what they had learned in life.",
+            "start": 1333.852,
+            "end": 1337.732
+          },
+          {
+            "text": "Not one of them said the secret to happiness was working hard to earn money and buy things.",
+            "start": 1337.732,
+            "end": 1342.532
           },
           {
             "text": "None of them cared about the size of their former houses or the prestige of their titles.",
-            "start": 1349.647917883804,
-            "end": 1353.3882213567024
+            "start": 1342.862,
+            "end": 1346.602
           },
           {
             "text": "The overwhelmingly common denominator for happiness was having quality time, strong relationships, and the autonomy to dictate their own schedules.",
-            "start": 1354.1482830249918,
-            "end": 1361.3688688737423
+            "start": 1347.362,
+            "end": 1354.583
           }
         ]
       },
@@ -1413,23 +1423,23 @@
         "sentences": [
           {
             "text": "The author explains that the most powerful form of saving is saving for absolutely nothing at all.",
-            "start": 1361.9889191820837,
-            "end": 1366.9093184031158
+            "start": 1355.203,
+            "end": 1360.123
           },
           {
             "text": "You do not need a specific reason to save.",
-            "start": 1367.2293443687113,
-            "end": 1369.2495082765336
+            "start": 1360.443,
+            "end": 1362.463
           },
           {
             "text": "When you save without a goal, you are no longer saving to buy a product; you are saving to buy options.",
-            "start": 1369.9895683219734,
-            "end": 1375.2499951314508
+            "start": 1363.203,
+            "end": 1368.464
           },
           {
             "text": "You are purchasing a hedge against life's inevitable unpredictability.",
-            "start": 1376.03005842259,
-            "end": 1379.0503034728983
+            "start": 1369.244,
+            "end": 1372.264
           }
         ]
       },
@@ -1438,18 +1448,18 @@
         "sentences": [
           {
             "text": "Every unspent dollar in your bank account represents a tiny piece of your future that you own outright.",
-            "start": 1379.5703456669912,
-            "end": 1384.5307481337227
+            "start": 1372.784,
+            "end": 1377.744
           },
           {
             "text": "It represents the ability to take a lower-paying job that you actually love, the ability to walk away from a toxic boss, or the ability to take a six-month sabbatical without your life falling apart.",
-            "start": 1385.0307887049657,
-            "end": 1396.3917104836091
+            "start": 1378.245,
+            "end": 1389.605
           },
           {
             "text": "True wealth is waking up in the morning and saying, \"I can do whatever I want today.\"",
-            "start": 1396.9517559234014,
-            "end": 1400.752064264849
+            "start": 1390.166,
+            "end": 1393.966
           }
         ]
       },
@@ -1458,8 +1468,8 @@
         "sentences": [
           {
             "text": "The Digital Sweatshop",
-            "start": 1401.4921243102888,
-            "end": 1402.4722038299253
+            "start": 1394.706,
+            "end": 1395.686
           }
         ]
       },
@@ -1468,13 +1478,13 @@
         "sentences": [
           {
             "text": "Let\u2019s translate this into the hyper-accelerated modern era.",
-            "start": 1403.0122476468678,
-            "end": 1405.8124748458292
+            "start": 1396.226,
+            "end": 1399.026
           },
           {
             "text": "Look around at the current boom in tech, remote work, and the frantic race to capitalize on artificial intelligence.",
-            "start": 1406.5925381369684,
-            "end": 1411.992976306394
+            "start": 1399.806,
+            "end": 1405.207
           }
         ]
       },
@@ -1483,28 +1493,28 @@
         "sentences": [
           {
             "text": "We now have a generation of highly paid \"digital nomads\" and tech executives making staggering amounts of money.",
-            "start": 1412.6130266147354,
-            "end": 1418.6335150925024
+            "start": 1405.827,
+            "end": 1411.847
           },
           {
             "text": "But look closely at their lives.",
-            "start": 1419.093552418046,
-            "end": 1420.533669263226
+            "start": 1412.307,
+            "end": 1413.747
           },
           {
             "text": "A remote worker might be pulling in $300,000 a year, but if they are terrified of being replaced by the latest generative AI model, and are chained to their Slack notifications 24/7 to prove their productivity, they are not free.",
-            "start": 1421.2137244401167,
-            "end": 1432.7346592015579
+            "start": 1414.427,
+            "end": 1425.948
           },
           {
             "text": "They have a massive income, but they are living in a digital sweatshop.",
-            "start": 1433.514722492697,
-            "end": 1436.9149983771501
+            "start": 1426.728,
+            "end": 1430.129
           },
           {
             "text": "They have zero autonomy over their Tuesday afternoon.",
-            "start": 1437.3950373255436,
-            "end": 1439.8752385589094
+            "start": 1430.609,
+            "end": 1433.089
           }
         ]
       },
@@ -1513,23 +1523,23 @@
         "sentences": [
           {
             "text": "Conversely, consider someone who built a modest, unglamorous portfolio\u2014perhaps a steady accumulation of basic index funds or stable tech mainstays\u2014but purposely kept their living expenses incredibly low.",
-            "start": 1440.4152823758518,
-            "end": 1451.8562106458942
+            "start": 1433.629,
+            "end": 1445.07
           },
           {
             "text": "They don't have the income to charter a private jet, but they have accumulated enough unspent capital to insulate themselves from the AI panic.",
-            "start": 1452.5762690684842,
-            "end": 1459.6568435572865
+            "start": 1445.79,
+            "end": 1452.871
           },
           {
             "text": "If their industry shifts or a global pandemic reshapes the economy, they don't have to scramble.",
-            "start": 1460.2168889970787,
-            "end": 1464.8372638753651
+            "start": 1453.431,
+            "end": 1458.051
           },
           {
             "text": "They have the flexibility to pause, pivot, and retrain at their own pace.",
-            "start": 1465.497317429406,
-            "end": 1469.497641999351
+            "start": 1458.711,
+            "end": 1462.711
           }
         ]
       },
@@ -1538,23 +1548,23 @@
         "sentences": [
           {
             "text": "In today's world, where algorithms can execute trades in milliseconds and remote work blurs the line between the office and the bedroom, your time is under constant siege.",
-            "start": 1469.9776809477441,
-            "end": 1478.9584096072704
+            "start": 1463.191,
+            "end": 1472.172
           },
           {
             "text": "If you are using your portfolio just to fund a more expensive lifestyle, you are missing his point.",
-            "start": 1479.6184631613112,
-            "end": 1484.3388461538461
+            "start": 1472.832,
+            "end": 1477.553
           },
           {
             "text": "You should be using your portfolio to buy yourself out of the modern grind.",
-            "start": 1484.77888185654,
-            "end": 1487.8391301525478
+            "start": 1477.993,
+            "end": 1481.053
           },
           {
             "text": "Your wealth is measured not by what you can purchase, but by how many months you can truly \"live\" without asking anyone for permission!",
-            "start": 1488.5191853294384,
-            "end": 1495.5597565725413
+            "start": 1481.733,
+            "end": 1488.774
           }
         ]
       }
@@ -1565,28 +1575,28 @@
         "sentences": [
           {
             "text": "Here is a psychological trap that almost everyone falls into: we rely on visual cues to measure success.",
-            "start": 1501.300236573994,
-            "end": 1507.0407321706095
+            "start": 1494.514,
+            "end": 1500.254
           },
           {
             "text": "If you want to know if someone is physically fit, you look at them.",
-            "start": 1507.7607943360385,
-            "end": 1511.3211017095493
+            "start": 1500.975,
+            "end": 1504.535
           },
           {
             "text": "If you want to know if someone is a good public speaker, you listen to them.",
-            "start": 1511.861148333621,
-            "end": 1514.8214039026075
+            "start": 1505.075,
+            "end": 1508.035
           },
           {
             "text": "So, logically, if you want to know if someone is doing well financially, you look at their lifestyle.",
-            "start": 1515.5414660680365,
-            "end": 1520.3418805042306
+            "start": 1508.755,
+            "end": 1513.556
           },
           {
             "text": "You look at the car they drive, the zip code they live in, and the photos they post.",
-            "start": 1520.7619167673977,
-            "end": 1524.6422517699878
+            "start": 1513.976,
+            "end": 1517.856
           }
         ]
       },
@@ -1595,23 +1605,23 @@
         "sentences": [
           {
             "text": "The friction arises because this logic is entirely backwards when it comes to finance.",
-            "start": 1525.0622880331548,
-            "end": 1529.6226817475392
+            "start": 1518.276,
+            "end": 1522.836
           },
           {
             "text": "The only definitive thing you know about someone driving a $100,000 car is that they have $100,000 less in the bank than they did yesterday\u2014or worse, they are drowning in $100,000 of debt.",
-            "start": 1530.1627283716111,
-            "end": 1539.3435209808322
+            "start": 1523.376,
+            "end": 1532.557
           },
           {
             "text": "People completely fail at building long-term security because they are trying to emulate the spending patterns of the rich, completely misunderstanding that true wealth is exactly what you cannot see.",
-            "start": 1539.7435555171817,
-            "end": 1550.6444966327058
+            "start": 1532.957,
+            "end": 1543.858
           },
           {
             "text": "When you use your money to signal to the world how much money you have, you are actively destroying the very thing you are trying to display.",
-            "start": 1551.4245639785875,
-            "end": 1557.5850958383699
+            "start": 1544.638,
+            "end": 1550.799
           }
         ]
       },
@@ -1620,8 +1630,8 @@
         "sentences": [
           {
             "text": "The Price of the Unbought",
-            "start": 1558.3051580037989,
-            "end": 1559.4252547055776
+            "start": 1551.519,
+            "end": 1552.639
           }
         ]
       },
@@ -1630,8 +1640,8 @@
         "sentences": [
           {
             "text": "The author delivers a masterclass on this distinction by brutally separating two words society uses interchangeably: \"Rich\" and \"Wealthy.\"",
-            "start": 1559.8852944223795,
-            "end": 1567.4659488862026
+            "start": 1553.099,
+            "end": 1560.68
           }
         ]
       },
@@ -1640,18 +1650,18 @@
         "sentences": [
           {
             "text": "Rich is a current income.",
-            "start": 1568.1860110516318,
-            "end": 1569.5861319288551
+            "start": 1561.4,
+            "end": 1562.8
           },
           {
             "text": "It is highly visible.",
-            "start": 1570.006168192022,
-            "end": 1570.9262476256258
+            "start": 1563.22,
+            "end": 1564.14
           },
           {
             "text": "Even someone drowning in debt can be \"rich\" if their monthly cash flow is high enough to cover the interest payments on their massive mansion and sports car.",
-            "start": 1571.4262907960629,
-            "end": 1579.1269556207908
+            "start": 1564.64,
+            "end": 1572.341
           }
         ]
       },
@@ -1660,23 +1670,23 @@
         "sentences": [
           {
             "text": "Wealth, however, is hidden.",
-            "start": 1579.807014332585,
-            "end": 1581.2871421170782
+            "start": 1573.021,
+            "end": 1574.501
           },
           {
             "text": "Wealth is the income not spent.",
-            "start": 1581.9471991020548,
-            "end": 1583.6673476083577
+            "start": 1575.161,
+            "end": 1576.881
           },
           {
             "text": "The author tells the story of the singer Rihanna, who nearly went bankrupt and sued her financial advisor.",
-            "start": 1584.2473976860645,
-            "end": 1589.3678397513381
+            "start": 1577.461,
+            "end": 1582.582
           },
           {
             "text": "The advisor\u2019s defense was a profound, almost sarcastic truth: \"Was it really necessary to tell her that if you spend money on things, you will end up with the things and not the money?\"",
-            "start": 1590.0679001899498,
-            "end": 1598.6686427214643
+            "start": 1583.282,
+            "end": 1591.882
           }
         ]
       },
@@ -1685,48 +1695,48 @@
         "sentences": [
           {
             "text": "The author confesses that his own personal financial strategy isn't about maximizing every single yield or driving a spectacular car.",
-            "start": 1599.448710067346,
-            "end": 1607.0093628043514
+            "start": 1592.662,
+            "end": 1600.223
           },
           {
             "text": "He and his family purposefully live a quiet, unglamorous lifestyle with a massive savings rate.",
-            "start": 1607.6894215161458,
-            "end": 1612.8498670350543
+            "start": 1600.903,
+            "end": 1606.064
           },
           {
             "text": "Why?",
-            "start": 1613.3899136591263,
-            "end": 1613.6699378345709
+            "start": 1606.604,
+            "end": 1606.884
           },
           {
             "text": "Because wealth is the luxury car not purchased.",
-            "start": 1614.2499879122777,
-            "end": 1617.1102348471766
+            "start": 1607.464,
+            "end": 1610.324
           },
           {
             "text": "It is the big diamond ring not bought.",
-            "start": 1617.5502728371612,
-            "end": 1619.4304351580038
+            "start": 1610.764,
+            "end": 1612.644
           },
           {
             "text": "It is the first-class upgrade declined.",
-            "start": 1619.9304783284406,
-            "end": 1621.7906389224659
+            "start": 1613.144,
+            "end": 1615.004
           },
           {
             "text": "Wealth is financial assets that have not yet been converted into the stuff you see.",
-            "start": 1622.47069763426,
-            "end": 1626.3110291832154
+            "start": 1615.684,
+            "end": 1619.525
           },
           {
             "text": "It is a quiet, hidden ledger of options, flexibility, and unspent potential.",
-            "start": 1627.0710948022793,
-            "end": 1631.5914850630288
+            "start": 1620.285,
+            "end": 1624.805
           },
           {
             "text": "If you cannot embrace the agonizingly boring act of leaving money alone, you will never build wealth; you will only ever build a facade.",
-            "start": 1632.271543774823,
-            "end": 1639.2521464341219
+            "start": 1625.485,
+            "end": 1632.466
           }
         ]
       },
@@ -1735,8 +1745,8 @@
         "sentences": [
           {
             "text": "The Digital Flex Economy",
-            "start": 1639.8521982386462,
-            "end": 1641.2523191158693
+            "start": 1633.066,
+            "end": 1634.466
           }
         ]
       },
@@ -1745,18 +1755,18 @@
         "sentences": [
           {
             "text": "Let\u2019s pull this into the hyper-visible reality of the present moment.",
-            "start": 1641.9923830081161,
-            "end": 1645.5926938352616
+            "start": 1635.206,
+            "end": 1638.806
           },
           {
             "text": "The pressure to look rich has exponentially mutated.",
-            "start": 1646.2527508202384,
-            "end": 1648.892978760145
+            "start": 1639.467,
+            "end": 1642.107
           },
           {
             "text": "It is no longer just the guy in your neighborhood showing off a new lawnmower; it is a global, 24/7 digital colosseum.",
-            "start": 1649.4330253842168,
-            "end": 1656.1136021412535
+            "start": 1642.647,
+            "end": 1649.327
           }
         ]
       },
@@ -1765,18 +1775,18 @@
         "sentences": [
           {
             "text": "Look at the modern crypto ecosystem, or the explosive wealth narratives surrounding early AI infrastructure investments.",
-            "start": 1656.633647038508,
-            "end": 1662.694170264203
+            "start": 1649.847,
+            "end": 1655.908
           },
           {
             "text": "Every single day, you are bombarded with screenshots of massive decentralized wallet balances, tech founders flashing their lavish remote-work setups in Bali, or traders showcasing massive overnight gains from an obscure Data Center REIT.",
-            "start": 1663.5142410637195,
-            "end": 1676.2153375928165
+            "start": 1656.728,
+            "end": 1669.429
           },
           {
             "text": "This is the modern flex.",
-            "start": 1676.995404938698,
-            "end": 1678.475532723191
+            "start": 1670.209,
+            "end": 1671.689
           }
         ]
       },
@@ -1785,23 +1795,23 @@
         "sentences": [
           {
             "text": "But remember the rule of the unseen: you are only seeing the highlight reel.",
-            "start": 1678.9955776204454,
-            "end": 1682.5758867207735
+            "start": 1672.209,
+            "end": 1675.79
           },
           {
             "text": "What that viral screenshot does not show you is the crippling margin debt holding that portfolio together.",
-            "start": 1682.9959229839405,
-            "end": 1688.2563771369366
+            "start": 1676.21,
+            "end": 1681.47
           },
           {
             "text": "It does not show you the catastrophic tax liability waiting at the end of the year.",
-            "start": 1689.0564462096356,
-            "end": 1692.476741495424
+            "start": 1682.27,
+            "end": 1685.69
           },
           {
             "text": "It does not show you the insomnia.",
-            "start": 1692.9767846658608,
-            "end": 1694.2768969089966
+            "start": 1686.191,
+            "end": 1687.491
           }
         ]
       },
@@ -1810,28 +1820,28 @@
         "sentences": [
           {
             "text": "In an era where everyone can instantly broadcast their perceived success, the desire to convert your unspent capital into visible status is overwhelming.",
-            "start": 1694.9769573476083,
-            "end": 1702.3575945432567
+            "start": 1688.191,
+            "end": 1695.571
           },
           {
             "text": "If you acquire a solid, life-changing return from a clean energy ETF, your ego will scream at you to immediately upgrade your lifestyle so the world knows you succeeded.",
-            "start": 1703.0176515282335,
-            "end": 1712.3784596788119
+            "start": 1696.231,
+            "end": 1705.592
           },
           {
             "text": "You have to fight this modern instinct with everything you have.",
-            "start": 1712.9185063028838,
-            "end": 1715.4787273355205
+            "start": 1706.132,
+            "end": 1708.692
           },
           {
             "text": "The ultimate flex in today's digital economy is having an unassailable, deeply secure financial foundation that absolutely no one on the internet knows about.",
-            "start": 1716.03877568641,
-            "end": 1724.8595372129166
+            "start": 1709.253,
+            "end": 1718.073
           },
           {
             "text": "True wealth is silent.",
-            "start": 1725.639604558798,
-            "end": 1727.399756518736
+            "start": 1718.853,
+            "end": 1720.614
           }
         ]
       }
@@ -1842,23 +1852,23 @@
         "sentences": [
           {
             "text": "Here is the most dangerous assumption embedded in modern finance: the belief that the past is a perfect blueprint for the future.",
-            "start": 1734.2602711409397,
-            "end": 1741.6007637583893
+            "start": 1727.474,
+            "end": 1734.815
           },
           {
             "text": "We are conditioned to treat financial history like a hard science.",
-            "start": 1742.3408134228189,
-            "end": 1745.0009919463087
+            "start": 1735.555,
+            "end": 1738.215
           },
           {
             "text": "We look at past recessions, past technological revolutions, and past market crashes, and we build elaborate, hyper-detailed models to predict exactly what will happen next.",
-            "start": 1745.3410147651007,
-            "end": 1754.7016429530202
+            "start": 1738.555,
+            "end": 1747.915
           },
           {
             "text": "The friction that destroys so many portfolios is the misplaced confidence that if you just study enough historical data, you can eliminate uncertainty.",
-            "start": 1755.241679194631,
-            "end": 1763.162210738255
+            "start": 1748.455,
+            "end": 1756.376
           }
         ]
       },
@@ -1867,28 +1877,28 @@
         "sentences": [
           {
             "text": "But people fail because they are studying a world that no longer exists.",
-            "start": 1763.7422496644294,
-            "end": 1767.4024953020134
+            "start": 1756.956,
+            "end": 1760.616
           },
           {
             "text": "They build highly rigid, decades-long financial plans assuming two things will remain absolutely static: the macroeconomic environment, and their own personal desires.",
-            "start": 1767.8425248322148,
-            "end": 1777.9432026845639
+            "start": 1761.056,
+            "end": 1771.157
           },
           {
             "text": "Both of these assumptions are fatal.",
-            "start": 1778.7032536912752,
-            "end": 1780.1833530201343
+            "start": 1771.917,
+            "end": 1773.397
           },
           {
             "text": "When you lock yourself into a rigid, mathematically optimized master plan, you are completely defenseless when the world inevitably does something it has never done before.",
-            "start": 1780.8233959731544,
-            "end": 1789.003944966443
+            "start": 1774.037,
+            "end": 1782.218
           },
           {
             "text": "Even worse, you are trapped when you wake up a decade later and realize the person you are today no longer wants the things the person you were ten years ago was saving for.",
-            "start": 1789.6439879194631,
-            "end": 1798.924610738255
+            "start": 1782.858,
+            "end": 1792.138
           }
         ]
       },
@@ -1897,8 +1907,8 @@
         "sentences": [
           {
             "text": "The Prophet\u2019s Fallacy and the Stranger in the Mirror",
-            "start": 1799.6446590604028,
-            "end": 1801.584789261745
+            "start": 1792.858,
+            "end": 1794.799
           }
         ]
       },
@@ -1907,28 +1917,28 @@
         "sentences": [
           {
             "text": "The author dismantles this rigid thinking by exposing two profound psychological blind spots.",
-            "start": 1802.0048174496644,
-            "end": 1807.6251946308726
+            "start": 1795.219,
+            "end": 1800.839
           },
           {
             "text": "First, he addresses the illusion of history.",
-            "start": 1808.4252483221476,
-            "end": 1810.2853731543623
+            "start": 1801.639,
+            "end": 1803.499
           },
           {
             "text": "Economic history is not a map of the future; it is a study of unprecedented, unpredictable surprises.",
-            "start": 1810.705401342282,
-            "end": 1816.6858026845637
+            "start": 1803.919,
+            "end": 1809.9
           },
           {
             "text": "Think about the most consequential economic events of the last century\u2014the Great Depression, World War II, the dot-com bubble, or the 2008 financial crisis.",
-            "start": 1817.1858362416108,
-            "end": 1825.926422818792
+            "start": 1810.4,
+            "end": 1819.14
           },
           {
             "text": "None of these events were historically precedented when they occurred.",
-            "start": 1826.6464711409396,
-            "end": 1829.5066630872484
+            "start": 1819.86,
+            "end": 1822.72
           }
         ]
       },
@@ -1937,13 +1947,13 @@
         "sentences": [
           {
             "text": "If you only use history as a guide to the future, you act like a prophet who is only looking in the rearview mirror.",
-            "start": 1829.9466926174496,
-            "end": 1835.4670630872483
+            "start": 1823.16,
+            "end": 1828.681
           },
           {
             "text": "You will successfully predict the previous crisis, but you will be completely blindsided by the next one, because the next crisis will look entirely different.",
-            "start": 1835.9670966442952,
-            "end": 1844.4476657718121
+            "start": 1829.181,
+            "end": 1837.661
           }
         ]
       },
@@ -1952,28 +1962,28 @@
         "sentences": [
           {
             "text": "The author then pairs this with a brilliant concept from psychology: the \"End of History Illusion.\"",
-            "start": 1845.1677140939598,
-            "end": 1849.8680295302013
+            "start": 1838.381,
+            "end": 1843.082
           },
           {
             "text": "If you look back at who you were ten years ago, you will easily recognize how drastically your goals, personality, and priorities have changed.",
-            "start": 1850.7880912751677,
-            "end": 1857.6485516778523
+            "start": 1844.002,
+            "end": 1850.862
           },
           {
             "text": "However, when we look forward, we suffer from a massive failure of imagination.",
-            "start": 1858.4086026845637,
-            "end": 1862.9489073825503
+            "start": 1851.622,
+            "end": 1856.163
           },
           {
             "text": "We almost always assume that who we are today is the finished product.",
-            "start": 1863.7289597315437,
-            "end": 1867.469210738255
+            "start": 1856.943,
+            "end": 1860.683
           },
           {
             "text": "We assume our current career ambitions, risk tolerance, and lifestyle desires will remain permanently fixed until we retire.",
-            "start": 1868.2292617449664,
-            "end": 1874.2296644295302
+            "start": 1861.443,
+            "end": 1867.443
           }
         ]
       },
@@ -1982,18 +1992,18 @@
         "sentences": [
           {
             "text": "This illusion leads to catastrophic financial rigidity.",
-            "start": 1874.929711409396,
-            "end": 1877.5098845637583
+            "start": 1868.143,
+            "end": 1870.724
           },
           {
             "text": "A young professional might commit to an extreme, punishing frugality strategy to retire at thirty-five, only to realize at thirty-five that they actually love their work and want the capital to start a massive business instead.",
-            "start": 1879.6500281879194,
-            "end": 1890.6307651006712
+            "start": 1872.864,
+            "end": 1883.845
           },
           {
             "text": "The author warns that because you cannot predict the global economy, and you cannot even predict your own future personality, avoiding extreme financial commitments is the only way to survive.",
-            "start": 1891.2508067114095,
-            "end": 1899.8313825503355
+            "start": 1884.465,
+            "end": 1893.045
           }
         ]
       },
@@ -2002,8 +2012,8 @@
         "sentences": [
           {
             "text": "The AI Event Horizon and the Shifting Self",
-            "start": 1900.431422818792,
-            "end": 1902.7115758389261
+            "start": 1893.645,
+            "end": 1895.925
           }
         ]
       },
@@ -2012,13 +2022,13 @@
         "sentences": [
           {
             "text": "Let\u2019s translate this into the hyper-volatile reality you are navigating right now.",
-            "start": 1903.251612080537,
-            "end": 1906.9918630872482
+            "start": 1896.465,
+            "end": 1900.206
           },
           {
             "text": "Look at the explosion of generative AI, the staggering energy demands of modern Data Centers, and the sudden, decentralized architecture of Crypto.",
-            "start": 1907.4518939597315,
-            "end": 1914.972398657718
+            "start": 1900.666,
+            "end": 1908.186
           }
         ]
       },
@@ -2027,28 +2037,28 @@
         "sentences": [
           {
             "text": "If you try to map the current AI infrastructure super-cycle perfectly onto the 1990s internet boom, you will get crushed.",
-            "start": 1915.832456375839,
-            "end": 1922.0728751677852
+            "start": 1909.046,
+            "end": 1915.287
           },
           {
             "text": "The 1990s did not feature the same complex, interwoven geopolitical supply chains, immediate remote-work workforce distributions, or the instantaneous, algorithmic capital flight we see today.",
-            "start": 1922.7329194630872,
-            "end": 1933.9336711409396
+            "start": 1915.947,
+            "end": 1927.147
           },
           {
             "text": "We are living in an era where an unexpected trade war over a tiny semiconductor component can freeze an entire global sector overnight.",
-            "start": 1934.7537261744967,
-            "end": 1941.1341543624162
+            "start": 1927.967,
+            "end": 1934.348
           },
           {
             "text": "The world is writing new rules in real-time.",
-            "start": 1941.7141932885906,
-            "end": 1944.3343691275168
+            "start": 1934.928,
+            "end": 1937.548
           },
           {
             "text": "History cannot save you here.",
-            "start": 1944.7944,
-            "end": 1946.5745194630872
+            "start": 1938.008,
+            "end": 1939.788
           }
         ]
       },
@@ -2057,23 +2067,23 @@
         "sentences": [
           {
             "text": "More importantly, your relationship to this new economy will evolve.",
-            "start": 1947.1745597315437,
-            "end": 1950.2747677852349
+            "start": 1940.388,
+            "end": 1943.489
           },
           {
             "text": "Right now, you might have a high-risk tolerance.",
-            "start": 1950.9348120805369,
-            "end": 1953.1949637583893
+            "start": 1944.149,
+            "end": 1946.409
           },
           {
             "text": "You might be perfectly content concentrating your capital into volatile tech ETFs, fully willing to endure brutal 30% swings.",
-            "start": 1953.714998657718,
-            "end": 1960.495453691275
+            "start": 1946.929,
+            "end": 1953.709
           },
           {
             "text": "But what happens in seven years if you have a family, or decide to move across the country, or suddenly discover a passion for a totally different, lower-paying industry?",
-            "start": 1960.8954805369128,
-            "end": 1968.816012080537
+            "start": 1954.109,
+            "end": 1962.03
           }
         ]
       },
@@ -2082,23 +2092,23 @@
         "sentences": [
           {
             "text": "If your financial architecture is so rigid that it only works if you remain an aggressive, risk-hungry tech investor forever, you are building a prison.",
-            "start": 1969.3760496644295,
-            "end": 1978.6166697986578
+            "start": 1962.59,
+            "end": 1971.83
           },
           {
             "text": "True financial mastery in the modern era requires extreme adaptability.",
-            "start": 1979.216710067114,
-            "end": 1983.5169986577182
+            "start": 1972.43,
+            "end": 1976.731
           },
           {
             "text": "You have to build a system that leaves room for the global economy to shock you, and leaves room for you to shock yourself.",
-            "start": 1984.0770362416108,
-            "end": 1990.2774523489934
+            "start": 1977.291,
+            "end": 1983.491
           },
           {
             "text": "You must refuse to become a prisoner to your own past predictions.",
-            "start": 1990.8774926174497,
-            "end": 1994.117710067114
+            "start": 1984.091,
+            "end": 1987.331
           }
         ]
       }
@@ -2109,43 +2119,43 @@
         "sentences": [
           {
             "text": "Here is the invisible trapdoor in the financial world: assuming everyone on the field is playing the exact same sport.",
-            "start": 2031.820347033734,
-            "end": 2037.8809344707252
+            "start": 2025.034,
+            "end": 2031.095
           },
           {
             "text": "Most people fail at wealth creation because they suffer from financial identity theft.",
-            "start": 2038.5610003877473,
-            "end": 2042.901421093447
+            "start": 2031.775,
+            "end": 2036.115
           },
           {
             "text": "They watch a stranger double their net worth in three weeks and immediately feel a sickening wave of FOMO.",
-            "start": 2044.0815354788679,
-            "end": 2049.362047305157
+            "start": 2037.295,
+            "end": 2042.576
           },
           {
             "text": "They assume, subconsciously, that the stranger\u2019s victory is their own missed opportunity.",
-            "start": 2049.9621054672352,
-            "end": 2054.5225474990307
+            "start": 2043.176,
+            "end": 2047.736
           },
           {
             "text": "But this is an illusion.",
-            "start": 2055.3226250484686,
-            "end": 2056.222712291586
+            "start": 2048.536,
+            "end": 2049.436
           },
           {
             "text": "The friction arises when you take a financial cue from someone who has radically different risk tolerances, goals, and time horizons than you do.",
-            "start": 2056.602749127569,
-            "end": 2064.1234780922837
+            "start": 2049.816,
+            "end": 2057.337
           },
           {
             "text": "You wouldn't watch a marathon runner sprinting the final 100 yards and decide to adopt that pace for the first mile of your own race.",
-            "start": 2064.6435284994186,
-            "end": 2071.4241857309034
+            "start": 2057.857,
+            "end": 2064.638
           },
           {
             "text": "Yet, in the markets, everyday people constantly mimic the moves of institutional sprinters, completely forgetting they are supposed to be running a marathon.",
-            "start": 2072.2242632803413,
-            "end": 2080.205036835983
+            "start": 2065.438,
+            "end": 2073.419
           }
         ]
       },
@@ -2154,8 +2164,8 @@
         "sentences": [
           {
             "text": "The Tale of Two Bubbles",
-            "start": 2080.925106630477,
-            "end": 2081.8851996898024
+            "start": 2074.139,
+            "end": 2075.099
           }
         ]
       },
@@ -2164,33 +2174,33 @@
         "sentences": [
           {
             "text": "The author tells the story of the late 1990s Dot-Com bubble to illustrate this exact psychological blind spot.",
-            "start": 2082.325242341993,
-            "end": 2089.205909267158
+            "start": 2075.539,
+            "end": 2082.42
           },
           {
             "text": "Why did otherwise rational, educated people pay utterly unjustifiable prices for internet companies with zero revenue?",
-            "start": 2089.9859848778597,
-            "end": 2097.006665374176
+            "start": 2083.2,
+            "end": 2090.22
           },
           {
             "text": "The common narrative is that people just lost their minds to greed.",
-            "start": 2097.426706087631,
-            "end": 2100.1269678169833
+            "start": 2090.64,
+            "end": 2093.341
           },
           {
             "text": "But the author argues something much more nuanced: the prices actually made perfect sense for the people setting them\u2014the day traders.",
-            "start": 2100.667020162854,
-            "end": 2107.2276560682435
+            "start": 2093.881,
+            "end": 2100.441
           },
           {
             "text": "If a momentum trader acquires a tech stock at $60 with the sole intention of flipping it by lunchtime for $61, they don't care about cash flow, fundamentals, or a ten-year valuation.",
-            "start": 2108.087739433889,
-            "end": 2117.448646762311
+            "start": 2101.301,
+            "end": 2110.662
           },
           {
             "text": "For their specific, short-term game, the price is entirely rational.",
-            "start": 2118.128712679333,
-            "end": 2121.1490054284604
+            "start": 2111.342,
+            "end": 2114.363
           }
         ]
       },
@@ -2199,18 +2209,18 @@
         "sentences": [
           {
             "text": "The disaster strikes when a long-term investor, looking to fund a retirement two decades away, sees the day trader's momentum and copies the move.",
-            "start": 2121.849073284219,
-            "end": 2129.5498196975573
+            "start": 2115.063,
+            "end": 2122.764
           },
           {
             "text": "The long-term investor is operating under the delusion that the short-term trader knows something they don't.",
-            "start": 2130.1698797983713,
-            "end": 2134.7703257076387
+            "start": 2123.384,
+            "end": 2127.984
           },
           {
             "text": "They take their cues from someone playing a fundamentally different game, and when the bubble bursts, the long-term player is left clutching the ashes while the day trader has long since moved on.",
-            "start": 2135.350381930981,
-            "end": 2144.271246607212
+            "start": 2128.564,
+            "end": 2137.485
           }
         ]
       },
@@ -2219,8 +2229,8 @@
         "sentences": [
           {
             "text": "The AI Illusion",
-            "start": 2144.991316401706,
-            "end": 2146.071421093447
+            "start": 2138.205,
+            "end": 2139.285
           }
         ]
       },
@@ -2229,23 +2239,23 @@
         "sentences": [
           {
             "text": "Today, this trap is infinitely more dangerous because the noise is deafening.",
-            "start": 2146.531465684374,
-            "end": 2150.6318631252425
+            "start": 2139.745,
+            "end": 2143.846
           },
           {
             "text": "We no longer just have day traders; we have high-frequency trading networks, deep learning models, and massive institutional capital dictating market momentum.",
-            "start": 2151.2719251647927,
-            "end": 2159.3927122915857
+            "start": 2144.486,
+            "end": 2152.606
           },
           {
             "text": "Consider the current explosion in artificial intelligence and the massive capital flowing into data centers and semiconductor infrastructure.",
-            "start": 2160.072778208608,
-            "end": 2166.3533869716944
+            "start": 2153.287,
+            "end": 2159.567
           },
           {
             "text": "When a quantitative fund deploys a complex deep learning LSTM network or uses cluster analysis to detect micro-anomalies in tech valuations, that machine is optimizing for a game measured in days, hours, or even milliseconds.",
-            "start": 2166.833433501357,
-            "end": 2179.014614191547
+            "start": 2160.047,
+            "end": 2172.228
           }
         ]
       },
@@ -2254,13 +2264,13 @@
         "sentences": [
           {
             "text": "If an everyday investor opens an interface, sees a massive price spike driven by those algorithmic maneuvers, and decides to jump in for their 30-year portfolio, they are committing the ultimate unforced error.",
-            "start": 2179.5346645986815,
-            "end": 2189.5756378441256
+            "start": 2172.748,
+            "end": 2182.789
           },
           {
             "text": "They are copying the homework of an entity that is solving an entirely different equation.",
-            "start": 2190.215699883676,
-            "end": 2194.5561205893755
+            "start": 2183.429,
+            "end": 2187.77
           }
         ]
       },
@@ -2269,28 +2279,28 @@
         "sentences": [
           {
             "text": "The same applies to the rapid rotations into clean energy ETFs or reacting to geopolitical trade-war rumors.",
-            "start": 2195.136176812718,
-            "end": 2201.5367972082204
+            "start": 2188.35,
+            "end": 2194.751
           },
           {
             "text": "The headlines will scream about massive daily gains or steep drops, but those headlines never disclose the time horizon of the people taking the profits or cutting their losses.",
-            "start": 2202.1168534315625,
-            "end": 2211.037718107794
+            "start": 2195.331,
+            "end": 2204.251
           },
           {
             "text": "If you are building wealth for a decade from now, the daily noise of someone optimizing for tomorrow's closing bell is worse than useless to you\u2014it is actively destructive.",
-            "start": 2211.717784024816,
-            "end": 2220.7786622721987
+            "start": 2204.932,
+            "end": 2213.992
           },
           {
             "text": "True financial clarity comes from writing down exactly what game you are playing, and then putting blinders on.",
-            "start": 2221.378720434277,
-            "end": 2225.8191508336563
+            "start": 2214.592,
+            "end": 2219.033
           },
           {
             "text": "You have to clearly define your own financial identity and ruthlessly ignore the noise from everyone else.",
-            "start": 2226.4792148119427,
-            "end": 2231.679718883288
+            "start": 2219.693,
+            "end": 2224.893
           }
         ]
       }
@@ -2301,23 +2311,23 @@
         "sentences": [
           {
             "text": "Sit in any busy coffee shop, open up your laptop, and scroll through the day's financial headlines.",
-            "start": 2239.7004225119654,
-            "end": 2244.9608565769927
+            "start": 2232.914,
+            "end": 2238.175
           },
           {
             "text": "Notice how the articles predicting a catastrophic market collapse are always written by people who sound like absolute geniuses.",
-            "start": 2245.7609225944875,
-            "end": 2252.8815101501896
+            "start": 2238.975,
+            "end": 2246.095
           },
           {
             "text": "They use complex macroeconomic jargon, cite geopolitical trade wars, and weave intricate data models to prove that the sky is falling.",
-            "start": 2253.4615580128734,
-            "end": 2261.0221818781974
+            "start": 2246.675,
+            "end": 2254.236
           },
           {
             "text": "In contrast, the person quietly saying, \"I think the market will probably be higher in ten years,\" sounds like a naive amateur.",
-            "start": 2261.442216537382,
-            "end": 2268.0827644825877
+            "start": 2254.656,
+            "end": 2261.297
           }
         ]
       },
@@ -2326,33 +2336,33 @@
         "sentences": [
           {
             "text": "This is the friction that destroys most portfolios.",
-            "start": 2268.8828305000825,
-            "end": 2271.3830368047534
+            "start": 2262.097,
+            "end": 2264.597
           },
           {
             "text": "We are biologically wired to treat pessimism as an intellectual flex.",
-            "start": 2272.2631094239973,
-            "end": 2275.7833999009736
+            "start": 2265.477,
+            "end": 2268.997
           },
           {
             "text": "Evolution taught our ancestors that treating a rustle in the bushes as a deadly predator kept them alive, while assuming it was just the wind got them killed.",
-            "start": 2276.743479121967,
-            "end": 2284.9041525004127
+            "start": 2269.957,
+            "end": 2278.118
           },
           {
             "text": "In the financial world, pessimism sounds like someone desperately trying to save your life.",
-            "start": 2285.68421686747,
-            "end": 2289.804556857567
+            "start": 2278.898,
+            "end": 2283.018
           },
           {
             "text": "Optimism sounds like a cheap, oblivious sales pitch.",
-            "start": 2290.3245997689387,
-            "end": 2292.6847945205477
+            "start": 2283.538,
+            "end": 2285.899
           },
           {
             "text": "The reason most people fail at long-term wealth creation is that they let the intellectual seduction of pessimism talk them out of the mathematical reality of human progress.",
-            "start": 2293.3848522858557,
-            "end": 2302.1855784782965
+            "start": 2286.599,
+            "end": 2295.399
           }
         ]
       },
@@ -2361,8 +2371,8 @@
         "sentences": [
           {
             "text": "The Adaptation Blindspot",
-            "start": 2302.7856279914176,
-            "end": 2304.225746822908
+            "start": 2295.999,
+            "end": 2297.439
           }
         ]
       },
@@ -2371,13 +2381,13 @@
         "sentences": [
           {
             "text": "The author highlights a fatal flaw in pessimistic forecasting: it assumes human beings just stand still and blindly take the punishment.",
-            "start": 2304.5657748803433,
-            "end": 2311.42634098036
+            "start": 2297.78,
+            "end": 2304.64
           },
           {
             "text": "When experts predict a crisis, they almost always draw a straight, downward line from today's problem directly into the future.",
-            "start": 2311.8063723386695,
-            "end": 2318.546928536062
+            "start": 2305.02,
+            "end": 2311.761
           }
         ]
       },
@@ -2386,28 +2396,28 @@
         "sentences": [
           {
             "text": "What they consistently fail to model is human adaptation.",
-            "start": 2319.2269846509325,
-            "end": 2322.787278428784
+            "start": 2312.441,
+            "end": 2316.001
           },
           {
             "text": "The author points out the profound pessimism that follows major economic crashes or resource shortages.",
-            "start": 2323.4073295923417,
-            "end": 2328.387740551246
+            "start": 2316.621,
+            "end": 2321.601
           },
           {
             "text": "Consider the early 2000s, when the smartest people in the room mathematically \"proved\" we had reached peak oil production and global economies would soon grind to a halt.",
-            "start": 2328.88778181218,
-            "end": 2338.428569070804
+            "start": 2322.102,
+            "end": 2331.642
           },
           {
             "text": "What the pessimists didn't calculate was that the looming threat of running out of oil created a massive, urgent financial incentive to invent horizontal drilling and fracking.",
-            "start": 2339.1886317874237,
-            "end": 2347.789341475491
+            "start": 2332.402,
+            "end": 2341.003
           },
           {
             "text": "The problem itself funded the solution.",
-            "start": 2348.509400891236,
-            "end": 2350.789589041096
+            "start": 2341.723,
+            "end": 2344.003
           }
         ]
       },
@@ -2416,18 +2426,18 @@
         "sentences": [
           {
             "text": "Optimism isn't the delusional belief that everything will be perfect, that crashes won't happen, or that you won't lose money in the short term.",
-            "start": 2351.609656709028,
-            "end": 2357.8301699950484
+            "start": 2344.823,
+            "end": 2351.044
           },
           {
             "text": "True financial optimism is the baseline belief that the odds of a good outcome are in your favor over time, because human beings are incredibly efficient at solving problems when their backs are against the wall.",
-            "start": 2358.5902327116687,
-            "end": 2368.5910579303513
+            "start": 2351.804,
+            "end": 2361.805
           },
           {
             "text": "Pessimists extrapolate the disaster; optimists bank on the response.",
-            "start": 2369.0310942399738,
-            "end": 2373.471460637069
+            "start": 2362.245,
+            "end": 2366.685
           }
         ]
       },
@@ -2436,8 +2446,8 @@
         "sentences": [
           {
             "text": "The Cortisol Economy",
-            "start": 2373.931498597128,
-            "end": 2375.1515992738077
+            "start": 2367.145,
+            "end": 2368.365
           }
         ]
       },
@@ -2446,13 +2456,13 @@
         "sentences": [
           {
             "text": "Today, this biological glitch is being ruthlessly exploited.",
-            "start": 2375.5916355834297,
-            "end": 2379.23193596303
+            "start": 2368.805,
+            "end": 2372.446
           },
           {
             "text": "You are not just fighting your own evolutionary wiring; you are fighting algorithms explicitly designed to monetize your anxiety.",
-            "start": 2379.9719970292126,
-            "end": 2386.6725499257304
+            "start": 2373.186,
+            "end": 2379.886
           }
         ]
       },
@@ -2461,18 +2471,18 @@
         "sentences": [
           {
             "text": "Consider the current narrative around the technology sector.",
-            "start": 2387.472615943225,
-            "end": 2389.7328024426474
+            "start": 2380.686,
+            "end": 2382.947
           },
           {
             "text": "On any given day, you can find brilliantly articulated, data-backed reports explaining why the artificial intelligence infrastructure build-out is a massive, unsustainable bubble.",
-            "start": 2390.2328437035812,
-            "end": 2398.7735484403365
+            "start": 2383.447,
+            "end": 2391.987
           },
           {
             "text": "You will read deeply researched white papers on how data center energy consumption will collapse the power grid, or how international trade wars will permanently sever the semiconductor supply chain.",
-            "start": 2399.2135847499585,
-            "end": 2408.4343456015845
+            "start": 2392.427,
+            "end": 2401.648
           }
         ]
       },
@@ -2481,33 +2491,33 @@
         "sentences": [
           {
             "text": "These arguments sound incredibly urgent, smart, and terrifying.",
-            "start": 2409.174406667767,
-            "end": 2412.9547186004293
+            "start": 2402.388,
+            "end": 2406.168
           },
           {
             "text": "But they entirely discount the invisible army of engineers and entrepreneurs currently working 80-hour weeks to optimize GPU efficiency, pioneer next-generation cooling systems, and build resilient, localized supply chains.",
-            "start": 2413.614773064862,
-            "end": 2426.015796336029
+            "start": 2406.829,
+            "end": 2419.23
           },
           {
             "text": "The media will amplify the looming disaster of an AI bottleneck because panic drives clicks and engagement.",
-            "start": 2426.6358474995873,
-            "end": 2432.5363343786103
+            "start": 2419.85,
+            "end": 2425.75
           },
           {
             "text": "But betting on that doom means betting against thousands of incredibly smart people who are incentivized by billions of dollars to solve that exact bottleneck.",
-            "start": 2433.1163822412936,
-            "end": 2440.3969830004953
+            "start": 2426.33,
+            "end": 2433.611
           },
           {
             "text": "History shows that betting against human ingenuity is a terrible long-term strategy.",
-            "start": 2440.877022610992,
-            "end": 2445.2773857072125
+            "start": 2434.091,
+            "end": 2438.491
           },
           {
             "text": "The smart money knows that pessimism is for the headlines, but optimism is for the portfolio.",
-            "start": 2446.117455025582,
-            "end": 2451.21787588711
+            "start": 2439.331,
+            "end": 2444.432
           }
         ]
       }
@@ -2518,23 +2528,23 @@
         "sentences": [
           {
             "text": "Look at the current state of the global market.",
-            "start": 2480.060228512458,
-            "end": 2481.700349402919
+            "start": 2472.432,
+            "end": 2474.072
           },
           {
             "text": "We are navigating an era of unprecedented chaos\u2014shifting interest rates, volatile geopolitical trade wars, and entire industries being upended overnight by new technologies.",
-            "start": 2482.500408373876,
-            "end": 2492.3411337166444
+            "start": 2474.872,
+            "end": 2484.713
           },
           {
             "text": "In the middle of this storm, human beings are desperate for a map.",
-            "start": 2493.221198584697,
-            "end": 2495.9614005602243
+            "start": 2485.593,
+            "end": 2488.333
           },
           {
             "text": "We crave a predictable world, one where a simple, guaranteed formula leads directly to financial freedom.",
-            "start": 2496.6614521598112,
-            "end": 2502.281866430783
+            "start": 2489.033,
+            "end": 2494.653
           }
         ]
       },
@@ -2543,28 +2553,28 @@
         "sentences": [
           {
             "text": "This craving is the invisible friction that destroys so many portfolios.",
-            "start": 2503.041922453192,
-            "end": 2507.1622261536195
+            "start": 2495.414,
+            "end": 2499.534
           },
           {
             "text": "When you desperately need an outcome to be true\u2014because you feel behind on retirement, because inflation is eating your savings, or because you just want to escape the 9-to-5 grind\u2014your brain stops processing cold, hard data.",
-            "start": 2507.782271856111,
-            "end": 2519.5631402034496
+            "start": 2500.154,
+            "end": 2511.935
           },
           {
             "text": "Instead, it starts hunting for a comforting narrative.",
-            "start": 2520.4032021229546,
-            "end": 2523.3234173669466
+            "start": 2512.775,
+            "end": 2515.695
           },
           {
             "text": "Most people fail at investing not because they lack intelligence, but because they are easily seduced by storytellers who promise them exactly what they want to hear.",
-            "start": 2523.7434483266993,
-            "end": 2531.6040277163497
+            "start": 2516.115,
+            "end": 2523.976
           },
           {
             "text": "They want a predictable universe so badly that they willingly accept financial fictions.",
-            "start": 2532.2440748931153,
-            "end": 2536.864415450391
+            "start": 2524.616,
+            "end": 2529.236
           }
         ]
       },
@@ -2573,8 +2583,8 @@
         "sentences": [
           {
             "text": "The Hallucination of the Oasis",
-            "start": 2537.2044405130473,
-            "end": 2538.9445687748785
+            "start": 2529.576,
+            "end": 2531.316
           }
         ]
       },
@@ -2583,8 +2593,8 @@
         "sentences": [
           {
             "text": "The author highlights a profound psychological vulnerability: the more you want something to be true, the more likely you are to overestimate the odds of it actually being true.",
-            "start": 2539.6046174259177,
-            "end": 2548.2452543122513
+            "start": 2531.976,
+            "end": 2540.617
           }
         ]
       },
@@ -2593,18 +2603,18 @@
         "sentences": [
           {
             "text": "Think of a wanderer lost in the desert.",
-            "start": 2548.9653073861123,
-            "end": 2550.5854268023
+            "start": 2541.337,
+            "end": 2542.957
           },
           {
             "text": "When a person is dying of thirst, they don't just hope there is a lake over the next sand dune; their brain actually fabricates a mirage.",
-            "start": 2551.065462184874,
-            "end": 2557.4659339525283
+            "start": 2543.437,
+            "end": 2549.838
           },
           {
             "text": "They hallucinate an oasis because their body desperately needs water to survive.",
-            "start": 2558.2259899749374,
-            "end": 2561.846256818517
+            "start": 2550.598,
+            "end": 2554.218
           }
         ]
       },
@@ -2613,38 +2623,38 @@
         "sentences": [
           {
             "text": "The exact same psychological mechanism operates in finance.",
-            "start": 2562.506305469556,
-            "end": 2565.826550199027
+            "start": 2554.878,
+            "end": 2558.198
           },
           {
             "text": "If a person is 55 years old, severely underfunded for retirement, and terrified of running out of money, they are wandering in a financial desert.",
-            "start": 2566.306585581601,
-            "end": 2574.387181188265
+            "start": 2558.678,
+            "end": 2566.759
           },
           {
             "text": "When a charismatic fund manager or a loud internet guru pitches them a revolutionary new strategy guaranteeing a 20% annual return, the investor doesn't look at the math.",
-            "start": 2575.02722836503,
-            "end": 2584.407919799499
+            "start": 2567.399,
+            "end": 2576.78
           },
           {
             "text": "They don't audit the historical failure rate of such promises.",
-            "start": 2585.0279655019904,
-            "end": 2587.388139466313
+            "start": 2577.4,
+            "end": 2579.76
           },
           {
             "text": "They look at the pitch and see an oasis.",
-            "start": 2587.8081704260653,
-            "end": 2590.1883458646616
+            "start": 2580.18,
+            "end": 2582.56
           },
           {
             "text": "They believe the story because the alternative\u2014that they have to work for ten more years and drastically cut their standard of living\u2014is too painful to accept.",
-            "start": 2590.9484018870708,
-            "end": 2598.9889945451864
+            "start": 2583.32,
+            "end": 2591.361
           },
           {
             "text": "The narrative acts as an anesthetic against reality.",
-            "start": 2599.709047619048,
-            "end": 2602.0492201090965
+            "start": 2592.081,
+            "end": 2594.421
           }
         ]
       },
@@ -2653,8 +2663,8 @@
         "sentences": [
           {
             "text": "The Inevitability Trap",
-            "start": 2602.5092540173964,
-            "end": 2603.609335102462
+            "start": 2594.881,
+            "end": 2595.981
           }
         ]
       },
@@ -2663,13 +2673,13 @@
         "sentences": [
           {
             "text": "Today, the financial deserts are crowded, and the mirages are incredibly sophisticated.",
-            "start": 2604.0493675364883,
-            "end": 2608.4696933510245
+            "start": 2596.421,
+            "end": 2600.841
           },
           {
             "text": "We see this vividly in the massive narratives surrounding the Clean Energy transition and the Electric Vehicle (EV) revolution.",
-            "start": 2609.149743476338,
-            "end": 2615.470209346897
+            "start": 2601.521,
+            "end": 2607.842
           }
         ]
       },
@@ -2678,23 +2688,23 @@
         "sentences": [
           {
             "text": "The story being aggressively pushed is that a carbon-neutral world is an absolute, inevitable certainty.",
-            "start": 2616.1702609464837,
-            "end": 2621.7506722689077
+            "start": 2608.542,
+            "end": 2614.122
           },
           {
             "text": "Therefore, the narrative suggests, investing in any solar manufacturer or new EV startup is a guaranteed, morally righteous path to generational wealth.",
-            "start": 2622.330715022851,
-            "end": 2630.9513504349106
+            "start": 2614.702,
+            "end": 2623.323
           },
           {
             "text": "The story feels so good.",
-            "start": 2631.3713813946633,
-            "end": 2633.0315037593987
+            "start": 2623.743,
+            "end": 2625.403
           },
           {
             "text": "It feels like buying into the dawn of the automotive age in 1910.",
-            "start": 2633.471536193425,
-            "end": 2636.691773551526
+            "start": 2625.843,
+            "end": 2629.063
           }
         ]
       },
@@ -2703,18 +2713,18 @@
         "sentences": [
           {
             "text": "Because everyday investors desperately want to align their money with their morals\u2014and get rich doing it\u2014they willingly suspend their disbelief.",
-            "start": 2638.1518811735223,
-            "end": 2645.0723912722983
+            "start": 2630.524,
+            "end": 2637.444
           },
           {
             "text": "They ignore the cold data: that manufacturing hardware is a brutally low-margin, capital-intensive business.",
-            "start": 2645.7524413976116,
-            "end": 2651.452861565679
+            "start": 2638.124,
+            "end": 2643.824
           },
           {
             "text": "They completely dismiss the historical reality that in massive industrial revolutions, the early pioneers usually go completely bankrupt fighting vicious price wars before the ultimate winners emerge.",
-            "start": 2651.912895473979,
-            "end": 2663.713765295592
+            "start": 2644.285,
+            "end": 2656.085
           }
         ]
       },
@@ -2723,28 +2733,28 @@
         "sentences": [
           {
             "text": "The fiction is that a necessary global transition automatically equals a profitable, risk-free investment for you.",
-            "start": 2664.453819843727,
-            "end": 2670.7542842400117
+            "start": 2656.825,
+            "end": 2663.126
           },
           {
             "text": "It doesn't.",
-            "start": 2671.474337313873,
-            "end": 2671.974374170721
+            "start": 2663.846,
+            "end": 2664.346
           },
           {
             "text": "But when you desperately want to secure your financial future while feeling like you are saving the planet, the \"Green Super-Cycle\" becomes your oasis.",
-            "start": 2672.4744110275687,
-            "end": 2680.3549918914932
+            "start": 2664.846,
+            "end": 2672.727
           },
           {
             "text": "You believe the hype not because the financial fundamentals support the valuation, but because you deeply need the story to be true.",
-            "start": 2681.25505823382,
-            "end": 2687.3955108359132
+            "start": 2673.627,
+            "end": 2679.767
           },
           {
             "text": "Protecting your portfolio means realizing that just because an industry changes the world, doesn't mean it will make you rich.",
-            "start": 2688.19556980687,
-            "end": 2693.3759516438154
+            "start": 2680.567,
+            "end": 2685.545
           }
         ]
       }
@@ -2755,18 +2765,18 @@
         "sentences": [
           {
             "text": "Walk into any bookstore or log onto any financial forum, and you will immediately notice a common delusion: everyone is desperately searching for the \"master key.\"",
-            "start": 2751.9002472697302,
-            "end": 2760.5808434645237
+            "start": 2742.565,
+            "end": 2751.246
           },
           {
             "text": "The current state of the global market is a chaotic swirl of conflicting data, and in response, a multi-billion-dollar industry has emerged to sell you the illusion of a single, mathematically perfect formula.",
-            "start": 2761.58091215056,
-            "end": 2773.101703413696
+            "start": 2752.246,
+            "end": 2763.766
           },
           {
             "text": "The friction that destroys everyday investors is the quiet, nagging belief that if they are struggling, it is simply because they haven't discovered the right algorithm or the correct spreadsheet yet.",
-            "start": 2773.601737756714,
-            "end": 2782.462346314994
+            "start": 2764.266,
+            "end": 2773.127
           }
         ]
       },
@@ -2775,28 +2785,28 @@
         "sentences": [
           {
             "text": "But personal finance is not physics; there are no universal laws that apply equally to every single person.",
-            "start": 2783.1023902740576,
-            "end": 2788.782780410743
+            "start": 2773.767,
+            "end": 2779.447
           },
           {
             "text": "What works brilliantly for a billionaire hedge fund manager with a forty-year time horizon will completely bankrupt a thirty-year-old teacher saving for a down payment.",
-            "start": 2789.54283261213,
-            "end": 2797.683391716464
+            "start": 2780.207,
+            "end": 2788.348
           },
           {
             "text": "The failure rate in personal wealth creation has very little to do with poor mathematics.",
-            "start": 2798.0234150697165,
-            "end": 2802.463720035717
+            "start": 2788.688,
+            "end": 2793.128
           },
           {
             "text": "It has everything to do with adopting a strategy that fundamentally clashes with your unique psychological makeup.",
-            "start": 2803.183769489663,
-            "end": 2809.1241774847176
+            "start": 2793.848,
+            "end": 2799.789
           },
           {
             "text": "You cannot borrow someone else's financial philosophy any more than you can borrow their personality.",
-            "start": 2809.9242324335464,
-            "end": 2814.0845181674567
+            "start": 2800.589,
+            "end": 2804.749
           }
         ]
       },
@@ -2805,8 +2815,8 @@
         "sentences": [
           {
             "text": "The Sleep Test",
-            "start": 2814.6045538841954,
-            "end": 2815.364606085583
+            "start": 2805.269,
+            "end": 2806.029
           }
         ]
       },
@@ -2815,18 +2825,18 @@
         "sentences": [
           {
             "text": "The author tells a highly revealing story about his own personal finances to illustrate this exact point.",
-            "start": 2815.7846349337183,
-            "end": 2821.4450236966827
+            "start": 2806.449,
+            "end": 2812.11
           },
           {
             "text": "If you were to ask a high-powered supercomputer to design an investment portfolio for a young, high-income financial writer, the machine would output a very specific set of instructions.",
-            "start": 2822.045064908304,
-            "end": 2830.50564599217
+            "start": 2812.71,
+            "end": 2821.17
           },
           {
             "text": "It would tell him to heavily leverage cheap debt, maximize his risk profile in the markets, and optimize every single dollar for the highest possible yield.",
-            "start": 2831.2656981935575,
-            "end": 2838.506195480459
+            "start": 2821.93,
+            "end": 2829.171
           }
         ]
       },
@@ -2835,23 +2845,23 @@
         "sentences": [
           {
             "text": "Instead, the author does the exact opposite.",
-            "start": 2839.166240813243,
-            "end": 2841.446397417405
+            "start": 2829.831,
+            "end": 2832.111
           },
           {
             "text": "He owns his house outright, refusing to carry a mortgage, and he keeps an uncomfortably large portion of his net worth sitting quietly in a standard bank account as plain, boring cash.",
-            "start": 2841.86642626554,
-            "end": 2851.5870938938115
+            "start": 2832.531,
+            "end": 2842.252
           },
           {
             "text": "A purely rational economist would look at this and scream.",
-            "start": 2852.3871488426403,
-            "end": 2854.8873205577306
+            "start": 2843.052,
+            "end": 2845.552
           },
           {
             "text": "They would point to the spreadsheets proving that the author is losing out on massive compound interest and allowing inflation to slowly eat away at his cash reserves.",
-            "start": 2855.667374132839,
-            "end": 2863.7479291160107
+            "start": 2846.332,
+            "end": 2854.413
           }
         ]
       },
@@ -2860,38 +2870,38 @@
         "sentences": [
           {
             "text": "But the author argues that he is not trying to win a spreadsheet competition.",
-            "start": 2864.467978569957,
-            "end": 2867.848210728759
+            "start": 2855.133,
+            "end": 2858.513
           },
           {
             "text": "He is trying to win the \"sleep test.\"",
-            "start": 2868.3882478192186,
-            "end": 2870.2083728278044
+            "start": 2859.053,
+            "end": 2860.873
           },
           {
             "text": "His personal philosophy is not optimized for maximum financial returns; it is optimized for independence and total peace of mind.",
-            "start": 2870.8484167868673,
-            "end": 2877.7688920942373
+            "start": 2861.513,
+            "end": 2868.434
           },
           {
             "text": "He knows his own psychology.",
-            "start": 2878.528944295625,
-            "end": 2879.7890308400306
+            "start": 2869.194,
+            "end": 2870.454
           },
           {
             "text": "He knows that if a market crash wiped out his portfolio while he was heavily in debt, he would panic.",
-            "start": 2880.4090734253728,
-            "end": 2884.8293770176524
+            "start": 2871.074,
+            "end": 2875.494
           },
           {
             "text": "By paying off his house and holding cash, he has built a financial fortress that prevents him from ever being forced to make a desperate decision.",
-            "start": 2885.469420976716,
-            "end": 2893.0299402431488
+            "start": 2876.134,
+            "end": 2883.695
           },
           {
             "text": "He chose a strategy that is technically sub-optimal in a spreadsheet, but wildly successful in real life, because it allows his family to sleep soundly at night.",
-            "start": 2893.8099938182568,
-            "end": 2903.1306339721136
+            "start": 2884.475,
+            "end": 2893.795
           }
         ]
       },
@@ -2900,8 +2910,8 @@
         "sentences": [
           {
             "text": "The Robotic Sky",
-            "start": 2904.1507040318706,
-            "end": 2905.050765849303
+            "start": 2894.815,
+            "end": 2895.715
           }
         ]
       },
@@ -2910,13 +2920,13 @@
         "sentences": [
           {
             "text": "Today, the pressure to abandon your peace of mind for the sake of optimization is louder and more aggressive than ever.",
-            "start": 2905.5107974448797,
-            "end": 2911.1511848341233
+            "start": 2896.175,
+            "end": 2901.816
           },
           {
             "text": "Look at the bleeding edge of the market right now: the explosive emergence of autonomous robotics and the rapidly developing eVTOL (electric vertical takeoff and landing) sector.",
-            "start": 2911.671220550862,
-            "end": 2920.831849714953
+            "start": 2902.336,
+            "end": 2911.497
           }
         ]
       },
@@ -2925,18 +2935,18 @@
         "sentences": [
           {
             "text": "The narratives surrounding these technologies are intoxicating.",
-            "start": 2921.431890926575,
-            "end": 2924.232083247476
+            "start": 2912.097,
+            "end": 2914.897
           },
           {
             "text": "Social media feeds are flooded with aggressively smart analysts screaming that if you aren\u2019t heavily exposed to the robotic supply chain or the new aerial mobility infrastructure, you are mathematically dooming your future.",
-            "start": 2924.9521327014218,
-            "end": 2935.912885500378
+            "start": 2915.617,
+            "end": 2926.578
           },
           {
             "text": "They present compelling, undeniable data showing how these sectors will reshape global transportation and labor.",
-            "start": 2936.612933580603,
-            "end": 2942.1333127275225
+            "start": 2927.278,
+            "end": 2932.798
           }
         ]
       },
@@ -2945,23 +2955,23 @@
         "sentences": [
           {
             "text": "But here is where you must apply the author's logic: if putting a massive chunk of your net worth into a pre-revenue flying car startup makes you check your phone fifty times a day in a cold sweat, it is the wrong strategy for you.",
-            "start": 2942.633347070541,
-            "end": 2953.5340957483345
+            "start": 2933.298,
+            "end": 2944.199
           },
           {
             "text": "It does not matter if the math is right.",
-            "start": 2954.1741397073974,
-            "end": 2955.8342537262174
+            "start": 2944.839,
+            "end": 2946.499
           },
           {
             "text": "Even if that specific eVTOL company goes on to completely dominate the sky in 2035, the extreme volatility between now and then will shake you out.",
-            "start": 2956.2142798269115,
-            "end": 2964.6348581633356
+            "start": 2946.879,
+            "end": 2955.3
           },
           {
             "text": "You cannot reap the rewards of a mathematical home run if your psychological threshold forces you to abandon the game during the third inning.",
-            "start": 2965.4149117384436,
-            "end": 2972.0553678137235
+            "start": 2956.08,
+            "end": 2962.72
           }
         ]
       },
@@ -2970,18 +2980,18 @@
         "sentences": [
           {
             "text": "Your financial philosophy must act as a titanium filter against the noise of the \"next big thing.\"",
-            "start": 2972.4353939144175,
-            "end": 2977.3157291022735
+            "start": 2963.1,
+            "end": 2967.98
           },
           {
             "text": "True wealth management in the modern era is recognizing that a boring, conservative portfolio that you can stick with during a terrifying market crash will infinitely outperform a genius-level robotics portfolio that causes you to panic-exit at the exact wrong moment.",
-            "start": 2978.275795040868,
-            "end": 2992.4767703825814
+            "start": 2968.94,
+            "end": 2983.141
           },
           {
             "text": "You must define your own psychological breaking point and architect your entire financial life to ensure you never cross it.",
-            "start": 2993.0968129679236,
-            "end": 2999.137227831582
+            "start": 2983.761,
+            "end": 2989.802
           }
         ]
       },
@@ -2990,8 +3000,8 @@
         "sentences": [
           {
             "text": "Final Words for the Book",
-            "start": 2999.6972662957623,
-            "end": 3000.717336355519
+            "start": 2990.362,
+            "end": 2991.382
           }
         ]
       },
@@ -3000,28 +3010,28 @@
         "sentences": [
           {
             "text": "The Psychology of Money reveals the ultimate paradox of finance: the most complex systems in the world are governed by the simplest human emotions.",
-            "start": 3001.3173775671407,
-            "end": 3008.197850127069
+            "start": 2991.982,
+            "end": 2998.863
           },
           {
             "text": "Intelligence, pedigree, and access to sophisticated data algorithms cannot save you from your own ego, fear, or greed.",
-            "start": 3008.8378940861326,
-            "end": 3015.9783845044303
+            "start": 2999.503,
+            "end": 3006.643
           },
           {
             "text": "True wealth is never measured by the car in your driveway or the notifications on your screen.",
-            "start": 3016.658431210935,
-            "end": 3020.918723813449
+            "start": 3007.323,
+            "end": 3011.583
           },
           {
             "text": "It is measured by the invisible, quiet reality of waking up every single morning and knowing that you have total control over your own time.",
-            "start": 3021.3387526615843,
-            "end": 3028.759262311972
+            "start": 3012.003,
+            "end": 3019.424
           },
           {
             "text": "Master your psychology, respect the role of luck, build an unbreakable margin of safety, and you will achieve the only financial goal that actually matters: absolute freedom.",
-            "start": 3029.4993131396386,
-            "end": 3039.2399821416307
+            "start": 3020.164,
+            "end": 3029.905
           }
         ]
       }

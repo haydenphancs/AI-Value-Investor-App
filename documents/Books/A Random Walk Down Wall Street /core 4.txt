@@ -7,13 +7,13 @@ The Blindfolded Monkeys
 
 The author exposes this illusion with a famous challenge to the entire financial industry. He declared that a blindfolded monkey throwing darts at the financial pages of a newspaper could select a portfolio that would do just as well as one carefully selected by experts.
 
-This wasn’t a joke; it was a mathematical gauntlet. He explains that even the smartest fundamental analysts are often wrong because of "Random Events." A company might have a perfect balance sheet today, but tomorrow a factory burns down, a CEO gets indicted, or a new law bans their product. These are "unknown unknowns." The author tells the story of how analysts loved the "Nifty Fifty"—the blue-chip stocks of the 1970s that could "never fail." Xerox, Polaroid, Avon. They had great fundamentals. But the market changed, technology shifted, and those "safe" stocks crashed by 80-90%. The lesson? Even valid information is useless if the market has already priced it in or if random chaos strikes tomorrow.
+This wasn’t a joke; it was a mathematical gauntlet. He explains that even the smartest fundamental analysts are often wrong because of "Random Events." A company might have a perfect balance sheet today, but tomorrow a factory burns down, a CEO gets indicted, or a new law bans their product. These are "unknown unknowns." The author tells the story of how analysts loved the "Nifty Fifty"—the blue-chip stocks of the 1970s that could "never fail." Xerox, Polaroid, Avon. They had great fundamentals. But investors had paid crazy prices for them, as much as 90 times earnings, and those "safe" stocks crashed by 70% to 90%. The lesson? Even valid information is useless if the market has already priced it in or if random chaos strikes tomorrow.
 
 The AI Forecasting fallacy
 
 The illusion of "predicting fundamentals" has moved to AI. We now have "Predictive Analytics" and "Big Data" models that claim to foresee earnings surprises. But here is the catch: If the AI works, everyone uses it. If everyone uses it, the advantage disappears instantly.
 
-The modern "Fundamental Illusion" is thinking you can out-analyze a market that is 90% machine-driven. You might think NVIDIA or the latest Quantum Computing stock is undervalued based on its P/E ratio. But the market isn't pricing it on P/E; it's pricing it on liquidity flows and macroeconomic sentiment. You are playing chess while the market is playing a slot machine. The fundamental data is real, but its predictive power is largely a mirage in the short term.
+The modern "Fundamental Illusion" is thinking you can out-analyze a market where machines do most of the trading. You might think NVIDIA or the latest Quantum Computing stock is undervalued based on its P/E ratio. But the market isn't pricing it on P/E; it's pricing it on liquidity flows and macroeconomic sentiment. You are playing chess while the market is playing a slot machine. The fundamental data is real, but its predictive power is largely a mirage in the short term.
 
 The Action Plan
 

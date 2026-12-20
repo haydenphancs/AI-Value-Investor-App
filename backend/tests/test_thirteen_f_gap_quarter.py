@@ -280,7 +280,7 @@ def _nightly(monkeypatch, listed, extracts=None, cik="0001374170", tables=None):
     return h.fmp, h.corporate_actions, out
 
 
-def _hydrate(monkeypatch, listed, extracts=None, tables=None):
+def _hydrate(monkeypatch, listed, extracts=None, tables=None, cik="0001374170", returned=True):
     """Drive the hydrator's `_hydrate_one` end to end; returns the snapshot `_persist` got."""
     from app.services._whale_common import AnnualReturn, RETURN_OK, SOURCE_STOCK
 
@@ -299,6 +299,8 @@ def _hydrate(monkeypatch, listed, extracts=None, tables=None):
         return holdings, {}
 
     async def _ytd(self, whale_id, total, perf, whale=None):
+        if not returned:
+            return AnnualReturn(None, None, "", "unavailable")
         return AnnualReturn(value=1.0, window_years=1, source=SOURCE_STOCK, status=RETURN_OK)
 
     async def _persist(self, whale_id, snapshot, annual_return, risk_profile=None,
@@ -313,7 +315,7 @@ def _hydrate(monkeypatch, listed, extracts=None, tables=None):
     monkeypatch.setattr(hw.WhaleHydrator, "_compute_ytd_return", _ytd)
     monkeypatch.setattr(hw.WhaleHydrator, "_persist", _persist)
     monkeypatch.setattr(hw.WhaleHydrator, "_generate_ai_sentiment", _ai)
-    whale = {"id": "w1", "name": "Norges Bank", "data_source": "13f", "cik": "0001374170"}
+    whale = {"id": "w1", "name": "Norges Bank", "data_source": "13f", "cik": cik}
     asyncio.run(h._hydrate_one(whale))
     return h, persisted
 
@@ -770,6 +772,25 @@ def test_a_group_kept_through_a_bad_night_is_not_announced_again(monkeypatch, st
 
 
 _BUSY = [{"date": "2026-06-30", "turnoverAlternateBuy": 60, "turnoverAlternateSell": 55}]
+
+
+@pytest.mark.parametrize("cik, returned, days, finished", [
+    ("0002026053", False, 10 ** 6, False), ("0002026053", False, -1, True),
+    ("0002026053", True, 10 ** 6, True), ("0001374170", False, 10 ** 6, True)])
+def test_a_quarter_whose_old_filer_was_not_read_is_asked_again(
+        monkeypatch, cik, returned, days, finished):
+    from app.services import thirteen_f_splits as tfs
+    monkeypatch.setattr(tfs, "SPLIT_RETRY_DAYS", days)
+
+    async def _rows(self, cik):
+        return [{"date": "2026-09-30", "turnoverAlternateBuy": 9, "turnoverAlternateSell": 9}]
+    monkeypatch.setattr(_FMP, "get_institutional_performance", _rows)
+    listed = ((2026, 3), (2026, 2))
+    _h, out = _hydrate(monkeypatch, listed, {
+        (2026, 3): [_row("AAPL", 2_000_000, 20_000)], (2026, 2): [_row("AAPL", 1_000_000, 10_000)]},
+        cik=cik, returned=returned)
+    assert out["snapshot"]["risk_unread"] is False
+    assert bool(out["snapshot"]["raw_hash"]) is finished
 
 
 @pytest.mark.parametrize("days, finished", [(10 ** 6, False), (-1, True)])

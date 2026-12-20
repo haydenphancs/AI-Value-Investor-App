@@ -24,7 +24,9 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import (
+    Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple,
+)
 
 # The 13F quarter helpers are the SINGLE source of truth for "which quarter should a
 # filer have filed by now" — `latest_filed_13f_quarter` already encodes the statutory
@@ -152,7 +154,8 @@ CONGRESS_TRADE_FIELDS: Tuple[str, ...] = (
 #                    position; options / bonds / crypto are not stock holdings; repeats in an
 #                    amended filing are dropped; same-day lots are summed; every trade of a
 #                    filing is stored.
-CONGRESS_DERIVATION_VERSION = 2
+#   v3 (2026-12-19): the one-line summary never claims a size ("heavy", "significant").
+CONGRESS_DERIVATION_VERSION = 3
 # The disclosure dates the writers store as groups (the newest N), and so the hash covers.
 CONGRESS_MAX_GROUPS = 12
 
@@ -606,7 +609,9 @@ def calc_13f_trade_dollars(
 #                    over the cap; a renamed or lost symbol is carried by CUSIP; issuer names;
 #                    behaviour and insight text from dollars, not counts; a broad fund is
 #                    never a sector; US tickers for US-listed foreign issuers.
-THIRTEEN_F_DIFF_VERSION = 6
+#   v7 (2026-12-19): the one-line summary claims "heavy" / "significant" by dollars over the
+#                    book, never by the number of trades.
+THIRTEEN_F_DIFF_VERSION = 7
 
 #: The US ticker of a 13F security FMP files under a foreign listing's symbol, or under none.
 #: Keyed by CUSIP and REVIEWED by hand, never derived: "TOTB.DE" is TTE, and stripping a
@@ -926,6 +931,14 @@ class ThirteenFComparison:
 #: holdings moved to this CIK for 2026-Q2; until then it reported Howard Hughes alone, so comparing
 #: across the hand-over reads the whole portfolio as new positions.
 THIRTEEN_F_FIRST_FULL_BOOK: Mapping[str, Tuple[int, int]] = {"0002026053": (2026, 2)}
+#: Who filed that book before. Read for the annual return (`annual_return_13f`)
+#: and for re-deriving the quarters before the hand-over (`--rederive-13f`).
+#: The marketing engine's table, read from the other side, is `THIRTEEN_F_SUCCESSORS`.
+THIRTEEN_F_PREDECESSOR: Mapping[str, str] = {"0002026053": "0001336528"}
+
+
+def thirteen_f_predecessor(cik: Any) -> Optional[str]:
+    return THIRTEEN_F_PREDECESSOR.get(str(cik or "").strip().zfill(10))
 
 
 def full_book_13f_dates(cik: Any, filing_dates: Any) -> Any:
@@ -1264,17 +1277,24 @@ def uncompared_13f_sentiment(
     return f"{first} Changes since the previous quarter are not shown: {uncompared_13f_note(selection)}."
 
 
+#: Net dollars traded, as a percent of the book, from which a filing is a "heavy accumulation" or a
+#: "significant reduction". About a third of the stored 13F quarters reach it (2026-12-19).
+LARGE_NET_MOVE_PCT = 10.0
+
+
 def generate_trade_summary(
     buys: List[Dict], sells: List[Dict], net_action: str,
     *, n_buys: Optional[int] = None, n_sells: Optional[int] = None,
+    net_pct: Optional[float] = None,
 ) -> str:
     """One-line trade group summary. Rendered verbatim under the trade-group card.
 
-    The one-sided cases are checked FIRST (with ``sells == []`` any ratio test is satisfied
-    by a single buy), and a "heavy / significant" claim needs enough trades to mean it AND
-    the DOLLARS on the same side: Baillie Gifford's 2026-Q2 read "Significant reduction with
-    202 sells" under a net BOUGHT +$4.54B. ``net_action`` is BOUGHT / SOLD, or "BALANCED".
-    ``n_buys`` / ``n_sells`` override the list lengths when the lists were cut.
+    The one-sided cases are checked FIRST. "Heavy" and "significant" are claims about SIZE, so they
+    come from ``net_pct`` (net dollars over the book) and never from the number of trades: nine small
+    sells, 0.2% of Ackman's book, read "Significant reduction", and a net sale of 37.6% of
+    Laffont's read "Portfolio rebalancing". ``net_pct`` is None where no book is known (a
+    politician's filing): only the counts are stated. ``net_action`` is BOUGHT / SOLD, or
+    "BALANCED". ``n_buys`` / ``n_sells`` override the list lengths when the lists were cut.
     """
     n_buys = len(buys) if n_buys is None else n_buys
     n_sells = len(sells) if n_sells is None else n_sells
@@ -1283,16 +1303,15 @@ def generate_trade_summary(
         return f"Pure buying activity with {n_buys} {positions_word(n_buys)}"
     if n_sells and not n_buys:
         return f"Pure selling activity with {n_sells} {positions_word(n_sells)}"
-    if n_buys >= 3 and n_buys > n_sells * 2 and net_action == "BOUGHT":
-        return f"Heavy accumulation with {n_buys} buys"
-    if n_sells >= 3 and n_sells > n_buys * 2 and net_action == "SOLD":
-        return f"Significant reduction with {n_sells} sells"
+    buys_text = f"{n_buys} {'buy' if n_buys == 1 else 'buys'}"
+    sells_text = f"{n_sells} {'sell' if n_sells == 1 else 'sells'}"
+    if n_buys and n_sells and (_share_pct(net_pct) or 0.0) >= LARGE_NET_MOVE_PCT:
+        if net_action == "BOUGHT":
+            return f"Heavy accumulation with {buys_text}"
+        if net_action == "SOLD":
+            return f"Significant reduction with {sells_text}"
     if max(n_buys, n_sells) >= 3 and max(n_buys, n_sells) > 2 * min(n_buys, n_sells):
-        # Counts lean one way, dollars the other (or neither): state the counts only.
-        return (
-            f"{n_buys} {'buy' if n_buys == 1 else 'buys'} and "
-            f"{n_sells} {'sell' if n_sells == 1 else 'sells'}"
-        )
+        return f"{buys_text} and {sells_text}"
     return "Portfolio rebalancing"
 
 
@@ -1905,18 +1924,24 @@ def _usable_year_returns(perf_list: Sequence[Dict[str, Any]]) -> Dict[int, float
     return out
 
 
-def _newest_contiguous_years(by_year: Mapping[int, float]) -> Dict[int, float]:
+def _newest_contiguous_years(
+    by_year: Mapping[int, float], left_out: Optional[int] = None
+) -> Dict[int, float]:
     """The unbroken run of calendar years ending at the newest usable one. "15-yr CAGR" names a
-    period; years compounded across a hole (missing or unusable) belong to no period."""
+    period; years compounded across a hole (missing or unusable) belong to no period. The one
+    exception is ``left_out``, a hand-over year (`annual_return_13f`): stepped over, not counted."""
     run: Dict[int, float] = {}
     year = max(by_year, default=None)
-    while year is not None and year in by_year:
-        run[year] = by_year[year]
+    while year is not None and (year in by_year or year == left_out):
+        if year != left_out:
+            run[year] = by_year[year]
         year -= 1
     return run
 
 
-def compute_13f_cagr(perf_list: Optional[Sequence[Dict[str, Any]]]) -> AnnualReturn:
+def compute_13f_cagr(
+    perf_list: Optional[Sequence[Dict[str, Any]]], *, left_out: Optional[int] = None
+) -> AnnualReturn:
     """Compound the filer's year-end 13F returns into a true CAGR, over the newest
     CONTIGUOUS run of usable years.
 
@@ -1928,7 +1953,7 @@ def compute_13f_cagr(perf_list: Optional[Sequence[Dict[str, Any]]]) -> AnnualRet
     if not perf_list or not isinstance(perf_list, (list, tuple)):
         return AnnualReturn(None, None, "", RETURN_UNAVAILABLE)
 
-    by_year = _newest_contiguous_years(_usable_year_returns(perf_list))
+    by_year = _newest_contiguous_years(_usable_year_returns(perf_list), left_out)
     if len(by_year) < MIN_CAGR_YEARS:
         return AnnualReturn(None, None, "", RETURN_INSUFFICIENT)
 
@@ -1942,6 +1967,45 @@ def compute_13f_cagr(perf_list: Optional[Sequence[Dict[str, Any]]]) -> AnnualRet
         return AnnualReturn(None, None, "", RETURN_INSUFFICIENT)
 
     return AnnualReturn(round(cagr, 2), len(by_year), SOURCE_13F, RETURN_OK)
+
+
+async def annual_return_13f(
+    cik: Any, perf_rows: Any, fetch_performance: Callable[[str], Awaitable[Any]],
+) -> AnnualReturn:
+    """`compute_13f_cagr`, over BOTH filers' records when the book moved to a new CIK.
+
+    Same manager, same book: Pershing Square's 21 years read "Not enough history" the day its new
+    filer took over. The old filer's years end before the hand-over year, the new filer's start
+    after it, and the hand-over year itself is left out: the old record stops inside it, and the new
+    filer's figure for it compounds quarters in which it held one stock. Either record unread →
+    ``RETURN_UNAVAILABLE`` (the stored value stays), never a return over half the history."""
+    key = str(cik or "").strip().zfill(10)
+    before, since = thirteen_f_predecessor(key), THIRTEEN_F_FIRST_FULL_BOOK.get(key)
+    if before is None or since is None or not perf_rows:
+        return compute_13f_cagr(perf_rows)
+    try:
+        old_rows = await fetch_performance(before)
+    except Exception as e:
+        logger.warning("13F return for CIK %s: the old filer %s could not be read: %s: %s",
+                       key, before, type(e).__name__, e)
+        old_rows = None
+
+    def _year(row: Any) -> Optional[int]:
+        day = _parse_iso_date(row.get("date")) if isinstance(row, dict) else None
+        return day.year if day else None
+
+    year, quarter = since
+    old_rows = [r for r in old_rows if (y := _year(r)) is not None and y < year] \
+        if isinstance(old_rows, (list, tuple)) else []
+    if not _usable_year_returns(old_rows):        # also an error body FMP sent with a 200
+        logger.warning("13F return for CIK %s: no year read for the old filer %s — keeping the "
+                       "stored return", key, before)
+        return AnnualReturn(None, None, "", RETURN_UNAVAILABLE)
+    left_out = year if quarter > 1 else None          # a book taken over on Jan 1 loses no year
+    return compute_13f_cagr(
+        old_rows + [r for r in perf_rows if (y := _year(r)) is not None and y >= year],
+        left_out=left_out,
+    )
 
 
 def compute_ticker_cagr(

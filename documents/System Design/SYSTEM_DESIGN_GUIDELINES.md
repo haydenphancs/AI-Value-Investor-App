@@ -7267,6 +7267,18 @@ A quarter that bought half the book and sold nothing is a book starting, not tra
 politician, a quarter that was not compared, or no readable figure; FMP failing keeps the stored one.
 No label says "safe".
 
+**Annual return across a hand-over (2026-12-19).** `_whale_common.annual_return_13f` joins a moved
+book's two records (`THIRTEEN_F_PREDECESSOR`): the old filer's years before the hand-over year, the
+new filer's after it. The hand-over year is stepped over, not counted (for Pershing, 2026: FMP's
+figure for it holds two quarters of Howard Hughes alone). An unread record keeps the stored return
+and leaves the quarter open, so the next sweep asks again.
+
+**Trade summary line (2026-12-19).** "Heavy accumulation" / "Significant reduction" need net dollars
+of at least 10% (`LARGE_NET_MOVE_PCT`) of the larger of the two books, whatever the number of trades.
+Below that, and for a politician (no book is known), only counts are stated. The text is stored:
+older 13F quarters take the rule from `--rederive-13f`, and a politician's filing at or below the
+feed floor keeps its old line with the rest of the filing.
+
 **Politicians (2026-12-19): one derivation, one sync plan.** Both writers call
 `_whale_congress.build_congress_book`; `hydrate_whales` and `whale_service` hold no copy of the
 walk. The book is walked per ticker AND owner (a member's own exit does not close the spouse's

@@ -28,6 +28,11 @@ Two defects this pins:
 Pure math — no network, no Supabase. Run via `python -m pytest` from backend/.
 """
 
+import asyncio
+
+import pytest
+
+from app.services import _whale_common as wc
 from app.services._whale_common import (
     RETURN_INSUFFICIENT,
     RETURN_OK,
@@ -141,6 +146,120 @@ def test_the_service_delegate_returns_the_same_answer():
     second copy of the formula is how it drifted from hydrate_whales."""
     perf = [_ye("2023-12-31", 21.0), _ye("2024-12-31", 21.0)]
     assert WhaleService._compute_avg_annual_return(perf) == compute_13f_cagr(perf)
+
+
+# ── One book, two filers (Pershing Square, 2026-Q2) ──────────────────
+
+_NEW, _OLD = "0002026053", "0001336528"
+# FMP, 2026-12-19. The new filer reported Howard Hughes alone until 2026-Q1.
+_NEW_ROWS = [_ye("2026-09-30", 5.3783), _ye("2026-06-30", 5.9111),
+             _ye("2026-03-31", -6.2815), _ye("2025-12-31", 18.1778)]
+_OLD_ROWS = [_ye("2026-03-31", 12.3782)] + [_ye(f"{2025 - i}-12-31", v) for i, v in enumerate([
+    14.033, 13.7991, 29.2783, -15.064, 34.2576, 16.0691, 41.1837, 0.9166, 8.994, -6.0283, -22.3751,
+    38.253, 23.0678, 18.3219, -3.2134, 16.7894, -52.6257, -4.4279, 9.6726, 74.158, 0.0])]
+
+
+def _joined(new_rows, old_rows=_OLD_ROWS, cik=_NEW):
+    asked = []
+
+    async def fetch(c):
+        asked.append(c)
+        if isinstance(old_rows, Exception):
+            raise old_rows
+        return old_rows
+    return asyncio.run(wc.annual_return_13f(cik, new_rows, fetch)), asked
+
+
+def test_a_moved_book_keeps_its_record():
+    """The switch to the new filer turned 7.91% over 21 years into "Not enough history"."""
+    result, asked = _joined(_NEW_ROWS)
+    assert (result.value, result.window_years, result.status) == (7.91, 21, RETURN_OK)
+    assert asked == [_OLD] and result == compute_13f_cagr(_OLD_ROWS)
+    assert _joined(_NEW_ROWS, cik=2026053)[0] == result          # the CIK without its zeros
+
+
+def test_the_hand_over_year_is_left_out_and_later_years_count():
+    """FMP's 2026 figure compounds two quarters of one stock: it is nobody's year."""
+    year_one = [_ye("2026-12-31", 300.0)] + _NEW_ROWS
+    assert _joined(year_one)[0] == _joined(_NEW_ROWS)[0]
+    later = [_ye("2028-12-31", 10.0), _ye("2027-12-31", 20.0)] + year_one
+    result, _ = _joined(later)
+    assert result.window_years == 23                              # 21 + 2027 + 2028, not 2026
+    assert _joined([r for r in later if r["date"] != "2026-12-31"])[0] == result   # no such row
+    product = 1.1 * 1.2 * (1 + compute_13f_cagr(_OLD_ROWS).value / 100) ** 21
+    assert result.value == pytest.approx((product ** (1 / 23) - 1) * 100, abs=0.02)
+    # The old filer's own later rows are not this book's, and neither are the new one's earlier.
+    stray = [_ye("2027-12-31", 400.0), _ye("2026-12-31", 400.0)] + _OLD_ROWS
+    assert _joined(later, stray)[0] == result
+    assert _joined(_NEW_ROWS, stray)[0] == _joined(_NEW_ROWS)[0]
+
+
+def test_a_real_hole_still_ends_the_run():
+    no_2025 = [r for r in _OLD_ROWS if r["date"] != "2025-12-31"]
+    two = [_ye("2028-12-31", 10.0), _ye("2027-12-31", 20.0)] + _NEW_ROWS
+    assert _joined(two, no_2025)[0].window_years == 2
+    assert _joined(two[1:], no_2025)[0].status == RETURN_INSUFFICIENT
+    missing_2027 = [two[0]] + _NEW_ROWS
+    assert _joined(missing_2027)[0].status == RETURN_INSUFFICIENT
+
+
+@pytest.mark.parametrize("old", [
+    [], None, {"a": 1}, RuntimeError("429"),
+    [{"Error Message": "Limit Reach"}],                           # a 200 the client wraps in a list
+    [_ye("2026-03-31", 12.4)], [_ye("2025-12-31", None)], [_ye("2025-12-31", -150.0)]])
+def test_an_unread_old_record_never_clears_or_shortens_the_return(old):
+    later = [_ye("2028-12-31", 10.0), _ye("2027-12-31", 20.0)] + _NEW_ROWS
+    assert _joined(later, old)[0].status == RETURN_UNAVAILABLE
+
+
+@pytest.mark.parametrize("rows", [[], None])
+def test_an_unread_new_record_asks_nothing_and_clears_nothing(rows):
+    result, asked = _joined(rows)
+    assert result.status == RETURN_UNAVAILABLE and asked == []
+
+
+def test_junk_rows_are_skipped():
+    junk = [None, "x", {"date": None}, {}, {"date": "2024-13-45", "performancePercentage1year": 9}]
+    assert _joined(junk + _NEW_ROWS, junk + _OLD_ROWS)[0] == _joined(_NEW_ROWS)[0]
+
+
+@pytest.mark.parametrize("cik", ["0001067983", _OLD, None, ""])
+def test_every_other_filer_is_read_exactly_as_before(cik):
+    result, asked = _joined(_OLD_ROWS, cik=cik)
+    assert result == compute_13f_cagr(_OLD_ROWS) and asked == []
+
+
+def test_a_book_taken_over_on_january_first_loses_no_year(monkeypatch):
+    monkeypatch.setattr(wc, "THIRTEEN_F_FIRST_FULL_BOOK", {_NEW: (2026, 1)})
+    assert _joined([_ye("2026-12-31", 10.0)] + _NEW_ROWS)[0].window_years == 22
+
+
+def test_both_writers_join_the_two_records():
+    import scripts.hydrate_whales as hw
+
+    class _FMP:
+        async def get_stock_price_change(self, t):
+            return {}
+
+        async def get_company_profiles_batch(self, t):
+            return []
+
+        async def get_institutional_performance(self, cik):
+            return {_OLD: _OLD_ROWS}[cik]
+    whale = {"id": "w", "cik": _NEW, "associated_ticker": "PSH.L"}
+    h = hw.WhaleHydrator.__new__(hw.WhaleHydrator)
+    s = WhaleService.__new__(WhaleService)
+    h.fmp = s.fmp = _FMP()
+    night = asyncio.run(h._compute_ytd_return("w", 0.0, _NEW_ROWS, whale=whale))
+    live = asyncio.run(s._compute_best_annual_return(whale, _NEW_ROWS))
+    assert night == live and (night.value, night.window_years) == (7.91, 21)
+
+
+def test_the_two_hand_over_tables_agree():
+    from app.services.marketing import company_news_rules as R
+    assert {old: new for new, old in wc.THIRTEEN_F_PREDECESSOR.items()} == dict(R.THIRTEEN_F_SUCCESSORS)
+    assert {wc.THIRTEEN_F_PREDECESSOR[c]: f"{y}-Q{q}" for c, (y, q) in
+            wc.THIRTEEN_F_FIRST_FULL_BOOK.items()} == dict(R.THIRTEEN_F_SUCCESSOR_SINCE)
 
 
 # ── Sector allocation clamp ──────────────────────────────────────────

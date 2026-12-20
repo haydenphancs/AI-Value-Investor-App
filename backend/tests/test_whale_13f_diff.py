@@ -735,12 +735,33 @@ def test_pershings_return_is_not_read_from_the_howard_hughes_years(monkeypatch):
     assert [r["date"][:4] for r in wc.full_book_13f_dates(PERSHING, years)] == ["2027", "2026"]
 
 
-def test_rederiving_by_hand_never_rewrites_pershings_old_quarters_from_the_new_filer():
+def test_rederiving_by_hand_never_rewrites_pershings_old_quarters_from_the_new_filer(monkeypatch):
     """The group stored for 2025-Q4 is the old filer's whole book; the new CIK lists that quarter
     too, with Howard Hughes alone."""
-    for cik, done_key in ((PERSHING, "left"), ("1", "rewritten")):
-        done, db = _rederive(BOOKS, cik=cik)
-        assert done[done_key] == 1 and (db.writes == []) is (cik == PERSHING)
+    done, db = _rederive(BOOKS, cik="1")
+    assert done["rewritten"] == 1 and db.writes
+    # Read from the OLD filer, which here lists nothing.
+    monkeypatch.setattr(_FilerFMP, "old_filer", ("0001336528", {}))
+    done, db = _rederive(BOOKS, cik=PERSHING)
+    assert sum(done.values()) == 0 and db.writes == []
+
+
+@pytest.mark.parametrize("group_date, trades", [
+    ("2025-12-31", [("MSFT", "New"), ("QSR", "Decreased")]),
+    ("2026-03-31", [("MSFT", "Increased")]),       # the old filer's LAST quarter: no sweep owns it
+    ("2026-09-30", None),                           # the new filer's latest: the nightly sweep's
+])
+def test_pershings_older_quarters_are_rewritten_from_the_old_filer(monkeypatch, group_date, trades):
+    old = {(2026, 1): [_r("MSFT", 9_000, 100), _r("QSR", 1_000, 50)],
+           (2025, 4): [_r("MSFT", 5_000, 100), _r("QSR", 1_000, 50)],
+           (2025, 3): [_r("QSR", 4_000, 50)]}
+    new = {(2026, 3): [_r("MSFT", 9_500, 100)], (2026, 2): [_r("MSFT", 9_000, 100)],
+           (2026, 1): [_r("HHH", 100, 80)], (2025, 4): [_r("HHH", 90, 80)]}
+    monkeypatch.setattr(_FilerFMP, "old_filer", ("0001336528", old))
+    done, db = _rederive(new, cik=PERSHING, group_date=group_date)
+    assert done["rewritten"] == (trades is not None) and not done["left"] and not done["errors"]
+    if trades:
+        assert sorted((t["ticker"], t["trade_type"]) for t in db.t["whale_trades"]) == trades
 
 
 # ── 7b. Every split suspect is looked up; a failure is not asked for ever ─────
@@ -929,6 +950,7 @@ class _Q:
 
 class _FilerFMP:
     request_failures = 0
+    old_filer = None                 # (cik, books): what another CIK files
 
     def __init__(self, books, listed=None, fail=()):
         self.books, self.fail = books, set(fail)
@@ -936,6 +958,8 @@ class _FilerFMP:
 
     async def get_institutional_filing_dates(self, cik, *, strict=False):
         assert strict
+        if self.old_filer and cik == self.old_filer[0]:
+            return [{"year": y, "quarter": q, "date": wc_date(y, q)} for y, q in self.old_filer[1]]
         return [{"year": yq[0], "quarter": yq[1], "date": wc_date(*yq)} if yq else
                 {"year": None, "quarter": None, "date": None} for yq in self.listed]
 
@@ -943,6 +967,8 @@ class _FilerFMP:
         assert strict
         if (y, q) in self.fail:
             raise RuntimeError("503")
+        if self.old_filer and cik == self.old_filer[0]:
+            return copy.deepcopy(self.old_filer[1].get((y, q), []))
         return copy.deepcopy(self.books.get((y, q), []))
 
 
@@ -1028,6 +1054,24 @@ def test_one_stock_fmp_never_prices_does_not_block_an_older_quarter(
     if key == "rewritten":
         # 34.5% more shares at 34.5% less a share: FOUR at Two Sigma. Only a lookup can tell.
         assert ("DEAD" in {t["ticker"] for t in db.t["whale_trades"]}) is bool(answers_on)
+
+
+@pytest.mark.parametrize("curr, prev, summary", [
+    # 0.9% of the book net sold, in four sells against one buy.
+    ([("BIG", 10_000, 100), ("B", 200, 100)] + [(f"S{i}", 70, 100) for i in range(4)],
+     [("BIG", 10_000, 100), ("B", 100, 100)] + [(f"S{i}", 120, 100) for i in range(4)],
+     "1 buy and 4 sells"),
+    # Most of the book sold: 45% of the previous one, not 900% of what is left.
+    ([("A", 500, 100), ("B", 600, 100)], [("A", 1_500, 100), ("B", 500, 100)],
+     "Significant reduction with 1 sell"),
+    # A 9.5% net sale of the previous book is 10.5% of what is left: not "significant".
+    ([("A", 780, 100), ("B", 125, 100)], [("A", 900, 100), ("B", 100, 100)],
+     "Portfolio rebalancing"),
+    ([("A", 1_500, 100), ("B", 400, 100)], [("A", 500, 100), ("B", 500, 100)],
+     "Heavy accumulation with 1 buy")])
+def test_the_summary_weighs_the_net_dollars_against_the_larger_book(curr, prev, summary):
+    g = _diff([_r(*x) for x in curr], [_r(*x) for x in prev])
+    assert g["summary"] == summary
 
 
 def test_a_group_is_cleared_only_when_fmp_lists_no_adjacent_quarter():

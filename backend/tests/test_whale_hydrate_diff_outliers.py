@@ -131,14 +131,34 @@ def _n(n):
         (0, 1, "SOLD", "Pure selling activity with 1 position"),
         (3, 0, "BOUGHT", "Pure buying activity with 3 positions"),
         (0, 3, "SOLD", "Pure selling activity with 3 positions"),
-        (4, 1, "BOUGHT", "Heavy accumulation with 4 buys"),
-        (1, 4, "SOLD", "Significant reduction with 4 sells"),
+        (4, 1, "BOUGHT", "4 buys and 1 sell"),        # the size is not known: counts only
+        (1, 4, "SOLD", "1 buy and 4 sells"),
         (2, 2, "BOUGHT", "Portfolio rebalancing"),
         (0, 0, "BOUGHT", "Portfolio rebalancing"),
     ],
 )
 def test_trade_summary_branches(buys, sells, net_action, expected):
     assert _generate_trade_summary(_n(buys), _n(sells), net_action) == expected
+
+
+@pytest.mark.parametrize("buys,sells,net_action,net_pct,expected", [
+    (3, 9, "SOLD", 0.19, "3 buys and 9 sells"),                        # Ackman 2026-Q3
+    (40, 41, "SOLD", 37.6, "Significant reduction with 41 sells"),     # Laffont 2026-Q1
+    (30, 20, "BOUGHT", 63.7, "Heavy accumulation with 30 buys"),       # Sundheim 2026-Q2
+    (9, 1, "SOLD", 12.0, "Significant reduction with 1 sell"),         # one sale outweighs nine buys
+    (1, 9, "BOUGHT", 12.0, "Heavy accumulation with 1 buy"),
+    (2, 2, "SOLD", 10.0, "Significant reduction with 2 sells"),        # the edge is in
+    (2, 2, "SOLD", 9.99, "Portfolio rebalancing"),
+    (2, 2, "BALANCED", 50.0, "Portfolio rebalancing"),
+    (0, 4, "SOLD", 90.0, "Pure selling activity with 4 positions"),
+    (0, 0, "SOLD", 90.0, "Portfolio rebalancing"),
+    (3, 9, "SOLD", float("nan"), "3 buys and 9 sells"),
+    (3, 9, "SOLD", float("inf"), "3 buys and 9 sells"),
+    (3, 9, "SOLD", -50.0, "3 buys and 9 sells"),
+])
+def test_the_summary_claims_a_size_only_by_dollars(buys, sells, net_action, net_pct, expected):
+    assert _generate_trade_summary(
+        _n(buys), _n(sells), net_action, net_pct=net_pct) == expected
 
 
 # ── Congressional: never fabricate a dollar figure or a direction ────────────

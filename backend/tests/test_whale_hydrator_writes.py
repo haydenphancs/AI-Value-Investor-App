@@ -276,8 +276,8 @@ def _live_sync(monkeypatch, book, pinned_to, current, sb=None, **kw):
     monkeypatch.setattr(ws, "read_stored_filings", read)
     monkeypatch.setattr(svc, "_compute_best_annual_return", no_return)
     asyncio.run(svc._sync_to_whale_tables(
-        "w", [{"ticker": "AAPL"}], [{"name": "Other", "allocation": 100.0}], [], {}, "", 1.0, [], {},
-        **{"congress": (book, pinned_to), "filing_period": "2026-12", "raw_hash": "h", **kw}))
+        "w", [{"ticker": "AAPL"}], [{"name": "Other", "allocation": 100.0}], [], {}, "", 1.0, [],
+        **{"whale": {}, "congress": (book, pinned_to), "filing_period": "2026-12", "raw_hash": "h", **kw}))
     return sb.ops, reads
 
 
@@ -294,6 +294,13 @@ def test_the_live_build_withholds_the_hash_when_the_store_is_unreadable(monkeypa
     ops, _ = _live_sync(monkeypatch, build_congress_book(NEW, TODAY), pinned_to, current)
     assert not _ops(ops, "whale_trades", "upsert")
     assert not _ops(ops, "whale_filing_snapshots", "update")
+
+
+@pytest.mark.parametrize("cik, stamped", [("0002026053", False), ("0001067983", True), (None, True)])
+def test_the_live_build_stays_open_until_the_old_filers_record_is_read(monkeypatch, cik, stamped):
+    """`_live_sync`'s return is unread. Stamped, Ackman kept a blank return until the next filing."""
+    ops, _ = _live_sync(monkeypatch, build_congress_book(NEW, TODAY), [], [], whale={"cik": cik})
+    assert bool(_ops(ops, "whale_filing_snapshots", "update")) is stamped
 
 
 def test_a_degraded_live_build_has_no_hash_to_stamp(monkeypatch):

@@ -354,7 +354,11 @@ def diff_13f_quarters(
         "net_action": net_action,
         "net_amount": abs(net),
         "summary": generate_trade_summary(
-            buys, sells, net_action, n_buys=len(buys), n_sells=len(sells)),
+            buys, sells, net_action, n_buys=len(buys), n_sells=len(sells),
+            # Over the LARGER of the two books: a fund that sold most of its book nets 250% of
+            # what is left, and one that bought a new book nets thousands of percent of the old.
+            net_pct=abs(net) / max(prev_total, total_current_value) * 100
+            if max(prev_total, total_current_value) > 0 else None),
         "insights": insights,
         "trades": trades[:STORED_TRADES],
         "buy_count": len(buys),

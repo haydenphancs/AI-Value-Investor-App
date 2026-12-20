@@ -80,6 +80,8 @@ from app.services._whale_common import (
     uncompared_13f_behavior,
     uncompared_13f_sentiment,
     AnnualReturn,
+    annual_return_13f,
+    thirteen_f_predecessor,
     compute_13f_cagr,
     compute_ticker_cagr,
     return_label_for,
@@ -2869,7 +2871,8 @@ class WhaleService:
             if result.is_ok:
                 return result
 
-        return compute_13f_cagr(perf_list)
+        return await annual_return_13f(
+            whale.get("cik"), perf_list, self.fmp.get_institutional_performance)
 
     @staticmethod
     def _compute_avg_annual_return(perf_list: List[Dict]) -> AnnualReturn:
@@ -3099,6 +3102,9 @@ class WhaleService:
             #
             # `unavailable` is the one status that must not: it means we could
             # not read FMP, and an outage must never blank a good stored value.
+            if result.status == RETURN_UNAVAILABLE and thirteen_f_predecessor(
+                    (whale or {}).get("cik")):
+                ok = False             # the old filer's record is still to be read: not finished
             if result.status != RETURN_UNAVAILABLE:
                 whale_update["ytd_return"] = result.value
                 whale_update["return_source"] = result.source

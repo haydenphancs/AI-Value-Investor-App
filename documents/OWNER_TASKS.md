@@ -117,13 +117,14 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 
 ### 2.1 Do now / verify once
 
-- [ ] **Whales deep check: fixes across the whole feature (2026-12-19; NOT committed).** No migration, no switch.
-  1. Commit and deploy ALL whale files together, with `smart_money_sender.py`: it imports the new `_whale_row_rules.py` and `_whale_congress.py`, so a partial commit breaks the web server.
+- [ ] **Whales deep check: fixes across the whole feature (2026-12-19; PUSHED and deployed as 8bc60826).** No migration, no switch.
+  1. ✅ Deployed 2026-12-19. Commit and deploy ALL whale files together, with `smart_money_sender.py`: it imports the new `_whale_row_rules.py` and `_whale_congress.py`, so a partial commit breaks the web server.
   2. The first politician sweep and the first nightly sweep after the deploy rebuild every whale once (about 45 Gemini calls and up to 3,000 extra FMP calls, because every possible stock split is now checked; later nights add none, and each new quarter costs about the same once). Corrected older trades send no pushes.
   3. Next day, in the app: a politician's filings show dollar ranges, 13F text says "Bought / Sold $X across N positions", and the risk badges follow the new rule: a politician has none, Millennium reads "Aggressive" (it read safe before), Buffett still reads "Conservative".
-  4. Then the registry, only AFTER the deploy (it also switches Bill Ackman to his new fund): `./venv/bin/python -m scripts.sync_whale_registry --dry-run`, read it (one "CIK CHANGE for Bill Ackman" line is expected), then without the flag (**⚠️ PROD**). The next nightly sweep fills in his Q3 filing (about 12 trades: ICE and ALC new, HTZ closed). It is new to the app, so his followers may get one push and one banner about a November filing.
-  5. Optional, older 13F quarters keep their old figures until you run `./venv/bin/python -m scripts.hydrate_whales --rederive-13f --dry-run`, then without `--dry-run` (**⚠️ PROD**; no pushes, no banners).
-  6. The iOS half needs the next app build. Older builds keep working.
+  4. ✅ Sync run 2026-12-19 16:49 MT (56 updated, 0 errors; Ackman now on 0002026053). His profile was refreshed by hand at 16:57 MT: 2026-Q3, 12 trades, Moderate. His blank annual return is fixed in code (step 5). Original step: the registry, only AFTER the deploy (it also switches Bill Ackman to his new fund): `./venv/bin/python -m scripts.sync_whale_registry --dry-run`, read it (one "CIK CHANGE for Bill Ackman" line is expected), then without the flag (**⚠️ PROD**). The next nightly sweep fills in his Q3 filing (about 12 trades: ICE and ALC new, HTZ closed). It is new to the app, so his followers may get one push and one banner about a November filing.
+  5. PUSHED 2026-12-19 (backend only): Ackman's return joins his old fund's record (7.91% over 21 years; 2026 is left out), and "Heavy accumulation" / "Significant reduction" need net trades of 10% of the portfolio. The next nightly sweep rebuilds every investor once more (about 45 Gemini calls).
+  6. After that deploy, run `./venv/bin/python -m scripts.hydrate_whales --rederive-13f --dry-run`, read it, then without `--dry-run` (**⚠️ PROD**; no pushes, no banners). It corrects the older 13F quarters: figures and the summary line. Without it, older cards keep the old wording.
+  7. The iOS half needs the next app build. Older builds keep working.
 - [ ] **Forced update: old app versions must install the newest one (2026-12-19; PUSHED and deployed as 3651a1fa).** Your "Add it to 1.05". Setting `MIN_SUPPORTED_APP_VERSION` on Railway (web), empty = off. No migration.
   1. ✅ Backend deployed 2026-12-19 with the setting empty (off).
   2. **Do not submit 1.05 (18): it has no update screen.** Archive 1.05 (19) from `main`, upload it, and pick build 19 on the 1.05 page. The setting sees only "1.05", never the build, so 1.05 (18) users could never be told apart.
@@ -1149,7 +1150,7 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
      7. After the first Monday digest: compare one Short's "% viewed" with YouTube Studio once; search the web log for "post_metrics keys" (TikTok/YouTube watch fields).
      8. **Weekly installs:** App Store Connect → Caydex → Analytics → Acquisition → Campaigns, **Last 30 days** (counts under 5 hidden).
      9. Optional: delete the 2026-10-17 lesson video ("Microsoft's cloud metamorphosis"; TikTok, Instagram, YouTube) — stray "cards" at 31.6 s.
-     10. **Ackman whale profile** (you chose (a), 2026-10-21; "yes do it", 2026-12-19): the code is switched to CIK 0002026053, not committed. Left: the registry sync after the deploy (§2.1 Whales, step 4). Never mark Ackman inactive while marketing maps the old CIK to the new one.
+     10. ✅ **Ackman whale profile** (you chose (a), 2026-10-21; "yes do it", 2026-12-19): on CIK 0002026053, deployed, synced and checked 2026-12-19 (§2.1 Whales, steps 4-6).
   18. **Marketing Batch 2** (deployed 2026-10-20). Steps 1–4: done; `MARKETING_VIDEO_FEATURES` = `hook_card,data_card,push_in,short_end,build_up` since 2026-12-03 — never back to `hook_card,data_card,push_in`.
      5. **First day with the switch on:** before you approve the VIDEO decision, look at the video's first frame (it becomes the cover and must make sense alone); worker `rendered_*_peak_mb` under 3,200 MB.
      6. **If wrong:** remove only the failing word (e.g. `hook_card`, `push_in`; keep `short_end`, `build_up`); a day already written: Reject or ✂ drop its video. A zoom render failing by timeout, memory, or under a minute of budget → remove `push_in`.

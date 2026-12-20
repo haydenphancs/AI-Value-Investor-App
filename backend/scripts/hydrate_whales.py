@@ -141,7 +141,9 @@ from app.services._whale_common import (  # noqa: E402
     carried_sector_map,
     stamp_holding_sectors,
     AnnualReturn,
-    compute_13f_cagr,
+    THIRTEEN_F_FIRST_FULL_BOOK,
+    annual_return_13f,
+    thirteen_f_predecessor,
     compute_ticker_cagr,
     return_label_for,
     risk_profile_13f,
@@ -595,8 +597,11 @@ class WhaleHydrator:
         )
 
         risk_unread = data_source == "13f" and uncompared is None and not perf_data_list
-        if risk_unread and not split_retries_over(filing_date):
-            raw_hash = None       # the badge is still to be read: not a finished quarter
+        # The old filer's record is a read of its own (`annual_return_13f`).
+        return_unread = (annual_return.status == RETURN_UNAVAILABLE
+                         and thirteen_f_predecessor(whale.get("cik")) is not None)
+        if (risk_unread or return_unread) and not split_retries_over(filing_date):
+            raw_hash = None       # a tile is still to be read: not a finished quarter
 
         # Step 8: Persist
         snapshot = {
@@ -888,9 +893,16 @@ class WhaleHydrator:
             query = query.eq("id", whale_id)
         whales = [w for w in (await sb_exec(query)).data or [] if w.get("cik")]
         done = {"rewritten": 0, "cleared": 0, "left": 0, "errors": 0}
+        passes: List[Tuple[Dict[str, Any], Optional[Tuple[int, int]]]] = []
         for whale in whales:
+            passes.append((whale, None))
+            # A book that moved: the quarters before the hand-over are the OLD filer's.
+            if before := thirteen_f_predecessor(whale["cik"]):
+                passes.append(({**whale, "cik": before}, THIRTEEN_F_FIRST_FULL_BOOK[
+                    str(whale["cik"]).strip().zfill(10)]))
+        for whale, until in passes:
             try:
-                await self._rederive_older_for(whale, period, done)
+                await self._rederive_older_for(whale, period, done, until=until)
             except Exception as e:
                 done["errors"] += 1
                 logger.error(
@@ -906,7 +918,9 @@ class WhaleHydrator:
 
     async def _rederive_older_for(
         self, whale: Dict[str, Any], period: Optional[str], done: Dict[str, int],
+        *, until: Optional[Tuple[int, int]] = None,
     ) -> None:
+        """``until``: this CIK's book moved to another filer from that quarter on."""
         whale_id, cik, name = str(whale["id"]), whale["cik"], whale.get("name")
         async with FMP_SEMAPHORE:
             filing_dates = full_book_13f_dates(
@@ -930,6 +944,10 @@ class WhaleHydrator:
             self.sb.table("whale_trade_groups").select("id, date").eq("whale_id", whale_id)
             .order("date", desc=True)
         )).data or []
+        since = THIRTEEN_F_FIRST_FULL_BOOK.get(str(cik).strip().zfill(10))
+        groups = [g for g in groups if
+                  (until is None or str(g.get("date") or "") < _quarter_end_date(*until))
+                  and (since is None or str(g.get("date") or "") >= _quarter_end_date(*since))]
         extracts: Dict[Tuple[int, int], List[Dict]] = {}
 
         async def _extract(yq: Tuple[int, int]) -> List[Dict]:
@@ -942,7 +960,8 @@ class WhaleHydrator:
         rewritten: Set[str] = set()
         try:
             await self._rederive_groups(
-                whale, groups, listed, rows_by_quarter, latest, period, _extract, done, rewritten)
+                whale, groups, listed, rows_by_quarter, latest, period, _extract, done, rewritten,
+                stop=until or latest.latest)
         finally:
             # Also after a failure: the quarters already corrected must not stay hidden behind
             # the stored profile for a day.
@@ -954,9 +973,9 @@ class WhaleHydrator:
         listed: Mapping[str, Tuple[int, int]], rows_by_quarter: List[Tuple[Tuple[int, int], Any]],
         latest: Any, period: Optional[str],
         _extract: Callable[[Tuple[int, int]], Awaitable[List[Dict]]],
-        done: Dict[str, int], rewritten: Set[str],
+        done: Dict[str, int], rewritten: Set[str], *, stop: Tuple[int, int],
     ) -> None:
-        """`_rederive_older_for`'s loop. A quarter whose write fails is counted and logged, and
+        """`_rederive_older_for`'s loop, over the quarters before ``stop``. A quarter whose write fails is counted and logged, and
         the next one is still done; ``rewritten`` gets each group BEFORE its write, which can
         fail with the trades already in place."""
         whale_id, cik, name = str(whale["id"]), whale["cik"], whale.get("name")
@@ -976,7 +995,7 @@ class WhaleHydrator:
             group_date = str(group.get("date") or "")[:10]
             yq = listed.get(group_date)
             label = f"{name} {group_date}"
-            if yq is not None and yq >= latest.latest:
+            if yq is not None and yq >= stop:
                 continue                      # the nightly sweep's own quarter
             if period and (yq is None or f"{yq[0]}-Q{yq[1]}" != period):
                 continue
@@ -1578,7 +1597,12 @@ class WhaleHydrator:
             except Exception as e:
                 logger.warning("  Ticker CAGR failed for %s: %s", ticker, e)
 
-        return compute_13f_cagr(perf_data if isinstance(perf_data, list) else [])
+        async def _performance(cik: str):
+            async with FMP_SEMAPHORE:
+                return await self.fmp.get_institutional_performance(cik)
+
+        return await annual_return_13f(
+            (whale or {}).get("cik"), perf_data if isinstance(perf_data, list) else [], _performance)
 
     # ── Persistence ──────────────────────────────────────────────────
 

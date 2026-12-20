@@ -16,7 +16,11 @@ NOTE: this is ONLY the short comment under each card. The separate "✨ Insight"
 block (overall_assessment) stays AI-generated and is untouched.
 """
 
-from typing import AbstractSet, List, Mapping, Optional, Tuple
+import math
+from typing import AbstractSet, Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Tuple
+
+from app.utils.margins import free_cash_flow_reading
+from app.utils.period_labels import annual_fiscal_year
 
 # Per-card metric weights — mirror the snapshot services' rating weights so the
 # label anchors on the metric that actually moved the rating (tie-break only).
@@ -81,6 +85,72 @@ _GROWTH_ROW_CHECK = {
 # A falling growth rate does not show cash being burned: that needs the cash flow itself.
 _FCF_DECLINE_PHRASE = "Falling Cash Flow"
 
+# The growth rate divides by |previous|, so a loss that shrinks is a POSITIVE percentage: PLUG's
+# FY2025 EPS of -1.41 from -2.45 printed +42.5% and headlined "Surging Earnings" on a company
+# with a -154% net margin (2026-12-20). metric_key -> what a rise means while the figure itself
+# is still below zero (`growth_rows_at_a_loss`).
+_NARROWING_PHRASES = {
+    "eps_growth": "Losses Narrowing",
+    "fcf_growth": "Cash Burn Easing",
+    "operating_income_growth": "Operating Loss Narrowing",
+}
+# Altman's own zones: above 3.0 is safe, 1.8-3.0 is grey. `_zscore_rating` gives a grey 2.5-3.0
+# a 4 (kept: stars and scores do not move), which headlined DELL (Z 2.77, 2 stars) and INTC
+# "Rock-Solid Balance Sheet" beside a "Grey Zone" gauge (2026-12-20). Only a safe Z, score 5, is
+# a strength.
+_MIN_STRENGTH_SCORE = {"altman_z": 5}
+_DEFAULT_MIN_STRENGTH_SCORE = 4
+
+
+def _raw_level(record: Mapping[str, Any], field: str) -> Optional[float]:
+    """The statement's own figure, or None when it is missing, not a number or not finite."""
+    value = record.get(field)
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        level = float(value)
+    except (TypeError, ValueError):
+        return None
+    return level if math.isfinite(level) else None
+
+
+def growth_rows_at_a_loss(metrics: Any, income: Any, cash_flow: Any) -> FrozenSet[str]:
+    """The Growth card's metric keys whose own figure is BELOW ZERO in the fiscal year the row
+    shows — pass it as `generate_card_verdict(negative_level_metrics=…)`.
+
+    ``metrics``: the Growth snapshot's rows (`metric_key`, `period_label` "FY2026").
+    ``income`` / ``cash_flow``: the ANNUAL FMP statement rows, any order. The year is matched
+    exactly: the newest statement can be a year the card does not show yet, and a wrong match
+    would call a real profit a loss. No matching year, no label or no readable figure → the key is
+    left out and the usual phrase stands. Two rows of one year → the latest-dated one, as
+    `growth_service` keeps. Pure; never raises on malformed rows."""
+    sources: Dict[str, Tuple[Any, str, Optional[Callable[[Optional[float]], Optional[float]]]]] = {
+        "eps_growth": (income, "epsDiluted", None),
+        "operating_income_growth": (income, "operatingIncome", None),
+        "fcf_growth": (cash_flow, "freeCashFlow", free_cash_flow_reading),
+    }
+    below_zero = set()
+    for metric in metrics if isinstance(metrics, (list, tuple)) else []:
+        key, label = getattr(metric, "metric_key", None), getattr(metric, "period_label", None)
+        if key not in sources or not isinstance(label, str):
+            continue
+        year = label.strip().upper().removeprefix("FY").strip()
+        rows, field, reading = sources[key]
+        same_year = [
+            rec for rec in (rows if isinstance(rows, (list, tuple)) else [])
+            if isinstance(rec, dict) and year
+            and isinstance(rec.get("date"), (str, type(None)))
+            and annual_fiscal_year(rec) == year
+        ]
+        if not same_year:
+            continue
+        level = _raw_level(max(same_year, key=lambda rec: str(rec.get("date") or "")), field)
+        if reading is not None:
+            level = reading(level)
+        if level is not None and level < 0:
+            below_zero.add(key)
+    return frozenset(below_zero)
+
 
 def _growth_row_phrase(key: str, strong: bool, value: float) -> Optional[str]:
     """The phrase a Growth row's own value allows, None when the usual phrase is true of it."""
@@ -134,6 +204,7 @@ def generate_card_verdict(
     peer_compared: bool = True,
     peer_free_metrics: Optional[AbstractSet[str]] = None,
     row_values: Optional[Mapping[str, float]] = None,
+    negative_level_metrics: Optional[AbstractSet[str]] = None,
 ) -> Tuple[str, str]:
     """Return (label, sentiment) for one card.
 
@@ -142,7 +213,7 @@ def generate_card_verdict(
     "sector" / None (the card's uniform peer group).
 
     Composition (mirrors the old 1-2 phrase style): one dominant STRENGTH
-    (score >= 4) and/or one dominant DRAG (score <= 2), else "In Line With Peer".
+    (score >= 4; 5 for Altman Z, `_MIN_STRENGTH_SCORE`) and/or one dominant DRAG (score <= 2), else "In Line With Peer".
     Sentiment is grounded in the drivers, NOT keyword-matched: a strength with no
     drag is positive; a drag (even on a high-starred card) is negative; a mix is
     neutral (iOS then falls back to the star color).
@@ -177,6 +248,12 @@ def generate_card_verdict(
     `row_values` (2026-11-06): the Growth rows' own percentages, keyed by metric. A direction
     phrase is kept only when its row says the same (`_GROWTH_ROW_CHECK`). The score, the stars
     and the sentiment do not change. None (the default) changes nothing.
+
+    `negative_level_metrics` (2026-12-20): the Growth keys whose own figure is still below zero
+    in the year the row shows (`growth_rows_at_a_loss`). A rise on one of them is a loss getting
+    smaller (`_NARROWING_PHRASES`), never "Surging Earnings"; with no rise to point at (a better
+    score than the peers on a figure that fell, or no printed value) it only leads its peers.
+    Weak phrases, the score, the stars and the sentiment do not change. None changes nothing.
     """
     if star_rating is None or star_rating <= 0:
         return _NOT_RATED
@@ -195,7 +272,10 @@ def generate_card_verdict(
 
     # Strongest strength: highest score, tie-break by card weight.
     strengths = sorted(
-        [(k, s) for (k, s) in valid if s >= 4],
+        [
+            (k, s) for (k, s) in valid
+            if s >= _MIN_STRENGTH_SCORE.get(k, _DEFAULT_MIN_STRENGTH_SCORE)
+        ],
         key=lambda x: (x[1], weight(x[0])), reverse=True,
     )
     # Most severe drag: lowest score, tie-break by card weight (desc).
@@ -205,6 +285,11 @@ def generate_card_verdict(
     )
 
     def phrase(key: str, strong: bool) -> str:
+        if strong and key in _NARROWING_PHRASES and key in (negative_level_metrics or ()):
+            value = (row_values or {}).get(key)
+            if value is not None and value > 0:
+                return _NARROWING_PHRASES[key]
+            return _GROWTH_ROW_CHECK[key][1]
         if row_values is not None and key in row_values and key in _GROWTH_ROW_CHECK:
             checked = _growth_row_phrase(key, strong, row_values[key])
             if checked is not None:

@@ -234,7 +234,7 @@ def test_a_pre_fix_cached_row_is_rejected_not_served():
     itself: Key Statistics rebuilt live and said "Neg." while the Price card served a
     pre-fix row saying "—". Measured on MRNA while fixing it."""
     from app.services.valuation_snapshot_service import (
-        _SNAPSHOT_PAYLOAD_VERSION, _VERSION_KEY, ValuationSnapshotService,
+        _NEXT_EARNINGS_KEY, _SNAPSHOT_PAYLOAD_VERSION, _VERSION_KEY, ValuationSnapshotService,
     )
 
     svc = ValuationSnapshotService.__new__(ValuationSnapshotService)
@@ -264,7 +264,8 @@ def test_a_pre_fix_cached_row_is_rejected_not_served():
     )
 
     # Current version → served, so the cache is not permanently cold.
-    svc.supabase = _FakeSupabase({**pre_fix_row, _VERSION_KEY: _SNAPSHOT_PAYLOAD_VERSION})
+    svc.supabase = _FakeSupabase({**pre_fix_row, _VERSION_KEY: _SNAPSHOT_PAYLOAD_VERSION,
+                                  _NEXT_EARNINGS_KEY: None})
     assert svc._check_supabase_cache("MRNA") is not None
 
 
@@ -349,6 +350,9 @@ class _RatiosFMP:
 
     async def get_balance_sheet(self, t, period=None, limit=None):
         return [{"totalDebt": 0, "cashAndCashEquivalents": 0}]
+
+    async def get_earning_calendar_full(self, t, raise_errors=False):
+        return []
 
     async def get_dcf(self, t):
         return {}   # no DCF model — the Valuation Meter simply has no DCF row

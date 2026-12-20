@@ -131,6 +131,7 @@ struct ProfitabilityChartSheet: View {
                     ProfitabilityChartView(points: current, higherIsBetter: card.starRating > 0 ? true : nil)
                         .id("\(selectedMetric.rawValue)-\(selectedPeriod.rawValue)")
                     legendAndDelta
+                    if showsROEBasisNote { roeBasisNote }
                 }
                 .padding(AppSpacing.lg)
             }
@@ -144,6 +145,29 @@ struct ProfitabilityChartSheet: View {
                 }
             }
         }
+    }
+
+    // MARK: - ROE basis note
+
+    /// The header's ROE figure and the chart's points use different equity bases
+    /// (2026-12-20): the card's trailing figure divides by average equity, each closed
+    /// period by equity at its end. With a fast-moving equity base the two differ by tens
+    /// of points, so the sheet says why. Only when the header really prints that figure.
+    private var showsROEBasisNote: Bool {
+        selectedMetric == .roe && cardRow?.currentValue != nil
+    }
+
+    private var roeBasisNote: some View {
+        HStack(alignment: .top, spacing: 5) {
+            Image(systemName: "info.circle")
+                .font(AppTypography.labelSmall)
+                .foregroundColor(AppColors.textMuted)
+            Text("The current figure divides by average equity over the last four quarters. Chart points use equity at the end of each period.")
+                .font(AppTypography.labelSmall)
+                .foregroundColor(AppColors.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - Metric picker (chips)

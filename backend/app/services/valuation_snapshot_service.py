@@ -18,7 +18,7 @@ import logging
 import math
 import re
 import time
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.config import settings
@@ -33,6 +33,13 @@ from app.schemas.stock_overview import (
     snapshot_build_time,
     with_cached_build_time,
 )
+from app.services._earnings_common import (
+    CALENDAR_UNKNOWN,
+    EarningsStamp,
+    has_reported_actual,
+    next_earnings_stamp,
+    stamp_is_persistable,
+)
 from app.services.entitlements import (
     TIER_PRO,
     caydex_fair_value_unlocked,
@@ -43,6 +50,7 @@ from app.services.financials_metric_gate import (
     resolve_payment_network,
     score_excluded_rows,
 )
+from app.services.health_check_service import earnings_stamp_passed
 from app.services.sector_benchmark_lookup import (
     fs_industry_only,
     get_sector_benchmark_lookup,
@@ -50,6 +58,12 @@ from app.services.sector_benchmark_lookup import (
 )
 from app.services.sector_benchmark_service import _normalize_sector
 from app.utils.earnings_yield import earnings_yield_text, parse_multiple
+from app.utils.market_cap_currency import (
+    currencies_differ,
+    statement_currencies,
+    statement_currency_market_cap,
+    trading_currency,
+)
 from app.utils.period_labels import annual_fiscal_year
 
 logger = logging.getLogger(__name__)
@@ -125,8 +139,19 @@ _CACHE_TTL = 300  # 5 minutes
 # 12 (2026-11-13, owner decision "Fallback TTM labels"): a P/FCF or EV/EBITDA row shown on a
 #     LAST-FISCAL-YEAR basis carries no `numeric_value` / `peer_median` and names that year
 #     (`period_label`), so the drill-down never calls it TTM. A v11 row did.
-_SNAPSHOT_PAYLOAD_VERSION = 12
+# 13 (2026-12-20): the row carries the next-earnings stamp (`_NEXT_EARNINGS_KEY`) and drops on
+#     report day, as the Financial Health row does. A v12 row has none, and kept pre-earnings
+#     multiples for up to 24h in reports built on the new quarter (NVDA 2026-11-18: P/E 19.64
+#     on the card, 16.6 in the same report's own signals). The last-fiscal-year P/FCF and
+#     EV/EBITDA rungs also take the market cap in the statements' currency.
+_SNAPSHOT_PAYLOAD_VERSION = 13
 _VERSION_KEY = "_schema_v"
+# The earnings calendar's next pending date ("yyyy-MM-dd" or None), stored in the row JSON and
+# popped on read — not a response field. Every v13 writer stores it (None included), so a v13
+# row WITHOUT the key is a miss, never an unbounded 24h row (same rule and key as
+# health_snapshot_service).
+_NEXT_EARNINGS_KEY = "_next_earnings"
+_STAMP_MISSING = object()
 # Which DCF a cached row carries: True = the Caydex Fair Value Estimate (`caydex_estimate`),
 # False/absent = FMP's model (`dcf`). A row that disagrees with settings.DCF_ENABLED is rebuilt,
 # so flipping the switch takes effect within the in-memory TTL instead of after 24 h — and a
@@ -197,6 +222,72 @@ def _degraded_of(key: str, value: Any) -> Optional[List[str]]:
     if entry is None or entry[0] is not value:
         return None
     return list(entry[1])
+
+
+# ── Earnings stamp of a fresh build (2026-12-20) ──────────────────
+# `_compute_with_status` notes the calendar's stamp for the snapshot it returns; the getter
+# takes it back for exactly that object and stores it in the 24h row. Kept OUT of the
+# `(snapshot, degraded)` return: the calendar feeds no value of this card, so losing it is not
+# a degradation (the report may still use the card). No entry → CALENDAR_UNKNOWN: served, never
+# written. Same design as health_snapshot_service.
+_build_stamp_by_key: Dict[str, Tuple[Any, EarningsStamp]] = {}
+
+
+def _note_build_stamp(key: str, value: Any, next_earnings: EarningsStamp) -> None:
+    _build_stamp_by_key.pop(key, None)
+    _build_stamp_by_key[key] = (value, next_earnings)
+    if len(_build_stamp_by_key) > _DEGRADED_MAX_ENTRIES:
+        for _old in list(_build_stamp_by_key.keys())[
+            : len(_build_stamp_by_key) - _DEGRADED_MAX_ENTRIES
+        ]:
+            _build_stamp_by_key.pop(_old, None)
+
+
+def _take_build_stamp(key: str, value: Any) -> EarningsStamp:
+    """The stamp noted for exactly ``value`` (removed); CALENDAR_UNKNOWN when unknown."""
+    entry = _build_stamp_by_key.pop(key, None)
+    if entry is None or entry[0] is not value:
+        return CALENDAR_UNKNOWN
+    return entry[1]
+
+
+# The hours between a release and FMP adding it to the statements: the calendar already names
+# the quarter AFTER next, so its stamp would let a card built on the old four quarters live 24h.
+_NEW_QUARTER_WAIT_DAYS = 5
+# The quarter a release reports ended at most ~90 days before it (a 10-K's deadline); the one
+# before it at least ~95 (a 13-week quarter plus the few days the fastest reporters take).
+_REPORTED_QUARTER_MAX_AGE_DAYS = 95
+
+
+def _awaiting_reported_quarter(
+    ec_raw: Any, balance_sheet: Any, today: Optional[date] = None,
+) -> bool:
+    """True when the calendar shows a report released in the last `_NEW_QUARTER_WAIT_DAYS` days
+    but the newest quarterly balance sheet is still the quarter before it — FMP's TTM figures
+    then are too. False whenever either date is unknown."""
+    today = today or datetime.now(timezone.utc).date()
+    end = _iso_day(balance_sheet.get("date")) if isinstance(balance_sheet, dict) else None
+    released = [
+        day for row in (ec_raw if isinstance(ec_raw, list) else [])
+        if isinstance(row, dict) and has_reported_actual(row)
+        and (day := _iso_day(row.get("date"))) is not None and day <= today
+    ]
+    if end is None or not released:
+        return False
+    newest = max(released)
+    return (
+        (today - newest).days <= _NEW_QUARTER_WAIT_DAYS
+        and (newest - end).days >= _REPORTED_QUARTER_MAX_AGE_DAYS
+    )
+
+
+def _iso_day(raw: Any) -> Optional[date]:
+    if not isinstance(raw, str):
+        return None
+    try:
+        return date.fromisoformat(raw[:10])
+    except ValueError:
+        return None
 
 
 # ── In-flight deduplication ───────────────────────────────────────
@@ -612,6 +703,8 @@ class ValuationSnapshotService:
         try:
             logger.info(f"Valuation snapshot cache MISS for {ticker} — computing")
             result, degraded = await self._compute_with_status(ticker)
+            # No await since the build returned: the note describes this object.
+            next_earnings = _take_build_stamp(cache_key, result)
 
             # NEVER persist a degraded build. A single 429 on one of the seven slots is
             # folded into `{}` by `return_exceptions=True` and the meter still renders —
@@ -625,10 +718,19 @@ class ValuationSnapshotService:
                     "Valuation snapshot NOT persisted for %s (degraded slices: %s) — "
                     "will rebuild after the in-memory TTL", ticker, ", ".join(degraded),
                 )
+            elif not stamp_is_persistable(next_earnings):
+                # Complete values (NOT degraded), but the row would have no report-day bound
+                # and could outlive the next release by up to 24h.
+                logger.warning(
+                    "Valuation snapshot NOT persisted for %s (no usable report-day bound for "
+                    "the 24h row: the earnings calendar could not be read, or a just-released "
+                    "quarter is not in the figures yet); served from memory, rebuilt after "
+                    "the in-memory TTL", ticker,
+                )
             else:
                 # Persist to Supabase in background thread
                 asyncio.get_running_loop().run_in_executor(
-                    None, self._upsert_supabase_cache, ticker, result,
+                    None, self._upsert_supabase_cache, ticker, result, next_earnings,
                 )
 
             _cache_set(cache_key, result)
@@ -685,6 +787,7 @@ class ValuationSnapshotService:
                 return None
             json_data = dict(entry["response_json"] or {})
             version = json_data.pop(_VERSION_KEY, 1)
+            next_earnings = json_data.pop(_NEXT_EARNINGS_KEY, _STAMP_MISSING)
             caydex_row = bool(json_data.pop(_DCF_SOURCE_KEY, False))
             if caydex_row != bool(settings.DCF_ENABLED):
                 logger.info(
@@ -701,6 +804,21 @@ class ValuationSnapshotService:
                     version, _SNAPSHOT_PAYLOAD_VERSION, ticker,
                 )
                 return None
+            if next_earnings is _STAMP_MISSING:
+                logger.warning(
+                    "Valuation snapshot Supabase row for %s carries no earnings stamp "
+                    "(%r) — not written by this version's writer; rebuilding",
+                    ticker, _NEXT_EARNINGS_KEY,
+                )
+                return None
+            # Report day: the multiples' trailing year is about to change. The same rule as the
+            # Health Check and Financial Health rows, so one report reads one trailing year.
+            if earnings_stamp_passed(next_earnings):
+                logger.info(
+                    "Valuation snapshot Supabase STALE (past earnings %r) for %s",
+                    next_earnings, ticker,
+                )
+                return None
             return SnapshotItemResponse(**with_cached_build_time(json_data, cached_at))
 
         except Exception as e:
@@ -709,7 +827,17 @@ class ValuationSnapshotService:
                 raise
             return None
 
-    def _upsert_supabase_cache(self, ticker: str, result: SnapshotItemResponse) -> None:
+    def _upsert_supabase_cache(
+        self, ticker: str, result: SnapshotItemResponse, next_earnings: EarningsStamp,
+    ) -> None:
+        """Write the 24h row with its next-earnings stamp. A stamp that is not a date or None
+        (CALENDAR_UNKNOWN) is refused (the getter already refuses it — belt and braces)."""
+        if not stamp_is_persistable(next_earnings):
+            logger.warning(
+                "Valuation snapshot upsert REFUSED for %s — earnings stamp %r is not a date "
+                "(an unread earnings calendar is never persisted)", ticker, next_earnings,
+            )
+            return
         try:
             self.supabase.table("snapshot_cache").upsert(
                 {
@@ -728,6 +856,7 @@ class ValuationSnapshotService:
                         ),
                         _VERSION_KEY: _SNAPSHOT_PAYLOAD_VERSION,
                         _DCF_SOURCE_KEY: bool(settings.DCF_ENABLED),
+                        _NEXT_EARNINGS_KEY: next_earnings,
                     },
                     "cached_at": datetime.now(timezone.utc).isoformat(),
                 },
@@ -751,7 +880,10 @@ class ValuationSnapshotService:
         Returns ``(snapshot, degraded)`` where ``degraded`` names every upstream slice
         that RAISED (a permanent `FMPNotEntitledException` excluded), plus ``benchmarks``
         when the peer lookup failed — `get_valuation_snapshot` refuses to write such a
-        build to the 24h tier.
+        build to the 24h tier. The earnings calendar is not one of them: it feeds no value,
+        only the row's report-day stamp, noted for the returned snapshot
+        (`_note_build_stamp`; CALENDAR_UNKNOWN when the calendar failed, or when a
+        just-released quarter is not in FMP's figures yet).
 
         Switched from `period=annual` to TTM (`ratios-ttm` / `key-metrics-ttm`)
         in 2026-05 — the annual endpoints anchor to the last fiscal year-end,
@@ -776,6 +908,9 @@ class ValuationSnapshotService:
             # simply has no DCF row; it must never fall back to "fair value = price".
             # RETIRED while settings.DCF_ENABLED: the Caydex estimate replaces it (below).
             self.fmp.get_dcf(ticker) if not settings.DCF_ENABLED else _no_dcf(),
+            # raise_errors=True: the default swallows a failure into [] ("no announcements"),
+            # and the row would be stored with no report-day bound.
+            self.fmp.get_earning_calendar_full(ticker, raise_errors=True),
             return_exceptions=True,
         )
 
@@ -891,6 +1026,19 @@ class ValuationSnapshotService:
         # While DCF_ENABLED, FMP's DCF is retired and the Caydex estimate is attached at SERVE
         # time (get_valuation_snapshot), never stored in this row.
         snapshot.dcf = None if settings.DCF_ENABLED else dcf_estimate_from_row(dcf_row)
+        next_earnings = next_earnings_stamp(
+            results[7], ticker=ticker, service="valuation_snapshot",
+        )
+        if _awaiting_reported_quarter(results[7], bs):
+            logger.warning(
+                "[valuation-awaiting-new-quarter] ticker=%s: a report was just released but "
+                "the newest balance sheet is still %s — the TTM multiples are pre-earnings; "
+                "served from memory, NOT persisted", ticker, bs.get("date"),
+            )
+            next_earnings = CALENDAR_UNKNOWN
+        _note_build_stamp(
+            f"val_snapshot:{_validate_ticker(ticker)}", snapshot, next_earnings,
+        )
         return snapshot, degraded
 
 
@@ -1182,7 +1330,16 @@ def build_price_snapshot(
     # batch), precisely so this class of rename cannot silently zero out
     # market-cap-driven logic. Do not "fix" this to read `marketCap` — it is already
     # handled one layer down, and duplicating it here just implies the shim is absent.
-    mcap = _safe_float(km, "marketCap") or _safe_float(profile, "mktCap")
+    #
+    # Both rungs divide it by (or add it to) statement figures, so when both currencies are
+    # known it must be in the statements' (2026-12-20): the profile's is US dollars for an
+    # ADR, and the key-metrics one can be neither (INFY: statements USD, key metrics INR).
+    _statements = [cf, inc, bs]
+    mcap = None
+    if trading_currency(profile) and statement_currencies(_statements):
+        mcap = statement_currency_market_cap(profile, _statements, km, ticker=ticker)
+    if mcap is None and not currencies_differ(profile, _statements):
+        mcap = _safe_float(km, "marketCap") or _safe_float(profile, "mktCap")
 
     # Fallbacks when no P/FCF key is populated, TTM before fiscal year:
     #   1. 1 / freeCashFlowYieldTTM — the same TTM FCF over market cap, inverted. A

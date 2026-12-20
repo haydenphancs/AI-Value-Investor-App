@@ -53,6 +53,7 @@ from app.services.financials_metric_gate import (
 from app.services.sector_benchmark_lookup import get_sector_benchmark_lookup, lookup_failed
 from app.services.sector_benchmark_service import _normalize_sector
 from app.services.valuation_snapshot_service import split_peer_cells
+from app.utils.market_cap_currency import currencies_differ, statement_currency_market_cap
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +110,10 @@ _CACHE_TTL = 300  # 5 minutes
 #     ratio, (current assets − inventory) / current liabilities, where it printed (cash +
 #     receivables) / current liabilities (ENPH 0.59 vs the Health Check's 1.84), and its
 #     Altman Z at two decimals ("1.5" beside the Health Check's "1.48").
-_SNAPSHOT_PAYLOAD_VERSION = 11
+# 12 (2026-12-20; the Health Check is v12): a non-USD filer's Altman Z — copied from the
+#     Health Check, or the fallback's own — divided a US-dollar market cap by local-currency
+#     liabilities and read "Distress". A v11 row may carry one, and the rating it moved.
+_SNAPSHOT_PAYLOAD_VERSION = 12
 _VERSION_KEY = "_schema_v"
 # The Health Check build's next-earnings stamp ("yyyy-MM-dd" or None), stored in the row
 # JSON beside the version and popped on read the same way — not a response field. Every
@@ -882,15 +886,30 @@ class HealthSnapshotService:
             ):
                 profile = profile_raw[0]
 
-            mcap = _safe_float(profile, "mktCap")
-            if mcap is None:
-                mcap = _safe_float(profile, "marketCap")
-
             from app.services.health_check_service import (
                 _absolute_status,
                 _bank_pooled_sector_cell,
                 altman_z_applicable,
             )
+
+            # The Z's market cap must be in the statements' currency. Only a filer whose
+            # two currencies differ needs FMP's key-metrics cap, so only it costs a call.
+            km_raw: Any = None
+            z_rows = [bs, *(inc_raw if isinstance(inc_raw, list) else [])]
+            if currencies_differ(profile, z_rows) and altman_z_applicable(
+                profile.get("sector"), profile.get("industry"),
+            ):
+                try:
+                    km_raw = await self.fmp.get_key_metrics_ttm(ticker)
+                except Exception as e:
+                    if not isinstance(e, FMPNotEntitledException):
+                        degraded.append("key_metrics")
+                    logger.warning(
+                        "Health snapshot fallback %s: key_metrics leg failed: %s: %s — no "
+                        "market cap in the statements' currency, Altman Z omitted",
+                        ticker, type(e).__name__, e,
+                    )
+            mcap = statement_currency_market_cap(profile, z_rows, km_raw, ticker=ticker)
 
             raw_sector = profile.get("sector", "")
             sector = _normalize_sector(raw_sector) if raw_sector else ""

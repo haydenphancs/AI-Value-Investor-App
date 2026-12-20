@@ -30,7 +30,8 @@ struct ReportHiddenMarketSignalsSection: View {
         VStack(alignment: .leading, spacing: AppSpacing.lg) {
             // Always show the Congressional Trades title. When there are no recent
             // trades (e.g. PLUG — its only disclosed trades are >12 months old), an
-            // explicit empty state reads as "none in the window", not a load error.
+            // explicit empty state reads as "none in the window" — unless the feed could not
+            // be read, which the card says instead (`congressUnavailable`, 2026-12-20).
             if let congress = data.congress, !congress.trades.isEmpty {
                 congressCard(congress)
             } else {
@@ -48,8 +49,10 @@ struct ReportHiddenMarketSignalsSection: View {
     // MARK: - Congress
 
     private func congressCard(_ c: CongressSignal) -> some View {
+        // "balanced" (even, or the head count and the dollars disagree) takes no side, so it
+        // carries no verdict colour (2026-12-20: it was the amber of a warning).
         let netColor: Color = c.netDirection == "buy" ? AppColors.bullish
-            : c.netDirection == "sell" ? AppColors.bearish : AppColors.neutral
+            : c.netDirection == "sell" ? AppColors.bearish : AppColors.textSecondary
         // Pills count UNIQUE politicians (num_buyers/num_sellers), matching the
         // Holders → Congress tab — a person who discloses multiple trades counts
         // once. The list below shows the individual disclosures.
@@ -68,6 +71,14 @@ struct ReportHiddenMarketSignalsSection: View {
                 ReportMetricItem(label: c.numSellers == 1 ? "Seller" : "Sellers", value: "\(c.numSellers)", valueColor: AppColors.bearish),
                 ReportMetricItem(label: "Net", value: c.netDirection.capitalized, valueColor: netColor),
             ])
+
+            // One chamber's feed failed: the counts above may miss trades.
+            if data.congressUnavailable {
+                Text("Congressional data may be incomplete.")
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             // Who actually traded — top 3, expandable ("Show N more"). Uses the
             // standard report list row (Key Management style) so it matches the
@@ -123,7 +134,9 @@ struct ReportHiddenMarketSignalsSection: View {
                     .font(AppTypography.caption)
                     .foregroundColor(AppColors.textMuted)
             }
-            Text("No congressional trades in the last 12 months.")
+            Text(data.congressUnavailable
+                 ? "Congressional trading data couldn't be loaded for this report."
+                 : "No congressional trades in the last 12 months.")
                 .font(AppTypography.caption)
                 .foregroundColor(AppColors.textMuted)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -181,11 +194,16 @@ struct ReportHiddenMarketSignalsSection: View {
         if let dtc = s.daysToCover {
             m.append(ReportMetricItem(label: "Days to Cover", value: String(format: "%.1f", dtc), valueColor: AppColors.textPrimary))
         }
-        if let ch = s.change3m {
+        // Sign and colour follow the PRINTED whole percent (2026-12-20): -0.4 read a green
+        // "-0%", and a flat 0 read a green "+0%".
+        if let ch = s.change3m, ch.isFinite {
+            let rounded: Double = ch.rounded()
+            let changeColor: Color = rounded > 0 ? AppColors.bearish
+                : rounded < 0 ? AppColors.bullish : AppColors.textSecondary
             m.append(ReportMetricItem(
                 label: "vs 3mo",
-                value: String(format: "%@%.0f%%", ch >= 0 ? "+" : "", ch),
-                valueColor: ch > 0 ? AppColors.bearish : AppColors.bullish
+                value: rounded == 0 ? "0%" : String(format: "%+.0f%%", rounded),
+                valueColor: changeColor
             ))
         }
         return m

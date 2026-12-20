@@ -271,20 +271,8 @@ struct MetricHistoryLineChart: View {
     // MARK: - Y-axis labels (unit-aware)
 
     private var yAxisLabels: some View {
-        let hi = yDomain.upperBound
-        let lo = yDomain.lowerBound
-        let span = hi - lo
-        return VStack(alignment: .leading) {
-            Text(fmtAxis(hi)).font(AppTypography.caption).foregroundColor(AppColors.textMuted)
-            Spacer()
-            Text(fmtAxis(hi - span / 3)).font(AppTypography.caption).foregroundColor(AppColors.textMuted)
-            Spacer()
-            Text(fmtAxis(lo + span / 3)).font(AppTypography.caption).foregroundColor(AppColors.textMuted)
-            Spacer()
-            Text(lo < 0 ? fmtAxis(lo) : fmtAxis(0)).font(AppTypography.caption).foregroundColor(AppColors.textMuted)
-        }
-        .frame(height: chartHeight)
-        .padding(.trailing, AppSpacing.xs)
+        ChartTickLabels(ticks: gridValues, domain: yDomain, height: chartHeight, label: fmtAxis)
+            .padding(.trailing, AppSpacing.xs)
     }
 
     // MARK: - Manual label rows (same xCenter grid as the lines)
@@ -333,12 +321,12 @@ struct MetricHistoryLineChart: View {
 
     // MARK: - Grid lines
 
+    /// The gridlines AND the axis labels. In threshold mode only the labels use it: the cutoff
+    /// lines replace the grid there.
     private var gridValues: [Double] {
-        let hi = yDomain.upperBound, lo = yDomain.lowerBound
-        var vals: [Double] = [0]
-        if hi > 0 { vals += [hi / 3, 2 * hi / 3] }
-        if lo < 0 { vals += [lo / 3, 2 * lo / 3] }
-        return vals
+        let domain: ClosedRange<Double> = yDomain
+        let step: Double = [1, 0.1, 0.01][ChartDomain.tickDecimals(for: domain)]
+        return ChartDomain.snappedTicks(in: domain, plotHeight: Double(chartHeight)) { _ in step }
     }
 
     // MARK: - Outlier-robust y-domain (ported from MetricHistoryChart)
@@ -456,12 +444,15 @@ struct MetricHistoryLineChart: View {
         default:        return abs(v) >= 100 ? String(format: "%.0fx", v) : String(format: "%.1fx", v)  // "x" / nil
         }
     }
-    /// Whole-number axis ticks.
+    /// Axis ticks: whole numbers, with decimals only where the span needs them to differ
+    /// (Debt/Equity 0.5 printed "1x 0x 0x 0x"). Zero is a plain 0, never "0.00x".
     private func fmtAxis(_ v: Double) -> String {
+        let decimals: Int = v == 0 ? 0 : ChartDomain.tickDecimals(for: yDomain)
+        let number: String = String(format: "%.\(decimals)f", v)
         switch unit {
-        case "percent": return String(format: "%.0f%%", v)
-        case "score":   return String(format: "%.0f", v)
-        default:        return String(format: "%.0fx", v)  // "x" / nil
+        case "percent": return "\(number)%"
+        case "score":   return number
+        default:        return "\(number)x"  // "x" / nil
         }
     }
 }

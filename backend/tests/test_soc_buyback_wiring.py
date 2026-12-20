@@ -374,7 +374,8 @@ async def test_a_foreign_filer_with_no_sec_concepts_keeps_fmp_without_degrading(
 
 
 def test_the_payload_version_was_bumped_for_the_check():
-    assert sos._PAYLOAD_VERSION == 15
+    # 16 (2026-12-20): yields in one currency.
+    assert sos._PAYLOAD_VERSION == 16
 
 
 def test_the_report_keeps_buyback_check_blocking():

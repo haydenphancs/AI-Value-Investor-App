@@ -2539,6 +2539,36 @@ grounding, §2 "No Google Search grounding"; a stored `tam_scope='global'` row r
   phase is retried inside the chain's catch-up window (§7.4), and the ledger row's `error`
   names the reason.
 
+#### Rules the ticker report's figures follow (deep check, 2026-12-20)
+
+- **A shared report is as old as its data.** `ticker_data_cache` and `ticker_report_cache` stamp
+  `cached_at` with the instant the collection STARTED (`_collected_at` on the report), so a run that
+  crosses 18:00 ET is stale at once and is not written over a newer row. Readers that judge
+  `research_reports.completed_at` also call `report_predates_close_cycle`. The instant is compared
+  with the cycle start, never the close's date (a holiday or a late bar would regenerate on every open).
+- **What keeps a report unshared.** A transient failure of income, balance, cash flow, ratios,
+  price history, estimates, segments, their quarterly legs, TTM ratios, the macro series or most of
+  the peer profiles lands on `degraded_sections`. Key metrics, quote and news do not.
+- **One currency per ratio.** A market cap set against statement figures goes through
+  `app/utils/market_cap_currency.py`. No safe rate → Altman Z, FCF yield and the payout yields are
+  unmeasured; `yields_known: false` tells every reader to print a dash.
+- **One share basis per count.** FINRA rows stay raw in the cache and are restated into today's shares
+  on read (`short_interest_basis.py`); insider share totals the same way (`_insider_common.py`), dollars
+  never. A jump only decides whether the split history is read; it is never proof of a split.
+- **Key Management.** A 13D/13G filing is identified by the filer's NAME (FMP's `cik` is the issuer's),
+  newest per person, and is used only while it still describes the holder: within 24 months, or still
+  agreeing with shares outstanding for someone on the Form 4 roster; 5%+ for anyone else.
+- **Price movement.** An event anchors the card only when its own move is at least the window's tier and
+  the shares did not react the other way. Code, not the model, decides whether a headline or a report
+  can be the cause; the prompt only carries the answer.
+- **Absence is not zero.** `congress_unavailable` separates a feed outage from "no trades"; an unmeasured
+  macro tier skips its AI brief; a truncated news feed is "not checked", never "no news"; placeholder
+  segment names ("Reportable Segment") are no split.
+- **"Returning capital" needs a recent buyback.** A falling share count alone never says so: the insight
+  prompt reads the newest four quarters of repurchases, and the app's buyback tile names its quarter.
+- **Opening a saved report never spends credits** on iOS, from a list card or a notification. A lost
+  report shows a priced button.
+
 ### 7.4 Scheduled background jobs (the lifespan loops)
 
 Everything scheduled runs INSIDE the one web process: 30 tasks started by
@@ -4504,7 +4534,8 @@ round to an UNFORCED follow-up that calls the web search on the automatic tier
 (`web_extra_round_tools`; without it an automatic search could never run on that door), only within
 the first 20 s of the 50 s send budget; that door degrades a turn to `no_tools` only when EVERY call
 failed upstream, the stream door's rule, so both doors price one answer alike. A cut answer built
-on web results is not auto-continued (a continuation never saw them). Since 2026-10-03 a cut answer
+on web results is not auto-continued (the results never travel to a continuation); one built on
+Caydex tool results is, with those results beside it (§9b.11b). Since 2026-10-03 a cut answer
 **stays charged** on both doors whenever the turn's search delivered results or kept its unit
 (`WebSearchTurn.spent_a_unit()`; `chat._settles_no_cost`, the one settlement rule): refunding it
 made "search the web and write 3,000 words" a free search one account could repeat until the day's

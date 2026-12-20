@@ -338,7 +338,7 @@ async def _call_with_timeout(coro, *, what: str = "Gemini call"):
             f"per-request ceiling"
         ) from exc
     # Reset lives HERE rather than in async_retry so undecorated callers
-    # (create_narrative_cache, delete_cache, the tool-chat drive loop) clear the
+    # (create_narrative_cache, delete_cache) clear the
     # streak too.
     _timeout_streak.record_success()
     return result
@@ -529,6 +529,17 @@ def async_retry(max_attempts: int = 3, delay: float = 1.0):
                     _quota_circuit.release_trial(trial_stamp)
         return wrapper
     return decorator
+
+
+@async_retry(max_attempts=2, delay=2.0)
+async def send_chat_message(chat: Any, message: Any, *, what: str = "Gemini chat turn"):
+    """One turn of a `create_tool_chat` session, with the timeout, retry budgets and quota
+    breaker every other generation call has (2026-12-20: the agentic loop drove the chat
+    bare, so one transient 429/503 threw away every tool result the deep door had fetched).
+
+    Safe to repeat: the SDK records a turn in the chat's history only after a successful
+    response. The coroutine is built in here so each attempt gets a fresh one."""
+    return await _call_with_timeout(chat.send_message(message), what=what)
 
 
 # ── In-memory LRU cache with TTL ──────────────────────────────────

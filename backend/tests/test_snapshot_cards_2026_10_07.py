@@ -446,12 +446,13 @@ def test_valuation_cache_hit_keeps_the_original_build_time(monkeypatch):
     built = _price(fr={"priceToEarningsRatioTTM": 20.0}).model_copy(
         update={"computed_at": "2026-10-07T10:00:00Z"})
     writer = _valuation_with_rows([])
-    writer._upsert_supabase_cache("KO", built)
+    writer._upsert_supabase_cache("KO", built, None)
     (payload,) = writer.supabase.upserts
     # 7 (2026-10-09, NET-4): a listed non-lender member's Price card is peer-free.
     # 8 (2026-10-09): Earnings Yield = 1 / the card's displayed P/E.
     # 11 (2026-11-13): `numeric_value` / `peer_median` on each metric.
-    assert payload["response_json"][vss._VERSION_KEY] == vss._SNAPSHOT_PAYLOAD_VERSION == 12
+    # 13 (2026-12-20): the row carries the next-earnings stamp.
+    assert payload["response_json"][vss._VERSION_KEY] == vss._SNAPSHOT_PAYLOAD_VERSION == 13
     assert payload["response_json"]["computed_at"] == "2026-10-07T10:00:00Z"
     assert payload["response_json"]["metrics"][0]["peer_level"] is None   # the key travels
 
@@ -466,7 +467,8 @@ def test_a_row_without_computed_at_takes_its_cached_at(monkeypatch):
     monkeypatch.setattr(vss.settings, "DCF_ENABLED", False)
     body = _price(fr={"priceToEarningsRatioTTM": 20.0}).model_dump()
     body.pop("computed_at")
-    row, cached_at = _row({**body, vss._VERSION_KEY: vss._SNAPSHOT_PAYLOAD_VERSION})
+    row, cached_at = _row({**body, vss._VERSION_KEY: vss._SNAPSHOT_PAYLOAD_VERSION,
+                           vss._NEXT_EARNINGS_KEY: None})
     got = _valuation_with_rows([row])._check_supabase_cache("KO")
     assert got.computed_at == snapshot_build_time(cached_at)
     assert "computed_at" not in row["response_json"], "the SDK's row must not be mutated"
@@ -482,7 +484,8 @@ def test_a_pre_fix_valuation_row_is_rebuilt(monkeypatch, version):
     row, _ = _row(body)
     assert _valuation_with_rows([row])._check_supabase_cache("KO") is None
     # negative control: the current version IS served
-    row, _ = _row({**body, vss._VERSION_KEY: vss._SNAPSHOT_PAYLOAD_VERSION})
+    row, _ = _row({**body, vss._VERSION_KEY: vss._SNAPSHOT_PAYLOAD_VERSION,
+                           vss._NEXT_EARNINGS_KEY: None})
     assert _valuation_with_rows([row])._check_supabase_cache("KO") is not None
 
 
@@ -494,7 +497,8 @@ async def test_public_getter_serves_the_cached_build_time_on_tier2_and_tier1(mon
     vss._inflight.clear()
     body = _price(fr={"priceToEarningsRatioTTM": 20.0}).model_dump()
     body["computed_at"] = "2026-10-06T21:30:00Z"
-    row, _ = _row({**body, vss._VERSION_KEY: vss._SNAPSHOT_PAYLOAD_VERSION})
+    row, _ = _row({**body, vss._VERSION_KEY: vss._SNAPSHOT_PAYLOAD_VERSION,
+                           vss._NEXT_EARNINGS_KEY: None})
     svc = _valuation_with_rows([row])
     svc.fmp = None                                   # any rebuild would explode
     first = await svc.get_valuation_snapshot("KO")   # Tier 2

@@ -564,15 +564,18 @@ def test_the_cards_cannot_serve_old_rows():
     from app.services import growth_service as gs
     # 11 (2026-11-13): `numeric_value` / `peer_median` on each Price metric.
     # 12 (2026-11-13): a fiscal-year P/FCF / EV/EBITDA row names its year, never TTM.
-    assert vss._SNAPSHOT_PAYLOAD_VERSION == 12
+    # 13 (2026-12-20): the row carries the next-earnings stamp.
+    assert vss._SNAPSHOT_PAYLOAD_VERSION == 13
     # 7 (2026-11-13): `numeric_value` / `peer_median` on each Profitability metric.
-    assert ps._SNAPSHOT_PAYLOAD_VERSION == 7
+    # 8 (2026-12-20): the next-earnings stamp, and the withheld gross-margin glitch.
+    assert ps._SNAPSHOT_PAYLOAD_VERSION == 8
     # 7 (2026-11-13): Growth rows carry `numeric_value` / `peer_median` / `period_label`.
     # 8 (2026-11-14): Growth's zero-filled FCF year is a gap, not a -100% point.
     assert gss._SNAPSHOT_PAYLOAD_VERSION == 8
     # 9 (2026-11-14): operating cash flow + capex series, FCF zero-fill is a gap.
     assert gs._GROWTH_PAYLOAD_VERSION == 9
-    assert pp._PP_PAYLOAD_VERSION == 10
+    # 11 (2026-12-20): a just-reported quarter's gross-margin glitch is withheld.
+    assert pp._PP_PAYLOAD_VERSION == 11
 
 
 # ── wiring: the rule reaches each surface ────────────────────────────────────

@@ -280,10 +280,10 @@ def test_the_snapshot_cache_round_trips_the_row_numbers_and_rebuilds_v6():
     snap = _numbered_profitability()
     svc = ps.ProfitabilitySnapshotService.__new__(ps.ProfitabilitySnapshotService)
     svc.supabase = _SnapshotCacheTable()
-    svc._upsert_supabase_cache("MCD", snap)
+    svc._upsert_supabase_cache("MCD", snap, None)
     (written,) = svc.supabase.upserts
     stored = json.loads(json.dumps(written["response_json"], allow_nan=False))
-    assert stored[ps._VERSION_KEY] == ps._SNAPSHOT_PAYLOAD_VERSION == 7
+    assert stored[ps._VERSION_KEY] == ps._SNAPSHOT_PAYLOAD_VERSION == 8
 
     svc.supabase = _SnapshotCacheTable([
         {"response_json": dict(stored), "cached_at": written["cached_at"]}])

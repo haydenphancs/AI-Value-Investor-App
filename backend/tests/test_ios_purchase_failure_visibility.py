@@ -690,7 +690,16 @@ def test_the_regenerate_affordance_states_its_cost():
             f"a literal credit count is hardcoded in the {name}; it will drift from "
             "settings.REPORT_CREDIT_COST"
         )
-        assert "regenerateForCredits" in block, f"the {name} has no deliberate paid route"
+    # The paid route differs per place (2026-12-20). Over a loaded report it is Run Again, which
+    # saves the report and uses the analyst on screen; the direct door did neither. The direct
+    # door stays only for a notification that named no analyst.
+    action = alert[alert.index('Button("Regenerate'):alert.index("} message:")]
+    assert "handleRunAgain()" in action, "the refresh alert has no deliberate paid route"
+    assert "regenerateForCredits" not in action, (
+        "the refresh alert buys through the direct door: the report is saved nowhere, and an old "
+        "notification buys the default analyst's"
+    )
+    assert "regenerateForCredits" in unavailable, "the unavailable state has no deliberate paid route"
 
 
 def test_the_app_account_token_is_resolved_at_tap_not_snapshotted():

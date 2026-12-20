@@ -216,9 +216,13 @@ struct ReportConsensusBar: View {
     private func flowQuarterPopup(_ bars: [SmartMoneyFlowDataPoint]) -> some View {
         if let idx = selectedFlowIndex, bars.indices.contains(idx) {
             let bar = bars[idx]
-            let net = bar.netFlow
-            let isBuy = net >= 0
-            let netStr = Self.formatNetShares(net)
+            let net: Double = bar.netFlow
+            // A quarter the server suppressed (an implausible or split-mixed net) or never
+            // received keeps its holder counts but has no net: it is unknown, not "Flat"
+            // (2026-12-20). A flat quarter takes neither side's colour.
+            let netStr: String = bar.hasActivity ? Self.formatNetShares(net) : "Net flow not available"
+            let netColor: Color = !bar.hasActivity || net == 0 ? AppColors.textMuted
+                : net > 0 ? HoldersColors.buyVolume : HoldersColors.sellVolume
             VStack(alignment: .leading, spacing: AppSpacing.xxs) {
                 HStack(spacing: 6) {
                     Text(formatMonthLabel(bar.month).replacingOccurrences(of: "\n", with: " "))
@@ -227,7 +231,7 @@ struct ReportConsensusBar: View {
                     Text("·").foregroundColor(AppColors.textMuted)
                     Text(netStr)
                         .font(AppTypography.bodySmallEmphasis)
-                        .foregroundColor(isBuy ? HoldersColors.buyVolume : HoldersColors.sellVolume)
+                        .foregroundColor(netColor)
                 }
                 if let buyers = bar.buyersCount, let sellers = bar.sellersCount {
                     Text("\(buyers.formatted()) added / \(sellers.formatted()) trimmed")
@@ -371,21 +375,23 @@ struct ReportConsensusBar: View {
         [axisMax, axisMax / 2, 0, -axisMax / 2, -axisMax]
     }
 
-    /// Format a volume (in millions) for the y-axis: "200B" / "50M" / "0".
-    /// Share-count axis label. Mirrors `SmartMoneyFlowChart.formatVolumeValue`
-    /// so the report's Institutions chart and the Holders tab's label the same
-    /// magnitudes identically.
+    /// Share-count label (in millions) for the y-axis: "200B" / "12.5M" / "0".
+    ///
+    /// Prints the tick's own value (2026-12-20): this axis tops out at 1/2/2.5/5 × 10ⁿ and
+    /// labels its half, so 12.5M, 2.5M and 1.25M are real gridlines, and whole numbers read
+    /// "12M" and "2M" there. The Holders tab's `formatVolumeValue` rounds safely because its
+    /// steps are 1/2/5 × 10ⁿ; the two are not the same formatter.
     ///
     /// The sub-million branches are load-bearing: without them a mid-cap whose
     /// quarters are all under 1M shares rendered its ±0.5 gridlines (±500,000
     /// shares) as "0", producing three stacked "0" labels on one axis.
     private func formatVolumeAxis(_ millions: Double) -> String {
-        let magnitude = abs(millions)
-        if magnitude >= 1000 { return String(format: "%.0fB", millions / 1000) }
-        if magnitude >= 1 { return String(format: "%.0fM", millions) }
-        if magnitude >= 0.01 { return String(format: "%.0fK", millions * 1000) }
-        if magnitude > 0 { return String(format: "%.1fK", millions * 1000) }
-        return "0"
+        let magnitude: Double = abs(millions)
+        guard millions.isFinite, magnitude > 0 else { return "0" }
+        if magnitude >= 1000 { return ChartDomain.trimmedNumber(millions / 1000, places: 2) + "B" }
+        if magnitude >= 1 { return ChartDomain.trimmedNumber(millions, places: 2) + "M" }
+        if magnitude >= 0.001 { return ChartDomain.trimmedNumber(millions * 1000, places: 2) + "K" }
+        return ChartDomain.trimmedNumber(millions * 1_000_000, places: 2)
     }
 }
 

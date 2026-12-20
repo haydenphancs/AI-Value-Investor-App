@@ -40,7 +40,7 @@ from app.services.asset_class import detect_asset_class
 # Shared close-aligned freshness (schema floor + trading-close cycle) so this
 # collection cache refreshes on the SAME boundary as ticker_report_cache —
 # critical, else a post-close report regen would reuse stale historical here.
-from app.services.ticker_report_cache import is_cache_fresh
+from app.services.ticker_report_cache import freshness_stamp, is_cache_fresh
 
 # Typed objects carried on CollectedTickerData, reconstructed on read.
 from app.schemas.analyst import AnalystAnalysisResponse
@@ -506,7 +506,12 @@ async def store_collection(ticker: str, out: Any) -> None:
                 {
                     "ticker": ticker,
                     "collected_data": payload,
-                    "cached_at": datetime.now(timezone.utc).isoformat(),
+                    # When the collection STARTED: one that crossed 18:00 ET holds the
+                    # previous close, and stamped with the write time it read as fresh for the
+                    # whole next session. It reads as stale here, and the next collection
+                    # starts after the boundary, so the pre-warmer cannot loop.
+                    "cached_at": freshness_stamp(payload.get("meta", {}).get("collected_at")
+                                                 if isinstance(payload.get("meta"), dict) else None),
                 },
                 on_conflict="ticker",
                 # postgrest-py defaults every write to returning=representation, so this
@@ -604,6 +609,36 @@ _WARM_SEMAPHORE: Optional["asyncio.Semaphore"] = None
 _NON_EQUITY_WARM_SKIPPED: set = set()
 
 
+# Ticker → monotonic time of a warm whose collection lost a section. Such a collection is never
+# stored, so without this every detail-view open re-ran the whole ~20-call fan-out for as long
+# as a market-wide outage lasted (2026-12-20). WARM PATH ONLY: a paid report always collects.
+_WARM_DEGRADED_AT: Dict[str, float] = {}
+_WARM_DEGRADED_COOLDOWN_SECONDS = 1800
+
+
+def _warm_in_cooldown(ticker: str) -> bool:
+    at = _WARM_DEGRADED_AT.get(ticker)
+    return at is not None and time.monotonic() - at < _WARM_DEGRADED_COOLDOWN_SECONDS
+
+
+def _note_warm_outcome(ticker: str, out: Any) -> None:
+    """Start (or clear) the ticker's cooldown, and drop the expired ones."""
+    now = time.monotonic()
+    for key in [k for k, at in _WARM_DEGRADED_AT.items()
+                if now - at >= _WARM_DEGRADED_COOLDOWN_SECONDS]:
+        del _WARM_DEGRADED_AT[key]
+    lost = getattr(out, "degraded_sections", None)
+    if not lost:
+        _WARM_DEGRADED_AT.pop(ticker, None)
+        return
+    _WARM_DEGRADED_AT[ticker] = now
+    logger.info(
+        "ticker_data_cache warm for %s lost %s and was not stored — next warm in %d min at the "
+        "earliest (a report still collects on demand)",
+        ticker, ", ".join(sorted({str(s) for s in lost})), _WARM_DEGRADED_COOLDOWN_SECONDS // 60,
+    )
+
+
 def _get_warm_semaphore() -> "asyncio.Semaphore":
     global _WARM_SEMAPHORE
     if _WARM_SEMAPHORE is None:
@@ -619,8 +654,9 @@ async def warm_ticker_collection(ticker: str) -> None:
 
     Reuses get_or_collect → freshness-guarded (close-aligned) + _INFLIGHT-deduped,
     so it is idempotent: at most ONE _collect_fresh per ticker per close cycle no
-    matter how many detail-view opens trigger it. Bounded across DISTINCT tickers
-    by _WARM_SEMAPHORE. NEVER raises — a failed/dropped warm simply falls back to
+    matter how many detail-view opens trigger it — and at most one per
+    _WARM_DEGRADED_COOLDOWN_SECONDS while its collections lose a section (those are
+    never stored). Bounded across DISTINCT tickers by _WARM_SEMAPHORE. NEVER raises — a failed/dropped warm simply falls back to
     on-demand collection when a report actually runs. Used by the on-view prewarm
     endpoint AND the scheduled pre-warmer.
     """
@@ -650,7 +686,7 @@ async def warm_ticker_collection(ticker: str) -> None:
         # Probes `cached_at` ONLY. This used to call `get_cached_collection`, which selects
         # `collected_data` too — a ~930 KB read plus a full Pydantic deserialization, on every
         # hourly pre-warm tick and every ticker-detail open, purely to discard it.
-        if await is_cached_collection_fresh(ticker):
+        if await is_cached_collection_fresh(ticker) or _warm_in_cooldown(ticker):
             return
         # Lazy imports break the cycle (collector imports this module).
         from app.integrations.fmp import get_fmp_client
@@ -659,10 +695,13 @@ async def warm_ticker_collection(ticker: str) -> None:
         )
 
         async with _get_warm_semaphore():
+            if _warm_in_cooldown(ticker):       # another warm of it finished while we queued
+                return
             collector = TickerReportDataCollector(fmp=get_fmp_client())
             # get_or_collect re-checks freshness + _INFLIGHT inside the slot
             # (handles the race where it became fresh while we queued).
-            await get_or_collect(ticker, lambda: collector._collect_fresh(ticker))
+            out = await get_or_collect(ticker, lambda: collector._collect_fresh(ticker))
+            _note_warm_outcome(ticker, out)
         # Says only what it KNOWS. This used to read "ticker_data_cache WARMED
         # (prewarm)", which is emitted after the collection runs and claims nothing
         # about whether the write landed — so while the tier was dead (see

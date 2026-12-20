@@ -9,6 +9,14 @@
 import Foundation
 import Combine
 
+extension Notification.Name {
+    /// Posted after the server confirmed a delete made on the report's own screen, with the
+    /// `research_reports` id under `TickerReportViewModel.deletedReportIdKey`. A broadcast,
+    /// not a view callback: this screen also opens from notification covers on other tabs,
+    /// which have no link to the Research list that must drop the card.
+    static let caydexReportDeleted = Notification.Name("caydexReportDeleted")
+}
+
 @MainActor
 class TickerReportViewModel: ObservableObject {
     // MARK: - Published Properties
@@ -33,6 +41,12 @@ class TickerReportViewModel: ObservableObject {
     /// banner over the existing content instead.
     @Published var transientError: String?
 
+    /// What the banner above can offer, and which action it is about. A refused regeneration
+    /// (out of credits, a delisted ticker) lands in the same banner as a failed refresh; it
+    /// used to be titled "Couldn't refresh" and never offered Buy Credits.
+    @Published var transientErrorAction: ErrorAction = .retry
+    @Published var transientErrorIsRegeneration = false
+
     /// The report is still owed, because no session was armed when this screen asked for it.
     ///
     /// A cold launch FROM a report-ready push opens this screen while the session is still
@@ -56,17 +70,25 @@ class TickerReportViewModel: ObservableObject {
     /// Backend research_reports row ID. When present, the fetch path
     /// prefers the cached `ticker_report_data` JSONB (instant) over a
     /// fresh /stocks/{ticker}/report call (~30-60s + FMP cost).
-    private let reportId: String?
+    ///
+    /// Cleared when Path B puts a NEWER report on screen (2026-12-20): that door saves no
+    /// `research_reports` row, so the old id would share the old PDF, ground the chat on the
+    /// old report and delete the wrong row.
+    private var reportId: String?
+    /// The analyst the ROUTE named, nil when it named none. `persona` then holds a default,
+    /// which must never be borrowed for a saved paid run.
+    private let routePersona: String?
     private var loadAttempts: Int = 0
 
     /// Whether OPENING this screen may fall through to the billable Path B on a miss.
     ///
-    /// False for the notification route. A "report ready" row lives 90 days in the inbox, so
-    /// tapping it after the report was DELETED (Path A answers REPORT_NOT_READY) or after its
-    /// cache row rotated out used to regenerate for 20 credits with no prompt, and the
-    /// fresh report was not even saved to the Reports list. A tap on an old notification is
-    /// not a purchase decision, so that path shows `needsPaidRegeneration` instead and waits
-    /// for the explicit "Regenerate · N credits" button.
+    /// False for the notification route AND the Reports list. A "report ready" row lives 90
+    /// days in the inbox, so tapping it after the report was DELETED (Path A answers
+    /// REPORT_NOT_READY) used to regenerate for 20 credits with no prompt, and the fresh
+    /// report was not even saved to the Reports list. A Reports card can be just as dead: it
+    /// stayed tappable after a delete on this screen or on another device (2026-12-20).
+    /// Opening a report is not a purchase decision, so both show `needsPaidRegeneration`
+    /// instead and wait for the explicit "Regenerate · N credits" button.
     private let allowPaidOnOpen: Bool
 
     // Deep Dive Modules - stored once to avoid regenerating UUIDs on every access
@@ -86,6 +108,7 @@ class TickerReportViewModel: ObservableObject {
     init(ticker: String, persona: String = "warren_buffett") {
         self.ticker = ticker
         self.persona = persona
+        self.routePersona = persona
         self.reportId = nil
         self.allowPaidOnOpen = true
         loadReport()
@@ -97,8 +120,10 @@ class TickerReportViewModel: ObservableObject {
     init(report: AnalysisReport) {
         self.ticker = report.ticker
         self.persona = report.persona.backendKey
+        self.routePersona = report.persona.backendKey
         self.reportId = report.backendId
-        self.allowPaidOnOpen = true
+        // NEVER bill from a tap on a list card — see `allowPaidOnOpen`.
+        self.allowPaidOnOpen = false
         loadReport()
     }
 
@@ -116,6 +141,7 @@ class TickerReportViewModel: ObservableObject {
     init(ticker: String, persona: String?, reportId: String?) {
         self.ticker = ticker
         self.persona = persona ?? "warren_buffett"
+        self.routePersona = (persona?.isEmpty ?? true) ? nil : persona
         // An empty id is no id: Path A would request `/research/reports//ticker-report`.
         self.reportId = (reportId?.isEmpty ?? true) ? nil : reportId
         // NEVER bill from a notification tap — see `allowPaidOnOpen`.
@@ -127,6 +153,7 @@ class TickerReportViewModel: ObservableObject {
     init(ticker: String, preloadedReport: TickerReportData) {
         self.ticker = ticker
         self.persona = "warren_buffett"
+        self.routePersona = nil
         self.reportId = nil
         self.allowPaidOnOpen = true
         self.reportData = preloadedReport
@@ -153,7 +180,7 @@ class TickerReportViewModel: ObservableObject {
         awaitingSession = false
         isLoading = true
         error = nil
-        transientError = nil
+        clearTransientError()
         // Reset the ACTION too. It is sticky state — a previous 402 leaves `.upgrade`
         // behind, so the next unrelated failure (a timeout, say) offered "Get Credits"
         // to a user with a full balance and no way to retry.
@@ -187,8 +214,10 @@ class TickerReportViewModel: ObservableObject {
             AppActions.shared.requestSignIn(for: "view AI analysis")
             return
         }
-        transientError = nil
-        await _fetchReport(allowPaidGeneration: false)
+        clearTransientError()
+        // In its own task: SwiftUI cancels a `.refreshable` task when the view re-renders, and a
+        // cancelled request comes back as an error with no words.
+        await Task { await self._fetchReport(allowPaidGeneration: false) }.value
     }
 
     /// The deliberate, disclosed spend. Only reachable from the "Regenerate · N credits"
@@ -199,8 +228,39 @@ class TickerReportViewModel: ObservableObject {
             return
         }
         needsPaidRegeneration = false
+        clearTransientError()
         isLoading = true
         await _fetchReport(allowPaidGeneration: true)
+    }
+
+    /// What a paid run from "Report No Longer Available" should generate: the route's ticker
+    /// and the analyst the route NAMED. nil when it named none, so a saved run never borrows
+    /// the default analyst.
+    var savedRunTarget: (ticker: String, personaKey: String)? {
+        guard !ticker.isEmpty, let personaKey = routePersona else { return nil }
+        return (ticker, personaKey)
+    }
+
+    /// The Buy Credits sheet closed. Whatever was bought (or not), an "out of credits" message
+    /// no longer describes anything the user can check, and its only button sold more credits.
+    ///
+    /// Offers the PRICED button again and never fetches: a paid call from a sheet's dismissal
+    /// would charge with no tap. Someone who bought nothing is refused again before any charge.
+    func resumeAfterCreditsSheet() {
+        if reportData != nil {
+            if transientErrorAction == .upgrade { clearTransientError() }
+            return
+        }
+        guard errorAction == .upgrade else { return }
+        error = nil
+        errorAction = .retry
+        needsPaidRegeneration = true
+    }
+
+    func clearTransientError() {
+        transientError = nil
+        transientErrorAction = .retry
+        transientErrorIsRegeneration = false
     }
 
     /// The backend `ErrorCode`s that mean "this stored report isn't available", as opposed to
@@ -279,13 +339,18 @@ class TickerReportViewModel: ObservableObject {
                     if Self.reportIsGenuinelyUnavailable(error) {
                         self.needsPaidRegeneration = true
                         self.error = nil
-                        self.transientError = nil
+                        self.clearTransientError()
                     } else {
                         // A refresh that failed for TRANSPORT reasons. The report the
                         // user is reading is still valid and still on screen, so this
                         // goes to the banner — writing `error` here set a field the
                         // view can never reach while `reportData` is non-nil.
                         let appError = AppError.from(error)
+                        if appError.isCancellation, self.reportData != nil {
+                            // Nothing failed and its message is empty: the report stays as it is.
+                            self.isLoading = false
+                            return
+                        }
                         if self.reportData == nil {
                             self.error = appError.message
                             self.errorAction = appError.suggestedAction
@@ -322,7 +387,13 @@ class TickerReportViewModel: ObservableObject {
         // arrives straight here. Without this a pull-to-refresh on any ticker opened that way
         // bills on the first stale close-cycle boundary.
         if !allowPaidGeneration {
-            self.needsPaidRegeneration = true
+            if self.reportData != nil {
+                // A report is on screen with no saved row behind it: it came from Path B, whose
+                // only re-read is the billable route. It has not "aged out", so never say so.
+                self.transientError = "This report isn't saved in your Reports list, so there is nothing newer to load. Use Run Again in the menu for a fresh one."
+            } else {
+                self.needsPaidRegeneration = true
+            }
             self.isLoading = false
             return
         }
@@ -341,6 +412,8 @@ class TickerReportViewModel: ObservableObject {
             let reportData = response.toTickerReportData()
             self.reportData = reportData
             self.error = nil
+            // This report has no saved row: drop the id of the one it replaced.
+            self.reportId = nil
             self.isLoading = false
 
         } catch {
@@ -366,6 +439,10 @@ class TickerReportViewModel: ObservableObject {
                 // out of credits was stuck in a loop on the one screen that could sell them the
                 // fix (SYSTEM_DESIGN_GUIDELINES §9b.7).
                 self.errorAction = AppError.from(error).suggestedAction
+                if case .timeout = AppError.from(error) {
+                    // The server keeps working on a run this phone stopped waiting for.
+                    self.error = "This is taking longer than usual. Your report may still be finishing, so try again in a moment."
+                }
                 // Don't set reportData — let the error view show with retry button
             } else {
                 // "Regenerate · N credits" tapped over a report already on screen
@@ -374,6 +451,8 @@ class TickerReportViewModel: ObservableObject {
                 // `reportData` before `error`, so writing `error` here showed the old report
                 // back with no word at all. The banner is the one surface over a loaded
                 // report, the same routing as Path A's refresh failures above.
+                self.transientErrorAction = AppError.from(error).suggestedAction
+                self.transientErrorIsRegeneration = true
                 self.transientError = AppError.from(error).message
             }
         }
@@ -402,6 +481,9 @@ class TickerReportViewModel: ObservableObject {
     var canExportPDF: Bool { reportId != nil }
     var pdfReportId: String? { reportId }
 
+    /// Delete acts on the saved row, so a report without one offers no Delete.
+    var canDelete: Bool { reportId != nil }
+
     /// The `research_reports` row this screen is rendering, when it has one.
     ///
     /// Sent to the chat so it can ground on the FROZEN report on screen rather than
@@ -425,6 +507,9 @@ class TickerReportViewModel: ObservableObject {
     /// the report isn't backed by a research_reports row (reportId is nil
     /// for ad-hoc fetches from Trending Analyses, where there's nothing
     /// to delete on the server).
+    ///
+    /// A failure is a toast, never `error`: Delete exists only over a loaded report, and
+    /// `body` draws `reportData` before `error`, so that message could not be seen.
     func deleteReport() async -> Bool {
         guard let reportId = self.reportId else {
             print("🗑️ [TickerReport] Delete tapped but no reportId — skipping")
@@ -433,14 +518,21 @@ class TickerReportViewModel: ObservableObject {
         do {
             try await APIClient.shared.request(endpoint: .deleteReport(reportId: reportId))
             print("🗑️ [TickerReport] Report \(reportId) deleted")
+            // Only once the server confirmed it, or a failed delete would hide a live report.
+            NotificationCenter.default.post(
+                name: .caydexReportDeleted, object: nil,
+                userInfo: [Self.deletedReportIdKey: reportId]
+            )
             return true
         } catch {
             print("❌ [TickerReport] Delete failed: \(error)")
-            self.error = self.userFriendlyError(error)
+            AppActions.shared.reportMutationFailure(error, action: "delete this report")
             return false
         }
     }
 
+    /// `userInfo` key of `.caydexReportDeleted`. `nonisolated`: read in an observer closure.
+    nonisolated static let deletedReportIdKey = "reportId"
 
     // MARK: - Error Helpers
 
@@ -448,7 +540,9 @@ class TickerReportViewModel: ObservableObject {
         if let apiError = error as? APIError {
             switch apiError {
             case .networkError:
-                return "Network error. Check your connection and make sure the backend is running."
+                // The app-wide copy (offline / timed out). A cancelled request has no words.
+                let message = AppError.from(apiError).message
+                return message.isEmpty ? "Something went wrong. Please try again." : message
 
             // Phase 3: backend now emits {error_code, user_message, …}
             // on the report-pipeline endpoints, surfaced as

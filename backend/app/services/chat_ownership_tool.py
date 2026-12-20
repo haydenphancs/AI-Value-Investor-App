@@ -1205,10 +1205,11 @@ async def _await_side(task: "asyncio.Task", timeout: float) -> Tuple[Any, str]:
 
 async def _load_short_interest(sym: str) -> Any:
     """The exchange-reported short interest through its own two-tier cache (the same read
-    the Overview's Key Stats makes)."""
+    the Overview's Key Stats makes), its counts in today's shares."""
     from app.integrations.finra_short_interest import get_short_interest
+    from app.services.short_interest_basis import restate_short_interest_for_splits
 
-    return await get_short_interest(sym)
+    return await restate_short_interest_for_splits(sym, await get_short_interest(sym))
 
 
 async def _issuer_profile_flags(sym: str) -> Optional[Dict[str, Any]]:

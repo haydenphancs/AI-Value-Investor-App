@@ -552,7 +552,8 @@ async def test_vs_health_check_judges_pe_and_roe_on_absolute_bands(monkeypatch, 
         assert row.peer_level is None and row.comparison_value is None, row.type
         text = hcd._rendered(row)
         assert "industry" not in text and "sector" not in text, text
-    assert hc._HC_PAYLOAD_VERSION == 11    # 11 (2026-11-14): QR insight bands
+    # 12 (2026-12-20): the Z's market cap is in the statements' currency.
+    assert hc._HC_PAYLOAD_VERSION == 12
 
 
 @pytest.mark.asyncio
@@ -1078,19 +1079,19 @@ def test_growth_snapshot_payload_version_is_8_and_older_rows_rebuild():
 
 
 @pytest.mark.asyncio
-async def test_profit_power_payload_version_is_10_and_older_rows_rebuild(monkeypatch):
+async def test_profit_power_payload_version_is_11_and_older_rows_rebuild(monkeypatch):
     """Profit Power v8 (2026-10-09, NET-4): a v7 row of V drew the lenders' margin lines
     beside V's; v9 (2026-10-21): a v8 row drew a 0.0% peer margin line (the pre-fix fiscal
     rows) or a small FS industry's sector line. Mutation: the constant left at 7 serves
-    that row."""
-    assert pp._PP_PAYLOAD_VERSION == 10
+    that row. v11 (2026-12-20): a v10 row drew a vendor gross-margin glitch."""
+    assert pp._PP_PAYLOAD_VERSION == 11
     resp, _next, _degraded = await _pp_service(
         monkeypatch, "V", _Recorder())._build_profit_power("V")
     body = resp.model_dump()
     svc = pp.ProfitPowerService.__new__(pp.ProfitPowerService)
-    for old in (None, 6, 7, 8, 9):
+    for old in (None, 6, 7, 8, 9, 10):
         stale = dict(body) if old is None else {**body, pp._VERSION_KEY: old}
         svc.supabase = sph._Supabase([sph._row(stale)[0]])
         assert svc._check_supabase_cache("V") is None, f"a v{old} Profit Power row was served"
-    svc.supabase = sph._Supabase([sph._row({**body, pp._VERSION_KEY: 10})[0]])
+    svc.supabase = sph._Supabase([sph._row({**body, pp._VERSION_KEY: 11})[0]])
     assert svc._check_supabase_cache("V") is not None

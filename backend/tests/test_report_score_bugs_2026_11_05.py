@@ -508,14 +508,17 @@ def test_a_class_b_holder_and_other_issuers_are_unchanged():
 
 def test_a_13g_override_is_left_as_filed():
     """A 13G names no class, so the multiple must not touch it."""
-    owners = [{"typeOfReportingPerson": "IN", "soleVotingPower": 1_000_000, "cik": "1",
-               "percentOfClass": 40.0, "filingDate": "2026-01-01",
+    # 300M of 1B shares at 30%: a filing that agrees with itself and is no smaller than his
+    # Form 4 (188,290 Class A = 282M in Class B terms). One that is smaller is ignored.
+    owners = [{"typeOfReportingPerson": "IN", "soleVotingPower": 300_000_000, "cik": "1",
+               "percentOfClass": 30.0, "filingDate": "2026-01-01",
                "nameOfReportingPerson": "Warren E Buffett"}]
     km = C._build_key_management(
         [_buffett()], {}, 100.0, beneficial_owners=owners,
         shares_outstanding=1e9, symbol="BRK-B",
     )
-    assert km["top_holders"][0]["ownership_value"] == "$100.0M"
+    assert km["top_holders"][0]["ownership_value"] == "$30.0B"
+    assert km["top_holders"][0]["ownership"] == "300.0M"
 
 
 def test_the_holders_roster_agrees_with_key_management():

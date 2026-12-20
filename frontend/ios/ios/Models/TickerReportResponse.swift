@@ -133,11 +133,15 @@ struct HiddenMarketSignalsDTO: nonisolated Codable {
     let congress: CongressSignalDTO?
     let shortInterest: ShortInterestSignalDTO?
     let insight: String?
+    /// true when the congressional feed could not be read, in full or in part
+    /// (2026-12-20). Optional: older reports carry no key.
+    let congressUnavailable: Bool?
 
     enum CodingKeys: String, CodingKey {
         case congress
         case shortInterest = "short_interest"
         case insight
+        case congressUnavailable = "congress_unavailable"
     }
 }
 
@@ -382,8 +386,12 @@ struct CapitalAllocationDTO: nonisolated Codable {
     /// older reports and wherever the response schema does not carry it yet — the display
     /// model then derives the same rule from `dataPoints`.
     let shareCountChangeKnown: Bool?
+    /// False when the three yields are 0.0 placeholders (no safe currency rate,
+    /// 2026-12-20). Optional: a report without the key means measured.
+    let yieldsKnown: Bool?
 
     enum CodingKeys: String, CodingKey {
+        case yieldsKnown = "yields_known"
         case buybackStatus = "buyback_status"
         case dividendStatus = "dividend_status"
         case dividendYield = "dividend_yield"
@@ -1059,7 +1067,8 @@ extension TickerReportAPIResponse {
                     totalYield: c.totalYield,
                     shareCountChange: c.shareCountChange,
                     dataPoints: points ?? [],
-                    shareCountChangeKnown: known
+                    shareCountChangeKnown: known,
+                    yieldsKnown: c.yieldsKnown ?? true
                 )
             },
             insiderFlow: insiderData.insiderFlow?.toDisplayModel(),
@@ -1259,7 +1268,8 @@ extension TickerReportAPIResponse {
                         }
                     )
                 },
-                insight: hms.insight ?? ""
+                insight: hms.insight ?? "",
+                congressUnavailable: hms.congressUnavailable == true
             )
         }
 

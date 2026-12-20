@@ -58,12 +58,12 @@ struct ReportInsiderSection: View {
             ReportMetricsStrip(metrics: [
                 ReportMetricItem(
                     label: "Dividend Yield",
-                    value: ca.dividendYield > 0 ? ca.dividendYieldText : "None"
+                    value: ca.dividendYieldCellText
                 ),
                 // Buybacks = gross $ actually spent on repurchases this quarter
                 // (green), "$0" white when none — NOT the dilution verdict.
                 ReportMetricItem(
-                    label: "Buybacks",
+                    label: ca.newestBuybackLabel,
                     value: ca.newestBuybackText,
                     valueColor: ca.newestBuybackColor
                 ),
@@ -84,7 +84,11 @@ struct ReportInsiderSection: View {
             // when fewer than 2 quarters exist.
             if ca.hasTrend {
                 VStack(spacing: AppSpacing.xs) {
-                    CapitalAllocationMiniChart(dataPoints: ca.dataPoints, selectedPeriod: $selectedChartPeriod)
+                    CapitalAllocationMiniChart(
+                        dataPoints: ca.dataPoints,
+                        selectedPeriod: $selectedChartPeriod,
+                        yieldsKnown: ca.yieldsKnown
+                    )
 
                     SignalOfConfidenceLegendView()
                         .frame(maxWidth: .infinity, alignment: .center)

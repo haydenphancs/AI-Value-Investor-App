@@ -100,6 +100,7 @@ from app.schemas.themes_detail import (
     ThemePeriodReturnResponse,
 )
 from app.services.price_service import _UNIVERSE_TTL as _PRICE_UNIVERSE_TTL_SECONDS, price_source
+from app.services.short_interest_basis import split_factor_since
 from app.services.listing_status_service import get_delisted_many
 from app.services.tracking_service import (
     extended_fields,
@@ -2472,8 +2473,7 @@ class HomeDashboardService:
         }
 
         enriched: List[Dict[str, Any]] = []
-        # candidates is sorted desc by short% → the first N clearing the floor are
-        # the top N, so we can stop once we have a full board.
+        # Every floor-passer, most shorted first; the shown ten are picked below.
         for it in candidates:
             q = qmap.get(it["symbol"], {})
             market_cap = _finite_float(q.get("marketCap"))
@@ -2508,9 +2508,8 @@ class HomeDashboardService:
                 "short_percent_of_float": it["short_percent_of_float"],
                 "settlement_date": it.get("settlement_date"),
             })
-            if len(enriched) >= _SCANNER_ROWS:
-                break
 
+        enriched = await self._without_split_since_settlement(enriched)
         rows = _short_rows(enriched)
         if not rows:
             return None
@@ -2522,6 +2521,34 @@ class HomeDashboardService:
         )
         await self._attach_rank1_sparks([rows])
         return ScannerGroupResponse(kind="shorts", entries=rows, as_of_date=as_of)
+
+    async def _without_split_since_settlement(
+        self, rows: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """The top `_SCANNER_ROWS` of `rows` (most shorted first), leaving out any name that
+        split after its settlement (2026-12-20).
+
+        The short position is as of the settlement and the float is today's, so after a 1-for-10
+        reverse split the percentage reads ten times too high and the name heads the card. FMP's
+        float follows a split late, so the figure cannot be corrected for certain either: the
+        name waits for the next print, at most about two weeks. Only rows about to be SHOWN are
+        checked (`split_factor_since`: two small reads each, remembered for six hours), the next
+        ones that move up included. A row that cannot be checked stays."""
+        kept, checked = list(rows), set()
+        while True:
+            due = [e for e in kept[:_SCANNER_ROWS]
+                   if e["symbol"] not in checked and e.get("settlement_date")]
+            if not due:
+                return kept[:_SCANNER_ROWS]
+            checked.update(e["symbol"] for e in due)
+            factors = await asyncio.gather(*[
+                split_factor_since(e["symbol"], e["settlement_date"], owner=self) for e in due
+            ])
+            split = {e["symbol"] for e, f in zip(due, factors) if f is not None and f != 1.0}
+            if split:
+                logger.info("Skeptical Money: left out until the next settlement, split since "
+                            "this one: %s", ", ".join(sorted(split)))
+                kept = [e for e in kept if e["symbol"] not in split]
 
     async def _attach_rank1_sparks(
         self, lists: List[List[ScannerRowResponse]]

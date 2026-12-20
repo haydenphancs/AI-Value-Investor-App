@@ -351,6 +351,16 @@ class ResearchViewModel: ObservableObject {
             Task { @MainActor [weak self] in await self?.loadCredits() }
         }
 
+        // Drop the card of a report deleted on its own screen. Nothing told this list, so the
+        // dead card stayed and every tap on it led to "Report No Longer Available" (and, before
+        // 2026-12-20, to a 20-credit regeneration nobody asked for).
+        reportDeletedObserver = NotificationCenter.default.addObserver(
+            forName: .caydexReportDeleted, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let reportId = note.userInfo?[TickerReportViewModel.deletedReportIdKey] as? String else { return }
+            Task { @MainActor [weak self] in self?.adoptDeletedReport(reportId) }
+        }
+
         // Adopt a changed "Default Analyst" without waiting for a relaunch.
         //
         // TWO notifications, answering two different failure modes:
@@ -399,12 +409,17 @@ class ResearchViewModel: ObservableObject {
 
     /// Token for the `.caydexEntitlementChanged` observer, removed on deinit.
     private var entitlementObserver: NSObjectProtocol?
+    /// Token for the `.caydexReportDeleted` observer, removed on deinit.
+    private var reportDeletedObserver: NSObjectProtocol?
     /// Tokens for the two "Default Analyst" observers, removed on deinit.
     private var defaultPersonaObservers: [NSObjectProtocol] = []
 
     deinit {
         if let entitlementObserver {
             NotificationCenter.default.removeObserver(entitlementObserver)
+        }
+        if let reportDeletedObserver {
+            NotificationCenter.default.removeObserver(reportDeletedObserver)
         }
         for observer in defaultPersonaObservers {
             NotificationCenter.default.removeObserver(observer)
@@ -1591,6 +1606,19 @@ class ResearchViewModel: ObservableObject {
     func exitSelectionMode() {
         isSelectingReports = false
         selectedReportIds.removeAll()
+    }
+
+    /// A report was deleted on its own screen, and the server confirmed it: forget the row here,
+    /// as `deleteSelectedReports()` does. No request: `dismissedReportIds` keeps an older list
+    /// answer already in flight from bringing the card back.
+    func adoptDeletedReport(_ reportId: String) {
+        guard !reportId.isEmpty else { return }
+        dismissedReportIds.insert(reportId)
+        reports.removeAll { $0.backendId == reportId }
+        selectedReportIds.remove(reportId)
+        inFlightReportIds.remove(reportId)
+        liveProgress[reportId] = nil
+        locallyTimedOutReportIds.remove(reportId)
     }
 
     /// Delete every selected report. Fans out DELETEs, at most `maxParallelDeletes` at a

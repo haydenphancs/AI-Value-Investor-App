@@ -412,6 +412,10 @@ CACHE_SCHEMA_FLOOR = datetime(2026, 11, 15, 3, 57, 0, tzinfo=timezone.utc)
 # upstream build. Equal to `ticker_report_data_collector.DEGRADED_SECTIONS_KEY`.
 PARTIAL_REPORT_KEY = "_degraded_sections"
 
+# The internal report key holding the UTC instant its data collection STARTED (ISO-8601), set by
+# `assemble_report`. Absent on a report stored before 2026-12-20.
+COLLECTED_AT_KEY = "_collected_at"
+
 
 # ── Close-aligned cache freshness ───────────────────────────────────
 # Reports pin to the LAST COMPLETED market close, so a cached entry is fresh
@@ -485,6 +489,41 @@ def is_cache_fresh(cached_at: datetime, now: Optional[datetime] = None) -> bool:
     if cached_at < CACHE_SCHEMA_FLOOR:
         return False
     return cached_at >= current_close_cycle_start(now)
+
+
+def _parse_collected_at(raw: Any) -> Optional[datetime]:
+    """A collection stamp as an aware UTC datetime, or None when missing or unreadable."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        at = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        return at.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+
+
+def freshness_stamp(collected_at: Any, now: Optional[datetime] = None) -> str:
+    """The `cached_at` to write for data whose collection started at ``collected_at``.
+
+    Never the write time when the start is known: data collected at 17:59 ET holds the PREVIOUS
+    close, and stamped 18:01 it read as fresh for the whole next session (a weekend, on a
+    Friday). Missing, unreadable or in the future → now, as before 2026-12-20."""
+    now = now or datetime.now(timezone.utc)
+    at = _parse_collected_at(collected_at)
+    return (at if at is not None and at <= now else now).isoformat()
+
+
+def report_predates_close_cycle(report: Any, now: Optional[datetime] = None) -> bool:
+    """True when a report's data was collected before the current close cycle began, whatever
+    its completion time says. For the readers that judge `research_reports.completed_at`.
+
+    The INSTANT is compared, never the close's date: on a holiday, or when FMP posts a bar
+    late, the close is legitimately older and a date test would regenerate on every open. A
+    report without a readable stamp is not judged (False)."""
+    at = _parse_collected_at(report.get(COLLECTED_AT_KEY)) if isinstance(report, dict) else None
+    return at is not None and at < current_close_cycle_start(now)
 
 
 def _short_interest_payload_stale(report: Any) -> bool:
@@ -727,6 +766,10 @@ async def upsert_cached_report(
     REFUSES (ERROR, no write) a report that fails `TickerReportResponse`: one choke point for
     both doors. The direct door used to validate only AFTER this write, so an invalid report
     was refunded to its buyer and then answered DATA_INCOMPLETE to everyone until the close.
+
+    SKIPS (INFO, no write) a report collected before the current close cycle (2026-12-20):
+    every read would miss it, and the two doors run apart, so a slow run that started before
+    18:00 ET could replace the valid report another run collected after it.
     """
     ticker, persona = _normalize_key(ticker, persona)
 
@@ -738,6 +781,14 @@ async def upsert_cached_report(
             ticker, persona, GROUNDING_FREE_KEY,
             ticker_report_data.get(GROUNDING_FREE_KEY)
             if isinstance(ticker_report_data, dict) else type(ticker_report_data).__name__,
+        )
+        return
+
+    if report_predates_close_cycle(ticker_report_data):
+        logger.info(
+            "ticker_report_cache write SKIPPED for %s/%s: collected at %s, before the current "
+            "close cycle — no read would serve it",
+            ticker, persona, ticker_report_data.get(COLLECTED_AT_KEY),
         )
         return
 
@@ -757,7 +808,9 @@ async def upsert_cached_report(
                     "ticker": ticker,
                     "persona": persona,
                     "ticker_report_data": ticker_report_data,
-                    "cached_at": datetime.now(timezone.utc).isoformat(),
+                    # When its data was collected, not when it was written: see
+                    # `freshness_stamp`.
+                    "cached_at": freshness_stamp(ticker_report_data.get(COLLECTED_AT_KEY)),
                 },
                 on_conflict="ticker,persona",
                 # postgrest-py defaults every write to returning=representation, so this

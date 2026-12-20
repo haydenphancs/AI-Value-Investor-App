@@ -21,6 +21,7 @@ from typing import Any, Dict, List
 import pytest
 
 from app.config import settings
+from app.integrations import gemini
 from app.services.agents import research_agent as ra
 from app.services.agents.persona_config import get_persona_config
 from app.services.agents.research_agent import MAX_AGENTIC_ROUNDS, ResearchAgent
@@ -118,6 +119,13 @@ def _agent(gem: _Gem, monkeypatch, handlers: Dict[str, Any] | None = None) -> Re
     agent.persona = get_persona_config("warren_buffett")
     monkeypatch.setattr(ra, "build_fmp_tool_declarations", lambda: object())
     monkeypatch.setattr(ra, "build_tool_handlers", lambda fmp, **_kw: handlers or {})
+
+    # `send_chat_message` retries through `async_retry`: no real backoff, a closed breaker.
+    async def _instant(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(gemini.asyncio, "sleep", _instant)
+    gemini._quota_circuit.reset()
     return agent
 
 

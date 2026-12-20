@@ -30,6 +30,7 @@ from app.integrations.gemini import get_gemini_client
 from app.integrations.fmp import get_fmp_client
 from app.services.agents.research_agent import ResearchAgent
 from app.services.agents.ticker_report_data_collector import report_degraded_sections
+from app.utils.macro_threat import macro_level_unmeasured
 from app.services.agents.persona_config import get_persona_config
 from app.services.agents.persona_scoring import compute_quality_score
 from app.services.report_degradation import (
@@ -41,6 +42,7 @@ from app.services.report_degradation import (
 from app.services.ticker_report_cache import (
     CACHE_SCHEMA_FLOOR,
     current_close_cycle_start,
+    report_predates_close_cycle,
     report_schema_problem,
     upsert_cached_report,
     _normalize_key,
@@ -1008,6 +1010,14 @@ class ResearchService:
                             ticker, persona_key, GROUNDING_FREE_KEY,
                         )
                         return None
+                    # `completed_at` is when the run ENDED. One that collected before 18:00 ET
+                    # and ended after it passes the cutoff above with the previous close.
+                    if report_predates_close_cycle(blob):
+                        logger.info(
+                            "Shared cache row for %s/%s was collected before the current close "
+                            "cycle — treating as a miss", ticker, persona_key,
+                        )
+                        return None
                     # Never re-sell a degraded shell. Nothing writes one any more (the
                     # generate path raises before the completion write), but rows written
                     # BEFORE that fix are still sitting in the table inside the close
@@ -1155,12 +1165,15 @@ class ResearchService:
 
     def _extract_risk(self, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Extract risk assessment from macro_data and critical_factors."""
-        macro = data.get("macro_data", {})
-        factors = data.get("critical_factors", [])
+        macro = data.get("macro_data") or {}
+        factors = data.get("critical_factors") or []
         threat = macro.get("overall_threat_level", "low")
         risk_map = {"low": "Low", "elevated": "Medium", "high": "High", "severe": "High", "critical": "High"}
         return {
-            "overall_risk": risk_map.get(threat, "Medium"),
+            # An unread macro backdrop carries "low" on the wire; that is no measured risk.
+            "overall_risk": (
+                None if macro_level_unmeasured(macro) else risk_map.get(threat, "Medium")
+            ),
             "business_risks": [f.get("description", "") for f in factors if f.get("severity") == "high"],
             "financial_risks": [],
             "market_risks": [rf.get("title", "") for rf in macro.get("risk_factors", [])[:3]],

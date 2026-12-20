@@ -121,10 +121,21 @@ struct SignalOfConfidenceSummary {
     /// then a 0.0 placeholder (non-Optional on the wire), NOT a measured "unchanged" — the
     /// card and Cay AI used to present it as one. Defaulted so existing inits compile.
     var shareCountChangeKnown: Bool = true
+    /// False when the yields could not be put in one currency (a foreign filer with no safe
+    /// rate, 2026-12-20): the three yields are then 0.0 PLACEHOLDERS and the statuses graded
+    /// from them are "N/A" on the wire, so no surface may print a figure or a verdict. The one
+    /// verdict that stands is dilution (`BuybackStatus.isDiluting`): it needs no yield.
+    /// Defaulted so existing inits compile.
+    var yieldsKnown: Bool = true
 
     var shareCountDescription: String {
         guard shareCountChangeKnown else {
             return "Share count change: not reported."
+        }
+        // A change that prints as 0.0% has no direction (2026-12-20): -0.04 read "decrease
+        // by 0.0%".
+        if SignalOfConfidenceFormat.roundedShareCountChange(shareCountChange) == 0 {
+            return "Share count unchanged."
         }
         if shareCountChange < 0 {
             return "Share count decrease by \(String(format: "%.1f", abs(shareCountChange)))%."
@@ -136,7 +147,8 @@ struct SignalOfConfidenceSummary {
     }
 
     var formattedSummary: String {
-        "Total Yield: \(String(format: "%.1f", totalYield))% (\(String(format: "%.1f", dividendYield))% Dividends + \(String(format: "%.1f", buybackYield))% Buyback)."
+        guard yieldsKnown else { return "Dividend and buyback yields: not available." }
+        return "Total Yield: \(String(format: "%.1f", totalYield))% (\(String(format: "%.1f", dividendYield))% Dividends + \(String(format: "%.1f", buybackYield))% Buyback)."
     }
 }
 
@@ -175,6 +187,10 @@ enum BuybackStatus: String {
     case moderate = "Moderate"
     case high = "High"
     case veryHigh = "Very High"
+
+    /// Graded from the share count alone, so it stands when the yields are unknown. "N/A" has
+    /// no case and decodes to `.low`: test for this, never for "not low".
+    var isDiluting: Bool { self == .diluting || self == .dilutingMild }
 
     var color: Color {
         switch self {
@@ -344,6 +360,21 @@ extension DividendInfo {
 /// "<$0.1M"), so a real payment never reads as zero and two axis ticks never print the same
 /// figure (0.6x and 0.9x of a $1.7M axis both read "$1M" in whole millions).
 enum SignalOfConfidenceFormat {
+    /// The share-count change as it is printed: one decimal, with -0.0 folded into 0.
+    static func roundedShareCountChange(_ pct: Double) -> Double {
+        let rounded: Double = (pct * 10).rounded() / 10
+        return rounded == 0 ? 0 : rounded
+    }
+
+    /// The signed share-count change, for the report and the Financials tab (2026-12-20).
+    /// The sign comes from the PRINTED figure: the raw sign gave "-0.0%" and "+0.0%" for a
+    /// change that rounds to nothing.
+    static func shareCountChange(_ pct: Double) -> String {
+        guard pct.isFinite else { return "—" }
+        let rounded: Double = roundedShareCountChange(pct)
+        return rounded == 0 ? "0.0%" : String(format: "%+.1f%%", rounded)
+    }
+
     /// `millions` is USD millions, as every SoC amount arrives.
     static func money(millions: Double) -> String {
         guard millions.isFinite else { return "—" }

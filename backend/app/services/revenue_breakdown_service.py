@@ -195,9 +195,20 @@ _ELIMINATION_RE = re.compile(r"eliminat|intersegment|inter-segment|reconcil|corp
 # "Total …" and the CAT "Reportable Subsegments" line by prefix; "Consolidated" only when
 # it names a total (a segment can be "Consolidated Edison Company of New York"); a bare
 # "Revenue(s)" / "Net revenue" only as an EXACT name — "Revenue from Services" is a segment.
+# 2026-12-20: the XBRL members that mean "the segment(s)" ("Reportable Segment", "Operating
+# Segments", "Segment", "Reportable Segment, Aggregation before Other Operating Segment") name no
+# business either — ENPH and PL read "Reportable Segment powers the entire top line", and beside
+# its own parts such a row doubles the stack. Only when the WHOLE name is made of those words.
 _TOTAL_LIKE_RE = re.compile(
-    r"^total\b|^reportable subsegments?$|^segment totals?$|^consolidated (?:revenues?|total|net)\b|^(?:net )?revenues?$",
+    r"^total\b|^reportable subsegments?$|^segment totals?$|^consolidated (?:revenues?|total|net)\b|^(?:net )?revenues?$"
+    r"|^(?:(?:single|one|all|total|reportable|operating|business)\s+)*segments?(?:,\s*aggregation\b.*)?$",
     re.I,
+)
+# Catch-all names: real rows beside named segments (INTC, CAT keep "Other Segments"), but no
+# breakdown when nothing else is left — DELL's newest year held only "Other Segments" (98%) and
+# "Other", and the report called that its top business (2026-12-20).
+_CATCH_ALL_SEGMENT_RE = re.compile(
+    r"^(?:(?:all )?other(?: (?:operating|reportable|business))?(?: segments?)?|unallocated)$", re.I,
 )
 # The cache row carries the reconciled stack. Rows written before reconciliation existed
 # hold the gross / thin stacks and must rebuild rather than serve for up to 24 h.
@@ -209,7 +220,9 @@ _TOTAL_LIKE_RE = re.compile(
 # and a v3 row may have been stored after a SWALLOWED calendar failure (no next-earnings
 # bound); the calendar is now fetched with raise_errors=True, so that build is degraded.
 # v5 (2026-11-06): a lender's interest gap is named (`_INTEREST_GAP_NAME`), not "Unallocated".
-_RB_PAYLOAD_VERSION = 5
+# v6 (2026-12-20): a year that names no business is the Total Revenue bar; a v5 row may carry
+# "Reportable Segment" or "Other Segments" as the whole company.
+_RB_PAYLOAD_VERSION = 6
 _VERSION_KEY = "payload_version"
 
 _TOTAL_REVENUE_NAME = "Total Revenue"
@@ -390,6 +403,33 @@ def _reconcile_segments(
     return sources + [RevenueSourceSchema(name=_UNALLOCATED_NAME, value=gap)], None, "unallocated"
 
 
+def is_catch_all_segment(name: Any) -> bool:
+    """True for a segment name that tells a reader nothing: a catch-all ("Other Segments", "All
+    Other", "Unallocated") or a member that only means "the segment" ("Reportable Segment")."""
+    text = " ".join(str(name or "").split())
+    return bool(_CATCH_ALL_SEGMENT_RE.match(text) or _TOTAL_LIKE_RE.search(text))
+
+
+def names_no_segment(record: Dict[str, Any]) -> bool:
+    """True when a segmentation record HOLDS positive rows but none of them names a business
+    (`is_catch_all_segment`), so `_extract_segments` answers []. Told apart from a record with
+    no usable row at all: that year was not reported, this one was, under placeholder names."""
+    found = False
+    for key, val in _segment_items(record).items():
+        try:
+            amount = float(val)
+        except (ValueError, TypeError):
+            continue
+        if not math.isfinite(amount) or amount <= 0 or 1900 <= amount <= 2100:
+            continue
+        if _ELIMINATION_RE.search(str(key)):
+            continue
+        if not is_catch_all_segment(key):
+            return False
+        found = True
+    return found
+
+
 def _extract_segments(record: Dict[str, Any]) -> List[RevenueSourceSchema]:
     """
     Extract revenue segments from an FMP product-segmentation record.
@@ -438,6 +478,10 @@ def _extract_segments(record: Dict[str, Any]) -> List[RevenueSourceSchema]:
         segments.append((key, amount))
 
     if not segments:
+        return []
+    if all(is_catch_all_segment(name) for name, _ in segments):
+        logger.info("[revenue-seg-catch-all] no named business in %s — not a breakdown",
+                    [str(name) for name, _ in segments][:5])
         return []
 
     # Sort descending by value
@@ -528,7 +572,7 @@ def segment_years(ticker: str, seg_raw: Any, income_raw: Any) -> Tuple[SegmentYe
       * ``year_conflict`` — two segmentation records, or two income statements, of one fiscal year
         that disagree (which one is the filing's is unknown);
       * ``income_unpaired`` — no income statement of that fiscal year among the rows read;
-      * ``segments_empty`` — the record holds no positive segment.
+      * ``segments_empty`` — the record holds no positive segment, or none that names a business.
     A record without a readable four-digit fiscal year is skipped (logged)."""
     income_by_year: Dict[str, Dict[str, Any]] = {}
     conflict: set = set()
@@ -1054,6 +1098,7 @@ class RevenueBreakdownService:
         income: Dict[str, Any] = {}
         intersegment_eliminations: Optional[float] = None
         thin_segmentation = False
+        unnamed_segmentation = False
         for seg_rec in sorted_seg:
             seg_year = _record_year(seg_rec)
             matched_income = income_by_year.get(seg_year) if seg_year else None
@@ -1061,6 +1106,18 @@ class RevenueBreakdownService:
                 continue
             sources = _extract_segments(seg_rec)
             if not sources:
+                if names_no_segment(seg_rec):
+                    # This year WAS reported, only under placeholder names ("Reportable
+                    # Segment"): stop here with its Total Revenue bar. Walking on would swap
+                    # this year's revenue and costs for an older year's to gain a split.
+                    logger.info(
+                        "[revenue-seg-unnamed] %s: FY%s names no business — Total Revenue only",
+                        ticker, seg_year,
+                    )
+                    unnamed_segmentation = True
+                    if not income:
+                        income = matched_income
+                    break
                 continue
             # Reconcile to THIS year's reported revenue (see _reconcile_segments). A thin
             # feed returns [] here and the Total Revenue fallback below takes over — the
@@ -1082,7 +1139,10 @@ class RevenueBreakdownService:
             income = matched_income
             break
 
-        if not revenue_sources and sorted_seg and not thin_segmentation:
+        if (
+            not revenue_sources and sorted_seg
+            and not thin_segmentation and not unnamed_segmentation
+        ):
             logger.warning(
                 "revenue_breakdown %s: segmentation years %s have no matching income "
                 "statement (income years %s) — falling back to income-only Total Revenue "

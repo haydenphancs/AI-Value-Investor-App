@@ -58,6 +58,9 @@ class _FMP:
     async def get_balance_sheet(self, t, period=None, limit=None):
         return [{"totalDebt": 0, "cashAndCashEquivalents": 0}]
 
+    async def get_earning_calendar_full(self, t, raise_errors=False):
+        return []
+
     async def get_dcf(self, t):
         self.dcf_calls += 1
         return {"symbol": t, "date": "2026-09-25", "dcf": 135.8}
@@ -216,7 +219,8 @@ class _Row:
 def test_cached_rows_built_under_the_other_setting_are_rebuilt(monkeypatch):
     base = SnapshotItemResponse(category="Price", rating=3, metrics=[]).model_dump()
     svc = vss.ValuationSnapshotService.__new__(vss.ValuationSnapshotService)
-    fmp_row = {**base, vss._VERSION_KEY: vss._SNAPSHOT_PAYLOAD_VERSION}          # pre-switch row
+    fmp_row = {**base, vss._VERSION_KEY: vss._SNAPSHOT_PAYLOAD_VERSION,
+               vss._NEXT_EARNINGS_KEY: None}                                        # pre-switch row
     ours_row = {**fmp_row, vss._DCF_SOURCE_KEY: True}
     monkeypatch.setattr(vss.settings, "DCF_ENABLED", False)
     svc.supabase = _Row(fmp_row)

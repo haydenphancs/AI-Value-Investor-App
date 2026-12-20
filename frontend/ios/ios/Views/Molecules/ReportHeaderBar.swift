@@ -22,6 +22,8 @@ struct ReportHeaderBar: View {
     /// PDF export (Share + View Detailed Analysis) is only available for saved
     /// research reports. Hidden otherwise so the menu never offers a dead action.
     var canExportPDF: Bool = true
+    /// Delete acts on the saved row, so a report without one (regenerated in place) hides it.
+    var canDelete: Bool = true
 
     var body: some View {
         HStack(spacing: AppSpacing.md) {
@@ -33,6 +35,7 @@ struct ReportHeaderBar: View {
                     .frame(width: 36, height: 36)
                     .hitSlop(reaching: 36)
             }
+            .accessibilityLabel("Go Back")
 
             // Company logo placeholder + info
             HStack(spacing: AppSpacing.md) {
@@ -92,9 +95,11 @@ struct ReportHeaderBar: View {
                 Button(action: onRunAgain) {
                     Label("Run Again", systemImage: "arrow.clockwise")
                 }
-                Divider()
-                Button(role: .destructive, action: onDelete) {
-                    Label("Delete", systemImage: "trash")
+                if canDelete {
+                    Divider()
+                    Button(role: .destructive, action: onDelete) {
+                        Label("Delete", systemImage: "trash")
+                    }
                 }
             } label: {
                 Image(systemName: "line.3.horizontal.decrease")
@@ -103,6 +108,7 @@ struct ReportHeaderBar: View {
                     .frame(width: 36, height: 36)
                     .hitSlop(reaching: 36)
             }
+            .accessibilityLabel("Report options")
         }
         .padding(.horizontal, AppSpacing.lg)
         .padding(.vertical, AppSpacing.md)

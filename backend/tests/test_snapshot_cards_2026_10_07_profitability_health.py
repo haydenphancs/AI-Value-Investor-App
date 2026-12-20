@@ -301,7 +301,7 @@ async def test_an_all_nm_card_is_not_a_measurement(monkeypatch):
                 km=[{"returnOnEquityTTM": -2.0}], bs=[{"totalStockholdersEquity": -1e9}])
     monkeypatch.setattr(svc, "_check_supabase_cache", lambda ticker: None)
     written: List[str] = []
-    monkeypatch.setattr(svc, "_upsert_supabase_cache", lambda t, r: written.append(t))
+    monkeypatch.setattr(svc, "_upsert_supabase_cache", lambda t, *_r: written.append(t))
     snap, degraded = await svc.get_profitability_snapshot_with_status("MCD")
     assert _m(snap, "roe").value == "N/M"
     assert snap.weighted_score is None and snap.rating == 0
@@ -417,14 +417,16 @@ def _row(json_data, age=timedelta(hours=2)):
     # 5 (2026-10-21): the Financial Services peer rule (own industry from 10, else none).
     # 6 (2026-11-05): `score_excluded_rows`.
     # 7 (2026-11-13): `numeric_value` / `peer_median` on each row.
+    # 8 (2026-12-20): the next-earnings stamp (`extra`); the withheld gross-margin glitch.
     ("app.services.profitability_snapshot_service", "ProfitabilitySnapshotService",
-     "Profitability", 7, {}),
+     "Profitability", 8, {"_next_earnings": None}),
     # 7 (2026-10-08): payment networks keep their liquidity rows, on absolute bands.
     # 8 (2026-10-09, NET-5): TREE / PMTS join; WU's curated withheld rows.
     # 9 (2026-10-21): the Financial Services peer rule.
     # 10 (2026-11-13): `numeric_value` / `peer_median` on each row.
     # 11 (2026-11-14): the row carries the Health Check's earnings stamp (`extra`).
-    ("app.services.health_snapshot_service", "HealthSnapshotService", "Financial Health", 11,
+    # 12 (2026-12-20): the Z's market cap is in the statements' currency.
+    ("app.services.health_snapshot_service", "HealthSnapshotService", "Financial Health", 12,
      {"_next_earnings": None}),
 ])
 def test_version_bump_rebuilds_old_rows_and_keeps_the_build_time(

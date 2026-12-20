@@ -18,7 +18,7 @@ import math
 import re
 import time
 from datetime import date, datetime, timezone, timedelta
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from app.services._stale_while_revalidate import (
     KIND_HOLDERS,
@@ -47,18 +47,23 @@ from app.services._insider_common import (
     VALUE_ESTIMATED,
     VALUE_UNPRICED,
     clean_role_title,
+    close_lookup,
     distinct_trades,
     insider_row_date,
+    insider_row_shares,
     insider_row_value,
-    insider_split_days,
+    insider_split_rows,
     insider_window_cutoff,
     is_equity_line,
     issuer_roster,
     needs_close,
-    normalize_insider_name,
+    _display_name,
     prepare_insider_rows,
     priced_close_lookup,
+    restated_share_count,
     share_class_multiple,
+    split_days_of,
+    split_lookup_needed,
 )
 from app.services._insider_holdings import insider_holdings_from_rows, roster_from_holdings
 from app.services.corporate_actions_service import (
@@ -420,7 +425,9 @@ _SUPABASE_CACHE_TTL_HOURS = 24
 #: 7 → (2026-11-05) an open-market row with no price takes the trade-date close (marked
 #:     `price_estimated` / `usd_estimated`), Class A and Class B share one unit on the chart,
 #:     the list and the roster, and a joint Form 4 line counts once.
-_HOLDERS_PAYLOAD_VERSION = 7
+#: 8 → (2026-12-20) the insider bars and the summary card count every trade in today's shares:
+#:     a v7 row added SNDK's 88K shares sold before its split to 31K sold after it.
+_HOLDERS_PAYLOAD_VERSION = 8
 _VERSION_KEY = "payload_version"
 
 #: Below this insider block, `institutions + insiders > 100` is physically impossible
@@ -1230,7 +1237,11 @@ class HoldersService:
             inst_unclassified = True
 
         # One lookup for the chart and the list, so they value a row with no price the same way.
-        close_on = await self._insider_close_on(ticker, insider_trading, daily_prices)
+        close_on, insider_splits = await self._insider_basis(
+            ticker, insider_trading, daily_prices)
+        if insider_splits is None:
+            # The bars may add two share counts: fit to serve, not to pin for 24 hours.
+            degraded.append("Insider share basis")
         recent = self._build_recent_activities(
             institutional_holders, insider_trading, insider_roster, current_price,
             inst_quarter_aggregate=inst_quarter_aggregate,
@@ -1247,11 +1258,13 @@ class HoldersService:
             unclassified_action=inst_unclassified,
             symbol=ticker,
             close_on=close_on,
+            insider_splits=insider_splits or (),
         )
 
         # Build live smart money data
         insider_sm = self._build_insider_smart_money(
             insider_trading, monthly_prices, daily_prices, symbol=ticker, close_on=close_on,
+            splits=insider_splits or (),
         )
         hedge_sm = await self._build_hedge_fund_smart_money(ticker, daily_prices)
         congress_sm = self._build_congress_smart_money(
@@ -1669,31 +1682,38 @@ class HoldersService:
             ))
         return result
 
-    async def _insider_close_on(
+    async def _insider_basis(
         self,
         ticker: str,
         trades: List[Dict[str, Any]],
         daily_prices: List[DailyPricePointSchema],
-    ) -> Optional[Callable[[str], Optional[float]]]:
-        """`close_on` for this build's rows with no price (`priced_close_lookup`), None when
-        no row needs one. The profile and split reads happen only for such a row, and a failed
-        read leaves it unvalued: never a close on the wrong share basis."""
-        if not needs_close(trades):
-            return None
+    ) -> Tuple[Optional[Callable[[str], Optional[float]]], Optional[List[Dict[str, Any]]]]:
+        """(`close_on` for a row with no price, the splits to restate the share counts for).
+
+        `close_on` is None when no row needs one (`priced_close_lookup`). The splits are [] when
+        there is nothing to restate and None when they were needed and could not be read. The
+        profile and split reads happen only for a ticker that needs them (`split_lookup_needed`),
+        and a failed read never values a row on the wrong share basis."""
+        pairs = [(dp.date, dp.price) for dp in daily_prices]
+        if not split_lookup_needed(trades, pairs, ticker):
+            return None, []
         try:
             profile = await self.fmp.get_company_profile(ticker)
         except Exception as e:  # noqa: BLE001 — degrades to unvalued rows, stated as unknown
             logger.warning(
                 "[holders-insider-close] %s: profile read failed, %s: %s — rows with no price "
-                "stay unvalued", ticker, type(e).__name__, e,
+                "stay unvalued and share counts stay as filed", ticker, type(e).__name__, e,
             )
-            return None
+            return None, None
         row = profile[0] if isinstance(profile, list) and profile else profile
-        is_adr = isinstance(row, dict) and row.get("isAdr") is True
-        split_days = await insider_split_days(corporate_actions_source(self), ticker)
-        return priced_close_lookup(
-            ((dp.date, dp.price) for dp in daily_prices), split_days, is_adr=is_adr,
-        )
+        if isinstance(row, dict) and row.get("isAdr") is True:
+            # An ADS split says nothing about the ordinary shares a Form 4 counts.
+            return None, []
+        splits = await insider_split_rows(corporate_actions_source(self), ticker, trades, pairs)
+        close_on = None
+        if needs_close(trades):
+            close_on = priced_close_lookup(pairs, None if splits is None else split_days_of(splits))
+        return close_on, splits
 
     def _build_top_insiders(
         self,
@@ -1734,7 +1754,7 @@ class HoldersService:
                 # Venturo"); `normalize_insider_name` is not idempotent on it ("M. Venturo
                 # Brian"), so only a raw FMP name ("VENTURO BRIAN M") is normalised.
                 "name": (display.strip() if isinstance(display, str) and display.strip()
-                         else normalize_insider_name(r.get("owner"))),
+                         else _display_name(r.get("owner"))),
                 # `.get(k, default)` does NOT fall back on a present-but-null
                 # value, and TopInsiderSchema.title is a required str.
                 "title": clean_role_title(r.get("title") or r.get("typeOfOwner")),
@@ -1796,6 +1816,7 @@ class HoldersService:
         symbol: str = "",
         unclassified_action: bool = False,
         close_on: Optional[Callable[[str], Optional[float]]] = None,
+        insider_splits: Sequence[Dict[str, Any]] = (),
     ) -> RecentActivitiesSchema:
         # Build institutional activities (all, before truncation)
         all_inst_activities = self._build_institutional_activities(
@@ -1825,7 +1846,9 @@ class HoldersService:
         # month and could disagree with the chart at the boundary).
         insider_cutoff = insider_window_cutoff()
         acts_in_window = [a for a in all_insider_acts if a.date >= insider_cutoff]
-        insider_summary = self._build_insider_activity_summary(acts_in_window)
+        insider_summary = self._build_insider_activity_summary(
+            acts_in_window, splits=insider_splits, daily_prices=daily_prices,
+        )
 
         # Build congress activities — return all for frontend.
         # Congress summary keeps the calendar-month window (unchanged).
@@ -2149,7 +2172,7 @@ class HoldersService:
         for r in roster:
             if not (r.get("owner") or "").strip():
                 continue
-            name = normalize_insider_name(r.get("owner"))
+            name = _display_name(r.get("owner"))
             title = r.get("title") or r.get("typeOfOwner") or "Officer"
             title_map[name.lower()] = title
 
@@ -2166,7 +2189,9 @@ class HoldersService:
             # (b) the summary's distinct-name buyer/seller counts don't
             # double-count one insider reported under two shapes; (c) a numeric
             # reportingCik fallback can't crash `.lower()` (str-coerce first).
-            reporting_name = normalize_insider_name(
+            # An entity filer (LLC, fund, trust) is not a "LAST FIRST" person: reordering it
+            # printed "Financial Llc Magnetar" (CRWV, 2026-12-20).
+            reporting_name = _display_name(
                 tx.get("reportingName") or str(tx.get("reportingCik") or "")
             )
             tx_type_raw = tx.get("transactionType", "")
@@ -2247,9 +2272,25 @@ class HoldersService:
         return result
 
     def _build_insider_activity_summary(
-        self, activities: List[InsiderActivitySchema]
+        self,
+        activities: List[InsiderActivitySchema],
+        splits: Sequence[Dict[str, Any]] = (),
+        daily_prices: Optional[List[DailyPricePointSchema]] = None,
     ) -> InsiderActivitySummarySchema:
-        """Aggregate insider activities into a summary."""
+        """Aggregate insider activities into a summary.
+
+        The list keeps each trade as filed (its count x its price is the trade); the totals are
+        in today's shares, like the bars (`insider_row_shares`)."""
+        closes = close_lookup((dp.date, dp.price) for dp in daily_prices or []) if splits else None
+
+        def _shares(act: InsiderActivitySchema) -> float:
+            count = abs(act.change_in_millions)
+            if closes is None:
+                return count
+            return restated_share_count(
+                count, act.date, splits, price=act.price_at_transaction, close=closes(act.date),
+            )
+
         informative_buys = 0.0
         informative_sells = 0.0
         buyer_names = set()
@@ -2257,10 +2298,10 @@ class HoldersService:
 
         for act in activities:
             if act.transaction_type == "Informative Buy":
-                informative_buys += abs(act.change_in_millions)
+                informative_buys += _shares(act)
                 buyer_names.add(act.name)
             elif act.transaction_type == "Informative Sell":
-                informative_sells += abs(act.change_in_millions)
+                informative_sells += _shares(act)
                 seller_names.add(act.name)
 
         return InsiderActivitySummarySchema(
@@ -2591,6 +2632,7 @@ class HoldersService:
         daily_prices: Optional[List[DailyPricePointSchema]] = None,
         symbol: str = "",
         close_on: Optional[Callable[[str], Optional[float]]] = None,
+        splits: Sequence[Dict[str, Any]] = (),
     ) -> SmartMoneyDataSchema:
         """Build insider smart money from individual trade data.
 
@@ -2608,6 +2650,10 @@ class HoldersService:
             m: {"buy": 0.0, "sell": 0.0} for m in month_keys
         }
 
+        # Split-adjusted closes: they tell a count filed before a split from one already restated.
+        split_closes = (
+            close_lookup((dp.date, dp.price) for dp in daily_prices or []) if splits else None
+        )
         informative_count = 0
         skipped_count = 0
         # Dollar totals for the VERDICT (see the note at the accumulation below).
@@ -2653,15 +2699,13 @@ class HoldersService:
 
             # Insider flow is denominated in SHARES (millions of shares), like
             # the hedge-fund chart. Form 4 reports the exact share count
-            # (`securitiesTransacted`); shares are comparable over time and
-            # need no price. (Price is still used below for the price line.)
-            shares = abs(_safe_float(tx, "securitiesTransacted", 0.0))
-            if shares <= 0:
+            # (`securitiesTransacted`) as it stood that day, so it is added up in today's
+            # shares and in the priced class (21 Berkshire Class A shares are 31,500 Class B).
+            shares_millions = insider_row_shares(
+                tx, symbol=symbol, splits=splits, close_on=split_closes,
+            ) / 1_000_000
+            if shares_millions <= 0:
                 continue
-            # In the priced class: 21 Berkshire Class A shares are 31,500 Class B.
-            shares_millions = (
-                shares * share_class_multiple(symbol, tx.get("securityName")) / 1_000_000
-            )
 
             # DOLLAR value of the same trade, accumulated in parallel. The BARS stay
             # share-denominated (Form 4 reports exact shares, and a row whose price is

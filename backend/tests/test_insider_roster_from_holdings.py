@@ -342,8 +342,8 @@ async def test_holdings_unavailable_gives_an_empty_sheet_never_the_raw_roster():
     assert resp.shareholder_breakdown.top_10_owners.insiders == []
 
 
-def test_the_payload_version_is_7():
-    assert hs._HOLDERS_PAYLOAD_VERSION == 7
+def test_the_payload_version_is_8():
+    assert hs._HOLDERS_PAYLOAD_VERSION == 8
 
 
 # ── source guards: neither builder reads the raw roster for holdings ──────────────────

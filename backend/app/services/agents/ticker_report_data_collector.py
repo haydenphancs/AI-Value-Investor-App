@@ -56,7 +56,9 @@ from app.services.sector_benchmark_lookup import (
     fs_industry_only,
     lookup_failed,
 )
-from app.utils.margins import revenue_backed_margin
+from app.utils.macro_threat import MACRO_UNAVAILABLE_PREFIX
+from app.utils.margins import revenue_backed_margin, suspect_newest_gross_margin_date
+from app.utils.market_cap_currency import currencies_differ, statement_currency_market_cap
 from app.utils.period_labels import annual_benchmark_key, calendar_quarter_key
 from app.services.financials_metric_gate import (
     CURRENT_RATIO,
@@ -100,7 +102,7 @@ from app.services.price_volatility import (  # noqa: E402  (import-after-import 
     max_session_move,
 )
 from pathlib import Path
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from app.config import settings
 from app.integrations.fmp import FMPClient, get_fmp_client
@@ -129,23 +131,29 @@ from app.services._insider_common import (
     VALUE_UNPRICED,
     classify_insider_transaction,
     clean_role_title,
+    close_lookup,
     distinct_trades,
     ensure_insider_label,
     insider_row_date,
+    insider_row_shares,
     insider_row_value,
     insider_split_days,
+    insider_split_rows,
     insider_window_cutoff,
     is_ceo_role,
     is_equity_line,
     is_informative,
     needs_close,
+    _display_name,
     normalize_insider_name,
     prepare_insider_rows,
     priced_close_lookup,
     share_class_multiple,
+    _NOT_SITTING_RE,
     _normalize_cik,
 )
 from app.services.corporate_actions_service import corporate_actions_source
+from app.services.short_interest_basis import restate_short_interest_for_splits
 from app.services._insider_holdings import (
     insider_holdings_from_rows,
     roster_from_holdings,
@@ -279,6 +287,40 @@ _MACRO_HISTORY_DAYS: int = 400
 _MACRO_SNAPSHOT_TTL_SECONDS: int = 3600  # 1h — fresh enough for a backdrop
 _macro_snapshot_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
 _macro_snapshot_inflight: Dict[str, Any] = {}
+# A snapshot that lost a series to an outage is kept only this long (FRED's own failure
+# window, `fred._FAILURE_TTL_SECONDS`): one FRED blip used to leave every report without
+# oil, the dollar and the yield move for a full hour (2026-12-20).
+_MACRO_PARTIAL_TTL_SECONDS: int = 120
+
+
+class _MacroRows(list):
+    """Macro rows that remember which series a TRANSIENT failure dropped. A plain list to
+    every reader; () = nothing lost that the next read would bring back."""
+
+    transient_missing: Tuple[str, ...] = ()
+
+
+# Recorded on `out.degraded_sections` when a macro series was lost to an outage.
+_MACRO_PARTIAL_DEGRADED = "macro:partial"
+
+
+def _note_partial_macro(out: Any, ticker: str) -> None:
+    """Keep a report (and its collection) built during a macro outage out of every shared
+    cache; it is still delivered (2026-12-20). An unconfigured FRED key, a refused series or
+    a vendor gap repeats on every rebuild, so none of them counts."""
+    lost = sorted({
+        str(key)
+        for rows in (getattr(out, "fred_indicators", None), getattr(out, "macro_indicators", None))
+        for key in getattr(rows, "transient_missing", ()) or ()
+    })
+    if not lost:
+        return
+    logger.warning(
+        "[report-degraded-section] %s: the macro backdrop is missing %s after a transient "
+        "failure — used for this report, kept out of every shared cache",
+        ticker, ", ".join(lost),
+    )
+    out.degraded_sections.append(_MACRO_PARTIAL_DEGRADED)
 
 # SPY's dated daily closes, kept from the macro fetch (the realized-volatility row reads
 # the same series) so the price-action section can say how the S&P 500 moved over the
@@ -506,6 +548,10 @@ class CollectedTickerData:
     # Split dates over the insider window, read only when an open-market row has no price
     # (`needs_close`). None = the lookup failed, so no close may value such a row.
     insider_split_days: Optional[List[str]] = field(default_factory=list)
+    # The splits (date, numerator, denominator) that restate the Form 4 share COUNTS in
+    # today's shares, looked up only when a filed price sits far from its day's close. [] =
+    # nothing to restate, None = could not check: the counts stay as filed (2026-12-20).
+    insider_split_rows: Optional[List[Dict[str, Any]]] = field(default_factory=list)
     sector_aggregates: Optional[SectorAggregates] = None
     # Pre-computed sector-median HISTORY ({period_type: {sector_metric_name:
     # {period_label: value}}}) for the "*" card metrics, read from the
@@ -649,7 +695,10 @@ def _settle_pass1_result(out: Any, attr: str, result: Any, default: Any, ticker:
                 # caller follows.
                 out.degraded_sections.append(f"{attr}:{type(result).__name__}")
             return
-        if attr in _ANNUAL_STATEMENT_ATTRS and _is_transient_fetch_failure(result):
+        if (
+            attr in (_ANNUAL_STATEMENT_ATTRS | _SHARED_REPORT_INPUT_ATTRS)
+            and _is_transient_fetch_failure(result)
+        ):
             # The annual statements feed every deterministic moat pillar (and the growth /
             # health cards). Landed as [] with only a warning, a 429 burst sent all five
             # pillars to the AI tier and the collection was still shared-cached for every
@@ -658,12 +707,35 @@ def _settle_pass1_result(out: Any, attr: str, result: Any, default: Any, ticker:
             out.degraded_sections.append(f"{attr}:{type(result).__name__}")
         setattr(out, attr, default)
         return
+    if (
+        attr in (_ANNUAL_STATEMENT_ATTRS | _SHARED_REPORT_INPUT_ATTRS | {"key_metrics"})
+        and isinstance(result, list) and not all(isinstance(row, dict) for row in result)
+    ):
+        # One malformed row must cost that row, not the paid report: the readers below call
+        # `.get` on every element (2026-12-20).
+        rows = [row for row in result if isinstance(row, dict)]
+        logger.warning(
+            "Collector: %s for %s held %d malformed row(s) — dropped",
+            attr, ticker, len(result) - len(rows),
+        )
+        result = rows
     setattr(out, attr, result if result is not None else default)
 
 
 # The annual statements the moat scorer reads (`score_moat_dimensions`). A TRANSIENT failure
 # of one marks the collection degraded (`_settle_pass1_result`).
 _ANNUAL_STATEMENT_ATTRS = frozenset({"income", "balance", "ratios"})
+
+# The other raw fetches whose loss leaves a hole every later buyer would inherit (2026-12-20):
+# no price history (the previous session's price under a "live" label, an empty price card), no
+# estimates (an unmeasured forecast), no prior-year segments, no free cash flow, no quarterly
+# drill-down, a fiscal-year multiple where the current one belongs. Same rule: a TRANSIENT
+# failure only. `key_metrics`, `quote` and `news` stay out on purpose (a fallback or its own
+# marker covers them), so a minor hole never makes each opener pay for a new report.
+_SHARED_REPORT_INPUT_ATTRS = frozenset({
+    "historical", "estimates", "segments_raw", "cash_flow",
+    "income_q", "balance_q", "cash_flow_q", "ratios_q", "ratios_ttm",
+})
 
 
 def _is_transient_fetch_failure(exc: BaseException) -> bool:
@@ -686,10 +758,29 @@ def _is_transient_fetch_failure(exc: BaseException) -> bool:
 # chart's price line, and the congressional trades the Hidden Market Signals module copies
 # (a lost congress page truncates that set). A build degraded on one of them is used for
 # this delivery but keeps the collection and the report out of every shared cache.
-_HOLDERS_REPORT_CRITICAL = frozenset({
-    "Insider trading", "Issuer CIK", "Historical prices",
+_HOLDERS_CONGRESS_FEEDS = frozenset({
     "Senate latest", "House latest", "Senate disclosure", "House disclosure",
 })
+_HOLDERS_REPORT_CRITICAL = frozenset({
+    "Insider trading", "Issuer CIK", "Historical prices",
+}) | _HOLDERS_CONGRESS_FEEDS
+
+
+def _congress_feed_lost(out: Any) -> bool:
+    """True when the congressional feed could not be (fully) read for this report
+    (2026-12-20): no holders answer at all — which includes a refused symbol, a case
+    `_settle_holders_result` deliberately leaves off `degraded_sections` — or a Senate /
+    House source among the recorded holders reasons ("holders_response:Senate latest+…").
+    Zero trades then means "unknown", never "no congressional trades"."""
+    if getattr(out, "holders_response", None) is None:
+        return True
+    for entry in getattr(out, "degraded_sections", None) or []:
+        section, _, reasons = str(entry).partition(":")
+        if section == "holders_response" and _HOLDERS_CONGRESS_FEEDS.intersection(
+            reasons.split("+")
+        ):
+            return True
+    return False
 
 
 def _settle_insider_rows(out: Any, result: Any, ticker: str) -> None:
@@ -1571,6 +1662,41 @@ def _screen_eps_digit_glitches(out: Any) -> None:
         )
 
 
+# The split lookups cost two price-history calls and run only for a ticker that may have split.
+# Bounded so a hanging one costs a figure, not the report.
+_SPLIT_LOOKUP_TIMEOUT_SECONDS: float = 20.0
+
+
+def _dict_rows(rows: Any) -> List[Dict[str, Any]]:
+    """The dict rows of an FMP list answer; [] for anything else."""
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, (list, tuple)) else []
+
+
+def _latest_equity(out: Any) -> Optional[float]:
+    """`totalStockholdersEquity` on the newest balance sheet held: quarterly (what the
+    Profitability card reads), else annual. None when neither states it."""
+    for rows in (getattr(out, "balance_q", None), getattr(out, "balance", None)):
+        newest = max(_dict_rows(rows), key=lambda r: str(r.get("date") or ""), default=None)
+        equity = _finite_or_none((newest or {}).get("totalStockholdersEquity"))
+        if equity is not None:
+            return equity
+    return None
+
+
+def _interest_coverage_reading(value: Any, income_row: Any) -> Optional[float]:
+    """A coverage ratio that is a reading, else None (2026-12-20). FMP answers exactly 0 for a
+    period with no interest expense, or one it has not filled in yet, which drew the safest case
+    as "0.0x". A 0 beside a real interest expense and every negative value are kept — the Health
+    card's rule (`health_check_service`)."""
+    coverage = _num_or_none(value)
+    if coverage == 0:
+        expense = _num_or_none(income_row.get("interestExpense")) \
+            if isinstance(income_row, dict) else None
+        if not expense:
+            return None
+    return coverage
+
+
 class TickerReportDataCollector:
     """Fetches and shapes every non-AI field of TickerReportResponse."""
 
@@ -1617,6 +1743,10 @@ class TickerReportDataCollector:
         """The actual persona-NEUTRAL collection — FMP fan-out + deterministic
         assembly. Built under a canonical default persona; collect() applies the
         real requesting persona afterward. This is what get_or_collect caches."""
+        # Taken BEFORE the first fetch: the close this report is built on can be no newer than
+        # this instant. The caches judge freshness by it, so a run that crosses 18:00 ET is not
+        # kept as the NEXT session's report (2026-12-20).
+        collected_at = datetime.now(timezone.utc)
         out = CollectedTickerData(ticker=ticker, persona_key="warren_buffett")
         # The provenance stamp every cached-collection / cross-user report reader requires
         # (see the field). Set here and ONLY here: this is the one producer of a collection
@@ -1635,6 +1765,8 @@ class TickerReportDataCollector:
         # section assembly is CPU work besides. `out` is not published to anyone until
         # this coroutine returns, so no other task can see it mid-build.
         await asyncio.to_thread(self._build_sections, out)
+        # After `_build_sections`, which assigns `out.meta` afresh.
+        out.meta["collected_at"] = collected_at.isoformat()
         # No grounded web research here any more: the price-move catalyst and the
         # geopolitical overlay used Google Search grounding, retired 2026-10-02 for its
         # terms (test_no_google_search_grounding.py). The FMP catalyst already in
@@ -1786,7 +1918,7 @@ class TickerReportDataCollector:
             # the window helper pick "current = first FY with date >= today".
             ("estimates", self.fmp.get_analyst_estimates(ticker, "annual", 10), []),
             ("historical", self.fmp.get_historical_prices(ticker, from_date=hist_from), {}),
-            ("news", self.fmp.get_stock_news(ticker, 20), []),
+            ("news", self.fmp.get_stock_news(ticker, _NEWS_FEED_LIMIT), []),
             # FAIL-CLOSED window fetch (typed raise / FMPPartialPageException), landed by
             # `_settle_insider_rows`: an outage is "unavailable", never "Buys 0".
             (
@@ -1924,6 +2056,7 @@ class TickerReportDataCollector:
 
         for (attr, _coro, default), result in zip(tasks, results):
             _settle_pass1_result(out, attr, result, default, ticker)
+        _note_partial_macro(out, ticker)
 
         out.earnings_rows = _clean_earnings_rows(getattr(out, "earnings_rows", None), ticker)
         out.earnings_dates = sorted(
@@ -1956,16 +2089,23 @@ class TickerReportDataCollector:
             MACRO_SERIES,
             FREDSeriesSnapshot,
             get_fred_client,
+            read_failed_transiently,
         )
 
         client = get_fred_client()
         if not client.is_configured:
             return []
+        lost: List[str] = []
 
         async def _one(series_id: str) -> Optional[FREDSeriesSnapshot]:
             try:
-                return await client.get_snapshot(series_id)
+                snap = await client.get_snapshot(series_id)
+                if snap is None and read_failed_transiently(series_id):
+                    lost.append(series_id)
+                return snap
             except Exception as e:
+                if _is_transient_fetch_failure(e):
+                    lost.append(series_id)
                 logger.warning(
                     f"FRED snapshot failed for {series_id}: "
                     f"{type(e).__name__}: {e}"
@@ -1975,7 +2115,8 @@ class TickerReportDataCollector:
         snaps = await asyncio.gather(
             *[_one(sid) for sid in MACRO_SERIES.keys()]
         )
-        out: List[Dict[str, Any]] = []
+        out = _MacroRows()
+        out.transient_missing = tuple(sorted(lost))
         for snap in snaps:
             if snap is None:
                 continue
@@ -2015,8 +2156,13 @@ class TickerReportDataCollector:
             # threw the finished result away even though every joiner had already been
             # served it — and the next caller re-ran the whole FMP fan-out.
             snapshot = await self._fetch_macro_indicators_uncached()
-            # Cache-write only on success; never cache an exception.
-            _macro_snapshot_cache[key] = (time.time(), snapshot)
+            # Cache-write only on success; never cache an exception. A snapshot short of a
+            # series an outage dropped is back-dated, so it expires after
+            # `_MACRO_PARTIAL_TTL_SECONDS` instead of an hour.
+            stamped = time.time()
+            if getattr(snapshot, "transient_missing", ()):
+                stamped -= _MACRO_SNAPSHOT_TTL_SECONDS - _MACRO_PARTIAL_TTL_SECONDS
+            _macro_snapshot_cache[key] = (stamped, snapshot)
             return snapshot
 
         task = asyncio.ensure_future(_run())
@@ -2056,6 +2202,22 @@ class TickerReportDataCollector:
         today = datetime.now(timezone.utc).date()
         start = (today - timedelta(days=_MACRO_HISTORY_DAYS)).isoformat()
         end = today.isoformat()
+        lost: List[str] = []
+
+        def _note_if_transient(spec: "_MacroSpec", exc: Optional[BaseException] = None) -> None:
+            """Record a dropped series the next read may bring back. FMP has GLD and SPY on
+            every trading day, so an empty or short 200 from it is a hiccup; a FRED series is
+            one only when its own read just failed (an unconfigured key never is)."""
+            if exc is not None:
+                transient = _is_transient_fetch_failure(exc)
+            elif spec.source == "fred":
+                from app.integrations.fred import read_failed_transiently
+
+                transient = read_failed_transiently(spec.ref)
+            else:
+                transient = True
+            if transient:
+                lost.append(spec.key)
 
         async def _series(spec: "_MacroSpec") -> List[Tuple[Any, float]]:
             if spec.source == "fred":
@@ -2081,6 +2243,7 @@ class TickerReportDataCollector:
                         "the factor it feeds will be omitted",
                         spec.key, spec.source, spec.ref,
                     )
+                    _note_if_transient(spec)
                     return None
 
                 if spec.source == "realized_vol":
@@ -2091,6 +2254,7 @@ class TickerReportDataCollector:
                             "macro series %s: not enough history for realized "
                             "volatility (%d closes)", spec.key, len(closes),
                         )
+                        _note_if_transient(spec)
                         return None
                     # The trend arm compares today's vol with a month ago's, computed
                     # the same way — NOT the price change of SPY, which is a different
@@ -2124,10 +2288,12 @@ class TickerReportDataCollector:
                     "macro indicator fetch failed for %s (%s:%s): %s: %s",
                     spec.key, spec.source, spec.ref, type(e).__name__, e,
                 )
+                _note_if_transient(spec, e)
                 return None
 
         results = await asyncio.gather(*[_one(spec) for spec in _MACRO_SERIES])
-        rows = [r for r in results if r is not None]
+        rows = _MacroRows(r for r in results if r is not None)
+        rows.transient_missing = tuple(sorted(lost))
         if not rows:
             logger.error(
                 "macro indicator tier produced NOTHING for any of %s — every "
@@ -2185,8 +2351,10 @@ class TickerReportDataCollector:
             p.upper(): i + 1 for i, p in enumerate(peers) if p
         }
 
+        # The batch call answers with the survivors and names what it lost in `peer_failures`.
+        peer_failures: List[BaseException] = []
         peer_profiles_task = (
-            self.fmp.get_company_profiles_batch(peers)
+            self._fetch_peer_profiles(peers, peer_failures)
             if peers else asyncio.sleep(0, result=[])
         )
         peer_ratios_task = (
@@ -2198,10 +2366,13 @@ class TickerReportDataCollector:
         # as the Profitability card. One call, only when there are peers to score (with none,
         # ROE and ROA keep the annual figure) — and NEVER by adding the focal to `peers`,
         # which would shift `n_total_peers` (the directness denominator) and fetch a profile
-        # the scorer then drops.
+        # the scorer then drops. Also for a filer whose statements are in another currency than
+        # its price: this row holds the only market cap in the statements' currency (2026-12-20).
         focal_km_ttm_task = (
             self.fmp.get_key_metrics_ttm(ticker)
-            if peers else asyncio.sleep(0, result=None)
+            if peers or currencies_differ(
+                profile_data, [*_dict_rows(out.balance)[:1], *_dict_rows(out.cash_flow)[:1]],
+            ) else asyncio.sleep(0, result=None)
         )
         # `_build_sections` values an open-market Form 4 row with no price at its close, which
         # is on the wrong share basis before a split. Read only for such a row.
@@ -2209,6 +2380,8 @@ class TickerReportDataCollector:
             insider_split_days(corporate_actions_source(self), ticker)
             if needs_close(out.insider_trades) else asyncio.sleep(0, result=[])
         )
+        # The same window as the lookup above, so when both run they share one derivation.
+        insider_split_rows_task = self._fetch_insider_split_rows(out)
         sector_agg_task = (
             get_sector_aggregates(sector)
             if sector else asyncio.sleep(0, result=None)
@@ -2268,7 +2441,7 @@ class TickerReportDataCollector:
 
         (
             peer_profiles, peer_ratios, sector_agg, industry_tam, sector_bench,
-            focal_km_ttm, insider_splits,
+            focal_km_ttm, insider_splits, split_rows,
         ) = await asyncio.gather(
             peer_profiles_task,
             peer_ratios_task,
@@ -2277,6 +2450,7 @@ class TickerReportDataCollector:
             sector_bench_task,
             focal_km_ttm_task,
             insider_splits_task,
+            insider_split_rows_task,
             return_exceptions=True,
         )
 
@@ -2302,9 +2476,23 @@ class TickerReportDataCollector:
                 f"Collector pass 2: peer_profiles failed for {ticker}: "
                 f"{type(peer_profiles).__name__}: {peer_profiles}"
             )
+            peer_failures.append(peer_profiles)
             out.peer_profiles = []
         else:
             out.peer_profiles = peer_profiles or []
+        if len(out.peer_profiles) < _COMPETITOR_MAX_N and any(
+            _is_transient_fetch_failure(e) for e in peer_failures
+        ):
+            # Too few left to fill the competitor table, because of an outage: shared, every
+            # buyer until the close would read "No competitor data available". A delisted
+            # peer's 404 repeats on every rebuild and does not count.
+            logger.warning(
+                "[report-degraded-section] %s: %d of %d peer profiles failed (%s) and only %d "
+                "came back — used for this report, kept out of every shared cache",
+                ticker, len(peer_failures), len(peers), type(peer_failures[0]).__name__,
+                len(out.peer_profiles),
+            )
+            out.degraded_sections.append("peer_profiles:transient")
 
         if isinstance(peer_ratios, Exception):
             logger.warning(
@@ -2331,6 +2519,17 @@ class TickerReportDataCollector:
             )
             insider_splits = None
         out.insider_split_days = insider_splits
+        if isinstance(split_rows, BaseException):
+            logger.warning(
+                "Collector pass 2: insider split rows failed for %s: %s: %s — share counts stay "
+                "as filed", ticker, type(split_rows).__name__, split_rows,
+            )
+            split_rows = None
+        # None is not recorded on `degraded_sections`: it can be permanent (a share adjustment
+        # nobody can name), and then no report on the ticker would ever be shared. The dollars,
+        # the sentiment and the score do not use these counts.
+        out.insider_split_rows = split_rows
+        await self._restate_short_interest(out)
         if peers:
             out.focal_roic_ttm = _resolve_focal_roic_ttm(
                 focal_km_ttm, out.ratios_ttm,
@@ -2492,6 +2691,65 @@ class TickerReportDataCollector:
             return BenchmarkLookupFailed(history)
         return history
 
+    async def _fetch_peer_profiles(
+        self, peers: List[str], failures: List[BaseException],
+    ) -> List[Dict[str, Any]]:
+        """The peers' profiles; what could not be read is appended to ``failures``. A coroutine
+        so that anything it raises lands in the caller's gather, not in the collection."""
+        return await self.fmp.get_company_profiles_batch(peers, failed=failures)
+
+    async def _fetch_insider_split_rows(
+        self, out: CollectedTickerData,
+    ) -> Optional[List[Dict[str, Any]]]:
+        """`insider_split_rows` on the report's own rows and closes, within
+        `_SPLIT_LOOKUP_TIMEOUT_SECONDS`. No upstream call for an ordinary ticker.
+
+        On PREPARED rows: the raw feed holds the company's own filings at OTHER issuers, whose
+        prices would trip the gate."""
+        profile = out.profile or {}
+        rows = prepare_insider_rows(out.insider_trades, profile.get("cik"))[0]
+        closes = [
+            (r.get("date"), r.get("close")) for r in _hist_list(out.historical)
+            if isinstance(r, dict)
+        ]
+        return await asyncio.wait_for(
+            insider_split_rows(
+                corporate_actions_source(self), out.ticker, rows, closes,
+                is_adr=profile.get("isAdr") is True,
+            ),
+            timeout=_SPLIT_LOOKUP_TIMEOUT_SECONDS,
+        )
+
+    async def _restate_short_interest(self, out: CollectedTickerData) -> None:
+        """Short interest in today's shares (2026-12-20): SNDK's split read as "+869% vs 3mo" and
+        the paid insight called it a surge in bearish bets. Never raises; when the check runs out
+        of time the 3-month change and the series are withheld together, as the helper does when
+        it cannot check.
+
+        That hole is NOT recorded on `degraded_sections`, for the reason given where the insider
+        split rows are stored: "could not check" can be permanent (too few bars, a symbol with no
+        adjusted series), and then no report on a ticker whose short interest once jumped would
+        ever be shared. The percent of float and the days to cover are still shown."""
+        raw = out.short_interest
+        if not isinstance(raw, dict) or not raw:
+            return
+        try:
+            out.short_interest = await asyncio.wait_for(
+                restate_short_interest_for_splits(
+                    out.ticker, raw, owner=self,
+                    known_split=bool(out.insider_split_rows or out.insider_split_days),
+                ),
+                timeout=_SPLIT_LOOKUP_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:  # noqa: BLE001 — one signal, never the whole collection
+            logger.warning(
+                "Collector pass 2: short-interest restatement failed for %s: %s: %s — the "
+                "3-month change and the series are withheld",
+                out.ticker, type(exc).__name__, exc,
+            )
+            withheld = {k: v for k, v in raw.items() if k != "shares_short_prior_month"}
+            out.short_interest = {**withheld, "short_change_3m": None, "history": []}
+
     async def _fetch_peer_ratios(
         self, peers: List[str],
     ) -> Dict[str, Dict[str, Any]]:
@@ -2602,12 +2860,12 @@ class TickerReportDataCollector:
         # Last COMPLETED market close (EOD-only /historical, newest-first → first
         # valid bar). Stable for the whole trading day and identical for every
         # viewer that session; NOT the live intraday tick. Fallback chain:
-        # last close → previousClose → live price → 0.
+        # last close → previousClose (the live price once the session has settled) → 0.
         close_date, last_close = _latest_completed_close(out.historical)
         current_price = (
             last_close
             if last_close is not None
-            else (_num_or_none(quote.get("previousClose")) or _safe_float(quote, "price"))
+            else _price_without_a_settled_bar(quote)
         )
         c["current_price"] = current_price
         c["price_close_date"] = close_date.isoformat() if close_date else None
@@ -2620,7 +2878,10 @@ class TickerReportDataCollector:
         # the thesis and critical-factor syntheses may quote verbatim. The annual computation
         # stands in only when the card carries no Z (no snapshot, or the row was omitted).
         card_z = _card_altman_z(out.snap_health)
-        c["altman_z"] = card_z if card_z is not None else _altman_z(balance, income, profile)
+        c["altman_z"] = card_z if card_z is not None else _altman_z(
+            balance, income, profile,
+            key_metrics_ttm=getattr(out, "focal_km_ttm", None) or {},
+        )
 
         # ── Revenue growth YoY ────────────────────────────────────────
         if len(income) >= 2:
@@ -2701,6 +2962,17 @@ class TickerReportDataCollector:
                 )
 
             c["gross_margin"] = _pct_or_none(_cur_margin("grossProfitMargin"))
+            suspect_quarter = suspect_newest_gross_margin_date(getattr(out, "income_q", None))
+            if suspect_quarter is not None and c["gross_margin"] is not None:
+                # FMP's first version of a just-reported quarter can carry almost no cost of
+                # revenue (ORCL 99.2%), and the trailing figure holds it. Withheld here as on
+                # the card, or the model calls it pricing power (2026-12-20).
+                logger.warning(
+                    "[report-gross-margin-suspect] %s: the quarter ended %s has an implausible "
+                    "gross margin — the trailing gross margin %s is withheld",
+                    getattr(out, "ticker", "?"), suspect_quarter, c["gross_margin"],
+                )
+                c["gross_margin"] = None
             c["net_margin"] = _pct_or_none(_cur_margin("netProfitMargin"))
             c["operating_margin"] = _pct_or_none(_cur_margin("operatingProfitMargin"))
             # TTM first, the period the Profitability card scores. /ratios-ttm has no ROE
@@ -2733,9 +3005,18 @@ class TickerReportDataCollector:
                 _cur("debtToEquityRatio", "debtEquityRatio")
             )
             c["current_ratio"] = _num_or_none(_cur("currentRatio"))
-            c["interest_coverage"] = _num_or_none(
-                _cur("interestCoverageRatio", "interestCoverage")
+            c["interest_coverage"] = _interest_coverage_reading(
+                _cur("interestCoverageRatio", "interestCoverage"),
+                income[0] if income else None,
             )
+            # Net income over a NEGATIVE equity flips ROE's sign (a loss-maker reads +303%):
+            # the card prints "N/M", and neither the model nor the style score may read it.
+            from app.services.profitability_snapshot_service import _equity_state
+
+            equity_state = _equity_state(c["debt_equity"], _latest_equity(out))
+            if equity_state is not None:
+                c["roe"] = None
+                c["equity_negative"] = equity_state == "negative"
         else:
             for k in (
                 "gross_margin", "net_margin", "operating_margin", "roe", "roa",
@@ -2854,7 +3135,13 @@ class TickerReportDataCollector:
         # doesn't surface it for the focal company). Consumed only by
         # style_fit_adjustment via _scoring_inputs._style_signals.
         c["net_income"] = _num_or_none(income[0].get("netIncome")) if income else None
-        c["mkt_cap"] = _num_or_none(profile.get("mktCap") or profile.get("marketCap"))
+        # In the STATEMENTS' currency: it is only ever divided into the free cash flow above
+        # (TSM's TWD cash flow over a dollar cap scored a ~30x yield). None when the two differ
+        # and there is no safe rate: the yield then drops out of the style score (2026-12-20).
+        c["mkt_cap"] = statement_currency_market_cap(
+            profile, _dict_rows(cash_flow)[:1], getattr(out, "focal_km_ttm", None) or {},
+            ticker=getattr(out, "ticker", None),
+        )
         # A prior year with no revenue has no margin (FMP's 0, `revenue_backed_margin`):
         # against it a real margin read as a fabricated "expanding" trend.
         c["gross_margin_prev"] = (
@@ -3010,6 +3297,11 @@ class TickerReportDataCollector:
         insider_data, insider_vital_partial = _build_insider_sections(
             insider_rows, unavailable=bool(getattr(out, "insider_unavailable", False)),
             symbol=out.ticker, close_on=close_on,
+            splits=out.insider_split_rows or (),
+            # Every day's close, the ones before a split included (`insider_row_shares`).
+            split_close_on=close_lookup(
+                (row.get("date"), row.get("close")) for row in closes if isinstance(row, dict)
+            ),
         )
         out.insider_data_partial = insider_data
         out.insider_vital_partial = insider_vital_partial
@@ -3140,6 +3432,7 @@ class TickerReportDataCollector:
             peer_group_level=peer_group_level,
             non_lender_member=non_lender_member,
             listed_non_lender=listed_non_lender,
+            growth_at_a_loss=_growth_rows_at_a_loss(out),
             per_row_peers=fs_industry_only(
                 (out.profile or {}).get("industry") or "",
                 (out.profile or {}).get("sector") or "",
@@ -3592,8 +3885,9 @@ class TickerReportDataCollector:
         # with sector β sensitivity — never delegated to Gemini.
         ai_macro = ai.get("macro_data") or {}  # still used for headline + brief
         fred_factors = _build_macro_risk_factors_from_fred(out.fred_indicators)
+        macro_sector = (out.profile or {}).get("sector")
         fmp_factors = _build_macro_risk_factors_from_indicators(
-            out.macro_indicators
+            out.macro_indicators, macro_sector,
         )
         # The web-grounded geopolitical overlay (geopolitical_macro_service) was retired
         # 2026-10-02 with Google Search grounding; the two deterministic tiers are the
@@ -3618,7 +3912,6 @@ class TickerReportDataCollector:
         # neither may vouch for the other.
         macro_measured = bool(out.fred_indicators) and bool(out.macro_indicators)
 
-        macro_sector = (out.profile or {}).get("sector")
         threat_level, composite = _compute_macro_threat(
             full_factor_set, macro_sector,
         )
@@ -3644,6 +3937,10 @@ class TickerReportDataCollector:
                 )
             ),
             "last_updated": _macro_updated_label(),
+            # Internal, popped by `build_narrative_jobs`: nothing was read, so the brief
+            # above stays the code's own "unknown". The AI brief was told "low, no
+            # significant risks" and replaced it with an all-clear (2026-12-20).
+            "_unmeasured": not macro_measured and not risk_factors,
         }
         macro_vital = _derive_macro_vital(
             risk_factors, threat_level, composite, measured=macro_measured,
@@ -3678,7 +3975,8 @@ class TickerReportDataCollector:
         # change). compute_quality_score reads these via _scoring_inputs.
         # _style_signals, so the collector score and the research_service
         # re-score compute identically. Units: percentages as percent numbers,
-        # ratios as ratios, dollars for fcf/net_income/mkt_cap, moat 0-10.
+        # ratios as ratios, fcf/net_income/mkt_cap in the statements' currency
+        # (dollars for a US filer), moat 0-10.
         _c = out.computed or {}
         _moat_score_obj = (moat_vital or {}).get("score")
         scoring_inputs["_style_signals"] = {
@@ -3700,6 +3998,8 @@ class TickerReportDataCollector:
             ),
             "mos_pct": _c.get("upside_pct"),
         }
+        if _c.get("equity_negative") is True:
+            scoring_inputs["_style_signals"]["equity_negative"] = True
         excluded_rows = _score_excluded(out)
         if excluded_rows:
             # What the cards show as N/M does not steer the score through the style nudge.
@@ -3799,6 +4099,8 @@ class TickerReportDataCollector:
                 (out.shares_float or {}).get("floatShares")
                 or (out.shares_float or {}).get("outstandingShares")
                 or (out.quote or {}).get("sharesOutstanding"),
+                congress_unavailable=_congress_feed_lost(out),
+                ticker=out.ticker,
             ),
 
             # Hard cap at 5 ("never more than 5") — the Stage A prompt targets
@@ -3829,6 +4131,14 @@ class TickerReportDataCollector:
         # (research_reports.ticker_report_data and ticker_report_cache are written from
         # the raw dict, never a model_dump, which would drop a leading-underscore key).
         report[GROUNDING_FREE_KEY] = getattr(out, "grounding_free", False) is True
+
+        # When the collection STARTED (`_collect_fresh`). Internal: the shared report caches
+        # compare it with the close cycle. Absent on a collection stored before 2026-12-20,
+        # which every reader treats as "no check".
+        collected_at = (meta or {}).get("collected_at")
+        if isinstance(collected_at, str) and collected_at:
+            from app.services.ticker_report_cache import COLLECTED_AT_KEY
+            report[COLLECTED_AT_KEY] = collected_at
 
         return report
 
@@ -3996,11 +4306,13 @@ def _select_visible_forecast_window(
     date with the 5th-from-last as the anchor, which keeps the synthetic fixtures' lists
     producing the same count.
     """
+    # One malformed row must not cost the whole forecast.
+    estimates = [e for e in (estimates or []) if isinstance(e, dict)]
     if not estimates:
         return [], None
     today = today or datetime.now(timezone.utc).date()
     today_iso = today.isoformat()
-    sorted_all = sorted(estimates, key=lambda e: (e.get("date") or ""))
+    sorted_all = sorted(estimates, key=lambda e: str(e.get("date") or ""))
     first_future = next(
         (
             i for i, e in enumerate(sorted_all)
@@ -4071,6 +4383,8 @@ def _altman_z(
     income: List[Dict[str, Any]],
     profile: Dict[str, Any],
     mkt_cap_override: Optional[float] = None,
+    *,
+    key_metrics_ttm: Any = None,
 ) -> Optional[float]:
     """Altman Z (manufacturing). Returns None when inputs are unusable.
 
@@ -4081,7 +4395,10 @@ def _altman_z(
     ``mkt_cap_override`` lets the per-period HISTORY pass the contemporaneous
     market cap so an old year's market-value-of-equity term (0.6 * mktCap /
     totalLiab) reflects that period, not today. None → use the current profile
-    market cap (the snapshot / current-quarter call).
+    market cap (the snapshot / current-quarter call), in the currency of the balance sheet:
+    a foreign filer's dollar cap over its local-currency liabilities read as "Distress", so
+    ``key_metrics_ttm`` (the /key-metrics-ttm row) supplies the local cap, and without one
+    there is no Z (2026-12-20).
     """
     if not balance or not income:
         return None
@@ -4101,7 +4418,10 @@ def _altman_z(
 
     mkt_cap = (
         mkt_cap_override if mkt_cap_override is not None
-        else _num_or_none((profile or {}).get("mktCap"))
+        else statement_currency_market_cap(
+            profile or {}, _dict_rows([balance[0], income[0]]), key_metrics_ttm or {},
+            ticker=(profile or {}).get("symbol"),
+        )
     )
     # ndigits=2 keeps this caller's published precision — the report has always shown two.
     # sector= / industry= let the ONE implementation refuse a bank / insurer / REIT: the
@@ -4159,6 +4479,31 @@ def _latest_completed_close(
         except (TypeError, ValueError):
             continue
     return None, None
+
+
+def _price_without_a_settled_bar(
+    quote: Any, now: Optional[datetime] = None,
+) -> float:
+    """The last settled price when the daily history could not be read (2026-12-20).
+
+    The quote's ``previousClose`` is the close BEFORE its last session, which is right while
+    that session runs and one session old once it has settled: from 18:00 ET on a trading day
+    and over a weekend the quote's ``price`` is the settled close. Every other hour, a weekday
+    holiday included, keeps ``previousClose``."""
+    from app.services.ticker_report_cache import current_close_cycle_start
+    from app.utils.market_hours import ET
+
+    row = quote if isinstance(quote, dict) else {}
+    live = _safe_float(row, "price")
+    now = now or datetime.now(timezone.utc)
+    local = now.astimezone(ET)
+    settled = (
+        local.weekday() >= 5
+        or local.date() == current_close_cycle_start(now).astimezone(ET).date()
+    )
+    if settled and live > 0:
+        return live
+    return _num_or_none(row.get("previousClose")) or live
 
 
 def _monthly_closes(
@@ -4238,11 +4583,12 @@ def _format_revenue(rev: Optional[float], currency: Any = None) -> str:
     non-USD code replaces the "$" ("CNY 1.0T" — BABA's yuan read as dollars beside a USD
     price line, 2026-11-14); USD, None or garbage keep "$" (`money_prefix`)."""
     prefix = money_prefix(currency)
-    if not rev or rev <= 0:
+    if not rev or rev <= 0 or not math.isfinite(rev):
         return f"{prefix}0"
-    if rev >= 1e12:
+    # The tier is chosen on the ROUNDED figure: 999.97B printed "$1000.0B".
+    if rev >= 1e12 or round(rev / 1e9, 1) >= 1000:
         return f"{prefix}{rev / 1e12:.1f}T"
-    if rev >= 1e9:
+    if rev >= 1e9 or round(rev / 1e6) >= 1000:
         return f"{prefix}{rev / 1e9:.1f}B"
     if rev >= 1e6:
         return f"{prefix}{rev / 1e6:.0f}M"
@@ -4288,9 +4634,9 @@ def _format_money_compact(value: Optional[float], currency: Any = None, *,
         s = f"{x:.1f}"
         return s[:-2] if s.endswith(".0") else s  # 394.0 → "394", 1.2 → "1.2"
 
-    if a >= 1e12:
+    if a >= 1e12 or round(a / 1e9, 1) >= 1000:   # the tier of the ROUNDED figure
         return f"{sign}{prefix}{_abbr(a / 1e12)}T"
-    if a >= 1e9:
+    if a >= 1e9 or round(a / 1e6, 1) >= 1000:
         return f"{sign}{prefix}{_abbr(a / 1e9)}B"
     if a >= 1e6:
         return f"{sign}{prefix}{_abbr(a / 1e6)}M"
@@ -4545,6 +4891,19 @@ def _build_health_vital(
             "fcf_note": "FCF not comparable for this industry",
         }
 
+    if altman_z is None and card10 is None and debt_equity is None:
+        # No card, no Z and no leverage: nothing about solvency was measured, so the dimension
+        # drops out instead of voting a neutral 5 (2026-12-20).
+        return {
+            "score": {"value": None, "status": "unmeasured"},
+            "level": "moderate",
+            "altman_z_score": 0.0,
+            "altman_z_label": "Data unavailable",
+            "additional_metric": "Leverage data unavailable",
+            "additional_metric_status": "neutral",
+            "fcf_note": "FCF data unavailable",
+        }
+
     if altman_z is None:
         # No solvency core — card score when present, else neutral base docked
         # for leverage/FCF.
@@ -4631,7 +4990,13 @@ def _build_revenue_vital(
     # The growth FACTOR score now comes from the Growth card's industry-relative
     # composite when present; the absolute `5 + growth/5` is the fallback.
     card10 = _card_weighted_to_score10(card_weighted)
-    score = card10 if card10 is not None else max(1.0, min(10.0, 5.0 + growth / 5.0))
+    score: Optional[float] = (
+        card10 if card10 is not None else max(1.0, min(10.0, 5.0 + growth / 5.0))
+    )
+    if card10 is None and yoy_growth is None:
+        # A company with one annual report has no growth to judge: UNMEASURED, like every
+        # other dimension, not a neutral 5 that hides the low-coverage note (2026-12-20).
+        score, status = None, "unmeasured"
     return {
         "score": {"value": score, "status": status},
         "total_revenue": _format_revenue(total_revenue),
@@ -4734,9 +5099,14 @@ def _build_capital_allocation_block(
         share_change, share_known = _share_count_change_over(points)
         from app.services.signal_of_confidence_service import SignalOfConfidenceService
 
-        buyback_status = SignalOfConfidenceService._classify_buyback(
-            s.buyback_yield, share_change,
-        )
+        if getattr(s, "yields_known", None) is False:
+            buyback_status = SignalOfConfidenceService._buyback_verdict_without_yield(
+                share_change if share_known else 0.0
+            )
+        else:
+            buyback_status = SignalOfConfidenceService._classify_buyback(
+                s.buyback_yield, share_change,
+            )
         logger.warning(
             "[report-soc-cash-unmeasured] %s: newest quarter(s) %s have no cash-flow row "
             "yet — trimmed from the report's capital allocation (shown as unknown, not "
@@ -4773,6 +5143,9 @@ def _build_capital_allocation_block(
         # prompts, the PDF and iOS (which derives the same rule from data_points until
         # the response schema declares this key) render it as "not reported".
         "share_count_change_known": share_known,
+        # False → the three yields are 0.0 placeholders: the amounts and the market cap could
+        # not be put in one currency (2026-12-20). Readers print a dash.
+        "yields_known": getattr(s, "yields_known", None),
         # Forward the per-quarter series (already computed — no extra fetch) so
         # iOS can draw the compact dilution mini-chart and derive the share-count
         # window label. share_count_change is measured oldest→newest across these
@@ -4791,6 +5164,8 @@ def _build_capital_allocation_vital(
     if soc is None:
         return None
     s = soc.summary
+    if getattr(s, "yields_known", None) is False:
+        return None   # 0.0 placeholders, not "returns nothing" (2026-12-20)
     total_yield = (s.dividend_yield or 0.0) + (s.buyback_yield or 0.0)
     scc = s.share_count_change or 0.0  # negative = shrinking (good)
     scc_term = max(-3.0, min(3.0, scc * 0.3))
@@ -4910,12 +5285,21 @@ def _build_hidden_market_signals(
     holders: Optional[HoldersResponse],
     short_interest: Optional[Dict[str, Any]],
     float_shares: Optional[float],
+    *,
+    congress_unavailable: bool = False,
+    ticker: str = "",
 ) -> Optional[Dict[str, Any]]:
     """New "Hidden Market Signals" module: congressional trades (REUSED from
     `holders_response`, so the numbers match the Holders tab exactly) + short
     interest. `insight` is filled by the Stage-B narrative pass. Returns None
-    when BOTH sub-signals are absent → iOS hides the whole module."""
+    when BOTH sub-signals are absent → iOS hides the whole module.
+
+    `congress_unavailable` (the caller's `_congress_feed_lost`) travels on the wire as
+    True when the feed could not be read, so an outage is never shown as "No congressional
+    trades in the last 12 months" (2026-12-20). With trades present it means the list may
+    be incomplete (one chamber failed). None = read fine."""
     congress: Optional[Dict[str, Any]] = None
+    congress_lost = bool(congress_unavailable) or holders is None
     try:
         summ = (
             holders.recent_activities.congress_activities.summary
@@ -4954,28 +5338,44 @@ def _build_hidden_market_signals(
                 "num_sellers": summ.num_sellers,
                 "total_buys_in_millions": round(summ.total_buys_in_millions or 0.0, 2),
                 "total_sells_in_millions": round(summ.total_sells_in_millions or 0.0, 2),
-                # Dollars, but never against the pills above it: at 7 buyers and 7 sellers one
-                # $10M-$25M disclosure band read "Net Buy" over text saying balanced.
+                # A direction only when the members and the dollars agree (2026-12-20):
+                # 4 buyers / 6 sellers with $4.2M bought against $0.1M sold read "Net Buy"
+                # over more sellers than buyers, on the strength of one disclosure band.
                 "net_direction": (
-                    "balanced" if summ.num_buyers == summ.num_sellers
-                    else "buy" if net > 0 else "sell" if net < 0 else "balanced"
+                    "buy" if net > 0 and summ.num_buyers > summ.num_sellers
+                    else "sell" if net < 0 and summ.num_sellers > summ.num_buyers
+                    else "balanced"
                 ),
                 "period": summ.period_description or "Last 12 Months",
                 "trades": [a.model_dump() for a in recent],
             }
-    except Exception:
+    except Exception as e:
+        logger.warning(
+            "[report-hidden-signals] ticker=%s step=congress failed: %s: %s — shown as "
+            "unavailable, not as no trades", ticker, type(e).__name__, e, exc_info=True,
+        )
         congress = None
+        congress_lost = True
 
     short: Optional[Dict[str, Any]] = None
     if short_interest:
         try:
             short = _build_short_interest_signal(short_interest, float_shares)
-        except Exception:
+        except Exception as e:
+            logger.warning(
+                "[report-hidden-signals] ticker=%s step=short_interest failed: %s: %s",
+                ticker, type(e).__name__, e, exc_info=True,
+            )
             short = None
 
     if congress is None and short is None:
         return None
-    return {"congress": congress, "short_interest": short, "insight": ""}
+    return {
+        "congress": congress,
+        "short_interest": short,
+        "insight": "",
+        "congress_unavailable": True if congress_lost else None,
+    }
 
 
 def _build_wall_street_sections(
@@ -5613,6 +6013,12 @@ _QUARTERLY_ANNUALIZATION: Dict[str, float] = {
     "ev_ebitda": 1.0 / _QUARTERS_PER_YEAR,
 }
 
+# The same table for a row that covers SIX months (`_half_year_rows`): two periods a year.
+_HALF_YEAR_ANNUALIZATION: Dict[str, float] = {
+    key: factor / 2.0 if factor > 1.0 else factor * 2.0
+    for key, factor in _QUARTERLY_ANNUALIZATION.items()
+}
+
 
 def _scaled(v: Optional[float], factor: Optional[float]) -> Optional[float]:
     """``v * factor`` when both are present; ``v`` unchanged when no factor applies."""
@@ -5698,6 +6104,54 @@ def _ttm_income_at(
     return _sum_ttm_income(rows) or None
 
 
+# Days between two period ends of a half-year filer (`stock_overview_service`'s bounds), and the
+# longest gap that is still a quarter.
+_HALF_YEAR_ROW_GAP_DAYS = (150, 215)
+_QUARTER_ROW_GAP_MAX_DAYS = 135
+
+
+def _half_year_rows(sort_dates: List[str]) -> Set[int]:
+    """Positions (oldest first) of the rows that cover SIX months although FMP serves them as
+    quarters (BHP: 06-30 and 12-31 only). Annualizing one x4 doubled its ROE and halved its P/S
+    (2026-12-20).
+
+    Needs two half-year gaps in a row, because a quarterly filer with one missing quarter shows
+    one ~182-day gap too. The first row of such a run stands three months after a quarterly row
+    when the company just changed its reporting; it is then still a quarter. An undated row ends
+    a run; with fewer than three rows nothing is judged."""
+    days = [_iso_day(d) for d in sort_dates]
+    gaps = [
+        (b - a).days if a is not None and b is not None else None
+        for a, b in zip(days, days[1:])
+    ]
+    low, high = _HALF_YEAR_ROW_GAP_DAYS
+    half = [g is not None and low <= g <= high for g in gaps]
+    rows: Set[int] = set()
+    for i in range(len(half) - 1):
+        if half[i] and half[i + 1]:
+            rows.update((i + 1, i + 2))
+            before = gaps[i - 1] if i > 0 else None
+            if before is None or before > _QUARTER_ROW_GAP_MAX_DAYS:
+                rows.add(i)
+    return rows
+
+
+def _period_caps_usable(profile: Any, statements: Any, key_metrics_ttm: Any) -> bool:
+    """False when FMP's key-metrics caps are in neither the price's nor the statements' currency
+    (INFY: files and trades in US dollars, caps in rupees, ~95x). Judged on the current pair of
+    caps; True whenever it cannot be judged (2026-12-20)."""
+    from app.utils.market_cap_currency import statement_currencies, trading_currency
+
+    trading = trading_currency(profile)
+    if trading is None or statement_currencies(statements) != {trading}:
+        return True
+    local = _finite_or_none(_first_dict_row(key_metrics_ttm).get("marketCap"))
+    cap = _finite_or_none((profile or {}).get("mktCap") or (profile or {}).get("marketCap"))
+    if not local or not cap or local <= 0 or cap <= 0:
+        return True
+    return 1 / 3 <= local / cap <= 3
+
+
 def _fundamentals_history_for_period(
     income: List[Dict[str, Any]],
     balance: List[Dict[str, Any]],
@@ -5706,6 +6160,7 @@ def _fundamentals_history_for_period(
     ratios: List[Dict[str, Any]],
     profile: Dict[str, Any],
     quarterly: bool,
+    key_metrics_ttm: Any = None,
 ) -> Dict[str, List[Dict[str, Any]]]:
     """Compute {history_key: [{period, value}, …]} oldest→newest for ONE
     granularity (annual or quarterly). Cross-array metrics are joined by a
@@ -5722,6 +6177,8 @@ def _fundamentals_history_for_period(
       direct key lookup (year-1, same quarter) — NOT a positional offset — so
       a data gap can never pair a quarter with the wrong prior quarter; a
       genuinely missing prior period yields no growth point (correct)."""
+
+    from app.services.profitability_snapshot_service import _equity_state
 
     def index(records: List[Dict[str, Any]]):
         idx: Dict[str, Dict[str, Any]] = {}
@@ -5779,10 +6236,34 @@ def _fundamentals_history_for_period(
 
     # A quarter's ROE / ROA / P/S / P/FCF / EV/EBITDA on a yearly scale
     # (`_QUARTERLY_ANNUALIZATION`); annual rows are already yearly.
-    q_scale: Dict[str, float] = _QUARTERLY_ANNUALIZATION if quarterly else {}
-    q_flow = _QUARTERS_PER_YEAR if quarterly else 1.0
+    # A half-year row is doubled, not quadrupled (`_half_year_rows`). The peer line keeps x4: its
+    # medians are built from single quarters.
+    half_rows = _half_year_rows([m[3] for _, m in ordered]) if quarterly else set()
+    if half_rows:
+        logger.info(
+            "fundamentals history: %d of %d quarterly row(s) cover half a year — annualized x2",
+            len(half_rows), len(ordered),
+        )
+    # FMP's first version of a just-reported quarter can carry almost no cost of revenue; its
+    # gross margin point is withheld until it is corrected.
+    suspect_gross_day = suspect_newest_gross_margin_date(income) if quarterly else None
+    caps_usable = _period_caps_usable(
+        profile, _dict_rows(balance)[:1] + _dict_rows(cash_flow)[:1], key_metrics_ttm,
+    )
+    if not caps_usable:
+        logger.warning(
+            "[report-history-caps-foreign] %s: FMP's key-metrics market caps are not in the "
+            "statements' currency — no P/FCF, EV/EBITDA or Altman Z history",
+            (profile or {}).get("symbol") or "?",
+        )
 
-    for key, (year, quarter, label, _sort_date) in ordered:
+    for position, (key, (year, quarter, label, _sort_date)) in enumerate(ordered):
+        q_scale: Dict[str, float] = {}
+        q_flow = 1.0
+        if quarterly:
+            half = position in half_rows
+            q_scale = _HALF_YEAR_ANNUALIZATION if half else _QUARTERLY_ANNUALIZATION
+            q_flow = _QUARTERS_PER_YEAR / 2.0 if half else _QUARTERS_PER_YEAR
         inc, bal = idx_inc.get(key), idx_bal.get(key)
         cf, km, rat = idx_cf.get(key), idx_km.get(key), idx_rat.get(key)
 
@@ -5796,6 +6277,12 @@ def _fundamentals_history_for_period(
                 ("operating_margin", "operatingProfitMargin"),
                 ("net_margin", "netProfitMargin"),
             ):
+                if (
+                    _mkey == "gross_margin" and suspect_gross_day is not None
+                    and inc is not None and inc.get("date") == suspect_gross_day
+                ):
+                    add(_mkey, label, None)
+                    continue
                 add(_mkey, label, _pct_or_none(
                     revenue_backed_margin(_num_or_none(rat.get(_field)), rat_rps)
                 ))
@@ -5816,17 +6303,27 @@ def _fundamentals_history_for_period(
             # (operating loss → can't cover interest), which is meaningful.
             add("current_ratio", label, _positive_or_none(_num_or_none(rat.get("currentRatio"))))
             add("quick_ratio", label, _positive_or_none(_num_or_none(rat.get("quickRatio"))))
-            add("interest_coverage", label, _num_or_none(rat.get("interestCoverageRatio")))
+            # An exact 0 with no interest expense is "nothing to cover", not 0.0x.
+            add("interest_coverage", label, _interest_coverage_reading(
+                rat.get("interestCoverageRatio"), inc))
 
         if km is not None:
-            add("roe", label, _pct_or_none(
+            # On negative (or zero) equity ROE's sign is wrong: CRWV's losses drew +208%, and
+            # DELL's card reads "N/M" over -240% bars. D/E above stays ungated on purpose.
+            no_roe = _equity_state(
+                _num_or_none((rat or {}).get("debtToEquityRatio")),
+                _num_or_none((bal or {}).get("totalStockholdersEquity")),
+            ) is not None
+            add("roe", label, None if no_roe else _pct_or_none(
                 _scaled(_num_or_none(km.get("returnOnEquity")), q_scale.get("roe"))))
             add("roa", label, _pct_or_none(
                 _scaled(_num_or_none(km.get("returnOnAssets")), q_scale.get("roa"))))
             if cf is not None:
-                add("pfcf", label, _hist_pfcf(km, cf, flow_scale=q_flow))
+                add("pfcf", label, (
+                    _hist_pfcf(km, cf, flow_scale=q_flow) if caps_usable else None))
                 if inc is not None:
-                    add("ev_ebitda", label, _hist_ev_ebitda(km, cf, inc, flow_scale=q_flow))
+                    add("ev_ebitda", label, (
+                        _hist_ev_ebitda(km, cf, inc, flow_scale=q_flow) if caps_usable else None))
 
         if bal is not None and inc is not None:
             # Use this period's own market cap (from key_metrics) so the
@@ -5842,8 +6339,9 @@ def _fundamentals_history_for_period(
             # Z does; fewer than four contiguous quarters is no point, never a low one.
             z_inc = _ttm_income_at(idx_inc, year, quarter) if quarterly else inc
             add("altman_z", label, (
-                _altman_z([bal], [z_inc], profile, mkt_cap_override=_km_mcap)
-                if z_inc else None
+                _altman_z([bal], [z_inc], profile, mkt_cap_override=_km_mcap,
+                          key_metrics_ttm=key_metrics_ttm)
+                if z_inc and caps_usable else None
             ))
 
         # YoY vs the SAME period one year earlier (direct key lookup).
@@ -5953,9 +6451,11 @@ def _build_fundamentals_history(out: "CollectedTickerData") -> Dict[str, Dict[st
             )
             return {}
 
+    km_ttm = getattr(out, "focal_km_ttm", None) or {}
     annual = _safe("annual", lambda: _fundamentals_history_for_period(
         out.income or [], out.balance or [], out.cash_flow or [],
         out.key_metrics or [], out.ratios or [], profile, quarterly=False,
+        key_metrics_ttm=km_ttm,
     ))
     quarterly = _safe("quarterly", lambda: _fundamentals_history_for_period(
         getattr(out, "income_q", []) or [],
@@ -5963,7 +6463,7 @@ def _build_fundamentals_history(out: "CollectedTickerData") -> Dict[str, Dict[st
         getattr(out, "cash_flow_q", []) or [],
         getattr(out, "key_metrics_q", []) or [],
         getattr(out, "ratios_q", []) or [],
-        profile, quarterly=True,
+        profile, quarterly=True, key_metrics_ttm=km_ttm,
     ))
 
     result: Dict[str, Dict[str, Any]] = {}
@@ -6102,6 +6602,7 @@ def _snapshot_to_card(
     non_lender_member: bool = False,
     listed_non_lender: bool = False,
     per_row_peers: bool = False,
+    negative_level_metrics: Iterable[str] = (),
 ) -> Dict[str, Any]:
     """Map a SnapshotItemResponse onto a FundamentalMetricCardResponse dict.
 
@@ -6122,6 +6623,9 @@ def _snapshot_to_card(
     Exchanges P/E on its absolute bands beside a P/B against the industry — so every card
     reads its own rows (Growth: whether any row drew a peer line), and a "{peer}" phrase is
     peer-free for each row that printed no median ("Low P/E", never "Cheaper Than Industry").
+
+    `negative_level_metrics` (2026-12-20): the rows whose own figure is still below zero, so a
+    strong growth rate reads "Losses Narrowing", never "Surging Earnings".
 
     Honest fallback when the snapshot is missing: star_rating=0, empty
     metrics, quality_label="Data unavailable" — Pydantic still validates
@@ -6206,6 +6710,7 @@ def _snapshot_to_card(
         peer_compared=peer_compared,
         peer_free_metrics=peer_free_metrics,
         row_values=_growth_row_values(snap.metrics),
+        negative_level_metrics=frozenset(negative_level_metrics),
     )
     return {
         "title": title,
@@ -6215,6 +6720,20 @@ def _snapshot_to_card(
         "quality_sentiment": sentiment,
         "peer_group_level": peer_group_level,
     }
+
+
+def _growth_rows_at_a_loss(out: Any) -> frozenset:
+    """The Growth rows whose own figure is still negative (`card_verdict.growth_rows_at_a_loss`),
+    from this collection's annual statements. Empty without a Growth card."""
+    snap = getattr(out, "snap_growth", None)
+    if snap is None:
+        return frozenset()
+    from app.services.agents.card_verdict import growth_rows_at_a_loss
+
+    return growth_rows_at_a_loss(
+        getattr(snap, "metrics", None), getattr(out, "income", None),
+        getattr(out, "cash_flow", None),
+    )
 
 
 def _build_fundamental_metrics_from_snapshots(
@@ -6228,6 +6747,7 @@ def _build_fundamental_metrics_from_snapshots(
     non_lender_member: bool = False,
     listed_non_lender: bool = False,
     per_row_peers: bool = False,
+    growth_at_a_loss: Iterable[str] = (),
 ) -> List[Dict[str, Any]]:
     """Build the 4 fundamental cards from the same snapshot services
     TickerDetailView's Financials tab uses, so the values match exactly.
@@ -6249,7 +6769,9 @@ def _build_fundamental_metrics_from_snapshots(
     )
     return [
         _snapshot_to_card("Profitability", profitability, **kwargs),
-        _snapshot_to_card("Growth", growth, **kwargs),
+        _snapshot_to_card(
+            "Growth", growth, negative_level_metrics=growth_at_a_loss, **kwargs,
+        ),
         _snapshot_to_card("Valuation", valuation, **kwargs),
         _snapshot_to_card("Health", health, **kwargs),
     ]
@@ -6306,6 +6828,27 @@ def _is_synthetic_segment(name: str) -> bool:
     value exists under their name."""
     stripped = (name or "").strip()
     return stripped.lower() == _OTHER_SEGMENT_NAME.lower() or stripped == _UNALLOCATED_SEGMENT_NAME
+
+
+# XBRL member names that say nothing about the business. Exact names only: "Other Products"
+# or "Segment Solutions" is a filer's own label.
+_PLACEHOLDER_SEGMENT_NAMES = frozenset({
+    "other segments", "other segment", "all other", "all other segments",
+    "reportable segment", "reportable segments", "operating segment", "operating segments",
+    "segment",
+})
+
+
+def _is_placeholder_segment(name: Any) -> bool:
+    """A segment name that is no real business: the breakdown's synthetic rows, or a bare
+    XBRL placeholder ("Reportable Segment") that was shown as the top business (2026-12-20).
+
+    Separate from `_is_synthetic_segment` on purpose: "Other Segments" IS a raw FMP key, and
+    `_segment_rows` uses that test to rebuild "Other"'s prior year from the raw keys."""
+    text = name if isinstance(name, str) else ""
+    return _is_synthetic_segment(text) or (
+        " ".join(text.split()).casefold() in _PLACEHOLDER_SEGMENT_NAMES
+    )
 
 
 def _empty_engine_inputs() -> Dict[str, Any]:
@@ -6486,6 +7029,14 @@ def _engine_inputs_from_sources(
         sources = [row for row in sources if row[0] != _INTEREST_GAP_NAME]
         gross_reported = _finite_positive(reported_revenue)
         reported_revenue = None
+    if sources and all(_is_placeholder_segment(name) for name, _ in sources):
+        # Nothing here names a business, so there is no split to report. The Financials tab
+        # still lists the row under the filer's placeholder name.
+        logger.info(
+            "[report-revenue-engine] %s: FY%s segments are placeholders only (%s) — no "
+            "segment split to show", ticker, fiscal_year, ", ".join(n for n, _ in sources),
+        )
+        return _empty_engine_inputs()
     gross_sum = sum(v for _, v in sources)
     reported = _finite_positive(reported_revenue)
     basis = reported if reported is not None else gross_sum
@@ -6518,6 +7069,7 @@ def _raw_engine_inputs(
         _reconcile_segments,
         _record_year,
         _safe_float_opt,
+        names_no_segment,
     )
 
     income_by_year: Dict[str, Dict[str, Any]] = {}
@@ -6537,6 +7089,14 @@ def _raw_engine_inputs(
             continue
         sources = _extract_segments(seg_rec)
         if not sources:
+            if names_no_segment(seg_rec):
+                # The newest year IS reported, only under placeholder names. An older year's
+                # split would be shown as this one's (2026-12-20).
+                logger.info(
+                    "[report-revenue-engine-raw] %s: FY%s names no business segment — no "
+                    "segment split to show", ticker, year,
+                )
+                return _empty_engine_inputs()
             continue
         reported = _safe_float_opt(matched_income, "revenue")
         sources, eliminations, outcome = _reconcile_segments(
@@ -6608,11 +7168,12 @@ def _revenue_engine_inputs(
 
 
 def _top_named_segment(segments: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """The largest REAL segment — never the synthetic "Other" / "Unallocated" rows, which
+    """The largest REAL segment — never the synthetic "Other" / "Unallocated" rows or an XBRL
+    placeholder name (`_is_placeholder_segment`), which
     can out-size every named segment (a filer whose segments cover 55% of revenue) and
     would otherwise reach the revenue vital and the AI as the "top segment"."""
     for s in segments or []:
-        if not _is_synthetic_segment(str(s.get("name") or "")):
+        if not _is_placeholder_segment(str(s.get("name") or "")):
             return s
     return None
 
@@ -7591,8 +8152,14 @@ def _build_insider_sections(
     unavailable: bool = False,
     symbol: str = "",
     close_on: Optional[Callable[[str], Optional[float]]] = None,
+    splits: Iterable[Dict[str, Any]] = (),
+    split_close_on: Optional[Callable[[str], Optional[float]]] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Aggregate the last 12 months of real insider trades.
+
+    ``splits`` restates each line's share COUNT in today's shares (never its dollars, which are
+    price x shares as filed): SNDK's table added pre- and post-split shares and printed 119K
+    shares for $137.0M.
 
     Sentiment is derived from net dollar value (buys − sells), not raw
     counts — a single $50M sell from the CEO outweighs three $100K
@@ -7670,14 +8237,15 @@ def _build_insider_sections(
             sells.append(t)
 
     def _aggregate(rows: List[Dict[str, Any]]) -> Tuple[float, float, bool, int]:
-        """(shares in `symbol`'s class, dollars, any estimated, unpriced row count)."""
+        """(today's shares in `symbol`'s class, dollars, any estimated, unpriced row count)."""
         shares = 0.0
         value = 0.0
         estimated = False
         unpriced = 0
         for r in rows:
-            sh = abs(_safe_float(r, "securitiesTransacted"))
-            shares += sh * share_class_multiple(symbol, r.get("securityName"))
+            shares += insider_row_shares(
+                r, symbol=symbol, splits=splits, close_on=split_close_on,
+            )
             dollars, how = insider_row_value(r, symbol=symbol, close_on=close_on)
             value += dollars
             estimated = estimated or how == VALUE_ESTIMATED
@@ -7771,6 +8339,16 @@ def _build_insider_sections(
 _clean_role_title = clean_role_title
 
 
+_CFO_ROLE_RE = re.compile(r"\bcfo\b|chief financial|principal financial")
+_COO_ROLE_RE = re.compile(r"\bcoo\b|chief operat")
+_PRESIDENT_ROLE_RE = re.compile(r"(?<!vice )(?<!vice-)president")
+_DEPUTY_ROLE_RE = re.compile(
+    r"\b(?:deputy|vice|assistant|associate|regional|divisional|division|segment)[\s-]+"
+    r"(?:cfo|coo|chief\s+(?:financial|operat))"
+    r"|\b(?:to|of)\s+the\s+(?:cfo|coo|president|chief\s+(?:financial|operat))"
+)
+
+
 def _role_rank(cleaned_title: str, raw_type: str, *, ceo: bool = False) -> int:
     """Numeric priority for ordering the Officers sub-section
     (lower = higher in the list). Pulls CEO/CFO/COO/President to the
@@ -7784,18 +8362,23 @@ def _role_rank(cleaned_title: str, raw_type: str, *, ceo: bool = False) -> int:
     """
     title_l = (cleaned_title or "").lower()
     type_l = (raw_type or "").lower()
+    # A former or incoming officer, or someone else's deputy, never takes a C-level slot.
+    sitting = not _NOT_SITTING_RE.search(title_l)
 
-    if ceo or "chief executive" in title_l or title_l == "ceo":
+    if ceo or (sitting and ("chief executive" in title_l or title_l == "ceo")):
         return 1
-    if "chief financial" in title_l or title_l == "cfo":
-        return 2
-    if "chief operating" in title_l or title_l == "coo":
-        return 3
-    if "president" in title_l:
-        return 4
+    if sitting and not _DEPUTY_ROLE_RE.search(title_l):
+        # Filed abbreviations ("EVP & CFO", "SVP, COO") rank as the role they name
+        # (2026-12-20: they fell to 10 and the CFO dropped off a five-row list).
+        if _CFO_ROLE_RE.search(title_l):
+            return 2
+        if _COO_ROLE_RE.search(title_l):
+            return 3
+        if _PRESIDENT_ROLE_RE.search(title_l):
+            return 4
     if "chair" in title_l:
         return 5
-    if "chief" in title_l:
+    if sitting and "chief" in title_l:
         return 6
     # Directors above rank-and-file officers — governance role (hire/fire
     # CEO, approve strategy) is material even when they have no officer tag.
@@ -7819,6 +8402,17 @@ def _filer_key(name: Any) -> str:
     if not text:
         return ""
     tokens = [t for t in re.split(r"[^a-z0-9]+", text.lower()) if len(t) > 1]
+    return " ".join(sorted(tokens))
+
+
+def _holder_key(name: Any) -> str:
+    """`_filer_key` for Key Management, used on BOTH sides of the match. When only a surname is
+    left ("J.R. Simplot") the initials are kept: a surname alone is no identity, and a key built
+    for the filing only would list the same person twice."""
+    key = _filer_key(name)
+    if not key or len(set(key.split()) - _KM_NAME_SUFFIXES) >= 2:
+        return key
+    tokens = [t for t in re.split(r"[^a-z0-9]+", str(name).lower()) if t]
     return " ".join(sorted(tokens))
 
 
@@ -7901,6 +8495,161 @@ def _km_unlisted(
     return unlisted_filers(rows, names, since=insider_window_cutoff())
 
 
+# ── 13D/13G filings behind Key Management (2026-12-20) ────────────────────────────
+# FMP returns every filing a holder ever made. Shown unfiltered, a 2001 filing was printed as
+# today's Top Holder at today's price (Gordon Moore on INTC, J.R. Simplot on MU).
+_KM_RECENT_DAYS = 730                # 24 months: an older filing needs other proof
+_KM_AGREE_RATIO = 1.5                # filed percent vs shares / shares outstanding
+_KM_MIN_STAKE_PCT = 5.0              # the 13D/13G threshold itself
+_KM_MIN_COMPUTED_PCT = 1.0
+_KM_NAME_SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv"})
+# What may follow a comma in a name filed first-name first. No bare "V": "Smith, V" is a surname
+# and an initial.
+_KM_TRAILING_RE = re.compile(
+    r"(?:jr|sr|ii|iii|iv|2d|3d|2nd|3rd|4th|md|phd|esq|cpa|cfa|(?:as)?trustee)", re.I,
+)
+
+
+def _km_pct_agrees(filed: Optional[float], computed: Optional[float]) -> bool:
+    if not filed or not computed:
+        return False
+    return max(filed, computed) / min(filed, computed) <= _KM_AGREE_RATIO
+
+
+def _same_person(a: str, b: str) -> bool:
+    """Two name keys (space-joined tokens) that read as one person: one name's tokens inside the
+    other's ("William Marshall" / "William Spencer Marshall"), at least two of them shared, and
+    the same Jr/Sr/II/III."""
+    ta, tb = frozenset(a.split()), frozenset(b.split())
+    if ta & _KM_NAME_SUFFIXES != tb & _KM_NAME_SUFFIXES:
+        return False
+    ta, tb = ta - _KM_NAME_SUFFIXES, tb - _KM_NAME_SUFFIXES
+    return min(len(ta), len(tb)) >= 2 and (ta <= tb or tb <= ta)
+
+
+def _merge_name_variants(by_name: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """One filing per person when a holder filed under several spellings: the newest wins, so an
+    exit filed as "William Marshall" still removes the older "William Spencer Marshall". Only
+    when every spelling in the group fits every other one: "John Smith" beside both "John Adam
+    Smith" and "John Brian Smith" names neither, and nothing is merged."""
+    groups = {
+        key: frozenset(o for o in by_name if o == key or _same_person(key, o)) for key in by_name
+    }
+    return {
+        key: entry for key, entry in by_name.items()
+        if any(groups[o] != groups[key] for o in groups[key])
+        or key == max(groups[key], key=lambda o: (by_name[o]["_order"], o))
+    }
+
+
+def _beneficial_filings(
+    rows: Any, shares_outstanding: float, today: date, symbol: str = "",
+) -> Dict[str, Dict[str, Any]]:
+    """The newest usable 13D/13G filing per individual filer, keyed by their normalized NAME
+    (`_filer_key`). ⚠️ Never by the row's `cik`: that is the ISSUER's, so one key held every
+    holder of the company and one person's exit filing erased the others (2026-12-20).
+
+    Newest first, filtered after: an exit filing reports 0 shares, so dropping zero rows
+    BEFORE picking the newest revived the older positive filing. An undated row never wins
+    over a dated one. Each entry: ``shares``, ``pct`` (the filed percent or None),
+    ``computed`` (shares / shares outstanding, or None), ``agrees``, ``recent``, ``name``."""
+    by_name: Dict[str, Dict[str, Any]] = {}
+    bad_names = 0
+    for f in rows if isinstance(rows, list) else []:
+        if not isinstance(f, dict):
+            continue
+        if str(f.get("typeOfReportingPerson") or "").strip().upper() != "IN":
+            continue
+        name = f.get("nameOfReportingPerson") or f.get("reportingPersonName") or f.get("name")
+        name = " ".join(name.split()) if isinstance(name, str) else ""
+        # "Page 2 of 7" has been served as a person; Larry Page is one.
+        key = _holder_key(name)
+        if not key or re.search(r"\d|^\W*page\W*$|\bpage\s+(?:of|no)\b", name, re.I):
+            bad_names += 1
+            continue
+        filed = _iso_day(f.get("filingDate")) or _iso_day(f.get("acceptedDate"))
+        if filed is not None and filed > today + timedelta(days=7):
+            filed = None             # a mistyped future date proves nothing about age
+        # The aggregate stake when the row carries it: a founder holding through a trust has
+        # little SOLE voting power.
+        shares = _safe_float(f, "amountBeneficiallyOwned")
+        if shares <= 0:
+            shares = _safe_float(f, "soleVotingPower")
+        pct = _safe_float(f, "percentOfClass")
+        entry = {
+            "name": name,
+            "shares": shares,
+            "pct": pct if 0 < pct <= 100 else None,
+            "date": filed,
+            "_order": (filed or date.min, str(f.get("acceptedDate") or ""), shares),
+        }
+        prev = by_name.get(key)
+        if prev is None or entry["_order"] > prev["_order"]:
+            by_name[key] = entry
+
+    usable: Dict[str, Dict[str, Any]] = {}
+    dropped = 0
+    for key, entry in _merge_name_variants(by_name).items():
+        shares = entry["shares"]
+        computed = shares / shares_outstanding * 100 if shares_outstanding > 0 else None
+        # 0 shares = the holder left; more shares than exist = an old share basis.
+        if shares <= 0 or (computed is not None and computed > 100):
+            dropped += 1
+            continue
+        entry["computed"] = computed
+        entry["agrees"] = _km_pct_agrees(entry["pct"], computed)
+        entry["recent"] = (
+            entry["date"] is not None and (today - entry["date"]).days <= _KM_RECENT_DAYS
+        )
+        usable[key] = entry
+    if bad_names or dropped:
+        logger.info(
+            "[report-key-management] %s: skipped %d 13D/13G row(s) with no usable name and %d "
+            "filer(s) whose newest filing shows no shares or more than exist",
+            symbol or "?", bad_names, dropped,
+        )
+    return usable
+
+
+def _match_filers(
+    roster_keys: List[str], filer_keys: Iterable[str],
+) -> Dict[int, str]:
+    """Roster position → the filing key of the SAME person.
+
+    Exact name key first. Then `_same_person`, with exactly one candidate on both sides — a
+    relative must never receive the stake."""
+    free = set(filer_keys)
+    matched: Dict[int, str] = {}
+    for i, key in enumerate(roster_keys):
+        if " " in key and key in free:
+            matched[i] = key
+            free.discard(key)
+
+    rest = [i for i, key in enumerate(roster_keys) if key and i not in matched]
+    for i in rest:
+        candidates = [k for k in free if _same_person(roster_keys[i], k)]
+        if len(candidates) != 1:
+            continue
+        if sum(1 for j in rest if _same_person(roster_keys[j], candidates[0])) != 1:
+            continue
+        matched[i] = candidates[0]
+    return matched
+
+
+def _filer_display_name(raw: str) -> str:
+    """A 13D/13G filer's name. These are filed first-name first ("William H. Gates III"), so
+    only an ALL-CAPS or comma name goes through `normalize_insider_name`, which reads the
+    first token as the surname. A comma before a suffix or credential ("William H. Gates, III")
+    separates nothing and is dropped first."""
+    name = " ".join(re.sub(r"\([^)]*\)", " ", raw).split()) or raw
+    head, *tail = [part.strip() for part in name.split(",")]
+    if head and tail and all(
+        _KM_TRAILING_RE.fullmatch(re.sub(r"[.\s]", "", part)) for part in tail
+    ):
+        name = " ".join([head, *tail])
+    return normalize_insider_name(name) if "," in name or name.isupper() else name
+
+
 def _build_key_management(
     insider_roster: List[Dict[str, Any]],
     profile: Dict[str, Any],
@@ -7908,21 +8657,25 @@ def _build_key_management(
     beneficial_owners: Optional[List[Dict[str, Any]]] = None,
     shares_outstanding: float = 0.0,
     symbol: str = "",
+    *,
+    today: Optional[date] = None,
 ) -> Dict[str, Any]:
     """Split key management into two sub-sections so the UI can render
     them under separate sub-headers:
 
-    - **top_holders**: roster entries tagged `"10 percent owner"` AND
-      paired with an IN-type 13G filing. iOS shows these first with
-      the green "N% owner" chip — these are the people who *control*
-      the company.
+    - **top_holders**: people with a usable 13D/13G stake — a roster
+      person tagged `"10 percent owner"` or holding 5%+, and a recent 5%+
+      filer the roster does not name. iOS shows these first with the green
+      "N% owner" chip (no chip when the filed percent and shares / shares
+      outstanding disagree) — these are the people who *control* the company.
     - **officers**: everyone else, ordered by canonical role rank
       (CEO → CFO → COO → President → Chair → other C-level → other
       officer → director), then shares desc as tiebreaker. These are
       the people who *run* the company day-to-day.
 
-    A person who qualifies as a Top Holder is dedup-removed from the
-    Officers list (CIK-keyed). Caps: top_holders=3, officers=5.
+    One person is one row: every roster row is matched to a filing by name
+    (`_match_filers`), and a matched filer is never added a second time.
+    Caps: top_holders=3, officers=5.
 
     Names are normalized via `_insider_common.normalize_insider_name`.
     Titles are passed through `_clean_role_title` to drop the FMP
@@ -7934,44 +8687,14 @@ def _build_key_management(
 
     Founders/major holders whose Form 4 `securitiesOwned` understates
     true beneficial ownership (Ellison @ ORCL: 571K direct vs 1.157B
-    beneficial) get their shares replaced with the 13G `soleVotingPower`
-    and `percent_ownership` attached for the chip.
+    beneficial) get their shares replaced with the filing's and
+    `percent_ownership` attached for the chip. `today` pins the clock for tests.
     """
-    # Queue of individual (IN-type) 13G filers, largest first. We pop
-    # from this in roster order to upgrade Form 4 holdings for 10%+
-    # owners. CO-type filers (companies, e.g. legacy Oracle acquisition
-    # disclosures) are ignored — they're not individual insiders.
-    #
-    # FMP returns the full filing history for each CIK (Ellison has 6
-    # filings spanning ~2010-2022 with different share counts as he
-    # gifted/transferred). Dedupe by CIK and keep only the MOST RECENT
-    # filing per filer — older filings are historical and shouldn't be
-    # treated as competing rows.
-    latest_by_cik: Dict[str, Dict[str, Any]] = {}
-    for f in beneficial_owners or []:
-        if (f.get("typeOfReportingPerson") or "").upper() != "IN":
-            continue
-        sole = _safe_float(f, "soleVotingPower")
-        if sole <= 0:
-            continue
-        cik = f.get("cik") or ""
-        if not cik:
-            continue
-        filing_date = f.get("filingDate") or f.get("acceptedDate") or ""
-        prev = latest_by_cik.get(cik)
-        if prev is None or filing_date > (prev.get("date") or ""):
-            latest_by_cik[cik] = {
-                "shares": sole,
-                "pct": _safe_float(f, "percentOfClass"),
-                "date": filing_date,
-                # WHOSE stake this is. Load-bearing — see `_filer_key` below.
-                "name": (
-                    f.get("nameOfReportingPerson")
-                    or f.get("reportingPersonName")
-                    or f.get("name")
-                    or ""
-                ),
-            }
+    # Individual (IN-type) filers only: a company's 13G (CO) is not an insider.
+    filings = _beneficial_filings(
+        beneficial_owners, shares_outstanding,
+        today or datetime.now(timezone.utc).date(), symbol,
+    )
 
     # ⚠️ MATCH THE FILING TO THE PERSON BY NAME, NEVER BY POSITION.
     #
@@ -7990,33 +8713,22 @@ def _build_key_management(
     # produce, and nothing downstream could detect it.
     #
     # Name is the only identity available: roster rows carry `owner` and NO cik (they
-    # are built from `reportingName` alone), which is also why the `seen_top_ciks`
-    # dedup below never fires.
-    by_filer_name: Dict[str, Dict[str, Any]] = {}
-    for entry in latest_by_cik.values():
-        key = _filer_key(entry.get("name"))
-        if not key:
-            continue
-        prev = by_filer_name.get(key)
-        if prev is None or entry["shares"] > prev["shares"]:
-            by_filer_name[key] = entry
-    matched_filer_keys: Set[str] = set()
-
+    # are built from `reportingName` alone), and a 13D/13G row's `cik` is the issuer's.
     top_holders: List[Dict[str, Any]] = []
     officers: List[Dict[str, Any]] = []
-    seen_top_ciks: Set[str] = set()
+    matched: Dict[int, str] = {}
 
     if insider_roster:
-        # Walk the roster in shares-desc order so the 13G queue is
-        # consumed deterministically (largest filer paired with largest
-        # 10%-tagged insider). After top-holder extraction the officers
-        # are re-sorted by role rank below.
+        # Largest holder first, so two rows of one name give the filing to the larger.
+        # The officers are re-sorted by role rank below.
         ranked = sorted(
             insider_roster,
             key=lambda r: _safe_float(r, "numberOfShares"),
             reverse=True,
         )
-        for r in ranked:
+        matched = _match_filers([_holder_key(r.get("owner")) for r in ranked], filings)
+        ignored = 0
+        for i, r in enumerate(ranked):
             raw_type = (
                 (r.get("title") or "") + " " + (r.get("typeOfOwner") or "")
             ).lower()
@@ -8030,24 +8742,38 @@ def _build_key_management(
             shares = _safe_float(r, "numberOfShares")
             pct: Optional[float] = None
             in_top = False
-            # Upgrade a Form 4 balance to the full beneficial stake ONLY for the
-            # person the 13G actually names. A 10%-tagged insider with no matching
-            # filing keeps their own Form 4 number and gets no ownership chip —
-            # honest, and never someone else's position.
-            filer_key = _filer_key(r.get("owner"))
-            override = by_filer_name.get(filer_key) if filer_key else None
             # `shares` stay in the line's own class for the row's share count. Its value and
             # percent are in the priced class: Buffett's 188,290 Class A at the BRK-B price
-            # read $109M and 0.0088%. A 13G override names no class, so it is left as filed.
-            multiple = 1.0
-            if is_major and override is not None:
-                shares = override["shares"]
-                shares_known = True
-                pct = override["pct"] or None
-                in_top = True
-                matched_filer_keys.add(filer_key)
-            else:
-                multiple = share_class_multiple(symbol, r.get("security"))
+            # read $109M and 0.0088%. A 13G names no class, so its count is left as filed.
+            multiple = share_class_multiple(symbol, r.get("security"))
+            # Upgrade a Form 4 balance to the full beneficial stake ONLY for the person the
+            # filing names, and only while the filing still describes them.
+            filing = filings.get(matched[i]) if i in matched else None
+            if filing is not None:
+                own = shares * multiple
+                # A filing whose own percent still matches its share count is current at any
+                # age: an unchanged 13G needs no amendment (Ellison's on ORCL). Otherwise it
+                # must be recent and no smaller than what their Form 4 already shows.
+                usable = (
+                    own <= filing["shares"] * _KM_AGREE_RATIO if filing["agrees"]
+                    else filing["recent"] and (
+                        filing["shares"] >= own
+                        or filing["pct"] is None or filing["computed"] is None
+                    )
+                )
+                stake = filing["pct"] or filing["computed"] or 0.0
+                if usable and (is_major or stake >= _KM_MIN_STAKE_PCT):
+                    shares = filing["shares"]
+                    shares_known = True
+                    multiple = 1.0
+                    # Two percents that disagree (one share class, or a stale one): no chip.
+                    pct = (
+                        filing["pct"] if filing["agrees"] or filing["computed"] is None
+                        else None
+                    )
+                    in_top = True
+                elif not usable:
+                    ignored += 1
             priced_shares = shares * multiple
 
             if priced_shares > 0 and current_price > 0:
@@ -8075,7 +8801,7 @@ def _build_key_management(
                 # `roster_from_holdings` rows carry the display name already; normalising it
                 # again would reorder it ("M. Venturo Brian"). A raw FMP name is normalised.
                 "name": (display.strip() if isinstance(display, str) and display.strip()
-                         else normalize_insider_name(r.get("owner"))),
+                         else _display_name(r.get("owner"))),
                 "title": cleaned_title,
                 "ownership": ownership_text,
                 "ownership_value": value_str,
@@ -8083,14 +8809,9 @@ def _build_key_management(
                 "percent_owned": percent_owned,
             }
 
-            cik = r.get("cik") or ""
             if in_top:
                 top_holders.append(row)
-                if cik:
-                    seen_top_ciks.add(cik)
             else:
-                if cik and cik in seen_top_ciks:
-                    continue
                 row["_rank"] = _role_rank(
                     cleaned_title, r.get("typeOfOwner") or "",
                     # Roster rows carry FMP's raw `typeOfOwner` as `title`.
@@ -8098,36 +8819,49 @@ def _build_key_management(
                 )
                 row["_shares"] = priced_shares
                 officers.append(row)
+        if ignored:
+            logger.info(
+                "[report-key-management] %s: %d 13D/13G filing(s) left off a roster person "
+                "(old, or smaller than their own Form 4 balance)", symbol or "?", ignored,
+            )
 
     # A 13G filer the Form 4 roster never mentioned is a REAL top holder — the
-    # founder-who-does-not-trade case this data source exists for. Now that filings are
-    # matched by identity rather than popped off a queue, they no longer ride in on
-    # someone else's row, so add them under their OWN name. Without this the identity
-    # fix would have silently dropped the single most important holder on names like
-    # ORCL.
-    for key, entry in by_filer_name.items():
-        if key in matched_filer_keys:
+    # founder-who-does-not-trade case this data source exists for — but only while the filing
+    # is recent and still a 5%+ stake.
+    taken = set(matched.values())
+    unused = 0
+    for key, entry in filings.items():
+        if key in taken:
+            continue
+        computed = entry["computed"]
+        stake = entry["pct"] or computed or 0.0
+        if (
+            not entry["recent"] or stake < _KM_MIN_STAKE_PCT
+            or (computed is not None and computed < _KM_MIN_COMPUTED_PCT)
+        ):
+            unused += 1
             continue
         f_shares = entry["shares"]
+        chip = entry["pct"] if entry["agrees"] or computed is None else None
         top_holders.append({
-            "name": normalize_insider_name(entry.get("name")),
-            "title": "10% Owner",
+            "name": _filer_display_name(entry["name"]),
+            "title": "10% Owner" if stake >= 10 else "5%+ Owner",
             "ownership": _format_shares_short(f_shares),
             "ownership_value": (
                 _format_currency_short(f_shares * current_price)
-                if f_shares > 0 and current_price > 0 else "—"
+                if current_price > 0 else "—"
             ),
-            "percent_ownership": (
-                round(entry["pct"], 1) if entry.get("pct") else None
-            ),
-            "percent_owned": (
-                round(f_shares / shares_outstanding * 100, 6)
-                if shares_outstanding > 0 and f_shares > 0 else None
-            ),
+            "percent_ownership": round(chip, 1) if chip else None,
+            "percent_owned": round(computed, 6) if computed is not None else None,
         })
+    if unused:
+        logger.info(
+            "[report-key-management] %s: %d 13D/13G filer(s) not listed (older than 24 months "
+            "or under 5%%)", symbol or "?", unused,
+        )
 
     top_holders.sort(
-        key=lambda r: r.get("percent_ownership") or 0, reverse=True,
+        key=lambda r: r.get("percent_ownership") or r.get("percent_owned") or 0, reverse=True,
     )
     officers.sort(key=lambda r: (r["_rank"], -r["_shares"]))
 
@@ -8231,15 +8965,15 @@ def _detect_news_catalysts(
         return []
     candidates: List[Dict[str, Any]] = []
     for item in news:
-        title = item.get("title") or ""
-        text = item.get("text") or ""
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "")
+        text = str(item.get("text") or "")
         tag = _classify_news_catalyst(title, text)
         if tag is None:
             continue
-        published = item.get("publishedDate") or item.get("date") or ""
-        try:
-            d = datetime.strptime(published[:10], "%Y-%m-%d").date()
-        except (TypeError, ValueError):
+        d = _iso_day(item.get("publishedDate") or item.get("date"))
+        if d is None:
             continue
         if not (window_start <= d <= today):
             continue
@@ -8253,9 +8987,22 @@ def _detect_news_catalysts(
             "title": title,
             "site": item.get("site") or "",
             "url": item.get("url") or "",
+            # False when only the article BODY holds the keyword (2026-12-20): 12 of 17
+            # stored matches did, e.g. "Micron Reports Earnings Thursday" read as a Buyback.
+            # Such a row reaches the prompt but never anchors the chart. A stub title
+            # ("Press release") says nothing, so its body stands in for it.
+            "title_match": (
+                len(title.split()) <= 3 or _classify_news_catalyst(title, "") is not None
+            ),
         })
     return candidates
 
+
+
+# Articles asked for per report. A heavily covered company fills this in a day or two, so a
+# full page that does not reach back to the window's start is flagged `_news_truncated`.
+# Kept at 20: more articles mean more false body-text matches in `_detect_news_catalysts`.
+_NEWS_FEED_LIMIT: int = 20
 
 
 # Minimum sparkline span (calendar days). The chart always shows AT LEAST this
@@ -8450,6 +9197,41 @@ def _earnings_reaction_pct(recent_prices: List[float], idx: int) -> Optional[flo
     return round(pct, 2) if math.isfinite(pct) else None
 
 
+def _pct_between(before: Any, after: Any) -> Optional[float]:
+    """`before` → `after` in percent, 2 dp; None unless both are finite and before > 0."""
+    b, a = _num_or_none(before), _num_or_none(after)
+    if a is None or b is None or b <= 0:
+        return None
+    pct = (a - b) / b * 100.0
+    return round(pct, 2) if math.isfinite(pct) else None
+
+
+def _close_index_before(day: date, price_dates: Optional[List[date]]) -> Optional[int]:
+    """Index of the last close strictly BEFORE `day`, so a same-day reaction counts as
+    "since". None with no dates or no earlier close."""
+    if not price_dates:
+        return None
+    idx = bisect.bisect_left(price_dates, day) - 1
+    return idx if idx >= 0 else None
+
+
+def _news_coverage(
+    news: Any, window_start: date,
+) -> Tuple[Optional[str], bool]:
+    """(`_news_oldest`, `_news_truncated`): the earliest dated article, and whether the feed
+    came back full without reaching the window's start — "no headline found" then covers
+    only the days back to that date (2026-12-20)."""
+    if not isinstance(news, list):
+        return None, False
+    days = [d for d in (
+        _iso_day(i.get("publishedDate") or i.get("date")) for i in news if isinstance(i, dict)
+    ) if d is not None]
+    if not days:
+        return None, False
+    oldest = min(days)
+    return oldest.isoformat(), len(news) >= _NEWS_FEED_LIMIT and oldest > window_start
+
+
 def _earnings_tag(reaction_pct: Optional[float], eps_result: Optional[str]) -> str:
     """The event pill. With EPS known, "Beat"/"Miss" only when the result and the price
     agree — a beat followed by a −15% session is a reaction, not a miss. With EPS unknown
@@ -8465,6 +9247,15 @@ def _earnings_tag(reaction_pct: Optional[float], eps_result: Optional[str]) -> s
     if eps_result == "miss" and down:
         return "Earnings Miss"
     return "Earnings Reaction"
+
+
+def _opposite_reaction(reaction_pct: Optional[float], change_pct: float) -> bool:
+    """The shares clearly reacted to the report one way and the shown move is the other."""
+    return (
+        reaction_pct is not None
+        and abs(reaction_pct) > _EARNINGS_REACTION_PCT
+        and reaction_pct * change_pct < 0
+    )
 
 
 def _report_headlines(
@@ -8520,12 +9311,18 @@ def _earnings_context(
         "revenue_surprise_pct": None,
         "revenue_result": None,
         "reaction_pct": None,
+        # The last close BEFORE the report → the last bar: does the report explain the move?
+        "move_since_pct": None,
     }
     ctx.update(_eps_vs_estimate(event["row"]))
     ctx.update(_revenue_vs_estimate(event["row"]))
     if position == EARNINGS_INSIDE_WINDOW:
         idx = _index_for_date(d, today, recent_prices, recent_price_dates)
         ctx["reaction_pct"] = _earnings_reaction_pct(recent_prices, idx)
+    if d <= last_bar:
+        before = _close_index_before(d, recent_price_dates)
+        if before is not None:
+            ctx["move_since_pct"] = _pct_between(recent_prices[before], recent_prices[-1])
     ctx["headlines"] = _report_headlines(news, d, max(as_of, today))
     return ctx
 
@@ -8591,12 +9388,14 @@ def _build_price_action(
          a report is a reason to look whatever the size. An ordinary move with no
          report skips it and shows "Last N Days" + the tier badge.
       3. When it runs: scan earnings + FMP news, and anchor the chart to a catalyst
-         ("Since <date>") when its bar is before the chart's last bar and its OWN
-         since-event move is itself at least Notable — otherwise keep the window.
+         ("Since <date>") when its bar is before the chart's last bar, its OWN
+         since-event move is at least Notable and no smaller a tier than the window's, and
+         the shares did not react to it the other way — otherwise keep the window.
 
     Internal (Pydantic-ignored) keys feed the Stage B prompt: `_news_headlines`
-    (matched catalysts), `_earnings` (the report in or after the window, with results
-    vs estimates), `_market` (the S&P 500 over the same days), `_floor` (why the size
+    (matched catalysts, each with the move before and since it), `_news_oldest` /
+    `_news_truncated` (how far back the feed reached), `_last_session_pct`, `_earnings`
+    (the report in or after the window, with results vs estimates), `_market` (the S&P 500 over the same days), `_floor` (why the size
     floor lifted the tier). `today` pins the clock for tests; production passes None.
     """
     if not recent_prices:
@@ -8696,6 +9495,7 @@ def _build_price_action(
                 "date": d,
                 "index": idx,
                 "abs_move_pct": abs(reaction) if reaction is not None else 0.0,
+                "_reaction": reaction,
                 "_source": "earnings",
             }
             break
@@ -8707,7 +9507,8 @@ def _build_price_action(
         # Priority: largest absolute move wins. Ties → earnings (higher confidence).
         # Catalyst-only ties → most recent date. Only a catalyst whose bar is before the
         # chart's last bar may anchor; a last-bar headline still reaches the prompt.
-        anchorable = [c for c in news_candidates if c["index"] < n - 1]
+        # Nor may a keyword found only in an article's body (`title_match`).
+        anchorable = [c for c in news_candidates if c["index"] < n - 1 and c["title_match"]]
         best_news: Optional[Dict[str, Any]] = None
         if anchorable:
             anchorable.sort(key=lambda c: (c["abs_move_pct"], c["date"]), reverse=True)
@@ -8725,8 +9526,10 @@ def _build_price_action(
             chosen_event = best_news
 
         # Per-catalyst check: only ANCHOR on a catalyst whose OWN since-event move is
-        # itself at least Notable (z or the size floor). If it isn't, the headline
-        # didn't drive the move — the chart keeps the volatility window.
+        # itself at least Notable (z or the size floor) and at least the window's own tier.
+        # If it isn't, the headline didn't drive the move — the chart keeps the volatility
+        # window. Nor on a report the shares answered the OTHER way (2026-12-20: a −25%
+        # before-open miss followed by a rebound read "Earnings Miss, +8.8%").
         if chosen_event:
             ev_idx = chosen_event["index"]
             ev_ref = recent_prices[ev_idx] if 0 <= ev_idx < n else None
@@ -8737,9 +9540,14 @@ def _build_price_action(
                 (current_price - ev_ref) / ev_ref * 100, 1,
             ) if ev_ref else 0.0
             ev_z = _z_score_for_window(ev_change, sigma_daily, ev_days)
-            ev_session, _ = max_session_move(recent_prices, ev_idx, recent_from_idx)
+            # Only the session right after the event is the event's own; a later big day is not.
+            ev_session, _ = max_session_move(
+                recent_prices[:ev_idx + 2], ev_idx, recent_from_idx)
             ev_tier, _ = effective_tier(ev_z, ev_change, ev_session)
-            if sigma_daily is not None and TIER_RANK[ev_tier] < TIER_RANK[TIER_NOTABLE]:
+            if (
+                sigma_daily is not None
+                and TIER_RANK[ev_tier] < max(TIER_RANK[TIER_NOTABLE], TIER_RANK[tier])
+            ) or _opposite_reaction(chosen_event.get("_reaction"), ev_change):
                 chosen_event = None
         # A catalyst on (or past) the last bar has no move after it to anchor: never let
         # its tag and "Since <date>" label sit on top of the window's numbers.
@@ -8775,8 +9583,19 @@ def _build_price_action(
         date_label = chosen_event["date"].strftime("%b ") + str(chosen_event["date"].day)
         window_label = f"Since {date_label}"
         tag = chosen_event["tag"]  # event tag wins over tier tag
+        ev_reaction = chosen_event.get("_reaction")
+        if ev_reaction is not None and (
+            abs(ev_reaction) <= _EARNINGS_REACTION_PCT or ev_reaction * change_pct < 0
+        ):
+            # The badge prints this tag beside the move SINCE the report; a report the
+            # shares barely answered (or answered the other way) does not name that move.
+            tag = tier
     else:
-        window_label = f"Last {window_days} Days"
+        label_days = window_days
+        if price_dates:
+            # A stock listed for 9 days has no "Last 30 Days".
+            label_days = max(1, min(window_days, (last_bar - price_dates[0]).days))
+        window_label = f"Last {label_days} Days" if label_days != 1 else "Last 1 Day"
         tag = tier  # Typical / Notable / Unusual / Extreme
 
     # ── Chart span: AT LEAST _MIN_CHART_DAYS of history so a short-window
@@ -8816,15 +9635,25 @@ def _build_price_action(
     headline_evidence = sorted(
         news_candidates, key=lambda c: c["date"], reverse=True,
     )[:20]
-    evidence_payload = [
-        {
+    evidence_payload = []
+    for c in headline_evidence:
+        before_pct = since_pct = None
+        # How much of the window's move came before this headline, and how much since: a
+        # headline dated after the fall cannot have caused it (ENPH, 2026-12-18).
+        before_idx = _close_index_before(c["date"], price_dates)
+        if before_idx is not None and before_idx >= ref_idx:
+            before_pct = _pct_between(ref_price, recent_prices[before_idx])
+            since_pct = _pct_between(recent_prices[before_idx], recent_prices[-1])
+        evidence_payload.append({
             "tag": c["tag"],
             "date": c["date"].isoformat(),
             "title": c["title"],
             "site": c["site"],
-        }
-        for c in headline_evidence
-    ]
+            "title_match": c["title_match"],
+            "move_before_pct": before_pct,
+            "move_since_pct": since_pct,
+        })
+    news_oldest, news_truncated = _news_coverage(news, window_start)
 
     # ── The report in (or after) the FINAL window, for the prompt ─────
     final_scope = [e for e in events if e["date"] >= window_start]
@@ -8883,6 +9712,12 @@ def _build_price_action(
         # this range instead of reaching into the unsettled session.
         "_window_start": window_start.isoformat(),
         "_last_bar": last_bar.isoformat(),
+        # The last DAILY session, kept here because the hourly chart replaces `prices`.
+        "_last_session_pct": (
+            _pct_between(recent_prices[-2], recent_prices[-1]) if n >= 2 else None
+        ),
+        "_news_oldest": news_oldest,
+        "_news_truncated": news_truncated,
     }
 
 
@@ -8908,6 +9743,9 @@ def _empty_price_action(current_price: float) -> Dict[str, Any]:
         "_earnings_unavailable": False,
         "_market": None,
         "_floor": None,
+        "_last_session_pct": None,
+        "_news_oldest": None,
+        "_news_truncated": False,
     }
 
 
@@ -9475,7 +10313,9 @@ _MOAT_ARCHETYPE_KEYWORDS: List[Tuple[str, Tuple[str, ...]]] = [
     ("insurance", ("insurance", "healthcare plans")),
     ("bank", ("banks", "capital markets", "credit services")),
     ("reit", ("reit", "real estate")),
-    ("utility", ("utilities",)),
+    # FMP's live names are "Regulated Gas" / "Regulated Electric" / "Regulated Water":
+    # without "regulated " a gas distributor fell through to energy's "gas".
+    ("utility", ("utilities", "regulated ")),
     ("energy", ("oil", "gas", "pipeline")),
 ]
 
@@ -9615,8 +10455,9 @@ def _composite_to_tier(composite: float) -> str:
 # Sector → risk_group → β sensitivity multiplier. β ∈ [0.5, 1.5].
 # Defaults to 1.0 for any (sector, group) not listed. Inverted-exposure
 # cases (e.g. Energy benefits from high oil) are NOT modeled with
-# negative β — instead the relevant indicator emission rule is gated
-# by sector elsewhere. Risk groups:
+# negative β — instead the oil card of
+# `_build_macro_risk_factors_from_indicators` is skipped for the Energy
+# sector when oil RISES (a fall is still its risk). Risk groups:
 #   rates, yield_curve, real_rate, inflation, inflation_exp,
 #   credit, oil, fx, vix, manufacturing, unemployment, claims,
 #   geopolitical, regulation
@@ -9767,8 +10608,34 @@ def _beta(sector: Optional[str], risk_group: str) -> float:
     return float(table.get(risk_group, 1.0))
 
 
+# Risk groups where a fall is good news for a company: a weaker dollar, lower yields, Fed
+# easing. Oil is NOT one: a collapse in crude is an adverse demand signal of its own.
+_TAILWIND_RISK_GROUPS = frozenset({"fx", "rates"})
+
+
+def _is_macro_tailwind(rf: Dict[str, Any]) -> bool:
+    """A factor whose own sentence calls it a tailwind. Shown, never scored as a threat."""
+    if rf.get("trend") != "improving":
+        return False
+    group = rf.get("_risk_group") or _infer_risk_group(
+        rf.get("category") or "", rf.get("title") or "",
+    )
+    return group in _TAILWIND_RISK_GROUPS
+
+
+def _tailwind_severity(
+    sev: str, sev_int: int, impact: float, favourable: bool,
+) -> Tuple[str, float]:
+    """(severity, impact) to EMIT. A favourable move is graded on its size, so a 6.5% fall in
+    the dollar carried a red "severe" icon over the word "tailwind": at most 'elevated'."""
+    if favourable and sev_int > 2:
+        return _INT_TO_SEVERITY[2], 2 / 5.0
+    return sev, impact
+
+
 def _build_macro_risk_factors_from_indicators(
     indicators: List[Dict[str, Any]],
+    sector: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Translate the macro indicator snapshot into MacroRiskFactor entries.
 
@@ -9778,6 +10645,9 @@ def _build_macro_risk_factors_from_indicators(
     and falls back to `change_1m_pct`.
 
     Each emitted factor carries `_risk_group` for `_compute_macro_threat` sector β lookup.
+    `sector` gates the one inverted exposure: RISING oil is no risk for an Energy company
+    (its card said "pressures margins" on producers' reports). Skipped rather than worded as
+    a tailwind — the sector also holds refiners and solar names.
 
     ⚠️ **Two sets of bands were re-derived when the sources changed** (see `_MACRO_SERIES`).
     A band calibrated for one instrument is not transferable to a different one, and
@@ -9820,7 +10690,7 @@ def _build_macro_risk_factors_from_indicators(
             sev, sev_int, impact = _classify_indicator_severity(
                 abs(change_3m), (10.0, 20.0, 35.0, 50.0),
             )
-            if sev_int >= 2:
+            if sev_int >= 2 and not (sector == "Energy" and change_3m > 0):
                 out.append({
                     "category": "energy",
                     "title": "Oil Price Pressure",
@@ -9916,6 +10786,7 @@ def _build_macro_risk_factors_from_indicators(
             sev, sev_int, impact = _classify_indicator_severity(
                 abs(change_3m), (8.0, 15.0, 25.0, 40.0),
             )
+            sev, impact = _tailwind_severity(sev, sev_int, impact, change_3m < 0)
             if sev_int >= 2:
                 out.append({
                     "category": "interest_rates",
@@ -9941,6 +10812,7 @@ def _build_macro_risk_factors_from_indicators(
             sev, sev_int, impact = _classify_indicator_severity(
                 abs(change_3m), (1.5, 4.0, 6.0, 9.0),
             )
+            sev, impact = _tailwind_severity(sev, sev_int, impact, change_3m < 0)
             if sev_int >= 2:
                 out.append({
                     "category": "currency",
@@ -9990,6 +10862,10 @@ def _build_macro_risk_factors_from_fred(
       Credit
       * HY OAS → (3, 4, 6, 8)
 
+    `trend` is 'stable' for every factor that reads only a LEVEL (2026-12-20): severity is
+    not a direction, and a "Worsening" arrow on a curve that had steepened was false. Only a
+    measured change (Fed Funds 6-mo Δ, unemployment 6-mo Δ) says worsening / improving.
+
     Each emitted factor carries `_risk_group` for β sensitivity lookup
     by `_compute_macro_threat`. Pydantic ignores the underscore field
     on serialize (extra="ignore" default), but `_strip_internal_fields`
@@ -10013,7 +10889,7 @@ def _build_macro_risk_factors_from_fred(
                 "category": "inflation",
                 "title": "Headline CPI Above Target" if sev_int == 2 else "Elevated Inflation",
                 "impact": round(impact, 2),
-                "trend": "worsening" if sev_int >= 3 else "stable",
+                "trend": "stable",
                 "severity": sev,
                 "description": (
                     f"CPI is +{cpi_yoy:.1f}% YoY (as of {cpi.get('as_of', 'recent')}) — "
@@ -10034,7 +10910,7 @@ def _build_macro_risk_factors_from_fred(
                 "category": "inflation",
                 "title": "Sticky Core Inflation",
                 "impact": round(impact, 2),
-                "trend": "worsening" if sev_int >= 3 else "stable",
+                "trend": "stable",
                 "severity": sev,
                 "description": (
                     f"Core PCE is +{pce_yoy:.1f}% YoY (as of {pce.get('as_of', 'recent')}) — "
@@ -10053,9 +10929,12 @@ def _build_macro_risk_factors_from_fred(
         if sev_int >= 2:
             out.append({
                 "category": "inflation",
-                "title": "Unanchored Inflation Expectations",
+                "title": (
+                    "Unanchored Inflation Expectations" if sev_int >= 4
+                    else "Inflation Expectations Above Target"
+                ),
                 "impact": round(impact, 2),
-                "trend": "worsening" if sev_int >= 3 else "stable",
+                "trend": "stable",
                 "severity": sev,
                 "description": (
                     f"5Y breakeven at {bei_val:.2f}% — markets pricing inflation "
@@ -10088,10 +10967,12 @@ def _build_macro_risk_factors_from_fred(
 
     # ── Fed Funds 6-mo Δ (FEDFUNDS) — tightening pace ──────────────
     if ff and ff.get("change_6mo_pct") is not None:
-        delta = float(ff["change_6mo_pct"])
+        # 2 dp, as printed: the series has 2 dp, and subtraction noise sits on the bands.
+        delta = round(float(ff["change_6mo_pct"]), 2)
         sev, sev_int, impact = _classify_indicator_severity(
             abs(delta), (0.5, 1.0, 2.0, 3.0),
         )
+        sev, impact = _tailwind_severity(sev, sev_int, impact, delta < 0)
         if sev_int >= 2:
             out.append({
                 "category": "interest_rates",
@@ -10143,7 +11024,7 @@ def _build_macro_risk_factors_from_fred(
                 "category": "interest_rates",
                 "title": "High Real Rates",
                 "impact": round(impact, 2),
-                "trend": "worsening" if sev_int >= 3 else "stable",
+                "trend": "stable",
                 "severity": sev,
                 "description": (
                     f"Real 10Y yield {real_rate:+.2f}% (10Y nominal − CPI YoY) — "
@@ -10164,13 +11045,20 @@ def _build_macro_risk_factors_from_fred(
             inverted = s < 0
             out.append({
                 "category": "interest_rates",
-                "title": "Inverted Yield Curve" if inverted else "Flattening Yield Curve",
+                "title": (
+                    "Inverted Yield Curve" if inverted
+                    else "Flat Yield Curve" if s <= 0.3 else "Narrow Yield Spread"
+                ),
                 "impact": round(impact, 2),
-                "trend": "worsening",
+                "trend": "stable",
                 "severity": sev,
                 "description": (
                     f"10Y-2Y spread at {s:+.2f}% — "
-                    f"{'historically reliable recession signal.' if inverted else 'curve flattening, slowdown risk.'}"
+                    + (
+                        "historically reliable recession signal." if inverted
+                        else "a flat curve, a slowdown signal." if s <= 0.3
+                        else "a narrow gap, a mild slowdown signal."
+                    )
                 ),
                 "_risk_group": "yield_curve",
             })
@@ -10178,7 +11066,9 @@ def _build_macro_risk_factors_from_fred(
     # ── Unemployment 6-mo Δ (UNRATE) — Sahm-rule proxy ─────────────
     unemp = by_id.get("UNRATE")
     if unemp and unemp.get("change_6mo_pct") is not None:
-        unemp_delta = float(unemp["change_6mo_pct"])
+        # Rounded before it is graded: UNRATE has one decimal, so every move of 0.1 / 0.3 /
+        # 0.5 / 0.7 sits exactly on a band and subtraction noise picked the side.
+        unemp_delta = round(float(unemp["change_6mo_pct"]), 2)
         unemp_level = float(unemp.get("latest") or 0.0)
         if unemp_delta > 0:  # only emit on rising unemployment
             sev, sev_int, impact = _classify_indicator_severity(
@@ -10211,7 +11101,7 @@ def _build_macro_risk_factors_from_fred(
                 "category": "recession",
                 "title": "Elevated Jobless Claims",
                 "impact": round(impact, 2),
-                "trend": "worsening",
+                "trend": "stable",
                 "severity": sev,
                 "description": (
                     f"Initial claims at {claims_k:.0f}k — labor market stress "
@@ -10230,9 +11120,9 @@ def _build_macro_risk_factors_from_fred(
         if sev_int >= 2:
             out.append({
                 "category": "credit",
-                "title": "Widening Credit Spreads",
+                "title": "Elevated Credit Spreads",
                 "impact": round(impact, 2),
-                "trend": "worsening" if sev_int >= 3 else "stable",
+                "trend": "stable",
                 "severity": sev,
                 "description": (
                     f"ICE BofA HY OAS at {hy_level:.2f}% — credit markets "
@@ -10270,8 +11160,12 @@ def _merge_macro_risk_factors(
             continue
         out.append(f)
         seen_categories.add(cat)
+    # A tailwind comes after the risks of its own tier, so it never leads the headline.
     out.sort(
-        key=lambda rf: _SEVERITY_INT.get((rf.get("severity") or "low").lower(), 1),
+        key=lambda rf: (
+            _SEVERITY_INT.get((rf.get("severity") or "low").lower(), 1),
+            not _is_macro_tailwind(rf),
+        ),
         reverse=True,
     )
     return out[:6]
@@ -10852,6 +11746,53 @@ def _resolve_focal_roic_ttm(km_ttm: Any, ratios_ttm: Any) -> Optional[float]:
     return None
 
 
+def _cap_usd(profile: Any, *, ticker: str = "") -> Optional[float]:
+    """The profile's market cap in US DOLLARS, for the competitor floor and size sort only
+    (2026-12-20). FMP gives a foreign listing's cap in its own currency: NAVER's 33 trillion
+    won outranked Microsoft on the GOOGL report and pushed Meta off the list.
+
+    No currency or USD → as sent. A non-positive / non-finite cap → 0.0 (below every floor).
+    A currency that is present but has no rate → None and a warning: the size is unknown, so
+    the peer cannot be ranked. The rates are rounded (`_FLOOR_UNITS_PER_USD`); never show
+    this figure."""
+    row = profile if isinstance(profile, dict) else {}
+    cap = _finite_or_none(row.get("mktCap"))
+    if cap is None or cap <= 0:
+        return 0.0
+    raw_currency = row.get("currency")
+    if raw_currency is None or not str(raw_currency).strip():
+        return cap
+    from app.services.moat_scoring_service import _FLOOR_UNITS_PER_USD
+
+    rate = _FLOOR_UNITS_PER_USD.get(currency_code(raw_currency) or "")
+    if not rate:
+        logger.warning(
+            "[report-competitors] ticker=%s: %s trades in %r, which has no US-dollar rate — "
+            "its market cap cannot be ranked", ticker, row.get("symbol"), raw_currency,
+        )
+        return None
+    return cap / rate
+
+
+def _same_issuer(a: Any, b: Any) -> bool:
+    """Two profiles of ONE company (GOOG / GOOGL, an ADR and its home listing). The SEC's CIK
+    decides when both carry one; only when either lacks it do the normalized names decide.
+    Two different CIKs are two companies whatever their names; nothing matches on two blanks."""
+    from app.services.stock_search_service import _normalize_company_name
+
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return False
+    cik_a, cik_b = _normalize_cik(a.get("cik")), _normalize_cik(b.get("cik"))
+    if cik_a and cik_b:
+        return cik_a == cik_b
+    names = [
+        _normalize_company_name(p.get("companyName"))
+        if isinstance(p.get("companyName"), str) else ""
+        for p in (a, b)
+    ]
+    return bool(names[0]) and names[0] == names[1]
+
+
 def _build_competitors(
     my_ticker: str,
     my_profile: Dict[str, Any],
@@ -10884,9 +11825,10 @@ def _build_competitors(
         Used when the peer (or focal) lacks ROIC. `score_basis = "absolute"`.
 
     Selection (FMP `/stock-peers` + industry universe, whose ranks are list
-    order, not directness): drop peers below max(focal × 5%, $5B), keep the
-    top `_COMPETITOR_MAX_N` by mktCap, score, drop the unscorable, return
-    highest score first. The caller marks the report
+    order, not directness): drop the focal's other share classes and listings
+    (`_same_issuer`) and peers below max(focal × 5%, $5B), keep the top
+    `_COMPETITOR_MAX_N` by market cap in US dollars (`_cap_usd`), one listing per
+    company, score, drop the unscorable, return highest score first. The caller marks the report
     `competitor_order = "threat"`.
 
     Threat buckets read off the final score (≥7.0 high, ≤3.0 low, else
@@ -10924,7 +11866,7 @@ def _build_competitors(
     peer_ranks = peer_ranks or {}
     focal_sym = (my_ticker or "").upper()
 
-    focal_mkt_cap = _finite_or_none((my_profile or {}).get("mktCap")) or 0.0
+    focal_mkt_cap = _cap_usd(my_profile, ticker=my_ticker) or 0.0
     floor = max(
         focal_mkt_cap * _COMPETITOR_MKT_CAP_FLOOR_RATIO,
         _COMPETITOR_MKT_CAP_FLOOR_ABS,
@@ -10940,8 +11882,14 @@ def _build_competitors(
         sym = raw_sym.strip().upper() if isinstance(raw_sym, str) else ""
         if not sym or sym == focal_sym or sym in seen:
             continue
-        mkt_cap = _finite_or_none(p.get("mktCap")) or 0.0
-        if mkt_cap < floor:
+        if _same_issuer(p, my_profile):
+            logger.info(
+                "[report-competitors] ticker=%s: %s is the same company — not a competitor",
+                my_ticker, sym,
+            )
+            continue
+        mkt_cap = _cap_usd(p, ticker=my_ticker)
+        if mkt_cap is None or mkt_cap < floor:
             continue
         seen.add(sym)
         survivors.append({"profile": p, "symbol": sym, "mkt_cap": mkt_cap})
@@ -10954,7 +11902,13 @@ def _build_competitors(
         return []
 
     survivors.sort(key=lambda s: s["mkt_cap"], reverse=True)
-    survivors = survivors[:_COMPETITOR_MAX_N]
+    # One row per company: the larger listing of a dual-class or ADR pair (2026-12-20).
+    # `n_total_peers` and the ranks stay the original peer list's.
+    unique: List[Dict[str, Any]] = []
+    for s in survivors:
+        if not any(_same_issuer(s["profile"], kept["profile"]) for kept in unique):
+            unique.append(s)
+    survivors = unique[:_COMPETITOR_MAX_N]
 
     total_peer_cap = sum(s["mkt_cap"] for s in survivors)
     if total_peer_cap <= 0:
@@ -11283,12 +12237,17 @@ def _compute_macro_threat(
          backdrop. A lone extreme indicator caps at "high"; correlated rate
          metrics collapse to one front.
 
-    Empty risk-factor set → ("low", 1.0). No fabrication.
+    A factor its own card calls a tailwind (`_is_macro_tailwind`: a weaker dollar, lower
+    yields, Fed easing) is left out of the score (2026-12-20): graded on abs(change) alone, a
+    falling dollar with falling yields read CRITICAL on a calm tape.
+
+    Empty risk-factor set (or nothing but tailwinds) → ("low", 1.0). No fabrication.
 
     Returns (tier_string, composite_score). Tier mapping is in
     `_composite_to_tier`. Sector β is looked up by `_beta`; an
     un-mapped (sector, group) pair degrades to β=1.0.
     """
+    risk_factors = [rf for rf in risk_factors or [] if not _is_macro_tailwind(rf)]
     if not risk_factors:
         return "low", 1.0
 
@@ -11375,11 +12334,13 @@ def _fallback_macro_headline(
     if not risk_factors:
         if not measured:
             return (
-                "Macro data unavailable — economic indicators could not be read, "
+                f"{MACRO_UNAVAILABLE_PREFIX} — economic indicators could not be read, "
                 "so no macro assessment was made."
             )
         return "Benign macro backdrop — no indicators tripping risk thresholds."
     phrase = _THREAT_PHRASE.get((threat_level or "elevated").lower(), "Elevated macro risk")
+    if all(_is_macro_tailwind(rf) for rf in risk_factors):
+        return f"{phrase} — the only moves on the board are tailwinds."
     top = (risk_factors[0].get("title") or "").strip()
     n = len(risk_factors)
     suffix = f"{n} active factor{'s' if n != 1 else ''}"
@@ -11407,6 +12368,11 @@ def _fallback_macro_brief(
                 "unknown rather than benign."
             )
         return "No macro indicators are currently tripping risk thresholds for this name."
+    if all(_is_macro_tailwind(rf) for rf in risk_factors):
+        return (
+            f"The macro backdrop reads {(threat_level or 'low').lower()}: the only moves on "
+            "the board are tailwinds. Watch for a reversal that could re-rate the name."
+        )
     titles = [(rf.get("title") or "").strip() for rf in risk_factors[:3] if rf.get("title")]
     lead = ", ".join(titles) if titles else "multiple fronts"
     return (
@@ -11747,6 +12713,42 @@ def _non_usd_statement_codes(rows: Any) -> List[str]:
     return sorted(c for c in codes if c and c != "USD")
 
 
+def _margin_period_tag(out: Any, name: str) -> str:
+    """" (TTM)" when `computed`'s margin came from the trailing-twelve-month ratios, else ""
+    (2026-12-20). An untagged 12-month margin was written up as a fiscal year's result. The
+    same presence test as `_compute_metrics._cur_margin`: the TTM row decides when it carries
+    the field, else the annual row answered."""
+    rows = getattr(out, "ratios_ttm", None)
+    row = rows[0] if isinstance(rows, list) and rows else rows
+    if not isinstance(row, dict):
+        return ""
+    return " (TTM)" if (
+        row.get(f"{name}TTM") is not None or row.get(name) is not None
+    ) else ""
+
+
+#: After an estimate line that carries no estimate. A refusal is our model's limit, yet the
+#: writer turned "free cash flow was negative in the last fiscal year, so ... not published"
+#: into a bear point and a critical factor against the company (2026-12-20).
+_NO_ESTIMATE_RULE = (
+    "This is a limit of our own model, not a fact about the company. Never cite it, never "
+    "use it as a bull point, bear point or factor, and do not mention that an estimate is "
+    "missing."
+)
+
+
+def _institutions_flow_text(net_flow_millions: Any) -> str:
+    """"net selling of 12.2M shares": the size without a sign. A signed figure beside the
+    word reached readers as "shed negative 12.2M shares" (2026-12-20)."""
+    flow = _finite_or_none(net_flow_millions)
+    if flow is None:
+        return "net share change not available"
+    flow = round(flow, 1)
+    if flow == 0:
+        return "no net change in shares"
+    return f"net {'buying' if flow > 0 else 'selling'} of {abs(flow):,.1f}M shares"
+
+
 def build_financial_context(out: CollectedTickerData) -> str:
     """Compact, fact-only evidence string for Stage A and Stage B prompts.
 
@@ -11817,9 +12819,15 @@ def build_financial_context(out: CollectedTickerData) -> str:
     # model at all, or it comes back as a bull or bear point.
     excluded_rows = _score_excluded(out)
     if not excluded_rows:
-        parts.append(f"Gross Margin: {_fmt_pct_or_na(c.get('gross_margin'))}")
-    parts.append(f"Net Margin: {_fmt_pct_or_na(c.get('net_margin'))}")
-    parts.append(f"Operating Margin: {_fmt_pct_or_na(c.get('operating_margin'))}")
+        parts.append(
+            f"Gross Margin{_margin_period_tag(out, 'grossProfitMargin')}: "
+            f"{_fmt_pct_or_na(c.get('gross_margin'))}")
+    parts.append(
+        f"Net Margin{_margin_period_tag(out, 'netProfitMargin')}: "
+        f"{_fmt_pct_or_na(c.get('net_margin'))}")
+    parts.append(
+        f"Operating Margin{_margin_period_tag(out, 'operatingProfitMargin')}: "
+        f"{_fmt_pct_or_na(c.get('operating_margin'))}")
     parts.append(f"ROE: {_fmt_pct_or_na(c.get('roe'))}")
     if excluded_rows:
         parts.append(_EXCLUDED_CONTEXT_LINE)
@@ -11856,9 +12864,11 @@ def build_financial_context(out: CollectedTickerData) -> str:
             parts.append(line)
             parts.append(_CAYDEX_ESTIMATE_RULE)
         elif est is not None and getattr(est, "status", None) == "refused":
-            parts.append(f"Caydex Fair Value Estimate: not published — {est.refusal_reason}")
+            parts.append("Caydex Fair Value Estimate: not published.")
+            parts.append(_NO_ESTIMATE_RULE)
         else:
-            parts.append("Caydex Fair Value Estimate: unavailable")
+            parts.append("Caydex Fair Value Estimate: unavailable.")
+            parts.append(_NO_ESTIMATE_RULE)
     else:
         parts.append(f"DCF Fair Value: {_fmt_currency_or_na(c.get('fair_value'))}")
         parts.append(f"DCF Upside: {_fmt_pct_or_na(c.get('upside_pct'))}")
@@ -11951,16 +12961,25 @@ def build_financial_context(out: CollectedTickerData) -> str:
             parts.append(f"EV/EBITDA: {_mult(_ev)}")
             parts.append(f"P/FCF: {_mult(_pfcf)}")
 
-    if estimates:
+    # The NEXT two forecast years, through the chart's own row builder (2026-12-20): FMP sends
+    # estimates furthest year first, so the raw `estimates[:2]` was the two least covered
+    # years, and a blank EPS printed as $0.00.
+    actuals, forecasts = _annual_timeline_rows(income, estimates)
+    if not actuals:
+        # With no income statement nothing marks a past year as reported, and FMP's estimates
+        # go years back: keep only the years still ahead.
+        today = datetime.now(timezone.utc).date().isoformat()
+        forecasts = [row for row in forecasts if row.period_end >= today]
+    if forecasts:
         parts.append("\nAnalyst Estimates:")
         # In the filer's reporting currency, as the chart and the projection list label them:
         # BABA's yuan estimates read "$1.1T" here beside "CNY 1.1T" there (2026-11-14).
         est_currency = _engine_reporting_currency(out.income, None, out.ticker)
-        for est in estimates[:2]:
+        for row in forecasts[:2]:
             parts.append(
-                f"  {est.get('date', '?')}: "
-                f"Rev {_format_money_compact(_est_revenue(est), est_currency)}, "
-                f"EPS {_signed_eps_label(_est_eps(est), est_currency)}"
+                f"  FY{row.fy} (ends {row.period_end}): "
+                f"Rev {_format_money_compact(row.revenue, est_currency)}, "
+                f"EPS {_signed_eps_label(row.eps, est_currency)}"
             )
         if _revenue_gross_of_interest(out):
             parts.append(
@@ -12013,10 +13032,9 @@ def build_financial_context(out: CollectedTickerData) -> str:
     if out.holders_response and out.holders_response.hedge_funds_data:
         hf = out.holders_response.hedge_funds_data
         summ = hf.summary
-        direction = "net buying" if summ.is_positive else "net selling"
         parts.append(
-            f"\nInstitutions (13F, {summ.period_description}): {direction}, "
-            f"{summ.total_net_flow:+.1f}M shares net informative flow"
+            f"\nInstitutions (13F, {summ.period_description}): "
+            f"{_institutions_flow_text(summ.total_net_flow)}"
         )
         latest = next(
             (p for p in reversed(hf.flow_data)
@@ -12136,6 +13154,45 @@ def build_financial_context(out: CollectedTickerData) -> str:
     return "\n".join(parts)
 
 
+# What twelve months (or what day) a card's figures cover, for the model only. Growth says its
+# own period in the header. Placed after the colon: "Profitability (4/5): [...]".
+_CARD_PERIOD_NOTE = {
+    "Profitability": "trailing twelve months",
+    "Valuation": "trailing twelve months",
+    "Financial Health": "latest balance sheet unless a row says otherwise",
+}
+# On the row, never in the note above: a bank's card has no interest-coverage row, and the
+# model is not told about a figure the report withholds.
+_HEALTH_INCOME_ROW_PERIOD = {
+    "interest_coverage": "trailing twelve months",
+    "altman_z": "latest balance sheet with trailing-twelve-month income",
+}
+_MARGIN_METRIC_KEYS = frozenset({"gross_margin", "operating_margin", "net_margin"})
+
+
+def _row_period_note(title: str, metric: Any) -> Optional[str]:
+    """The period of a row that differs from its card's note, or None.
+
+    Valuation names it (`period_label`, "FY2026"). Profitability's fiscal-year margin
+    fallback is the one margin shown with a figure but no score (`profitability_snapshot_
+    service`: "shown, but neither compared nor scored")."""
+    if not any(ch.isdigit() for ch in str(getattr(metric, "value", None) or "")):
+        return None
+    key = getattr(metric, "metric_key", None)
+    if title == "Financial Health":
+        return _HEALTH_INCOME_ROW_PERIOD.get(key) if isinstance(key, str) else None
+    closed: Optional[str] = None
+    if title == "Valuation":
+        label = getattr(metric, "period_label", None)
+        closed = label.strip() if isinstance(label, str) and label.strip() else None
+    elif (
+        title == "Profitability" and key in _MARGIN_METRIC_KEYS
+        and getattr(metric, "score", None) is None
+    ):
+        closed = "latest full fiscal year"
+    return f"{closed} figure, not trailing twelve months" if closed else None
+
+
 def _format_snapshot_card_values(out: "CollectedTickerData") -> str:
     """Render the four Fundamentals & Growth cards as a single ground-truth
     block. Returns '' when no snapshot succeeded so we don't waste tokens
@@ -12162,7 +13219,8 @@ def _format_snapshot_card_values(out: "CollectedTickerData") -> str:
         rated = f"{rating}/5" if rating > 0 else "unrated"
         # The Growth rows are annual on purpose; the other cards are TTM.
         period = ", latest full fiscal year" if title == "Growth" else ""
-        rendered.append(f"\n{title} ({rated}{period}):")
+        note = _CARD_PERIOD_NOTE.get(title)
+        rendered.append(f"\n{title} ({rated}{period}):" + (f" [{note}]" if note else ""))
         for m in snap.metrics:
             if excluded_rows and getattr(m, "metric_key", None) == DEBT_TO_EQUITY:
                 continue
@@ -12172,7 +13230,11 @@ def _format_snapshot_card_values(out: "CollectedTickerData") -> str:
             # the frozen narrative says "sector average" beside it (2026-10-08). The same
             # helper applies the model-only renames ("Insider Ownership" is 100 − free float:
             # `narrative_prompts.REPORT_INSIDER_OWNERSHIP_LABEL`); the wire label is untouched.
-            rendered.append(f"  {report_model_metric_name(m)}: {m.value}")
+            row_note = _row_period_note(title, m)
+            rendered.append(
+                f"  {report_model_metric_name(m)}: {m.value}"
+                + (f" ({row_note})" if row_note else "")
+            )
     if not rendered:
         return ""
     header = (

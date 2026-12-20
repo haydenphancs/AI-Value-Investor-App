@@ -37,7 +37,7 @@ from app.services._stale_while_revalidate import (
 )
 from app.database import get_supabase
 from app.utils.inflight import fail_shared_future
-from app.utils.margins import free_cash_flow_reading
+from app.utils.margins import free_cash_flow_reading, newest_gross_margin_is_suspect
 from app.integrations.fmp import get_fmp_client
 from app.utils.period_labels import (
     annual_benchmark_key,
@@ -111,7 +111,10 @@ _DEGRADED_CACHE_TTL = 60
 # v10 (2026-11-05): a company with `score_excluded_rows` has no gross or FCF margin line: a
 #     bank's gross margin is FMP's arithmetic on gross interest income, and the chart and chat
 #     must not state what the card's row calls N/M. A v9 row drew them.
-_PP_PAYLOAD_VERSION = 10
+# v11 (2026-12-20): a just-reported quarter whose gross margin is a vendor glitch has none
+#     (`newest_gross_margin_is_suspect`: ORCL's 99.19% on a flat operating margin). A v10 row
+#     drew it, and the Profitability card reads the gap to withhold its TTM gross margin.
+_PP_PAYLOAD_VERSION = 11
 _VERSION_KEY = "payload_version"
 
 # The margin whose peer line the live Profit Power card draws (and Cay AI quotes): its
@@ -439,6 +442,18 @@ def _build_margin_points(
 
     if not is_quarterly:
         results = _collapse_duplicate_periods(results, ticker)
+    elif newest_gross_margin_is_suspect(
+        [p["gross_margin"] for p in results], [p["operating_margin"] for p in results],
+    ):
+        # Withheld, never replaced: the rebuild after FMP corrects the quarter restores it.
+        logger.warning(
+            "[gross-margin-glitch] profit_power[%s]: %s gross margin %.2f%% is far above the "
+            "quarters before it on a steady operating margin (%.2f%%) — withheld as an "
+            "unconfirmed vendor figure",
+            ticker or "?", results[-1]["period"], results[-1]["gross_margin"],
+            results[-1]["operating_margin"],
+        )
+        results[-1]["gross_margin"] = None
     return results
 
 

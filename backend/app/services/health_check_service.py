@@ -60,6 +60,7 @@ from app.services.financials_metric_gate import (  # noqa: F401  (re-exported na
 )
 from app.services.sector_benchmark_lookup import get_sector_benchmark_lookup, lookup_failed
 from app.services.sector_benchmark_service import _normalize_sector
+from app.utils.market_cap_currency import statement_currency_market_cap
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +132,10 @@ _CACHE_TTL = 300  # 5 minutes
 #     below … Adequate but tight" and "below … Thin near-cash cushion". It also stops QR
 #     saying "above … Solid" at +5..+10%, where its status (+10 / −25) is neutral. The
 #     insight text is stored in the row, so a v10 row is rebuilt.
-_HC_PAYLOAD_VERSION = 11
+# 12 (2026-12-20): the Altman Z's market cap is in the statements' currency
+#     (`app.utils.market_cap_currency`). A v11 row of a non-USD filer divided a US-dollar cap
+#     by local-currency liabilities: BABA read 1.65 "Distress" for 2.89 "Grey Zone".
+_HC_PAYLOAD_VERSION = 12
 _HC_VERSION_KEY = "payload_version"
 
 # ── Fund-shaped empty builds (2026-10-01) ─────────────────────────────────────────
@@ -1792,9 +1796,11 @@ class HealthCheckService:
 
         # Extract market cap for Z-Score
         profile_data = profile if isinstance(profile, dict) else (profile[0] if isinstance(profile, list) and profile else {})
-        mcap = _safe_float(profile_data, "mktCap")
-        if mcap is None:
-            mcap = _safe_float(profile_data, "marketCap")
+        # (in the statements' currency; None — no Z — when that cannot be had).
+        mcap = statement_currency_market_cap(
+            profile_data, [balance_sheet, *(inc_raw if isinstance(inc_raw, list) else [])],
+            key_metrics, ticker=ticker,
+        )
 
         # Phase 3: get sector and look up benchmarks
         raw_sector = profile.get("sector", "") if isinstance(profile, dict) else ""

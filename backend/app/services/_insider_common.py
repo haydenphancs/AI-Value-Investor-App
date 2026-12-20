@@ -34,6 +34,11 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 logger = logging.getLogger(__name__)
 
 
+# A generational suffix belongs at the END of a name, in its own spelling: FMP's
+# "ROBERTSON DONALD F. JR" read "Donald F. Jr Robertson" (2026-12-20).
+_NAME_SUFFIXES = {"jr": "Jr.", "sr": "Sr.", "ii": "II", "iii": "III", "iv": "IV"}
+
+
 def normalize_insider_name(raw: Optional[str]) -> str:
     """Convert an FMP-style insider name into a natural 'First Middle Last'.
 
@@ -42,7 +47,8 @@ def normalize_insider_name(raw: Optional[str]) -> str:
       - 'Ellison, Lawrence Joseph'  (mixed case with a comma)
 
     Both collapse to 'Lawrence Joseph Ellison'. Single-letter middle tokens
-    get a period appended ('Sicilia Michael D' → 'Michael D. Sicilia').
+    get a period appended ('Sicilia Michael D' → 'Michael D. Sicilia'), and a
+    suffix goes last ('GATES WILLIAM H III' → 'William H. Gates III').
     Falls back to 'Insider' for empty/None so callers can render without a
     None-check.
 
@@ -75,11 +81,22 @@ def normalize_insider_name(raw: Optional[str]) -> str:
         last_part = parts[0]
         first_middle_part = " ".join(parts[1:])
 
-    last_titled = _tok(last_part)
-    first_middle_titled = " ".join(
-        _tok(t) for t in first_middle_part.split() if _tok(t)
-    )
-    return f"{first_middle_titled} {last_titled}".strip() or "Insider"
+    suffixes: List[str] = []
+
+    def _words(part: str) -> str:
+        kept = []
+        for token in part.replace(",", " ").split():
+            suffix = _NAME_SUFFIXES.get(token.strip(".").lower())
+            if suffix:
+                if suffix not in suffixes:
+                    suffixes.append(suffix)
+            elif _tok(token):
+                kept.append(_tok(token))
+        return " ".join(kept)
+
+    last_titled, first_middle_titled = _words(last_part), _words(first_middle_part)
+    name = " ".join(p for p in (first_middle_titled, last_titled, *suffixes) if p)
+    return name or "Insider"
 
 
 # A name that is an entity, not a person: `normalize_insider_name` reorders "LAST FIRST", which
@@ -92,11 +109,17 @@ _ENTITY_RE = re.compile(
 )
 
 
+_ENTITY_CAPS_RE = re.compile(r"\b(?:llc|lp|llp|plc|ii|iii|iv|vi|vii|viii|ix)\b", re.I)
+
+
 def _display_name(raw: Any) -> str:
     """A person's name as 'First Middle Last'; an entity's (LLC, fund, trust…) as filed."""
     if isinstance(raw, str) and _ENTITY_RE.search(raw):
         text = " ".join(raw.split())
-        return text.title() if text.isupper() else text
+        if not text.isupper():
+            return text
+        # "MAGNETAR FINANCIAL LLC" → "Magnetar Financial LLC": the legal form stays in capitals.
+        return _ENTITY_CAPS_RE.sub(lambda m: m.group(0).upper(), text.title())
     return normalize_insider_name(raw)
 
 
@@ -806,21 +829,199 @@ def needs_close(rows: Any) -> bool:
 async def insider_split_days(source: Any, symbol: str) -> Optional[List[str]]:
     """Split dates over the insider window, from `corporate_actions_source`. None = could not
     check, which is never "no split": `priced_close_lookup` then refuses every close."""
+    rows = await _read_split_rows(source, symbol, "rows with no price stay unvalued")
+    return None if rows is None else split_days_of(rows)
+
+
+def split_days_of(rows: Iterable[Any]) -> List[str]:
+    """The dates of `get_split_rows`' rows, oldest first (`priced_close_lookup`'s input)."""
+    return sorted(str(r.get("date") or "")[:10] for r in rows if isinstance(r, dict))
+
+
+async def _read_split_rows(
+    source: Any, symbol: str, consequence: str,
+) -> Optional[List[Dict[str, Any]]]:
+    """`get_split_rows` over the insider window; None (logged) when it could not be read."""
     today = datetime.now(timezone.utc).date().isoformat()
     try:
         rows = await source.get_split_rows(symbol, insider_window_cutoff(), today)
-    except Exception as e:  # noqa: BLE001 — a failed lookup degrades to "unpriced", never a guess
+    except Exception as e:  # noqa: BLE001 — a failed lookup degrades to "unknown", never a guess
         logger.warning(
-            "[insider-split-lookup] %s: %s: %s — rows with no price stay unvalued",
-            symbol, type(e).__name__, e,
+            "[insider-split-lookup] %s: %s: %s — %s", symbol, type(e).__name__, e, consequence,
         )
         return None
     if rows is None:
-        logger.warning(
-            "[insider-split-lookup] %s: no answer — rows with no price stay unvalued", symbol,
-        )
+        logger.warning("[insider-split-lookup] %s: no answer — %s", symbol, consequence)
         return None
-    return sorted(str(r.get("date") or "")[:10] for r in rows if isinstance(r, dict))
+    return [r for r in rows if isinstance(r, dict)]
+
+
+#: The same split dated twice: FMP's traded closes before the last session ahead of a split can be
+#: divided twice (measured 2026-12-19: ZYN, WFF), so the derivation names it on two sessions.
+_SAME_SPLIT_DAYS = 7
+
+
+def split_steps(splits: Any) -> List[Tuple[str, float]]:
+    """(first session on the new share count, new shares per old share), oldest first, from
+    `get_split_rows`' rows. A row with no date or no usable ratio is skipped, and one split dated
+    twice counts once, on the later date."""
+    found: List[Tuple[date, float]] = []
+    for row in splits if isinstance(splits, (list, tuple)) else []:
+        if not isinstance(row, dict):
+            continue
+        num, den = _finite_number(row.get("numerator")), _finite_number(row.get("denominator"))
+        try:
+            day = date.fromisoformat(str(row.get("date") or "")[:10])
+        except ValueError:
+            continue
+        if num and den and num > 0 and den > 0 and num != den:
+            found.append((day, num / den))
+    found.sort()
+    out: List[Tuple[date, float]] = []
+    for day, ratio in found:
+        if (out and math.isclose(out[-1][1], ratio, rel_tol=1e-9)
+                and (day - out[-1][0]).days <= _SAME_SPLIT_DAYS):
+            out.pop()
+        out.append((day, ratio))
+    return [(day.isoformat(), ratio) for day, ratio in out]
+
+
+def restated_share_count(
+    shares: Any,
+    trade_date: Any,
+    splits: Any,
+    *,
+    price: Optional[float] = None,
+    close: Optional[float] = None,
+) -> float:
+    """A share count from `trade_date` in TODAY's shares: multiplied by every split dated after
+    that day (a trade on a split's first session is already on the new count).
+
+    For share COUNTS only. A filed dollar amount is count x price as filed, which no split
+    changes. A Form 4 filed after a split may already state the trade in new shares: with the
+    row's filed `price` and that day's split-adjusted `close`, a price that sits nearer the close
+    than the close times the split is left alone. An unreadable count or date changes nothing."""
+    count = _finite_number(shares) or 0.0
+    day = str(trade_date or "")[:10]
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        return count
+    factor = 1.0
+    for split_day, ratio in split_steps(splits):
+        if day < split_day:
+            factor *= ratio
+    if factor == 1.0:
+        return count
+    if price and close and price > 0 and close > 0:
+        seen = math.log(price / close)
+        if abs(seen) < abs(seen - math.log(factor)):
+            return count
+    out = count * factor
+    return out if math.isfinite(out) else count
+
+
+def insider_row_shares(
+    row: Dict[str, Any],
+    *,
+    symbol: object = "",
+    splits: Any = (),
+    close_on: Optional[Callable[[str], Optional[float]]] = None,
+) -> float:
+    """One Form 4 line's shares (positive) in `symbol`'s own class and in today's share count:
+    what the report's table, the Holders bars and both summaries add up. Never multiply a price
+    by it; dollars come from `insider_row_value`.
+
+    `close_on` is `close_lookup(split-adjusted closes)`, NOT `priced_close_lookup`, which hides
+    exactly the days before a split."""
+    multiple = share_class_multiple(symbol, row.get("securityName"))
+    shares = abs(_finite_number(row.get("securitiesTransacted")) or 0.0) * multiple
+    if not splits:
+        return shares
+    day = insider_row_date(row)
+    price = _finite_number(row.get("price"))
+    return restated_share_count(
+        shares, day, splits,
+        price=price / multiple if price else None,
+        close=close_on(day) if close_on is not None else None,
+    )
+
+
+#: A filed price this far from the same day's split-adjusted close is worth a split lookup: two
+#: price-series calls, so never made for an ordinary ticker. Below a 5-for-4 split.
+_BASIS_UP, _BASIS_DOWN = 1.2, 0.84
+#: No nameable split moves a price this far (the classifier stops at 1-for-100).
+_BASIS_UNNAMED = 50.0
+
+
+def _basis_gaps(
+    rows: Any, close_on: Callable[[str], Optional[float]], symbol: object,
+) -> List[Tuple[str, float]]:
+    """(day, filed price / that day's split-adjusted close) of every open-market line in the
+    window whose price is off its close by a split's size."""
+    cutoff = insider_window_cutoff()
+    out: List[Tuple[str, float]] = []
+    for row in rows if isinstance(rows, (list, tuple)) else []:
+        if not isinstance(row, dict) or not is_equity_line(row.get("securityName")):
+            continue
+        if not is_informative(classify_insider_transaction(row.get("transactionType") or "")):
+            continue
+        day, price = insider_row_date(row), _finite_number(row.get("price"))
+        if day < cutoff or not price or price <= 0:
+            continue
+        close = close_on(day)
+        if not close or close <= 0:
+            continue
+        ratio = price / share_class_multiple(symbol, row.get("securityName")) / close
+        if ratio >= _BASIS_UP or ratio <= _BASIS_DOWN:
+            out.append((day, ratio))
+    return out
+
+
+def split_lookup_needed(rows: Any, closes: Iterable[Tuple[Any, Any]], symbol: object = "") -> bool:
+    """Could a split change these Form 4 share counts? Free: True when a filed price sits far from
+    its own day's split-adjusted close, or a line has no price to compare. False for an ordinary
+    ticker, and with no closes held: the caller's own price history failed, which it reports."""
+    return needs_close(rows) or bool(_basis_gaps(rows, close_lookup(closes or []), symbol))
+
+
+async def insider_split_rows(
+    source: Any,
+    symbol: str,
+    rows: Any,
+    closes: Iterable[Tuple[Any, Any]],
+    *,
+    is_adr: bool = False,
+) -> Optional[List[Dict[str, Any]]]:
+    """The splits to restate this ticker's Form 4 share counts for (`insider_row_shares`).
+
+    `closes` are the (date, split-adjusted close) pairs the caller already holds. [] = nothing to
+    restate, with no lookup unless `split_lookup_needed`; None = the lookup was needed and could
+    not be made, so a total may mix two share counts. Never raises. Never asked for an ADR: its
+    splits are the ADS's, while its Form 4 lines count ordinary shares."""
+    pairs = list(closes or [])
+    if is_adr or not split_lookup_needed(rows, pairs, symbol):
+        return []
+    found = await _read_split_rows(source, symbol, "share counts stay as filed")
+    far = [d for d, r in _basis_gaps(rows, close_lookup(pairs), symbol)
+           if r >= _BASIS_UNNAMED or r <= 1 / _BASIS_UNNAMED]
+    if found == [] and far:
+        # Too far off for any split `get_split_rows` can name: it leaves a reverse split past
+        # 1-for-100 out of its answer.
+        day = min(far)
+        today = datetime.now(timezone.utc).date().isoformat()
+        try:
+            unnamed = await source.unclassified_adjustment_dates_or_none(
+                symbol, insider_window_cutoff(), today)
+        except Exception as e:  # noqa: BLE001 — unknown, stated as unknown
+            logger.warning("[insider-split-lookup] %s: %s: %s — share counts stay as filed",
+                           symbol, type(e).__name__, e)
+            return None
+        if unnamed is None or any(str(d)[:10] > day for d in unnamed):
+            logger.warning("[insider-split-lookup] %s: a share adjustment with no nameable ratio "
+                           "follows a trade — share counts stay as filed", symbol)
+            return None
+    return found
 
 
 def priced_close_lookup(

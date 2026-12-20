@@ -3108,12 +3108,16 @@ class FMPClient:
             return []
 
     async def get_company_profiles_batch(
-        self, tickers: List[str]
+        self, tickers: List[str], failed: Optional[List[BaseException]] = None,
     ) -> List[Dict[str, Any]]:
         """Get company profiles for multiple tickers.
 
         The stable API's profile endpoint only supports single symbols,
         so we fetch them concurrently with a bounded semaphore.
+
+        A symbol that fails is left out of the answer, so a rate-limited batch reads exactly
+        like symbols with no profile. ``failed`` (2026-12-20): pass a list and every caught
+        exception is appended to it, for a caller that stores what it builds from the answer.
         """
         if not tickers:
             return []
@@ -3138,6 +3142,8 @@ class FMPClient:
                     # could not reach FMP at all". Silent, and indistinguishable from a
                     # legitimate empty answer.
                     failures.append(f"{symbol.upper()}:{type(e).__name__}")
+                    if failed is not None:
+                        failed.append(e)
                 return None
 
         results = await asyncio.gather(

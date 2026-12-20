@@ -182,12 +182,18 @@ def test_nothing_else_reads_or_writes_the_request():
             hits[str(f.relative_to(root))] = n
     expected = {
         "ios/Core/State/AppState.swift": 2,            # the declaration + the session-end clear
-        "ios/Views/Screens/TickerReportView.swift": 1,  # the tap that parks it
+        # Two priced taps park it: Run Again, and (2026-12-20) "Regenerate · N credits" on
+        # "Report No Longer Available", whose direct route charged for a report saved nowhere.
+        "ios/Views/Screens/TickerReportView.swift": 2,
         "ios/ContentView.swift": 2,                    # the Research tab's observer + its clear
     }
     assert hits == expected, (
         f"pendingResearchRerun is named in {hits}, expected {expected} — only the report's tap "
         "parks it and only the Research tab consumes it")
+    report = _code(_REPORT)
+    for owner in ("private func handleRunAgain()", "private var unavailableView: some View"):
+        assert len(re.findall(r"\bpendingResearchRerun\b", _block(report, owner))) == 1, (
+            f"`{owner}` must park the request exactly once — any other writer is an unpriced tap")
 
 
 # ── 5. The Research tab consumes it once and runs once the stack is clear ────
@@ -304,7 +310,8 @@ _MUTATIONS = [
      (("personaKey: report.agent.personaKey,", 'personaKey: "warren_buffett",'),),
      _T_TAP, "the re-run's analyst must be the report ON SCREEN's"),
     ("no-owner-stamp", _REPORT,
-     (("ownerId: AppActions.shared.currentAccountId", "ownerId: nil"),),
+     (("personaKey: report.agent.personaKey,\n            ownerId: AppActions.shared.currentAccountId",
+       "personaKey: report.agent.personaKey,\n            ownerId: nil"),),
      _T_TAP, "the request no longer carries the account that tapped"),
     ("not-cleared-at-session-end", _APP_STATE,
      (("        pendingResearchRerun = nil\n", ""),),

@@ -15,9 +15,16 @@ struct DividendInfoCard: View {
     /// Total shareholder yield (dividends + buybacks), on its own row away from the
     /// average. nil hides the row.
     var totalYield: Double? = nil
+    /// False when the yields are 0.0 placeholders (`SignalOfConfidenceSummary.yieldsKnown`):
+    /// every yield row reads "—", and so does a status graded from one. "Diluting" rests on
+    /// the share count alone, so that Buyback Status still shows.
+    var yieldsKnown: Bool = true
+
+    private var buybackStatusKnown: Bool { yieldsKnown || dividendInfo.buybackStatus.isDiluting }
 
     private var formattedDividendYield: String {
-        String(format: "%.2f%%", dividendYield)
+        guard yieldsKnown else { return "—" }
+        return String(format: "%.2f%%", dividendYield)
     }
 
     var body: some View {
@@ -87,7 +94,7 @@ struct DividendInfoCard: View {
             // It was labelled "5Y Avg Yield" over at most eight quarters of data.
             DividendInfoRow(
                 label: dividendInfo.averageYieldLabel,
-                value: dividendInfo.formattedYield
+                value: yieldsKnown ? dividendInfo.formattedYield : "—"
             )
 
             divider
@@ -95,8 +102,8 @@ struct DividendInfoCard: View {
             // Dividend Status row
             DividendInfoRow(
                 label: "Dividend Status",
-                value: dividendInfo.status.rawValue,
-                valueColor: dividendInfo.status.color
+                value: yieldsKnown ? dividendInfo.status.rawValue : "—",
+                valueColor: yieldsKnown ? dividendInfo.status.color : AppColors.textSecondary
             )
 
             divider
@@ -106,7 +113,7 @@ struct DividendInfoCard: View {
             if let total = totalYield {
                 DividendInfoRow(
                     label: "Total Yield (Div + Buyback)",
-                    value: String(format: "%.1f%%", total)
+                    value: yieldsKnown ? String(format: "%.1f%%", total) : "—"
                 )
 
                 divider
@@ -115,8 +122,8 @@ struct DividendInfoCard: View {
             // Buyback Status row
             DividendInfoRow(
                 label: "Buyback Status",
-                value: dividendInfo.buybackStatus.rawValue,
-                valueColor: dividendInfo.buybackStatus.color
+                value: buybackStatusKnown ? dividendInfo.buybackStatus.rawValue : "—",
+                valueColor: buybackStatusKnown ? dividendInfo.buybackStatus.color : AppColors.textSecondary
             )
         }
         .padding(.vertical, AppSpacing.md)
@@ -171,24 +178,31 @@ struct BuybackOnlyInfoCard: View {
     /// and for a company that returns no capital, that dilution IS the confidence signal
     /// (TestFlight 1.0 (11), CRWV). nil keeps the bare figure.
     var shareCountWindowStart: String? = nil
+    /// False when the buyback yield is a 0.0 placeholder (see `DividendInfoCard.yieldsKnown`).
+    var yieldsKnown: Bool = true
+
+    private var buybackStatusKnown: Bool { yieldsKnown || buybackStatus.isDiluting }
 
     private var formattedBuybackYield: String {
-        String(format: "%.1f%%", buybackYield)
+        guard yieldsKnown else { return "—" }
+        return String(format: "%.1f%%", buybackYield)
     }
 
     private var formattedShareCountChange: String {
         guard shareCountChangeKnown else { return "—" }
         // Sign is meaningful here: negative == shrinking share count == buybacks.
-        let change = String(format: "%+.1f%%", shareCountChange)
+        let change = SignalOfConfidenceFormat.shareCountChange(shareCountChange)
         guard let start = shareCountWindowStart, !start.isEmpty else { return change }
         return "\(change) since \(start)"
     }
 
     private var shareCountChangeColor: Color {
         guard shareCountChangeKnown else { return AppColors.textSecondary }
-        // A shrinking count is the shareholder-friendly direction.
-        return shareCountChange < 0 ? AppColors.gain
-            : (shareCountChange > 0 ? AppColors.loss : AppColors.textPrimary)
+        // A shrinking count is the shareholder-friendly direction. Judged on the printed
+        // figure: a "0.0%" is neither (2026-12-20).
+        let change: Double = SignalOfConfidenceFormat.roundedShareCountChange(shareCountChange)
+        return change < 0 ? AppColors.gain
+            : (change > 0 ? AppColors.loss : AppColors.textPrimary)
     }
 
     var body: some View {
@@ -217,8 +231,8 @@ struct BuybackOnlyInfoCard: View {
 
             DividendInfoRow(
                 label: "Buyback Status",
-                value: buybackStatus.rawValue,
-                valueColor: buybackStatus.color
+                value: buybackStatusKnown ? buybackStatus.rawValue : "—",
+                valueColor: buybackStatusKnown ? buybackStatus.color : AppColors.textSecondary
             )
         }
         .padding(.vertical, AppSpacing.md)

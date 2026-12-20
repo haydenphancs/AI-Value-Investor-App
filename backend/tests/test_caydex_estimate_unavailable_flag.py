@@ -309,7 +309,7 @@ def test_the_stored_row_never_carries_a_serve_time_field(monkeypatch, enabled):
     svc = vss.ValuationSnapshotService.__new__(vss.ValuationSnapshotService)
     svc.supabase = _RecordingSupabase()
     flagged = _built().model_copy(update={"caydex_estimate": _OK, "caydex_estimate_unavailable": True})
-    svc._upsert_supabase_cache("AAPL", flagged)
+    svc._upsert_supabase_cache("AAPL", flagged, None)
     (row,) = svc.supabase.upserts
     stored = row["response_json"]
     assert "caydex_estimate_unavailable" not in stored, "a stored flag would last 24 h"

@@ -510,8 +510,14 @@ def test_opening_a_report_from_a_notification_never_bills():
     assert re.search(r"self\.allowPaidOnOpen\s*=\s*false\b", notif_init), (
         "the notification route may bill on open again"
     )
-    for sig in ("init(ticker: String, persona: String = ", "init(report: AnalysisReport)"):
-        assert re.search(r"self\.allowPaidOnOpen\s*=\s*true\b", _decl_body(code, sig)), sig
+    # The Reports list too (2026-12-20): a card stayed tappable after its report was deleted on
+    # the report screen or on another device, so this pin of `true` WAS the same defect.
+    list_init = _decl_body(code, "init(report: AnalysisReport)")
+    assert re.search(r"self\.allowPaidOnOpen\s*=\s*false\b", list_init), (
+        "opening a dead Reports card may bill 20 credits again"
+    )
+    assert re.search(r"self\.allowPaidOnOpen\s*=\s*true\b",
+                     _decl_body(code, "init(ticker: String, persona: String = "))
     load = _decl_body(code, "func loadReport()")
     assert "_fetchReport(allowPaidGeneration: self.allowPaidOnOpen)" in load, (
         "loadReport ignores the per-entry flag — every open uses the paid default"

@@ -3037,6 +3037,9 @@ struct SignalOfConfidenceSummaryDTO: nonisolated Codable {
     /// is the 0.0 sentinel rather than a measurement ("unchanged" would be invented).
     /// Optional: nil from an older backend keeps today's behaviour.
     let shareCountChangeKnown: Bool?
+    /// False when the yields are 0.0 placeholders (no safe currency rate, 2026-12-20).
+    /// Optional: nil from an older backend or a stored answer means measured.
+    let yieldsKnown: Bool?
 
     enum CodingKeys: String, CodingKey {
         case totalYield = "total_yield"
@@ -3045,6 +3048,7 @@ struct SignalOfConfidenceSummaryDTO: nonisolated Codable {
         case shareCountChange = "share_count_change"
         case buybackStatus = "buyback_status"
         case shareCountChangeKnown = "share_count_change_known"
+        case yieldsKnown = "yields_known"
     }
 }
 
@@ -3150,6 +3154,7 @@ struct SignalOfConfidenceResponseDTO: nonisolated Codable, FinancialsCacheable {
         )
         // Assigned after construction so the memberwise init (and every preview) is unchanged.
         summaryModel.shareCountChangeKnown = summary.shareCountChangeKnown ?? true
+        summaryModel.yieldsKnown = summary.yieldsKnown ?? true
 
         var divInfo: DividendInfo? = nil
         if let dto = dividendInfo {

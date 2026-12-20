@@ -112,7 +112,7 @@ _STYLE_BRIEF = """STYLE: Catchy, punchy, plain English. Sound like a sharp portf
 
 PUNCTUATION: Never use a dash as punctuation: no em dash, no en dash, no hyphen. Replace any dash break with a comma, semicolon, or period. Write compound terms as two words (e.g. "short selling"). Write ranges with "to" (e.g. "10 to 20%"). Write negative values with a word before the digits (e.g. "negative 27.6%", "down 8%", "fell 3%"), never with a minus sign.
 
-NUMBERS: Always write numbers as digits, exactly as the data shows them (e.g. "38%", "0.02", "33.70"). NEVER spell a number out in words ("thirty eight percent", "zero point zero two" are wrong).
+NUMBERS: Always write numbers as digits, exactly as the data shows them (e.g. "38%", "0.02", "33.70"). NEVER spell a number out in words ("thirty eight percent", "zero point zero two" are wrong). Keep the unit exactly as shown ("43.1B", "5.1M shares"); never expand it into a long row of digits ("43100000000" is wrong).
 
 PERSONA VOICE: Stay in character as {persona_name}. Apply your lens ({narrative_lens}) but never name yourself, never mention the underlying technology, model, or AI provider, and never say "as an AI".
 
@@ -226,6 +226,68 @@ def _related_context_block(topic: str, context: str) -> str:
 _QUOTE_CHARS = ("“", "”", "‘", "’", '"', "'", "`")
 
 
+_DASH_AS_MINUS_RE = re.compile(r"(?:(?<=^)|(?<=[^\d%\s]\s)|(?<=\())[‒–](?=[$€£¥]?\d)")
+
+# Labels the model puts in FRONT of an answer ("Bull case:", "Watch:", "Here is the point:").
+# Never a metric name: "Free cash flow:" says what its figure measures (2026-12-20).
+_SCAFFOLD_LABEL_RE = re.compile(
+    r"^(?:(?:the\s+)?(?:bull|bear)(?:\s+(?:case|point))?|title|description|watch|signal|"
+    r"point|insight|summary|executive\s+summary|(?:key\s+)?takeaway|narrative|answer|output|analysis|overview|verdict|note|"
+    r"here(?:['’]s|\s+is|\s+are)[A-Za-z ]{0,40})(?:\s+\d{1,2})?:\s+",
+    re.I,
+)
+# Any other short plain-word label, kept when a figure follows: it is then the metric's name
+# ("Net margin: -20.09%" used to become "20.09%").
+_LEADING_LABEL_RE = re.compile(
+    r"^[A-Za-z][A-Za-z ]{1,30}:\s+(?!\s|[-+~(−–]{0,2}(?:[A-Z]{3}\s?)?[$€£¥]?\d)"
+)
+# The card's own title in front of its text, with a figure after it ("Price Action: 28% drop"):
+# a title, never a metric's name. Not used where the line has no header (`keep_label`), as
+# there "Price Action: down 28%" is the only word on what fell.
+_SECTION_LABEL_RE = re.compile(
+    r"^(?:price\s+action|(?:recent\s+)?price\s+movement|revenue\s+engine|"
+    r"fundamentals(?:\s+(?:and|&)\s+growth)?|future\s+forecast|key\s+management|"
+    r"insider\s+(?:and|&)\s+management|moat\s+(?:and|&)\s+competition|"
+    r"macro\s+(?:and|&)\s+geopolitical|wall\s+street\s+consensus|hidden\s+market\s+signals|"
+    r"(?:[A-Za-z&]+\s+){1,4}(?:insight|summary|analysis\s+note)):\s+",
+    re.I,
+)
+# A leading bullet. A hyphen glued to a figure is that figure's minus sign ("-$4.9B",
+# "-20.09%", "-TWD 394M"), never a bullet.
+_LEADING_BULLET_RE = re.compile(r"^(?:[*•]+\s*|-\s+|-(?=[A-Za-z*])(?![A-Z]{3}\s?\d))+")
+
+# A whole number of seven or more digits, plain or comma-grouped, not part of a decimal.
+_RAW_INT = r"(\d{7,15}|\d{1,3}(?:,\d{3}){2,4})(?!\d|[.,]\d)"
+_RAW_DOLLARS_RE = re.compile(
+    r"\$\s?" + _RAW_INT + r"(?:\s+dollars\b)?(?!\s*(?:thousand|million|billion|trillion)\b|\s?[KMBT]\b)",
+    re.I,
+)
+_RAW_DOLLAR_WORDS_RE = re.compile(
+    r"(?<![\w.,$])(?<![A-Z]{3}\s)" + _RAW_INT + r"\s+(?:(?:US|U\.S\.)\s+)?dollars\b")
+_RAW_SHARES_RE = re.compile(r"(?<![\w.,$])" + _RAW_INT + r"(\s+(?:net\s+)?shares\b)", re.I)
+
+
+def _compact_int(digits: str) -> str:
+    """"43100000000" → "43.1B", "5,100,000" → "5.1M"; 999,960,000 is "1.0B", never "1000.0M"."""
+    n = int(digits.replace(",", ""))
+    if n >= 999_950_000_000:
+        return f"{n / 1e12:.2f}T"
+    if n >= 999_950_000:
+        return f"{n / 1e9:.1f}B"
+    return f"{n / 1e6:.1f}M"
+
+
+def _compact_raw_integers(text: str) -> str:
+    """Shorten a long raw amount the model expanded from a compact one ("43100000000 dollars",
+    "5100000 shares"; served 2026-12). Only beside "$", "dollars" or "shares", so a CIK, a
+    NAICS code, a year or a foreign-currency amount is never touched."""
+    if not re.search(r"\d{7}|\d,\d{3},\d{3}", text):
+        return text
+    out = _RAW_DOLLARS_RE.sub(lambda m: f"${_compact_int(m.group(1))}", text)
+    out = _RAW_DOLLAR_WORDS_RE.sub(lambda m: f"${_compact_int(m.group(1))}", out)
+    return _RAW_SHARES_RE.sub(lambda m: f"{_compact_int(m.group(1))}{m.group(2)}", out)
+
+
 def _strip_dashes(text: str) -> str:
     """Bulletproof backstop for the STYLE no-dash rule: guarantee no em dash,
     en dash, figure dash, horizontal bar, or spaced connector hyphen survives
@@ -236,7 +298,9 @@ def _strip_dashes(text: str) -> str:
     are LEFT intact so numbers and proper nouns are never mangled."""
     if not text:
         return text
-    out = re.sub(r"\s*[‒—―]\s*", ", ", text)
+    # An en dash glued to the front of a figure, with no number before it, is its minus sign.
+    out = _DASH_AS_MINUS_RE.sub("-", text)
+    out = re.sub(r"\s*[‒—―]\s*", ", ", out)
     out = re.sub(r"(?<=\d)\s*–\s*(?=\d)", " to ", out)
     out = re.sub(r"\s*–\s*", ", ", out)
     out = re.sub(r"\s+-\s+", ", ", out)
@@ -246,29 +310,45 @@ def _strip_dashes(text: str) -> str:
     return re.sub(r"^[\s,]+", "", out).strip()
 
 
-def _post_process(text: str, word_cap: Optional[int] = None) -> str:
-    """Strip stray markdown, leading labels, enclosing quotes; cap words."""
+def _post_process(
+    text: str, word_cap: Optional[int] = None, *, keep_label: bool = False,
+) -> str:
+    """Strip stray markdown, leading labels, enclosing quotes; cap words.
+
+    ``keep_label`` (thesis points, critical factors) drops scaffold labels only: those lines
+    render with no header, so "Free Cash Flow: …" is the reader's only clue to the figure."""
     if not text:
         return ""
-    out = text.strip()
+    # Bold markers first: "**Bull case:** …" hid its label and left "Bull case:** …".
+    out = text.replace("**", "").strip()
 
     # Drop a leading "Foo:" label if Gemini ignored the no-preamble rule.
-    out = re.sub(r"^[A-Za-z][A-Za-z ]{1,30}:\s+", "", out, count=1)
+    out = _SCAFFOLD_LABEL_RE.sub("", out, count=1)
+    if not keep_label:
+        # One label, never two: after the card's title, "The cause is clear:" is the answer.
+        out, titled = _SECTION_LABEL_RE.subn("", out, count=1)
+        if not titled:
+            out = _LEADING_LABEL_RE.sub("", out, count=1)
 
     # Strip enclosing quotes (matched or mismatched smart quotes).
     while out and out[0] in _QUOTE_CHARS and out[-1] in _QUOTE_CHARS:
         out = out[1:-1].strip()
 
     # Strip any markdown bullets/asterisks/code fences that leaked through.
-    out = re.sub(r"^[*\-•]+\s*", "", out)
+    out = _LEADING_BULLET_RE.sub("", out)
     out = out.replace("```", "").strip()
 
     # Bulletproof backstop for the STYLE no-dash rule (see _strip_dashes).
     out = _strip_dashes(out)
+    out = _compact_raw_integers(out)
 
     # A self-introduction ("Yes, I'm Cay AI, an AI system by Caydex.") answers a
     # question no one asked: the identity rule rides in every persona system prompt.
     out = _strip_self_intro(out)
+
+    # A lone "-" or "…" is an empty answer: the caller then uses its honest fallback.
+    if not re.search(r"[^\W_]", out):
+        return ""
 
     if word_cap and word_cap > 0:
         out = _fit_whole_sentences(out, word_cap)
@@ -839,11 +919,17 @@ def _clean_metric_label(label: str) -> str:
 
 
 def _metric_trajectory_line(m: Dict[str, Any], peer: str) -> Optional[str]:
-    pts = [
-        (p.get("period"), p.get("value"))
-        for p in (m.get("annual_history") or [])
-        if isinstance(p, dict) and p.get("value") is not None
-    ]
+    rows = [p for p in (m.get("annual_history") or []) if isinstance(p, dict)]
+    # ROE is withheld (None) for a year of negative equity (2026-12-20). When that is the
+    # newest year, the older points are not the current path and must not be told as one.
+    if rows and re.search(r"\broe\b|return on equity", str(m.get("label") or ""), re.I):
+        if all(str(p.get("period")).strip().isdigit() for p in rows):
+            newest = max(rows, key=lambda p: int(str(p.get("period")).strip()))
+        else:
+            newest = rows[-1]
+        if newest.get("value") is None:
+            return None
+    pts = [(p.get("period"), p.get("value")) for p in rows if p.get("value") is not None]
     if len(pts) < 2:
         return None
     # Defensive: this consumer assumes oldest→newest (start=window[0], now=window[-1]).
@@ -1022,11 +1108,11 @@ def _competitor_name(c: Dict[str, Any]) -> str:
 
 
 def _competitor_prompt_line(c: Dict[str, Any]) -> str:
-    """`Name (TICK, threat=high, score 9.0/10, competes in: <segment>)`."""
+    """`Name (TICK, threat=high, threat score 9.0/10, competes in: <segment>)`."""
     bits = [f"threat={c.get('threat_level')}"]
     sc = _competitor_score(c)
     if sc is not None:
-        bits.append(f"score {sc:.1f}/10")
+        bits.append(f"threat score {sc:.1f}/10")
     seg = c.get("segment")
     if isinstance(seg, str) and seg.strip():
         bits.append(f"competes in: {seg.strip()}")
@@ -1081,6 +1167,9 @@ def _competitor_prompt_block(moat: Any, limit: int = 4) -> str:
             if direct else
             "This list is ordered by threat score, not by how directly they compete — never "
             "call any of them the closest, most direct or main competitor."
+        )
+        lines.append(
+            "A threat score is never a moat pillar score: never compare it with one."
         )
     return "\n".join(lines)
 
@@ -1258,9 +1347,11 @@ def _moat_durability_note_prompt(
             "Sentence 1 — judge how durable the moat is (its staying power or the specific "
             "threat to it); weave the moat-strength tone naturally, don't just restate the "
             "score.\n"
-            "Sentence 2-3 — how it competes with the named rivals: where its moat out-defends "
-            f"them (use the edge above) and which competitor is the biggest threat ({threat_hint}). "
-            'Name actual competitors, not "peers" in the abstract.'
+            "Sentence 2-3 — state where it beats or trails its INDUSTRY AVERAGE (use the edge "
+            "above, with both numbers; skip this when neither line names a pillar), then name "
+            "which competitor is the biggest threat "
+            f"({threat_hint}). No moat pillar was measured for any named competitor: never say "
+            "the company beats, out-defends or trails a named company on one."
         )
     else:
         # No measured pillar: nothing above can back an edge, a gap or a durability call, and
@@ -1289,6 +1380,27 @@ LENGTH: Write 2-3 sentences, total under 55 words.
 {sentences}"""
 
 
+def _measured_structure_line(moat: Any) -> str:
+    """The measured concentration for the competitive one-liner. Without it the model picked a
+    structure from the prompt's own examples: ENPH read "fragmented" beside a measured
+    oligopoly (2026-12-19)."""
+    md = moat.get("market_dynamics") if isinstance(moat, dict) else None
+    md = md if isinstance(md, dict) else {}
+    conc = md.get("concentration")
+    conc = conc.strip() if isinstance(conc, str) else ""
+    if not conc or conc.lower() == "unknown":
+        return "MARKET STRUCTURE: not measured. Name none."
+    industry = md.get("industry")
+    industry = industry.strip() if isinstance(industry, str) else ""
+    where = f"the {industry} industry" if industry and industry.lower() != "unknown" else "its industry"
+    basis = md.get("concentration_basis")
+    words = _CONCENTRATION_BASIS_WORDS.get(basis) if isinstance(basis, str) else None
+    return (
+        f"MEASURED STRUCTURE of {where}: {conc.replace('_', ' ')}{f' ({words})' if words else ''}. "
+        "Never describe the market with a structure that contradicts it."
+    )
+
+
 def _moat_competitive_insight_prompt(
     persona: PersonaConfig, evidence: str, shell: Dict[str, Any]
 ) -> str:
@@ -1303,6 +1415,7 @@ def _moat_competitive_insight_prompt(
     return f"""{not_measured}Summarize the competitive landscape for this stock in one sentence.
 
 {competitor_block}
+{_measured_structure_line(moat)}
 
 EVIDENCE:
 {evidence}
@@ -1310,7 +1423,7 @@ EVIDENCE:
 {_style_block(persona)}
 {_length_brief(1, 25)}
 
-Lead with the actual market dynamic (winner-take-most, fragmented, two-horse race, etc.), not the company name."""
+Lead with how the rivals compete, not the company name."""
 
 
 def _macro_intelligence_brief_prompt(
@@ -1346,7 +1459,7 @@ EVIDENCE (company fundamentals):
 LENGTH: Write 2-3 sentences, total under 65 words.
 
 Synthesize the set into a verdict, then make it company-specific:
-- Open by naming the overall threat level and the 1-2 DOMINANT drivers from the factors above — name the real driver (rate policy, a war / tariff / sanctions event, inflation, credit stress, etc.), never a vague "macro headwinds".
+- Open by naming the overall threat level and the 1-2 DOMINANT drivers from the factors above — name the real driver (rate policy, a war / tariff / sanctions event, inflation, credit stress, etc.), never a vague "macro headwinds". A factor marked "improving" is easing: never call it a growing threat.
 - Then explain how those drivers actually hit THIS business and cite ONE concrete number from EVIDENCE that proves the exposure ({exposure_examples}).{financial_rule}
 - If a sentence remains, end with the concrete macro shift that would flip the picture.
 The goal is the company impact — don't just list the factors back."""
@@ -1390,18 +1503,34 @@ def _pa_day_label(iso: Any) -> Optional[str]:
 # whatever the window did. +4.2% and -4.2% cancel over a month, so JPMorgan's -4.2% on the day of
 # its report, on a probe headline, read as a quiet window (z 0.28) and went unmentioned.
 _LAST_SESSION_MIN_SIGMAS = 2.0
+# The collector swaps `prices` for HOURLY closes on a non-Typical window this short
+# (`_INTRADAY_MAX_DAYS`): its last two points are then two hours, not two sessions.
+_HOURLY_CHART_MAX_SESSIONS = 15
+
+
+def _last_session_move(pa: Dict[str, Any]) -> Optional[float]:
+    """The last daily close against the one before, %. The collector's own figure when the
+    shell has one; from `prices` only when those are surely daily; else None."""
+    if "_last_session_pct" in pa:
+        return _num_or_none_np(pa.get("_last_session_pct"))
+    days = _num_or_none_np(pa.get("_change_days"))
+    if _pa_tier(pa) != "typical" and days is not None and days <= _HOURLY_CHART_MAX_SESSIONS:
+        return None
+    prices = pa.get("prices")
+    if not isinstance(prices, list) or len(prices) < 2:
+        return None
+    last, previous = _num_or_none_np(prices[-1]), _num_or_none_np(prices[-2])
+    if last is None or previous is None or previous <= 0:
+        return None
+    return (last - previous) / previous * 100.0
 
 
 def _price_action_last_session_line(pa: Dict[str, Any]) -> str:
     """The last session's move when it is large for this stock, else ""."""
-    prices = pa.get("prices")
     sigma = _num_or_none_np(pa.get("sigma_daily_pct"))
-    if not isinstance(prices, list) or len(prices) < 2 or sigma is None or sigma <= 0:
+    move = _last_session_move(pa)
+    if move is None or sigma is None or sigma <= 0:
         return ""
-    last, previous = _num_or_none_np(prices[-1]), _num_or_none_np(prices[-2])
-    if last is None or previous is None or previous <= 0:
-        return ""
-    move = (last - previous) / previous * 100.0
     if abs(move) < sigma * _LAST_SESSION_MIN_SIGMAS:
         return ""
     day = _pa_day_label(pa.get("_last_bar"))
@@ -1553,12 +1682,198 @@ def _price_action_earnings_line(pa: Dict[str, Any], shell: Optional[Dict[str, An
     return " ".join(parts)
 
 
+# ── What can be the CAUSE of the move shown (2026-12-20) ───────────────
+#
+# "Dated inside the window" is not enough. Served reports blamed a fall on news that came
+# after it (ENPH: down 33% by Dec 11, "driven by" a Dec 12 headline the shares then rose on),
+# on news later than the chart's last close (SNDK), and on results the shares had risen on
+# (JOBY, ACHR, RKLB). Code decides from dates and closes; the prompt only carries the answer.
+
+# A move into and out of a report larger than this (%) is a price reaction; the collector's
+# `_EARNINGS_REACTION_PCT`.
+_PA_REACTION_MIN_PCT = 3.0
+# News (or a report) followed by less than this share of the window's move did not cause it.
+_PA_CAUSE_MIN_SHARE = 0.5
+
+_PA_TIMING_MARKS = {
+    "after_close": ", AFTER the chart's last close",
+    "before_window": ", before this window",
+    "after_move": ", after most of the move",
+    "last_session": ", may explain the LAST SESSION only, not the window's move",
+}
+
+
+def _pa_iso(v: Any) -> Optional[str]:
+    """'2026-12-18T…' → '2026-12-18'; None when it is not a date."""
+    return v[:10] if isinstance(v, str) and _pa_day_label(v) is not None else None
+
+
+def _pa_share_kind(pa: Dict[str, Any], since: Any) -> Optional[str]:
+    """How the move SINCE an event reads against the window's move: "opposite" (the shares
+    went the other way), "partial" (under half of it), "most", or None when not measured or
+    the window itself is flat."""
+    change, moved = _num_or_none_np(pa.get("change_pct")), _num_or_none_np(since)
+    if (change is None or moved is None or abs(change) < 0.05
+            or str(pa.get("direction") or "") == "flat"):
+        return None
+    if change * moved < 0:
+        return "opposite"
+    return "partial" if abs(moved) < abs(change) * _PA_CAUSE_MIN_SHARE else "most"
+
+
+def _pa_headline_timing(h: Dict[str, Any], pa: Dict[str, Any]) -> Optional[str]:
+    """Why a headline can NOT be the cause of the move: "after_close", "before_window",
+    "after_move", or "last_session" (too late for the window's move, but the LAST SESSION line
+    asks for that day's own cause). None when it still can, or when nothing was measured (an older collection).
+    The move since a date depends on the date alone, so a report headline with no figures
+    of its own takes those of a matched headline of the same day."""
+    day = _pa_iso(h.get("date"))
+    last, start = _pa_iso(pa.get("_last_bar")), _pa_iso(pa.get("_window_start"))
+    if day and last and day > last:
+        return "after_close"
+    if day and start and day < start:
+        return "before_window"
+    since = h.get("move_since_pct")
+    if since is None and day:
+        rows = pa.get("_news_headlines")
+        since = next(
+            (r.get("move_since_pct") for r in (rows if isinstance(rows, list) else [])
+             if isinstance(r, dict) and _pa_iso(r.get("date")) == day
+             and r.get("move_since_pct") is not None),
+            None,
+        )
+    if _pa_share_kind(pa, since) not in ("opposite", "partial"):
+        return None
+    if day and day == last and _price_action_last_session_line(pa):
+        return "last_session"
+    return "after_move"
+
+
+def _pa_headline_line(h: Dict[str, Any], timing: Optional[str]) -> str:
+    """One matched headline: its date and timing mark, how the stock moved around it, and its
+    catalyst tag, said as a mention when only the article's text (not its title) matched."""
+    moves = ""
+    if timing not in ("after_close", "before_window"):
+        before, since = _pa_dir_pct(h.get("move_before_pct")), _pa_dir_pct(h.get("move_since_pct"))
+        parts = [f"{before} in the window before it" if before else "",
+                 f"{since} since" if since else ""]
+        told = ", ".join(p for p in parts if p)
+        moves = f"; the stock: {told}" if told else ""
+    tag, title = h.get("tag"), h.get("title")
+    said = f"{tag}: {title}" if tag else str(title)
+    if tag and h.get("title_match") is False:
+        said = f"{title} (the article's text mentions {tag}; its title does not)"
+    return (
+        f"- [{h.get('date')}{_PA_TIMING_MARKS.get(timing, '')}] {said} "
+        f"({h.get('site') or 'wire'}){moves}"
+    )
+
+
+def _price_action_headlines_block(pa: Dict[str, Any]) -> str:
+    """The matched headlines, split by code into possible causes and context."""
+    raw = pa.get("_news_headlines")
+    heads = [h for h in (raw if isinstance(raw, list) else [])
+             if isinstance(h, dict) and h.get("title")][:20]
+    # The feed is the newest N articles: on a heavily covered stock they reach back a day or
+    # two of a 45-day window, and "none in window" was stated about weeks never read.
+    unread = ""
+    if pa.get("_news_truncated"):
+        oldest = _pa_iso(pa.get("_news_oldest"))
+        unread = (
+            f"{f'back to {oldest}' if oldest else 'in the newest articles'}; older news in the "
+            "window was not checked. Do not say there was no news in the window."
+        )
+    if heads:
+        timed = [(h, _pa_headline_timing(h, pa)) for h in heads]
+        causes = [_pa_headline_line(h, None) for h, t in timed if t is None]
+        session = [_pa_headline_line(h, t) for h, t in timed if t == "last_session"]
+        context = [_pa_headline_line(h, t) for h, t in timed if t not in (None, "last_session")]
+        block = "\nRECENT MATCHED HEADLINES (dated inside the chart window)"
+        block += ":\n" + "\n".join(causes) + "\n" if causes else (
+            ": none that could have caused this move\n"
+        )
+        if session:
+            block += (
+                "NEWS OF THE LAST SESSION (may explain LAST SESSION only, never the window's "
+                "move):\n" + "\n".join(session) + "\n"
+            )
+        if context:
+            block += (
+                "NEWS THAT CAME AFTER MOST OF THE MOVE OR OUTSIDE THE WINDOW (context, never "
+                "the cause):\n" + "\n".join(context) + "\n"
+            )
+        if unread:
+            block += f"Headlines were read only {unread}\n"
+        return block
+    if pa.get("_news_unavailable"):
+        # The feed FAILED — the absence of headlines is an outage, not evidence. Without
+        # this arm a Notable+ move was narrated as having no catalyst, which reads as a
+        # finding ("nothing drove it") the collector never actually established.
+        return (
+            "\nRECENT MATCHED HEADLINES: could not be checked (news feed unavailable). "
+            "Do NOT describe the move as having no catalyst or no news — say the news "
+            "could not be reviewed.\n"
+        )
+    if pa.get("_news_scanned") is False:
+        # The reason hunt never ran (an ordinary-size move with no report): an empty list
+        # is not a finding, so never let it read as "no news".
+        return (
+            "\nRECENT MATCHED HEADLINES: not checked (an ordinary-size move with no report "
+            "in the window). Do not claim there was no news.\n"
+        )
+    if unread:
+        return f"\nRECENT MATCHED HEADLINES: none found {unread}\n"
+    return "\nRECENT MATCHED HEADLINES: none in window\n"
+
+
+def _pa_report_not_cause(pa: Dict[str, Any]) -> Optional[str]:
+    """Why a report INSIDE the window does not explain the move shown, None when it can (or
+    when nothing was measured). "opposite": the shares went the other way across it or since
+    it. "partial": under half of the move came after it.
+
+    A window that opens on the report day holds only what came after that close, while
+    `move_since_pct` starts a close earlier and nets off the report day's own move. Comparing
+    the two called a crash after the report "not caused by the results" (2026-12-20)."""
+    ec = pa.get("_earnings") if isinstance(pa.get("_earnings"), dict) else None
+    if not ec or not ec.get("reported") or ec.get("position") in ("on_last_bar", "after_last_bar"):
+        return None
+    reaction = _num_or_none_np(ec.get("reaction_pct"))
+    if (reaction is not None and abs(reaction) > _PA_REACTION_MIN_PCT
+            and _pa_share_kind(pa, reaction) == "opposite"):
+        return "opposite"
+    opened, day = _pa_iso(pa.get("_window_start")), _pa_iso(ec.get("date"))
+    if opened and day and opened >= day:
+        return None
+    kind = _pa_share_kind(pa, ec.get("move_since_pct"))
+    if (kind == "partial" and reaction is not None and abs(reaction) > _PA_REACTION_MIN_PCT
+            and _pa_share_kind(pa, reaction) == "most"):
+        return None   # the report's own reaction is most of the move; part of it came back
+    return kind if kind in ("opposite", "partial") else None
+
+
+def _pa_report_context_fact(pa: Dict[str, Any]) -> str:
+    """What the shares did around a report that does not explain the move, in one sentence."""
+    ec = pa.get("_earnings") or {}
+    reaction, since = _pa_dir_pct(ec.get("reaction_pct")), _pa_dir_pct(ec.get("move_since_pct"))
+    told = [f"{reaction} across the report" if reaction else "",
+            f"{since} from the close before it to the chart's last close" if since else ""]
+    fell = (_num_or_none_np(pa.get("change_pct")) or 0.0) < 0
+    ending = (
+        f"the results do not explain the {'fall' if fell else 'rise'}"
+        if _pa_report_not_cause(pa) == "opposite"
+        else f"the results explain at most part of the {'fall' if fell else 'rise'}"
+    )
+    return f"The shares were {' and '.join(t for t in told if t)}, so {ending}."
+
+
 def _price_action_report_headlines_block(pa: Dict[str, Any]) -> str:
     ec = pa.get("_earnings") if isinstance(pa.get("_earnings"), dict) else None
     heads = (ec or {}).get("headlines") or []
     lines = [
-        f"- [{h.get('date')}] {h.get('title')} ({h.get('site') or 'wire'})"
-        for h in heads[:5] if isinstance(h, dict) and h.get("title")
+        f"- [{h.get('date')}{_PA_TIMING_MARKS.get(_pa_headline_timing(h, pa), '')}] "
+        f"{h.get('title')} ({h.get('site') or 'wire'})"
+        for h in (heads if isinstance(heads, list) else [])[:5]
+        if isinstance(h, dict) and h.get("title")
     ]
     if not lines:
         return ""
@@ -1573,43 +1888,20 @@ def _price_action_narrative_prompt(
     persona: PersonaConfig, evidence: str, shell: Dict[str, Any]
 ) -> str:
     pa = shell.get("price_action", {}) or {}
-    event = pa.get("event") or {}
+    event = pa.get("event") if isinstance(pa.get("event"), dict) else {}
+    not_cause = _pa_report_not_cause(pa)
     event_str = (
         f"{event.get('tag')} on {event.get('date')}"
         if event else "no specific catalyst flagged in the window"
     )
-
-    # Up to 20 most-recent matched headlines (collector bumped FMP news
-    # count 5→20 for this section). Ground the narrative in real articles
-    # rather than letting the AI speculate.
-    headlines = pa.get("_news_headlines") or []
-    if headlines:
-        headlines_str = "\n".join(
-            f"- [{h.get('date')}] {h.get('tag')}: {h.get('title')} "
-            f"({h.get('site') or 'wire'})"
-            for h in headlines[:20]
-        )
-        headlines_block = (
-            f"\nRECENT MATCHED HEADLINES (within the chart window):\n{headlines_str}\n"
-        )
-    elif pa.get("_news_unavailable"):
-        # The feed FAILED — the absence of headlines is an outage, not evidence. Without
-        # this arm a Notable+ move was narrated as having no catalyst, which reads as a
-        # finding ("nothing drove it") the collector never actually established.
-        headlines_block = (
-            "\nRECENT MATCHED HEADLINES: could not be checked (news feed unavailable). "
-            "Do NOT describe the move as having no catalyst or no news — say the news "
-            "could not be reviewed.\n"
-        )
-    elif pa.get("_news_scanned") is False:
-        # The reason hunt never ran (an ordinary-size move with no report): an empty list
-        # is not a finding, so never let it read as "no news".
-        headlines_block = (
-            "\nRECENT MATCHED HEADLINES: not checked (an ordinary-size move with no report "
-            "in the window). Do not claim there was no news.\n"
-        )
-    else:
-        headlines_block = "\nRECENT MATCHED HEADLINES: none in window\n"
+    if not_cause and str(event.get("tag") or "").startswith("Earnings"):
+        event_str += " (the date the move is measured from; EARNINGS does not explain the move)"
+    headlines_block = _price_action_headlines_block(pa)
+    report_headlines_block = _price_action_report_headlines_block(pa)
+    last_session_rule = (
+        " One marked as explaining the LAST SESSION may be given\n  as the cause of that session only."
+        if _PA_TIMING_MARKS["last_session"] in headlines_block + report_headlines_block else ""
+    )
 
     # Macro context — fed stance, sector rotation, geopolitics. Reuse the
     # report's own DETERMINISTIC macro_data (threat level + risk factors) so the AI
@@ -1646,20 +1938,22 @@ def _price_action_narrative_prompt(
     # deterministically in _build_price_action. iOS renders the same
     # numbers, so the narrative cannot contradict the chart.
     direction = pa.get("direction", "flat")
-    change_pct = pa.get("change_pct", 0.0)
-    window_label = pa.get("window_label", "Last 30 Days")
+    change_pct = _num_or_none_np(pa.get("change_pct")) or 0.0
+    window = _pa_window_phrase(pa.get("window_label", "Last 30 Days"))
     # The magnitude without a sign: the direction word carries it ("DOWN -20.6%" read as a
     # double negative, and STYLE has the model write negatives in words).
     if direction == "flat":
         ground_truth = (
-            f"The stock is roughly FLAT ({abs(change_pct):.1f}%) over "
-            f"{window_label.lower()}."
+            f"The stock is roughly FLAT ({abs(change_pct):.1f}%) {window}."
         )
     else:
         ground_truth = (
-            f"The stock is {direction.upper()} {abs(change_pct):.1f}% over "
-            f"{window_label.lower()}."
+            f"The stock is {str(direction).upper()} {abs(change_pct):.1f}% {window}."
         )
+    opened, closed = _pa_iso(pa.get("_window_start")), _pa_iso(pa.get("_last_bar"))
+    if opened and closed:
+        # Without the two dates, news from after the last close read as a cause of the move.
+        ground_truth += f" Measured from the {opened} close to the {closed} close."
 
     ec = pa.get("_earnings") if isinstance(pa.get("_earnings"), dict) else None
     timing_clause = ""
@@ -1700,6 +1994,26 @@ def _price_action_narrative_prompt(
             "  but never present the chart's move as its cause or its reaction, and never call\n"
             "  the move routine, noise or unrelated to the business."
         )
+    elif not_cause:
+        # The shares went the other way on this report, or most of the move was over before
+        # it: "Lead with them" made the insight blame a fall on results the stock rose on.
+        fact = _pa_report_context_fact(pa)
+        cause_order = (
+            "a catalyst or headline dated inside the window and not marked as after\n"
+            "  most of the move; the broad market or sector, only when MARKET shows the\n"
+            "  S&P 500 moved the same way by a similar amount; otherwise say plainly that no\n"
+            f"  single cause is confirmed in the data. {fact.rstrip('.')}"
+        )
+        support = (
+            "the report in EARNINGS as context: how the shares reacted to it, and in which\n"
+            "  direction"
+        )
+        results_rule = (
+            "- The report in EARNINGS is company-specific news about the business: name it and\n"
+            "  say how the shares moved on it, but never present the results as the cause of\n"
+            "  the move shown, and never call the move routine, noise or unrelated to the\n"
+            "  business."
+        )
     else:
         cause_order = (
             "results reported inside the window (EARNINGS); a catalyst or headline dated\n"
@@ -1732,8 +2046,10 @@ RULES:
   the price alone cannot show that.
 - If MARKET shows the S&P 500 flat or moving the other way, do not blame market drift,
   sector rotation or sentiment unless a headline dated in the window says so.
-- A headline is a cause only if it is dated inside the window (or on or after the report
-  date, for results). Other news in EVIDENCE is background, never "news of" the move.
+- A headline is a cause only if it is dated inside the window and is not marked as before
+  this window, after most of the move or AFTER the chart's last close; a later one may be
+  mentioned only as news since then.{last_session_rule} Other news in EVIDENCE is background, never "news of"
+  the move.
 - Compare EPS only with its estimate, never with the share price.
 - Never contradict GROUND TRUTH direction; if a headline points the other way, say the
   price moved against it.
@@ -1746,7 +2062,7 @@ SIZE: {_price_action_size_line(pa)}
 MARKET: {_price_action_market_line(pa)}
 EARNINGS: {_price_action_earnings_line(pa, shell)}{_price_action_last_session_line(pa)}
 CATALYST EVENT IN WINDOW: {event_str}
-{headlines_block}{_price_action_report_headlines_block(pa)}{macro_block}
+{headlines_block}{report_headlines_block}{macro_block}
 EVIDENCE:
 {evidence}
 
@@ -1918,6 +2234,8 @@ def price_action_fact_text(pa: Dict[str, Any]) -> str:
             pass
         elif ec.get("position") in ("on_last_bar", "after_last_bar"):
             sentences.append("The market's reaction to those results may not be in this chart yet.")
+        elif _pa_report_not_cause(pa):
+            sentences.append(_pa_report_context_fact(pa))
         elif reaction is not None:
             sentences.append(
                 f"The shares {'rose' if reaction > 0 else 'fell'} {abs(reaction):.1f}% "
@@ -1953,15 +2271,96 @@ def _num_or_none_np(v: Any) -> Optional[float]:
     return f if math.isfinite(f) else None
 
 
+# Backstop for a report the shares moved AGAINST: a sentence that still makes the results the
+# cause ("dropped 28.1%, driven by a quarterly report"). Read one sentence at a time; a
+# negation ("not because of the results") or a contrast between the two ("fell despite strong
+# results") is honest, and so is a sentence naming the opposite move ("results sent it up 9%").
+# A bare "report" is not the results: "a short seller report" is another cause, and replacing
+# that sentence lost the real one (2026-12-20). Nor are trial or test results.
+_PA_RESULTS_NOUN = (
+    r"(?<!trial\s)(?<!test\s)(?<!study\s)"
+    r"(?:results?|earnings|quarterly\s+(?:report|update|numbers))\b"
+)
+_PA_NO_CONTRAST = (
+    r"(?:(?!\b(?:despite|even|though|although|while|but|not|never|after|before|since|ahead|"
+    r"rather|instead|whereas|analyst|outweigh\w*|offset\w*|overshadow\w*|ignor\w*|yet|"
+    r"however|following|alongside)\b|,\s+(?:so|and|with)\b|\s+and\s+(?:an?|the)\b)"
+    r"(?:[^.;!?]|\.(?=\d))){0,90}?"
+)
+_PA_RESULTS_CAUSE_RES: Tuple["re.Pattern[str]", ...] = tuple(
+    re.compile(p, re.IGNORECASE) for p in (
+        r"\b(?:driven\s+by|because(?:\s+of)?|due\s+to|caused\s+by|triggered\s+by|sparked\s+by|"
+        r"fueled\s+by|thanks\s+to|as\s+a\s+result\s+of|on\s+the\s+back\s+of|"
+        r"stem(?:s|med|ming)\s+from|punish(?:ed|ing)|"
+        r"(?:main|primary|key|clear)\s+(?:cause|driver|reason|catalyst)\s+"
+        r"(?:(?:of|for|behind)\s+[^,;]{1,40}?\s+)?(?:is|was|were))\b"
+        + _PA_NO_CONTRAST + r"\b" + _PA_RESULTS_NOUN,
+        r"\b" + _PA_RESULTS_NOUN + _PA_NO_CONTRAST
+        + r"\b(?:drove|caused|sparked|triggered|sent|pushed|dragged|sank|lifted|fueled|"
+        r"(?:is|was|were)\s+the\s+(?:main|primary|key|clear)\s+(?:cause|driver|reason|catalyst))\b",
+    )
+)
+_PA_CAUSE_NEGATED = re.compile(
+    r"(?:\b(?:nothing|neither|none|unexplained|unclear|puzzling|hard\s+to\s+explain)\b|"
+    r"\bnot\b|\bnever\b|n['’]t\b|\bno\b|\bnor\b|\brather\s+than\b|\binstead\s+of\b|"
+    r"\bwithout\b)[^.;]{0,30}$", re.IGNORECASE,
+)
+# "because the results themselves do not explain it": the denial follows the match. Only a
+# denial of the CAUSE counts; "because the results did not impress" still blames them.
+_PA_CAUSE_DENIED_AFTER = re.compile(
+    r"^[^.;]{0,30}(?:\b(?:do|does|did|is|are|was|were|can|could)\s*(?:not|n['’]t)\b|\bcannot\b)"
+    r"\s+(?:\w+\s+){0,3}?(?:explain|account|caus|driv|trigger|reason|catalyst|behind|responsible)",
+    re.IGNORECASE,
+)
+# An up/down word about the business, not the shares ("costs up 40%", "cash burn rising").
+_PA_NOT_THE_SHARES = re.compile(
+    r"\b(?:costs?|expenses?|spending|burn|loss(?:es)?|debt|revenues?|sales|margins?|estimates?)"
+    r"\s+(?:(?!(?:shares?|stock|it|them)\b)\w+\s+){0,2}$", re.IGNORECASE,
+)
+_PA_UP_WORDS = re.compile(
+    r"\b(?:up|rose|ris(?:e|es|en|ing)|gain\w*|jump\w*|climb\w*|surg\w*|rall(?:y|ied|ies|ying)|"
+    r"higher|soar\w*|advanc\w*)\b", re.IGNORECASE,
+)
+_PA_DOWN_WORDS = re.compile(
+    r"\b(?:down|fell|fall(?:s|en|ing)?|drop\w*|declin\w*|slid\w*|slump\w*|plung\w*|tumbl\w*|"
+    r"lower|lost|sank|slipp\w*|retreat\w*|selloff)\b", re.IGNORECASE,
+)
+
+
+def _pa_blames_results(text: str, pa: Dict[str, Any]) -> bool:
+    """True when `text` makes the results the cause of a move the shares made AGAINST them."""
+    if _pa_report_not_cause(pa) != "opposite":
+        return False
+    fell = (_num_or_none_np(pa.get("change_pct")) or 0.0) < 0
+    other_way = _PA_UP_WORDS if fell else _PA_DOWN_WORDS
+    start = 0
+    for end in _sentence_ends(text) + [len(text)]:
+        sentence, start = text[start:end], end
+        if not sentence.strip() or any(
+            not _PA_NOT_THE_SHARES.search(sentence[:m.start()])
+            for m in other_way.finditer(sentence)
+        ):
+            continue
+        for p in _PA_RESULTS_CAUSE_RES:
+            for m in p.finditer(sentence):
+                if not (_PA_CAUSE_NEGATED.search(sentence[:m.start()])
+                        or _PA_CAUSE_DENIED_AFTER.search(sentence[m.end():])):
+                    return True
+    return False
+
+
 def guard_price_action_narrative(
     text: str, pa: Dict[str, Any], ticker: Optional[str] = None,
 ) -> str:
     """Replace a price-action insight that lands on the forbidden verdict ("routine",
     "normal range", "not a fundamental change", "noise" …) with the deterministic fact
-    text, when the card is floored, Notable+ or carries a report. Otherwise unchanged."""
-    if not text or not isinstance(pa, dict) or not _price_action_guard_active(pa):
+    text, when the card is floored, Notable+ or carries a report. The same for one that blames
+    the move on results the shares moved against. Otherwise unchanged."""
+    if not text or not isinstance(pa, dict):
         return text
-    hit = _price_action_guard_hit(text, pa)
+    hit = _price_action_guard_hit(text, pa) if _price_action_guard_active(pa) else None
+    if hit is None and _pa_blames_results(text, pa):
+        hit = "results blamed for a move against them"
     if hit is None:
         return text
     replacement = price_action_fact_text(pa)
@@ -2036,6 +2435,62 @@ _ENGINE_NO_AMOUNTS = (
     "Do not state any money amount (the card beside this line shows the figures in its own "
     "format); cite the shares of revenue and the YoY changes only."
 )
+#: The same rule where the closing line forbids a YoY number, and where it also forbids the
+#: shares (no real business line): never ask for a figure the line above has just ruled out.
+_ENGINE_NO_AMOUNTS_SHARES_ONLY = _ENGINE_NO_AMOUNTS.replace(
+    "the shares of revenue and the YoY changes only", "the shares of revenue only")
+_ENGINE_NO_AMOUNTS_NO_FIGURES = _ENGINE_NO_AMOUNTS.split(";")[0] + "."
+
+
+#: XBRL names that say nothing about a business ("Reportable Segment" was narrated as one on
+#: ENPH, "Other Segments" on DELL). Mirrors the collector's `_is_placeholder_segment`, which
+#: this module cannot import: the collector imports this one.
+_PLACEHOLDER_SEGMENT_NAMES = frozenset({
+    "", "unknown", "other", "unallocated", "other segments", "other segment", "all other",
+    "all other segments", "reportable segment", "reportable segments", "operating segment",
+    "operating segments", "segment", "segments",
+})
+#: Below this share of segment revenue with a prior-year figure, the note describes the mix
+#: only: SNDK's Consumer (14% of revenue, the one measured line) was called "the engine".
+_ENGINE_MIN_MEASURED_SHARE = 0.7
+
+
+def _is_placeholder_segment(name: Any) -> bool:
+    return " ".join(str(name or "").split()).casefold() in _PLACEHOLDER_SEGMENT_NAMES
+
+
+def _measured_segment_share(rows: List[Dict[str, Any]]) -> float:
+    """The share of segment revenue that has a prior-year figure, 0.0 when nothing does. Over
+    the segments' own sum, as a gross stack adds to more than reported revenue; "Unallocated"
+    is left out, since it never has a prior year."""
+    counted = [r for r in rows if r["curr"] > 0 and str(r["name"]).strip() != "Unallocated"]
+    total = sum(r["curr"] for r in counted)
+    if total <= 0:
+        return 0.0
+    return sum(r["curr"] for r in counted if r["yoy_pct"] is not None) / total
+
+
+def _fiscal_year_in(text: Any) -> Optional[int]:
+    """2024 from "FY 2024", "FY2024" or "2024"; None when no single year is named."""
+    years = set(re.findall(r"(?<!\d)(?:19|20)\d{2}(?!\d)", text if isinstance(text, str) else ""))
+    return int(years.pop()) if len(years) == 1 else None
+
+
+def _engine_year_lag(report: Dict[str, Any]) -> Optional[Tuple[int, int]]:
+    """(segment year, latest reported year) when the segment figures are the OLDER ones, else
+    None. Segmentation often lags the statements by a year: RKLB's bull case tied FY2024's +80%
+    segment growth to FY2025's +38% revenue growth (2026-12-10)."""
+    engine, forecast = report.get("revenue_engine"), report.get("revenue_forecast")
+    segment_year = _fiscal_year_in(engine.get("period")) if isinstance(engine, dict) else None
+    rows = forecast.get("annual_timeline") if isinstance(forecast, dict) else None
+    years = [
+        _fiscal_year_in(str(row.get("period"))) for row in (rows if isinstance(rows, list) else [])
+        if isinstance(row, dict) and not row.get("is_forecast")
+    ]
+    latest = max((y for y in years if y is not None), default=None)
+    if segment_year is None or latest is None or segment_year >= latest:
+        return None
+    return segment_year, latest
 
 
 def _revenue_engine_analysis_note_prompt(
@@ -2053,11 +2508,11 @@ def _revenue_engine_analysis_note_prompt(
     # doesn't do arithmetic (it's bad at it) and so the prompt can
     # pick a frame deterministically.
     enriched: List[Dict[str, Any]] = []
-    for s in segs[:5]:
-        name = s.get("name") or "Unknown"
-        curr = float(s.get("current_revenue") or 0)
-        prior = float(s.get("previous_revenue") or 0)
-        total = float(s.get("total_revenue") or 0)
+    for s in [seg for seg in segs if isinstance(seg, dict)][:5]:
+        name = str(s.get("name") or "Unknown")
+        curr = _num_or_none_np(s.get("current_revenue")) or 0.0
+        prior = _num_or_none_np(s.get("previous_revenue")) or 0.0
+        total = _num_or_none_np(s.get("total_revenue")) or 0.0
         yoy_pct = ((curr - prior) / prior * 100) if prior > 0 else None
         share_pct = (curr / total * 100) if total > 0 else 0
         if yoy_pct is None:
@@ -2070,6 +2525,11 @@ def _revenue_engine_analysis_note_prompt(
             "share_pct": share_pct,
         })
 
+    closing = (
+        "Use the YoY numbers above — don't invent them, don't restate them as a list."
+    )
+    no_amounts_rule = _ENGINE_NO_AMOUNTS
+    focus = "Name what is shifting (or what is concentrated) and what it means for the business."
     if not enriched:
         seg_str = "no segment breakdown available"
         frame_hint = "Note the breakdown is unavailable and keep it short."
@@ -2090,17 +2550,32 @@ def _revenue_engine_analysis_note_prompt(
         # Rising threshold sits at 10% so mature-large-cap segments (Apple
         # Services, Oracle Cloud) get tagged; fading at -5% catches a real
         # decline without flagging noise.
-        rising = [s for s in enriched if s["yoy_pct"] is not None and s["yoy_pct"] >= 10]
-        fading = [s for s in enriched if s["yoy_pct"] is not None and s["yoy_pct"] <= -5]
-        # The largest REAL segment: "Other" (folded small lines) and "Unallocated" (the gap
-        # to reported revenue) are not a business line to call "the concentration".
-        top = next(
-            (s for s in enriched
-             if s["name"].strip().lower() != "other" and s["name"].strip() != "Unallocated"),
-            enriched[0],
-        )
+        # Only REAL segments: "Other" (folded small lines), "Unallocated" (the gap to reported
+        # revenue) and an XBRL placeholder are not a business line to lead with.
+        real = [s for s in enriched if not _is_placeholder_segment(s["name"])]
+        rising = [s for s in real if s["yoy_pct"] is not None and s["yoy_pct"] >= 10]
+        fading = [s for s in real if s["yoy_pct"] is not None and s["yoy_pct"] <= -5]
+        top = real[0] if real else None
 
-        if rising and fading:
+        if top is None:
+            frame_hint = (
+                "The filing names no real business segment here. Say only that revenue is not "
+                "broken out by business line; never describe a mix, a shift or an engine."
+            )
+            closing = "Do not restate the list above and do not cite a YoY number."
+            no_amounts_rule = _ENGINE_NO_AMOUNTS_NO_FIGURES
+            focus = "Say in plain words what that means for judging the business."
+        elif _measured_segment_share(enriched) < _ENGINE_MIN_MEASURED_SHARE:
+            frame_hint = (
+                "Most segment revenue has no comparable prior-year figure. Describe the current "
+                f"mix only: {top['name']} carries {top['share_pct']:.0f}% of revenue"
+                + (", so the engine is concentrated. " if top["share_pct"] >= 70 else ". ")
+                + "Never describe growth, an engine of growth, a shift, a rotation or a steady mix."
+            )
+            closing = "Do not cite a YoY number and do not restate the segments as a list."
+            no_amounts_rule = _ENGINE_NO_AMOUNTS_SHARES_ONLY
+            focus = "Name what revenue rests on today and what it means for the business."
+        elif rising and fading:
             frame_hint = (
                 f"There's a clear mix rotation: {rising[0]['name']} is rising "
                 f"({rising[0]['yoy_label']}) while {fading[0]['name']} is fading "
@@ -2144,24 +2619,32 @@ def _revenue_engine_analysis_note_prompt(
         )
     else:
         gross_line = ""
+    lag = _engine_year_lag(shell)
+    # A closing line that forbids a YoY number must not meet a note asking for growth.
+    lag_what = "them" if "cite a YoY number" in closing else "their growth"
+    lag_line = (
+        f"\nNOTE: these segment figures are for FY{lag[0]}, not FY{lag[1]}, the latest reported "
+        f"year. Say FY{lag[0]} when citing {lag_what} and never tie them to FY{lag[1]} results."
+        if enriched and lag else ""
+    )
     # A confirmed-USD engine keeps its amounts (and needs no currency clause); every other engine
     # gets neither amounts nor a currency clause, and the explicit no-amount rule.
     seg_note = ""
     no_amounts = ""
     if enriched and not amounts_ok:
-        no_amounts = "\n" + _ENGINE_NO_AMOUNTS
+        no_amounts = "\n" + no_amounts_rule
 
     return f"""Write a one-line takeaway on the revenue engine.
 
-SEGMENTS{seg_note}: {seg_str}{gross_line}
+SEGMENTS{seg_note}: {seg_str}{gross_line}{lag_line}
 
 FRAME: {frame_hint}
 
 {_style_block(persona)}
 {_length_brief(1, 25)}
 
-Use the YoY numbers above — don't invent them, don't restate them as a list.{no_amounts}
-Name what is shifting (or what is concentrated) and what it means for the business."""
+{closing}{no_amounts}
+{focus}"""
 
 
 def _signed_pct(value: float) -> str:
@@ -2192,6 +2675,34 @@ def _stored_rate(rf: Dict[str, Any], key: str, span_key: str) -> Optional[Tuple[
     return (float(value), None) if value else None
 
 
+# A yearly revenue change beyond this (%) is measured from a near-zero base: JOBY went from
+# $136,000 to $53M (+39,183%), and the insight called a forecast +160% a sharp slowdown.
+_NEAR_ZERO_BASE_PCT = 1000.0
+
+
+def _near_zero_base(change: Any) -> bool:
+    return _finite_number(change) and change > _NEAR_ZERO_BASE_PCT
+
+
+def _beat_summary_text(rf: Dict[str, Any]) -> Optional[str]:
+    """The card's beat summary with the misses counted, when a quarter met its estimate:
+    "Beat 4 of 10 · 1 met · 5 missed". Left to subtract, the model called the met quarter a
+    miss (ACHR, "missed in 6 of its last 10"). Plain when any row has no readable result."""
+    summary = rf.get("beat_summary")
+    if not summary:
+        return None
+    text = str(summary)
+    track = rf.get("earnings_track_record")
+    results = [
+        str(q.get("result") or "").strip().lower() if isinstance(q, dict) else ""
+        for q in (track if isinstance(track, list) else [])
+    ]
+    if "met" not in results or not all(x in ("beat", "met", "miss", "missed") for x in results):
+        return text
+    missed = sum(1 for x in results if x.startswith("miss"))
+    return text if "miss" in text.lower() else f"{text} · {missed} missed"
+
+
 def _latest_vs_forward_rule(rf: Dict[str, Any]) -> str:
     """Which two years "accelerates or decelerates" is read from, "" when the first forecast
     year has no comparable change. Left to the three recent actuals, the model compared with the
@@ -2204,7 +2715,7 @@ def _latest_vs_forward_rule(rf: Dict[str, Any]) -> str:
     latest, first = reported[-1], forecast[0]
     changes = (latest.get("revenue_yoy_pct"), first.get("revenue_yoy_pct"))
     if not all(isinstance(c, (int, float)) and not isinstance(c, bool) and math.isfinite(c)
-               for c in changes):
+               for c in changes) or any(_near_zero_base(c) for c in changes):
         return ""
     return (
         f"Judge that from the latest actual year ({latest.get('period')}: "
@@ -2292,22 +2803,38 @@ def _revenue_forecast_insight_prompt(
     if surprises:
         median_surprise = statistics.median(surprises)
         track_str = (
-            f"{rf.get('beat_summary') or 'mixed'}, "
+            f"{_beat_summary_text(rf) or 'mixed'}, "
             f"median EPS surprise {median_surprise:+.1f}% over the last {len(surprises)} quarters"
         )
+        if " met" in track_str:
+            track_str += " (a quarter that met its estimate is neither a beat nor a miss)"
     else:
         track_str = "no reported beat/miss history"
 
     # Recent ACTUAL revenue YoY (the timeline's historical years) so the read can
     # frame the forecast as a step-up or a fade vs the real, recent trend.
-    actuals = [t for t in (rf.get("annual_timeline") or []) if not t.get("is_forecast")]
+    actuals = [t for t in (rf.get("annual_timeline") or [])
+               if isinstance(t, dict) and not t.get("is_forecast")]
     hist_yoys = [t.get("revenue_yoy_pct") for t in actuals if t.get("revenue_yoy_pct") is not None]
+    latest_from_zero = bool(actuals) and _near_zero_base(actuals[-1].get("revenue_yoy_pct"))
     hist_str = (
         "recent actual revenue YoY " + ", ".join(
             _signed_pct(y) for y in hist_yoys[-3:] if _finite_number(y)
         )
         if any(_finite_number(y) for y in hist_yoys) else "recent actual history unavailable"
     )
+    # A year left out leaves a gap the reader of the line cannot see: JOBY's read "-87%" (2024)
+    # as the recent trend when 2025, left out, had risen from $136,000 to $53M (2026-12-20).
+    recent = [(t.get("period") or "an earlier year", t.get("revenue_yoy_pct")) for t in actuals
+              if _finite_number(t.get("revenue_yoy_pct"))][-3:]
+    if latest_from_zero:
+        hist_str = "not comparable (revenue grew from a near-zero base)"
+    elif any(_near_zero_base(y) for _, y in recent):
+        hist_str = "recent actual revenue YoY " + ", ".join(
+            f"{period}: "
+            + ("not comparable (from a near-zero base)" if _near_zero_base(y) else _signed_pct(y))
+            for period, y in recent
+        )
     hist_line = f"HISTORICAL TREND (for contrast): {hist_str}\n"
     anchor_line = (
         "Anchor on ONE concrete projected number; you may sharpen it against the track record "
@@ -2330,6 +2857,17 @@ def _revenue_forecast_insight_prompt(
     latest_vs_forward = _latest_vs_forward_rule(rf)
     if latest_vs_forward:
         curve_line = f"{curve_line} {latest_vs_forward}"
+    if latest_from_zero:
+        curve_line = (
+            "- Whether the forward curve accelerates or decelerates, reading the forecast years "
+            "against each other only. The latest reported year's growth is measured from a "
+            "near-zero revenue base, so never quote that percentage or call the forecast a "
+            "slowdown against it."
+        )
+        anchor_line = (
+            "Anchor on ONE concrete projected number; you may sharpen it against the track "
+            "record. Do NOT just list the projections back."
+        )
     gross_of_interest = _revenue_gross_of_interest(shell)
     if gross_of_interest or _revenue_basis_unclear(shell):
         # Reported years and forecast years are two different measures here, so the history
@@ -2418,24 +2956,95 @@ def _hidden_market_signals_insight_prompt(
     """2-4 sentence synthesis of the Hidden Market Signals module — what the
     congressional trades and short selling TOGETHER imply for the stock, with a
     severity read on the short-selling level. Grounded only in the numbers the
-    user sees on the card (via the hidden-signals digest)."""
+    user sees on the card (via the hidden-signals digest).
+
+    With ONE signal on the card the prompt asks about that one only: told to cover both, the
+    model wrote about the missing one ("zero congressional trading data provided", RKLB)."""
     signals = _related_context_block(
         "the hidden positioning signals",
         cross_section_context(shell, ["hidden_signals"]),
     )
-    return f"""Write the Hidden Market Signals insight: in 2 to 4 sentences, what congressional trading and short selling TOGETHER imply for the stock, and the likely effect on the shares.
-{signals}
+    hms = shell.get("hidden_market_signals")
+    has_congress = _congress_digest(hms) is not None
+    has_short = _short_selling_digest(hms) is not None
+    short_rule = (
+        "* SHORT SELLING: state the % of float and what that LEVEL means (the bracketed tag above "
+        "is authoritative). Under 10% is low, little bearish conviction. 10 to 20% is elevated, a "
+        "real bearish camp forming. 20 to 30% is high, a serious short squeeze watch. 30% or more "
+        'is extreme. If "squeeze fuel" is flagged (days to cover at least 5), note shorts cannot '
+        "exit quickly. When a vs 3mo change is given, ALWAYS read it: it is the change in the "
+        "number of SHARES SOLD SHORT, never the share price and never trading volume. A rising "
+        "value means bearish bets are BUILDING, a falling value means shorts are COVERING "
+        "(pressure easing, often bullish). When none is given, say nothing about the trend."
+    )
+    congress_rule = (
+        "* CONGRESS: how many members bought and sold, the dollars behind it, and the net "
+        "direction EXACTLY as given above. It already weighs both the head count and the "
+        "dollars: never recompute it from either one."
+    )
+    incomplete_rule = (
+        " The figures may be incomplete, so say \"at least\" beside a count."
+        if isinstance(hms, dict) and hms.get("congress_unavailable") is True else ""
+    )
+    short_effect = (
+        "high or rising short selling is a sentiment headwind and downward pressure (but elevated "
+        "squeeze risk if good news lands), and shorts covering is a tailwind"
+    )
+    if not has_congress and not has_short:
+        # Nothing to read (a lost feed, or no figure): never "positioning looks unremarkable".
+        return f"""Write exactly 1 sentence for the Hidden Market Signals card: it has no congressional trading or short selling figure to read for this stock right now.
 {_style_block(persona)}
-LENGTH: 2 to 4 sentences. Lean to 2 if only one signal is notable, 3 to 4 only if both carry weight. If both are quiet, 1 to 2 sentences saying positioning looks unremarkable.
-
-Cover BOTH signals and connect them to the stock:
-* SHORT SELLING: state the % of float and what that LEVEL means (the bracketed tag above is authoritative). Under 10% is low, little bearish conviction. 10 to 20% is elevated, a real bearish camp forming. 20 to 30% is high, a serious short squeeze watch. 30% or more is extreme. If "squeeze fuel" is flagged (days to cover at least 5), note shorts cannot exit quickly. ALWAYS read the vs 3mo change: a rising value means bearish bets are BUILDING, a falling value means shorts are COVERING (pressure easing, often bullish).
-* CONGRESS: the net of buyers versus sellers and which way it leans.
-* EFFECT: say what it means for the shares. For example, high or rising short selling is a sentiment headwind and downward pressure (but elevated squeeze risk if good news lands), shorts covering is a tailwind, and politicians buying while shorts build is a tension worth flagging.
-* If the two signals conflict, name that tension, because the contrast IS the signal.
+LENGTH: 1 sentence, total under 25 words.
 
 RULES:
-* Ground EVERY claim in the numbers above and cite the key ones (e.g. "11% of float", "up 8% vs 3mo", "4 sellers"). NEVER invent a number.
+* Never say positioning is quiet, unremarkable, bullish or bearish, and never invent a number or a reason why the figures are missing."""
+    if has_congress != has_short:
+        topic = "short selling implies" if has_short else "congressional trading implies"
+        only = "short selling" if has_short else "congressional trading"
+        effect = (
+            f"For example, {short_effect}." if has_short else
+            "Congressional trades are disclosed weeks late and are a weak signal on their own."
+        )
+        task = f"in 1 to 2 sentences, what {topic} for the stock, and the likely effect on the shares."
+        length = (
+            "LENGTH: 1 to 2 sentences. If the signal is quiet, 1 sentence saying positioning "
+            "looks unremarkable."
+        )
+        cover = (
+            f"{short_rule if has_short else congress_rule + incomplete_rule}\n"
+            f"* EFFECT: say what it means for the shares. {effect}\n"
+            f"* Write only about {only}. Do not mention any other signal or say that one is "
+            "missing."
+        )
+        cite = '"11% of float", "shares sold short up 8% vs 3mo"' if has_short else '"4 sellers"'
+    else:
+        task = (
+            "in 2 to 4 sentences, what congressional trading and short selling TOGETHER imply for "
+            "the stock, and the likely effect on the shares."
+        )
+        length = (
+            "LENGTH: 2 to 4 sentences. Lean to 2 if only one signal is notable, 3 to 4 only if "
+            "both carry weight. If both are quiet, 1 to 2 sentences saying positioning looks "
+            "unremarkable."
+        )
+        cover = (
+            f"Cover BOTH signals and connect them to the stock:\n{short_rule}\n"
+            f"{congress_rule}{incomplete_rule}\n"
+            f"* EFFECT: say what it means for the shares. For example, {short_effect}, and "
+            "politicians buying while shorts build is a tension worth flagging.\n"
+            "* If the two signals conflict, name that tension, because the contrast IS the signal."
+        )
+        cite = '"11% of float", "shares sold short up 8% vs 3mo", "4 sellers"'
+    return f"""Write the Hidden Market Signals insight: {task}
+{signals}
+{_style_block(persona)}
+{length}
+
+{cover}
+
+RULES:
+* Ground EVERY claim in the numbers above and cite the key ones (e.g. {cite}). NEVER invent a number.
+* The stock's own price move is not on this card: never state or imply one. Insider trades are not on it either: do not bring them in.
 * No hype. If a level is low, say so plainly and do not manufacture drama."""
 
 
@@ -2464,8 +3073,23 @@ def _share_count_change_known(ca: Dict[str, Any]) -> bool:
 
 def _stake_pct(row: Dict[str, Any], key: str) -> float:
     """A Key Management row's percent, 0.0 when it has none."""
-    value = row.get(key) if isinstance(row, dict) else None
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+    value = _num_or_none_np(row.get(key)) if isinstance(row, dict) else None
+    return value if value is not None and value > 0 else 0.0
+
+
+def _recent_buybacks(data_points: Any) -> Optional[float]:
+    """Dollars (millions) spent on buybacks over the newest four quarters, None when that is not
+    known (fewer than four quarters, or one without a cash-flow filing).
+
+    The share-count change covers about two years. Read alone it called ENPH "returning capital:
+    real buybacks are shrinking the share base" when it had bought back nothing for a year and
+    its share count was rising again (2026-12-20)."""
+    points = [p for p in data_points if isinstance(p, dict)] if isinstance(data_points, list) else []
+    newest = points[-4:]
+    if len(newest) < 4 or any(p.get("cash_flow_reported") is False for p in newest):
+        return None
+    amounts = [_num_or_none_np(p.get("buyback_amount")) for p in newest]
+    return None if any(a is None for a in amounts) else sum(max(a, 0.0) for a in amounts)
 
 
 def _key_management_insight_prompt(
@@ -2493,12 +3117,24 @@ def _key_management_insight_prompt(
         (_stake_pct(o, "percent_owned"), o) for o in km.get("officers") or []
     ]
     major_pct, major = max(stakes, key=lambda pair: pair[0], default=(0.0, None))
-    if major and (major_pct >= 5.0 or top_holders):
+    # 5% on the figure the card PRINTS (one decimal): a 0.5% filer was introduced as the
+    # "DOMINANT HOLDER" because the list was not empty (SNDK, 2026-12-18).
+    unknown = next(
+        (h for h in top_holders
+         if isinstance(h, dict) and h.get("name") and not _stake_pct(h, "percent_ownership")),
+        None,
+    )
+    if major and round(major_pct, 1) >= 5.0:
         anchor_line = (
-            f"DOMINANT HOLDER: {major.get('name')} holds "
-            f"{str(round(major_pct, 1)) + '% ' if major_pct else ''}"
+            f"DOMINANT HOLDER: {major.get('name')} holds {round(major_pct, 1)}% "
             f"({major.get('ownership_value')}). Judge recent activity "
             f"against this base — but name the activity, don't dismiss it."
+        )
+    elif unknown:
+        anchor_line = (
+            f"DOMINANT HOLDER: not established. {unknown.get('name')} holds "
+            f"({unknown.get('ownership_value')}), but the share of the company is not known: "
+            "give no percent and never call the stake dominant or small."
         )
     else:
         anchor_line = (
@@ -2551,11 +3187,18 @@ def _key_management_insight_prompt(
         scc = ca.get("share_count_change")
         div_yield = ca.get("dividend_yield") or 0
         dps = ca.get("data_points") or []
-        newest_bb = (dps[-1].get("buyback_amount") if dps else 0) or 0
-        div_desc = (
-            f"pays a dividend (about {div_yield}% yield)"
-            if div_yield > 0 else "pays no dividend"
-        )
+        newest = dps[-1] if isinstance(dps, list) and dps and isinstance(dps[-1], dict) else {}
+        newest_bb = _num_or_none_np(newest.get("buyback_amount")) or 0
+        year_bb = _recent_buybacks(dps)
+        if ca.get("yields_known") is False:
+            # The 0.0 on the block is a placeholder (amounts and market cap in two
+            # currencies): "pays no dividend" would be false of TSM.
+            div_desc = "reports a dividend yield that could not be measured (say nothing about it)"
+        else:
+            div_desc = (
+                f"pays a dividend (about {div_yield}% yield)"
+                if div_yield > 0 else "pays no dividend"
+            )
         if not _share_count_change_known(ca):
             # Unmeasured (fewer than two reported share counts): the 0.0 on the block is a
             # placeholder. Say so instead of narrating a "roughly flat" share count.
@@ -2566,10 +3209,16 @@ def _key_management_insight_prompt(
                 + (
                     " even though it buys back some stock, so new share "
                     "issuance is outpacing repurchases"
-                    if newest_bb > 0
-                    else " and it is not repurchasing stock"
+                    if newest_bb > 0 or (year_bb or 0) > 0
+                    else " and it has bought back no stock in the last four quarters"
+                    if year_bb == 0 else ""
                 )
                 + ", eroding per-share ownership"
+            )
+        elif scc is not None and scc < -2.0 and year_bb == 0:
+            steward = (
+                "has fewer shares than about two years ago, but it has bought back NO stock in "
+                "the last four quarters: never say it is buying back stock or returning capital now"
             )
         elif scc is not None and scc < -2.0:
             steward = (
@@ -2806,14 +3455,13 @@ def _institutions_line_for(ws: Dict[str, Any]) -> str:
     """Institutions (13F net informative flow), as the card labels it."""
     smart = ws.get("hedge_fund_smart_money") or {}
     summ = (smart.get("summary") if isinstance(smart, dict) else None) or {}
-    net = summ.get("total_net_flow")
-    if isinstance(net, (int, float)) and net:
-        direction = "net buying" if summ.get("is_positive") else "net selling"
+    net = _num_or_none_np(summ.get("total_net_flow"))
+    if net is not None and round(net, 1) != 0:
+        # The direction comes from the figure and the size carries no sign: "-12.2M" beside
+        # "net selling" reached readers as "shed negative 12.2M shares" (2026-12-20).
+        direction = "buying" if net > 0 else "selling"
         period = summ.get("period_description") or "recent quarters"
-        return (
-            f"Institutions (13F, {period}): {direction}, "
-            f"{net:+.1f}M shares net informative flow"
-        )
+        return f"Institutions (13F, {period}): net {direction} of {abs(net):,.1f}M shares"
     return "Institutions (13F): no institutional flow data"
 
 
@@ -3112,7 +3760,10 @@ def build_narrative_jobs(
     #    Macro section). The old one-phrase `headline` job was dropped when
     #    the headline was removed from the Macro card UI.
     macro = shell.get("macro_data")
-    if isinstance(macro, dict):
+    # Not when the indicators could not be read: the job would replace the code-owned "treat the
+    # macro backdrop as unknown" brief with one told the threat is low (2026-12-20). Popped so
+    # the internal key never reaches a stored report.
+    if isinstance(macro, dict) and not macro.pop("_unmeasured", False):
         jobs.append(NarrativeJob(
             label="macro_intelligence_brief",
             prompt=_macro_intelligence_brief_prompt(persona, evidence, shell),
@@ -3758,6 +4409,9 @@ def _digest_price_action(report: Dict[str, Any]) -> List[str]:
             seg += f"; {tier}" + (f" (z={z})" if z is not None else "")
         ev = pa.get("event") if isinstance(pa.get("event"), dict) else None
         tag = (ev or {}).get("tag") or pa.get("tag")
+        not_cause = _pa_report_not_cause(pa)
+        if not_cause and str(tag or "").startswith("Earnings"):
+            tag = None   # never a "catalyst: Earnings Beat" on a fall the results did not cause
         # A tier is the tag when no catalyst survived — never print it as a catalyst.
         if tag and str(tag).strip().lower() not in (
             "typical", "normal", "notable", "unusual", "extreme", "",
@@ -3773,6 +4427,10 @@ def _digest_price_action(report: Dict[str, Any]) -> List[str]:
             seg += f"; results {day}, after this move"
         elif day:
             seg += f"; results {day}"
+            if not_cause:
+                reaction = _pa_dir_pct(ec.get("reaction_pct"))
+                share = "not its cause" if not_cause == "opposite" else "at most part of it"
+                seg += f" ({f'{reaction} on them, ' if reaction else ''}{share})"
         mk = pa.get("_market") if isinstance(pa.get("_market"), dict) else None
         m = _pa_dir_pct((mk or {}).get("change_pct"))
         if m:
@@ -3786,9 +4444,10 @@ def _digest_revenue_engine(report: Dict[str, Any]) -> List[str]:
     out: List[str] = []
     reng = report.get("revenue_engine") or {}
     parts: List[str] = []
-    for s in (reng.get("segments") or [])[:3]:
-        if not isinstance(s, dict):
-            continue
+    rows = [s for s in (reng.get("segments") or []) if isinstance(s, dict)]
+    if rows and all(_is_placeholder_segment(s.get("name")) for s in rows):
+        return out   # "Reportable Segment $1.5B" names no business to cite
+    for s in rows[:3]:
         cur, prev = s.get("current_revenue"), s.get("previous_revenue")
         yoy = None
         try:
@@ -3806,7 +4465,11 @@ def _digest_revenue_engine(report: Dict[str, Any]) -> List[str]:
             piece += f" ({yoys}% YoY)"
         parts.append(piece)
     if parts:
-        out.append("REVENUE ENGINE" + _engine_currency_note(reng) + ": " + "; ".join(parts))
+        lag = _engine_year_lag(report)
+        out.append(
+            "REVENUE ENGINE" + _engine_currency_note(reng) + ": " + "; ".join(parts)
+            + (f" (FY{lag[0]}, not FY{lag[1]})" if lag else "")
+        )
     return out
 
 
@@ -3872,6 +4535,42 @@ def _pb_premium_line(cards: Any) -> Optional[str]:
     )
 
 
+#: The period a card's figures cover, by card title. Unsaid, a trailing margin was written as a
+#: fiscal year's ("FY2025 net margin of -20.09%" on INTC, whose FY2025 was -0.5%). The Growth
+#: rows carry their own year (`_growth_year_tag`).
+_CARD_PERIOD_WORDS = {
+    "Profitability": "trailing twelve months",
+    "Valuation": "trailing twelve months",
+    "Health": "latest balance sheet",
+    "Financial Health": "latest balance sheet",
+}
+
+
+def _card_period_tag(card: Dict[str, Any], shown: List[Dict[str, Any]]) -> str:
+    """" (trailing twelve months)" after a card's rows, naming the rows on another basis: a
+    valuation row reconstructed from a fiscal year (`current_period`), and a margin served from
+    one, which is the only margin row with no `current_value` on a card that has them."""
+    title = str(card.get("title") or "").strip()
+    words = _CARD_PERIOD_WORDS.get(title)
+    if not words or not shown:
+        return ""
+    has_current = any("current_value" in m for m in shown)
+    other: List[str] = []
+    for m in shown:
+        label = _clean_metric_label(str(m.get("label") or ""))
+        if "health" in title.lower() and "interest coverage" in label.lower():
+            # Said only when the row is shown: a bank's card withholds it.
+            other.append(f"{label} trailing twelve months")
+            continue
+        fiscal = m.get("current_period")
+        if isinstance(fiscal, str) and fiscal.strip():
+            other.append(f"{label} {fiscal.strip()}")
+        elif (has_current and "margin" in label.lower() and "current_value" not in m
+              and str(m.get("value") or "").strip() not in ("", "—", "N/A", "N/M")):
+            other.append(f"{label} last fiscal year")
+    return f" ({words}{'; except ' + ', '.join(other) if other else ''})"
+
+
 def _digest_fundamentals(report: Dict[str, Any]) -> List[str]:
     """Fundamentals & Growth (cards + overall) — sector-relative framing lives
     in EVIDENCE; here we give the card values + the headline rollup."""
@@ -3885,11 +4584,14 @@ def _digest_fundamentals(report: Dict[str, Any]) -> List[str]:
         # An INDUSTRY median keeps the wire words "sector avg" in its label; name it the
         # industry's here, as the EVIDENCE block does (`app/utils/peer_wording.py`). The
         # model-only renames ("Insider Ownership" = 100 − free float) ride the same helper.
+        shown = [
+            m for m in (c.get("metrics") or [])
+            if isinstance(m, dict) and not (excluded and names_excluded_metric(m.get("label")))
+        ]
         mstr = ", ".join(
             f"{report_model_metric_name(SimpleNamespace(name=m.get('label', '?'), peer_level=m.get('peer_level')))}"
             f"{_growth_year_tag(c.get('title'), m)} {m.get('value', '?')}"
-            for m in (c.get("metrics") or [])
-            if isinstance(m, dict) and not (excluded and names_excluded_metric(m.get("label")))
+            for m in shown
         )
         # A card rated 0 is NOT rated (a bank's / insurer's Financial Health card keeps one
         # comparable row, 2026-10-07): "Health 0/5" would read as the worst possible score to
@@ -3899,7 +4601,7 @@ def _digest_fundamentals(report: Dict[str, Any]) -> List[str]:
             star_s = f" {stars}/5" if stars > 0 else " unrated"
         else:
             star_s = ""
-        card_strs.append(f"{c.get('title', '?')}{star_s} [{mstr}]")
+        card_strs.append(f"{c.get('title', '?')}{star_s} [{mstr}]{_card_period_tag(c, shown)}")
     if card_strs:
         out.append("FUNDAMENTALS & GROWTH: " + " | ".join(card_strs))
     pb_premium = _pb_premium_line(report.get("fundamental_metrics")) if excluded else None
@@ -3942,8 +4644,9 @@ def _digest_forecast(report: Dict[str, Any]) -> List[str]:
     # "unknown" (no transcript on file) is not a stance — the card hides it.
     if rf.get("management_guidance") in ("raised", "maintained", "lowered"):
         bits.append(f"guidance {rf['management_guidance']}")
-    if rf.get("beat_summary"):
-        bits.append(str(rf["beat_summary"]).lower())  # "beat 6 of 8"
+    beat = _beat_summary_text(rf)
+    if beat:
+        bits.append(beat.lower())  # "beat 6 of 8"
     if bits:
         out.append("FUTURE FORECAST: " + ", ".join(bits))
     return out
@@ -3975,9 +4678,12 @@ def _digest_insider(report: Dict[str, Any]) -> List[str]:
     ca = idata.get("capital_allocation")
     if isinstance(ca, dict):
         ca_bits: List[str] = []
-        if ca.get("buyback_status"):
+        # False = the yields could not be put in one currency (2026-12-20): the 0.0 on the
+        # wire, and the buyback verdict read off it, are placeholders.
+        yields_known = ca.get("yields_known") is not False
+        if ca.get("buyback_status") and yields_known:
             ca_bits.append(f"buybacks {ca['buyback_status']}")
-        dy = _f_num(ca.get("dividend_yield"), "{:.1f}")
+        dy = _f_num(ca.get("dividend_yield"), "{:.1f}") if yields_known else None
         if dy is not None and (ca.get("dividend_yield") or 0) > 0:
             ca_bits.append(f"div yield {dy}%")
         scc = (
@@ -4010,58 +4716,83 @@ def _digest_insider(report: Dict[str, Any]) -> List[str]:
     return out
 
 
+def _about_usd_millions(value: Any) -> Optional[str]:
+    """A disclosure total held in MILLIONS as a short amount: 4.17 → "$4.2M", 0.04 → "$40K"
+    (never "$0.0M"). None when missing, negative or not finite."""
+    v = _num_or_none_np(value)
+    if v is None or v < 0:
+        return None
+    if v == 0:
+        return "$0"
+    if v < 0.9995:
+        return f"${max(1, round(v * 1000)):.0f}K"
+    if v < 99.95:
+        return f"${v:.1f}M"
+    return f"${v:.0f}M" if v < 999.5 else f"${v / 1000:.1f}B"
+
+
+def _congress_digest(hms: Any) -> Optional[str]:
+    """Congress's side of the card, None when it shows no trades. The dollars ride beside the
+    head counts: told only the counts, the model contradicted the card's own "Net" pill
+    (INTC, 4 buyers with $4.2M against 6 sellers with $0.1M)."""
+    cg = hms.get("congress") if isinstance(hms, dict) else None
+    if not isinstance(cg, dict) or not (cg.get("num_buyers") or cg.get("num_sellers")):
+        return None
+    buyers, sellers = cg.get("num_buyers") or 0, cg.get("num_sellers") or 0
+    bought = _about_usd_millions(cg.get("total_buys_in_millions"))
+    sold = _about_usd_millions(cg.get("total_sells_in_millions"))
+    dollars = (
+        f" ({bought} bought, {sold} sold)"
+        if bought and sold and (bought, sold) != ("$0", "$0") else ""
+    )
+    partial = ", partial data" if hms.get("congress_unavailable") is True else ""
+    return (
+        f"Congress {buyers} buyer{'' if buyers == 1 else 's'} / "
+        f"{sellers} seller{'' if sellers == 1 else 's'}{dollars}, "
+        f"net {cg.get('net_direction', '?')} ({cg.get('period', '12mo')}{partial})"
+    )
+
+
+def _short_selling_digest(hms: Any) -> Optional[str]:
+    """Short selling's side of the card, None when it has no printable figure."""
+    si = hms.get("short_interest") if isinstance(hms, dict) else None
+    if not isinstance(si, dict):
+        return None
+    sbits: List[str] = []
+    pf = _num_or_none_np(si.get("percent_of_float"))
+    if pf is not None:
+        # Deterministic severity by % of float (industry convention): <10 low, 10-20
+        # elevated, 20-30 high/squeeze-watch, 30+ extreme. Feed the LABEL to the model so
+        # flagging doesn't rely on it comparing numbers itself.
+        lvl = ("extreme" if pf >= 30 else "high" if pf >= 20
+               else "elevated" if pf >= 10 else "low")
+        sbits.append(f"{pf:.1f}% of float [{lvl}]")
+    dtc = _num_or_none_np(si.get("days_to_cover"))
+    if dtc is not None:
+        sbits.append(f"{dtc:.1f}d to cover")
+        if dtc >= 5:
+            sbits.append("shorts hard to unwind (squeeze fuel)")
+    ch = _num_or_none_np(si.get("change_3m"))
+    if ch is not None:
+        # WHAT rose is said here: a bare "up 33% vs 3mo" became "the stock is up 33%" on JOBY,
+        # which had fallen 28% (2026-12-08). Word form, so the evidence carries no minus sign.
+        way = "flat" if round(abs(ch)) == 0 else f"{'up' if ch > 0 else 'down'} {abs(ch):.0f}%"
+        sbits.append(f"shares sold short {way} vs 3mo")
+    # UI label is "Short Selling" (data field stays short_interest).
+    return "Short selling " + ", ".join(sbits) if sbits else None
+
+
 def _digest_hidden_signals(report: Dict[str, Any]) -> List[str]:
     """Hidden Market Signals — congressional trades + short interest."""
-    out: List[str] = []
     hms = report.get("hidden_market_signals")
     if not isinstance(hms, dict):
-        return out
-    bits: List[str] = []
-    cg = hms.get("congress")
-    if isinstance(cg, dict) and (cg.get("num_buyers") or cg.get("num_sellers")):
-        bits.append(
-            f"Congress {cg.get('num_buyers', 0)} buyer(s) / "
-            f"{cg.get('num_sellers', 0)} seller(s), net {cg.get('net_direction', '?')} "
-            f"({cg.get('period', '12mo')})"
-        )
-    si = hms.get("short_interest")
-    if isinstance(si, dict):
-        sbits: List[str] = []
-        pf = _f_num(si.get("percent_of_float"), "{:.1f}")
-        if pf is not None:
-            # Deterministic severity by % of float (industry convention): <10
-            # low, 10-20 elevated, 20-30 high/squeeze-watch, 30+ extreme. Feed
-            # the LABEL to the model so flagging doesn't rely on it comparing
-            # numbers itself.
-            try:
-                v = float(si.get("percent_of_float"))
-                lvl = ("extreme" if v >= 30 else "high" if v >= 20
-                       else "elevated" if v >= 10 else "low")
-            except (TypeError, ValueError):
-                lvl = "low"
-            sbits.append(f"{pf}% of float [{lvl}]")
-        dtc = _f_num(si.get("days_to_cover"), "{:.1f}")
-        if dtc is not None:
-            sbits.append(f"{dtc}d to cover")
-            try:
-                if float(si.get("days_to_cover")) >= 5:
-                    sbits.append("shorts hard to unwind (squeeze fuel)")
-            except (TypeError, ValueError):
-                pass
-        ch = si.get("change_3m")
-        if ch is not None:
-            # Word form (no minus sign) so the evidence carries no dashes either.
-            try:
-                v = float(ch)
-                sbits.append(f"{'up' if v >= 0 else 'down'} {abs(v):.0f}% vs 3mo")
-            except (TypeError, ValueError):
-                pass
-        if sbits:
-            # UI label is "Short Selling" (data field stays short_interest).
-            bits.append("Short selling " + ", ".join(sbits))
-    if bits:
-        out.append("HIDDEN SIGNALS: " + "; ".join(bits))
-    return out
+        return []
+    congress, short = _congress_digest(hms), _short_selling_digest(hms)
+    if congress is None and hms.get("congress_unavailable") is True:
+        # A failed feed, not a quiet year: silence here would read as "no trades".
+        congress = "Congress data unavailable, do not comment on it"
+    bits = [b for b in (congress, short) if b]
+    return ["HIDDEN SIGNALS: " + "; ".join(bits)] if bits else []
 
 
 # What a concentration label was measured on, said beside it so the model never reads a
@@ -4355,6 +5086,7 @@ SELECTION RULES (strict):
 - Each point ≤22 words, plain English, no hedging, no clichés. Lead with the number/verdict.
 - SELF-CONTAINED — label the SIGNAL, not just the number: each bullet renders alone with NO section header, so name what each figure measures. Write "55 insider sells vs 1 buy", not a bare "55 sells vs 1 buy"; "analyst target +18%", not just "+18%". The reader must be able to tell which Deep Dive signal each point comes from (insider, analyst, moat, guidance, macro, segment, etc.).
 - GROUNDING — STRICT: every number or named verdict you cite MUST appear verbatim in the EVIDENCE or MODULE DIGEST above (e.g. 'Cost Advantage moat 8.5 vs peer 7.0', 'analyst target +18%', 'Extreme -12% move on guidance cut', 'Critical macro threat', '70.51% gross margin', '4.21 D/E'). NEVER invent or recompute a number. A generic point with no concrete number/verdict is NOT acceptable.
+- PERIODS — a trailing-twelve-month figure is never a fiscal-year figure: never put a year on it. Never join one year's growth with another year's.
 - Never name yourself, the underlying model, or any AI provider.{moat_rule}
 
 Return ONLY valid JSON (no markdown fences, no commentary):
@@ -4374,10 +5106,10 @@ def _clean_thesis_points(raw: Any) -> List[str]:
     for item in raw:
         if not isinstance(item, str):
             continue
-        cleaned = _post_process(item)  # strips quotes / markdown / stray labels
+        # Strips quotes / markdown / scaffold labels; the metric's name stays.
+        cleaned = _post_process(item, keep_label=True)
         if cleaned:
-            # Self-label insider buy/sell bullets AFTER _post_process (which would
-            # strip a leading "Insider:" prefix) so they're readable headerless.
+            # Self-label insider buy/sell bullets so they're readable headerless.
             out.append(ensure_insider_label(cleaned))
     return out[:5]
 
@@ -4588,6 +5320,12 @@ def _format_macro_watch_block(report: Dict[str, Any]) -> str:
         macro = report.get("macro_data") or {}
         threat = str(macro.get("overall_threat_level") or "low").strip().lower()
         rfs = [r for r in (macro.get("risk_factors") or []) if isinstance(r, dict)]
+        if threat == "low" and not rfs:
+            # Also what an UNREAD macro tier looks like here: never an all-clear to build on.
+            return (
+                "No active macro risk factor in this report's data. Never state that the macro "
+                "backdrop is benign, calm or low risk."
+            )
         lines = [f"Overall macro threat: {threat}"]
         for r in rfs[:8]:
             lines.append(
@@ -4635,7 +5373,7 @@ Produce 2-3 critical factors. STRICT rules:
 - DIVERSITY — each factor MUST cover a DIFFERENT area. NEVER two on the same theme (do NOT give two debt / free-cash-flow factors). Spread across the areas that actually matter here: balance-sheet / fundamentals · competitive moat · macro / geopolitical / Fed · growth / forecast · valuation / Wall-Street · insider activity · price / catalyst. Pick the 2-3 most decision-relevant DISTINCT areas.
 - FORWARD-LOOKING — each is a thing to MONITOR going forward, not a static complaint and not a restatement of the bear case. Complement the bear case.
 - WATCH TRIGGER (breadth) — the "watch" must name the REAL trigger to track, and across the 2-3 factors SPAN A MIX — do NOT make every watch "next earnings". The trigger can be company-specific (next earnings/guidance, a specific debt/FCF number) OR external: the next Fed / rate decision, an escalation or resolution of a NAMED event from the MACRO block (a war, tariffs, sanctions), a major AI / sector headline, an analyst upgrade / downgrade, or an oil / USD / yield move. Use the macro/geopolitical events above when they are the real swing factor for this company.
-- GROUNDING (strict) — any number you cite MUST appear verbatim in EVIDENCE or the MODULE DIGEST. Never invent or recompute a number.
+- GROUNDING (strict) — any number you cite MUST appear verbatim in EVIDENCE or the MODULE DIGEST. Never invent or recompute a number. A trailing-twelve-month figure is never a fiscal-year figure: never put a year on it.
 - title = a short neutral monitor-area name (e.g. "Free Cash Flow", "Competitive Moat", "Fed & Rate Policy", "Geopolitical Exposure", "Growth Durability"). description = ONE sentence (≤22 words): what's notable now + why it matters, with a concrete number. watch = ONE sentence (≤22 words): what to track next + the trigger; do NOT begin with the word "Watch".
 - severity: "high" | "medium" | "low" (priority to watch).
 - Never name yourself, the underlying model, or any AI provider.
@@ -4658,8 +5396,8 @@ def _clean_critical_factors(raw: Any) -> List[Dict[str, Any]]:
     for item in raw:
         if not isinstance(item, dict):
             continue
-        title = _post_process(str(item.get("title") or "")).strip()
-        desc = _post_process(str(item.get("description") or "")).strip()
+        title = _post_process(str(item.get("title") or ""), keep_label=True).strip()
+        desc = _post_process(str(item.get("description") or ""), keep_label=True).strip()
         if not title or not desc:
             continue
         sev = str(item.get("severity") or "medium").strip().lower()
@@ -4668,7 +5406,7 @@ def _clean_critical_factors(raw: Any) -> List[Dict[str, Any]]:
         watch: Optional[str] = None
         watch_raw = item.get("watch")
         if isinstance(watch_raw, str):
-            w = _post_process(watch_raw).strip()
+            w = _post_process(watch_raw, keep_label=True).strip()
             if w and w.lower() not in ("null", "none", "n/a"):
                 watch = w
         out.append({

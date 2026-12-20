@@ -37,8 +37,10 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 # A leaf module (stdlib only): the one rule for naming a metric's peer group to a model.
 from app.utils.peer_wording import peer_worded_metric_name
 from app.utils.currency import currency_code
+from app.utils.display_score import display_score
 # Also a leaf module: a stored card's yield reaches the model only beside the P/E it inverts.
 from app.utils.earnings_yield import without_unpaired_yield
+from app.utils.macro_threat import macro_level_unmeasured
 
 logger = logging.getLogger(__name__)
 
@@ -213,7 +215,8 @@ _REPORT_CHILD_PRIORITY: Dict[str, Tuple[str, ...]] = {
                    "last_updated"),
     # The narrative leads what is left of these sections once the lead took their figures.
     "key_management": ("ownership_insight",),
-    "hidden_market_signals": ("insight",),
+    # A failed congress read leads: without it the insight's silence reads as "no trades".
+    "hidden_market_signals": ("congress_note", "insight"),
 }
 # `[0]`, `[12]` … in a walked path → `[*]`, the form `_REPORT_CHILD_PRIORITY` is keyed by.
 _LIST_INDEX = re.compile(r"\[\d+\]")
@@ -786,8 +789,13 @@ _FISCAL_YEAR = re.compile(r"(?:FY\s?)?((?:19|20)\d{2})")
 # What a fundamentals card prints for "no value" — never a figure.
 _FIG_EMPTY_VALUES = frozenset({"—", "–", "-", "n/a", "na", "none", "null", "nan", "inf", "-inf",
                                "data unavailable"})
-# The title the collector gives every 13D/G holder: said by the holders line's own head.
-_REDUNDANT_HOLDER_TITLES = frozenset({"10% owner", "10 percent owner"})
+# The titles the collector gives a 13D/G holder: the line's head names the filing and each row
+# prints its own percent. A report
+# from before 2026-12-20 carries "10% Owner" on every one of them, a 5% filer included.
+_REDUNDANT_HOLDER_TITLES = frozenset({"10% owner", "10 percent owner", "5%+ owner"})
+# A holder whose known stakes are all below this is not an owner worth the line: an exit or
+# token 13G (a 36K-share, 0.003% filer was listed under "10%+ owners").
+_MIN_HOLDER_PCT = 1.0
 # A pillar's provenance, said only when it is not the default measured-from-financials tier.
 _PILLAR_SOURCE_TAG = {"grounded": "researched", "ai_legacy": "qualitative"}
 # A snapshot metric's wire label ends in its peer median — "(1.20x sector avg 64.3%)",
@@ -1119,10 +1127,11 @@ def _segment_figures(report: Dict[str, Any]) -> List[_FigSpec]:
     period = _fig_label(eng.get("period"), 20)
     if period:
         head_bits.append(period)
-    unit = _fig_label(eng.get("revenue_unit"), 16)
     money = (_currency_code(eng.get("reporting_currency")) or _currency_code(eng.get("currency"))
              or "reporting currency")
-    head_bits.append(f"{unit} of {money}" if unit else f"amounts in {money}")
+    # Every stored segment figure is in MILLIONS, whatever the report's own `revenue_unit` says:
+    # reports built before 2026-10-01 label the same values "Billions" (2026-12-20).
+    head_bits.append(f"Millions of {money}")
     gross = _fig_float(eng.get("gross_reported_revenue"))
     gross = gross if gross is not None and gross > 0 else None
     if total is not None and gross is not None:
@@ -1354,14 +1363,20 @@ def _manager_item(row: Any, top_holder: bool) -> Optional[Tuple[str, str]]:
         return None
     title = _clean_label(row.get("title"), 48)
     if top_holder and title and title.lower() in _REDUNDANT_HOLDER_TITLES:
-        title = None   # the line's head already says "10%+ owners"
+        title = None   # each row's own percent says it
     holding: List[str] = []
     shares = _ownership_text(row.get("ownership"))
     if shares:
         holding.append(f"{shares} shares")
     direct = _fig_float(row.get("percent_owned"))
     beneficial = _fig_float(row.get("percent_ownership")) if top_holder else None
-    if beneficial is not None and 0 < beneficial <= 100:
+    if top_holder:
+        known = [p for p in (beneficial, direct) if p is not None and p > 0]
+        if known and max(known) < _MIN_HOLDER_PCT:
+            return None
+    # A filed percent under 1 beside a real direct stake is a unit slip (0.1 for a 4.86%
+    # holder): the direct percent speaks instead.
+    if beneficial is not None and _MIN_HOLDER_PCT <= beneficial <= 100:
         holding.append(f"{_num(beneficial)}% beneficial")
     elif direct is not None and 0 < direct <= 100:
         # An officer line's head says what the bare % is; a holder's says it in words.
@@ -1371,8 +1386,8 @@ def _manager_item(row: Any, top_holder: bool) -> Optional[Tuple[str, str]]:
 
 
 def _management_figures(report: Dict[str, Any]) -> List[_FigSpec]:
-    """Officers in the stored order (the collector's role rank: CEO, CFO, COO, …) and the 10%+
-    holders. Each line names its REAL basis (final review 2026-10-09 — it used to say "as of the
+    """Officers in the stored order (the collector's role rank: CEO, CFO, COO, …) and the 13D/G
+    holders (some under 5%: a tagged 10% owner is listed at any filed stake). Each line names its REAL basis (final review 2026-10-09 — it used to say "as of the
     report date"): an officer's figure is the direct balance right after that person's latest
     Form 4 (`roster_from_holdings`, which can be a year before the report), and a holder's is
     from its latest 13D/G filing (which can be years old). A list longer than the line's limit
@@ -1386,7 +1401,7 @@ def _management_figures(report: Dict[str, Any]) -> List[_FigSpec]:
         ("officers", False, _FIG_OFFICERS_MAX, "Officers, in role order",
          "direct holdings after each one's latest Form 4, not as of the report date; % of "
          "shares outstanding", _FIG_OFFICERS_CAP),
-        ("top_holders", True, _FIG_TOP_HOLDERS_MAX, "Top holders, 10%+ owners",
+        ("top_holders", True, _FIG_TOP_HOLDERS_MAX, "Top holders, 13D/G filers",
          "each one's latest 13D/G filing, may predate the report", _FIG_TOP_HOLDERS_CAP),
     ):
         rows = km.get(key)
@@ -1540,6 +1555,59 @@ def _report_figures_lead(report: Any) -> List[str]:
     return out
 
 
+_CONGRESS_UNAVAILABLE_NOTE = "Congressional trading data couldn't be loaded for this report."
+_CONGRESS_PARTIAL_NOTE = "Congressional trading data may be incomplete."
+_YIELDS_UNKNOWN_NOTE = "Dividend and buyback yields are not available for this report."
+# With `yields_known` False the yields are 0.0 placeholders and both verdicts were read off them.
+_UNKNOWN_YIELD_KEYS = frozenset({
+    "dividend_yield", "buyback_yield", "total_yield", "dividend_status", "buyback_status",
+})
+
+
+def _has_congress_rows(congress: Any) -> bool:
+    if not isinstance(congress, dict):
+        return False
+    return bool(congress.get("trades")) or any(
+        (_fig_float(congress.get(k)) or 0) > 0 for k in ("num_buyers", "num_sellers")
+    )
+
+
+def _with_unread_data_said(report: Any) -> Any:
+    """The dump's report with its "could not be read" flags turned into words (2026-12-20).
+
+    `hidden_market_signals.congress_unavailable` becomes the sentence the app and the PDF print,
+    so a failed feed never reaches the model as "no congressional trades" (an empty block goes
+    with it). `capital_allocation.yields_known` False takes the 0.0 yields and the verdicts
+    read off them out and says they are not available (the per-quarter series is never dumped).
+    A macro threat level nobody measured is left out: the block's headline says so.
+    The bare flags never reach the dump. Never mutates its input."""
+    if not isinstance(report, dict):
+        return report
+    out = dict(report)
+    hidden = out.get("hidden_market_signals")
+    if isinstance(hidden, dict) and "congress_unavailable" in hidden:
+        node = {k: v for k, v in hidden.items() if k != "congress_unavailable"}
+        if hidden["congress_unavailable"] is True:
+            if _has_congress_rows(node.get("congress")):
+                node["congress_note"] = _CONGRESS_PARTIAL_NOTE
+            else:
+                node.pop("congress", None)
+                node["congress_note"] = _CONGRESS_UNAVAILABLE_NOTE
+        out["hidden_market_signals"] = node
+    insider = out.get("insider_data")
+    cap = insider.get("capital_allocation") if isinstance(insider, dict) else None
+    if isinstance(cap, dict) and "yields_known" in cap:
+        block = {k: v for k, v in cap.items() if k != "yields_known"}
+        if cap["yields_known"] is False:
+            block = {k: v for k, v in block.items() if k not in _UNKNOWN_YIELD_KEYS}
+            block["yields_note"] = _YIELDS_UNKNOWN_NOTE
+        out["insider_data"] = {**insider, "capital_allocation": block}
+    macro = out.get("macro_data")
+    if macro_level_unmeasured(macro):
+        out["macro_data"] = {k: v for k, v in macro.items() if k != "overall_threat_level"}
+    return out
+
+
 def _is_company_tam_quote(md: Dict[str, Any]) -> bool:
     """Whether a market_dynamics block's TAM pair is a company's own earnings-call quote: the stored
     `tam_basis`, or (a report stored before that key) the earnings-call source label."""
@@ -1637,6 +1705,8 @@ def _flatten_for_grounding(
       * a first pass gives each present priority section up to ``max_chars // sections``; the
         text or list line the share runs out on is shortened into what is left of it, so every
         section's narrative shows (a number waits for the next pass);
+      * a key starting with "_" is internal (a provenance stamp, a collection instant) and is
+        dropped at every depth;
       * the rest is handed out ONE line per section per round, in priority order, with every
         non-priority key last;
       * a numeric value is never cut (a cut "180.25" reads "18") — it is dropped instead; text is cut
@@ -1683,6 +1753,8 @@ def _flatten_for_grounding(
                     continue
                 kl = k.lower()
                 if kl in _DROP_KEYS or (top and kl in skip_top_l):
+                    continue
+                if fair and kl.startswith("_"):
                     continue
                 if kl in drop_names or (drop_prefixes and kl.startswith(drop_prefixes)):
                     continue
@@ -2126,7 +2198,7 @@ class ChatContextResolver:
         # 0-100 scale (iOS renders /100). A /10 label told Gemini "72/10", poisoning grounding.
         # A bool / NaN / ±inf is not a score ("nan/100" would reach the model).
         if score is not None:
-            lead.append(f"Overall quality score: {score:.0f}/100.")
+            lead.append(f"Overall quality score: {display_score(score)}/100.")
         pa = report.get("price_action")
         if isinstance(pa, dict):
             narrative = pa.get("narrative")
@@ -2159,7 +2231,8 @@ class ChatContextResolver:
         # Wall Street, macro, critical factors) minus the lead keys, the figures the lead
         # carries, and the heavy chart/price arrays.
         dump = _flatten_for_grounding(
-            _without_lead_figures(_without_unmeasured_guidance(report)), _REPORT_DUMP_CAP,
+            _with_unread_data_said(_without_lead_figures(_without_unmeasured_guidance(report))),
+            _REPORT_DUMP_CAP,
             skip_top=_REPORT_SKIP_TOP,
             # ORDERED, and budgeted FAIRLY: a report read back from JSONB stores its keys
             # shortest-first, so `macro_data` came first and spent the whole budget before

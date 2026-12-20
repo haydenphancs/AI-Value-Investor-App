@@ -29,7 +29,9 @@ from typing import Any, Optional
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from app.services import pdf_charts
-from app.utils.currency import currency_code
+from app.utils.currency import currency_code, money_prefix
+from app.utils.display_score import display_score
+from app.utils.macro_threat import macro_level_unmeasured
 from app.utils.peer_wording import peer_worded_metric_name
 from app.utils.period_labels import (
     fiscal_year_months,
@@ -573,6 +575,39 @@ def _share_count_change_known(ca: Any) -> bool:
     return True
 
 
+#: Bars drawn before the event that starts the measured move (iOS `PriceActionViewModel`).
+_EVENT_LEAD_IN = 3
+
+
+def _event_window(prices: list, event: Any) -> tuple[list, Optional[int]]:
+    """The plotted prices and the event's position in them. The collector keeps at least 30
+    days of prices and says where the measured move starts (`event.index`); the chart keeps
+    `_EVENT_LEAD_IN` bars before it and marks it, as the app does. No usable index (none, a
+    bool, out of range) plots everything, unmarked."""
+    index = event.get("index") if isinstance(event, dict) else None
+    if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(prices):
+        return prices, None
+    start = max(0, index - _EVENT_LEAD_IN)
+    if len(prices) - start < 2:
+        return prices, index
+    return prices[start:], index - start
+
+
+def _owner_chip_pct(holder: dict) -> Optional[float]:
+    """The "N% owner" pill, only from 1%: below that it printed "0% owner" (2026-12-20; the
+    same floor as iOS `percentOwnershipLabel`). Over 100 is a corrupt row."""
+    pct = _num(holder.get("percent_ownership"))
+    return pct if pct is not None and 1.0 <= pct <= 100.0 else None
+
+
+def _has_congress_rows(congress: Any) -> bool:
+    if not isinstance(congress, dict):
+        return False
+    return bool(congress.get("trades")) or any(
+        (_num(congress.get(k)) or 0) > 0 for k in ("num_buyers", "num_sellers")
+    )
+
+
 def build_context(
     data: dict,
     fair_value_estimate: Optional[float] = None,
@@ -689,7 +724,12 @@ def build_context(
     # ── Section data extraction ───────────────────────────────────────────────
     prices = price_action.get("prices") or []
     if prices and isinstance(prices[0], dict):
-        prices = [p.get("price") or p.get("close") or p.get("value") for p in prices]
+        prices = [
+            (p.get("price") or p.get("close") or p.get("value")) if isinstance(p, dict) else p
+            for p in prices
+        ]
+    prices, price_event_index = _event_window(prices, price_action.get("event"))
+    price_change_pct = _num(price_action.get("change_pct"))
 
     moat = data.get("moat_competition") or {}
     dims = [d for d in (moat.get("dimensions") or []) if isinstance(d, dict)]
@@ -793,10 +833,12 @@ def build_context(
     # Insider flow + dilution.
     insider = data.get("insider_data") or {}
     flow = ((insider.get("insider_flow") or {}).get("flow_data")) or []
+    # Millions of shares, scaled to raw like `inst_flow_items`: unscaled, a company whose
+    # busiest month is under 1M shares drew slivers on a "1 / 0 / 1" axis (2026-12-20).
     insider_flow_items = [{
         "label": _fmt_month_label(f.get("month")),
-        "up": f.get("buy_volume") or 0,
-        "down": f.get("sell_volume") or 0,
+        "up": (_num(f.get("buy_volume")) or 0.0) * 1e6,
+        "down": (_num(f.get("sell_volume")) or 0.0) * 1e6,
     } for f in flow if isinstance(f, dict)]
     cap = insider.get("capital_allocation") or {}
     ca_points = [p for p in (cap.get("data_points") or []) if isinstance(p, dict)]
@@ -836,6 +878,11 @@ def build_context(
     hidden = data.get("hidden_market_signals") or {}
     congress = hidden.get("congress") if hidden else None
     short_int = hidden.get("short_interest") if hidden else None
+    # A chamber's feed could not be read for this report. With no rows the section says so,
+    # never "No congressional activity."; with rows it says they may be incomplete.
+    congress_unavailable = bool(hidden) and hidden.get("congress_unavailable") is True
+    if congress_unavailable and not _has_congress_rows(congress):
+        congress = None
     si_history = (short_int or {}).get("history") or []
     # Short-interest trend: shares short per FINRA settlement (bars), dated x-axis.
     si_bar_items = [{
@@ -885,20 +932,27 @@ def build_context(
     price_source_refs = _ref_numbers(price_action.get("sources"))
     macro_rfs = (data.get("macro_data") or {}).get("risk_factors") or []
     macro_risk_factors = [
-        {**rf, "source_refs": _ref_numbers(rf.get("sources"))} for rf in macro_rfs
+        {**rf, "source_refs": _ref_numbers(rf.get("sources"))}
+        for rf in macro_rfs if isinstance(rf, dict)
     ]
 
     # ── Charts (pre-rendered SVG) ─────────────────────────────────────────────
+    # Statement amounts are in the filer's reporting currency: "TWD 2.2T", never "$2.2T".
+    amount_prefix = money_prefix(currency_code(engine.get("reporting_currency")))
     charts = {
         "gauge": pdf_charts.score_gauge(quality, size=140),
-        "sparkline": pdf_charts.price_sparkline(prices, width=700, height=120),
+        "sparkline": pdf_charts.price_sparkline(
+            prices, width=700, height=120, event_index=price_event_index,
+            up=None if price_change_pct is None else price_change_pct >= 0),
         "earnings_timeline": pdf_charts.bars_actuals_forecast(
             timeline_items, width=700, height=150),
-        "growth": pdf_charts.growth_bars_line(growth_items, width=700, height=184),
+        "growth": pdf_charts.growth_bars_line(
+            growth_items, width=700, height=184, prefix=amount_prefix),
         "insider_flow": pdf_charts.diverging_bars(
             insider_flow_items, width=330, height=118, up_color="#16A34A"),
         "capital_returned": pdf_charts.axed_bars(
-            ca_capital_items, colors=["#93C5FD", "#16A34A"], width=300, height=104, fmt="money"),
+            ca_capital_items, colors=["#93C5FD", "#16A34A"], width=300, height=104, fmt="money",
+            prefix=amount_prefix),
         "shares_trend": pdf_charts.axed_line(ca_shares_items, width=300, height=94, fmt="num"),
         "short_interest": pdf_charts.axed_bars(
             si_bar_items, colors=["#D97706"], width=320, height=104, fmt="num"),
@@ -919,7 +973,7 @@ def build_context(
         "live_date": data.get("live_date") or "",
         "persona_name": persona_name,
         "persona_lens": persona_lens,
-        "quality_score": int(round(quality)),
+        "quality_score": display_score(quality),
         "quality_label": quality_label,
         "fair_value": fair_value,
         "fair_value_basis": fair_value_basis,
@@ -928,7 +982,7 @@ def build_context(
         "price_gap_pct": price_gap_pct,
         "valuation_word": valuation_word,
         "valuation_color": valuation_color,
-        "price_change_pct": _num(price_action.get("change_pct")),
+        "price_change_pct": price_change_pct,
         "window_label": price_action.get("window_label") or "12M",
         "growth_metric_label": growth_metric_label,
         "growth_peer_word": growth_peer_word,
@@ -1007,6 +1061,12 @@ def build_context(
             # False → the block's share_count_change is a 0.0 placeholder (fewer than two
             # reported share counts), printed as "—", never as a measured "+0.0%".
             "share_count_known": _share_count_change_known(cap),
+            # `yields_known` False → the payouts and the market cap could not be put in one
+            # currency: the block's 0.0 yields are placeholders, printed as "—".
+            "yields": {
+                key: _num(cap.get(f"{key}_yield")) if cap.get("yields_known") is not False else None
+                for key in ("dividend", "buyback", "total")
+            },
             "recent": recent_tx,
             "ownership_note": insider.get("ownership_note") or "",
             # The insider fetch FAILED for this report: say so, never a measured "no flow".
@@ -1014,7 +1074,7 @@ def build_context(
         },
         "management": {
             "top_holders": [
-                h for h in ((data.get("key_management") or {}).get("top_holders") or [])
+                {**h, "chip_pct": _owner_chip_pct(h)} for h in ((data.get("key_management") or {}).get("top_holders") or [])
                 if isinstance(h, dict)
             ],
             # Officers gain a formatted ownership-% label (iOS shows "0.43% / 1.0M").
@@ -1027,6 +1087,7 @@ def build_context(
         },
         "hidden": {
             "congress": congress,
+            "congress_unavailable": congress_unavailable,
             "short_interest": short_int,
             "insight": (hidden or {}).get("insight") or "",
         },
@@ -1043,7 +1104,11 @@ def build_context(
             "not_measured": moat_not_measured,
         },
         "macro": {
-            "overall_threat_level": (data.get("macro_data") or {}).get("overall_threat_level") or "",
+            # "" hides the bar's "Threat: low": nobody measured that level (2026-12-20).
+            "overall_threat_level": (
+                "" if macro_level_unmeasured(data.get("macro_data"))
+                else (data.get("macro_data") or {}).get("overall_threat_level") or ""
+            ),
             "headline": (data.get("macro_data") or {}).get("headline") or "",
             "intelligence_brief": (data.get("macro_data") or {}).get("intelligence_brief") or "",
             "risk_factors": macro_risk_factors,
@@ -1084,7 +1149,7 @@ def _quality_profile_label(score: float, lens: str = "") -> str:
     PDF and the in-app gauge never disagree (and the PDF doesn't reintroduce the
     "Quality Business" phrasing the iOS reframe dropped). Empty lens → legacy wording.
     """
-    s = round(score)
+    s = display_score(score) or 0
     if s >= 80:
         adj = "Excellent"
     elif s >= 65:

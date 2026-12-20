@@ -284,7 +284,8 @@ def _filing(name: str, shares: float, pct: float, cik: str = "0000001") -> dict:
         "typeOfReportingPerson": "IN",
         "soleVotingPower": shares,
         "percentOfClass": pct,
-        "filingDate": "2022-01-01",
+        # Recent on purpose: an old filing no longer adds a holder (2026-12-20).
+        "filingDate": (datetime.now(timezone.utc) - timedelta(days=90)).strftime("%Y-%m-%d"),
         "nameOfReportingPerson": name,
     }
 

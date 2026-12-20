@@ -211,6 +211,9 @@ struct SmartMoneyFlowChart: View {
                         Text(formatPriceValue(doubleValue))
                             .font(AppTypography.caption)
                             .foregroundStyle(AppColors.textMuted)
+                            // "$12.5K" must not wrap inside the 40 pt column.
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                             // Same fixed-width left-aligned column as the volume
                             // axis so "$150" lines up under "200K". nil width when
                             // `uniformVolumeAxis` is off (natural label widths).
@@ -270,6 +273,8 @@ struct SmartMoneyFlowChart: View {
                         Text(formatPriceValue(doubleValue))
                             .font(AppTypography.caption)
                             .foregroundStyle(AppColors.textMuted)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                             // Same fixed-width left-aligned column as the volume
                             // axis so "$150" lines up under "200K". nil width when
                             // `uniformVolumeAxis` is off (natural label widths).
@@ -640,9 +645,25 @@ struct SmartMoneyFlowChart: View {
 
     // MARK: - Formatting
 
+    /// Price-axis label. Whole thousands repeated or misstated the ticks of any stock over
+    /// $1,000 ("$1K" for both $1,200 and $1,400) and whole dollars those of a narrow range
+    /// ("$1" for both $0.60 and $0.80, "$10" for both 10 and 10.50), so each range prints what
+    /// its ticks need (2026-12-20).
     private func formatPriceValue(_ value: Double) -> String {
-        if value >= 1000 {
+        guard value.isFinite else { return "" }
+        if value >= 100_000 {
             return String(format: "$%.0fK", value / 1000)
+        }
+        if value >= 10_000 {
+            return "$" + ChartDomain.trimmedNumber(value / 1000, places: 1) + "K"
+        }
+        let whole: Double = value.rounded()
+        if whole >= 1_000 {
+            let usStyle = FloatingPointFormatStyle<Double>(locale: Locale(identifier: "en_US"))
+            return "$" + whole.formatted(usStyle.precision(.fractionLength(0)))
+        }
+        if value < 1_000, abs(value - whole) >= 0.005 {
+            return String(format: "$%.2f", value)
         }
         return String(format: "$%.0f", value)
     }

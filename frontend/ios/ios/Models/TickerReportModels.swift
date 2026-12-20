@@ -905,6 +905,11 @@ struct ReportCapitalAllocation {
     /// Share Count cell reads "—" (the Financials tab says "not reported" for the same
     /// ticker). Defaulted so memberwise inits and previews keep compiling.
     var shareCountChangeKnown: Bool = true
+    /// False when the yields could not be put in one currency (a foreign filer with no safe
+    /// rate, 2026-12-20): they are then 0.0 placeholders (the wire Doubles are
+    /// non-Optional), not "pays nothing". The cells read "—" and no verdict is drawn.
+    /// Defaulted so memberwise inits keep compiling.
+    var yieldsKnown: Bool = true
 
     /// The SoC summary's own rule, applied to the points the report carries: a change is
     /// measured only between two quarters that REPORT a share count. nil points (a report
@@ -917,6 +922,8 @@ struct ReportCapitalAllocation {
 
     /// Sentiment of the buyback status → drives the chip color (green/red).
     var buybackSentiment: String {
+        // The status is graded from the buyback yield: unknown yield, no verdict.
+        guard yieldsKnown else { return "neutral" }
         let s = buybackStatus.lowercased()
         if s.contains("dilut") { return "negative" }
         if s == "high" || s == "very high" || s == "moderate" { return "positive" }
@@ -924,12 +931,24 @@ struct ReportCapitalAllocation {
     }
 
     var dividendYieldText: String { String(format: "%.2f%%", dividendYield) }
-    var shareCountChangeText: String {
-        String(format: "%@%.1f%%", shareCountChange >= 0 ? "+" : "", shareCountChange)
+    /// The strip's Dividend Yield cell: "—" when the yield is unknown, "None" only for a
+    /// measured zero.
+    var dividendYieldCellText: String {
+        guard yieldsKnown, dividendYield.isFinite else { return "—" }
+        return dividendYield > 0 ? dividendYieldText : "None"
     }
+    var shareCountChangeText: String { SignalOfConfidenceFormat.shareCountChange(shareCountChange) }
 
     /// ≥2 quarters available → the mini-chart can render.
     var hasTrend: Bool { dataPoints.count >= 2 }
+
+    /// Names the quarter: a bare "Buybacks $0" read as "no buybacks" above a chart of two years
+    /// of them, and beside a trailing yield (ENPH, 2026-12-20).
+    var newestBuybackLabel: String {
+        guard let period = dataPoints.last?.period.trimmingCharacters(in: .whitespaces),
+              !period.isEmpty else { return "Buybacks" }
+        return "Buybacks \(period)"
+    }
 
     /// Newest quarter's gross buyback spend (data points are oldest→newest, so
     /// `.last` is the most recent). Green when the company bought back stock;
@@ -1006,7 +1025,10 @@ struct KeyManager: Identifiable {
     var percentOwned: Double? = nil
 
     var percentOwnershipLabel: String? {
-        guard let pct = percentOwnership, pct > 0 else { return nil }
+        // Whole percents only (2026-12-20): 0.4 printed "0% owner" and hid the direct
+        // "0.40% / 1.0M" beside it, and nobody owns more than 100%. Outside 1-100 there is no
+        // chip and `ownershipPrimaryText` shows the direct figure. NaN fails both bounds.
+        guard let pct = percentOwnership, pct >= 1, pct <= 100 else { return nil }
         return String(format: "%.0f%% owner", pct)
     }
 
@@ -1993,6 +2015,10 @@ struct ReportHiddenMarketSignals {
     let congress: CongressSignal?
     let shortInterest: ShortInterestSignal?
     let insight: String
+    /// The congressional feed could not be read, in full or in part (2026-12-20): no rows
+    /// means "unknown", never "none", and the rows shown may be incomplete. Defaulted:
+    /// older reports carry no flag.
+    var congressUnavailable: Bool = false
 }
 
 struct DeepDiveModule: Identifiable {

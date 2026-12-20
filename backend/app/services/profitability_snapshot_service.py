@@ -5,7 +5,8 @@ pre-computed sector medians from the sector_benchmarks table.
 
 Uses a two-tier cache-aside pattern:
   Tier 1 — in-memory dict (5-minute TTL)
-  Tier 2 — Supabase ``snapshot_cache`` table (24-hour TTL)
+  Tier 2 — Supabase ``snapshot_cache`` table (24-hour TTL + earnings-aware: the row carries
+           the next-earnings stamp and drops on report day)
 
 Matches the iOS SnapshotItemDTO struct.
 """
@@ -21,6 +22,13 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.database import get_supabase
 from app.utils.inflight import fail_shared_future
 from app.integrations.fmp import FMPNotEntitledException, get_fmp_client
+from app.services._earnings_common import (
+    CALENDAR_UNKNOWN,
+    EarningsStamp,
+    next_earnings_stamp,
+    stamp_is_persistable,
+)
+from app.services.health_check_service import earnings_stamp_passed
 from app.schemas.stock_overview import (
     SnapshotItemResponse,
     SnapshotMetricResponse,
@@ -35,7 +43,8 @@ from app.services.financials_metric_gate import (
 )
 from app.services.sector_benchmark_lookup import get_sector_benchmark_lookup, lookup_failed
 from app.services.sector_benchmark_service import _normalize_sector
-from app.services.valuation_snapshot_service import split_peer_cells
+from app.services.valuation_snapshot_service import _awaiting_reported_quarter, split_peer_cells
+from app.utils.margins import newest_gross_margin_was_withheld
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +145,33 @@ def _pop_fund_shape(key: str, value: Any) -> bool:
     return noted is not None and noted is value
 
 
+# ── Earnings stamp of a fresh build (2026-12-20) ──────────────────
+# The next-earnings stamp of the build (`next_earnings_stamp`), noted against the snapshot
+# `_compute_with_status` returns and taken back by the getter for exactly that object — the
+# health_snapshot_service pattern: the calendar feeds no value, so a failed one is not a
+# degradation (the report still uses the card), it only keeps the build out of the 24h tier.
+# No entry reads CALENDAR_UNKNOWN: served, never written.
+_build_stamp_by_key: Dict[str, Tuple[Any, EarningsStamp]] = {}
+
+
+def _note_build_stamp(key: str, value: Any, next_earnings: EarningsStamp) -> None:
+    _build_stamp_by_key.pop(key, None)
+    _build_stamp_by_key[key] = (value, next_earnings)
+    if len(_build_stamp_by_key) > _DEGRADED_MAX_ENTRIES:
+        for _old in list(_build_stamp_by_key.keys())[
+            : len(_build_stamp_by_key) - _DEGRADED_MAX_ENTRIES
+        ]:
+            _build_stamp_by_key.pop(_old, None)
+
+
+def _take_build_stamp(key: str, value: Any) -> EarningsStamp:
+    """The stamp noted for exactly ``value`` (removed); CALENDAR_UNKNOWN when unknown."""
+    entry = _build_stamp_by_key.pop(key, None)
+    if entry is None or entry[0] is not value:
+        return CALENDAR_UNKNOWN
+    return entry[1]
+
+
 # ── In-flight deduplication ───────────────────────────────────────
 _inflight: Dict[str, asyncio.Future] = {}
 
@@ -169,8 +205,17 @@ _inflight: Dict[str, asyncio.Future] = {}
 # 7 (2026-11-13, owner decision): each row carries `numeric_value` and `peer_median` (the
 #     report's Profitability drill-down "Current (TTM)" legend line, `_row_numbers`). A v6
 #     row has neither.
-_SNAPSHOT_PAYLOAD_VERSION = 7
+# 8 (2026-12-20): the row carries the next-earnings stamp (`_NEXT_EARNINGS_KEY`) and drops on
+#     report day like the Financial Health row: a v7 row kept the pre-earnings TTM margins for up
+#     to 24h beside a report's new quarter. The TTM gross margin is withheld ("—", unscored)
+#     while Profit Power withholds its newest quarter as a vendor glitch (ORCL's 99.19% made the
+#     card 73.43%, 1.01x its peers, on a company at about 62%).
+_SNAPSHOT_PAYLOAD_VERSION = 8
 _VERSION_KEY = "_schema_v"
+# The next-earnings stamp ("yyyy-MM-dd" or None) stored in the row JSON beside the version and
+# popped on read. Every v8 writer stores it, so a v8 row without it is a miss.
+_NEXT_EARNINGS_KEY = "_next_earnings"
+_STAMP_MISSING = object()
 
 # ── Ticker validation ────────────────────────────────────────────
 _TICKER_RE = re.compile(r"^[A-Z]{1,5}(-[A-Z]{1,2})?$")
@@ -525,6 +570,7 @@ class ProfitabilitySnapshotService:
             # Read (and drop) the build's fund verdict at once: a replaced
             # `_compute_with_status` notes nothing, which reads as "not a fund".
             fund_shape = _pop_fund_shape(cache_key, result)
+            next_earnings = _take_build_stamp(cache_key, result)
 
             # ── Degradation gate ────────────────────────────────────────────────
             # `_profitability_score(None, ...)` returns the sentinel 3 ("neutral if no
@@ -582,10 +628,18 @@ class ProfitabilitySnapshotService:
                     "Profitability snapshot NOT persisted for %s (degraded: %s) — will "
                     "rebuild after the in-memory TTL", ticker, ", ".join(degraded),
                 )
+            elif not stamp_is_persistable(next_earnings):
+                # Complete values, so NOT degraded — but the row would have no report-day bound.
+                logger.warning(
+                    "Profitability snapshot NOT persisted for %s (the earnings calendar is "
+                    "unavailable, or the just-reported quarter is not in yet — no report-day "
+                    "bound for the 24h row); served from memory",
+                    ticker,
+                )
             else:
                 # Persist to Supabase in background thread
                 asyncio.get_running_loop().run_in_executor(
-                    None, self._upsert_supabase_cache, ticker, result,
+                    None, self._upsert_supabase_cache, ticker, result, next_earnings,
                 )
 
             _cache_set(cache_key, result)
@@ -652,10 +706,24 @@ class ProfitabilitySnapshotService:
             # Copy before popping: never mutate the SDK's row.
             json_data = dict(json_data)
             version = json_data.pop(_VERSION_KEY, 1)
+            next_earnings = json_data.pop(_NEXT_EARNINGS_KEY, _STAMP_MISSING)
             if version != _SNAPSHOT_PAYLOAD_VERSION:
                 logger.info(
                     "Profitability snapshot payload v%s != v%s for %s — rebuilding",
                     version, _SNAPSHOT_PAYLOAD_VERSION, ticker,
+                )
+                return None
+            if next_earnings is _STAMP_MISSING:
+                logger.warning(
+                    "Profitability snapshot Supabase row for %s carries no earnings stamp "
+                    "(%r) — not written by this version's writer; rebuilding",
+                    ticker, _NEXT_EARNINGS_KEY,
+                )
+                return None
+            if earnings_stamp_passed(next_earnings):
+                logger.info(
+                    "Profitability snapshot Supabase STALE (past earnings %r) for %s",
+                    next_earnings, ticker,
                 )
                 return None
             return SnapshotItemResponse(**with_cached_build_time(json_data, cached_at))
@@ -669,8 +737,17 @@ class ProfitabilitySnapshotService:
                 raise
             return None
 
-    def _upsert_supabase_cache(self, ticker: str, result: SnapshotItemResponse) -> None:
-        """Upsert to Supabase. Synchronous — call via run_in_executor."""
+    def _upsert_supabase_cache(
+        self, ticker: str, result: SnapshotItemResponse, next_earnings: EarningsStamp,
+    ) -> None:
+        """Upsert to Supabase with the next-earnings stamp. Synchronous — call via
+        run_in_executor. A stamp that is not a date or None (CALENDAR_UNKNOWN) is refused."""
+        if not stamp_is_persistable(next_earnings):
+            logger.warning(
+                "Profitability snapshot upsert REFUSED for %s — earnings stamp %r is not a "
+                "date (an unread earnings calendar is never persisted)", ticker, next_earnings,
+            )
+            return
         try:
             self.supabase.table("snapshot_cache").upsert(
                 {
@@ -678,6 +755,7 @@ class ProfitabilitySnapshotService:
                     "category": "Profitability",
                     "response_json": {
                         **result.model_dump(), _VERSION_KEY: _SNAPSHOT_PAYLOAD_VERSION,
+                        _NEXT_EARNINGS_KEY: next_earnings,
                     },
                     "cached_at": datetime.now(timezone.utc).isoformat(),
                 },
@@ -725,9 +803,16 @@ class ProfitabilitySnapshotService:
         ratios_task = self.fmp.get_ratios_ttm(ticker)
         # Latest quarterly balance sheet: the Health Check's second negative-equity witness.
         bs_task = self.fmp.get_balance_sheet(ticker, period="quarter", limit=1)
+        # Not a leg: it feeds no value, only the 24h row's report-day bound. Profit Power and the
+        # report collector ask the same question, so it is usually merged in flight.
+        calendar_task = self.fmp.get_earning_calendar_full(ticker, raise_errors=True)
 
         results = await asyncio.gather(
-            pp_task, km_task, profile_task, ratios_task, bs_task, return_exceptions=True
+            pp_task, km_task, profile_task, ratios_task, bs_task, calendar_task,
+            return_exceptions=True,
+        )
+        next_earnings = next_earnings_stamp(
+            results[5], ticker=ticker, service="profitability_snapshot",
         )
         leg_names = ("profit_power", "key_metrics_ttm", "profile", "ratios_ttm", "balance_sheet")
         failed = {
@@ -771,6 +856,19 @@ class ProfitabilitySnapshotService:
                     "usable TTM ratio) — shown without a peer comparison or a score",
                     ticker, ", ".join(sorted(fiscal_year_margins)),
                 )
+        # FMP's first version of a just-reported quarter can carry almost no cost of revenue, and
+        # the TTM ratio includes it. Profit Power withholds that quarter; the TTM figure is then
+        # no reading either ("—", unscored), and no older figure is shown in its place.
+        if margins["gross_margin"] is not None and newest_gross_margin_was_withheld(
+            getattr(pp, "quarterly", None)
+        ):
+            logger.warning(
+                "[gross-margin-glitch] Profitability snapshot for %s: TTM gross margin %.2f%% "
+                "withheld — Profit Power withheld the newest quarter's gross margin as an "
+                "unconfirmed vendor figure", ticker, margins["gross_margin"],
+            )
+            margins["gross_margin"] = None
+            fiscal_year_margins.discard("gross_margin")
         pp_needed = bool(ttm_missing)
         if pp_degraded:
             # Profit Power SERVES a degraded build (a failed income / cash-flow leg) rather
@@ -784,7 +882,7 @@ class ProfitabilitySnapshotService:
         elif "profit_power" in failed and not pp_needed:
             logger.info(
                 "Profitability snapshot for %s: Profit Power leg failed but unused — every "
-                "margin is TTM", ticker,
+                "margin is TTM (the newest quarter's gross margin was not checked)", ticker,
             )
 
         # ── ROE / ROA (key-metrics-ttm) and the negative-equity test ──────────
@@ -991,6 +1089,17 @@ class ProfitabilitySnapshotService:
             and isinstance(results[3], list)
         ):
             _note_fund_shape(f"prof_snapshot:{ticker}", snapshot)
+        if _awaiting_reported_quarter(results[5], bs):
+            # The calendar has moved on to the next report, FMP's TTM ratios have not: written
+            # with that far stamp, the row would hold the old year for the whole 24h.
+            logger.warning(
+                "[profitability-awaiting-new-quarter] ticker=%s: a report was just released but "
+                "the newest balance sheet is still %s — the TTM margins are pre-earnings; served "
+                "from memory, NOT persisted", ticker, bs.get("date"),
+            )
+            next_earnings = CALENDAR_UNKNOWN
+        # For the getter's 24h row; keyed like its cache key.
+        _note_build_stamp(f"prof_snapshot:{ticker}", snapshot, next_earnings)
         return snapshot, degraded
 
 

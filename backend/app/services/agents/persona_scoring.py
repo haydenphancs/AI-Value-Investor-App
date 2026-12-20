@@ -236,7 +236,7 @@ def _vitals_of(report: Any) -> Dict[str, Any]:
 #   percentages are PERCENT numbers — roe/roic/gross_margin/gross_margin_prev/
 #   revenue_growth/revenue_cagr/eps_cagr/mos_pct (e.g. 18.0 == 18%);
 #   debt_equity is a ratio (0.4); fcf/net_income/mkt_cap are dollars;
-#   moat_score is 0-10. Missing signals contribute nothing (never a penalty for
+#   moat_score is 0-10; equity_negative is an optional bool. Missing signals contribute nothing (never a penalty for
 #   unmeasured data) — mirrors the renormalize-over-present rule below.
 #
 # DE-DOUBLE-COUNT POLICY (since the `profitability` factor scores ROE/ROA/margins
@@ -301,6 +301,13 @@ def style_fit_adjustment(persona_key: str, signals: Optional[Dict[str, Any]]) ->
     # maximal "fortress balance sheet"), the inverse of reality. Gate it out of the
     # leverage subs so it never REWARDS; Burry (balance-sheet-led) penalizes it below.
     de_safe = de if (de is not None and de >= 0) else None
+    # The same negative equity flips ROE's sign: a Boeing-shaped loss-maker reads +303% and a
+    # McDonald's-shaped profit -216%, so the Profitability card prints "N/M" and does not score it.
+    # DELL's -1077% cost 2 points here and cut its moat to 30% (2026-12-20).
+    # The collector may say so itself (`equity_negative`) when FMP has no D/E to carry the sign.
+    equity_negative = (de is not None and de < 0) or signals.get("equity_negative") is True
+    if equity_negative:
+        roe = None
     gm = num("gross_margin"); gm_prev = num("gross_margin_prev")
     pe = num("pe_ratio"); fcf = num("fcf"); ni = num("net_income"); mcap = num("mkt_cap")
     rev_g = num("revenue_growth"); rev_cagr = num("revenue_cagr"); eps_cagr = num("eps_cagr")
@@ -309,8 +316,11 @@ def style_fit_adjustment(persona_key: str, signals: Optional[Dict[str, Any]]) ->
     # Derived ratios (kept here so the collector only ships raw metrics).
     fcf_yield = (fcf / mcap) if (fcf is not None and mcap not in (None, 0)) else None
     fcf_conv = (fcf / ni) if (fcf is not None and ni is not None and ni > 0) else None
-    growth = next((c for c in (eps_cagr, rev_cagr, rev_g) if c is not None and c > 0), None)
-    peg = (pe / growth) if (pe is not None and pe > 0 and growth) else None
+    # The first MEASURED rate, not the first positive one: a forecast of shrinking earnings is a
+    # reading, and skipping it paid the top PEG bonus on last year's revenue growth (a -25%
+    # forecast scored 11 points above a +3% one, 2026-12-20). No positive growth → no PEG.
+    growth = next((c for c in (eps_cagr, rev_cagr, rev_g) if c is not None), None)
+    peg = (pe / growth) if (pe is not None and pe > 0 and growth is not None and growth > 0) else None
 
     subs = []
     if persona_key == "warren_buffett":
@@ -371,9 +381,10 @@ def style_fit_adjustment(persona_key: str, signals: Optional[Dict[str, Any]]) ->
     else:
         return 0.0
 
-    if partial:
+    if partial or (equity_negative and persona_key == "warren_buffett"):
         # One signal is not a persona's read: Burry's P/E alone would swing ±10 points. (Lynch's
-        # doubled PEG needs growth, which is its own signal, so it cannot pass alone.)
+        # doubled PEG needs growth, which is its own signal, so it cannot pass alone.) Negative
+        # equity drops ROE and D/E, which can leave the Quality style the moat alone at +10.
         if sum(s is not None for s in subs) < _PARTIAL_MIN_SUBS:
             return 0.0
 

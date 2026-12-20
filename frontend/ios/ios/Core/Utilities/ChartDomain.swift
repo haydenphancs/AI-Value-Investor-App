@@ -135,6 +135,76 @@ enum ChartDomain {
         return (1...count).map { domain.lowerBound + step * Double($0) }
     }
 
+    /// ONE tick list for a chart's gridlines AND its y-axis labels, top → bottom — the rule
+    /// `GrowthChartView.yTicks` set, for charts whose label prints at a fixed step.
+    ///
+    /// Two formulas (gridlines at thirds of each side of zero, labels at thirds of the whole
+    /// span) put labels beside gridlines they did not name, and a rounding label on an exact
+    /// third repeated itself: Debt/Equity 0.5 read "1x 0x 0x 0x" (2026-12-20). Every candidate
+    /// is snapped to the value its label will PRINT before the spacing check, so a label is
+    /// exact, sits on its own line and never repeats. The domain ends snap toward zero, so
+    /// nothing leaves the plot.
+    ///
+    /// - Parameter step: the precision the label prints at for a given magnitude.
+    static func snappedTicks(
+        in domain: ClosedRange<Double>,
+        plotHeight: Double,
+        minGap: Double = 24,
+        step: (Double) -> Double
+    ) -> [Double] {
+        let lo: Double = domain.lowerBound
+        let hi: Double = domain.upperBound
+        let span: Double = hi - lo
+        guard span.isFinite, span > 0, plotHeight > 0 else { return [] }
+
+        func snap(_ value: Double, _ rule: FloatingPointRoundingRule) -> Double {
+            let size: Double = step(abs(value))
+            guard size.isFinite, size > 0 else { return value }
+            // The nudge keeps 0.3 / 0.1 (2.9999…96) from falling a whole step short.
+            let units: Double = value / size * (1 + 1e-12)
+            return units.rounded(rule) * size
+        }
+
+        var candidates: [Double] = []
+        if hi > 0 { candidates.append(Swift.min(snap(hi, .towardZero), hi)) }
+        if lo < 0 { candidates.append(Swift.max(snap(lo, .towardZero), lo)) }
+        if hi > 0 {
+            candidates.append(snap(2 * hi / 3, .toNearestOrAwayFromZero))
+            candidates.append(snap(hi / 3, .toNearestOrAwayFromZero))
+        }
+        if lo < 0 {
+            candidates.append(snap(lo / 3, .toNearestOrAwayFromZero))
+            candidates.append(snap(2 * lo / 3, .toNearestOrAwayFromZero))
+        }
+
+        var ticks: [Double] = domain.contains(0) ? [0] : []
+        for candidate in candidates where candidate.isFinite && domain.contains(candidate) {
+            let clearsAll: Bool = ticks.allSatisfy { kept in
+                abs(kept - candidate) / span * plotHeight >= minGap
+            }
+            if clearsAll { ticks.append(candidate) }
+        }
+        return ticks.sorted(by: >)
+    }
+
+    /// Decimals an axis needs for thirds of `domain` to print as different numbers.
+    static func tickDecimals(for domain: ClosedRange<Double>) -> Int {
+        let span: Double = domain.upperBound - domain.lowerBound
+        if span < 1 { return 2 }
+        return span < 6 ? 1 : 0
+    }
+
+    /// `value` with at most `places` decimals and no trailing zeros ("12.5", "25", "-1.25"),
+    /// so a tick's label is the tick itself. Never "-0".
+    static func trimmedNumber(_ value: Double, places: Int) -> String {
+        var text: String = String(format: "%.\(Swift.max(places, 0))f", value)
+        if text.contains(".") {
+            while text.hasSuffix("0") { text.removeLast() }
+            if text.hasSuffix(".") { text.removeLast() }
+        }
+        return text == "-0" ? "0" : text
+    }
+
     /// Normalise `value` into 0...1 within `domain`, clamped. Returns
     /// `defaultValue` for a non-finite input or a degenerate domain rather than
     /// propagating a NaN into a `.frame`/`.offset` (which SwiftUI rejects).

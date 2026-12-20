@@ -95,13 +95,17 @@ struct ProfitabilityChartView: View {
         ChartDomain.isOffScale(value, in: yDomain)
     }
 
-    // Grid lines: the zero baseline plus interior lines across the sign-aware domain.
+    /// The gridlines AND the axis labels, each snapped to the number `fmtPctAxis` prints.
     private var gridValues: [Double] {
-        let hi = yDomain.upperBound, lo = yDomain.lowerBound
-        var vals: [Double] = [0]
-        if hi > 0 { vals += [hi / 3, 2 * hi / 3] }
-        if lo < 0 { vals += [lo / 3, 2 * lo / 3] }
-        return vals
+        let domain: ClosedRange<Double> = yDomain
+        let base: Double = [1, 0.1, 0.01][ChartDomain.tickDecimals(for: domain)]
+        return ChartDomain.snappedTicks(in: domain, plotHeight: Double(chartHeight)) { magnitude in
+            // `CompactNumberFormat.percentString`'s tiers: one decimal of k / M below 10 of
+            // the unit, whole units from 10.
+            guard magnitude >= 1_000 else { return base }
+            let unit: Double = magnitude >= 1_000_000 ? 1_000_000 : 1_000
+            return magnitude / unit >= 10 ? unit : unit / 10
+        }
     }
 
     /// Contiguous non-nil runs → a line BREAKS at undefined periods instead of
@@ -319,20 +323,8 @@ struct ProfitabilityChartView: View {
     // MARK: - Y-axis labels (percent)
 
     private var yAxisLabels: some View {
-        let hi = yDomain.upperBound
-        let lo = yDomain.lowerBound
-        let span = hi - lo
-        return VStack(alignment: .leading) {
-            Text(fmtPctAxis(hi)).font(AppTypography.caption).foregroundColor(AppColors.textMuted)
-            Spacer()
-            Text(fmtPctAxis(hi - span / 3)).font(AppTypography.caption).foregroundColor(AppColors.textMuted)
-            Spacer()
-            Text(fmtPctAxis(lo + span / 3)).font(AppTypography.caption).foregroundColor(AppColors.textMuted)
-            Spacer()
-            Text(lo < 0 ? fmtPctAxis(lo) : "0%").font(AppTypography.caption).foregroundColor(AppColors.textMuted)
-        }
-        .frame(height: chartHeight)
-        .padding(.trailing, AppSpacing.xs)
+        ChartTickLabels(ticks: gridValues, domain: yDomain, height: chartHeight, label: fmtPctAxis)
+            .padding(.trailing, AppSpacing.xs)
     }
 
     // MARK: - Manual label rows (same xCenter grid as the lines)
@@ -383,9 +375,12 @@ struct ProfitabilityChartView: View {
     private func fmtPct(_ v: Double) -> String {
         abs(v) >= 100 ? String(format: "%.0f%%", v) : String(format: "%.1f%%", v)
     }
-    /// Whole percent below ±1,000%, compact beyond ("-3.1k%") so a wide axis stays short.
+    /// Whole percent below ±1,000%, compact beyond ("-3.1k%") so a wide axis stays short;
+    /// decimals only where the span needs them (an ROA of 0.4% printed "0%" four times).
     private func fmtPctAxis(_ v: Double) -> String {
-        CompactNumberFormat.percentString(v)
+        let decimals: Int = ChartDomain.tickDecimals(for: yDomain)
+        guard decimals > 0, v != 0 else { return CompactNumberFormat.percentString(v) }
+        return String(format: "%.\(decimals)f%%", v)
     }
 }
 

@@ -135,8 +135,11 @@ _RETURNS_UNAVAILABLE_NOTE = (
     "Unavailable is not zero: make no claim about its dividends or buybacks."
 )
 _RETURNS_NON_USD_NOTE = (
-    "Yields and verdicts are withheld: the amounts are in {cur}, and the yields were "
-    "measured against a US-dollar market cap."
+    "Yields and verdicts are withheld: the amounts are in {cur}, not US dollars."
+)
+_RETURNS_YIELDS_UNKNOWN_NOTE = (
+    "Dividend and buyback yields are unknown for this company: its amounts and its market cap "
+    "could not be put in one currency. Unknown is not zero: state no yield."
 )
 
 #: Signal of Confidence `degraded` reasons that leave its figures intact — the collector's
@@ -175,8 +178,9 @@ def shareholder_returns_block(soc: Any, currency: Optional[str]) -> Dict[str, An
     ticker, from its Signal of Confidence build ``soc`` (None = refused or failed).
 
     Amounts are the service's per-quarter millions, in the statement's reporting currency
-    (the service converts nothing). Its yields divide those amounts by a US-dollar market
-    cap, so they — and the yield-based verdicts — are given only when ``currency`` is USD.
+    (the service converts nothing). The yields and the verdicts built on them are given only
+    when ``currency`` is USD and the build knows them: with ``yields_known`` False they are
+    0.0 placeholders (2026-12-20).
     Never raises: anything malformed is "unavailable", logged.
     """
     if soc is None:
@@ -211,7 +215,8 @@ def shareholder_returns_block(soc: Any, currency: Optional[str]) -> Dict[str, An
                 if getattr(s, "share_count_change_known", True) else None
             ),
         }
-        if usd:
+        yields_known = getattr(s, "yields_known", None) is not False
+        if usd and yields_known:
             trailing.update({
                 "dividend_yield_pct": _rounded(s.dividend_yield),
                 "buyback_yield_pct": _rounded(s.buyback_yield),
@@ -234,7 +239,9 @@ def shareholder_returns_block(soc: Any, currency: Optional[str]) -> Dict[str, An
                 for a in (div.annual_dividends if div else [])
             ],
         }
-        if not usd:
+        if not yields_known:
+            block["yields_note"] = _RETURNS_YIELDS_UNKNOWN_NOTE
+        elif not usd:
             block["yields_note"] = _RETURNS_NON_USD_NOTE.format(
                 cur=currency or "an unknown reporting currency"
             )
@@ -299,7 +306,8 @@ def build_fmp_tool_declarations() -> types.Tool:
                 description=(
                     "Fetch quarterly financial statements to analyze seasonal trends, "
                     "recent quarter performance, or detect acceleration/deceleration "
-                    "in revenue and margins."
+                    "in revenue and margins. Amounts are in each row's reportedCurrency, "
+                    "which is not always US dollars."
                 ),
                 parameters=types.Schema(
                     type=types.Type.OBJECT,
@@ -357,7 +365,9 @@ def build_fmp_tool_declarations() -> types.Tool:
                 name="fetch_extended_financials",
                 description=(
                     "Fetch extended annual financial history (up to 10 years) "
-                    "for long-term trend analysis on income, balance sheet, or cash flow."
+                    "for long-term trend analysis on income, balance sheet, or cash flow. "
+                    "Amounts are in each row's reportedCurrency, which is not always US "
+                    "dollars."
                 ),
                 parameters=types.Schema(
                     type=types.Type.OBJECT,
@@ -545,10 +555,13 @@ def build_tool_handlers(
             # Compress to key fields
             articles = []
             for a in data:
+                if not isinstance(a, dict):
+                    continue
                 articles.append({
                     "title": a.get("title", ""),
-                    "date": a.get("publishedDate", "")[:10],
-                    "text": (a.get("text", "") or "")[:300],
+                    # FMP can send an explicit null: one such row cost every other article.
+                    "date": str(a.get("publishedDate") or "")[:10],
+                    "text": str(a.get("text") or "")[:300],
                     "sentiment": a.get("sentiment", ""),
                 })
             return {"articles": articles}
@@ -619,20 +632,25 @@ def _compress_financial_data(
     # `commonDividendsPaid`, `netDividendsPaid`, `dividendsPaid`): the handlers attach the
     # checked figures under `shareholder_returns` instead ("Dividends and buybacks: never
     # the raw cash-flow lines" above).
+    #
+    # `reportedCurrency` rides on every row: a non-USD filer's amounts are bare numbers the
+    # model would otherwise read as dollars (2026-12-20).
     key_fields = {
         "income": [
-            "date", "fiscalYear", "calendarYear", "period", "revenue", "grossProfit",
+            "date", "fiscalYear", "calendarYear", "period", "reportedCurrency",
+            "revenue", "grossProfit",
             "operatingIncome", "netIncome", "epsDiluted", "epsdiluted", "eps",
             "operatingExpenses",
         ],
         "balance_sheet": [
-            "date", "fiscalYear", "calendarYear", "period", "totalAssets",
+            "date", "fiscalYear", "calendarYear", "period", "reportedCurrency", "totalAssets",
             "totalLiabilities", "totalStockholdersEquity", "cashAndCashEquivalents",
             "totalDebt", "netDebt", "totalCurrentAssets", "totalCurrentLiabilities",
             "retainedEarnings",
         ],
         "cash_flow": [
-            "date", "fiscalYear", "calendarYear", "period", "operatingCashFlow",
+            "date", "fiscalYear", "calendarYear", "period", "reportedCurrency",
+            "operatingCashFlow",
             "capitalExpenditure", "freeCashFlow",
         ],
     }
@@ -640,6 +658,8 @@ def _compress_financial_data(
     fields = key_fields.get(statement_type, key_fields["income"])
     compressed = []
     for item in data:
+        if not isinstance(item, dict):   # one malformed row never costs the statement
+            continue
         row = {k: item.get(k) for k in fields if k in item}
         compressed.append(row)
 

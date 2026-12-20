@@ -48,6 +48,9 @@ struct FundamentalsHistorySheet: View {
         guard card.starRating > 0,
               let hib = DeepDiveMetric.higherIsBetter(forHistoryKey: m.historyKey),
               let pair = sectorPair(m) else { return nil }
+        // A negative value of a lower-is-better ratio is not a low one: negative Debt/Equity
+        // means equity is below zero, which the server scores worst (2026-12-20).
+        if !hib && pair.company < 0 { return false }
         let d = pair.company - pair.sector
         return d == 0 ? nil : (hib ? d > 0 : d < 0)
     }

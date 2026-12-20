@@ -39,6 +39,8 @@ struct ReportMetricsStrip: View {
                     Text(metric.label)
                         .font(AppTypography.labelSmall)
                         .foregroundColor(AppColors.textMuted)
+                        .lineLimit(1)              // "Buybacks Q2 '26" wrapped mid-quarter
+                        .minimumScaleFactor(0.7)
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
             }

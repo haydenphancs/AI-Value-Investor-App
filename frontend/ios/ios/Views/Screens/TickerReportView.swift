@@ -69,8 +69,8 @@ struct TickerReportView: View {
             } else if let error = viewModel.error {
                 errorView(error)
             } else if viewModel.needsPaidRegeneration {
-                // Opened from a notification and the report is gone (deleted, or aged out of
-                // the cache). The alert that serves a REFRESH lives inside `reportContent`,
+                // Opened from a notification or a Reports card and the report is gone (deleted,
+                // or aged out of the cache). The alert that serves a REFRESH lives inside `reportContent`,
                 // which is not on screen here, so without this branch the screen was blank.
                 unavailableView
             } else if viewModel.awaitingSession {
@@ -104,6 +104,13 @@ struct TickerReportView: View {
                 reportId: viewModel.pdfReportId ?? "",
                 autoShare: mode == .share
             )
+        }
+        // On the root, not on the error view: the refresh banner opens it too, and the error
+        // view leaves the tree as soon as the error clears. Closing it re-offers the priced
+        // button and never fetches (`resumeAfterCreditsSheet`).
+        .sheet(isPresented: $showBuyCreditsFromError, onDismiss: { viewModel.resumeAfterCreditsSheet() }) {
+            BuyCreditsView()
+                .environment(\.appState, appState)
         }
         .alert("Delete this report?", isPresented: $showDeleteConfirm) {
             Button("Cancel", role: .cancel) {}
@@ -214,10 +221,14 @@ struct TickerReportView: View {
                 // A refresh that found no cached report asks BEFORE spending. The cost is
                 // stated on the button, matching `GenerateAnalysisButton`'s "Uses N Credits" —
                 // the app's established disclosure pattern. Nothing is charged until this tap.
+                //
+                // The tap IS Run Again (2026-12-20): the direct route saved no row, so the paid
+                // report never reached the Reports list, and it bought the ROUTE's analyst,
+                // which for an old notification is not the one on screen.
                 .alert("Report no longer cached", isPresented: $viewModel.needsPaidRegeneration) {
                     Button("Cancel", role: .cancel) {}
                     Button("Regenerate · \(AnalysisCost.standard.credits) credits") {
-                        Task { await viewModel.regenerateForCredits() }
+                        handleRunAgain()
                     }
                 } message: {
                     Text("This analysis has aged out of the cache. Generating a fresh one uses "
@@ -238,24 +249,33 @@ struct TickerReportView: View {
         }
     }
 
-    /// Dismissible banner for a refresh that failed while a report is on screen.
+    /// Dismissible banner for a refresh, or a paid regeneration, that failed while a report is
+    /// on screen. A refused regeneration is not a refresh and is not a connection problem.
     private func refreshErrorBanner(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: AppSpacing.sm) {
-            Image(systemName: "wifi.exclamationmark")
+        let isRegeneration: Bool = viewModel.transientErrorIsRegeneration
+        return HStack(alignment: .top, spacing: AppSpacing.sm) {
+            Image(systemName: isRegeneration ? "exclamationmark.triangle" : "wifi.exclamationmark")
                 .foregroundColor(AppColors.caution)
                 .font(AppTypography.iconSmall)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Couldn't refresh")
+                Text(isRegeneration ? "Couldn't regenerate" : "Couldn't refresh")
                     .font(AppTypography.bodySmallEmphasis)
                     .foregroundColor(AppColors.textPrimary)
                 Text(message)
                     .font(AppTypography.caption)
                     .foregroundColor(AppColors.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
+                // Out of credits: the one error the user can fix from here.
+                if viewModel.transientErrorAction == .upgrade {
+                    Button("Get Credits") { showBuyCreditsFromError = true }
+                        .font(AppTypography.bodySmallEmphasis)
+                        .foregroundColor(AppColors.primaryBlue)
+                        .padding(.top, AppSpacing.xs)
+                }
             }
             Spacer(minLength: 0)
             Button {
-                withAnimation { viewModel.transientError = nil }
+                withAnimation { viewModel.clearTransientError() }
             } label: {
                 Image(systemName: "xmark")
                     .font(AppTypography.iconTiny)
@@ -271,7 +291,8 @@ struct TickerReportView: View {
         )
         .padding(.horizontal, AppSpacing.lg)
         .frame(maxHeight: .infinity, alignment: .top)
-        .accessibilityElement(children: .combine)
+        // `.contain`, not `.combine`: combined, VoiceOver cannot reach the two buttons.
+        .accessibilityElement(children: .contain)
     }
 
     // MARK: - Header Section
@@ -293,7 +314,8 @@ struct TickerReportView: View {
                 onViewDetailedAnalysis: viewModel.viewDetailedAnalysis,
                 onRunAgain: handleRunAgain,
                 onDelete: { showDeleteConfirm = true },
-                canExportPDF: viewModel.canExportPDF
+                canExportPDF: viewModel.canExportPDF,
+                canDelete: viewModel.canDelete
             )
             .onAppear { reportShownAt = reportShownAt ?? Date() }
             .onChange(of: scenePhase) { previous, _ in
@@ -333,7 +355,7 @@ struct TickerReportView: View {
               let date = Self.isoDateParser.date(from: iso) else { return nil }
         let cal = Self.utcCalendar
         let from = cal.startOfDay(for: date)
-        let to = cal.startOfDay(for: Date())
+        let to = cal.startOfDay(for: Self.newYorkToday())
         guard let days = cal.dateComponents([.day], from: from, to: to).day, days > 0 else {
             return nil
         }
@@ -353,7 +375,7 @@ struct TickerReportView: View {
             return report.liveDate
         }
         let cal = Self.utcCalendar
-        let sameYear = cal.component(.year, from: date) == cal.component(.year, from: Date())
+        let sameYear = cal.component(.year, from: date) == cal.component(.year, from: Self.newYorkToday())
         let formatter = sameYear ? Self.monthDayFormatter : Self.monthDayYearFormatter
         return "Previous Close · \(formatter.string(from: date))"
     }
@@ -372,6 +394,23 @@ struct TickerReportView: View {
         return f
     }
     private static let isoDateParser = utcFormatter("yyyy-MM-dd")
+
+    /// Today's New York date, as the UTC midnight `isoDateParser` gives a close date.
+    ///
+    /// `priceCloseDate` is a New York trading day. Measured against `Date()` in UTC, every US
+    /// evening (from 7 or 8 pm ET) counted as tomorrow: a 6-day-old report warned a day early,
+    /// and on New Year's Eve every date line grew a year (2026-12-20).
+    private static func newYorkToday(_ now: Date = Date()) -> Date {
+        isoDateParser.date(from: newYorkDayFormatter.string(from: now)) ?? now
+    }
+    private static let newYorkDayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "America/New_York")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
     private static let monthDayFormatter = utcFormatter("MMM d")
     private static let monthDayYearFormatter = utcFormatter("MMM d, yyyy")
 
@@ -511,8 +550,15 @@ struct TickerReportView: View {
 
     // MARK: - Unavailable View
 
-    /// The report a notification pointed at is not there any more. Regenerating costs credits,
-    /// so the cost is on the button and nothing is spent until it is tapped.
+    /// The report a notification or a Reports card pointed at is not there any more.
+    /// Regenerating costs credits, so the cost is on the button and nothing is spent until it
+    /// is tapped.
+    ///
+    /// The run goes through the Research tab (the same request as Run Again), so the paid report
+    /// lands in the Reports list. The direct route saves no row, which left a 20-credit report
+    /// that vanished when this screen closed; it stays only for a notification that named no
+    /// analyst, because a saved run must never borrow the default one. The account is stamped at
+    /// the tap, as in `handleRunAgain`.
     private var unavailableView: some View {
         VStack(spacing: AppSpacing.lg) {
             Image(systemName: "doc.text.magnifyingglass")
@@ -534,7 +580,16 @@ struct TickerReportView: View {
                 icon: "arrow.clockwise",
                 title: "Regenerate · \(AnalysisCost.standard.credits) credits"
             ) {
-                Task { await viewModel.regenerateForCredits() }
+                if let target = viewModel.savedRunTarget {
+                    appState.pendingResearchRerun = ResearchRerunRequest(
+                        ticker: target.ticker,
+                        personaKey: target.personaKey,
+                        ownerId: AppActions.shared.currentAccountId
+                    )
+                    appState.dismissAllPresentations()
+                } else {
+                    Task { await viewModel.regenerateForCredits() }
+                }
             }
 
             Button("Go Back") { dismiss() }
@@ -593,10 +648,6 @@ struct TickerReportView: View {
                     .font(AppTypography.bodySmall)
                     .foregroundColor(AppColors.textMuted)
             }
-        }
-        .sheet(isPresented: $showBuyCreditsFromError) {
-            BuyCreditsView()
-                .environment(\.appState, appState)
         }
     }
 

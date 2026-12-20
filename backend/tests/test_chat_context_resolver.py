@@ -207,14 +207,15 @@ async def test_ticker_report_lead_and_dump(resolver, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_ticker_report_score_boundaries_render_on_100_scale(resolver, monkeypatch):
-    for score in (0.0, 50.5, 100.0):
+    # 50.5 → 51, the number iOS shows (half away from zero), never Python's even 50.
+    for score, shown in ((0.0, 0), (50.5, 51), (100.0, 100)):
         async def fake_get(ticker, persona, _s=score):
             return {"company_name": "X", "quality_score": _s, "executive_summary_text": "s"}
 
         import app.services.ticker_report_cache as trc
         monkeypatch.setattr(trc, "get_cached_report", fake_get)
         block = await resolver.resolve("TICKER_REPORT", "X|warren_buffett", None)
-        assert f"{score:.0f}/100" in block
+        assert f"{shown}/100" in block
         assert "/10." not in block
 
 
@@ -2586,12 +2587,14 @@ def _wire_realistic_report(**overrides):
                 ("Intangible Assets", 8.0, 6.3, "measured"), ("Cost Advantage", 6.5, 5.9, "measured"),
                 ("Efficient Scale", 7.0, 5.0, "measured"))]},
         "revenue_engine": {
-            "period": "FY 2025", "revenue_unit": "Billions", "total_revenue": 281.72,
+            "period": "FY 2025", "revenue_unit": "Millions", "total_revenue": 281720.0,
             "intersegment_eliminations": 0.0,
             "segments": [{"name": n, "current_revenue": c, "previous_revenue": p} for n, c, p in (
-                ("Server Products and Tools", 98.44, 79.97), ("Office Products and Cloud Services", 95.36, 84.94),
-                ("Windows and Devices", 26.04, 25.0), ("Gaming", 23.46, 21.5),
-                ("LinkedIn Corporation", 17.81, 16.37), ("Search and News Advertising", 13.88, 12.58))]},
+                ("Server Products and Tools", 98440.0, 79970.0),
+                ("Office Products and Cloud Services", 95360.0, 84940.0),
+                ("Windows and Devices", 26040.0, 25000.0), ("Gaming", 23460.0, 21500.0),
+                ("LinkedIn Corporation", 17810.0, 16370.0),
+                ("Search and News Advertising", 13880.0, 12580.0))]},
         "revenue_forecast": {
             "cagr": 13.7, "eps_growth": 15.2, "forecast_analyst_count": 52,
             "beat_summary": "Beat 8 of 8",
@@ -2673,7 +2676,7 @@ async def test_the_full_avgo_report_leads_with_every_figure(resolver, monkeypatc
     assert "…" not in pillars
     # All six segments, largest first, with share, period and unit.
     segments = next(l for l in lead if l.startswith("Revenue segments ("))
-    assert segments.startswith("Revenue segments (FY 2026; Billions of reporting currency; "
+    assert segments.startswith("Revenue segments (FY 2026; Millions of reporting currency; "
                                "% = share of total revenue 63,887), largest first: ")
     names = [f"Segment {i} " for i in (5, 4, 3, 2, 1, 0)]
     positions = [segments.index(n) for n in names]
@@ -2758,7 +2761,7 @@ async def test_a_realistic_full_report_fits_every_group(resolver, monkeypatch):
     assert ("Earnings vs analyst EPS estimates (Beat 6 of 8; last reported quarters, oldest "
             "first): Q1 '26 beat +3.1%; Q2 '26 beat +2.0%; Q3 '26 met +0.0%; Q4 '26 miss -1.2%") in lead
     # The collector's "10% Owner" title is the head's own words: said once, not per holder.
-    assert ("Top holders, 10%+ owners (each one's latest 13D/G filing, may predate the report): Holder A: 460M shares, "
+    assert ("Top holders, 13D/G filers (each one's latest 13D/G filing, may predate the report): Holder A: 460M shares, "
             "9.8% beneficial; Holder B: 380M shares, 8.1% of shares") in lead
     assert ("Profitability card (4/5 stars; Margins well above industry peers): Gross Margin* 77.3%; "
             "Operating Margin* 31.8%; ROE* 11.4%") in lead
@@ -2806,7 +2809,7 @@ async def test_a_report_with_the_real_wire_labels_states_every_card_and_metric(
     for name in ("Satya Nadella (director, Chairman and Chief Executive Officer): 1.2M shares, "
                  "0.0161%", "Amy E. Hood", "Bradford L. Smith", "Judson Althoff", "Takeshi Numoto"):
         assert name in officers, name
-    assert lead[-1] == ("Top holders, 10%+ owners (each one's latest 13D/G filing, may predate the report): Vanguard Group Inc: "
+    assert lead[-1] == ("Top holders, 13D/G filers (each one's latest 13D/G filing, may predate the report): Vanguard Group Inc: "
                         "680.1M shares, 9.1% beneficial; BlackRock Inc.: 540.3M shares, 7.3% "
                         "beneficial; State Street Corp: 300.2M shares, 4% beneficial")
     assert "revenue CAGR 2026–2029 13.7%/yr; EPS CAGR 2026–2029 15.2%/yr" in text
@@ -3174,10 +3177,11 @@ def test_segments_sort_bound_and_label_their_currency():
         "Revenue segments (FY 2025; Millions of TWD; % = share of total revenue 1,000; "
         "intersegment sales of 50 removed in consolidation), largest first: Corrupt 5,000; "
         "Big 700 (70.0%); Small 100 (10.0%, prior yr 90); Corporate -20")
-    # No total, no unit, an invalid currency: no shares, and no invented currency.
+    # No total, an invalid currency: no shares, and no invented currency. The unit is always
+    # millions, stated or not.
     line = _fig_lines({"revenue_engine": {"total_revenue": 0, "currency": "dollars", "segments": [
         {"name": f"S{i}", "current_revenue": float(i)} for i in range(9)]}})[0]
-    assert line == ("Revenue segments (amounts in reporting currency), largest first: "
+    assert line == ("Revenue segments (Millions of reporting currency), largest first: "
                     "S8 8; S7 7; S6 6; S5 5; S4 4; S3 3")
     assert _fig_lines({"revenue_engine": {"segments": []}}) == []
     assert _fig_lines({"revenue_engine": "garbage"}) == []
@@ -3186,7 +3190,7 @@ def test_segments_sort_bound_and_label_their_currency():
     seg = [{"name": "A", "current_revenue": 1.0}]
     assert "Millions of TWD" in _fig_lines({"revenue_engine": {
         "revenue_unit": "Millions", "reporting_currency": " twd ", "segments": seg}})[0]
-    assert "amounts in reporting currency" in _fig_lines({"revenue_engine": {
+    assert "Millions of reporting currency" in _fig_lines({"revenue_engine": {
         "reporting_currency": "ßU", "segments": seg}})[0]
 
 
@@ -3318,7 +3322,7 @@ def test_a_holders_own_title_is_kept_and_the_collectors_label_is_not_repeated():
         {"name": "Fund A", "title": "10% Owner", "percent_ownership": 9.5},
         {"name": "Fund B", "title": "10 PERCENT OWNER", "percent_ownership": 8.0},
         {"name": "Jane Roe", "title": "director, 10 percent owner", "percent_ownership": 12.0}]}})[0]
-    assert line == ("Top holders, 10%+ owners (each one's latest 13D/G filing, may predate the report): Fund A: 9.5% beneficial; "
+    assert line == ("Top holders, 13D/G filers (each one's latest 13D/G filing, may predate the report): Fund A: 9.5% beneficial; "
                     "Fund B: 8% beneficial; Jane Roe (director, 10 percent owner): 12% beneficial")
     # An officer keeps any title, that one included.
     officer = _fig_lines({"key_management": {"officers": [{"name": "X Y", "title": "10% Owner"}]}})[0]
@@ -3328,14 +3332,14 @@ def test_a_holders_own_title_is_kept_and_the_collectors_label_is_not_repeated():
 def test_a_line_cut_for_space_is_logged_once(monkeypatch, caplog):
     """A figure the room drops reads "not included here" to the model, so every cut is logged —
     one bounded WARNING per lead naming each cut line, and none when everything fits."""
-    monkeypatch.setattr(_ccr, "_REPORT_FIGURES_LEAD_CAP", 1900)
+    monkeypatch.setattr(_ccr, "_REPORT_FIGURES_LEAD_CAP", 1950)
     with caplog.at_level(_logging.WARNING, logger="app.services.chat_context_resolver"):
         lead = _fig_lines(_wire_realistic_report())
-    assert len("\n".join(lead)) <= 1900
+    assert len("\n".join(lead)) <= 1950
     msgs = [r.getMessage() for r in caplog.records if "cut for space" in r.getMessage()]
     assert len(msgs) == 1, msgs
     assert "'MSFT'" in msgs[0] and "\n" not in msgs[0]
-    assert "Officers, in role order left out" in msgs[0] and "Top holders, 10%+ owners left out" in msgs[0]
+    assert "Officers, in role order left out" in msgs[0] and "Top holders, 13D/G filers left out" in msgs[0]
     cut_card = next(l for l in lead if l.endswith("; …"))
     name = cut_card.split(" (", 1)[0]
     assert f"{name} " in msgs[0] and "items" in msgs[0]
@@ -3518,7 +3522,7 @@ def test_key_management_never_dates_a_holding_to_the_report():
     assert "(as of the report date)" not in text
     officers = next(l for l in text.splitlines() if l.startswith("Officers, in role order ("))
     assert "direct holdings after each one's latest Form 4, not as of the report date" in officers
-    holders = next(l for l in text.splitlines() if l.startswith("Top holders, 10%+ owners ("))
+    holders = next(l for l in text.splitlines() if l.startswith("Top holders, 13D/G filers ("))
     assert "each one's latest 13D/G filing, may predate the report" in holders
 
 

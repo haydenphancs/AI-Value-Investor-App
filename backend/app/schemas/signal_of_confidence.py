@@ -64,11 +64,13 @@ class SignalOfConfidenceDataPointSchema(BaseModel):
     # $2.6M amount on a ~$50B company draws as the sliver it is instead of a full-height
     # bar on a "$0-$3M" axis. Additive and Optional: shipped builds ignore it, and None
     # (no usable cap — the yields then read 0.00) means "no scale floor", never a zero cap.
+    # In the STATEMENTS' currency, like the two amounts above it (2026-12-20): for a non-USD
+    # filer it is the converted cap, never US dollars. A scale, never a figure to print.
     market_cap: Optional[float] = Field(
         None,
         description=(
-            "Market cap (USD millions) this point's yields were computed against; None "
-            "when no cap was available"
+            "Market cap (millions, in the amounts' own currency) this point's yields were "
+            "computed against; None when no usable cap was available"
         ),
     )
 
@@ -86,7 +88,10 @@ class SignalOfConfidenceSummarySchema(BaseModel):
     # summary is always present, so this always reaches the client.
     buyback_status: str = Field(
         "Low",
-        description="Buyback status: Diluting / Diluting (Mild) / Low / Moderate / High / Very High",
+        description=(
+            "Buyback status: Diluting / Diluting (Mild) / Low / Moderate / High / Very High; "
+            "N/A when the yields are unknown"
+        ),
     )
     # False when fewer than two quarters REPORT a share count. `share_count_change` is then
     # 0.0 because the field is a non-Optional Double on shipped iOS builds — not because the
@@ -95,6 +100,17 @@ class SignalOfConfidenceSummarySchema(BaseModel):
     # (none survive the payload-version bump, but a fixture might) keeps its old meaning.
     share_count_change_known: bool = Field(
         True, description="False when share_count_change could not be measured (< 2 reported counts)"
+    )
+    # False when the filer reports in another currency than its shares trade in and no safe
+    # rate was available (2026-12-20): the three yields above — and every data point's — are
+    # then 0.0 PLACEHOLDERS (non-Optional Doubles on shipped iOS), never a measured zero.
+    # None / True = measured, as before the key existed.
+    yields_known: Optional[bool] = Field(
+        None,
+        description=(
+            "False when the dividend and buyback yields could not be put in one currency "
+            "(they are then 0.0 placeholders); None or True otherwise"
+        ),
     )
 
 
@@ -119,7 +135,7 @@ class DividendInfoSchema(BaseModel):
     ex_dividend_date: Optional[str] = Field(None, description="Ex-dividend date ISO string, e.g. 2025-11-10")
     payment_date: Optional[str] = Field(None, description="Payment date ISO string")
     five_year_avg_yield: float = Field(0.0, description="5-year average dividend yield %")
-    status: str = Field("Fair", description="Dividend yield status: Low / Fair / High / Very High")
+    status: str = Field("Fair", description="Dividend yield status: Low / Fair / High / Very High; N/A when the yields are unknown")
     buyback_status: str = Field("Low", description="Buyback status: Diluting / Diluting (Mild) / Low / Moderate / High / Very High")
 
     # ── Annual dividend amounts ──────────────────────────────────────────────────────

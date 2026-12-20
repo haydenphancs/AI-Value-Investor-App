@@ -315,7 +315,7 @@ def test_the_lock_pair_is_never_stored_in_snapshot_cache():
     svc.supabase = _Supabase()
     locked = redact_caydex_estimate(_overview([_price()]), "pro").snapshots[0]
     assert locked.caydex_estimate_locked is True
-    svc._upsert_supabase_cache("AAPL", locked)
+    svc._upsert_supabase_cache("AAPL", locked, None)
     stored = captured["response_json"]
     for key in ("caydex_estimate", "caydex_estimate_unavailable",
                 "caydex_estimate_locked", "caydex_estimate_tier_required"):

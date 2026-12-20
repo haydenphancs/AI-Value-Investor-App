@@ -66,6 +66,7 @@ from app.services.ticker_report_cache import (
     current_close_cycle_start,
     get_cached_report,
     patch_legacy_price_action,
+    report_predates_close_cycle,
 )
 from app.services.ticker_report_service import TickerReportService
 from app.services.listing_status_service import PAID_DOOR_WAIT, get_delisted_for_symbols
@@ -545,9 +546,10 @@ async def _billable_generation(ticker: str, persona: str, user: dict):
             # detached task that the lifespan shutdown drains.
             #
             # ⚠️ NO "your report didn't finish" PUSH HERE. A backgrounded app is not a
-            # non-delivery: the handler finishes, `delivered` is True, the report is CACHED,
-            # and the user gets it free on their next open — a "we couldn't finish this
-            # analysis" push would be factually wrong. It was added and removed once.
+            # non-delivery: the handler finishes, `delivered` is True, the report is CACHED
+            # (unless it lost a section, or its collection started before 18:00 ET and it
+            # finished after), so their next open is normally free — a "we couldn't finish
+            # this analysis" push would be factually wrong. It was added and removed once.
             #
             # The one hole left is a Railway SIGKILL past the stop grace (or the drain's own
             # bound), which runs no Python at all.
@@ -641,6 +643,13 @@ async def _check_legacy_report_cache(ticker: str, persona: str):
                     "Legacy report for %s/%s is a pre-retirement report (no %s stamp — "
                     "possibly Google Search grounded) — skipping",
                     ticker, persona, GROUNDING_FREE_KEY,
+                )
+                return None
+            if report_predates_close_cycle(rpt):
+                # Completed just after 18:00 ET on data collected before it (2026-12-20).
+                logger.info(
+                    "Legacy report for %s/%s was collected before the current close cycle — "
+                    "skipping", ticker, persona,
                 )
                 return None
             if _short_interest_payload_stale(rpt):

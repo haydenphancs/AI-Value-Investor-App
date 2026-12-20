@@ -2394,6 +2394,15 @@ class TickerDetailViewModel: ObservableObject {
         // (AMZN, NFLX, BRK-B), so reading the verdict from it dropped the buyback status
         // for exactly the biggest repurchasers. The summary already falls back to the
         // dividend block for an older backend.
+        //
+        // Unknown yields (2026-12-20): `formattedSummary` already says so, and no status graded
+        // from them is narrated. Dilution is graded from the share count alone, so it stands.
+        guard data.summary.yieldsKnown else {
+            if data.summary.buybackStatus.isDiluting {
+                parts.append("Buyback Status: \(data.summary.buybackStatus.rawValue)")
+            }
+            return parts.joined(separator: " ")
+        }
         parts.append("Buyback Status: \(data.summary.buybackStatus.rawValue)")
         if let info = data.dividendInfo {
             parts.append("Dividend Status: \(info.status.rawValue)")

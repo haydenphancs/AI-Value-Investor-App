@@ -4049,7 +4049,7 @@ class _PeerFmp:
         self._km_ttm = km_ttm
         self._km_raises = km_raises
 
-    async def get_company_profiles_batch(self, tickers):
+    async def get_company_profiles_batch(self, tickers, failed=None):
         self.calls.append(("profiles", tuple(tickers)))
         return [{"symbol": t, "companyName": t, "mktCap": 1e11} for t in tickers]
 

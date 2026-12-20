@@ -243,7 +243,11 @@ def _check_a_refused_regeneration_over_a_report_shows_the_banner(src: Dict[str, 
     after = catch[catch.index(when_empty) + len(when_empty):]
     assert re.match(r"\s*else \{", after), "Path B's `reportData == nil` branch has no else"
     over_report = _braced(after, r"else \{")
-    assert re.fullmatch(r"\{\s*self\.transientError = AppError\.from\(error\)\.message\s*\}", over_report), (
+    # The two lines before the message (2026-12-20) only title the banner and choose its button.
+    assert re.fullmatch(
+        r"\{\s*self\.transientErrorAction = AppError\.from\(error\)\.suggestedAction"
+        r"\s*self\.transientErrorIsRegeneration = true"
+        r"\s*self\.transientError = AppError\.from\(error\)\.message\s*\}", over_report), (
         f"a Path B failure over a loaded report does not go to the banner alone: {_flat(over_report)!r}")
     rest = catch.replace(when_empty, "", 1).replace(over_report, "", 1)
     for write in ("self.error =", "self.errorAction =", "self.transientError ="):

@@ -690,7 +690,8 @@ def test_a_current_profitability_row_round_trips_without_the_version_key():
     from app.services import profitability_snapshot_service as ps
 
     card = _snapshot("Profitability", "25.00%")
-    stored = {**card.model_dump(), ps._VERSION_KEY: ps._SNAPSHOT_PAYLOAD_VERSION}
+    stored = {**card.model_dump(), ps._VERSION_KEY: ps._SNAPSHOT_PAYLOAD_VERSION,
+              ps._NEXT_EARNINGS_KEY: None}
     row = _row(stored)
     _, svc = _prof_svc_with_rows([row])
     got = svc._check_supabase_cache("AAPL")
@@ -712,7 +713,7 @@ def test_a_fresh_profitability_row_still_expires_at_24h():
     from app.services import profitability_snapshot_service as ps
 
     stored = {**_snapshot("Profitability").model_dump(),
-              ps._VERSION_KEY: ps._SNAPSHOT_PAYLOAD_VERSION}
+              ps._VERSION_KEY: ps._SNAPSHOT_PAYLOAD_VERSION, ps._NEXT_EARNINGS_KEY: None}
     _, svc = _prof_svc_with_rows([_row(stored, age=timedelta(hours=25))])
     assert svc._check_supabase_cache("AAPL") is None
 
@@ -722,12 +723,13 @@ def test_the_profitability_upsert_stamps_the_version():
 
     _, svc = _prof_svc_with_rows([])
     card = _snapshot("Profitability", "25.00%")
-    svc._upsert_supabase_cache("AAPL", card)
+    svc._upsert_supabase_cache("AAPL", card, None)
     (payload,) = svc.supabase.upserts
     assert payload["category"] == "Profitability"
     # 4 since 2026-10-09 (NET-4: a listed non-lender member is never compared with lenders);
-    # 7 since 2026-11-13 (`numeric_value` / `peer_median` on each row).
-    assert payload["response_json"][ps._VERSION_KEY] == ps._SNAPSHOT_PAYLOAD_VERSION == 7
+    # 7 since 2026-11-13 (`numeric_value` / `peer_median` on each row);
+    # 8 since 2026-12-20 (the next-earnings stamp).
+    assert payload["response_json"][ps._VERSION_KEY] == ps._SNAPSHOT_PAYLOAD_VERSION == 8
 
     # What it writes, it reads back.
     _, reader = _prof_svc_with_rows([_row(payload["response_json"])])

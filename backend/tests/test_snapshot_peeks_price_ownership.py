@@ -202,13 +202,14 @@ def test_the_count_survives_the_supabase_tier_without_a_version_bump(
     table = _SnapshotTable()
     svc = _valuation_service(table)
     card = build()
-    svc._upsert_supabase_cache("TEST", card)
+    svc._upsert_supabase_cache("TEST", card, None)
     assert table.rows[0]["response_json"][vss._VERSION_KEY] == vss._SNAPSHOT_PAYLOAD_VERSION
     back = svc._check_supabase_cache("TEST")
     assert back is not None, "the current version's row must read back"
     assert back.rating == card.rating
     assert vss.judged_multiple_count(back) == judged
-    assert vss._SNAPSHOT_PAYLOAD_VERSION == 12, (
+    # 13 (2026-12-20): the earnings stamp; the judged count reads the same.
+    assert vss._SNAPSHOT_PAYLOAD_VERSION == 13, (
         "the payload version moved — the radar must still read the judged count from rows "
         "of the new version; re-run this suite's cards against it"
     )
@@ -312,7 +313,7 @@ async def test_price_peek_reads_memory_then_supabase_and_never_builds(fresh_valu
 
     # Supabase tier: promoted to memory and noted clean.
     card = _healthy()
-    svc._upsert_supabase_cache("AAPL", card)
+    svc._upsert_supabase_cache("AAPL", card, None)
     got = await svc.peek_price_snapshot_with_status("AAPL")
     assert got is not None and got[1] == [] and got[0].rating == card.rating
     assert vss._cache_get("val_snapshot:AAPL") is got[0]

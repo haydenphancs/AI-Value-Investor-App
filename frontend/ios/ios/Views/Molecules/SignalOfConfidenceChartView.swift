@@ -13,6 +13,11 @@ import Charts
 struct SignalOfConfidenceChartView: View {
     let dataPoints: [SignalOfConfidenceDataPoint]
     let viewType: SignalOfConfidenceViewType
+    /// False when every yield is a 0.0 placeholder (`SignalOfConfidenceSummary.yieldsKnown`):
+    /// the Yield view's dividend and buyback cells then read "—", never "0.00%".
+    var yieldsKnown: Bool = true
+
+    private var yieldsUnknownInView: Bool { viewType == .yield && !yieldsKnown }
 
     // Chart configuration
     private let chartHeight: CGFloat = 280
@@ -141,11 +146,19 @@ struct SignalOfConfidenceChartView: View {
                         scrollableXAxisLabels
                             .padding(.top, AppSpacing.sm)
 
-                        dividendLabels
-                            .padding(.top, AppSpacing.sm)
+                        if yieldsUnknownInView {
+                            unknownYieldLabels
+                                .padding(.top, AppSpacing.sm)
 
-                        buybackLabels
-                            .padding(.top, AppSpacing.sm)
+                            unknownYieldLabels
+                                .padding(.top, AppSpacing.sm)
+                        } else {
+                            dividendLabels
+                                .padding(.top, AppSpacing.sm)
+
+                            buybackLabels
+                                .padding(.top, AppSpacing.sm)
+                        }
 
                         sharesOutstandingLabels
                             .padding(.top, AppSpacing.sm)
@@ -455,6 +468,20 @@ struct SignalOfConfidenceChartView: View {
     }
 
     // MARK: - Data Label Rows
+
+    /// One row of "—" cells, the same height as a label row, for a Yield view with no
+    /// measured yield.
+    private var unknownYieldLabels: some View {
+        HStack(spacing: 0) {
+            ForEach(dataPoints.indices, id: \.self) { _ in
+                Text("—")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(AppColors.textMuted)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .frame(height: labelRowHeight)
+    }
 
     private var dividendLabels: some View {
         GeometryReader { geometry in

@@ -37,11 +37,13 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 from google.genai import types
 
 from app.integrations.fmp import FMPClient
-from app.integrations.gemini import GeminiClient, _call_with_timeout
+from app.integrations.gemini import GeminiClient
 from app.integrations.gemini import (
     _log_gemini_usage,
     _response_finish,
     _response_usage,
+    is_transient_gemini_error,
+    send_chat_message,
     truncate_tool_result,
 )
 from app.services.agents.fmp_tools import (
@@ -325,8 +327,8 @@ class ResearchAgent:
                 )
 
                 if round_num == 0:
-                    response = await _call_with_timeout(
-                        chat.send_message(research_prompt),
+                    response = await send_chat_message(
+                        chat, research_prompt,
                         what=f"Stage-A agentic round 1 ({self.persona.key})",
                     )
                     _log_gemini_usage(
@@ -386,8 +388,8 @@ class ResearchAgent:
                     )
 
                 if has_function_call and response_parts:
-                    response = await _call_with_timeout(
-                        chat.send_message(response_parts),
+                    response = await send_chat_message(
+                        chat, response_parts,
                         what=f"Stage-A tool follow-up ({self.persona.key})",
                     )
                     _log_gemini_usage(
@@ -475,10 +477,15 @@ class ResearchAgent:
             return await self._fallback_text_analysis(out, evidence)
 
         except Exception as e:
-            logger.error(
-                f"Agentic research failed for {ticker}: "
-                f"{type(e).__name__}: {e}",
-                exc_info=True,
+            # An upstream capacity condition (quota, overload, timeout) that outlived its
+            # retries is handled below and logs WARNING, never a Sentry page with a stack.
+            transient = is_transient_gemini_error(e)
+            logger.log(
+                logging.WARNING if transient else logging.ERROR,
+                "Agentic research failed for %s (persona=%s): %s: %s — running the "
+                "single-pass analysis without the tool research",
+                ticker, self.persona.key, type(e).__name__, e,
+                exc_info=not transient,
             )
             return await self._fallback_text_analysis(out, evidence)
 

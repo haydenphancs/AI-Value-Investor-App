@@ -13,7 +13,9 @@ themed per persona later. Colours default to the Caydex print palette.
 from __future__ import annotations
 
 import math
-from typing import Any, Iterable
+from typing import Any, Iterable, Optional
+
+from app.utils.display_score import display_score
 
 # ── Print palette ─────────────────────────────────────────────────────────────
 ACCENT = "#1E40AF"          # deep blue — primary brand accent
@@ -63,9 +65,12 @@ def score_gauge(value: float, size: int = 156) -> str:
     """A donut gauge: light track + accent arc proportional to ``value`` (0-100),
     with the number centred. Arc colour follows the score band."""
     try:
-        v = max(0.0, min(100.0, float(value)))
+        raw = float(value)
     except (TypeError, ValueError):
         return ""
+    if not math.isfinite(raw):
+        return ""
+    v = max(0.0, min(100.0, raw))
     cx = cy = size / 2
     stroke = 13
     r = size / 2 - stroke
@@ -83,7 +88,7 @@ def score_gauge(value: float, size: int = 156) -> str:
         f'transform="rotate(-90 {cx} {cy})"/>'
         f'<text x="{cx}" y="{cy - 2}" text-anchor="middle" dominant-baseline="central" '
         f'font-size="{size*0.30:.0f}" font-weight="800" fill="{INK}" '
-        f'font-family="Helvetica, Arial, sans-serif">{int(round(v))}</text>'
+        f'font-family="Helvetica, Arial, sans-serif">{display_score(v)}</text>'
         f'<text x="{cx}" y="{cy + size*0.20:.0f}" text-anchor="middle" '
         f'font-size="{size*0.085:.0f}" font-weight="600" fill="{MUTED}" '
         f'font-family="Helvetica, Arial, sans-serif" letter-spacing="1">OUT OF 100</text>'
@@ -97,10 +102,19 @@ def price_sparkline(
     width: int = 700,
     height: int = 150,
     accent: str = ACCENT,
+    event_index: Optional[int] = None,
+    up: Optional[bool] = None,
 ) -> str:
-    pts = _nums(prices)
+    """``event_index``: position in ``prices`` where the measured move starts — a hollow dot,
+    so the lead-in before it never reads as part of the move. ``up``: the PRINTED move's
+    direction, for the end dot; None falls back to first vs last plotted point."""
+    raw = list(prices or [])
+    pts = _nums(raw)
     if len(pts) < 2:
         return ""
+    # A dropped point shifts every later position: no marker rather than one on the wrong bar.
+    if len(pts) != len(raw) or event_index is None or not 0 <= event_index < len(pts):
+        event_index = None
     lo, hi = min(pts), max(pts)
     rng = (hi - lo) or 1.0
     pad_t, pad_b, pad_l, pad_r = 10, 16, 4, 4
@@ -129,7 +143,14 @@ def price_sparkline(
         for f in (0.0, 0.5, 1.0)
     )
     gid = "sparkfill"
-    up = pts[-1] >= pts[0]
+    if up is None:
+        up = pts[-1] >= pts[0]
+    event_dot = (
+        ""
+        if event_index is None
+        else f'<circle cx="{x(event_index):.1f}" cy="{y(pts[event_index]):.1f}" r="3.2" '
+        f'fill="#FFFFFF" stroke="{accent}" stroke-width="1.6"/>'
+    )
     end_color = _GOOD if up else _RED
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
@@ -142,6 +163,7 @@ def price_sparkline(
         f'<path d="{area}" fill="url(#{gid})"/>'
         f'<path d="{line}" fill="none" stroke="{accent}" stroke-width="2.2" '
         f'stroke-linejoin="round" stroke-linecap="round"/>'
+        f"{event_dot}"
         f'<circle cx="{x(n-1):.1f}" cy="{y(pts[-1]):.1f}" r="3.4" fill="{end_color}"/>'
         f"</svg>"
     )
@@ -355,6 +377,7 @@ def growth_bars_line(
     yoy_color: str = "#F59E0B",
     sector_color: str = MUTED,
     value_fmt: str = "money",
+    prefix: str = "$",
 ) -> str:
     """Combined growth chart for the PDF — mirrors the app's Growth card.
 
@@ -364,7 +387,8 @@ def growth_bars_line(
     value is "not meaningful" (None) instead of bridging a fabricated point. The
     % lines are normalized into a band (no second axis) like the app overlay.
     ``items``: ``{label, value, yoy, sector}`` (value finite float; yoy/sector
-    Optional). Returns "" when there are < 2 charted periods."""
+    Optional). ``prefix`` is the money prefix of the value axis (``money_prefix``: "TWD " for a
+    TWD filer). Returns "" when there are < 2 charted periods."""
     def _opt(x: Any) -> "float | None":
         if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(float(x)):
             return float(x)
@@ -394,7 +418,7 @@ def growth_bars_line(
         lo *= 1.12
     rng = hi - lo
 
-    pad_t, pad_b, pad_l, pad_r = 16, 26, 42, 8
+    pad_t, pad_b, pad_l, pad_r = 16, 26, _axis_pad(42, value_fmt, prefix), 8
     w = width - pad_l - pad_r
     h = height - pad_t - pad_b
     n = len(rows)
@@ -420,7 +444,7 @@ def growth_bars_line(
         parts.append(
             f'<text x="{pad_l - 4}" y="{gy + 3:.1f}" text-anchor="end" font-size="7" '
             f'fill="{MUTED}" font-family="Helvetica, Arial, sans-serif">'
-            f'{_esc(_axis_label(tv, value_fmt))}</text>'
+            f'{_esc(_axis_label(tv, value_fmt, prefix))}</text>'
         )
 
     # Bars (sign-aware: red & downward for losses).
@@ -505,7 +529,8 @@ def diverging_bars(
     up_color: str = ACCENT,
     down_color: str = _RED,
 ) -> str:
-    """items: {label, up, down}. `up` plotted above the zero line, `down` below.
+    """items: {label, up, down} in RAW shares (the axis labels read K/M/B off the magnitude).
+    `up` plotted above the zero line, `down` below.
     Used for insider buy/sell flow and institutional net flow."""
     rows = []
     for it in items or []:
@@ -516,7 +541,8 @@ def diverging_bars(
             abs(float(it.get("up", 0) or 0)),
             abs(float(it.get("down", 0) or 0)),
         ))
-    if not rows:
+    # No rows, or nothing but zeros: an empty "1 / 0 / 1" axis is not a chart.
+    if not any(u > 0 or d > 0 for _, u, d in rows):
         return ""
     mx = max([u for _, u, _ in rows] + [d for _, _, d in rows] + [1.0])
     pad_t, pad_b, pad_l, pad_r = 6, 18, 30, 6
@@ -610,11 +636,19 @@ def mini_line(
 
 
 # ── Axis-label formatting (shared by the axed charts below) ────────────────────
-def _fmt_compact(v: float, money: bool = False) -> str:
-    """1_400_000_000 -> '$1.4B' / '340M' — compact magnitude label for an axis."""
+def _axis_pad(base: int, fmt: str, prefix: str) -> int:
+    """Left padding for a money axis: "-TWD 129.7B" does not fit where "$129.7B" does."""
+    return max(base, 50) if fmt == "money" and len(prefix) > 1 else base
+
+
+def _fmt_compact(v: float, money: bool = False, prefix: str = "$") -> str:
+    """1_400_000_000 -> '$1.4B' / '340M' — compact magnitude label for an axis. ``prefix``
+    (money only) is the currency's: "TWD " -> 'TWD 3.8T'."""
     sign = "-" if v < 0 else ""
     a = abs(v)
-    pre = "$" if money else ""
+    pre = prefix if money else ""
+    if a >= 1e12:
+        return f"{sign}{pre}{a / 1e12:.1f}T"
     if a >= 1e9:
         return f"{sign}{pre}{a / 1e9:.1f}B"
     if a >= 1e6:
@@ -626,9 +660,9 @@ def _fmt_compact(v: float, money: bool = False) -> str:
     return f"{sign}{pre}{a:.1f}"
 
 
-def _axis_label(v: float, fmt: str) -> str:
+def _axis_label(v: float, fmt: str, prefix: str = "$") -> str:
     if fmt == "money":
-        return _fmt_compact(v, money=True)
+        return _fmt_compact(v, money=True, prefix=prefix)
     if fmt == "pct":
         return f"{v:.1f}%"
     return _fmt_compact(v, money=False)
@@ -642,10 +676,12 @@ def axed_bars(
     width: int = 300,
     height: int = 120,
     fmt: str = "num",
+    prefix: str = "$",
 ) -> str:
     """Grouped vertical bars with a labelled left y-axis (0 / mid / max ticks +
     gridlines) and thinned x-axis labels. ``items``: ``{label, values:[...]}``;
-    one bar per colour. Returns "" when there is no positive data."""
+    one bar per colour. ``prefix`` is the money prefix when ``fmt`` is "money". Returns "" when
+    there is no positive data."""
     rows: list[tuple[str, list[float]]] = []
     for it in items or []:
         if not isinstance(it, dict):
@@ -661,7 +697,7 @@ def axed_bars(
     vmax = max([v for _, vals in rows for v in vals[:ns]] + [0.0])
     if vmax <= 0:
         return ""
-    pad_t, pad_b, pad_l, pad_r = 10, 16, 34, 6
+    pad_t, pad_b, pad_l, pad_r = 10, 16, _axis_pad(34, fmt, prefix), 6
     w = width - pad_l - pad_r
     h = height - pad_t - pad_b
     n = len(rows)
@@ -675,7 +711,7 @@ def axed_bars(
                 f'stroke="{GRID}" stroke-width="1"/>')
         out += (f'<text x="{pad_l - 4}" y="{gy + 3:.1f}" text-anchor="end" font-size="7" '
                 f'fill="{MUTED}" font-family="Helvetica, Arial, sans-serif">'
-                f'{_esc(_axis_label(vmax * frac, fmt))}</text>')
+                f'{_esc(_axis_label(vmax * frac, fmt, prefix))}</text>')
     label_step = max(1, math.ceil(n / 6))
     for i, (lbl, vals) in enumerate(rows):
         gx = pad_l + slot * (i + 0.5) - group_w / 2

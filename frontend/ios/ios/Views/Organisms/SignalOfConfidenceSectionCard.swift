@@ -50,7 +50,8 @@ struct SignalOfConfidenceSectionCard: View {
             // Main chart
             SignalOfConfidenceChartView(
                 dataPoints: signalData.dataPoints,
-                viewType: selectedView
+                viewType: selectedView,
+                yieldsKnown: signalData.summary.yieldsKnown
             )
             .padding(.top, AppSpacing.sm)
 
@@ -62,6 +63,14 @@ struct SignalOfConfidenceSectionCard: View {
             // those are, so the caption names both bases rather than promising one.
             if selectedView == .yield && !signalData.dataPoints.isEmpty {
                 Text("Each bar: trailing 12 months of dividends or buybacks ÷ market cap at that quarter's end (that quarter × 4 where four consecutive quarters aren't on file).")
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            // The key for an all-"—" Yield view (2026-12-20).
+            if !signalData.summary.yieldsKnown && selectedView == .yield {
+                Text("Yields couldn't be worked out for this company.")
                     .font(AppTypography.caption)
                     .foregroundColor(AppColors.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -97,7 +106,8 @@ struct SignalOfConfidenceSectionCard: View {
                 DividendInfoCard(
                     dividendInfo: dividendInfo,
                     dividendYield: signalData.summary.dividendYield,
-                    totalYield: signalData.summary.totalYield
+                    totalYield: signalData.summary.totalYield,
+                    yieldsKnown: signalData.summary.yieldsKnown
                 )
                     .padding(.top, AppSpacing.md)
             } else {
@@ -107,7 +117,8 @@ struct SignalOfConfidenceSectionCard: View {
                     shareCountChange: signalData.summary.shareCountChange,
                     shareCountChangeKnown: signalData.summary.shareCountChangeKnown,
                     // "+36.3% since Q4 '24" — the span the change is measured over.
-                    shareCountWindowStart: signalData.shareCountWindowStart
+                    shareCountWindowStart: signalData.shareCountWindowStart,
+                    yieldsKnown: signalData.summary.yieldsKnown
                 )
                     .padding(.top, AppSpacing.md)
             }

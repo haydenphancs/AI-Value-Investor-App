@@ -55,7 +55,7 @@ struct StaleDataBanner: View {
             return "\(subject) is \(age) old. Figures reflect that date, not today."
         case .strong:
             return "\(subject) is \(age) old. Prices, estimates and ratings have likely "
-                + "changed — regenerate it before relying on these figures."
+                + "changed. Use Run Again in the menu above for a current report."
         }
     }
 

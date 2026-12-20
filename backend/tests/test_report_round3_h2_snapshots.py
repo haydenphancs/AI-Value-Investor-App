@@ -623,11 +623,11 @@ def test_a_pre_deploy_v4_valuation_row_is_rebuilt():
 
     # 7 since 2026-10-09 (NET-4: a listed non-lender member's Price card is peer-free);
     # 8 the same day (Earnings Yield = 1 / the card's displayed P/E); 11 since 2026-11-13
-    # (`numeric_value` / `peer_median` on each metric).
-    assert vss._SNAPSHOT_PAYLOAD_VERSION == 12
+    # (`numeric_value` / `peer_median` on each metric); 13 since 2026-12-20 (earnings stamp).
+    assert vss._SNAPSHOT_PAYLOAD_VERSION == 13
     svc = vss.ValuationSnapshotService.__new__(vss.ValuationSnapshotService)
     row = {"category": "Price", "rating": 3, "full_report_available": True, "metrics": [],
-           vss._DCF_SOURCE_KEY: bool(settings.DCF_ENABLED)}
+           vss._DCF_SOURCE_KEY: bool(settings.DCF_ENABLED), vss._NEXT_EARNINGS_KEY: None}
     svc.supabase = _FakeSnapshotTable({**row, vss._VERSION_KEY: 4})
     assert svc._check_supabase_cache("AAPL") is None, (
         "a v4 row may be heuristic-only from a swallowed lookup failure; it must be rebuilt"

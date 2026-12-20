@@ -45,6 +45,7 @@ from app.schemas.stock_overview import (
     snapshot_build_time,
 )
 from app.services.sector_benchmark_service import _FMP_SECTOR_MAP
+from app.services.short_interest_basis import restate_short_interest_for_splits
 from app.utils.market_hours import (
     ET,
     SESSION_AFTERHOURS,
@@ -67,6 +68,7 @@ from app.services.market_movers_service import get_market_movers_service
 # Bound at MODULE level, like index/etf/commodity, so a test can freeze this module's clock.
 from app.services.ticker_report_cache import current_close_cycle_start
 from app.utils.currency import currency_code
+from app.utils.market_cap_currency import statement_currency_market_cap
 
 logger = logging.getLogger(__name__)
 
@@ -461,6 +463,12 @@ def _overview_build_done(key: str, task: "asyncio.Task") -> None:
     exc = task.exception()
     if exc is not None:
         logger.warning("Overview build failed for %s: %s: %s", key, type(exc).__name__, exc)
+
+
+async def _short_interest_today(ticker: str, read: Any) -> Any:
+    """`get_short_interest`'s payload in today's shares (2026-12-20): a split inside the window
+    read as "3M Short Change +869%", in red. `read` is the caller's own `get_short_interest`."""
+    return await restate_short_interest_for_splits(ticker, await read(ticker))
 
 
 def _overview_short_interest_settled(task: "asyncio.Future") -> None:
@@ -1365,7 +1373,7 @@ class StockOverviewService:
         # past the wait keeps going and warms its own cache; this build says "incomplete".
         if not fundamentals.get("short_interest"):
             from app.integrations.finra_short_interest import get_short_interest
-            si_task = asyncio.ensure_future(get_short_interest(ticker))
+            si_task = asyncio.ensure_future(_short_interest_today(ticker, get_short_interest))
             _key_facts_side_tasks.add(si_task)
             si_task.add_done_callback(_overview_short_interest_settled)
             await asyncio.wait({si_task}, timeout=_OVERVIEW_SHORT_WAIT)
@@ -1717,7 +1725,7 @@ class StockOverviewService:
             self.fmp.get_shares_float(ticker),                                   # 7
             self.fmp.get_institutional_ownership_summary(ticker),                # 8
             self.fmp.get_income_statement(ticker, period="quarter", limit=4),    # 9
-            get_short_interest(ticker),                                          # 10
+            _short_interest_today(ticker, get_short_interest),                   # 10
             get_market_movers_service().get_sector_performance(),                                   # 11
             self.fmp.get_historical_prices(ticker, from_date_full, to_date),     # 12
             get_market_movers_service().get_industry_performance(),                                 # 13
@@ -2179,7 +2187,7 @@ class StockOverviewService:
         """The exchange-reported short interest through its own cache, waited on for at most
         `_KEY_FACTS_SHORT_WAIT` seconds. A read still running keeps going (held in
         `_key_facts_side_tasks`) and warms the cache; its failure is logged. Never raises."""
-        task = asyncio.ensure_future(get_short_interest(sym))
+        task = asyncio.ensure_future(_short_interest_today(sym, get_short_interest))
         _key_facts_side_tasks.add(task)
 
         def _done(t: "asyncio.Task") -> None:
@@ -2960,7 +2968,7 @@ class StockOverviewService:
         else:
             snapshots.append(self._build_health_snapshot(
                 bs, inc0, cf0, fr, km, market_cap, sector=sector, industry=industry,
-                ticker=ticker, income_quarterly=income_quarterly,
+                ticker=ticker, income_quarterly=income_quarterly, profile=profile,
             ))
 
         # 5. Insiders & Ownership (use cached snapshot if available)
@@ -3164,6 +3172,7 @@ class StockOverviewService:
         self, bs: Dict, inc: Dict, cf: Dict, fr: Dict, km: Dict,
         market_cap: float, *, sector: str = "", industry: str = "",
         ticker: Optional[str] = None, income_quarterly: Optional[List[Dict]] = None,
+        profile: Optional[Dict] = None,
     ) -> SnapshotItemResponse:
         # Altman Z-Score — ONE implementation, shared with `health_check_service`.
         #
@@ -3200,8 +3209,16 @@ class StockOverviewService:
         # locals would re-introduce the substitution one layer up.
         # `sector` / `industry` reach the shared gate: no Z (rating 0, "—") for a bank,
         # insurer or REIT, where the model reads deposit funding as distress.
+        # The cap is in the trading currency: for a filer that reports in another one
+        # (2026-12-20) it would divide dollars by TWD liabilities, so the Z is omitted. This
+        # fallback fetches no TTM key metrics, and the bundle's ANNUAL ones (`km`) carry the
+        # cap of the last fiscal year-end, not today's.
         z_score = _compute_z_score(
-            bs, inc, market_cap if market_cap else None, sector=sector, industry=industry,
+            bs, inc,
+            statement_currency_market_cap(
+                profile, [bs, inc], None, trading_cap=market_cap, ticker=ticker,
+            ),
+            sector=sector, industry=industry,
         )
 
         # Still needed BELOW, for the FCF-margin row — it is not a Z-Score input here any

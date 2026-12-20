@@ -738,13 +738,14 @@ async def test_calendar_failed_builds_keep_their_report_and_snapshot_sections(mo
 
 
 #: The services whose cache row (or build) is stamped from the per-symbol calendar. Other
-#: callers in app/ may legitimately swallow — this guard is scoped to these five.
+#: callers in app/ may legitimately swallow — this guard is scoped to these.
 _STAMPING_SERVICES = (
     "earnings_service",
     "health_check_service",
     "profit_power_service",
     "signal_of_confidence_service",
     "revenue_breakdown_service",
+    "profitability_snapshot_service",
 )
 
 

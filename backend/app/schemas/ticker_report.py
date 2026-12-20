@@ -255,6 +255,10 @@ class CapitalAllocationResponse(BaseModel):
     # then a placeholder 0.0 (non-Optional on shipped iOS), never a measured "flat".
     # None on reports built before 2026-09-30 (iOS derives it from data_points).
     share_count_change_known: Optional[bool] = None
+    # False when the amounts and the market cap could not be put in one currency: the three
+    # yields are then 0.0 placeholders (non-Optional on shipped iOS) and readers print a dash.
+    # None / True = measured, and every report built before 2026-12-20.
+    yields_known: Optional[bool] = None
     # Per-quarter series (same data the Financials-tab chart uses) so the
     # Insider & Management card can render a compact dilution mini-chart and
     # label the share-count window. Empty when Signal of Confidence is
@@ -286,10 +290,9 @@ class KeyManagerResponse(BaseModel):
     title: str
     ownership: str
     ownership_value: str
-    # 13G total beneficial %, only populated when the manager is tagged
-    # "10 percent owner" in their Form 4 typeOfOwner AND a matching
-    # IN-type 13G filing is available. iOS renders this as a green
-    # "43% owner" chip next to the name.
+    # 13D/13G total beneficial %, only on a `top_holders` row whose filed
+    # percent agrees with its share count (or has nothing to be checked
+    # against). iOS renders this as a green "43% owner" chip next to the name.
     percent_ownership: Optional[float] = None
     # Direct ownership % (this person's shares / shares outstanding). iOS shows
     # it for OFFICERS in the right column ("0.43% / 1.0M"); top holders use the
@@ -299,11 +302,12 @@ class KeyManagerResponse(BaseModel):
 
 class KeyManagementResponse(BaseModel):
     # Split into two sub-sections so the UI can render them under
-    # separate sub-headers. `top_holders` are 10%+ owners (paired with
-    # an IN-type 13G filing) — capital control. `officers` are sorted
-    # by canonical role rank (CEO → CFO → COO → …) — operational
-    # control. A person who qualifies as a top holder is dedup-removed
-    # from officers (CIK-keyed) so they don't appear twice.
+    # separate sub-headers. `top_holders` are individuals with a usable
+    # 13D/13G filing (5%+, or tagged a 10% owner on Form 4) — capital
+    # control. `officers` are sorted by canonical role rank (CEO → CFO →
+    # COO → …) — operational control. One person is one row: a filing is
+    # matched to an officer by NAME (a 13D/13G row's `cik` is the
+    # issuer's), so a top holder never appears in `officers` too.
     top_holders: List[KeyManagerResponse] = []
     officers: List[KeyManagerResponse] = []
     ownership_insight: str
@@ -665,6 +669,10 @@ class HiddenMarketSignalsResponse(BaseModel):
     congress: Optional[CongressSignalResponse] = None
     short_interest: Optional[ShortInterestSignalResponse] = None
     insight: str = ""  # Stage-B one-line synthesis
+    # True when the congressional feed could not be read (2026-12-20): with no `congress`
+    # the trades are unknown, not zero; with `congress` present the list may be incomplete.
+    # None = read fine, or a report stored before the field existed.
+    congress_unavailable: Optional[bool] = None
 
 
 # ── Full Ticker Report ────────────────────────────────────────────────────────

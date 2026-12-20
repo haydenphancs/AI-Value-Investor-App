@@ -771,7 +771,7 @@ def _prof_svc(monkeypatch, fmp_answers: Dict[str, Any], pp: Any = None, lookup: 
 
     monkeypatch.setattr(svc, "_check_supabase_cache", _no_tier2)
     persisted: List[str] = []
-    monkeypatch.setattr(svc, "_upsert_supabase_cache", lambda t, r: persisted.append(t))
+    monkeypatch.setattr(svc, "_upsert_supabase_cache", lambda t, *_r: persisted.append(t))
     return svc, persisted, pp_calls
 
 

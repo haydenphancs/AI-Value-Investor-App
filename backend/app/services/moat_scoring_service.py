@@ -109,8 +109,9 @@ _MIN_METRICS_FOR_SCORE = 2
 _GROWTH_PRIOR_REVENUE_FLOOR = 10_000_000.0
 # The floor is in US DOLLARS, but statements are in the filer's reporting currency (TSM's rows
 # are TWD): ¥12M is $80K. Units of each reporting currency per US dollar, ROUNDED — used ONLY
-# for this materiality floor, an order-of-magnitude test a ±25% rate drift does not change;
-# never for a displayed or valued figure. A row with no currency reads as USD (the
+# for order-of-magnitude tests a ±25% rate drift does not change: this materiality floor and
+# (2026-12-20) the report's competitor size floor and sort (`_cap_usd` in
+# `ticker_report_data_collector`); never for a displayed or valued figure. A row with no currency reads as USD (the
 # `money_prefix` convention for an unknown currency); a currency missing here is no reading.
 _FLOOR_UNITS_PER_USD: Dict[str, float] = {
     "USD": 1.0, "EUR": 0.9, "GBP": 0.8, "CHF": 0.9, "CAD": 1.4, "AUD": 1.5, "NZD": 1.7,

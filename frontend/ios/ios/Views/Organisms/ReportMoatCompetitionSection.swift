@@ -361,7 +361,10 @@ struct ReportMoatCompetitionSection: View {
         // Labels continue to draw inside the chart's own frame — no
         // clipping risk from negative padding here.
         ReportMoatRadarChart(dimensions: data.dimensions)
-            .frame(maxWidth: .infinity)
+            // `minWidth: 0`: the chart's fixed 340pt canvas is wider than the card on most
+            // phones, and without it the whole report grew past the screen edge while this
+            // module was open. Only the canvas's empty margin overhangs the card's padding.
+            .frame(minWidth: 0, maxWidth: .infinity)
             .padding(.top, -AppSpacing.md)
             // -44 is past the largest AppSpacing token (xxxl=32); the
             // bottom of the chart frame holds the largest dead-space

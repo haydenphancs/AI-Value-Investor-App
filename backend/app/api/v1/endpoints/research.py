@@ -752,9 +752,11 @@ async def get_research_report_pdf(
     Ownership is re-checked per request (the bucket is private and served only
     through this proxy). Returns the structured error contract so iOS can tell
     "still preparing" (REPORT_NOT_READY) from "doesn't exist" (REPORT_NOT_FOUND).
+    A soft-deleted report keeps its row and its stored PDF, so its status is checked here:
+    Share must never send the PDF of a report the user deleted (2026-12-20).
     """
     result = supabase.table("research_reports").select(
-        "id, pdf_path, pdf_status"
+        "id, status, pdf_path, pdf_status"
     ).eq("id", report_id).eq("user_id", user["id"]).maybe_single().execute()
 
     if not result or not result.data:
@@ -765,6 +767,12 @@ async def get_research_report_pdf(
         )
 
     row = result.data
+    if row.get("status") == "deleted":
+        return make_error_response(
+            ErrorCode.REPORT_NOT_FOUND,
+            message=f"research_reports row id={report_id} is deleted",
+            details={"report_id": report_id},
+        )
     if row.get("pdf_status") != "ready" or not row.get("pdf_path"):
         return make_error_response(
             ErrorCode.REPORT_NOT_READY,
@@ -808,6 +816,13 @@ async def regenerate_research_report_pdf(
         return make_error_response(
             ErrorCode.REPORT_NOT_FOUND,
             message=f"No research_reports row for id={report_id}",
+            details={"report_id": report_id},
+        )
+    if result.data["status"] == "deleted":
+        # Gone, not "still preparing": a deleted report's PDF is never made again.
+        return make_error_response(
+            ErrorCode.REPORT_NOT_FOUND,
+            message=f"research_reports row id={report_id} is deleted",
             details={"report_id": report_id},
         )
     if result.data["status"] != "completed":

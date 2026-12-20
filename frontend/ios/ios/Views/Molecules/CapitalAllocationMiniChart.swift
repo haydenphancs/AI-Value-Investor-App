@@ -23,6 +23,12 @@ struct CapitalAllocationMiniChart: View {
     /// parent so a tap anywhere outside the chart can dismiss it.
     @Binding var selectedPeriod: String?
 
+    /// False when every yield is a 0.0 placeholder (`ReportCapitalAllocation.yieldsKnown`):
+    /// the Yield view says so and its popup reads "—", never "0.00%".
+    var yieldsKnown: Bool = true
+
+    private var yieldsUnknownInView: Bool { viewType == .yield && !yieldsKnown }
+
     /// Yield (%) vs Capital ($) — same toggle as the full chart.
     @State private var viewType: SignalOfConfidenceViewType = .yield
 
@@ -41,6 +47,12 @@ struct CapitalAllocationMiniChart: View {
                     innerPadding: 2
                 )
                 chart
+                if yieldsUnknownInView {
+                    Text("Yields couldn't be worked out for this company.")
+                        .font(AppTypography.caption)
+                        .foregroundColor(AppColors.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
@@ -213,12 +225,20 @@ struct CapitalAllocationMiniChart: View {
                     spacing: 2,
                     overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))
                 ) {
-                    popup(dp)
+                    popup(popupPoint(dp))
                 }
         }
     }
 
     // MARK: - Popup
+
+    /// The point as the popup prints it. With no measured yield in the Yield view, both cash
+    /// cells take the "—" of a quarter with no figures.
+    private func popupPoint(_ dp: SignalOfConfidenceDataPoint) -> SignalOfConfidenceDataPoint {
+        var shown: SignalOfConfidenceDataPoint = dp
+        if yieldsUnknownInView { shown.cashFlowReported = false }
+        return shown
+    }
 
     private func popup(_ dp: SignalOfConfidenceDataPoint) -> some View {
         VStack(alignment: .leading, spacing: 3) {

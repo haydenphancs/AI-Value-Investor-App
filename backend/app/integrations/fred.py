@@ -102,13 +102,34 @@ def _failed_recently(key: Tuple[str, str]) -> bool:
     return True
 
 
-def _mark_failed(key: Tuple[str, str]) -> None:
+#: Failed keys FRED itself REFUSED (a 4xx other than 408 / 429: an unknown series, a bad
+#: key). They repeat on every read, so `read_failed_transiently` does not count them.
+_REFUSED: set[Tuple[str, str]] = set()
+
+
+def _mark_failed(key: Tuple[str, str], *, refused: bool = False) -> None:
     _FAILED_AT[key] = time.time()
+    if refused:
+        _REFUSED.add(key)
+    else:
+        _REFUSED.discard(key)
 
 
 def _cache_set(key: Tuple[str, str], value: Any) -> None:
     _CACHE[key] = (time.time(), value)
     _FAILED_AT.pop(key, None)   # a good answer retires the failure memo
+    _REFUSED.discard(key)
+
+
+def read_failed_transiently(series_id: str) -> bool:
+    """True when a read of this series failed within the failure window for a reason that
+    passes (timeout, 5xx, 429, a truncated answer) — as opposed to "no observations", an
+    unconfigured key or a refusal that repeats. A caller holding an empty answer uses it to
+    keep an outage out of a long-lived cache (2026-12-20)."""
+    return any(
+        key[0] == series_id and key not in _REFUSED and _failed_recently(key)
+        for key in list(_FAILED_AT)
+    )
 
 
 @dataclass
@@ -251,7 +272,11 @@ class FREDClient:
             # `FMPUnavailableException` → a 503 that tells the user to retry, on a path
             # where every retry short-circuited on the memo without touching FRED. Both
             # the WTI and Henry Hub screens went down for up to 6 h after one blip.
-            _mark_failed(cache_key)
+            status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
+            _mark_failed(
+                cache_key,
+                refused=status is not None and 400 <= status < 500 and status not in (408, 429),
+            )
             return []
 
         out: List[FREDObservation] = []

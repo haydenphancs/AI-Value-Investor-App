@@ -73,6 +73,7 @@ from app.services.whale_service import (  # noqa: E402
     # The 13F stale-trade prune: ONE implementation for both writers, keyed exactly like
     # the `whale_trades` upsert conflict target.
     _prune_stale_13f_trades,
+    stored_13f_card_names,
     # …and its whole-group twin, for a quarter whose derivation writes no group.
     _clear_13f_trade_group,
     # One writer per whale at a time, shared with the live profile build.
@@ -106,6 +107,7 @@ from app.services._whale_13f_diff import (  # noqa: E402
     apply_company_names,
     diff_13f_quarters,
     log_unnamed_13f_value,
+    no_trade_is_proven,
     disclosed_side,
     rule_based_sentiment,
     side_counts,
@@ -240,10 +242,8 @@ def sweep_outage(stats: Mapping[str, int]) -> Optional[str]:
     )
 
 
-#: `rederive_older_13f`: the part of a book ONE unanswered split lookup may cover, and the
-#: part that may carry no symbol in a quarter read as "nothing changed".
+#: `rederive_older_13f`: the part of a book ONE unanswered split lookup may cover.
 MAX_UNCHECKED_WEIGHT = 0.05
-MAX_UNNAMED_WEIGHT = 0.01
 
 
 def _book_weight(raw: Any, tickers: Iterable[str]) -> float:
@@ -252,22 +252,6 @@ def _book_weight(raw: Any, tickers: Iterable[str]) -> float:
     values = {str(r.get("symbol")): _finite_float(r.get("value")) for r in thirteen_f_share_rows(raw)}
     total = sum(values.values())
     return sum(v for t, v in values.items() if t in wanted) / total if total > 0 else 1.0
-
-
-def _no_trade_is_proven(current_raw: Any, prev_raw: Any) -> bool:
-    """Whether "the diff found no trade" means NOTHING changed. The diff skips a position without
-    a share count, a value or a symbol in silence, so a half-read book looks like a quiet
-    quarter; and the same book to the dollar is one filing served twice: prices move."""
-    books = []
-    for raw in (current_raw, prev_raw):
-        rows = thirteen_f_share_rows(raw)
-        value = sum(_finite_float(r["value"]) for r in rows)
-        if not rows or any(r["shares"] <= 0 or r["value"] <= 0 for r in rows):
-            return False
-        if log_unnamed_13f_value(raw) > MAX_UNNAMED_WEIGHT * value:
-            return False
-        books.append({r["symbol"]: (r["shares"], r["value"]) for r in rows})
-    return books[0] != books[1]
 
 
 class WhaleHydrator:
@@ -601,7 +585,8 @@ class WhaleHydrator:
             # A closed position is in no current holding, so its sector comes from the stored
             # profiles read above (only when the profile says it is not a fund).
             # A politician's focus is tickers only: their amounts are ranges.
-            unconfirmed = bool(raw.get("withheld")) and not primary_group
+            unconfirmed = not primary_group and bool(
+                raw.get("withheld") or raw.get("unproven"))
             behavior = uncompared_13f_behavior(sectors) if unconfirmed else traded_behavior(
                 primary_group,
                 None if is_congress else {
@@ -813,6 +798,8 @@ class WhaleHydrator:
         # Only a COMPARED quarter is diffed — and so only it needs the split block.
         trade_group: Optional[Dict[str, Any]] = None
         withheld: List[str] = []
+        card_unread = False
+        unreadable: List[str] = []
         lookup_failed_tickers: Set[str] = set()
         if prev_entry:
             prev_end = _quarter_end_date(prev_entry[0], prev_entry[1])
@@ -831,7 +818,16 @@ class WhaleHydrator:
             trade_group = self._diff_quarters(
                 current_raw, prev_raw, filing_date, total_value, split_ratios,
                 unclassified_tickers, withheld=withheld, lookup_failed=lookup_failed_tickers,
+                unreadable=unreadable,
             )
+            if trade_group and unreadable:
+                # A card rewritten without them would show their trades under totals that no
+                # longer count them: it stays whole until FMP serves the positions.
+                named = await stored_13f_card_names(
+                    self.sb, whale_id, filing_date, unreadable, log_ctx=log_ctx)
+                card_unread = named is None
+                if named is not False:
+                    trade_group = None
             if lookup_failed_tickers and split_retries_over(curr_end) and (
                 await self._left_open_before(whale_id, period)
             ):
@@ -842,8 +838,11 @@ class WhaleHydrator:
                     ", ".join(sorted(lookup_failed_tickers)[:10]),
                 )
                 lookup_failed_tickers = set()
-        # Not known YET: their stored trades stay until a lookup answers.
-        unchecked = lookup_failed_tickers.intersection(withheld)
+        # Not known YET: their stored trades stay until a lookup answers, or until FMP serves
+        # the position whole (a corrected row changes the hash, so the sweep re-derives it).
+        unchecked = lookup_failed_tickers.intersection(withheld).union(unreadable)
+        unproven = bool(prev_entry) and not trade_group and not no_trade_is_proven(
+            current_raw, prev_raw)
         # A dates row that could not be read may be the quarter before: no group is cleared.
         dates_unread = not selection.compared and bool(selection.unread_rows)
 
@@ -865,7 +864,7 @@ class WhaleHydrator:
                 ", ".join(sorted(lookup_failed_tickers)[:10]),
             )
             raw_hash = None
-        if dates_unread:
+        if dates_unread or card_unread:
             raw_hash = None
 
         return {
@@ -883,8 +882,9 @@ class WhaleHydrator:
             "uncompared": None if selection.compared else selection,
             # Tickers whose change could not be checked: with no trade group, "not known".
             "withheld": withheld,
+            "unproven": unproven,
             "unchecked_tickers": sorted(unchecked),
-            "keep_stored_group": bool(unchecked) or dates_unread,
+            "keep_stored_group": bool(unchecked) or unproven or dates_unread,
         }
 
     async def _left_open_before(self, whale_id: str, period: str) -> bool:
@@ -1104,11 +1104,15 @@ class WhaleHydrator:
                                label, ", ".join(sorted(failed)))
             total = sum(h["value"] for h in self._build_13f_holdings(current_raw))
             withheld: List[str] = []
+            unreadable: List[str] = []
             trade_group = self._diff_quarters(
                 current_raw, prev_raw, group_date, total, ratios, unclassified,
-                withheld=withheld, lookup_failed=failed)
+                withheld=withheld, lookup_failed=failed, unreadable=unreadable)
+            if trade_group and unreadable and await stored_13f_card_names(
+                    self.sb, whale_id, group_date, unreadable, log_ctx=log_ctx) is not False:
+                trade_group = None
             take_flows(trade_group)
-            if not trade_group and (withheld or not _no_trade_is_proven(current_raw, prev_raw)):
+            if not trade_group and (withheld or not no_trade_is_proven(current_raw, prev_raw)):
                 done["left"] += 1
                 logger.warning("  %s: no trade can be stated, and not every position could be "
                                "checked — left as it is", label)
@@ -1249,13 +1253,14 @@ class WhaleHydrator:
         unclassified_tickers: Optional[Set[str]] = None,
         withheld: Optional[List[str]] = None,
         lookup_failed: Optional[Iterable[str]] = None,
+        unreadable: Optional[List[str]] = None,
     ) -> Optional[Dict[str, Any]]:
         """One quarter's trades — `_whale_13f_diff.diff_13f_quarters`, the implementation
         `whale_service._diff_quarters` returns too."""
         return diff_13f_quarters(
             current_raw, previous_raw, filing_date, total_current_value,
             split_ratios, unclassified_tickers, log_ctx=f"nightly {filing_date}",
-            withheld=withheld, lookup_failed=lookup_failed,
+            withheld=withheld, lookup_failed=lookup_failed, unreadable=unreadable,
         )
 
     # ── Sector Builders ──────────────────────────────────────────────

@@ -7255,7 +7255,15 @@ the change still withheld. The
 nightly sweep looks up every suspect (cap 1,500). A quarter whose every change was withheld says "could not be confirmed", never
 "no changes". Share rows without a symbol or a share count are a bad extract
 (`readable_13f_book`), never an empty book: both writers stop and keep what is stored. A filing
-of only puts and calls is a real one, and closes every share position. Older quarters are
+of only puts and calls is a real one, and closes every share position. One position FMP served
+without a share count or a value (a line under $1,000 does not count) is `unreadable`: no change is
+stated from it, and a stored card that holds a trade in it is left whole
+(`whale_service.stored_13f_card_names`; a card that could not be read too, with no `raw_hash`).
+A kept card keeps the snapshot's `trade_group` column as well: its `adds` is the only full list of
+purchases (`snapshot_db_row`).
+A stored card goes only when
+`no_trade_is_proven`: every position read, under 1% of the book without a symbol, and not the same
+filing served for both quarters. Older quarters are
 re-derived only by hand (`hydrate_whales --rederive-13f`), and only when both books were read. One
 unanswered split lookup of at most 5% of the book is withheld alone; a quarter in which no position
 changed loses its card.

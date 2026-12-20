@@ -67,8 +67,16 @@ def snapshot_db_row(snapshot: dict) -> dict:
 
     Strips in-memory-only keys (see ``_SNAPSHOT_NON_COLUMNS``). Keeps the full
     dict callers pass around for downstream syncing / rendering intact.
+
+    A quarter whose stored card is kept (``keep_stored_group``) leaves the stored
+    ``trade_group`` column alone too: only that copy lists every increase (``adds``), not
+    the stored fifty, and the Home "funds adding" count reads it. An upsert writes only
+    the columns it is sent.
     """
-    return {k: v for k, v in snapshot.items() if k not in _SNAPSHOT_NON_COLUMNS}
+    row = {k: v for k, v in snapshot.items() if k not in _SNAPSHOT_NON_COLUMNS}
+    if snapshot.get("keep_stored_group") and not row.get("trade_group"):
+        row.pop("trade_group", None)
+    return row
 
 
 # ── Congressional (range-based) ─────────────────────────────────────
@@ -636,6 +644,33 @@ def _finite_or_zero(value: Any) -> float:
     return f if math.isfinite(f) else 0.0
 
 
+#: A line of a position worth less than this hides no trade, whatever it leaves out.
+_GAP_MIN_DOLLARS = 1_000.0
+
+
+def _13f_row_gaps(row: Mapping[str, Any]) -> Set[str]:
+    """What a share row does NOT say: ``"shares"`` and / or ``"value"``. A field that is
+    missing, not a number or negative; and a zero beside a positive other one. Zero shares
+    worth zero is an empty line, and says so; a line served at under $1,000 is no gap ($344
+    of SPY without a count is half a share)."""
+    def _read(*keys: str) -> Optional[float]:
+        given = [row.get(k) for k in keys if row.get(k) is not None]
+        raw = next((g for g in given if g), given[0] if given else None)
+        try:
+            number = float(raw)
+        except (TypeError, ValueError):
+            return None
+        return number if math.isfinite(number) and number >= 0 else None
+
+    shares, value = _read("sharesNumber", "shares"), _read("value")
+    gaps: Set[str] = set()
+    if (shares is None or (shares == 0 and value)) and not 0 < (value or 0) < _GAP_MIN_DOLLARS:
+        gaps.add("shares")
+    if value is None or (value == 0 and shares):
+        gaps.add("value")
+    return gaps
+
+
 def is_13f_non_share_row(row: Mapping[str, Any]) -> bool:
     """True for an explicit put/call row or an explicit non-``SH`` (``PRN``) row.
 
@@ -685,7 +720,9 @@ def _thirteen_f_row_name(row: Mapping[str, Any], sym: str) -> str:
     return sym
 
 
-def thirteen_f_share_positions(raw: Any) -> Dict[str, Dict[str, Any]]:
+def thirteen_f_share_positions(
+    raw: Any, *, gaps: Optional[Dict[str, Set[str]]] = None,
+) -> Dict[str, Dict[str, Any]]:
     """``{SYMBOL: {"symbol", "name", "value", "shares"}}`` — one filing's SHARE positions.
 
     * a non-dict row, or one with no symbol (`thirteen_f_row_symbol`), is skipped, as the
@@ -701,6 +738,10 @@ def thirteen_f_share_positions(raw: Any) -> Dict[str, Dict[str, Any]]:
     ``value`` and ``shares`` coerce NaN / Inf / garbage to 0 (the diffs' ``_finite_float``
     rule); ``shares`` is an ``int``; ``name`` is the issuer's (`_thirteen_f_row_name`), else
     the symbol. Never raises on a malformed row.
+
+    ``gaps`` (out-parameter) receives ``{SYMBOL: {"shares", "value"}}`` for a position of
+    which ANY counted row lacks one (`_13f_row_gaps`): one manager's line without its share
+    count makes the sum too small, which the figures alone cannot show.
     """
     # Imported here, not at module top: `trillion_club.rules` is pure and light, but this
     # module is imported by nearly every whale/holders path and must stay cycle-free.
@@ -732,6 +773,7 @@ def thirteen_f_share_positions(raw: Any) -> Dict[str, Dict[str, Any]]:
                 "name": _thirteen_f_row_name(r, sym),
                 "value": value,
                 "shares": shares,
+                "gaps": set(), "unpriced": 0.0, "priced": (0.0, 0.0),
             }
         else:
             seen["value"] += value
@@ -739,13 +781,24 @@ def thirteen_f_share_positions(raw: Any) -> Dict[str, Dict[str, Any]]:
             if seen["name"] == sym:
                 # A later row may carry the issuer name the first one lacked.
                 seen["name"] = _thirteen_f_row_name(r, sym)
+        pos, missing = bucket[position], _13f_row_gaps(r)
+        pos["gaps"] |= missing
+        if "value" in missing:
+            pos["unpriced"] += shares
+        elif shares > 0:
+            pos["priced"] = (pos["priced"][0] + shares, pos["priced"][1] + value)
 
     latest: Dict[str, Dict[str, Any]] = {}
     for key in sorted(order, key=lambda k: order[k]):   # oldest first: a later accession overwrites
         latest.update(groups[key])
 
     out: Dict[str, Dict[str, Any]] = {}
+    unread: Dict[str, List[Any]] = {}       # symbol (two CUSIPs can be one) -> gaps and their size
     for pos in latest.values():
+        size = unread.setdefault(pos["symbol"], [set(), 0.0, 0.0, 0.0])
+        size[0] |= pos.pop("gaps")
+        for i, amount in enumerate((pos.pop("unpriced"), *pos.pop("priced")), 1):
+            size[i] += amount
         cur = out.get(pos["symbol"])
         if cur is None:
             out[pos["symbol"]] = dict(pos)
@@ -754,6 +807,11 @@ def thirteen_f_share_positions(raw: Any) -> Dict[str, Dict[str, Any]]:
             cur["shares"] += pos["shares"]
     for pos in out.values():
         pos["shares"] = int(pos["shares"])
+    for sym, (missing, unpriced, priced_shares, priced_value) in unread.items():
+        if priced_shares and unpriced * priced_value / priced_shares < _GAP_MIN_DOLLARS:
+            missing.discard("value")          # three shares at $0 beside a million: rounding
+        if missing and gaps is not None:
+            gaps.setdefault(sym, set()).update(missing)
     return out
 
 
@@ -822,11 +880,14 @@ def thirteen_f_raw_hash(
     payload = json.dumps(raw, sort_keys=True, default=str)
     head = f"13f-diff-v{THIRTEEN_F_DIFF_VERSION}"
     if basis is not None or previous_raw is not None:
+        gaps: Dict[str, Set[str]] = {}
         prev = sorted(
             (sym, int(p["shares"]), round(p["value"]))
-            for sym, p in thirteen_f_share_positions(previous_raw).items()
+            for sym, p in thirteen_f_share_positions(previous_raw, gaps=gaps).items()
         )
         head += f"\nbasis={basis or ''}\nprevious={json.dumps(prev)}"
+        if gaps:      # a row FMP later completes or removes may leave the sums as they were
+            head += f"\ngaps={json.dumps(sorted((s, sorted(g)) for s, g in gaps.items()))}"
     return hashlib.sha256(f"{head}\n{payload}".encode()).hexdigest()
 
 

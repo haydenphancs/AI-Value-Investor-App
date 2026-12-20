@@ -47,6 +47,8 @@ logger = logging.getLogger(__name__)
 MIN_TRADE_DOLLARS = 1_000.0
 #: How many trades a 13F group STORES (owner decision); its counts and totals cover them all.
 STORED_TRADES = 50
+#: The part of a book that may carry no symbol in a quarter read as "nothing changed".
+MAX_UNNAMED_WEIGHT = 0.01
 #: Net dollars under this share of everything traded are no direction at all.
 BALANCED_NET_SHARE = 0.05
 
@@ -177,8 +179,9 @@ def _moved_like_a_split(
 
 
 def _present(position: Optional[Mapping[str, Any]]) -> Optional[Mapping[str, Any]]:
-    """A row of zero shares and zero value is an empty line, not a position."""
-    if position is None or (position["shares"] <= 0 and position["value"] <= 0):
+    """A row of zero shares worth (next to) nothing is an empty line, not a position."""
+    if position is None or (
+            position["shares"] <= 0 and position["value"] < MIN_TRADE_DOLLARS):
         return None
     return position
 
@@ -192,6 +195,20 @@ def readable_13f_book(raw: Any) -> bool:
     if all(isinstance(r, dict) and is_13f_non_share_row(r) for r in rows):
         return True
     return any(p["shares"] > 0 for p in thirteen_f_share_positions(rows).values())
+
+
+def no_trade_is_proven(current_raw: Any, previous_raw: Any) -> bool:
+    """Whether a diff that found no trade, and withheld none, means NOTHING changed — the only
+    reason to remove a stored group. Not when part of a book carries no symbol (the diff never
+    sees it), and not when both books are the same to the dollar: prices move, so that is one
+    filing served for both quarters."""
+    books = []
+    for raw in (current_raw, previous_raw):
+        positions = thirteen_f_share_positions(raw)
+        if log_unnamed_13f_value(raw) > MAX_UNNAMED_WEIGHT * thirteen_f_book_value(positions):
+            return False
+        books.append({t: (p["shares"], p["value"]) for t, p in positions.items()})
+    return books[0] != books[1] or not books[0]         # puts and calls alone hold no shares
 
 
 class FiledFlows(NamedTuple):
@@ -213,11 +230,15 @@ def diff_13f_quarters(
     log_ctx: str = "",
     withheld: Optional[List[str]] = None,
     lookup_failed: Optional[Iterable[str]] = None,
+    unreadable: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """One quarter's trade group, or ``None`` when no trade can be stated.
 
     ``withheld`` (out-parameter) receives every ticker whose change could not be checked, so a
-    ``None`` with entries in it is "not known", never "nothing changed".
+    ``None`` with entries in it is "not known", never "nothing changed". ``unreadable``
+    (out-parameter) receives those of them FMP served without a share count or a value: they
+    may have traded, so a stored card that holds a trade of one is left whole
+    (`whale_service.stored_13f_card_names`).
 
     A 13F reports positions, not transactions, and the reported VALUE moves with the share
     price. So a trade is the change in SHARES at the implied price (`calc_13f_trade_dollars`),
@@ -230,8 +251,7 @@ def diff_13f_quarters(
     ``lookup_failed`` — those of them whose lookup failed: withheld on any move a split could
     hide (`may_hide_a_split`), since the next run asks again.
 
-    Skipped: a position with a value but no share count (nothing says it changed) and a change
-    under `MIN_TRADE_DOLLARS`.
+    Skipped: a change, or a position without a share count, under `MIN_TRADE_DOLLARS`.
 
     Besides the stored columns the group carries ``buy_count`` / ``sell_count`` /
     ``new_count`` / ``closed_count`` / ``new_total`` and ``adds`` (every increase, for the Home
@@ -244,9 +264,11 @@ def diff_13f_quarters(
     unclassified = set(unclassified_tickers or ())
     failed = set(lookup_failed or ())
     current_raw, previous_raw = align_13f_symbols(current_raw, previous_raw, log_ctx=log_ctx)
-    current_map = thirteen_f_share_positions(current_raw)
-    prev_map = thirteen_f_share_positions(previous_raw)
+    gaps: Dict[str, Set[str]] = {}
+    current_map = thirteen_f_share_positions(current_raw, gaps=gaps)
+    prev_map = thirteen_f_share_positions(previous_raw, gaps=gaps)
     withheld = withheld if withheld is not None else []
+    unreadable = unreadable if unreadable is not None else []
     if not (readable_13f_book(current_raw) and readable_13f_book(previous_raw)):
         withheld.extend(sorted(current_map.keys() | prev_map.keys()))   # writers stop earlier
         return None
@@ -256,7 +278,21 @@ def diff_13f_quarters(
     for ticker in current_map.keys() | prev_map.keys():
         curr, prev = _present(current_map.get(ticker)), _present(prev_map.get(ticker))
         sides = [p for p in (curr, prev) if p is not None]
-        if not sides or any(p["shares"] <= 0 for p in sides):
+        missing = gaps.get(ticker, set())
+        if missing or any(p["shares"] <= 0 for p in sides):
+            # Half a position (one manager's line without its count, a value FMP lost) reads
+            # as a sale, a purchase or nothing at all. It is none of them: it is not known.
+            # The same count is no trade only where a split could be seen: the lookup asks about
+            # positions with a value on both sides, and it answered.
+            unchanged = (
+                "shares" not in missing and len(sides) == 2
+                and curr["shares"] == prev["shares"]
+                and ratios.get(ticker, 1.0) == 1.0 and ticker not in failed
+                and (curr["value"] > 0) == (prev["value"] > 0))
+            if not unchanged:
+                unreadable.append(ticker)
+            continue
+        if not sides:
             continue
         curr_shares, curr_value = (curr["shares"], curr["value"]) if curr else (0, 0.0)
         prev_shares, prev_value = (prev["shares"], prev["value"]) if prev else (0, 0.0)
@@ -322,6 +358,13 @@ def diff_13f_quarters(
             "new_allocation": round(new_alloc, 2),
             "date": filing_date,
         })
+    if unreadable:
+        unreadable.sort()
+        withheld.extend(unreadable)
+        logger.warning(
+            "13F diff (%s): %d position(s) without a share count or a value (%s) — no trade "
+            "written for them", log_ctx, len(unreadable), ", ".join(unreadable[:10]),
+        )
     if not trades:
         return None
 
@@ -597,8 +640,9 @@ def rule_based_sentiment(
     years of disclosures, and naming them as recent activity described one WBD sale as trading
     in ten stocks. Dollar RANGES only.
 
-    ``unconfirmed``: no trade group because every change had to be withheld (a split nobody
-    could check), which is not "no significant changes"."""
+    ``unconfirmed``: no trade group, and not because nothing changed — every change had to be
+    withheld (a split nobody could check, a position FMP did not serve whole), or the two
+    books could not be told apart (`no_trade_is_proven`)."""
     if is_congress:
         if not trade_group:
             return "No recent trades have been disclosed."
@@ -641,5 +685,6 @@ def rule_based_sentiment(
 __all__ = [
     "MIN_TRADE_DOLLARS", "STORED_TRADES", "align_13f_symbols", "apply_company_names",
     "better_name", "diff_13f_quarters", "disclosed_side", "log_unnamed_13f_value",
+    "no_trade_is_proven",
     "readable_13f_book", "rule_based_sentiment", "side_counts", "take_flows", "trade_phrases", "traded_behavior",
 ]

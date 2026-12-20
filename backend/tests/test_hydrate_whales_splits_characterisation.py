@@ -21,7 +21,8 @@ replaced with a call to the shared helper and they were re-run unchanged. Like
 Nothing here depends on where the split code lives.
 
 Hermetic: no network, no Supabase (`WhaleHydrator.__new__` skips `get_supabase()`, and
-`_process_13f` never touches `self.sb`).
+`_process_13f` reads `self.sb` only for a position FMP served without a count or a value,
+and survives an unreadable one).
 """
 from __future__ import annotations
 
@@ -139,7 +140,7 @@ def _run(monkeypatch, curr, prev, actions):
     monkeypatch.setattr(hw, "FMP_SEMAPHORE", asyncio.Semaphore(SEM_LIMIT))
 
     h = hw.WhaleHydrator.__new__(hw.WhaleHydrator)   # skip get_supabase()
-    h.fmp = _FMP(curr, prev)
+    h.fmp, h.sb = _FMP(curr, prev), None
     h.corporate_actions = actions
     out = asyncio.run(h._process_13f("whale-1", "0000000001"))
     return seen.get("split_ratios"), seen.get("unclassified"), out

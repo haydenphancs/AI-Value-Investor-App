@@ -448,11 +448,98 @@ def test_an_adjacent_quarter_with_no_change_clears_a_stale_group(monkeypatch):
     # Compared, nothing moved: no group is written, so a group an older derivation stored
     # for this quarter must not survive either — and the texts may say "no changes" here.
     same = dict(EXTRACTS)
-    same[Q1_26] = copy.deepcopy(EXTRACTS[Q2_26])
+    same[Q1_26] = [{**r, "value": r["value"] * 0.9} for r in EXTRACTS[Q2_26]]   # prices moved
     _fmp, _a, snap, synced = _live(monkeypatch, ADJACENT_LIST, same)
     assert snap["trade_group"] is None and synced["trade_groups"] == []
     assert synced["clear_13f_group_date"] == "2026-06-30"
     assert "no significant changes" in snap["sentiment_text"]
+    *_, night = _nightly(monkeypatch, ADJACENT_LIST, same)
+    assert night["keep_stored_group"] is False and night["raw_hash"]
+
+
+_HELD = _row("MSFT", 250_000_000, 500_000)
+_HELD_BEFORE = _row("MSFT", 240_000_000, 500_000)
+
+
+@pytest.mark.parametrize("now, before, unread", [
+    # AAPL was really sold down; FMP lost its share count, its value, or both, on either side.
+    ([_HELD, _row("AAPL", 90_000_000, None)], [_HELD_BEFORE, _row("AAPL", 180_000_000, 900_000)], ["AAPL"]),
+    ([_HELD, _row("AAPL", None, 450_000)], [_HELD_BEFORE, _row("AAPL", 180_000_000, 900_000)], ["AAPL"]),
+    ([_HELD, _row("AAPL", None, None)], [_HELD_BEFORE, _row("AAPL", 180_000_000, 900_000)], ["AAPL"]),
+    ([_HELD, _row("AAPL", 90_000_000, 450_000)], [_HELD_BEFORE, _row("AAPL", 180_000_000, 0)], ["AAPL"]),
+    # One filing served for both quarters.
+    ([_HELD], [_HELD], []),
+    # 4% of the book without a ticker.
+    ([_HELD, _row("", 10_000_000, 50_000)], [_HELD_BEFORE], []),
+])
+def test_a_quarter_not_read_whole_keeps_its_stored_card(monkeypatch, now, before, unread):
+    """Both writers deleted the card: a position the diff skips looks like one nobody traded."""
+    from app.services._whale_common import uncompared_13f_behavior
+
+    books = {Q2_26: copy.deepcopy(now), Q1_26: copy.deepcopy(before)}
+    *_, snap, live = _live(monkeypatch, ADJACENT_LIST, books)
+    assert snap["trade_group"] is None and live["clear_13f_group_date"] is None
+    assert live["unchecked_tickers"] == set(unread)
+    assert "could not be confirmed" in snap["sentiment_text"]
+    *_, night = _nightly(monkeypatch, ADJACENT_LIST, books)
+    assert night["trade_group"] is None and night["keep_stored_group"] is True
+    assert night["unchecked_tickers"] == unread
+    # Final, unlike a failed lookup: the hash covers the rows, so a corrected one re-derives.
+    assert night["raw_hash"] and live["raw_hash"] == night["raw_hash"]
+    fixed = {**books, Q2_26: now + [_row("NVDA", 5_000_000, 10_000)]}
+    assert _nightly(monkeypatch, ADJACENT_LIST, fixed)[2]["raw_hash"] != night["raw_hash"]
+    _h, out = _hydrate(monkeypatch, ADJACENT_LIST, books)
+    assert out["snapshot"]["keep_stored_group"] is True and out["ai_kwargs"]["unconfirmed"] is True
+    assert out["snapshot"]["behavior_summary"] == uncompared_13f_behavior(
+        out["snapshot"]["sector_data"])
+
+
+def test_a_fund_of_options_alone_traded_no_shares(monkeypatch):
+    put = lambda sym: {**_row(sym, 9_000_000, 10_000), "putCallShare": "Put"}
+    books = {Q2_26: [put("PLTR")], Q1_26: [put("NVDA")]}
+    *_, snap, live = _live(monkeypatch, ADJACENT_LIST, books)
+    *_, night = _nightly(monkeypatch, ADJACENT_LIST, books)
+    assert live["clear_13f_group_date"] == "2026-06-30" and night["keep_stored_group"] is False
+    assert "no significant changes" in snap["sentiment_text"]
+
+
+@pytest.mark.parametrize("down", [False, True])
+def test_a_card_that_names_an_unread_position_stays_whole(monkeypatch, down):
+    """A good night stored AAPL's sale; the next extract lost its share count. Its row stayed
+    under a header that no longer counted it: "1 trade, net +$5M" above a $90M sale."""
+    from app.services import whale_service as ws
+
+    books = {Q2_26: [_HELD, _row("AAPL", 90_000_000, None), _row("NVDA", 5_000_000, 10_000)],
+             Q1_26: [_HELD_BEFORE, _row("AAPL", 180_000_000, 900_000)]}
+    tables = {"whale_trade_groups": [{"id": "g", "whale_id": "w1", "date": "2026-06-30"}],
+              "whale_trades": [{"id": "t", "trade_group_id": "g", "ticker": "AAPL", "action": "SOLD"}]}
+    if down:
+        async def _down(*a, **k):
+            return None
+        monkeypatch.setattr(ws, "stored_13f_card_names", _down)
+        monkeypatch.setattr(hw, "stored_13f_card_names", _down)
+    *_, snap, live = _live(monkeypatch, ADJACENT_LIST, books, tables=tables)
+    *_, night = _nightly(monkeypatch, ADJACENT_LIST, books, tables=tables)
+    assert snap["trade_group"] is None and live["clear_13f_group_date"] is None
+    assert "could not be confirmed" in snap["sentiment_text"]
+    assert night["trade_group"] is None and night["keep_stored_group"] is True
+    # A card nobody could read is asked about again; a lost count waits for FMP.
+    assert (live["raw_hash"] is None) is (night["raw_hash"] is None) is down
+    # A card without AAPL is written as usual.
+    tables["whale_trades"][0]["ticker"] = "MSFT"
+    if not down:
+        *_, night = _nightly(monkeypatch, ADJACENT_LIST, books, tables=tables)
+        assert _trades(night["trade_group"]) == [("NVDA", "BOUGHT", "New")] and night["raw_hash"]
+
+
+def test_an_unread_position_beside_real_trades_costs_only_its_own(monkeypatch):
+    books = {Q2_26: [_HELD, _row("AAPL", 90_000_000, None), _row("NVDA", 5_000_000, 10_000)],
+             Q1_26: [_HELD_BEFORE, _row("AAPL", 180_000_000, 900_000)]}
+    *_, snap, live = _live(monkeypatch, ADJACENT_LIST, books)
+    *_, night = _nightly(monkeypatch, ADJACENT_LIST, books)
+    for group in (snap["trade_group"], night["trade_group"]):
+        assert _trades(group) == [("NVDA", "BOUGHT", "New")]
+    assert live["unchecked_tickers"] == {"AAPL"} and night["unchecked_tickers"] == ["AAPL"]
 
 
 def test_a_failed_adjacent_fetch_still_refuses_rather_than_booking_a_whole_book(monkeypatch):
@@ -646,6 +733,40 @@ def test_the_hydrator_clears_a_13f_quarter_with_no_group(monkeypatch):
     assert {g["id"] for g in sb.tables["whale_trade_groups"]} == {"g0", "g2"}
     assert {t["id"] for t in sb.tables["whale_trades"]} == {"t3", "t4"}
     assert ("whale_filing_snapshots", "update") in sb.ops      # nothing failed: hash stamped
+
+
+def _snapshot_payloads(monkeypatch):
+    sent: List[Dict[str, Any]] = []
+    real = _MemQuery.upsert
+
+    def _upsert(self, payload, *a, **k):
+        if self.table == "whale_filing_snapshots":
+            sent.append(payload)
+        return real(self, payload, *a, **k)
+    monkeypatch.setattr(_MemQuery, "upsert", _upsert)
+    return sent
+
+
+def test_a_kept_card_keeps_its_full_list_of_purchases(monkeypatch):
+    """`trade_group.adds` in the snapshot is the only list of every increase. Sent as null
+    beside a kept card, it fell back to the fifty stored trades: 120 stocks became 49."""
+    sent = _snapshot_payloads(monkeypatch)
+    _hydrator_persist(monkeypatch, _MemSB(_stored_state()), prune=True, keep_stored_group=True)
+    _hydrator_persist(monkeypatch, _MemSB(_stored_state()), prune=True, keep_stored_group=False)
+    kept, cleared = sent
+    assert "trade_group" not in kept and kept["holdings_data"] == [] and "keep_stored_group" not in kept
+    assert cleared["trade_group"] is None
+    # The live profile writes the same row.
+    sent.clear()
+    lost = {Q2_26: [_HELD, _row("AAPL", 90_000_000, None)],
+            Q1_26: [_HELD_BEFORE, _row("AAPL", 180_000_000, 900_000)]}
+    quiet = {Q2_26: [_HELD], Q1_26: [_HELD_BEFORE]}
+    traded = {Q2_26: lost[Q2_26] + [_row("NVDA", 5_000_000, 10_000)], Q1_26: lost[Q1_26]}
+    for books in (lost, quiet, traded):
+        _live(monkeypatch, ADJACENT_LIST, books)
+    assert ["trade_group" in row for row in sent] == [False, True, True]
+    assert sent[1]["trade_group"] is None and sent[2]["trade_group"]["trade_count"] == 1
+    assert all("keep_stored_group" not in row and "holdings_data" in row for row in sent)
 
 
 def test_the_hydrator_never_clears_for_congress(monkeypatch):

@@ -1136,7 +1136,7 @@ def test_a_quarter_in_which_nothing_changed_loses_its_invented_trades():
     ([_r("A", 5_000, 90), {**_r("", 900, 10), "symbol": None}], [_r("A", 5_000, 100)]),
     ([_r("A", 5_000, 90)], [_r("A", 5_000, 100), {**_r("--", 900, 10), "symbol": "--"}]),
     # A really sold; FMP lost its share count, or its value.
-    ([_r("B", 5_000, 90), {**_r("A", 1, 100), "shares": None}],
+    ([_r("B", 5_000, 90), {**_r("A", 5_000, 100), "shares": None}],
      [_r("B", 5_000, 100), _r("A", 9_000, 100)]),
     ([_r("B", 5_000, 90), {**_r("A", 5_000, 1), "value": None}],
      [_r("B", 5_000, 100), {**_r("A", 9_000, 1), "value": None}]),
@@ -1200,12 +1200,211 @@ def test_a_failed_write_costs_one_quarter_and_still_refreshes_the_profile(monkey
     h.corporate_actions = _Actions()
     real = hw.WhaleHydrator._write_older_group
 
-    def flaky(self, whale_id, group_id, trade_group):
+    def flaky(self, whale_id, group_id, *rest):
         if group_id == "g0":
             raise RuntimeError("520")
-        return real(self, whale_id, group_id, trade_group)
+        return real(self, whale_id, group_id, *rest)
     monkeypatch.setattr(hw.WhaleHydrator, "_write_older_group", flaky)
     done = asyncio.run(h.rederive_older_13f())
     assert done == {"rewritten": 1, "cleared": 0, "left": 0, "errors": 1}
     assert [g["summary"] == "old" for g in db.t["whale_trade_groups"]] == [True, False]
     assert db.t["whale_profile_cache"] == []
+
+
+# ── A position FMP served without a share count or a value ───────────────────
+
+
+@pytest.mark.parametrize("row, gaps", [
+    ({"sharesNumber": 10, "value": 1_000}, set()),
+    ({"sharesNumber": "10", "value": "100"}, set()),
+    ({"shares": 10, "value": 1_000}, set()),
+    ({"sharesNumber": 0, "shares": 10, "value": 1_000}, set()),
+    ({"sharesNumber": 0, "value": 0}, set()),                    # an empty line, and it says so
+    ({"sharesNumber": None, "shares": 0, "value": 0}, set()),
+    ({"sharesNumber": None, "value": 1_000}, {"shares"}),
+    ({"sharesNumber": 0, "value": 1_000}, {"shares"}),
+    ({"sharesNumber": "n/a", "value": 1_000}, {"shares"}),
+    ({"sharesNumber": -5, "value": 1_000}, {"shares"}),
+    ({"sharesNumber": float("nan"), "value": 1_000}, {"shares"}),
+    ({"sharesNumber": None, "value": 0}, {"shares"}),
+    ({"sharesNumber": 10}, {"value"}),
+    ({"sharesNumber": 10, "value": 0}, {"value"}),
+    ({"sharesNumber": 10, "value": float("inf")}, {"value"}),
+    ({"sharesNumber": 10, "value": []}, {"value"}),
+    ({}, {"shares", "value"}),
+    ({"sharesNumber": None, "value": 999.99}, set()),            # a line too small to hide a trade
+])
+def test_what_a_share_row_does_not_say(row, gaps):
+    assert wc._13f_row_gaps(row) == gaps
+
+
+def _gone(sym, shares, price, *missing):
+    return {**_r(sym, shares, price), **{k: None for k in missing}}
+
+
+_B, _B0 = _r("B", 5_000, 90), _r("B", 5_000, 100)
+
+
+@pytest.mark.parametrize("now, before, unread", [
+    ([_B, _gone("A", 5_000, 100, "shares")], [_B0, _r("A", 9_000, 100)], ["A"]),
+    ([_B, _gone("A", 5_000, 100, "value")], [_B0, _r("A", 9_000, 100)], ["A"]),
+    # Both gone: it read as "sold everything".
+    ([_B, _gone("A", 5_000, 100, "shares", "value")], [_B0, _r("A", 9_000, 100)], ["A"]),
+    # Nothing before, or nothing now: a new or a closed position of unknown size.
+    ([_B, _gone("A", 5_000, 100, "value")], [_B0], ["A"]),
+    ([_B], [_B0, _gone("A", 5_000, 100, "shares")], ["A"]),
+    # Two managers hold A and one line lost its count: the sum read as a sale.
+    ([_B, _r("A", 5_000, 100, "C1"), _gone("A", 4_000, 100, "shares") | {"securityCusip": "C1"}],
+     [_B0, _r("A", 9_000, 100, "C1")], ["A"]),
+    # ... and so under two CUSIPs of one ticker.
+    ([_B, _r("A", 5_000, 100, "037833100"), _gone("A", 4_000, 100, "shares") | {"securityCusip": "594918104"}],
+     [_B0, _r("A", 9_000, 100, "037833100")], ["A"]),
+    ([_B, _gone("A", 4_000, 100, "shares") | {"securityCusip": "594918104"}, _r("A", 5_000, 100, "037833100")],
+     [_B0, _r("A", 9_000, 100, "037833100")], ["A"]),
+    # ... even when the lines that were read add up to the same count.
+    ([_B, _r("A", 5_000, 100), _gone("A", 4_000, 100, "shares")],
+     [_B0, _r("A", 5_000, 100), _gone("A", 9_000, 100, "shares")], ["A"]),
+    # ... whichever line FMP lists first.
+    ([_B, _gone("A", 4_000, 100, "shares"), _r("A", 5_000, 100)], [_B0, _r("A", 9_000, 100)], ["A"]),
+    # A different field lost in each quarter, under the same count.
+    ([_B, _r("A", 5_000, 90), _gone("A", 4_000, 90, "shares")],
+     [_B0, _r("A", 2_500, 100), _gone("A", 2_500, 100, "value")], ["A"]),
+    # Half a share of a $700,000 stock: no count to compare with.
+    ([_B, {**_r("A", 0, 0), "shares": 0.5, "value": 350_000}], [_B0], ["A"]),
+    # The same count, but no value to see a split by: half of A may have been sold after a 2:1.
+    ([_B, _gone("A", 9_000, 100, "value")], [_B0, _r("A", 9_000, 100)], ["A"]),
+    # Two lines, one unpriced, the same count: the split lookup saw it and found nothing.
+    ([_B, _r("A", 4_500, 100), _gone("A", 4_500, 100, "value")], [_B0, _r("A", 9_000, 100)], []),
+    ([_B, _r("A", 9_000, 0)], [_B0, _r("A", 9_000, 0)], []),     # a worthless stock, held
+    # $344 of SPY is less than one share (ARK, 2026-Q2), and under the smallest trade.
+    ([_B], [_B0, {**_r("A", 0, 0), "value": 344}], []),
+    # An empty line is no position: A really was sold.
+    ([_B, _r("A", 0, 0)], [_B0, _r("A", 9_000, 100)], []),
+    # A put says nothing about the shares.
+    ([_B, _gone("A", 5_000, 100, "shares") | {"putCallShare": "Put"}], [_B0, _r("B", 0, 0)], []),
+])
+def test_a_position_not_served_whole_is_not_known(now, before, unread):
+    withheld, unreadable = [], []
+    group = d.diff_13f_quarters(now, before, DATE, 1e6, withheld=withheld, unreadable=unreadable)
+    assert unreadable == unread and withheld == unread
+    assert _got(group) == ([("A", "SOLD", "Closed")] if now[-1]["symbol"] == "A" and not unread
+                           and now[-1]["shares"] == 0 else [])
+
+
+@pytest.mark.parametrize("kw", [
+    {"split_ratios": {"A": 2.0}},                                          # half of it was sold
+    {"unclassified_tickers": {"A"}, "lookup_failed": {"A"}},               # nobody knows yet
+])
+def test_the_same_count_across_a_split_is_not_a_hold(kw):
+    now = [_B, _r("A", 4_500, 50), _gone("A", 4_500, 50, "value")]
+    unreadable = []
+    assert d.diff_13f_quarters(now, [_B0, _r("A", 9_000, 100)], DATE, 1e6, unreadable=unreadable,
+                               **kw) is None
+    assert unreadable == ["A"]
+
+
+@pytest.mark.parametrize("tiny, unread", [
+    ({"shares": 0, "value": 344}, []), ({"shares": 3, "value": 0}, []),
+    ({"shares": None, "value": 344}, []),
+    # A count or a value nobody can size, or one that could hide a real trade.
+    ({"shares": None, "value": 0}, ["A"]), ({"shares": 11, "value": 0}, ["A"]),
+    ({"shares": 0, "value": 1_000}, ["A"]), ({"shares": None, "value": None}, ["A"]),
+])
+def test_a_tiny_line_never_hides_a_large_trade(tiny, unread):
+    now = [_B, _r("A", 450_000, 100), {**_r("A", 0, 0), **tiny}]
+    unreadable = []
+    group = d.diff_13f_quarters(now, [_B0, _r("A", 900_000, 100)], DATE, 1e8, unreadable=unreadable)
+    assert unreadable == unread
+    assert _got(group) == ([] if unread else [("A", "SOLD", "Decreased")])
+    if group:
+        assert group["net_amount"] == pytest.approx(45_000_000, rel=1e-4)
+
+
+def test_half_a_share_before_is_a_new_position_now():
+    """ARK held $344 of SPY: bought for real next quarter, the purchase was skipped."""
+    group = d.diff_13f_quarters([_B, _r("A", 5_000, 700)], [_B0, {**_r("A", 0, 0), "value": 344}],
+                                DATE, 1e7)
+    assert _got(group) == [("A", "BOUGHT", "New")]
+
+
+def test_the_hash_sees_a_gap_the_sums_do_not():
+    """Once FMP completes or drops the stray line, the quarter must be derived again."""
+    now, clean = [_r("A", 5_000, 100)], [_r("A", 9_000, 100)]
+    stray = clean + [_gone("A", 1, 1, "shares", "value")]
+    of = lambda prev: wc.thirteen_f_raw_hash(now, basis="b", previous_raw=prev)
+    assert of(stray) != of(clean) == of(clean + [_r("A", 0, 0)])
+
+
+@pytest.mark.parametrize("stored, names", [
+    (["A"], True), (["Z", "A", "A"], True), (["Z"], False), ([], False), ([None, ""], False),
+])
+def test_whether_the_stored_card_names_an_unread_position(stored, names):
+    from app.services.whale_service import stored_13f_card_names
+
+    db = _DB([{"id": "h", "whale_id": "x", "date": DATE}, {"id": "o", "whale_id": "w", "date": "2025-01-01"},
+              {"id": "g", "whale_id": "w", "date": DATE}],
+             [{"id": i, "trade_group_id": "g", "ticker": t} for i, t in enumerate(stored)]
+             + [{"id": 99, "trade_group_id": "h", "ticker": "A"}, {"id": 98, "trade_group_id": "o", "ticker": "A"}])
+    unread = ["A"] + [f"P{i}" for i in range(400)]
+    assert asyncio.run(stored_13f_card_names(db, "w", DATE, unread)) is names and not db.writes
+    assert asyncio.run(stored_13f_card_names(db, "nobody", DATE, unread)) is False
+    db.table = lambda name: 1 / 0                                  # Supabase is down
+    assert asyncio.run(stored_13f_card_names(db, "w", DATE, unread)) is None
+
+
+def test_a_tiny_line_under_another_cusip_hides_nothing_either():
+    """TotalEnergies files as two CUSIPs: three shares of one at $0 hid a $45M sale."""
+    cusip = lambda row, c: {**row, "securityCusip": c}
+    now = [_B, cusip(_r("TTE", 450_000, 100), "F92124100"), cusip({**_r("TTE", 3, 0), "value": 0}, "89151E109")]
+    before = [_B0, cusip(_r("TTE", 900_000, 100), "F92124100")]
+    unreadable = []
+    group = d.diff_13f_quarters(now, before, DATE, 1e8, unreadable=unreadable)
+    assert unreadable == [] and _got(group) == [("TTE", "SOLD", "Decreased")]
+    now[2] = cusip({**_r("TTE", 5_000, 0), "value": 0}, "89151E109")          # $500,000 of it
+    assert d.diff_13f_quarters(now, before, DATE, 1e8, unreadable=unreadable) is None
+    assert unreadable == ["TTE"]
+
+
+def test_an_amendment_that_restates_the_row_fills_the_gap():
+    link = "https://www.sec.gov/Archives/edgar/data/1/0000000001-26-00000{}-index.htm"
+    first = {**_gone("A", 5_000, 100, "shares"), "link": link.format(1), "filingDate": "2026-11-14"}
+    fixed = {**_r("A", 5_000, 100), "link": link.format(2), "filingDate": "2026-12-01"}
+    for rows, unread in ([first, fixed], []), ([fixed, first], []), ([first], ["A"]):
+        unreadable = []
+        group = d.diff_13f_quarters([_B, *rows], [_B0, _r("A", 9_000, 100)], DATE, 1e6,
+                                    unreadable=unreadable)
+        assert unreadable == unread and bool(group) is not bool(unread)
+
+
+def test_the_share_positions_never_carry_the_gaps():
+    gaps = {}
+    out = wc.thirteen_f_share_positions([_B, _gone("A", 5_000, 100, "shares"), None], gaps=gaps)
+    assert gaps == {"A": {"shares"}} and {k for p in out.values() for k in p} == {
+        "symbol", "name", "value", "shares"}
+
+
+@pytest.mark.parametrize("down", [False, True])
+def test_the_rebuild_leaves_a_card_that_names_an_unread_position(monkeypatch, down):
+    """A card rewritten from what is left says "1 trade" above the row it could not read."""
+    books = {**BOOKS, (2025, 4): [_gone("A", 9_000, 100, "shares"), _r("B", 500, 100)]}
+    done, db = _rederive(books)
+    assert done["left"] == 1 and done["rewritten"] == 0 and db.writes == []
+
+    async def _answer(sb, whale_id, date, tickers, *, log_ctx=""):
+        return None if down else False
+    monkeypatch.setattr(hw, "stored_13f_card_names", _answer)
+    done, db = _rederive(books)
+    if down:                                              # the card could not be read
+        assert done["left"] == 1 and db.writes == []
+        return
+    assert done["rewritten"] == 1                         # it holds no trade in A
+    group, = db.t["whale_trade_groups"]
+    assert group["trade_count"] == 1 == len(db.t["whale_trades"])
+
+
+def test_the_rebuild_leaves_a_split_quarter_whose_value_fmp_lost():
+    """A split 2:1 and half sold: the same count, and no value to see the split by."""
+    books = {**BOOKS, (2025, 4): [_gone("A", 9_000, 50, "value"), _r("B", 500, 90)],
+             (2025, 3): [_r("A", 9_000, 100), _r("B", 500, 100)]}
+    done, db = _rederive(books)
+    assert done["left"] == 1 and db.writes == []

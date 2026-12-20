@@ -51,6 +51,7 @@ from app.services._whale_13f_diff import (
     apply_company_names,
     diff_13f_quarters,
     log_unnamed_13f_value,
+    no_trade_is_proven,
     rule_based_sentiment,
     readable_13f_book,
     take_flows,
@@ -2111,6 +2112,8 @@ class WhaleService:
         trade_group: Optional[Dict[str, Any]] = None
         lookup_failed_tickers: Set[str] = set()
         withheld: List[str] = []
+        unreadable: List[str] = []
+        card_unread = False
         if prev:
             prev_end = _quarter_end_date(prev[0], prev[1])
             curr_end = _quarter_end_date(year, quarter)
@@ -2127,7 +2130,16 @@ class WhaleService:
             trade_group = self._diff_quarters(
                 current_raw, prev_raw, filing_date, total_value, split_ratios,
                 unclassified_tickers, withheld=withheld, lookup_failed=lookup_failed_tickers,
+                unreadable=unreadable,
             )
+            if trade_group and unreadable:
+                # A card rewritten without them would show their trades under totals that no
+                # longer count them: it stays whole until FMP serves the positions.
+                named = await stored_13f_card_names(
+                    sb, whale_id, filing_date, unreadable, log_ctx=log_ctx)
+                card_unread = named is None
+                if named is not False:
+                    trade_group = None
             # A stored row that got this far had no `raw_hash`: an earlier run left it open.
             if lookup_failed_tickers and existing.data and split_retries_over(curr_end):
                 logger.warning(
@@ -2137,10 +2149,14 @@ class WhaleService:
                     ", ".join(sorted(lookup_failed_tickers)[:10]),
                 )
                 lookup_failed_tickers = set()
-        # Not known YET: their stored trades stay until a lookup answers (`_prune_…`).
-        unchecked = lookup_failed_tickers.intersection(withheld)
+        # Not known YET: their stored trades stay until a lookup answers (`_prune_…`), or until
+        # FMP serves the position whole (a corrected row changes the hash).
+        unchecked = lookup_failed_tickers.intersection(withheld).union(unreadable)
+        unproven = bool(prev) and not trade_group and not no_trade_is_proven(
+            current_raw, prev_raw)
         # A dates row that could not be read may be the quarter before: no group is cleared.
         dates_unread = not selection.compared and bool(selection.unread_rows)
+        keep_stored = bool(unchecked) or unproven or dates_unread
         trade_flows = take_flows(trade_group)
         if trade_group:
             apply_company_names(
@@ -2149,7 +2165,7 @@ class WhaleService:
             )
         if selection.compared:
             # No group because every change was withheld is not "nothing changed".
-            unconfirmed = bool(withheld) and not trade_group
+            unconfirmed = not trade_group and (bool(withheld) or unproven)
             behavior = (
                 uncompared_13f_behavior(sector_data) if unconfirmed
                 else traded_behavior(trade_group, sector_map, flows=trade_flows)
@@ -2182,7 +2198,7 @@ class WhaleService:
                 ", ".join(sorted(lookup_failed_tickers)[:10]),
             )
             raw_hash = None
-        if sectors_degraded or dates_unread:
+        if sectors_degraded or dates_unread or card_unread:
             raw_hash = None
 
         # Step 5: Persist
@@ -2204,7 +2220,8 @@ class WhaleService:
             (await sb_exec(
                 # The hash goes in last, once every table landed (`_sync_to_whale_tables`).
                 sb.table("whale_filing_snapshots").upsert(
-                {**snapshot, "raw_hash": None}, on_conflict="whale_id,filing_period"
+                snapshot_db_row({**snapshot, "raw_hash": None, "keep_stored_group": keep_stored}),
+                on_conflict="whale_id,filing_period",
                 )
             ))
         except Exception as e:
@@ -2224,8 +2241,7 @@ class WhaleService:
             prune_stale_trades=True,
             # A quarter whose derivation wrote no trade group keeps none: a group stored
             # for it is an older derivation's (before 2026-10-09, one diffed across a gap).
-            clear_13f_group_date=(
-                None if trade_group or unchecked or dates_unread else filing_date),
+            clear_13f_group_date=None if trade_group or keep_stored else filing_date,
             unchecked_tickers=unchecked,
         )
 
@@ -2427,13 +2443,14 @@ class WhaleService:
         unclassified_tickers: Optional[Set[str]] = None,
         withheld: Optional[List[str]] = None,
         lookup_failed: Optional[Iterable[str]] = None,
+        unreadable: Optional[List[str]] = None,
     ) -> Optional[Dict[str, Any]]:
         """One quarter's trades — `_whale_13f_diff.diff_13f_quarters`, the implementation
         `hydrate_whales._diff_quarters` returns too."""
         return diff_13f_quarters(
             current_raw, previous_raw, filing_date, total_current_value,
             split_ratios, unclassified_tickers, log_ctx=f"live {filing_date}",
-            withheld=withheld, lookup_failed=lookup_failed,
+            withheld=withheld, lookup_failed=lookup_failed, unreadable=unreadable,
         )
 
     def _aggregate_congressional_trades(
@@ -3061,7 +3078,8 @@ class WhaleService:
         ``prune_stale_trades`` (the 13F path only): after a group's upsert, delete its
         trades that this derivation no longer contains (`_prune_stale_13f_trades`). A 13F
         diff is ONE group per quarter holding the complete trade list. ``unchecked_tickers``
-        keep theirs: their split lookup failed this time.
+        keep theirs: their split lookup failed this time, or FMP served the position without
+        a share count or a value.
 
         ``clear_13f_group_date`` (the 13F path only, when the quarter's derivation wrote NO
         group): the group stored for that date, its trades and the whale's active banner
@@ -3603,6 +3621,37 @@ def _trade_key(row: Dict[str, Any]) -> Tuple[str, str, str]:
     return (str(row.get("ticker") or ""), str(row.get("action") or ""), str(row.get("date") or ""))
 
 
+async def stored_13f_card_names(
+    sb, whale_id: str, date: str, tickers: Iterable[str], *, log_ctx: str = "",
+) -> Optional[bool]:
+    """Whether this whale's stored 13F card of ``date`` holds a trade in one of ``tickers``;
+    ``None`` when that could not be read."""
+    def _read() -> List[Dict[str, Any]]:
+        groups = (
+            sb.table("whale_trade_groups").select("id")
+            .eq("whale_id", whale_id).eq("date", date).limit(1).execute()
+        ).data or []
+        if not groups:
+            return []
+        return (
+            sb.table("whale_trades").select("ticker").eq("trade_group_id", groups[0]["id"]).execute()
+        ).data or []
+
+    try:
+        rows = await asyncio.to_thread(_read)
+    except Exception as e:
+        logger.warning(
+            "13F (%s): could not read whether the stored card of %s names a position FMP did not "
+            "serve whole: %s: %s — the card is left", log_ctx, date, type(e).__name__, e)
+        return None
+    named = {str(r.get("ticker") or "") for r in rows}.intersection(tickers)
+    if named:
+        logger.warning(
+            "13F (%s): the stored card of %s is left as it is — it holds a trade in %s, which FMP "
+            "now serves without a share count or a value", log_ctx, date, ", ".join(sorted(named)[:10]))
+    return bool(named)
+
+
 def _prune_stale_13f_trades(
     sb, trade_group_id: str, rows: List[Dict[str, Any]], unchecked: Iterable[str] = (),
 ) -> int:
@@ -3620,7 +3669,8 @@ def _prune_stale_13f_trades(
     on a Supabase error (the caller decides how loud that is). 13F groups ONLY — see
     `_sync_to_whale_tables(prune_stale_trades=...)`.
 
-    ``unchecked``: tickers this derivation withheld because their split lookup FAILED. Their
+    ``unchecked``: tickers this derivation withheld because their split lookup FAILED, or
+    because FMP served the position without a share count or a value. Their
     stored trades stay: deleted on a bad night, they came back on the next good one as new
     rows, and were announced again.
     """

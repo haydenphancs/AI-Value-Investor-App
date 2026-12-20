@@ -214,8 +214,8 @@ def test_both_writers_delegate_to_the_shared_diff():
         assert "for " not in body, f"{path.name} diffs on its own again"
     diff = _code(_BACKEND / "app/services/_whale_13f_diff.py")
     diff = diff[diff.index("def diff_13f_quarters("):diff.index("def take_flows(")]
-    assert "current_map = thirteen_f_share_positions(current_raw)" in diff
-    assert "prev_map = thirteen_f_share_positions(previous_raw)" in diff
+    assert "current_map = thirteen_f_share_positions(current_raw, gaps=gaps)" in diff
+    assert "prev_map = thirteen_f_share_positions(previous_raw, gaps=gaps)" in diff
 
 
 # ── 3. The stale-trade prune ────────────────────────────────────────────────────

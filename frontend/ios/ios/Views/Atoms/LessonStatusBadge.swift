@@ -18,6 +18,7 @@ struct LessonStatusBadge: View {
             Image(systemName: "checkmark.circle.fill")
                 .font(AppTypography.iconSmall)
                 .foregroundColor(status.color)
+                .accessibilityLabel(status.rawValue)
 
         case .upNext:
             Text(status.rawValue)

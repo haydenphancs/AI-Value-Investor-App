@@ -113,6 +113,28 @@ final class LearnAudioCache {
         return file
     }
 
+    /// The Journey clip a bundled card names, when an earlier online lesson already stored it. With no
+    /// network the cards are the bundled ones and carry only the clip's name, so the copy on disk was
+    /// never found and the phone's own voice read a lesson the learner had already downloaded.
+    /// Not revalidated: there is no signed URL to ask with.
+    func cachedJourneyClip(named name: String) -> URL? {
+        guard let key = Self.journeyObjectPath(clip: name) else { return nil }
+        let file = fileURL(for: key)
+        return FileManager.default.fileExists(atPath: file.path) ? file : nil
+    }
+
+    /// Drop that copy after it failed to play, or it fails again on every later play.
+    func invalidateJourneyClip(named name: String) {
+        guard let key = Self.journeyObjectPath(clip: name) else { return }
+        remove(key)
+    }
+
+    /// `seed_journey.py` uploads every clip as `audio/<clip>.m4a`.
+    nonisolated private static func journeyObjectPath(clip name: String) -> String? {
+        guard !name.isEmpty, !name.contains("/") else { return nil }
+        return "journey-media/audio/\(name).m4a"
+    }
+
     /// Check in the background that the mirror still matches the origin, and drop it if not.
     ///
     /// ⚠️ WHY THIS IS NOT OPTIONAL. Narration paths are STABLE across a re-record — the Learn
@@ -247,6 +269,10 @@ final class LearnAudioCache {
     /// been downloaded, right when the connection dropped.
     func invalidate(_ remote: URL) {
         guard let key = Self.objectPath(for: remote) else { return }
+        remove(key)
+    }
+
+    private func remove(_ key: String) {
         // Let a re-downloaded mirror be revalidated again later in this same session.
         revalidated.remove(key)
         let file = fileURL(for: key)

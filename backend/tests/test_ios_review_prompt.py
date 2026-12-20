@@ -178,11 +178,15 @@ def test_only_closing_a_finished_lesson_counts():
     close = card[card.index("onDismiss:"):card.index("onCTATapped:")]
     assert "if lessonFinished { ReviewPromptStore.shared.noteMoment() }" in close
     # Ask Cay AI and the call to action also close the lesson, on the way to a chat.
-    assert card.count("noteMoment") == 1
+    # Going on to the next lesson counts too; the prompt itself waits until they stop.
+    next_lesson = card[card.index("onNextLesson:"):]
+    assert "if lessonFinished { ReviewPromptStore.shared.noteMoment() }" in next_lesson
+    assert card.count("noteMoment") == 2
     done = card[card.index("onLessonCompleted:"):card.index("onAskAI:")]
     assert "lessonFinished = true" in done
     src = " ".join(_code(_JOURNEY.read_text()).split())
-    assert "lessonFinished = false if ReviewPromptStore.shared.takeFreshMoment()" in src
+    closed = src[src.index("viewModel.lessonStoryDidClose()"):src.index("takeFreshMoment()")]
+    assert "lessonFinished = false if let title = nextLessonTitle {" in closed and "return" in closed
     assert src.count(".reviewPrompt(after: reviewTrigger)") == 1
 
 

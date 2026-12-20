@@ -12,6 +12,10 @@ import Combine
 class LearnViewModel: ObservableObject {
     // MARK: - Published Properties
     @Published var currentLevel: InvestorLevel = .foundation
+    /// Levels with every lesson done, in any order.
+    @Published private(set) var completedLevels: Set<InvestorLevel> = []
+    /// The journey's lesson count once ALL are done, else nil. A lesson added later clears it.
+    @Published private(set) var finishedJourneyLessons: Int?
     @Published var journeyTrack: JourneyTrack?
     @Published var nextLesson: NextLesson?
     @Published var moneyMoves: [MoneyMove] = []
@@ -153,6 +157,11 @@ class LearnViewModel: ObservableObject {
         }
 
         currentLevel = investorLevel(for: active.level)
+        completedLevels = Set(levels.filter { level in
+            !level.lessons.isEmpty && level.lessons.allSatisfy { completed.contains($0.title) }
+        }.map { investorLevel(for: $0.level) })
+        let allLessons = levels.flatMap(\.lessons)
+        finishedJourneyLessons = allLessons.allSatisfy { completed.contains($0.title) } ? allLessons.count : nil
 
         // The first unfinished lesson in the active level is the global next lesson.
         let next = active.lessons.first { !completed.contains($0.title) }

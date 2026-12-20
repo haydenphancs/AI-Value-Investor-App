@@ -1147,6 +1147,7 @@ final class AppState {
         }
         SettingsSyncManager.shared.hydrate()
         PushNotificationManager.shared.flushPendingToken()
+        if let userId { EndedLearnProgress.restore(for: userId) }   // before hydrateLearnStores
         PortfolioDigestScheduleSync.shared.sessionReady()
         hydrateLearnStores()
 
@@ -1738,6 +1739,7 @@ final class AppState {
     func signOutAfterAccountDeletion() {
         SocialSignInService.disconnectGoogleGrant()
         signOut()
+        EndedLearnProgress.drop()   // the sign-out just kept a deleted account's progress
     }
 
     /// "Sign out of all devices" (migration 214): the server ends EVERY session of the account —
@@ -1765,11 +1767,15 @@ final class AppState {
     /// its other devices.
     ///
     /// Costs a signed-in user nothing: their rows are on the server, so signing back in
-    /// re-hydrates everything on the next Learn open.
+    /// re-hydrates everything. Lessons and cores that never reached the server are kept for that
+    /// one account (`EndedLearnProgress`).
     private func discardDataForEndedSession() {
         // Bump FIRST: a hydrate issued seconds ago is still in flight and would otherwise land
         // after these resets and refill the stores with the ended session's rows.
         LearnIdentityEpoch.bump()
+        // Whose session this was. On an account switch the id is still set; every other path
+        // cleared it a moment ago, which is what moved it to `endedSessionUserId`.
+        EndedLearnProgress.keep(for: lastAuthenticatedUserId ?? endedSessionUserId)
         BookProgressStore.shared.reset()
         JourneyProgressStore.shared.reset()
         MoneyMovesProgressStore.shared.reset()

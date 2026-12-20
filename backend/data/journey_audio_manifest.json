@@ -1,0 +1,1244 @@
+{
+ "ai_and_beyond_01": {
+  "bytes": 71078,
+  "md5": "6b183c059a72dd6c9016569ef866886a",
+  "seconds": 5.44,
+  "words": "4d9ab76fa2451716d0b2983d39355946"
+ },
+ "ai_and_beyond_02": {
+  "bytes": 121808,
+  "md5": "57975c8a2def6e819bb357987e7015c6",
+  "seconds": 9.8,
+  "words": "c2b92c6a67c63e128816a76b5a2bb6d1"
+ },
+ "ai_and_beyond_03": {
+  "bytes": 132243,
+  "md5": "3d172fac9bb51078d26db28126200597",
+  "seconds": 10.56,
+  "words": "c610f9fad3a5e56c9402a92f388ff64f"
+ },
+ "ai_and_beyond_04": {
+  "bytes": 125597,
+  "md5": "7eee57b1ee7ad4aab702362a93786ce5",
+  "seconds": 10.16,
+  "words": "02863b4844b45676eea9f048d7fe30e2"
+ },
+ "ai_and_beyond_05": {
+  "bytes": 122624,
+  "md5": "86ddfd06d79c6f4341a7ca3f7e45eeb0",
+  "seconds": 9.81,
+  "words": "14b66f2ac54b661a77fc6e54d9d8e3a2"
+ },
+ "ai_and_beyond_06": {
+  "bytes": 137238,
+  "md5": "17e95b59f960dfcb14815de85ca24b24",
+  "seconds": 10.9,
+  "words": "4ebc50d76ad50f4cf1777e6ae54522ea"
+ },
+ "ai_and_beyond_07": {
+  "bytes": 140503,
+  "md5": "5241261e85e20cb6dfdc0b5328a2082c",
+  "seconds": 11.26,
+  "words": "f84444ba69e6c785c86f38dec56d3c8a"
+ },
+ "ai_and_beyond_08": {
+  "bytes": 127304,
+  "md5": "79558df923f629303e08561731955d98",
+  "seconds": 10.19,
+  "words": "08e45ead7de3eb0ca6c6d5148b75894c"
+ },
+ "art_of_selling_01": {
+  "bytes": 64704,
+  "md5": "81c49b86d1da191a59f41e32a185a345",
+  "seconds": 5.07,
+  "words": "4762af1613b870acf1a8d2c17f99b965"
+ },
+ "art_of_selling_02": {
+  "bytes": 123263,
+  "md5": "9d3c195e149db0ef06abf313155f731b",
+  "seconds": 9.8,
+  "words": "4d64994f85bc48dc26dc01c4937ba16f"
+ },
+ "art_of_selling_03": {
+  "bytes": 145275,
+  "md5": "7edf0644860e70f38ed3ab911e648958",
+  "seconds": 11.97,
+  "words": "7c02ba01cb8fbb72a474995ed3082b66"
+ },
+ "art_of_selling_04": {
+  "bytes": 124905,
+  "md5": "9f7dd5e3a50222dbdadf46e79c933ccb",
+  "seconds": 9.79,
+  "words": "af2ea57806fdd789b1d8ec4e0b77b399"
+ },
+ "art_of_selling_05": {
+  "bytes": 146709,
+  "md5": "fba524bfa02fff97a2f064350a84b95d",
+  "seconds": 11.62,
+  "words": "686c6c0093c26fa890d4158989416ff9"
+ },
+ "art_of_selling_06": {
+  "bytes": 153733,
+  "md5": "19d04a2b77d21dc6743aad77b2d0086b",
+  "seconds": 12.34,
+  "words": "ddb14420eb88ff98df033125eca28d84"
+ },
+ "art_of_selling_07": {
+  "bytes": 135814,
+  "md5": "217b464610445719d332fd6ad18a1e74",
+  "seconds": 10.88,
+  "words": "14b1e78bd58818ab21280b2cc4cfd824"
+ },
+ "art_of_selling_08": {
+  "bytes": 130509,
+  "md5": "42f82133affbd058c5a4a71ae2dc37bb",
+  "seconds": 10.53,
+  "words": "817c1e1d96eeb8868a938ebe07ca1aca"
+ },
+ "balance_sheet_01": {
+  "bytes": 68699,
+  "md5": "8585ea89c3e859a59193496967463a98",
+  "seconds": 5.42,
+  "words": "d36f36a2d167f450262653deebc43dbf"
+ },
+ "balance_sheet_02": {
+  "bytes": 149114,
+  "md5": "0fa14fe067f3250387a1dbe09e3fcde6",
+  "seconds": 11.97,
+  "words": "05e08f7c9e1086fe60d7a40ebe5b7236"
+ },
+ "balance_sheet_03": {
+  "bytes": 139300,
+  "md5": "684bf73552eb046182efe112766e2795",
+  "seconds": 11.28,
+  "words": "9b1568c7f873bb9b34aa2b9e14f900c3"
+ },
+ "balance_sheet_04": {
+  "bytes": 126918,
+  "md5": "9b42c82fdbbe58ad8da7f057d4853a05",
+  "seconds": 9.8,
+  "words": "f4849e945ade51fece728c304195dea8"
+ },
+ "balance_sheet_05": {
+  "bytes": 149320,
+  "md5": "ca9f912c06e1ae8acc583fa6d969335c",
+  "seconds": 11.98,
+  "words": "2141ba810efefe1a0c50d59ec74d5616"
+ },
+ "balance_sheet_06": {
+  "bytes": 144693,
+  "md5": "59133f8f90e83c8ead1b7c0a9bf6f8cd",
+  "seconds": 11.63,
+  "words": "629e53ac711f4d52162a55055f174b88"
+ },
+ "balance_sheet_07": {
+  "bytes": 179417,
+  "md5": "023b17a532a1dc15d38359dcc1ca5d1b",
+  "seconds": 14.51,
+  "words": "53f522ccf64785ec1e7d1677c6a5d466"
+ },
+ "balance_sheet_08": {
+  "bytes": 141801,
+  "md5": "80a51b9a5cd1a3dd382db294b8cb434c",
+  "seconds": 11.26,
+  "words": "24b9ff026d1556355cba9a06e4e07085"
+ },
+ "bitcoin_digital_gold_01": {
+  "bytes": 82311,
+  "md5": "e0c2dee5e99960307a97e73e99e388a6",
+  "seconds": 6.53,
+  "words": "089d7ce5663b54ab5d9007d2f826ea1b"
+ },
+ "bitcoin_digital_gold_02": {
+  "bytes": 184643,
+  "md5": "1145114b36267d21864989536c3342db",
+  "seconds": 14.88,
+  "words": "71a9f25da4f4164017fb5c40ea7c4e88"
+ },
+ "bitcoin_digital_gold_03": {
+  "bytes": 184145,
+  "md5": "de716cf6a20004b2520c95f3386b7dd4",
+  "seconds": 14.9,
+  "words": "c9306cfac981309a1830a6ea959cd960"
+ },
+ "bitcoin_digital_gold_04": {
+  "bytes": 205175,
+  "md5": "7c530c0b63e5dade2540f20d969fc1df",
+  "seconds": 15.62,
+  "words": "bd04837b87608ca4e89d5bbd85182cd5"
+ },
+ "bitcoin_digital_gold_05": {
+  "bytes": 196921,
+  "md5": "5c66a092746f451893dd4d729fd3a2e7",
+  "seconds": 15.98,
+  "words": "76018d2a31cf8328edd993ada64e932a"
+ },
+ "bitcoin_digital_gold_06": {
+  "bytes": 186432,
+  "md5": "b0455deb8e447d16d7fe3365ba6401f9",
+  "seconds": 14.9,
+  "words": "a8d3f4cbb6c040d6912a40dae8e03d70"
+ },
+ "bitcoin_digital_gold_07": {
+  "bytes": 184204,
+  "md5": "1e683f8008a9c040d637ea9d59f153c0",
+  "seconds": 14.89,
+  "words": "c6f1c3082c10b713b3fb97ce638dfd11"
+ },
+ "buffett_way_01": {
+  "bytes": 68433,
+  "md5": "6873e93d0511ebf9c0ffb25131c7e585",
+  "seconds": 5.43,
+  "words": "965d86c59bb5db250dd9b65ddf58a127"
+ },
+ "buffett_way_02": {
+  "bytes": 137586,
+  "md5": "775fc0bd954dac9a526a199481e39c17",
+  "seconds": 10.9,
+  "words": "20740b6e4e016fd4acb0dbfeedb5b195"
+ },
+ "buffett_way_03": {
+  "bytes": 143808,
+  "md5": "035d7afc8816df4d9bc24a5ca6818c4d",
+  "seconds": 11.62,
+  "words": "af7cbce8635d3de750c66e15dfbfa311"
+ },
+ "buffett_way_04": {
+  "bytes": 132936,
+  "md5": "f1870607a5207826f61b9fe37020ae94",
+  "seconds": 10.52,
+  "words": "5580dee17f20fda2268000158e698438"
+ },
+ "buffett_way_05": {
+  "bytes": 134645,
+  "md5": "58b398f6bbf6beb43669bb906d6f0d92",
+  "seconds": 10.88,
+  "words": "439bfe5d0c2d9fd89c7a4a6f2365e340"
+ },
+ "buffett_way_06": {
+  "bytes": 129759,
+  "md5": "fec8e30e92ffa0abfd57e8d24381eb02",
+  "seconds": 10.52,
+  "words": "3c2c213380ad997bc5d2e82bed06f493"
+ },
+ "buffett_way_07": {
+  "bytes": 123577,
+  "md5": "a91cb4416365e622bd39f91e6eb3ef0e",
+  "seconds": 9.81,
+  "words": "d99ba2608c7d8157f909271df6c90688"
+ },
+ "buffett_way_08": {
+  "bytes": 160580,
+  "md5": "00f95d61cc628edeeacc9a10c463f5e8",
+  "seconds": 12.71,
+  "words": "9a6ca15687a22a5e39ff8bb4f1325e94"
+ },
+ "cash_flow_01": {
+  "bytes": 59048,
+  "md5": "c15de5025120bc775f4cbb5cf5cdda82",
+  "seconds": 4.71,
+  "words": "a5ff1344b07642bd9f0390e41572b0ea"
+ },
+ "cash_flow_02": {
+  "bytes": 144323,
+  "md5": "766b705e7b17409a84f1b37168b51d8c",
+  "seconds": 11.62,
+  "words": "14028a370c7322541fd4cdddc416f089"
+ },
+ "cash_flow_03": {
+  "bytes": 157485,
+  "md5": "58bd66f903cc3ce9b1123575c6450211",
+  "seconds": 12.72,
+  "words": "abbbd079b2a95ce66666143e8d14b324"
+ },
+ "cash_flow_04": {
+  "bytes": 152787,
+  "md5": "9f0022d87f7b754500347fbfa12be7f7",
+  "seconds": 12.36,
+  "words": "b2841e12f3fe479309879e38f585bfe2"
+ },
+ "cash_flow_05": {
+  "bytes": 149190,
+  "md5": "5b8e1880bed3ef4645d69d59b1f76238",
+  "seconds": 11.99,
+  "words": "37fb15874a5d0a517a95bfdb3286970b"
+ },
+ "cash_flow_06": {
+  "bytes": 140487,
+  "md5": "7d0b4d3c67b03ea675c1827425690c1f",
+  "seconds": 11.26,
+  "words": "24b2b7e4f9bdae3b6cb7ff1932db8ee7"
+ },
+ "cash_flow_07": {
+  "bytes": 144741,
+  "md5": "fe3253bab6b93b51beb5c30a6903bc99",
+  "seconds": 11.26,
+  "words": "3533f72b2df44d0154dd7f0ad3f683a1"
+ },
+ "cash_flow_08": {
+  "bytes": 141992,
+  "md5": "9fc74f0b880ddea730b505d68463ddb0",
+  "seconds": 11.25,
+  "words": "0fb5dbf71fe2dc66b7169b7df0d1ccba"
+ },
+ "cathie_wood_way_01": {
+  "bytes": 65218,
+  "md5": "e318708ecda17e67772582c2e9b84e6d",
+  "seconds": 5.07,
+  "words": "777d5e17a9fd698f449e914f0c69830f"
+ },
+ "cathie_wood_way_02": {
+  "bytes": 126073,
+  "md5": "a1c72e353d6ea9c69ba0f911d23dd60d",
+  "seconds": 9.8,
+  "words": "380d1d70abeb26927c58f34c9f5887d7"
+ },
+ "cathie_wood_way_03": {
+  "bytes": 130335,
+  "md5": "506d3cac006660a1bd2c196ba6d22938",
+  "seconds": 10.53,
+  "words": "cbb54e15d6f376a8a7eea2188abd3c20"
+ },
+ "cathie_wood_way_04": {
+  "bytes": 149194,
+  "md5": "683481d896f82d7ce1725503d7c7c795",
+  "seconds": 11.99,
+  "words": "d0fe70d97cc6cfcdc954091419875fe4"
+ },
+ "cathie_wood_way_05": {
+  "bytes": 144683,
+  "md5": "2378a4e5fb3d068ed6006dcd9de67ad8",
+  "seconds": 11.62,
+  "words": "0e72e018eb03039ce006865b5e053ecf"
+ },
+ "cathie_wood_way_06": {
+  "bytes": 158678,
+  "md5": "4d0a8f3296474ce2753180f0f930c8fe",
+  "seconds": 12.34,
+  "words": "2a9a37d5767fa943f13d734f5bf3d5e5"
+ },
+ "cathie_wood_way_07": {
+  "bytes": 175028,
+  "md5": "a2dccf217b7aa682357f789dc1515f6a",
+  "seconds": 14.16,
+  "words": "622d03a04eaff3c7d2619c049d9dbabe"
+ },
+ "cathie_wood_way_08": {
+  "bytes": 148439,
+  "md5": "0ddcaa8ca23f0b4cd3d766e4cd2b6f18",
+  "seconds": 11.98,
+  "words": "efcb163fffb9ceb82c40d37822abb6a2"
+ },
+ "common_mistakes_01": {
+  "bytes": 79742,
+  "md5": "4a80e0c7dc02a1e6fe639d49f625c817",
+  "seconds": 5.81,
+  "words": "cd604e8e6b6d3836d77e59654d8ccc51"
+ },
+ "common_mistakes_02": {
+  "bytes": 130079,
+  "md5": "70fce61567b33bc3feeb2480c3312347",
+  "seconds": 10.52,
+  "words": "ffd08b33385af5d215f87c0bfcd08969"
+ },
+ "common_mistakes_03": {
+  "bytes": 129304,
+  "md5": "bf3bf2af97a1a249f0687880e9dfe8dc",
+  "seconds": 10.18,
+  "words": "d6eb812d573e304ca0509266f8c0a99a"
+ },
+ "common_mistakes_04": {
+  "bytes": 112991,
+  "md5": "b8ffbbbd956067e9fa8aa71e960f52cc",
+  "seconds": 9.08,
+  "words": "f2d3847ff07c74b64b41c1aaff89d2fe"
+ },
+ "common_mistakes_05": {
+  "bytes": 151154,
+  "md5": "947eabb20dd18e03a1a24dc2b2cee81b",
+  "seconds": 11.25,
+  "words": "032cfd0d05d03ece8561208b8be4aed6"
+ },
+ "common_mistakes_06": {
+  "bytes": 122681,
+  "md5": "5712c81867edb5a697a8449516baa9bc",
+  "seconds": 9.82,
+  "words": "9679a92d9f727998b0f1844fcab62caa"
+ },
+ "common_mistakes_07": {
+  "bytes": 151153,
+  "md5": "53c27ab10bcabcdf0fa1228a81db8a29",
+  "seconds": 11.63,
+  "words": "03befd462f536574287b78656b6cc65e"
+ },
+ "common_mistakes_08": {
+  "bytes": 144991,
+  "md5": "057985e70c8c38a6fab1cdee1aede8cd",
+  "seconds": 11.26,
+  "words": "a47a3302b7ceb5b93a72d53559ccdf2d"
+ },
+ "compound_interest_01": {
+  "bytes": 122331,
+  "md5": "3b979679009f65c99985070dbd7b28e9",
+  "seconds": 9.81,
+  "words": "5ade8e01006ba250969a7a57b9dc673a"
+ },
+ "compound_interest_02": {
+  "bytes": 197246,
+  "md5": "9a49cb6c80c7453b5d84c5fbf903b326",
+  "seconds": 15.98,
+  "words": "d42d4b3101ef9232e1dbf1d44e8b2efa"
+ },
+ "compound_interest_03": {
+  "bytes": 208351,
+  "md5": "b841dc5d5622567bf53f1e29f9b4f023",
+  "seconds": 16.71,
+  "words": "f10d4fece58a15e1c9e9570cce38acdb"
+ },
+ "compound_interest_04": {
+  "bytes": 206726,
+  "md5": "cd4192d0735a04b98e12d86f8a8b069a",
+  "seconds": 16.35,
+  "words": "042fbb8a607ae21b570003abace03945"
+ },
+ "compound_interest_05": {
+  "bytes": 238465,
+  "md5": "22c984af5b6a520fa8b3c5eed1d13423",
+  "seconds": 18.89,
+  "words": "3aad82c22160172fc02afc0d9e9c1440"
+ },
+ "compound_interest_06": {
+  "bytes": 194609,
+  "md5": "50f13d91d4e26773536f6fcc72cf882f",
+  "seconds": 14.9,
+  "words": "34940c28a81c487acde817c3ce54b563"
+ },
+ "economic_moats_01": {
+  "bytes": 60046,
+  "md5": "b4a5a5d1ca34980d54ff1d5519bb55ae",
+  "seconds": 4.74,
+  "words": "f5f6175854009bf6bdc8c0026229c0d4"
+ },
+ "economic_moats_02": {
+  "bytes": 134482,
+  "md5": "b5ef78ba7466bf3d4edd19466717e42f",
+  "seconds": 10.9,
+  "words": "498455f88e6c162376b3b38f97244ec2"
+ },
+ "economic_moats_03": {
+  "bytes": 142699,
+  "md5": "41f3969e0a0da69d2f5d7566a8e51bd8",
+  "seconds": 11.63,
+  "words": "2e2986c357a8f94a9024f171d8f98209"
+ },
+ "economic_moats_04": {
+  "bytes": 147704,
+  "md5": "2fabf6ba568d524f2853283b2adfc91d",
+  "seconds": 11.98,
+  "words": "d56963d043bed741be00025ecdcbcccc"
+ },
+ "economic_moats_05": {
+  "bytes": 140270,
+  "md5": "fa0edc870c560cf422c46d946f128269",
+  "seconds": 11.25,
+  "words": "caa0ac69aa3fcfa88a2ce8c1043c5e2c"
+ },
+ "economic_moats_06": {
+  "bytes": 155911,
+  "md5": "f8af850f511509917aaaa67429a4deae",
+  "seconds": 12.71,
+  "words": "1a9e43ee396fe11d24678f5975910f9f"
+ },
+ "economic_moats_07": {
+  "bytes": 157162,
+  "md5": "f3d2f7aafa3d81f16586b092ce672fc8",
+  "seconds": 12.71,
+  "words": "ae421297e30a2fdf1a9563f44f5b0a12"
+ },
+ "economic_moats_08": {
+  "bytes": 152538,
+  "md5": "830cbc8d6758cec2e1cc2c2c3b569890",
+  "seconds": 12.35,
+  "words": "752b9c0a30d429516cdc4004e4fb327d"
+ },
+ "etfs_101_01": {
+  "bytes": 70667,
+  "md5": "0b6beaf00834e4dbe41a64092662c199",
+  "seconds": 5.44,
+  "words": "13b5fb000a64f068a371c21e453b5b40"
+ },
+ "etfs_101_02": {
+  "bytes": 176772,
+  "md5": "49e9b64da9e390e6d0b140f571af9dff",
+  "seconds": 14.16,
+  "words": "dc45179a3639c5eadf268bfc2e75f729"
+ },
+ "etfs_101_03": {
+  "bytes": 170772,
+  "md5": "726f17f0af5a1bde139c828aa0bf4178",
+  "seconds": 13.8,
+  "words": "ec2e77e8eca72d70dabeb005832f5fc5"
+ },
+ "etfs_101_04": {
+  "bytes": 184186,
+  "md5": "c108347c3d027411691a9460db8a3840",
+  "seconds": 14.9,
+  "words": "9a12b7fadb52f6291a84d67a8c4b2748"
+ },
+ "etfs_101_05": {
+  "bytes": 181049,
+  "md5": "fbf6bf8af349f76ab5e5728405955a3f",
+  "seconds": 14.52,
+  "words": "85be756fa9b04235cb2c0ec0691e1b23"
+ },
+ "etfs_101_06": {
+  "bytes": 158034,
+  "md5": "5a724b8a6abe3965c72868167ee9dd10",
+  "seconds": 12.71,
+  "words": "53d80436b303835597ff4585f2d25df7"
+ },
+ "etfs_101_07": {
+  "bytes": 217177,
+  "md5": "12a69f28117a63d7151f2fd7946fbe9a",
+  "seconds": 16.71,
+  "words": "c89f7533e1b290bd1ea5ce52b6068b54"
+ },
+ "fomo_cycle_01": {
+  "bytes": 66346,
+  "md5": "0311db92e9cd68277b280e1df5f30754",
+  "seconds": 5.08,
+  "words": "fa9e70c2db24db8e5205b6b428a1410d"
+ },
+ "fomo_cycle_02": {
+  "bytes": 149977,
+  "md5": "a680cede6e5a707a10dfb1fb6f33277e",
+  "seconds": 11.62,
+  "words": "3d8c95c773638a9cac3a64cd3d0455ca"
+ },
+ "fomo_cycle_03": {
+  "bytes": 150039,
+  "md5": "b067a71e170442b10ae57a049ef85839",
+  "seconds": 11.98,
+  "words": "46e36bb982f17a75920ef04d21208abb"
+ },
+ "fomo_cycle_04": {
+  "bytes": 134600,
+  "md5": "84aa23b87a5e1ef07a871893a8fceedd",
+  "seconds": 10.89,
+  "words": "b5e266e1846014ee5903ba7e4b51645e"
+ },
+ "fomo_cycle_05": {
+  "bytes": 135678,
+  "md5": "ee8d8439e7c0262eea48347b75df8dd6",
+  "seconds": 10.89,
+  "words": "9fb3b106d9d1179ea63f0f14582db79e"
+ },
+ "fomo_cycle_06": {
+  "bytes": 147070,
+  "md5": "d0f4e1fe2900c1f15d34641ad56895b6",
+  "seconds": 11.62,
+  "words": "39c1f93414f7b230b859e0af4dcc5bd9"
+ },
+ "fomo_cycle_07": {
+  "bytes": 130774,
+  "md5": "4392656131e8af428dfc74cfd89bc209",
+  "seconds": 10.54,
+  "words": "e5e482e0f9833e83aacecdcff0a9ead1"
+ },
+ "fomo_cycle_08": {
+  "bytes": 166091,
+  "md5": "b3e311a2698c8f0d3eaab1f7208c1ac7",
+  "seconds": 13.42,
+  "words": "502ce7a3041d87520b5075048f241dc6"
+ },
+ "income_statement_01": {
+  "bytes": 74390,
+  "md5": "28fbaf3c73568c53e73baa4de6894ccb",
+  "seconds": 5.81,
+  "words": "749e91a902717133cf4caac1577b6d23"
+ },
+ "income_statement_02": {
+  "bytes": 159152,
+  "md5": "abae1f17dcf268a1ca187613d4d42bbb",
+  "seconds": 12.71,
+  "words": "4edd18f32e42deb18be3f10659393bd8"
+ },
+ "income_statement_03": {
+  "bytes": 154603,
+  "md5": "e66602560298612bbb786e0aa8f1a90a",
+  "seconds": 12.35,
+  "words": "118d5a377b5c1170094548d5fe7d132b"
+ },
+ "income_statement_04": {
+  "bytes": 144825,
+  "md5": "9d42ed6144006355a703a6a3440bf76b",
+  "seconds": 11.28,
+  "words": "4ae14b8fa18ace9cf9826df8c61f5815"
+ },
+ "income_statement_05": {
+  "bytes": 144857,
+  "md5": "4f505f535800d571db7ab417d6ecb2ef",
+  "seconds": 11.62,
+  "words": "cdd8f8bcfc0237b1435fb3c9450a684e"
+ },
+ "income_statement_06": {
+  "bytes": 154121,
+  "md5": "4ddb8ab2c5b46f3bb936b6e01e19ec40",
+  "seconds": 12.35,
+  "words": "6ff8df82b53b3d4f17a0cbe238b41f8d"
+ },
+ "income_statement_07": {
+  "bytes": 149789,
+  "md5": "960cc7aa501d28337344458005ab5cbe",
+  "seconds": 11.62,
+  "words": "fcf7e5414831ae21dec2ac2805df4700"
+ },
+ "income_statement_08": {
+  "bytes": 175552,
+  "md5": "4e5509cd78cfa118d163f82ee30a4fba",
+  "seconds": 13.43,
+  "words": "c22ee28993db774b58be505f1d91aaaa"
+ },
+ "inflation_thief_01": {
+  "bytes": 72106,
+  "md5": "75188504b1241aaaca123f1694478884",
+  "seconds": 5.8,
+  "words": "9cb2e6c84abeeb3503ae9638b83fbee8"
+ },
+ "inflation_thief_02": {
+  "bytes": 157977,
+  "md5": "1bde84ac3957673ed4507968eafe9f10",
+  "seconds": 12.35,
+  "words": "f692541fe9417b696414f4e04d823a46"
+ },
+ "inflation_thief_03": {
+  "bytes": 178869,
+  "md5": "33fa3c9ee86228651cbccc9d075bd45f",
+  "seconds": 14.52,
+  "words": "6a89de274506106b4dec125ae897c680"
+ },
+ "inflation_thief_04": {
+  "bytes": 182582,
+  "md5": "756c9f106f7c18edeecfba042501dc29",
+  "seconds": 13.8,
+  "words": "4259beb4af8bfd3372ed7b0c20cbad8c"
+ },
+ "inflation_thief_05": {
+  "bytes": 158666,
+  "md5": "fbd18eaaa1cd8ca0b4986841d1374f6d",
+  "seconds": 12.72,
+  "words": "4955e15988cb3a30ab765e8ef2eccf03"
+ },
+ "inflation_thief_06": {
+  "bytes": 145356,
+  "md5": "5e90082f18dfd163145acb214f938e9f",
+  "seconds": 11.62,
+  "words": "b97c8686e2d525dbfbbe53f6fd6cae41"
+ },
+ "inflation_thief_07": {
+  "bytes": 156313,
+  "md5": "f8edfa1e018a05deeec8a9bc66b24925",
+  "seconds": 12.71,
+  "words": "dbb3011743e10c7a3535e2f3485bed3a"
+ },
+ "inflation_thief_08": {
+  "bytes": 157344,
+  "md5": "fa48c854b44c73968f9e437f32e7276f",
+  "seconds": 12.71,
+  "words": "4e07b7cca383c4281a6cc993151cc230"
+ },
+ "inversion_01": {
+  "bytes": 78781,
+  "md5": "7490330ff231ce7c1b553ef6e750cf84",
+  "seconds": 6.17,
+  "words": "3307d68d0a8c725b64eac76189f5f25b"
+ },
+ "inversion_02": {
+  "bytes": 136225,
+  "md5": "e8a9b6d64d7c349852d856ad5deefe11",
+  "seconds": 10.89,
+  "words": "430aa874a55e96b939c4d62f7903ab4d"
+ },
+ "inversion_03": {
+  "bytes": 117614,
+  "md5": "fa986cd85d879132850153d7026216a5",
+  "seconds": 9.45,
+  "words": "08a8d50166e86db42d21217a4c06b5d3"
+ },
+ "inversion_04": {
+  "bytes": 150276,
+  "md5": "e2cb38abf8e467b3c19e22900b8bcdd2",
+  "seconds": 11.98,
+  "words": "3e25fbff34238ec72081fcfa51f9bc0b"
+ },
+ "inversion_05": {
+  "bytes": 124372,
+  "md5": "d4963c8109f9e574bae6548edcc84231",
+  "seconds": 10.17,
+  "words": "f0f9381b3af7ae59d9679233701f35a4"
+ },
+ "inversion_06": {
+  "bytes": 141828,
+  "md5": "3f4eb51a6e8d614d7f0b3fc5e7de648a",
+  "seconds": 10.89,
+  "words": "b3ff1b34e1dfd7f6ce9ea18381e9e50a"
+ },
+ "inversion_07": {
+  "bytes": 131121,
+  "md5": "10ccf3341df79ce6f5c513ab8ad3ded4",
+  "seconds": 10.54,
+  "words": "4c7cad553fd09373c45ecaf06c17fdab"
+ },
+ "inversion_08": {
+  "bytes": 141642,
+  "md5": "7dfa76f900d8a47d64fb7d3a6d2b2a14",
+  "seconds": 11.24,
+  "words": "1c1c70513726d2fd73d7aba52b718f56"
+ },
+ "key_statistics_01": {
+  "bytes": 91976,
+  "md5": "596bd9f2e4dc356eba938f29120dcaa3",
+  "seconds": 6.9,
+  "words": "fec3d357b942dff936bba8c464935e58"
+ },
+ "key_statistics_02": {
+  "bytes": 162272,
+  "md5": "1966d6a1d70873234fc42eb0403f9c71",
+  "seconds": 13.07,
+  "words": "e48ea7a747f9b717be5bd531009583b0"
+ },
+ "key_statistics_03": {
+  "bytes": 157449,
+  "md5": "9bc6e6ce47372ae57e85b9ed0b4a3767",
+  "seconds": 12.71,
+  "words": "256f92301242bacf6723e5a2af8718d4"
+ },
+ "key_statistics_04": {
+  "bytes": 177820,
+  "md5": "0015751944974dda86c72a17442c2535",
+  "seconds": 13.8,
+  "words": "0fe3f6fea16a46b5634b36b902f22a4b"
+ },
+ "key_statistics_05": {
+  "bytes": 150351,
+  "md5": "0b2c09edd02fea61c4f3bdd5d45d7211",
+  "seconds": 11.99,
+  "words": "2eef15beeef44c9cf5013e481333e134"
+ },
+ "key_statistics_06": {
+  "bytes": 150258,
+  "md5": "2ac1fa9ca0e7e3b59fb1f2500ca34ee8",
+  "seconds": 11.99,
+  "words": "25e3297e08e19edbf336016cf4b4a73c"
+ },
+ "key_statistics_07": {
+  "bytes": 180200,
+  "md5": "062d4ebcf95fa9ef0ce1996f83c9f89a",
+  "seconds": 14.53,
+  "words": "55afb7fcb0a37aafc614abd30e4df904"
+ },
+ "key_statistics_08": {
+  "bytes": 143407,
+  "md5": "e89aa3aff6e9de3622db8c5c2fb35f6d",
+  "seconds": 11.26,
+  "words": "0327764f8619f33c13aeeb2de2edef10"
+ },
+ "lynch_way_01": {
+  "bytes": 65470,
+  "md5": "ba117fbde78c7c78e9494cc079ec36f2",
+  "seconds": 5.08,
+  "words": "a77d129fde9cd8f1a30aa7717fb1486b"
+ },
+ "lynch_way_02": {
+  "bytes": 141554,
+  "md5": "26a30ca249c1861e0239f494fbf80d9e",
+  "seconds": 11.63,
+  "words": "01ac821d6085428964a9d6205ee06e72"
+ },
+ "lynch_way_03": {
+  "bytes": 161271,
+  "md5": "a8b2b6ab976a9b04512e394766c30f99",
+  "seconds": 12.71,
+  "words": "fad6a927803f08f256af89ec8f869e8f"
+ },
+ "lynch_way_04": {
+  "bytes": 163090,
+  "md5": "6da933fc23d315f6c9fd0996e5cc7078",
+  "seconds": 12.34,
+  "words": "657aee1f9a7297c078f04dc30e2e2094"
+ },
+ "lynch_way_05": {
+  "bytes": 119038,
+  "md5": "de927412fd6554d0c28bde94e075127e",
+  "seconds": 9.46,
+  "words": "2e8d6e4df15366dffd158628978def6a"
+ },
+ "lynch_way_06": {
+  "bytes": 139658,
+  "md5": "9c910fd58989323e09df50896334920b",
+  "seconds": 10.9,
+  "words": "7e290e3c08e0e9137f0387d9a1853438"
+ },
+ "lynch_way_07": {
+  "bytes": 164778,
+  "md5": "29479972f6979e848a3c94e291cf676b",
+  "seconds": 13.07,
+  "words": "689fb282b55871aad9febc100fe854cb"
+ },
+ "lynch_way_08": {
+  "bytes": 140331,
+  "md5": "ddb8a778a5abc187d17d97bfd9cd6d53",
+  "seconds": 10.89,
+  "words": "1495b687483193230491dde1e4b60b72"
+ },
+ "mr_market_01": {
+  "bytes": 105799,
+  "md5": "210fc6b5934f24ba30f9eff6574bb693",
+  "seconds": 8.36,
+  "words": "8298f375d0664fffb6bf0a86ac9deca7"
+ },
+ "mr_market_02": {
+  "bytes": 188438,
+  "md5": "12d8fa9c774e916e4c9df2df254ccc93",
+  "seconds": 14.9,
+  "words": "c4457b590ebab5369fac3a6489333ccc"
+ },
+ "mr_market_03": {
+  "bytes": 187105,
+  "md5": "6f7eec6d9eff01d3ae38b8cc605ee9dd",
+  "seconds": 14.89,
+  "words": "03f3b750d5ae641ec93e4608aeecf007"
+ },
+ "mr_market_04": {
+  "bytes": 182854,
+  "md5": "bbe04dbfc19e1299621620a8a2b87085",
+  "seconds": 14.54,
+  "words": "3ce7382e0bf543831d98610fd7d67979"
+ },
+ "mr_market_05": {
+  "bytes": 193393,
+  "md5": "decc96962b624c377249331e15286c3e",
+  "seconds": 15.63,
+  "words": "59729203ec077a684b6da38a0620b515"
+ },
+ "mr_market_06": {
+  "bytes": 184033,
+  "md5": "3b430b724e5e1f46de9b75f1d56faf8b",
+  "seconds": 14.89,
+  "words": "9ee12b7e98602691d81d5917b05b61fb"
+ },
+ "portfolio_gardening_01": {
+  "bytes": 63844,
+  "md5": "d9f2bf7236abe8e08a5871f1c319efaf",
+  "seconds": 5.09,
+  "words": "08450b1abdd9c8390d9a90fc5b58759e"
+ },
+ "portfolio_gardening_02": {
+  "bytes": 149456,
+  "md5": "040f5c3933d4c1de62a0b279d474e448",
+  "seconds": 11.98,
+  "words": "05dbc1c6dd45e916672621d92ac0a2c6"
+ },
+ "portfolio_gardening_03": {
+  "bytes": 140228,
+  "md5": "25abe19c325c3e8d729c68fcf5dfd987",
+  "seconds": 11.25,
+  "words": "c2fc26c08bc3aece6acab734f2d7b56c"
+ },
+ "portfolio_gardening_04": {
+  "bytes": 141857,
+  "md5": "6dc7b7237cc0919fb3b932e481085133",
+  "seconds": 10.89,
+  "words": "eedb71749ea25110da1d702528349b00"
+ },
+ "portfolio_gardening_05": {
+  "bytes": 121630,
+  "md5": "1a777a580a62e18722251fcbb031d6d9",
+  "seconds": 9.8,
+  "words": "e0ccc0f47ddba2b65faef2627eb2ac5e"
+ },
+ "portfolio_gardening_06": {
+  "bytes": 127508,
+  "md5": "d134209df84b41fb8d47894dc86bd02b",
+  "seconds": 10.17,
+  "words": "223799b99f8509544c9d15f7913b8555"
+ },
+ "portfolio_gardening_07": {
+  "bytes": 144572,
+  "md5": "5fd29d38fba8ce21e3dc2bc3cbade83a",
+  "seconds": 10.9,
+  "words": "1b8208d20188ed622cf91525a3e3c53c"
+ },
+ "portfolio_gardening_08": {
+  "bytes": 137629,
+  "md5": "9260429ed4ffc5cc94044d3a84c3386b",
+  "seconds": 10.88,
+  "words": "b7cf984d69e62b48909779a37213f623"
+ },
+ "power_of_discipline_01": {
+  "bytes": 70626,
+  "md5": "5b0899268b17ed58bfd3a30fe0b5527b",
+  "seconds": 5.43,
+  "words": "e73af77833eac4f86903b753cb69fab7"
+ },
+ "power_of_discipline_02": {
+  "bytes": 114939,
+  "md5": "febd9c6500b597912451706f02c509f4",
+  "seconds": 9.08,
+  "words": "57298723c947e092f8138e7c6d84bd59"
+ },
+ "power_of_discipline_03": {
+  "bytes": 140179,
+  "md5": "2d624e402f20978074a639b4a4a56e2e",
+  "seconds": 11.29,
+  "words": "6ed93c17a2f1aefadf9597cc86024eec"
+ },
+ "power_of_discipline_04": {
+  "bytes": 127294,
+  "md5": "fa1a8fb184556c2685b4b5586fcdf88d",
+  "seconds": 9.83,
+  "words": "cb6180902faa2a0cc4fd73b3d6218632"
+ },
+ "power_of_discipline_05": {
+  "bytes": 133458,
+  "md5": "44942914058b404066c0fd0871a7c783",
+  "seconds": 10.53,
+  "words": "c4e9240f184982d4e2191b80728b0e2b"
+ },
+ "power_of_discipline_06": {
+  "bytes": 148172,
+  "md5": "9642ab55dfef536fa0c73f8820669015",
+  "seconds": 11.26,
+  "words": "56811a2aa56eb2ba766414b8a0585501"
+ },
+ "power_of_discipline_07": {
+  "bytes": 138893,
+  "md5": "85f962d6cd7106d8ea0009853ab1d3a8",
+  "seconds": 11.26,
+  "words": "4b4a741cff9545ebbec60bdd5d10b067"
+ },
+ "power_of_discipline_08": {
+  "bytes": 130120,
+  "md5": "e29994499baa1ff3af4175f8f3516d2e",
+  "seconds": 10.19,
+  "words": "233a2a9034fd41acdb9f1075aaac528a"
+ },
+ "red_flags_01": {
+  "bytes": 60140,
+  "md5": "3314f3766fe2d72c313d1c3430de2a6b",
+  "seconds": 4.71,
+  "words": "ce6df963498956c18ffb010fe2a4e937"
+ },
+ "red_flags_02": {
+  "bytes": 135478,
+  "md5": "9588622d33b065af7055461d9c55201b",
+  "seconds": 10.89,
+  "words": "a5ce8cebe943a4056ed073096cf4fe97"
+ },
+ "red_flags_03": {
+  "bytes": 130280,
+  "md5": "07a6493792140e0eeb99d3f11e5d1379",
+  "seconds": 10.17,
+  "words": "16eff8147f0a05dd8527c93faad02e5f"
+ },
+ "red_flags_04": {
+  "bytes": 140393,
+  "md5": "a2472b844ce2f98c595122f3283d7323",
+  "seconds": 11.26,
+  "words": "7ecc9e856fe1ee7dcbf55484425a5b39"
+ },
+ "red_flags_05": {
+  "bytes": 135858,
+  "md5": "ade1971ad18d4ba07039514fe8180f8c",
+  "seconds": 10.9,
+  "words": "007838f59d96f0011b6aca7278b1763e"
+ },
+ "red_flags_06": {
+  "bytes": 136916,
+  "md5": "898a863e96d7f475076f4d6a5ac295a4",
+  "seconds": 10.9,
+  "words": "5f06688b87765f9dda929d11a8af6a5f"
+ },
+ "red_flags_07": {
+  "bytes": 142180,
+  "md5": "b8a186be6ac39814acd37fc14a041050",
+  "seconds": 11.25,
+  "words": "c7c4b9fe2c83a684b11188786afafaf5"
+ },
+ "red_flags_08": {
+  "bytes": 156104,
+  "md5": "230d51903ab1144e8c876880cdc894bc",
+  "seconds": 12.34,
+  "words": "8870927ef7e8901572a6f112261bcfc5"
+ },
+ "risk_reward_01": {
+  "bytes": 68963,
+  "md5": "4f3c11f5d7aeae57933e22516e6e0010",
+  "seconds": 5.45,
+  "words": "2680baf2f62c9f1743de222fbdcf9644"
+ },
+ "risk_reward_02": {
+  "bytes": 218885,
+  "md5": "511d5fe423a5b4bebc8d2e4dd3f981e7",
+  "seconds": 17.44,
+  "words": "bd324674abf2dc76f7f196e0215a05e3"
+ },
+ "risk_reward_03": {
+  "bytes": 191194,
+  "md5": "d98f58f40fb350af50581d4a1146104c",
+  "seconds": 14.53,
+  "words": "353871032d185d4e0fc8839809cc5da8"
+ },
+ "risk_reward_04": {
+  "bytes": 197805,
+  "md5": "6719abb78d2600e2a042cdd66787107e",
+  "seconds": 15.99,
+  "words": "102f1a136070a6be7bf07af8c49739f3"
+ },
+ "risk_reward_05": {
+  "bytes": 199095,
+  "md5": "cc0cf099393661b1846745d5c054f4d9",
+  "seconds": 15.63,
+  "words": "1e10acc3b58918eb6b91328b0301fb43"
+ },
+ "risk_reward_06": {
+  "bytes": 171935,
+  "md5": "8a25895c867236f5b972c51e8a043a2f",
+  "seconds": 13.81,
+  "words": "d63b14591aa3e3c6f316a895e922e4ad"
+ },
+ "risk_reward_07": {
+  "bytes": 163884,
+  "md5": "fab87c96ad28b20a5184cc648423325c",
+  "seconds": 13.07,
+  "words": "ea751398ea2257777acb51984b638ef1"
+ },
+ "risk_vs_uncertainty_01": {
+  "bytes": 55394,
+  "md5": "46e0eb625f9a697ad6c7087e6f909bd7",
+  "seconds": 4.01,
+  "words": "2113408f48dab36e4bac147aa2617fb7"
+ },
+ "risk_vs_uncertainty_02": {
+  "bytes": 159334,
+  "md5": "89386be563445a3eba52670dcebaad21",
+  "seconds": 12.71,
+  "words": "8c3e8f8cacfb7856ccfe476bf7aac2ed"
+ },
+ "risk_vs_uncertainty_03": {
+  "bytes": 124623,
+  "md5": "563fe9053f889222a53f2de6e3ae0ac5",
+  "seconds": 9.82,
+  "words": "62a6ed1e2f8bff29b4e754d50bc24ceb"
+ },
+ "risk_vs_uncertainty_04": {
+  "bytes": 126134,
+  "md5": "02525a20123e8fce5a588c9561539510",
+  "seconds": 10.17,
+  "words": "0d4312b4d6c188e7c55ebf6d91473de9"
+ },
+ "risk_vs_uncertainty_05": {
+  "bytes": 139097,
+  "md5": "1979fa0b4168eb74cab41af70ba56007",
+  "seconds": 10.89,
+  "words": "77be6ebfdf3706943b2a8a913ffff841"
+ },
+ "risk_vs_uncertainty_06": {
+  "bytes": 130947,
+  "md5": "9dc532c7d9c782d9512ad619f06b5ec8",
+  "seconds": 10.53,
+  "words": "6fc12c63ab49d81ddffe38855104bbe3"
+ },
+ "risk_vs_uncertainty_07": {
+  "bytes": 135389,
+  "md5": "1f1921f59ad247b0ac4417e52210d623",
+  "seconds": 10.9,
+  "words": "a0ac40adb00c4f54ac3df0ba3b4bcf32"
+ },
+ "risk_vs_uncertainty_08": {
+  "bytes": 125639,
+  "md5": "c43fda18014a57cbc39bca34788136ef",
+  "seconds": 10.18,
+  "words": "d51ed0cf14fd8958c0e5c2f977c0ebd7"
+ },
+ "second_order_thinking_01": {
+  "bytes": 61872,
+  "md5": "0921de5d22ba548e24848dfd4f34e339",
+  "seconds": 4.74,
+  "words": "daa65d67460fc86fbbe8b7dc319022ba"
+ },
+ "second_order_thinking_02": {
+  "bytes": 127920,
+  "md5": "007b1799930a7f47049182377342ddbe",
+  "seconds": 10.16,
+  "words": "71339373f3ffd404a510214040c0e408"
+ },
+ "second_order_thinking_03": {
+  "bytes": 151989,
+  "md5": "498f9d9e24569d26cc3080dce1c018e6",
+  "seconds": 11.26,
+  "words": "db4b05c5b0c5eacfc4dc31bd7e4e8547"
+ },
+ "second_order_thinking_04": {
+  "bytes": 119298,
+  "md5": "e1587dee5a50856a3776e146edbaacef",
+  "seconds": 9.45,
+  "words": "a16c0cc62b74f27813f088bf000b5acb"
+ },
+ "second_order_thinking_05": {
+  "bytes": 136921,
+  "md5": "0790fb89448b6fe500dfa3192f576536",
+  "seconds": 10.89,
+  "words": "998776e4acb70a1399e422ce30013dba"
+ },
+ "second_order_thinking_06": {
+  "bytes": 164434,
+  "md5": "50c8c2844c0296dd64d6878bd02e2062",
+  "seconds": 13.08,
+  "words": "6e0c71c4601013e217c77f0dd854674d"
+ },
+ "second_order_thinking_07": {
+  "bytes": 140105,
+  "md5": "35524dace3670d7250a8e4e4f8fcd597",
+  "seconds": 11.26,
+  "words": "e504f6fa1294fe1722709d8cdf03a3c7"
+ },
+ "second_order_thinking_08": {
+  "bytes": 128234,
+  "md5": "241a0cdbc8f31de6fa2f9a7f58bc6ba1",
+  "seconds": 10.17,
+  "words": "780e5bf1fefaeeccb4516a373c4776b6"
+ },
+ "stock_vs_business_01": {
+  "bytes": 123415,
+  "md5": "6074bf52a08612a74d60111e7525894c",
+  "seconds": 9.8,
+  "words": "9d62c7702f78e51665f9cd41853650c6"
+ },
+ "stock_vs_business_02": {
+  "bytes": 223510,
+  "md5": "d32bc2bbdbdc6e6308bf751e5d14b48e",
+  "seconds": 17.81,
+  "words": "7c13f62f76689aca47eb89d4b462e276"
+ },
+ "stock_vs_business_03": {
+  "bytes": 196754,
+  "md5": "69be3c0655437c445ce5bf0fbb70bfc5",
+  "seconds": 15.61,
+  "words": "fe25b678ca6b55f17c55e643baec988c"
+ },
+ "stock_vs_business_04": {
+  "bytes": 208041,
+  "md5": "528edb7d8214e30a7f615fdd38d31079",
+  "seconds": 16.72,
+  "words": "ea037360694d753939bdf22c84ded2d6"
+ },
+ "stock_vs_business_05": {
+  "bytes": 199897,
+  "md5": "9ad390b6f50b97f60d3aa8ae22ef5d72",
+  "seconds": 15.98,
+  "words": "77971a55a3a551442ed5b02756163938"
+ },
+ "stock_vs_business_06": {
+  "bytes": 185476,
+  "md5": "800288f5586fdf9f771d1bcacdea2227",
+  "seconds": 14.53,
+  "words": "8f7a294c0a4b2c31b7542523ad3d92f4"
+ },
+ "tokenomics_01": {
+  "bytes": 73407,
+  "md5": "3b0eeef85645dff9f15939d7b65c4eb4",
+  "seconds": 5.79,
+  "words": "f3b8fbabb1f34a8074e2645e635ddc2b"
+ },
+ "tokenomics_02": {
+  "bytes": 166797,
+  "md5": "7af88eb54a9dfb49de0dcff113424aad",
+  "seconds": 13.44,
+  "words": "b508f1e257d54aff0a9d28ee063964d1"
+ },
+ "tokenomics_03": {
+  "bytes": 145029,
+  "md5": "333301ec2515b5895ae1115ae0d1251c",
+  "seconds": 11.61,
+  "words": "dbea0467e18fd75ecb064bcdad29a4fa"
+ },
+ "tokenomics_04": {
+  "bytes": 165784,
+  "md5": "c8a18467e8c52bc1629b69af687a69d5",
+  "seconds": 12.72,
+  "words": "d172bebe0ee04e095133f359afbe4474"
+ },
+ "tokenomics_05": {
+  "bytes": 162239,
+  "md5": "5c6e080c2581a45d10849a5af2d8dd2f",
+  "seconds": 13.08,
+  "words": "cb554c60da5016e51f971d37fcb34968"
+ },
+ "tokenomics_06": {
+  "bytes": 136968,
+  "md5": "efad7ab3aaa0fd408078f3f47f27787c",
+  "seconds": 10.92,
+  "words": "140ae88cae919eab9679e229dce866c0"
+ },
+ "tokenomics_07": {
+  "bytes": 207438,
+  "md5": "4efe0eab3a776376abecdbd276883dfc",
+  "seconds": 16.72,
+  "words": "2b1d0e7c43df858c26f62f001ba84a9d"
+ },
+ "tokenomics_08": {
+  "bytes": 112609,
+  "md5": "ffda3e75480c892996a071a77925f8d3",
+  "seconds": 9.08,
+  "words": "cfc53b239f7da558533b22af16856664"
+ },
+ "whale_watching_01": {
+  "bytes": 68978,
+  "md5": "74506cf3ba17c7d0af66fc0cf17330d5",
+  "seconds": 5.07,
+  "words": "7d798dcb1be8e1124effb120f478b162"
+ },
+ "whale_watching_02": {
+  "bytes": 145646,
+  "md5": "d805ae0d6763023bfc58b06551f6a828",
+  "seconds": 11.62,
+  "words": "89906d3ab48e4faabdf84483aff1f58e"
+ },
+ "whale_watching_03": {
+  "bytes": 123350,
+  "md5": "7d6b7a4e7366797c02ba7af98ba3c4ca",
+  "seconds": 9.81,
+  "words": "f659002514f42fb0e1823b549a39f88f"
+ },
+ "whale_watching_04": {
+  "bytes": 134060,
+  "md5": "33b587ee1ab18e5dd8d12f96208fd832",
+  "seconds": 10.52,
+  "words": "37b2efe90916d591718870da7b4d5be6"
+ },
+ "whale_watching_05": {
+  "bytes": 126170,
+  "md5": "a34fd68919aab80ad3416c19b3787dce",
+  "seconds": 10.17,
+  "words": "e7a7c4b9fa74120d80906821acd97f9b"
+ },
+ "whale_watching_06": {
+  "bytes": 135124,
+  "md5": "7901927f3292c2e8d4621a8de4f0fe81",
+  "seconds": 10.9,
+  "words": "6baccbfbeea1e5d4e85459b24ccc5f2b"
+ },
+ "whale_watching_07": {
+  "bytes": 143316,
+  "md5": "b313c7909b6104293b15f711728f3477",
+  "seconds": 11.25,
+  "words": "7ef8b9f0647309a409cc5ad45ce7e83f"
+ },
+ "whale_watching_08": {
+  "bytes": 123110,
+  "md5": "e36bd57fad55a7e3e45a6f248aaf4d10",
+  "seconds": 9.81,
+  "words": "3e6e1816f7c9f4ae33fafe5759c814b2"
+ }
+}

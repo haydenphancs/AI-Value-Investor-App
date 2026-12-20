@@ -217,7 +217,7 @@ extension InvestorJourneyData {
             ),
             Lesson(
                 title: "Mr. Market",
-                description: "How the market works. Meet the bipolar partner who offers to buy or sell every day.",
+                description: "How the market works. Meet the moody partner who offers to buy or sell every day.",
                 durationMinutes: 5,
                 status: .notStarted
             ),
@@ -236,7 +236,7 @@ extension InvestorJourneyData {
             ),
             Lesson(
                 title: "ETFs 101",
-                description: "What is an ETF? How to invest in ETFs.",
+                description: "What an ETF is, why people use them, and what they can't do.",
                 durationMinutes: 3,
                 status: .notStarted
             ),
@@ -321,13 +321,13 @@ extension InvestorJourneyData {
             ),
             Lesson(
                 title: "Portfolio Gardening",
-                description: "Cultivating your investments: when to water, prune, or uproot. The myth of diversification.",
+                description: "Cultivating your investments: when to water, prune, or uproot, and when more holdings stop helping.",
                 durationMinutes: 5,
                 status: .notStarted
             ),
             Lesson(
                 title: "The Power of Discipline",
-                description: "Keeps your strategy on track and turns plans into profits.",
+                description: "Keeps your plan on track when emotions push you off it.",
                 durationMinutes: 5,
                 status: .notStarted
             ),
@@ -504,6 +504,8 @@ enum LessonCTADestination {
 struct LessonStoryContent: Identifiable {
     let id = UUID()
     let lessonLabel: String      // e.g., "LESSON 1: THE BUFFETT WAY"
+    /// The lesson's title as written, the key `JourneyContentStore` files its narration under.
+    let lessonTitle: String?
     let lessonNumber: Int
     let totalLessonsInLevel: Int
     let estimatedMinutes: Int
@@ -527,12 +529,14 @@ struct LessonStoryContent: Identifiable {
     /// previews compile unchanged.
     init(
         lessonLabel: String,
+        lessonTitle: String? = nil,
         lessonNumber: Int,
         totalLessonsInLevel: Int,
         estimatedMinutes: Int,
         cards: [LessonTopicCard]
     ) {
         self.lessonLabel = lessonLabel
+        self.lessonTitle = lessonTitle
         self.lessonNumber = lessonNumber
         self.totalLessonsInLevel = totalLessonsInLevel
         self.estimatedMinutes = estimatedMinutes

@@ -53,6 +53,7 @@ struct AIChatScreen: View {
             let forBook = SuggestionChip.forBook(curriculumOrder: order)
             if !forBook.isEmpty { return forBook }
         }
+        if viewModel.currentContextType == .journeyLesson { return SuggestionChip.forLesson }
         // Read INSIDE the view body — that is what registers the dependency on the
         // `@Observable` store, so the row redraws when the day's fetch lands instead of
         // showing the bundled set for the whole visit.
@@ -160,8 +161,10 @@ struct AIChatScreen: View {
         .onAppear {
             // Clear any stale transient error from a prior failed send so a freshly reopened chat
             // doesn't show a leftover banner. Conversation/session/messages are intentionally
-            // preserved (resume) — only the transient error resets.
-            viewModel.errorMessage = nil
+            // preserved (resume) — only the transient error resets. Not while the last question is
+            // still unanswered: a question asked from a lesson offline failed BEFORE this ran, and
+            // clearing it left that question alone on screen with no word that it had failed.
+            if !viewModel.hasUnansweredQuestion { viewModel.errorMessage = nil }
             // Hand the ViewModel the global state. This is the ONE render site for all 15
             // hosts that present the chat, so injecting here covers every entry point without
             // touching a single `.aiChatCover` call site. Chat is the only metered surface
@@ -435,6 +438,8 @@ struct AIChatScreen: View {
             // "Grounded on 2" is noise, not a reference.
             return LibraryBook.sampleData
                 .first(where: { String($0.curriculumOrder) == ref })?.title
+        case .journeyLesson:
+            return ref   // the lesson's title
         case .portfolio:
             // The reference is the portfolio's uuid: never shown, and the portfolio's NAME is
             // never shown either (it is not sent to the AI, so the chip must not imply it was).

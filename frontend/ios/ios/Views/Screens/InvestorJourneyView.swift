@@ -20,6 +20,9 @@ struct InvestorJourneyView: View {
     /// The open lesson reached its last card. Only then does closing it count as a good moment.
     @State private var lessonFinished = false
     @State private var reviewTrigger = 0
+    /// Chosen on a lesson's last card, opened once that lesson's cover is gone. Never swapped under
+    /// the open cover: both lessons share one narrator, and the old one stops it as it leaves.
+    @State private var nextLessonTitle: String?
 
     var body: some View {
         ZStack {
@@ -161,11 +164,17 @@ struct InvestorJourneyView: View {
         // two covers: without its own, the tap would land underneath the lesson or the chat.
         .onPresentationReset {
             showChat = false
+            nextLessonTitle = nil   // the tap asked for another screen, not for a lesson
             viewModel.showLessonStory = false
         }
         .fullScreenCover(isPresented: $viewModel.showLessonStory, onDismiss: {
             viewModel.lessonStoryDidClose()
             lessonFinished = false
+            if let title = nextLessonTitle {
+                nextLessonTitle = nil
+                viewModel.selectLesson(titled: title)
+                return   // the moment to ask for a rating is when the learner stops
+            }
             if ReviewPromptStore.shared.takeFreshMoment() { reviewTrigger += 1 }
         }) {
             if let lesson = viewModel.selectedLesson {
@@ -185,6 +194,12 @@ struct InvestorJourneyView: View {
                     },
                     onAskAI: {
                         handleAskAboutLesson(lesson)
+                    },
+                    nextLessonTitle: viewModel.nextLessonTitle(after: lesson),
+                    onNextLesson: {
+                        nextLessonTitle = viewModel.nextLessonTitle(after: lesson)
+                        if lessonFinished { ReviewPromptStore.shared.noteMoment() }
+                        viewModel.dismissLessonStory()
                     }
                 )
             }
@@ -199,15 +214,13 @@ struct InvestorJourneyView: View {
 
     /// Seeds the shared chat from an open lesson, then swaps the lesson for the chat.
     ///
-    /// An earlier Journey chat that is still answering makes `startNewConversation` refuse, which
-    /// used to close the lesson and open nothing. Its turn is abandoned first, as
-    /// `handleChatWithBook` does: the answer is kept server-side and reachable from history.
-    /// The lesson closes only once the seed took, in the same update that raises the chat.
+    /// An earlier Journey chat may still be answering, and then the seed is refused. The chat opens
+    /// anyway, on that answer, with the new question waiting in its input (`refusedQuestion`).
+    /// Resetting the chat first threw the running answer away: the server saves a question and its
+    /// answer together at the end, so an abandoned one is in no history.
     private func openChatFromLesson(seed: () -> Bool) {
-        if chatViewModel.isAITyping { chatViewModel.resetConversation() }
-        guard seed() else {
-            print("⚠️ [InvestorJourneyView] the chat refused a lesson's question; the lesson stays open")
-            return
+        if !seed() {
+            print("ℹ️ [InvestorJourneyView] an earlier answer is still running; the question waits in the input")
         }
         viewModel.dismissLessonStory()
         showChat = true
@@ -222,8 +235,8 @@ struct InvestorJourneyView: View {
         // OPENS the chat, empty and grounded — no auto-sent question. Unlike the seeding
         // path there is no in-flight guard to lose to: preparing always takes, and it
         // deliberately replaces whatever the shared view model was holding, because that is
-        // what tapping this card asks for. Any abandoned turn is already persisted
-        // server-side and reachable from history.
+        // what tapping this card asks for. An answer still being written is dropped (and its
+        // credit returned); a finished one is in history.
         guard let library = LibraryBook.sampleData.first(
             where: { $0.curriculumOrder == book.curriculumOrder }
         ) else {
@@ -255,7 +268,11 @@ struct InvestorJourneyView: View {
         // `client_context`. Without this the model would receive nothing while the UI still
         // showed a "Grounded on Lesson" chip — an answer that overclaims what it read.
         openChatFromLesson {
-            chatViewModel.startNewConversation(
+            // Already asked: show that answer. The same question again is another credit for nothing.
+            if chatViewModel.isAnswering(contextType: .journeyLesson, referenceId: lesson.title) {
+                return true
+            }
+            return chatViewModel.startNewConversation(
                 firstMessage: "Explain \"\(lesson.title)\" in simple terms.",
                 context: "The user just finished the lesson \"\(lesson.title)\". \(lesson.description)",
                 contextType: .journeyLesson,

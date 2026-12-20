@@ -23,11 +23,18 @@ struct LessonTopicCardView: View {
     /// it would compete with the read-along, and at the end the learner has the whole
     /// concept in mind, which is when a follow-up question is actually worth asking.
     var onAskAI: (() -> Void)?
+    /// The lesson after this one, offered on the completion card. Nil when there is none.
+    var nextLessonTitle: String?
+    var onNextLesson: (() -> Void)?
 
     @StateObject private var voiceManager = AIVoiceManager.shared
     @State private var currentIndex: Int = 0
     @State private var cardProgress: CGFloat = 0
-    @State private var dragOffset: CGFloat = 0
+    /// Where the current drag began and on which card. Keyed by the start point, so a drag the
+    /// system cancelled (which never ends) cannot be mistaken for the next one.
+    @State private var dragStart: (location: CGPoint, index: Int)?
+    /// When the lesson last moved on by itself (see `LessonNarrationPolicy.acceptsForwardTap`).
+    @State private var lastAutoAdvance: Date?
     @State private var didMarkCompleted = false
 
     /// Sticky pause. Set by the learner's Pause (or a headphone unplug), cleared by their Play.
@@ -53,13 +60,17 @@ struct LessonTopicCardView: View {
         onDismiss: (() -> Void)? = nil,
         onCTATapped: ((LessonCTADestination) -> Void)? = nil,
         onLessonCompleted: (() -> Void)? = nil,
-        onAskAI: (() -> Void)? = nil
+        onAskAI: (() -> Void)? = nil,
+        nextLessonTitle: String? = nil,
+        onNextLesson: (() -> Void)? = nil
     ) {
         _storyContent = State(initialValue: storyContent)
         self.onDismiss = onDismiss
         self.onCTATapped = onCTATapped
         self.onLessonCompleted = onLessonCompleted
         self.onAskAI = onAskAI
+        self.nextLessonTitle = nextLessonTitle
+        self.onNextLesson = onNextLesson
     }
 
     var body: some View {
@@ -125,7 +136,9 @@ struct LessonTopicCardView: View {
             .gesture(
                 DragGesture()
                     .onChanged { value in
-                        dragOffset = value.translation.width
+                        if dragStart?.location != value.startLocation {
+                            dragStart = (value.startLocation, currentIndex)
+                        }
                     }
                     .onEnded { value in
                         handleDragEnd(value: value)
@@ -134,6 +147,9 @@ struct LessonTopicCardView: View {
         }
         .onAppear {
             reportToSystemControls()
+            // VoiceOver reads the card itself. Two voices at once help nobody, so the lesson opens
+            // silent and Play starts the narration.
+            if UIAccessibility.isVoiceOverRunning { narrationMuted = true }
             startReadingCurrentCard()
         }
         .onDisappear {
@@ -148,8 +164,13 @@ struct LessonTopicCardView: View {
         .onReceive(AudioManager.shared.lessonTransport) { command in
             handleRemoteTransport(command)
         }
-        .onChange(of: currentIndex) { _, _ in
+        .onChange(of: currentIndex) { _, index in
             startReadingCurrentCard()
+            // Silent lessons only: an announcement would talk over the narration.
+            if narrationMuted, UIAccessibility.isVoiceOverRunning {
+                UIAccessibility.post(notification: .announcement,
+                                     argument: "Card \(index + 1) of \(storyContent.totalCards)")
+            }
         }
         .onChange(of: voiceManager.progress) { _, newProgress in
             // Sync card progress with voice progress. Not while muted: a silent card owns its
@@ -264,6 +285,12 @@ struct LessonTopicCardView: View {
                     stopAutoAdvanceTimer()
                     onAskAI?()
                 },
+                nextLessonTitle: nextLessonTitle,
+                onNextLessonTapped: {
+                    voiceManager.stop()
+                    stopAutoAdvanceTimer()
+                    onNextLesson?()
+                },
                 onCloseTapped: {
                     onDismiss?()
                 }
@@ -287,8 +314,16 @@ struct LessonTopicCardView: View {
             // AI Voice Orb - animated when speaking
             // The orb's glow is 1.6x its size and took 160pt of layout: 60pt the card above needs
             // on a small phone. Pinned to the orb itself; the glow still draws outside this frame.
-            AIVoiceOrb(isAnimating: voiceManager.isPlaying, size: Self.orbSize)
+            // At rest with a spinner while the clip loads: an orb that "speaks" over silence looks broken.
+            AIVoiceOrb(isAnimating: voiceManager.isPlaying && !voiceManager.isBuffering, size: Self.orbSize)
                 .frame(width: Self.orbSize, height: Self.orbSize)
+                .overlay {
+                    if voiceManager.isBuffering {
+                        ProgressView()
+                            .tint(AppColors.textOnAccent)
+                            .accessibilityLabel("Loading narration")
+                    }
+                }
 
             // Play/Pause button
             Button(action: {
@@ -326,7 +361,10 @@ struct LessonTopicCardView: View {
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    goToNext()
+                    let sinceAdvance = lastAutoAdvance.map { Date().timeIntervalSince($0) }
+                    if LessonNarrationPolicy.acceptsForwardTap(sinceAutoAdvance: sinceAdvance) {
+                        goToNext()
+                    }
                 }
                 .frame(width: width * 0.3)
         }
@@ -399,8 +437,12 @@ struct LessonTopicCardView: View {
 
         // Prefer pre-recorded AI narration (Achird) when this card has a bundled clip;
         // otherwise fall back to on-device speech synthesis.
-        if let clip = currentCard.audioClip, !clip.isEmpty {
-            voiceManager.playClip(named: clip, text: textToRead, readAlong: currentCard.readAlongWords,
+        // The recording is looked up NOW: this lesson may have opened before the server's content
+        // landed, or on URLs that have expired since. The words stay the ones on screen.
+        let narration = JourneyContentStore.shared.narration(
+            forLessonTitled: storyContent.lessonTitle, card: currentCard)
+        if let clip = narration.clip, !clip.isEmpty {
+            voiceManager.playClip(named: clip, text: textToRead, readAlong: narration.readAlong,
                                   onComplete: onFinished)
         } else {
             voiceManager.speak(textToRead, onComplete: onFinished)
@@ -418,8 +460,10 @@ struct LessonTopicCardView: View {
     /// lesson already open. A key nobody set means on.
     private func armAutoAdvanceIfWanted(delay: TimeInterval) {
         let autoplayNext = UserDefaults.standard.object(forKey: "autoplay_next") as? Bool ?? true
-        guard LessonNarrationPolicy.shouldArmAutoAdvance(autoplayNext: autoplayNext,
-                                                         muted: narrationMuted) else { return }
+        guard LessonNarrationPolicy.shouldArmAutoAdvance(
+            autoplayNext: autoplayNext, muted: narrationMuted,
+            voiceOver: UIAccessibility.isVoiceOverRunning
+        ) else { return }
         scheduleAutoAdvance(delay: delay)
     }
 
@@ -443,6 +487,7 @@ struct LessonTopicCardView: View {
                     muted: narrationMuted, currentIndex: currentIndex, sourceIndex: sourceIndex
                 ) else { return }
                 if currentIndex < storyContent.totalCards - 1 {
+                    lastAutoAdvance = Date()
                     goToNext()
                 }
             }
@@ -490,15 +535,14 @@ struct LessonTopicCardView: View {
     }
 
     private func handleDragEnd(value: DragGesture.Value) {
-        let threshold: CGFloat = 50
-
-        if value.translation.width < -threshold {
-            goToNext()
-        } else if value.translation.width > threshold {
-            goToPrevious()
+        let startIndex = dragStart?.location == value.startLocation ? dragStart?.index : nil
+        dragStart = nil
+        switch LessonNarrationPolicy.swipe(dx: value.translation.width, dy: value.translation.height,
+                                           startIndex: startIndex, currentIndex: currentIndex) {
+        case .next: goToNext()
+        case .previous: goToPrevious()
+        case .none: break
         }
-
-        dragOffset = 0
     }
 
     // MARK: - System controls

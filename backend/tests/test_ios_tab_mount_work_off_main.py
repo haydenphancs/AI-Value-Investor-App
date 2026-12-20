@@ -213,7 +213,7 @@ def _check_prefetch_waits(s):
     for key, cls in _STORES:
         body = _block(_block(s[key], cls), _PREFETCH)
         wait = body.find("await bundledContentLoaded()")
-        latch = body.find("guard !didPrefetch")
+        latch = body.find("didPrefetch")
         assert wait != -1 and latch != -1 and wait < latch, (
             f"{key}: prefetch() no longer waits for the bundled fallback before anything else — "
             "an offline caller that awaits it would read no content"

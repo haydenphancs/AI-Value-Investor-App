@@ -12,6 +12,7 @@ has been written back to the JSON, and before a bad render can be moved into the
 
     ./venv/bin/python scripts/verify_learn_voice.py data/money_moves_audio_clone/*.m4a
     ./venv/bin/python scripts/verify_learn_voice.py --baseline      # re-measure the reference band
+    ./venv/bin/python scripts/verify_learn_voice.py --journey [prefix]  # Investor Journey, per LESSON
 
 Exit 0 = every clip is in-band. Exit 1 = at least one is not; the reason is named per clip.
 Needs ffmpeg/ffprobe and numpy (a script, not a test — the suite stays hermetic).
@@ -53,6 +54,11 @@ BYTES_PER_SEC = (11_500, 14_000)  # -b:a 96k; ffmpeg's default (Gemini path) lan
                                   # Kokoro's 14,000: the floor separates the voices, the ceiling only
                                   # catches a stereo / 128k+ encode (16k+).
 LUFS = (-17.5, -14.5)
+# Journey cards are 5-20 s, too short to judge one by one (a single card's pitch runs 116-190 Hz), so
+# they are judged per LESSON. Measured 2026-12-20 over the 207 live recordings, 27 lessons: median
+# pitch 130.1-144.2 Hz, pace 165.1-169.6 spoken WPM (no block pauses, so above the article band).
+JOURNEY_F0_HZ = (128.5, 147.0)
+JOURNEY_WPM = (161.0, 173.0)
 
 
 def _run(cmd: list[str]) -> subprocess.CompletedProcess:
@@ -122,7 +128,44 @@ def spoken_words(article: dict) -> int:
     return sum(tm.spoken_word_count(re.sub(r"\*\*", "", x)) for x in b if x)
 
 
+def journey_problems(f0: float, wpm: float, bps: float) -> list[str]:
+    """Why a lesson does not sound like the others. A NaN fails: unmeasured is not in-band."""
+    bands = (("pitch", f0, JOURNEY_F0_HZ, "Hz"), ("pace", wpm, JOURNEY_WPM, "spoken WPM"),
+             ("encode", bps, BYTES_PER_SEC, "B/s"))
+    return [f"{name} {value:.1f} {unit} outside {band}"
+            for name, value, band, unit in bands if not band[0] <= value <= band[1]]
+
+
+def journey(prefix: str) -> int:
+    lessons = json.loads((BACKEND / "data/journey_lessons.json").read_text(encoding="utf-8"))["lessons"]
+    checked = bad = 0
+    for lesson in lessons:
+        cards = [c for c in lesson["cards"] if c.get("audioClip")]
+        if not cards or not cards[0]["audioClip"].startswith(prefix):
+            continue
+        checked += 1
+        paths = [BACKEND / "data/journey_audio" / f"{c['audioClip']}.m4a" for c in cards]
+        missing = [p.name for p in paths if not p.exists() or duration(p) <= 0]
+        if missing:
+            why = [f"missing or unreadable: {', '.join(missing)}"]
+        else:
+            seconds = sum(duration(p) for p in paths)
+            words = sum(tm.spoken_word_count(c["text"].replace("**", "")) for c in cards)
+            why = journey_problems(float(np.median([median_f0(p) for p in paths])), words / seconds * 60,
+                                   sum(p.stat().st_size for p in paths) / seconds)
+        bad += bool(why)
+        print(f"{lesson['title']:<32}{'FAIL  ' + '; '.join(why) if why else 'OK'}")
+    if not checked:
+        print(f"no lesson's clips start with {prefix!r}")
+        return 2
+    print(f"\n{checked - bad}/{checked} lessons in-band")
+    return 1 if bad else 0
+
+
 def main() -> int:
+    if "--journey" in sys.argv:
+        rest = [a for a in sys.argv[1:] if a != "--journey"]
+        return journey(rest[0] if rest else "")
     args = [a for a in sys.argv[1:] if a != "--baseline"]
     if "--baseline" in sys.argv:
         args = [str(p) for p in sorted((BACKEND / "data/money_moves_audio").glob("*.m4a"))]
@@ -171,5 +214,5 @@ def main() -> int:
 if __name__ == "__main__":
     from _cli_flags import check_flags
 
-    check_flags(sys.argv, known={"--baseline"}, doc=__doc__)
+    check_flags(sys.argv, known={"--baseline", "--journey"}, doc=__doc__)
     raise SystemExit(main())

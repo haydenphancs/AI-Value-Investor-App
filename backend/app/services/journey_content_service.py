@@ -125,18 +125,19 @@ class JourneyContentService:
             # and on a cold cache empty ALL 27 lessons. Skip+log the bad row instead. Mirrors the
             # hardening already in money_moves_content_service._load.
             try:
-                # NOTE (identity): unlike money_moves — where the article's `slug` lives INSIDE the
-                # content blob and has to be overlaid from the row column — a Journey lesson's
-                # identity is the `title` COLUMN, which is already what we serve below. So there is
-                # nothing to overlay. The equivalent silent-drop hazard is a BLANK title: iOS keys
-                # its remote lessons by title, so "" matches no lesson and the row just never
-                # appears, with no client-side clue. Say so here.
-                if not str(row.get("title") or "").strip():
+                # A lesson's identity is its TITLE, on both sides of the wire: iOS keys cards and
+                # completions by it, and `POST /learn/progress` stores the key STRIPPED. Serve it
+                # stripped too, or a stray space in a row edit makes a finished lesson un-finishable
+                # on a second device. A blank title has no identity at all: skip the row, because
+                # iOS would otherwise draw a nameless lesson that can never be completed.
+                raw_title = row.get("title")
+                title = raw_title.strip() if isinstance(raw_title, str) else ""
+                if not title:
                     logger.error(
-                        "journey: lesson row has a blank title — iOS keys lessons by title, so this "
-                        "row will silently never appear (id=%s level=%s)",
+                        "journey: skipping a lesson row with no usable title (id=%s level=%s)",
                         row.get("id"), row.get("level"),
                     )
+                    continue
 
                 # Guard the SHAPE of story_content, not just presence: iOS treats a lesson with no
                 # cards as "fall back to bundled content", so degrading a malformed blob to None
@@ -151,7 +152,7 @@ class JourneyContentService:
                 lessons.append(
                     JourneyLessonResponse(
                         id=str(row["id"]),
-                        title=row["title"],
+                        title=title,
                         description=row.get("description"),
                         level=row["level"],
                         duration_minutes=row.get("duration_minutes"),

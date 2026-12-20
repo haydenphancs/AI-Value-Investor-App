@@ -117,6 +117,11 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 
 ### 2.1 Do now / verify once
 
+- [ ] **Investor Journey deep check (2026-12-20; PUSHED to `main`, your "commit the journey changes and push").** No migration, no switch. In this order:
+  1. DONE 2026-12-20: corrected word timings and the 8 text fixes are in the live database (your "yes, publish").
+  2. Ship the next iOS build (next-lesson row, full card texts, "Next" button, narration recovery, offline progress kept).
+  3. Your call: re-record two wrong sentences (The Income Statement card 3 calls revenue "cash flowing in"; The Inflation Thief cards 4 and 6 make investing sound certain).
+
 - [ ] **Whales deep check: fixes across the whole feature (2026-12-19; PUSHED and deployed as 8bc60826).** No migration, no switch.
   1. ✅ Deployed 2026-12-19. Commit and deploy ALL whale files together, with `smart_money_sender.py`: it imports the new `_whale_row_rules.py` and `_whale_congress.py`, so a partial commit breaks the web server.
   2. The first politician sweep and the first nightly sweep after the deploy rebuild every whale once (about 45 Gemini calls and up to 3,000 extra FMP calls, because every possible stock split is now checked; later nights add none, and each new quarter costs about the same once). Corrected older trades send no pushes.

@@ -108,6 +108,11 @@ _SIGN_TIMEOUT_SECONDS = 4.0
 _SIGNED_TTL_SECONDS = 24 * 60 * 60      # 24h signature lifetime
 _CACHE_TTL_SECONDS = 6 * 60 * 60        # 6h reuse
 
+# When a re-mint FAILS, a signature older than the reuse window is still good until the 24h run
+# out, and it beats the stored `/object/public/` URL, which is dead since migration 128. Never
+# past this age: two hours are kept back, more than twice the longest single asset.
+_FALLBACK_AGE_SECONDS = _SIGNED_TTL_SECONDS - 2 * 60 * 60
+
 # Supabase rejects an over-long batch; Journey alone asks for ~207 paths in one go.
 _MAX_BATCH = 100
 
@@ -204,9 +209,17 @@ def _cached(bucket: str, object_path: str, now: float) -> Optional[str]:
 
 
 def _signed_now(bucket: str, paths: Set[str]) -> Dict[str, str]:
-    """The subset of ``paths`` that already has a reusable signature."""
+    """The subset of ``paths`` that has a working signature, for a caller that is done minting.
+
+    Looser than `_cached` on purpose. Past the reuse window an entry must be re-minted, but if that
+    just failed the old URL still plays; handing back nothing put every learner on the system voice
+    for a Storage hiccup while 18 hours of valid signatures sat in memory.
+    """
     now = time.time()
-    return {p: url for p in paths if (url := _cached(bucket, p, now)) is not None}
+    return {
+        p: hit[1] for p in paths
+        if (hit := _cache.get((bucket, p))) and now - hit[0] < _FALLBACK_AGE_SECONDS
+    }
 
 
 def _sign_batch_sync(bucket: str, paths: List[str]) -> Dict[str, str]:

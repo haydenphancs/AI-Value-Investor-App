@@ -184,6 +184,13 @@ final class BookProgressStore: ObservableObject {
         persistLocal()
     }
 
+    /// Union back cores this same account finished before its session ended (`EndedLearnProgress`).
+    func restoreCompleted(_ keys: Set<String>) {
+        guard !keys.isSubset(of: completed) else { return }
+        completed.formUnion(keys)
+        persistLocal()
+    }
+
     // MARK: - Backend sync (best-effort; the local cache is the source of truth)
 
     /// Pull the server's completed set, union it in, and push back anything the server is missing.

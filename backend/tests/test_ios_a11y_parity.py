@@ -169,12 +169,14 @@ def test_market_pulse_tile_can_grow():
 # The width pin reads as `minWidth == maxWidth` rather than `width:` because `width:`
 # belongs to the OTHER `frame` overload and cannot be combined with `minHeight:` —
 # mixing them is `error: extra argument 'width' in call`, which is how this was found.
+# LessonCard pins it in a frame of its OWN, before the height one: with min/max a horizontal
+# ScrollView measured its texts unwrapped, so the card stayed one line tall and cut them.
 #
 # (file, the width pin that must survive, the fixed height that must not come back).
 _SCROLLER_CARDS = [
     ("Views/Molecules/RelatedTickerCard.swift", "minWidth: 100, maxWidth: 100", "height: 120)"),
     ("Views/Molecules/PersonaCard.swift", "minHeight: cardHeight", "height: cardHeight)"),
-    ("Views/Molecules/LessonCard.swift", "minWidth: 160, maxWidth: 160", "height: 150)"),
+    ("Views/Molecules/LessonCard.swift", ".frame(width: 160)", "height: 150)"),
     ("Views/Molecules/RelatedMoneyMoveCard.swift",
      "minWidth: Self.coverWidth, maxWidth: Self.coverWidth", "height: 220)"),
 ]

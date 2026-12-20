@@ -81,7 +81,10 @@ class InvestorJourneyViewModel: ObservableObject {
     /// Pull to refresh. `forceRefresh`, not `prefetch`, which does nothing once a load succeeded.
     /// No `isLoading`: it draws a full-screen overlay on top of the system's refresh spinner.
     func refresh() async {
-        await JourneyContentStore.shared.forceRefresh()
+        // The progress too: lessons finished on another phone, and a completion whose upload failed.
+        async let content: Void = JourneyContentStore.shared.forceRefresh()
+        async let completed: Void = JourneyProgressStore.shared.hydrate()
+        _ = await (content, completed)
         rebuildJourney()
     }
 
@@ -89,6 +92,20 @@ class InvestorJourneyViewModel: ObservableObject {
     func selectLesson(_ lesson: Lesson) {
         selectedLesson = lesson
         showLessonStory = true
+    }
+
+    /// The lesson to offer when `lesson` is finished: the first one, in the journey's order, that is
+    /// neither done nor the one just read. Nil when there is none.
+    func nextLessonTitle(after lesson: Lesson) -> String? {
+        levels.flatMap(\.lessons).first {
+            $0.title != lesson.title && !progress.isCompleted($0.title)
+        }?.title
+    }
+
+    /// Opens a lesson by title, from the CURRENT levels: `Lesson` values are rebuilt after every lesson.
+    func selectLesson(titled title: String) {
+        guard let lesson = levels.flatMap(\.lessons).first(where: { $0.title == title }) else { return }
+        selectLesson(lesson)
     }
 
     func dismissLessonStory() {
@@ -117,6 +134,7 @@ class InvestorJourneyViewModel: ObservableObject {
 
         return LessonStoryContent(
             lessonLabel: "LESSON \(levelInfo.lessonIndex + 1): \(lesson.title.uppercased())",
+            lessonTitle: lesson.title,
             lessonNumber: levelInfo.lessonIndex + 1,
             totalLessonsInLevel: levelInfo.totalInLevel,
             estimatedMinutes: lesson.durationMinutes,

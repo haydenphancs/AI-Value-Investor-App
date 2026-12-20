@@ -181,3 +181,22 @@ async def test_a_real_journey_still_gets_the_full_ttl():
     svc = _service_with_rows([_row("Compounding Basics", story={"cards": [{"type": "title"}]})])
     resp = await svc._load()
     assert JourneyContentService._ttl_for(resp) == JourneyContentService._TTL_SECONDS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", ["", "   ", "\n\t", None, 7, ["Mr. Market"]])
+async def test_a_row_without_a_usable_title_is_skipped_not_drawn_nameless(bad):
+    """A blank title used to be logged as 'will never appear' and then served anyway: iOS drew a
+    nameless lesson whose completion key strips to '' and can never be stored."""
+    rows = [_row("Good A", sort_order=0), {**_row("x", sort_order=1), "title": bad},
+            _row("Good B", sort_order=2)]
+    resp = await _service_with_rows(rows)._load()
+    assert [l.title for l in resp.lessons] == ["Good A", "Good B"]
+
+
+@pytest.mark.asyncio
+async def test_a_title_is_served_exactly_as_the_progress_route_stores_it():
+    """`POST /learn/progress` strips the key, and iOS compares exact strings. Served with its stray
+    space, a finished lesson came back unfinished on every other device."""
+    resp = await _service_with_rows([_row("  Mr. Market ")])._load()
+    assert [l.title for l in resp.lessons] == ["Mr. Market"]

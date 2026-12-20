@@ -14,17 +14,16 @@ struct JourneyStepIndicator: View {
 
     private var backgroundColor: Color {
         if isCompleted {
-            return AppColors.bullish
+            return AppColors.gainFill
         } else if isActive {
-            return AppColors.primaryBlue
+            return AppColors.primaryFill
         }
         return AppColors.cardBackgroundLight
     }
 
     private var foregroundColor: Color {
-        if isCompleted || isActive {
-            return .white
-        }
+        if isCompleted { return AppColors.textOnFill }
+        if isActive { return AppColors.textOnAccent }
         return AppColors.textMuted
     }
 

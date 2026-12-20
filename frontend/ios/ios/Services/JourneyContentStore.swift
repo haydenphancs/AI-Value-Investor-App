@@ -15,6 +15,7 @@
 
 import Foundation
 import Combine
+import UIKit
 
 // MARK: - Backend DTOs (GET /api/v1/learn/journey)
 //
@@ -230,6 +231,10 @@ final class JourneyContentStore: ObservableObject {
     private var remoteByTitle: [String: [LessonTopicCard]] = [:]
     /// Latched only after remote content has actually LANDED (see `prefetch()`).
     private var didPrefetch = false
+    /// When remote content last landed. The clip URLs in it are signed for a day at most, so an app
+    /// left in memory overnight fetches again on the next visit instead of opening on dead URLs.
+    private var loadedAt: Date?
+    private static let maxContentAge: TimeInterval = 12 * 3600
     /// The single in-flight fetch, so concurrent callers join it instead of racing past it.
     private var prefetchTask: Task<Void, Never>?
     /// The bundled offline fallback being read and decoded off the main thread (see `init`).
@@ -308,7 +313,9 @@ final class JourneyContentStore: ObservableObject {
     /// rest of the session. Deterministic, not a rare race: both callers hop the same actor.
     func prefetch() async {
         await bundledContentLoaded()
-        guard !didPrefetch else { return }
+        if didPrefetch {
+            guard let loadedAt, Date().timeIntervalSince(loadedAt) > Self.maxContentAge else { return }
+        }
         if let inFlight = prefetchTask {
             await inFlight.value
             return
@@ -341,22 +348,33 @@ final class JourneyContentStore: ObservableObject {
 
     /// Find the current URL for the same Storage object as `stale`, ignoring the query string.
     ///
-    /// A re-signed URL differs from its predecessor ONLY in `?token=…`; the path is stable. So
-    /// after `forceRefresh()` this is how a caller holding a dead URL finds its replacement
+    /// A re-signed URL has a new `?token=…`, and one the server could not sign has another form of
+    /// the path (`LessonClipURL`); the object is the same. So this is how a caller holding a dead URL finds its replacement
     /// without knowing which lesson or card it came from. Returns nil when nothing matches
     /// (the clip was removed, the caller is locked and URLs were stripped, or `stale` isn't a
     /// remote URL at all) and — deliberately — when the path resolves to the SAME string, so a
     /// caller can't burn a retry replaying a URL that just failed.
     func refreshedClipURL(matching stale: String) -> String? {
-        guard let stalePath = URL(string: stale)?.path, !stalePath.isEmpty else { return nil }
-        for cards in remoteByTitle.values {
-            for card in cards {
-                guard let clip = card.audioClip, clip != stale,
-                      let path = URL(string: clip)?.path, path == stalePath else { continue }
-                return clip
-            }
-        }
-        return nil
+        LessonClipURL.replacement(for: stale, in: remoteByTitle.values.flatMap { $0.compactMap(\.audioClip) })
+    }
+
+    /// The narration to play for a card of an OPEN lesson: the clip and the timings measured on it,
+    /// always as a pair.
+    ///
+    /// An open lesson keeps the cards it opened with. That is right for the words, and wrong for the
+    /// sound: one opened a moment before the first fetch landed had no recordings at all, and one
+    /// opened after a night in memory held expired URLs on every card. So the sound is looked up when
+    /// the card starts, and only from a card of the same lesson that says exactly the same words.
+    func narration(forLessonTitled title: String?, card: LessonTopicCard)
+        -> (clip: String?, readAlong: [ReadAlongWord]?) {
+        let own = (clip: card.audioClip, readAlong: card.readAlongWords)
+        guard let title, let text = card.audioText,
+              let stored = remoteByTitle[title]?.first(where: {
+                  $0.cardType == card.cardType && $0.audioText == text
+              }),
+              let clip = LessonClipURL.current(stored: stored.audioClip, card: card.audioClip),
+              clip == stored.audioClip else { return own }
+        return (clip, stored.readAlongWords)
     }
 
     /// Server-authored lesson catalog, ordered. Empty until a successful fetch, which is the
@@ -401,6 +419,11 @@ final class JourneyContentStore: ObservableObject {
         )
     }
 
+    /// Level, then `sort_order`, then title. A row with no usable level is listed nowhere: it goes last.
+    private static func readingOrder(_ lesson: JourneyAPILesson) -> (Int, Int, String) {
+        (journeyLevel(from: lesson.level)?.rawValue ?? Int.max, lesson.sortOrder ?? 0, lesson.title)
+    }
+
     private static func journeyLevel(from raw: String?) -> JourneyLevel? {
         switch (raw ?? "").lowercased() {
         case "foundation": return .foundation
@@ -421,7 +444,12 @@ final class JourneyContentStore: ObservableObject {
             // inherit stale lessons from it.
             var loaded: [String: [LessonTopicCard]] = [:]
             var catalog: [JourneyCatalogEntry] = []
-            for lesson in response.lessons {
+            // Read in the order the journey lists them, so a repeated title opens the row it shows.
+            let rows = response.lessons.enumerated().sorted { a, b in
+                let left = Self.readingOrder(a.element), right = Self.readingOrder(b.element)
+                return left == right ? a.offset < b.offset : left < right
+            }.map(\.element)
+            for lesson in rows {
                 // Capture the catalog entry even when the lesson has no usable cards: a row can
                 // legitimately be published metadata-first, and the journey should still show it
                 // (it falls back to generated cards) rather than silently omitting the lesson.
@@ -429,16 +457,22 @@ final class JourneyContentStore: ObservableObject {
                 // Skip nil OR empty card lists — an empty remote array must not shadow the
                 // bundled/generated fallback (would crash on cards[0] when the lesson opens).
                 guard let story = lesson.storyContent, !story.cards.isEmpty else { continue }
-                loaded[lesson.title] = story.cards.map {
-                    makeCard(
+                guard loaded[lesson.title] == nil else {
+                    print("[JourneyContentStore] two lessons are titled \"\(lesson.title)\"; showing the first")
+                    continue
+                }
+                let held = remoteByTitle[lesson.title]?.compactMap(\.audioClip) ?? []
+                loaded[lesson.title] = story.cards.map { card in
+                    let same = held.first { LessonClipURL.recording($0) == LessonClipURL.recording(card.audioUrl) }
+                    return makeCard(
                         title: lesson.title,
-                        type: $0.type,
-                        headline: $0.headline,
-                        text: $0.text ?? "",
-                        audio: $0.audioUrl,
-                        image: $0.imageUrl,
-                        cta: $0.cta,
-                        readAlong: $0.readAlongWords
+                        type: card.type,
+                        headline: card.headline,
+                        text: card.text ?? "",
+                        audio: LessonClipURL.merged(incoming: card.audioUrl, held: same),
+                        image: card.imageUrl,
+                        cta: card.cta,
+                        readAlong: card.readAlongWords
                     )
                 }
             }
@@ -461,6 +495,7 @@ final class JourneyContentStore: ObservableObject {
             // the flag anyway and freeze the whole session on text-only bundled lessons with no
             // retry — a durable outage from one unlucky request.
             didPrefetch = !loaded.isEmpty
+            if !loaded.isEmpty { loadedAt = Date() }
             if loaded.isEmpty {
                 print("[JourneyContentStore] remote returned 0 usable lessons — keeping the content already loaded, will retry on the next prefetch.")
             }
@@ -501,12 +536,13 @@ final class JourneyContentStore: ObservableObject {
             let slug = Self.slug(lesson.title)
             bundledByTitle[lesson.title] = lesson.cards.map { card in
                 // Offline fallback only, and only for the TITLE card — the completion
-                // card no longer carries artwork. `hasImage` stays load-bearing here, so
-                // shipping 27 imagesets later lights offline up with no further change.
-                // Note these names use the TITLE-derived slug; the remote path uses the
-                // authored one, and they disagree for 14 lessons.
-                let image = (card.type == "title" && card.hasImage == true)
-                    ? "journey_\(slug)_title" : nil
+                // card no longer carries artwork. No `journey_*` imageset ships today, so the name
+                // is used only when it really resolves: without the check every lesson opened
+                // offline showed an "Image unavailable" box. Shipping imagesets later lights
+                // offline up with no further change. The names use the TITLE-derived slug.
+                let name = "journey_\(slug)_title"
+                let image = (card.type == "title" && card.hasImage == true
+                             && UIImage(named: name) != nil) ? name : nil
                 return makeCard(
                     title: lesson.title,
                     type: card.type,

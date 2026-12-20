@@ -10,6 +10,10 @@ import SwiftUI
 struct InvestorJourneySection: View {
     let currentLevel: InvestorLevel
     let journeyTrack: JourneyTrack?
+    /// Levels with every lesson done. Lessons are not locked, so one can be finished out of order.
+    var completedLevels: Set<InvestorLevel> = []
+    /// The number of lessons in the whole journey, once every one of them is done. Nil before that.
+    var finishedLessons: Int?
     var onSeeAll: (() -> Void)?
     var onContinue: (() -> Void)?
     var onItemTap: ((JourneyItem) -> Void)?
@@ -81,11 +85,17 @@ struct InvestorJourneySection: View {
                             }
                         }
 
+                        if let finishedLessons {
+                            Text("Journey complete, \(finishedLessons) of \(finishedLessons) lessons")
+                                .font(AppTypography.bodySmallEmphasis)
+                                .foregroundColor(AppColors.textPrimary)
+                        }
+
                         // Continue Learning button
                         Button(action: {
                             onContinue?()
                         }) {
-                            Text("Resume Lessons")
+                            Text(finishedLessons == nil ? "Resume Lessons" : "Review Lessons")
                                 .font(AppTypography.bodyEmphasis)
                                 .foregroundColor(track.level.fillInk)
                                 .frame(maxWidth: .infinity)
@@ -114,7 +124,8 @@ struct InvestorJourneySection: View {
     @ViewBuilder
     private func levelBadgeWithConnector(level: InvestorLevel) -> some View {
         let isActive = level == currentLevel
-        let isCompleted = level.index < currentLevel.index
+        let isBehind = level.index < currentLevel.index
+        let isCompleted = isBehind || completedLevels.contains(level)
 
         HStack(spacing: 0) {
             // Badge container
@@ -136,7 +147,7 @@ struct InvestorJourneySection: View {
                         HStack(spacing: 0) {
                             Spacer()
                             Rectangle()
-                                .fill(isCompleted ? level.color.opacity(0.5) : AppColors.cardBackgroundLight)
+                                .fill(isBehind ? level.color.opacity(0.5) : AppColors.cardBackgroundLight)
                                 .frame(width: 24, height: 2)
                         }
                     }

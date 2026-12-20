@@ -40,6 +40,9 @@ struct JourneyItemRow: View {
 
                 Spacer()
             }
+            // The whole row, not only its words: a Spacer takes no taps.
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .buttonStyle(PlainButtonStyle())
     }

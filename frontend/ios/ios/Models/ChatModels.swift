@@ -215,6 +215,13 @@ extension SuggestionChip {
         SuggestionChip(text: "Why #TSLA moved?", type: .ticker)
     ]
 
+    /// For an empty chat about a Journey lesson, which the day's market questions have nothing to do with.
+    static let forLesson: [SuggestionChip] = [
+        SuggestionChip(text: "Explain this lesson in simple terms", type: .question),
+        SuggestionChip(text: "Give me a real example", type: .question),
+        SuggestionChip(text: "Quiz me on this lesson", type: .question),
+    ]
+
     /// Starter chips for a book chat, derived from that book's own cores.
     ///
     /// `sampleData` above is stock-flavoured ("What's the outlook for #AAPL?"), which is the wrong

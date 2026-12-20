@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import uuid
 from collections import Counter
 from pathlib import Path
@@ -239,9 +240,21 @@ def test_the_two_content_copies_agree():
 def test_seeder_prefers_the_slug_and_guards_duplicates():
     src = (_REPO / "backend" / "scripts" / "seed_journey.py").read_text(encoding="utf-8")
     assert 'lesson.get("slug")' in src, "the seeder still derives identity from the audio clip"
-    assert "len(set(ids)) != len(ids)" in src, (
-        "no duplicate-id guard: a slug collision aborts the upsert with an opaque SQLSTATE 21000"
+    main = src[src.index("def main():"):]
+    assert 0 < main.index("refuse_shared_ids(lessons)") < main.index("build_story_content("), (
+        "no duplicate-id guard before the first upload: a slug collision aborts the upsert with an "
+        "opaque SQLSTATE 21000, after the recordings were already replaced"
     )
+
+
+def test_lessons_sharing_an_id_are_named_and_refused():
+    sys.path.insert(0, str(_REPO / "backend" / "scripts"))
+    import seed_journey
+    a = {"title": "One", "slug": "same", "cards": []}
+    b = {"title": "Two", "slug": " same ", "cards": []}
+    seed_journey.refuse_shared_ids([a, {"title": "Three", "slug": "other", "cards": []}])
+    with pytest.raises(SystemExit, match="One.*Two"):
+        seed_journey.refuse_shared_ids([a, b])
 
 
 def test_ids_are_stable_for_a_known_lesson():

@@ -27,8 +27,8 @@ struct ChatWithBookPromptCard: View {
                         .fill(
                             LinearGradient(
                                 colors: [
-                                    AppColors.primaryBlue,
-                                    AppColors.alertPurple
+                                    AppColors.primaryFill,
+                                    AppColors.alertPurpleFill
                                 ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing

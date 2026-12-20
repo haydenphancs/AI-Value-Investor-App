@@ -67,6 +67,14 @@ final class JourneyProgressStore: ObservableObject {
         persistLocal()
     }
 
+    /// Union back lessons this same account finished before its session ended (`EndedLearnProgress`).
+    /// The hydrate that follows uploads whatever the server is missing.
+    func restoreCompleted(_ titles: Set<String>) {
+        guard !titles.isSubset(of: completedTitles) else { return }
+        completedTitles.formUnion(titles)
+        persistLocal()
+    }
+
     // MARK: - Backend sync (best-effort; the local cache is the source of truth)
 
     /// Pull the server's completed set and union it in. Call when the Learn surface opens.

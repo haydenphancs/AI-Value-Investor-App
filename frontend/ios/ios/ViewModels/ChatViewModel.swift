@@ -358,6 +358,14 @@ class ChatViewModel: ObservableObject {
         return true
     }
 
+    /// The chat is being prepared for something else, so a question still waiting on the permission
+    /// screen goes. It used to stay: a widget tap closed the chat with the screen up, and Allow in
+    /// the NEXT chat sent that old question, replaced the new subject with its own, and charged for it.
+    private func dropHeldSend() {
+        pendingConsentSend = nil
+        needsAIConsent = false
+    }
+
     // MARK: - A question refused while an earlier answer is running
 
     /// The question `startNewConversation` last refused because a turn was in flight, with its
@@ -386,6 +394,18 @@ class ChatViewModel: ObservableObject {
     /// erased, or replaced by a newer question or another conversation, so closing the chat before
     /// its turn came does not lose it.
     var refusedQuestion: String? { refusedSeed?.message }
+
+    /// The last thing in the thread is a question nobody answered, so the error about it still
+    /// matters. A seeded question can fail before this screen is even up (offline, at once).
+    var hasUnansweredQuestion: Bool {
+        !isAITyping && messages.last?.role == .user
+    }
+
+    /// This thread already answered, or is answering, a question about that subject.
+    func isAnswering(contextType: ChatContextType, referenceId: String) -> Bool {
+        currentContextType == contextType && currentReferenceId == referenceId
+            && (isAITyping || messages.contains { $0.role == .assistant })
+    }
 
     // MARK: - Line-by-line reveal buffer
     //
@@ -454,6 +474,7 @@ class ChatViewModel: ObservableObject {
         starterChips: [SuggestionChip] = []
     ) {
         dropRefusedSeed()
+        dropHeldSend()
         // Re-tapping the SAME subject resumes the conversation rather than destroying it —
         // the host owns this view model as a @StateObject precisely so a chat survives
         // dismissal. Only the grounding text is refreshed (the digest can change as the
@@ -643,11 +664,6 @@ class ChatViewModel: ObservableObject {
     /// - Parameter fromRefusedQuestion: the text was written from `refusedQuestion`, even if it was
     ///   edited since, so it goes out on that question's subject.
     func sendMessage(_ text: String, fromRefusedQuestion: Bool = false) {
-        // Count only — the message body is user-typed text and must NEVER become
-        // an analytics prop. `contextType` is a fixed enum, so it is safe.
-        Analytics.shared.track(.chatSent, [
-            "context": .string(currentContextType?.rawValue ?? "none"),
-        ])
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
 
         // Third-party AI consent gate (App Review 5.1.2(i)). Note startNewConversation
@@ -998,6 +1014,7 @@ class ChatViewModel: ObservableObject {
         // seed can already be past its await when this runs.
         seedGeneration &+= 1
         dropRefusedSeed()
+        dropHeldSend()
         currentSessionId = nil
         currentStockId = nil
         currentSessionType = "NORMAL"
@@ -1179,6 +1196,13 @@ class ChatViewModel: ObservableObject {
     /// rewrite that bubble by identity rather than "the last user row" — which, after a
     /// history load or a reconcile replaced `messages`, was a different question.
     private func respond(sessionId: String, message: String, userMessageId: UUID? = nil) async {
+        // HERE, the one place every real send passes exactly once. In `sendMessage` it missed every
+        // question seeded by another screen and counted a send that the permission screen held twice.
+        // Count only — the message body is user-typed text and must NEVER become
+        // an analytics prop. `contextType` is a fixed enum, so it is safe.
+        Analytics.shared.track(.chatSent, [
+            "context": .string(currentContextType?.rawValue ?? "none"),
+        ])
         if Self.streamingEnabled {
             await streamMessageToSession(sessionId: sessionId, message: message,
                                          userMessageId: userMessageId)

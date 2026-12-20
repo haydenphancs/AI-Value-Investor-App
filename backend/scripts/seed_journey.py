@@ -27,6 +27,9 @@ from pathlib import Path
 # Make `app` importable when run from backend/
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import _journey_audio_manifest as jm  # noqa: E402
 from app.database import get_supabase  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
@@ -52,6 +55,7 @@ FORCE = "--force" in sys.argv   # overwrite existing bucket audio (needed to rep
 
 _LEVEL_TOTALS: dict[str, int] = {}
 _EXISTING_AUDIO: set[str] = set()   # objects already in journey-media/audio/ — skip re-upload
+_IDENTICAL_AUDIO: set[str] = set()  # clips whose local file is the live one, byte for byte
 _EXISTING_IMAGES: set[str] = set()  # objects already in journey-images/lessons/
 
 
@@ -69,7 +73,7 @@ def upload_audio(sb, clip: str) -> str | None:
     path = f"audio/{clip}.m4a"
     local = AUDIO_DIR / f"{clip}.m4a"
     in_bucket = f"{clip}.m4a" in _EXISTING_AUDIO
-    if in_bucket and not FORCE:
+    if in_bucket and (not FORCE or clip in _IDENTICAL_AUDIO):
         # Already in the bucket from a prior run — reuse its URL even if the local clip is absent,
         # so a re-seed from an env without backend/data/journey_audio/ never wipes a good audioUrl.
         return sb.storage.from_(BUCKET).get_public_url(path)
@@ -79,11 +83,17 @@ def upload_audio(sb, clip: str) -> str | None:
         print(f"    ! missing audio {local.name} — skipping (audioUrl will be null)")
         return None
     if not DRY:
-        sb.storage.from_(BUCKET).upload(
-            path,
-            local.read_bytes(),
-            {"content-type": "audio/mp4", "upsert": "true"},
-        )
+        try:
+            sb.storage.from_(BUCKET).upload(
+                path,
+                local.read_bytes(),
+                {"content-type": "audio/mp4", "upsert": "true"},
+            )
+        except Exception as exc:
+            # The rows are written last, so whatever was uploaded before this is live against the OLD
+            # text until a re-run finishes. Say so instead of leaving a bare traceback.
+            raise SystemExit(f"seed_journey: uploading {clip}.m4a failed ({type(exc).__name__}: {exc}). "
+                             "New recordings uploaded above are live with the old text. Run it again.") from exc
         _EXISTING_AUDIO.add(f"{clip}.m4a")
         print(f"    + uploaded {clip}.m4a")
     return sb.storage.from_(BUCKET).get_public_url(path)
@@ -186,6 +196,42 @@ def build_story_content(sb, lesson: dict, key: str) -> dict:
     }
 
 
+def refuse_shared_ids(lessons: list[dict]) -> None:
+    """Two lessons sharing a key (a blank slug AND a blank audioClip, or a copy-pasted slug) collapse
+    to one id; Postgres then aborts the whole upsert with SQLSTATE 21000, which says nothing about
+    WHICH lessons collided. Name them, and do it before the first upload."""
+    seen: dict[str, str] = {}
+    collisions = []
+    for lesson in lessons:
+        key = authored_key(lesson)
+        if key in seen:
+            collisions.append(f"{seen[key]!r} + {lesson['title']!r}")
+        seen[key] = lesson["title"]
+    if collisions:
+        raise SystemExit(
+            "seed_journey: lessons share a derived id — give each a distinct `slug` in "
+            f"journey_lessons.json. Collisions: {'; '.join(collisions)}")
+
+
+def refuse_renamed(lessons: list[dict], live_rows: list[dict]) -> None:
+    """A learner's progress is stored under the lesson's TITLE (`user_learn_progress.item_key`), so a
+    new title on an old id un-completes that lesson for everyone who finished it, in silence."""
+    live = {r["id"]: r.get("title") for r in live_rows}
+    renamed = [(live[i], l["title"]) for l in lessons
+               if (i := str(uuid.uuid5(NS, authored_key(l)))) in live and live[i] != l["title"]]
+    if renamed:
+        raise SystemExit(
+            "seed_journey: renamed lessons would lose everyone's progress. Nothing was written.\n  "
+            + "\n  ".join(f"{old!r} -> {new!r}" for old, new in renamed)
+            + "\nFirst copy their user_learn_progress rows (content_type of the journey) to the new "
+              "item_key, then run again with --renamed. Installed apps that still bundle the old title "
+              "keep saving under it.")
+
+
+def authored_key(lesson: dict) -> str:
+    return (lesson.get("slug") or "").strip() or lesson_key(lesson["cards"])
+
+
 def main():
     data = json.loads(JSON_PATH.read_text())
     lessons = data["lessons"]
@@ -194,24 +240,41 @@ def main():
 
     sb = get_supabase()
 
-    # Learn which audio objects already exist so we only upload new ones.
-    try:
-        listed = sb.storage.from_(BUCKET).list("audio", {"limit": 2000})
-        _EXISTING_AUDIO.update(item["name"] for item in listed)
-        print(f"{len(_EXISTING_AUDIO)} audio file(s) already in Storage — will skip those.\n")
-    except Exception as exc:  # noqa: BLE001
-        print(f"(could not list existing audio: {exc})\n")
+    # Learn which audio objects already exist so we only upload new ones. A failed or empty listing
+    # stops the run: with no listing, every clip that is live but not on this machine would be
+    # published with audioUrl null, and every other one overwritten by whatever is on disk.
+    listed = sb.storage.from_(BUCKET).list("audio", {"limit": 2000})
+    _EXISTING_AUDIO.update(item["name"] for item in listed)
+    if not _EXISTING_AUDIO:
+        raise SystemExit(f"seed_journey: {BUCKET}/audio listed no clips. Nothing was written.")
+    print(f"{len(_EXISTING_AUDIO)} audio file(s) already in Storage — will skip those.\n")
 
-    # Same for artwork. Its own try/except: a missing journey-images bucket (migration
-    # 136 not applied yet) must print a note and let the audio-only seed proceed, not
-    # abort the whole run.
-    try:
-        listed = sb.storage.from_(IMAGE_BUCKET).list(IMAGE_PREFIX, {"limit": 200})
-        _EXISTING_IMAGES.update(item["name"] for item in listed)
-        print(f"{len(_EXISTING_IMAGES)} lesson image(s) already in Storage — "
-              f"will skip byte-identical ones.\n")
-    except Exception as exc:  # noqa: BLE001
-        print(f"(could not list {IMAGE_BUCKET} — has migration 136 been applied? {exc})\n")
+    # The word timings must belong to the recording people will hear (see _journey_audio_manifest).
+    # Checked before the first upload, so a refusal leaves production exactly as it was.
+    live = {item["name"][:-4]: fp for item in listed
+            if item["name"].endswith(".m4a") and (fp := jm.object_fingerprint(item))}
+    local = {p.stem: jm.fingerprint(p.read_bytes()) for p in AUDIO_DIR.glob("*.m4a")}
+    problems = jm.timing_problems(lessons, jm.load(), live, local, force=FORCE)
+    if problems:
+        raise SystemExit(
+            "seed_journey: the read-along timings do not match the audio. Nothing was written.\n  "
+            + "\n  ".join(problems[:10])
+            + (f"\n  … and {len(problems) - 10} more" if len(problems) > 10 else "")
+            + "\nRun ./venv_clone/bin/python scripts/align_journey_audio.py and try again.")
+
+    # Same for artwork, and for the same reason: with no listing, a lesson whose art is not on this
+    # machine (or whose re-upload then fails) would be published with imageUrl null.
+    listed_images = sb.storage.from_(IMAGE_BUCKET).list(IMAGE_PREFIX, {"limit": 200})
+    _EXISTING_IMAGES.update(item["name"] for item in listed_images)
+    if not _EXISTING_IMAGES:
+        raise SystemExit(f"seed_journey: {IMAGE_BUCKET}/{IMAGE_PREFIX} listed no images. Nothing was written.")
+    print(f"{len(_EXISTING_IMAGES)} lesson image(s) already in Storage — will skip byte-identical ones.\n")
+
+    # `--force` replaces only what really differs, and says so. It used to re-upload all 207.
+    _IDENTICAL_AUDIO.update(c for c, fp in local.items() if jm.same_recording(fp, live.get(c)))
+    refuse_shared_ids(lessons)
+    if "--renamed" not in sys.argv:
+        refuse_renamed(lessons, sb.table("lessons").select("id,title").execute().data or [])
 
     rows = []
     for lesson in lessons:
@@ -225,7 +288,7 @@ def main():
         #
         # Every authored slug is set to today's derived key, so existing ids are preserved
         # exactly and this migrates with zero orphans.
-        key = (lesson.get("slug") or "").strip() or lesson_key(lesson["cards"])
+        key = authored_key(lesson)
         print(f"[{lesson['level']}/{lesson['sortOrder']}] {lesson['title']} ({key})")
         # `key` is the authored slug — the same value the row id is derived from, and the
         # same one the artwork is filed under, so the Storage path and the database
@@ -247,23 +310,6 @@ def main():
         print(json.dumps(rows[0]["story_content"], indent=2)[:800])
         return
 
-    # Refuse to half-publish. Two lessons sharing a key (a blank slug AND a blank audioClip,
-    # or a copy-pasted slug) collapse to one id; Postgres then aborts the whole upsert with
-    # SQLSTATE 21000 ("ON CONFLICT DO UPDATE command cannot affect row a second time"), which
-    # says nothing about WHICH lessons collided. Name them instead.
-    ids = [r["id"] for r in rows]
-    if len(set(ids)) != len(ids):
-        seen: dict[str, str] = {}
-        collisions = []
-        for row in rows:
-            if row["id"] in seen:
-                collisions.append(f"{seen[row['id']]!r} + {row['title']!r}")
-            seen[row["id"]] = row["title"]
-        raise SystemExit(
-            "seed_journey: lessons share a derived id — give each a distinct `slug` in "
-            f"journey_lessons.json. Collisions: {'; '.join(collisions)}"
-        )
-
     sb.table("lessons").upsert(rows, on_conflict="id").execute()
     print(f"\nUpserted {len(rows)} lessons into public.lessons.")
 
@@ -271,5 +317,5 @@ def main():
 if __name__ == "__main__":
     from _cli_flags import check_flags
 
-    check_flags(sys.argv, known={"--dry-run", "--force"}, doc=__doc__)
+    check_flags(sys.argv, known={"--dry-run", "--force", "--renamed"}, doc=__doc__)
     main()

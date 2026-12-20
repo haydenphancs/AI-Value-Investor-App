@@ -115,6 +115,9 @@ struct LearnContentView: View {
             // init, which runs at cold launch for this hidden tab and sent the rows' cover images
             // to the network in the launch window (Sentry CAYDEX-APPLE-IOS-T).
             viewModel.loadContentIfNeeded()
+            // Alongside the rest, not after it: a lesson opened before this lands is read by the
+            // phone's own voice, and waiting behind five other requests made that window long.
+            async let journeyContent: Void = viewModel.prefetchJourney()
             // Upgrade the Wiser-screen Money Moves row to fresh backend content so it matches
             // the See-All screen. Bundled content already painted synchronously from the store.
             await viewModel.prefetchMoneyMoves()
@@ -122,8 +125,7 @@ struct LearnContentView: View {
             await JourneyProgressStore.shared.hydrate()
             await MoneyMovesProgressStore.shared.hydrate()
             await bookmarks.hydrate()
-            // Last: it only corrects the journey card's lesson list, and it is the largest fetch.
-            await viewModel.prefetchJourney()
+            await journeyContent
         }
         // Wiser was the ONLY one of the five tab roots without this. `.task(id: isActiveTab)`
         // above covers a hydrate that merely raced session restore, but it cannot fire for
@@ -245,6 +247,8 @@ struct LearnContentView: View {
         InvestorJourneySection(
             currentLevel: viewModel.currentLevel,
             journeyTrack: viewModel.journeyTrack,
+            completedLevels: viewModel.completedLevels,
+            finishedLessons: viewModel.finishedJourneyLessons,
             onSeeAll: handleSeeAllJourney,
             onContinue: handleContinueJourney,
             onItemTap: handleJourneyItemTap

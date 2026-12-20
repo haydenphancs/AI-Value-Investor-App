@@ -13,7 +13,13 @@ import os
 @MainActor
 class AIVoiceManager: NSObject, ObservableObject {
     // MARK: - Published Properties
-    @Published var isPlaying: Bool = false
+    @Published var isPlaying: Bool = false {
+        didSet { updateBuffering() }
+    }
+    /// Narration was asked for and is not audible yet: the clip is loading, stalled, or being fetched
+    /// under a fresh URL. For DRAWING only (a spinner instead of a speaking orb). `isPlaying` stays
+    /// true meanwhile, so Pause still works while a clip loads.
+    @Published private(set) var isBuffering = false
     @Published var currentWordRange: NSRange = NSRange(location: 0, length: 0)
     @Published var currentWordIndex: Int = 0
     @Published var progress: Double = 0.0
@@ -48,14 +54,22 @@ class AIVoiceManager: NSObject, ObservableObject {
     // isPlaying=true and no audio — we fall back to on-device speech instead.
     private var statusObserver: NSKeyValueObservation?
     private var failObserver: NSObjectProtocol?
-    /// One-shot budget for the signed-URL refresh in `handleClipLoadFailed`.
-    ///
-    /// Cleared on `.readyToPlay` (something played, so a later expiry earns a fresh attempt).
-    /// The retry itself cannot loop even though it re-enters `playClip`: the replacement URL
-    /// always differs from the failed one, and `JourneyContentStore.refreshedClipURL` refuses
-    /// to return a string equal to the one passed in — so a second failure finds no newer URL
-    /// and degrades to on-device speech.
-    private var didRetryClipRefresh = false
+    private var stallObserver: NSKeyValueObservation?
+    private var spinnerTask: Task<Void, Never>?
+    private var firstSoundTask: Task<Void, Never>?
+
+    /// What a failed clip may still try before the phone's own voice reads the card. Each step runs
+    /// at most once per REQUEST (a card starting, or the learner pressing Play), so a dead clip can
+    /// never loop, and one card's failure never uses up the next card's attempts. It used to be one
+    /// flag for the whole app, cleared only by a clip that played: a lesson opened offline on expired
+    /// URLs left it set, and every later lesson went straight to the system voice.
+    private enum Recovery { case stream, storedURL, refresh }
+    private var triedRecoveries: Set<Recovery> = []
+    /// A failed clip is being fetched under a fresh URL. No player exists meanwhile.
+    private var isRecoveringClip = false {
+        didSet { updateBuffering() }
+    }
+    private var lastRefreshAt: Date?
 
     // What was last started. The play button after a finished clip calls `resume()`, but
     // `handleClipFinished` has already nil'd the player — so resume had nothing to resume and yet
@@ -215,7 +229,10 @@ class AIVoiceManager: NSObject, ObservableObject {
         switch type {
         case .began:
             // Only narration WE own counts — AudioManager's playback interruption is its own concern.
-            wasPlayingBeforeInterruption = isPlaying && (player != nil || synthesizer?.isSpeaking == true)
+            // A clip being re-fetched counts: nothing is loaded at that moment, and the card stayed
+            // silent after the call. `resume()` then replays it.
+            wasPlayingBeforeInterruption = isPlaying
+                && (player != nil || synthesizer?.isSpeaking == true || isRecoveringClip)
             // The ENGINE pause, not `pause()`: the user-facing one clears the latch just set.
             if isPlaying { pauseEngine() }
         case .ended:
@@ -253,6 +270,7 @@ class AIVoiceManager: NSObject, ObservableObject {
         // still consults LearnAudioEntitlement and is unaffected.
         AudioManager.shared.pauseForExternalAudio()   // see playClip
         playbackGeneration &+= 1
+        isRecoveringClip = false
         guard let synthesizer = synthesizer else { return }
 
         // Stop any current speech
@@ -287,6 +305,12 @@ class AIVoiceManager: NSObject, ObservableObject {
     /// driving the same word-highlight + progress as the synthesizer path via estimated timing.
     /// Falls back to on-device speech if the clip is missing.
     func playClip(named name: String, text: String, readAlong: [ReadAlongWord]? = nil, onComplete: (() -> Void)? = nil) {
+        triedRecoveries = []   // a new request, a new budget
+        startClip(named: name, text: text, readAlong: readAlong, onComplete: onComplete)
+    }
+
+    /// The start itself, shared by a fresh request and by the recovery of a failed one.
+    private func startClip(named name: String, text: String, readAlong: [ReadAlongWord]?, onComplete: (() -> Void)?) {
         // No entitlement gate — see `speak(_:onComplete:)`.
         //
         // Yield the shared audio session. AudioManager (Money Moves / book
@@ -297,6 +321,7 @@ class AIVoiceManager: NSObject, ObservableObject {
         // wrong audio and no visible control to stop the other stream.
         AudioManager.shared.pauseForExternalAudio()
         playbackGeneration &+= 1
+        isRecoveringClip = false
 
         // Stop anything currently playing
         synthesizer?.stopSpeaking(at: .immediate)
@@ -318,7 +343,9 @@ class AIVoiceManager: NSObject, ObservableObject {
                 resolvedURL = remote
             }
         } else {
+            // A bundled card, so there is no server content: the copy an earlier lesson stored.
             resolvedURL = Bundle.main.url(forResource: name, withExtension: "m4a")
+                ?? LearnAudioCache.shared.cachedJourneyClip(named: name)
         }
         guard let url = resolvedURL else {
             // Graceful fallback so a missing clip never leaves the lesson silent
@@ -390,6 +417,11 @@ class AIVoiceManager: NSObject, ObservableObject {
             Task { @MainActor in self.handleClipLoadFailed() }
         }
 
+        stallObserver = newPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+            guard let self else { return }
+            Task { @MainActor in self.updateBuffering() }
+        }
+
         // Honour Settings → Playback → "Default Speed — For book & lesson narration". This
         // engine used a bare `play()` (rate 1.0), so the setting reached books and Money Moves
         // (AudioManager) but never a Journey lesson. `play()` starts at `defaultRate`, and so
@@ -403,6 +435,47 @@ class AIVoiceManager: NSObject, ObservableObject {
         }
         isPlaying = true
         newPlayer.play()
+        armFirstSoundTimeout()
+    }
+
+    // MARK: - Waiting for sound
+
+    private func updateBuffering() {
+        let waiting = isPlaying
+            && (isRecoveringClip || player?.timeControlStatus == .waitingToPlayAtSpecifiedRate)
+        guard waiting else {
+            spinnerTask?.cancel()
+            spinnerTask = nil
+            if isBuffering { isBuffering = false }
+            return
+        }
+        guard !isBuffering, spinnerTask == nil else { return }
+        spinnerTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(LessonNarrationPolicy.spinnerDelay * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            self.spinnerTask = nil
+            self.isBuffering = true
+        }
+    }
+
+    /// On a connection that stalls, the player can wait a minute before it reports a failure, and the
+    /// card sat there "playing" in silence. Only for a clip that has made no sound yet: one that
+    /// stalls half way keeps its place and goes on by itself.
+    private func armFirstSoundTimeout() {
+        firstSoundTask?.cancel()
+        let generation = playbackGeneration
+        firstSoundTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(LessonNarrationPolicy.firstSoundTimeout * 1_000_000_000))
+            guard let self, !Task.isCancelled,
+                  self.playbackGeneration == generation, self.isPlaying,
+                  let player = self.player, CMTimeGetSeconds(player.currentTime()) <= 0,
+                  player.timeControlStatus != .playing else { return }
+            print("[AIVoiceManager] no sound after \(Int(LessonNarrationPolicy.firstSoundTimeout))s; falling back to on-device speech")
+            let text = self.currentText
+            let completion = self.onComplete
+            self.teardownPlayer()
+            self.speak(text, onComplete: completion)
+        }
     }
 
     /// The stored narration speed, read at each start so a change in Settings applies to the
@@ -447,6 +520,7 @@ class AIVoiceManager: NSObject, ObservableObject {
             guard activateAudioSession() else { return waitForSession() }
             player.play()
             isPlaying = true
+            armFirstSoundTimeout()
             return
         }
         if let synthesizer, synthesizer.isPaused {
@@ -478,6 +552,7 @@ class AIVoiceManager: NSObject, ObservableObject {
         synthesizer?.stopSpeaking(at: .immediate)
         currentUtterance = nil   // state is reset synchronously below → drop the resulting didCancel
         teardownPlayer()
+        isRecoveringClip = false
         isPlaying = false
         currentWordIndex = 0
         currentWordRange = NSRange(location: 0, length: 0)
@@ -517,6 +592,10 @@ class AIVoiceManager: NSObject, ObservableObject {
             NotificationCenter.default.removeObserver(failObserver)
         }
         failObserver = nil
+        stallObserver?.invalidate()
+        stallObserver = nil
+        firstSoundTask?.cancel()
+        firstSoundTask = nil
         player?.pause()
         player = nil
         clipDuration = 0
@@ -524,24 +603,17 @@ class AIVoiceManager: NSObject, ObservableObject {
 
     /// React to clip readiness: a `.failed` item means the remote/bundled clip can't play.
     private func handleClipStatus(_ item: AVPlayerItem) {
-        guard player?.currentItem === item else { return }
-        if item.status == .readyToPlay {
-            // Something actually played, so a LATER expiry has earned its own one-shot refresh.
-            didRetryClipRefresh = false
-            return
-        }
-        guard item.status == .failed else { return }
+        guard player?.currentItem === item, item.status == .failed else { return }
         handleClipLoadFailed()
     }
 
     /// Clip failed to load — never leave the card stuck (isPlaying=true, no audio, no completion).
     ///
-    /// Falls back to on-device speech, but only AFTER one attempt to re-resolve the clip. Journey
-    /// card URLs are signed and finite-lived, and `JourneyContentStore` latches its fetch for the
-    /// whole session, so a long-foregrounded app holds URLs past their life. Without the retry a
-    /// single expired token silently downgrades a PAYING learner to the robotic system voice for
-    /// the rest of the process — the same failure `AudioManager` was given recovery for, which
-    /// this engine never got.
+    /// Falls back to on-device speech, but only after the cheaper ways back, in this order:
+    /// 1. the copy on disk failed, so it is deleted and the same URL is streamed;
+    /// 2. the store already holds another URL for this recording (the lesson kept the one it opened
+    ///    with), so that one is played without any download;
+    /// 3. the catalogue is fetched again for fresh URLs, at most once in `refreshCooldown`.
     private func handleClipLoadFailed() {
         guard player != nil else { return }   // already handled / torn down
         let text = currentText
@@ -550,14 +622,16 @@ class AIVoiceManager: NSObject, ObservableObject {
 
         // Drop the on-disk mirror BEFORE deciding what to do, but only if the mirror is what
         // failed: a dropped connection on the STREAM says nothing about the copy beside it.
-        // A corrupt local file fails exactly
-        // like an expired signature, but re-signing cannot fix it — and since `refreshedClipURL`
-        // returns nil when the token hasn't changed, the clip would degrade to on-device speech
-        // permanently, every time, with nothing pointing at the cache.
+        // Left in place, a corrupt file is handed back on every later play.
         let failedLocalMirror = (player?.currentItem?.asset as? AVURLAsset)?.url.isFileURL ?? false
-        if failedLocalMirror, case .clip(let failedName, _, _) = lastRequest,
-           failedName.hasPrefix("http"), let failedURL = URL(string: failedName) {
-            LearnAudioCache.shared.invalidate(failedURL)
+        let failedName: String?
+        if case .clip(let name, _, _) = lastRequest { failedName = name } else { failedName = nil }
+        if failedLocalMirror, let failedName {
+            if failedName.hasPrefix("http"), let failedURL = URL(string: failedName) {
+                LearnAudioCache.shared.invalidate(failedURL)
+            } else {
+                LearnAudioCache.shared.invalidateJourneyClip(named: failedName)
+            }
         }
 
         // Paused while the clip was still loading (`playClip` claims `isPlaying` before the item
@@ -570,42 +644,54 @@ class AIVoiceManager: NSObject, ObservableObject {
             return
         }
 
-        // Only a REMOTE clip can be re-signed, and only once per clip — `didRetryClipRefresh`
-        // is cleared in `playClip`, so a genuinely dead object degrades to speech instead of
-        // looping, while a later expiry on a different clip still gets its own attempt.
-        guard case .clip(let name, _, _) = lastRequest,
-              name.hasPrefix("http"),
-              !didRetryClipRefresh else {
+        teardownPlayer()
+        // Only a REMOTE clip has another URL to try.
+        guard let name = failedName, name.hasPrefix("http") else {
             print("[AIVoiceManager] clip failed to load; falling back to on-device speech")
-            teardownPlayer()
             speak(text, onComplete: completion)
             return
         }
-        didRetryClipRefresh = true
+        if failedLocalMirror, triedRecoveries.insert(.stream).inserted {
+            print("[AIVoiceManager] the stored clip would not play; streaming it")
+            startClip(named: name, text: text, readAlong: readAlong, onComplete: completion)
+            return
+        }
+        if let stored = JourneyContentStore.shared.refreshedClipURL(matching: name),
+           triedRecoveries.insert(.storedURL).inserted {
+            print("[AIVoiceManager] clip failed to load; using the newer URL already here")
+            startClip(named: stored, text: text, readAlong: readAlong, onComplete: completion)
+            return
+        }
+        let sinceRefresh = lastRefreshAt.map { Date().timeIntervalSince($0) }
+        guard LessonNarrationPolicy.mayRefresh(sinceLastRefresh: sinceRefresh),
+              triedRecoveries.insert(.refresh).inserted else {
+            print("[AIVoiceManager] clip failed to load; falling back to on-device speech")
+            speak(text, onComplete: completion)
+            return
+        }
         print("[AIVoiceManager] clip failed to load; refreshing signed URL and retrying once")
-        teardownPlayer()
+        isRecoveringClip = true
         let generation = playbackGeneration
         Task { @MainActor in
             await JourneyContentStore.shared.forceRefresh()
+            self.lastRefreshAt = Date()
             // The learner may have paused, swiped or closed the lesson during the refresh. Any of
             // those bumps the generation; restarting now would talk over a card they left.
             guard self.playbackGeneration == generation, self.isPlaying else {
-                // Nothing was replayed, so nothing will reach `.readyToPlay` to clear the one-shot
-                // budget — and the lesson still holds the EXPIRED URLs (its story content is built
-                // once per presentation). Without this, every later card's first failure skipped
-                // the refresh and fell straight to the system voice. Cannot loop: getting here
-                // needs a pause/stop/card change in between.
-                self.didRetryClipRefresh = false
+                // A pause keeps the flag up and a newer clip may have raised its own, so it is
+                // lowered only for this one.
+                if self.playbackGeneration == generation || !self.isPlaying { self.isRecoveringClip = false }
                 Self.log.info("clip refresh finished after pause/stop; not restarting narration")
                 return
             }
+            self.isRecoveringClip = false
             guard let fresh = JourneyContentStore.shared.refreshedClipURL(matching: name) else {
                 // Nothing newer to play — degrade to speech, as before.
                 print("[AIVoiceManager] no re-signed clip URL available; falling back to speech")
                 self.speak(text, onComplete: completion)
                 return
             }
-            self.playClip(named: fresh, text: text, readAlong: readAlong, onComplete: completion)
+            self.startClip(named: fresh, text: text, readAlong: readAlong, onComplete: completion)
         }
     }
 

@@ -11,33 +11,28 @@ struct LessonCard: View {
     let lesson: Lesson
     var onTap: (() -> Void)?
 
-    private var cardOpacity: Double {
-        lesson.status == .notStarted ? 0.8 : 1.0
-    }
-
     var body: some View {
         Button(action: {
             onTap?()
         }) {
             VStack(alignment: .leading, spacing: AppSpacing.sm) {
-                // Title row with category badge
-                HStack(alignment: .top, spacing: AppSpacing.sm) {
-                    Text(lesson.title)
-                        .font(AppTypography.bodyEmphasis)
-                        .foregroundColor(AppColors.textPrimary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-
-                    if lesson.category == .crypto {
-                        LessonCategoryBadge(category: lesson.category)
-                    }
+                // The badge has its own line: beside the title it left so little width that
+                // "Bitcoin: Digital Gold?" lost its last word and "Tokenomics" broke in two.
+                if lesson.category == .crypto {
+                    LessonCategoryBadge(category: lesson.category)
                 }
 
-                // Description
+                Text(lesson.title)
+                    .font(AppTypography.bodyEmphasis)
+                    .foregroundColor(AppColors.textPrimary)
+                    .lineLimit(3)
+                    .multilineTextAlignment(.leading)
+
+                // Description, in full: it is shown nowhere else on this screen, and the card's height
+                // is only a floor, so the row grows with it.
                 Text(lesson.description)
                     .font(AppTypography.caption)
                     .foregroundColor(AppColors.textSecondary)
-                    .lineLimit(3)
                     .multilineTextAlignment(.leading)
 
                 Spacer(minLength: AppSpacing.sm)
@@ -59,10 +54,11 @@ struct LessonCard: View {
             // lets the card take the height the parent HStack resolves, which keeps interior
             // Spacers working (so nothing moves at the default content size) and keeps every
             // card in the row the same height. Parent uses `HStack(alignment: .top)` to match.
-            .frame(minWidth: 160, maxWidth: 160,
-                   minHeight: 150, maxHeight: .infinity, alignment: .topLeading)
+            // The width comes FIRST, on its own: a horizontal ScrollView proposes no width, and with
+            // min/max only the height was measured with every text on one line, then cut to fit it.
+            .frame(width: 160)
+            .frame(minHeight: 150, maxHeight: .infinity, alignment: .topLeading)
             .cardSurface(cornerRadius: AppCornerRadius.large)
-            .opacity(cardOpacity)
         }
         .buttonStyle(PlainButtonStyle())
     }

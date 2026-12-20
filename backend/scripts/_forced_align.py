@@ -119,6 +119,20 @@ def fill_gaps(timings: list, total: float) -> list:
     return [(min(s, total), min(e, total)) for s, e in out]
 
 
+def _download_in_main_venv(bucket: str, object_path: str, dest: Path) -> bool:
+    code = ("import sys; from pathlib import Path; from app.database import get_supabase; "
+            "Path(sys.argv[3]).parent.mkdir(parents=True, exist_ok=True); "
+            "Path(sys.argv[3]).write_bytes("
+            "get_supabase().storage.from_(sys.argv[1]).download(sys.argv[2]))")
+    done = subprocess.run([str(ROOT / "venv/bin/python"), "-c", code, bucket, object_path, str(dest)],
+                          cwd=ROOT, capture_output=True, text=True)
+    if done.returncode or not dest.exists() or dest.stat().st_size == 0:
+        last = (done.stderr.strip().splitlines() or ["no output"])[-1]
+        print(f"    ! could not download {bucket}/{object_path}: {last[:200]}")
+        return False
+    return True
+
+
 def download_object(bucket: str, object_path: str, dest: Path) -> bool:
     """Download a Storage object to `dest` with the SERVICE-ROLE key. False (+ warn) on failure.
 
@@ -141,7 +155,12 @@ def download_object(bucket: str, object_path: str, dest: Path) -> bool:
 
         if str(ROOT) not in sys.path:
             sys.path.insert(0, str(ROOT))
-        from app.database import get_supabase
+        try:
+            from app.database import get_supabase
+        except ModuleNotFoundError:
+            # The aligners run in venv_clone (torch), which has no supabase package, so this import
+            # failed there every time and a missing clip was reported as "no audio". Ask the main venv.
+            return _download_in_main_venv(bucket, object_path, dest)
 
         blob = get_supabase().storage.from_(bucket).download(object_path)
     except Exception as exc:  # noqa: BLE001

@@ -155,6 +155,57 @@ check("session_outlives_clip_gap", P.sessionReleaseAfterClip > P.advanceDelayAft
 check("session_outlives_silent_gap", P.sessionReleaseAfterClip > P.advanceDelayForSilentCard + 0.5, true)
 check("closing_gives_it_back_sooner", P.sessionReleaseAfterStop < P.sessionReleaseAfterClip, true)
 
+// --- VoiceOver: never move the card under the listener ---------------------------------------
+check("voiceover_never_arms", P.shouldArmAutoAdvance(autoplayNext: true, muted: false, voiceOver: true), false)
+
+// --- Swipes -----------------------------------------------------------------------------------
+check("swipe_left_goes_next", P.swipe(dx: -80, dy: 10, startIndex: 2, currentIndex: 2), .next)
+check("swipe_right_goes_back", P.swipe(dx: 80, dy: 10, startIndex: 2, currentIndex: 2), .previous)
+check("short_drag_is_nothing", P.swipe(dx: -50, dy: 0, startIndex: 2, currentIndex: 2), .none)
+check("vertical_drag_is_nothing", P.swipe(dx: -55, dy: 300, startIndex: 2, currentIndex: 2), .none)
+check("vertical_up_is_nothing", P.swipe(dx: 60, dy: -61, startIndex: 2, currentIndex: 2), .none)
+check("swipe_spent_by_auto_advance", P.swipe(dx: -80, dy: 0, startIndex: 2, currentIndex: 3), .none)
+check("unknown_start_still_swipes", P.swipe(dx: -80, dy: 0, startIndex: nil, currentIndex: 3), .next)
+
+// --- A tap aimed at the card that just left ---------------------------------------------------
+check("tap_never_advanced", P.acceptsForwardTap(sinceAutoAdvance: nil), true)
+check("tap_right_after_advance", P.acceptsForwardTap(sinceAutoAdvance: 0.1), false)
+check("tap_later", P.acceptsForwardTap(sinceAutoAdvance: 0.3), true)
+check("tap_clock_went_back", P.acceptsForwardTap(sinceAutoAdvance: -5), true)
+
+// --- One catalogue download per outage --------------------------------------------------------
+check("first_refresh", P.mayRefresh(sinceLastRefresh: nil), true)
+check("refresh_too_soon", P.mayRefresh(sinceLastRefresh: 5), false)
+check("refresh_after_cooldown", P.mayRefresh(sinceLastRefresh: 30), true)
+check("refresh_clock_went_back", P.mayRefresh(sinceLastRefresh: -1), true)
+
+// --- Which URL to play ------------------------------------------------------------------------
+typealias U = LessonClipURL
+let base = "https://h.supabase.co/storage/v1/object"
+let dead = "\(base)/public/journey-media/audio/x_01.m4a"
+let old = "\(base)/sign/journey-media/audio/x_01.m4a?token=old"
+let new = "\(base)/sign/journey-media/audio/x_01.m4a?token=new"
+let other = "\(base)/sign/journey-media/audio/y_01.m4a?token=new"
+check("one_recording_three_urls", Set([dead, old, new].map { U.recording($0)! }).count, 1)
+check("recording_is_the_object", U.recording(old), "journey-media/audio/x_01.m4a")
+check("a_bundled_name_is_no_url", U.recording("x_01") == nil && U.recording("") == nil && U.recording(nil) == nil, true)
+check("unsigned_finds_signed", U.replacement(for: dead, in: [other, new]), new)
+check("expired_finds_fresh", U.replacement(for: old, in: [old, new]), new)
+check("never_the_same_url", U.replacement(for: new, in: [new]) == nil, true)
+check("never_another_recording", U.replacement(for: old, in: [other]) == nil, true)
+check("never_the_dead_form", U.replacement(for: old, in: [dead]) == nil, true)
+check("bundled_has_no_replacement", U.replacement(for: "x_01", in: [new]) == nil, true)
+check("outage_keeps_the_signed", U.merged(incoming: dead, held: old), old)
+check("normal_refresh_replaces", U.merged(incoming: new, held: old), new)
+check("outage_other_recording", U.merged(incoming: dead, held: other), dead)
+check("first_load_unsigned", U.merged(incoming: dead, held: nil), dead)
+check("removed_clip_stays_removed", U.merged(incoming: nil, held: old) == nil, true)
+check("late_content_wins", U.current(stored: new, card: "x_01"), new)
+check("nothing_stored_keeps_own", U.current(stored: nil, card: "x_01"), "x_01")
+check("stored_dead_keeps_signed", U.current(stored: dead, card: old), old)
+check("stored_dead_over_bundled", U.current(stored: dead, card: "x_01"), dead)
+check("card_without_clip", U.current(stored: new, card: nil), new)
+
 print("DONE|\(failures)")
 """
 
@@ -201,7 +252,8 @@ def test_the_harness_actually_asserted_something(swift_output: str):
     assert len(oks) >= 45, f"only {len(oks)} checks ran — the harness was truncated"
     for required in ("paused_then_navigated_restarts", "advance_armed_tap_pauses",
                      "muted_but_playing_shows_pause", "stale_completion_ignored",
-                     "combos_enumerated", "autoplay_off_never_arms", "session_outlives_clip_gap"):
+                     "combos_enumerated", "autoplay_off_never_arms", "session_outlives_clip_gap",
+                     "voiceover_never_arms", "swipe_spent_by_auto_advance", "unsigned_finds_signed", "outage_keeps_the_signed"):
         assert required in oks, f"the {required} case did not run"
 
 
@@ -356,11 +408,11 @@ def test_a_paused_clip_failure_has_no_fallback():
     body = _block_after(_code(ENGINE), "private func handleClipLoadFailed()")
     guard = body.find("guard isPlaying else")
     assert guard >= 0, body
-    first_restart = min(i for i in (body.find("speak("), body.find("playClip(")) if i >= 0)
+    first_restart = min(i for i in (body.find("speak("), body.find("startClip(")) if i >= 0)
     assert guard < first_restart, "the paused check must precede every fallback"
     paused = _block_after(body[guard:], "else")
     assert "teardownPlayer()" in paused and "return" in paused
-    assert "speak(" not in paused and "playClip(" not in paused and "Task" not in paused
+    assert "speak(" not in paused and "startClip(" not in paused and "Task" not in paused
 
 
 def test_the_refresh_task_bails_after_a_pause_or_stop():
@@ -369,18 +421,15 @@ def test_the_refresh_task_bails_after_a_pause_or_stop():
     task = _block_after(body, "Task { @MainActor in")
     check = task.find("guard self.playbackGeneration == generation, self.isPlaying else")
     assert check >= 0, task
-    for call in ("self.playClip(", "self.speak("):
+    for call in ("self.startClip(", "self.speak("):
         assert 0 <= check < task.find(call), f"{call} can run before the generation check"
     bail = _block_after(task[check:], "else")
-    assert "self.didRetryClipRefresh = false" in bail and "return" in bail, (
-        "a bailed refresh must give the one-shot budget back — nothing reached .readyToPlay to "
-        "clear it, and the lesson still holds the expired URLs, so every later card would drop "
-        "straight to the system voice")
+    assert "isRecoveringClip = false" in bail and "return" in bail, "the spinner would stay up"
 
 
 def test_every_start_stop_and_pause_bumps_the_generation():
     code = _code(ENGINE)
-    for anchor in ("func speak(", "func playClip(", "func stop()", "private func pauseEngine()"):
+    for anchor in ("func speak(", "private func startClip(", "func stop()", "private func pauseEngine()"):
         assert "playbackGeneration &+= 1" in _block_after(code, anchor), anchor
 
 

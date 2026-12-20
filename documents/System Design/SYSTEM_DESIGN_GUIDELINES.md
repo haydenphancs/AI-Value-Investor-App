@@ -3362,7 +3362,9 @@ caches (`URLCache`, `LearnAudioCache`, exported PDFs and those snapshots — §7
 re-creatable from the server. The narration cache is purged by
 `discardDataForEndedSession()` because two of the three
 narration families it holds (Books, Money Moves) are Pro/Max-gated — Journey narration is free but
-shares the store and goes with them. The Home snapshot is deleted there too, because it holds one
+shares the store and goes with them. Lessons and book cores finished
+offline and not yet uploaded are the one thing kept past a session, for that same account only
+(`EndedLearnProgress`, 2026-12-20). The Home snapshot is deleted there too, because it holds one
 account's watchlist and whatever signals that account's plan unlocked, and so are the Updates and
 Tracking snapshots (one account's news feed; its groups, holdings and shares). There is no Core Data, no SwiftData, and no local database — see §7.1 and
 [iOS_ARCHITECTURE_GUIDE.md](../../frontend/ios/iOS_ARCHITECTURE_GUIDE.md) § Data Persistence, which

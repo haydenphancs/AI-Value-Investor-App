@@ -32,7 +32,8 @@ struct LessonTitleCard: View {
             card(imageHeight: 96)
             card(imageHeight: 72)
             card(imageHeight: nil)
-            card(imageHeight: nil, topSpace: 0, keepsFullText: false)
+            card(imageHeight: nil, topSpace: 0, font: LessonReadingFont.standard)
+            card(imageHeight: nil, topSpace: 0, font: LessonReadingFont.standard, keepsFullText: false)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -40,6 +41,7 @@ struct LessonTitleCard: View {
     private func card(
         imageHeight: CGFloat?,
         topSpace: CGFloat = 40,
+        font: Font = LessonReadingFont.scaled,
         keepsFullText: Bool = true
     ) -> some View {
         VStack(spacing: AppSpacing.xl) {
@@ -67,7 +69,7 @@ struct LessonTitleCard: View {
                 segments: subtitleSegments,
                 currentWordRange: currentWordRange,
                 isReading: isReading,
-                font: .system(size: 20, weight: .regular)
+                font: font
             )
             .multilineTextAlignment(.center)
             .minimumScaleFactor(keepsFullText ? 1 : 0.6)

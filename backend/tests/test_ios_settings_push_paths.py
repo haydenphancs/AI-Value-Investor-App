@@ -544,7 +544,8 @@ def test_only_the_quiet_hours_toggle_itself_writes_its_key():
 
 def test_play_clip_sets_default_rate_from_the_stored_speed():
     voice = _code(_VOICE)
-    body = _block_after(voice, "func playClip(named name: String")
+    body = _block_after(voice, "func startClip(named name: String")   # every clip start, retries too
+    assert "startClip(" in _block_after(voice, "func playClip(named name: String")
     m = re.search(r"newPlayer\.defaultRate\s*=\s*Self\.(\w+)\(\)", body)
     assert m, "playClip no longer sets defaultRate — Journey ignores Settings → Default Speed"
     assert "newPlayer.play()" in body

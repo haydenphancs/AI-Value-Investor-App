@@ -189,11 +189,13 @@ def test_resume_lessons_reads_its_target_after_the_delay():
 def test_a_lesson_closes_only_after_its_chat_is_seeded():
     src = _code(_JOURNEY)
     body = _block(src, "private func openChatFromLesson(seed: () -> Bool)")
-    reset = body.index("if chatViewModel.isAITyping { chatViewModel.resetConversation() }")
-    seed = body.index("guard seed() else")
+    assert "resetConversation" not in body, (
+        "an answer still being written is thrown away: the server saves a turn only at its end")
+    seed = body.index("if !seed()")
+    assert "return" not in body, "a refused question waits in the chat's input; the chat still opens"
     close = body.index("viewModel.dismissLessonStory()")
     show = body.index("showChat = true")
-    assert reset < seed < close < show, (
+    assert seed < close < show, (
         "the lesson closes before the chat took the question: with an earlier answer still "
         "running, nothing opens"
     )
@@ -258,7 +260,7 @@ def test_the_title_card_gives_up_artwork_before_text():
     heights = _card_heights()
     images = [h for h in heights if h is not None]
     assert images[0] == 180 and images == sorted(images, reverse=True) and len(set(images)) == len(images)
-    assert heights[len(images):] == [None, None], "the last resorts drop the artwork"
+    assert heights[len(images):] == [None, None, None], "the last resorts drop the artwork"
     assert card.count(".fixedSize(horizontal: false, vertical: keepsFullText)") == 2
     assert card.count("keepsFullText: false") == 1
     assert "keepsFullText: Bool = true" in card
@@ -293,7 +295,7 @@ def test_every_bundled_lesson_keeps_its_art_on_the_smallest_phone():
 
 def test_the_orb_is_laid_out_at_its_own_size():
     body = _flat(_block(_code(_STORY), "private var bottomControlsView: some View"))
-    assert ("AIVoiceOrb(isAnimating: voiceManager.isPlaying, size: Self.orbSize) "
+    assert ("AIVoiceOrb(isAnimating: voiceManager.isPlaying && !voiceManager.isBuffering, size: Self.orbSize) "
             ".frame(width: Self.orbSize, height: Self.orbSize)") in body, (
         "the orb's 1.6x glow takes 60pt of layout again — the title card's sentence is cut"
     )

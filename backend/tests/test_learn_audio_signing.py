@@ -699,3 +699,46 @@ def test_only_an_unanswered_batch_marks_the_bucket_failed(monkeypatch):
     storage = _Storage(RuntimeError("storage is down"))
     assert urls._sign_batch_sync(_BUCKET, ["a.m4a"]) == {}
     assert _BUCKET in urls._failed_at
+
+
+# ── a signature past its reuse window is still better than a dead URL (2026-12-20) ───────────
+
+_OLD = "https://xyz.supabase.co/storage/v1/object/sign/journey-media/audio/l1c1.m4a?token=old"
+
+
+def _age_the_memo(seconds: float) -> None:
+    urls._cache[("journey-media", "audio/l1c1.m4a")] = (time.time() - seconds, _OLD)
+
+
+def _first_url(resp: JourneyResponse) -> str:
+    return resp.lessons[0].story_content["cards"][0]["audioUrl"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age, expected", [
+    (6 * 3600 + 1, _OLD),                 # just past the reuse window
+    (21 * 3600, _OLD),
+    (22 * 3600 + 1, _JOURNEY_AUDIO),      # too close to its own expiry to hand out
+    (25 * 3600, _JOURNEY_AUDIO),          # expired
+])
+async def test_a_failed_resign_serves_the_older_signature_while_it_is_valid(monkeypatch, age, expected):
+    def _boom(bucket, paths):
+        raise RuntimeError("storage 503")
+
+    monkeypatch.setattr(urls, "_sign_batch_sync", _boom)
+    _age_the_memo(age)
+    assert _first_url(await sign_journey(_journey())) == expected
+
+
+@pytest.mark.asyncio
+async def test_an_older_signature_is_still_replaced_whenever_storage_answers(fake_sign):
+    """The fallback must not widen reuse: past six hours every request re-mints."""
+    _age_the_memo(6 * 3600 + 1)
+    assert "token=tok-" in _first_url(await sign_journey(_journey()))
+    assert len(fake_sign) == 1
+
+
+def test_the_fallback_keeps_more_than_the_longest_asset_in_hand():
+    longest_asset = 58 * 60 + 22
+    assert urls._SIGNED_TTL_SECONDS - urls._FALLBACK_AGE_SECONDS > 1.5 * longest_asset
+    assert urls._CACHE_TTL_SECONDS < urls._FALLBACK_AGE_SECONDS < urls._SIGNED_TTL_SECONDS

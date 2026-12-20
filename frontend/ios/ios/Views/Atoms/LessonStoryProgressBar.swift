@@ -31,6 +31,10 @@ struct LessonStoryProgressBar: View {
             }
         }
         .frame(height: segmentHeight)
+        // Bare shapes say nothing: VoiceOver never told a learner which card they were on.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Lesson progress")
+        .accessibilityValue("Card \(min(currentIndex + 1, totalCount)) of \(totalCount)")
     }
 
     @ViewBuilder

@@ -16,6 +16,9 @@ struct LessonCompletionCard: View {
     /// the one where a follow-up question is worth asking, so it takes the primary slot instead.
     /// Optional so a caller with nothing to ask (previews) renders just the Close action.
     var onAskAITapped: (() -> Void)?
+    /// The lesson to go on with, and how. Nil title (the journey is finished) draws no button.
+    var nextLessonTitle: String?
+    var onNextLessonTapped: (() -> Void)?
     var onCloseTapped: (() -> Void)?
 
     // Animation state
@@ -24,10 +27,23 @@ struct LessonCompletionCard: View {
     @State private var cardOpacity: Double = 0
     @State private var cardOffset: CGFloat = 30
 
+    /// Nothing here reads the swipe strips, so a card too tall for the screen (largest text sizes)
+    /// may scroll. It used to run off both edges, with Close out of reach.
     var body: some View {
+        ViewThatFits(in: .vertical) {
+            content
+            ScrollView(showsIndicators: false) { content }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear {
+            animateAppearance()
+        }
+    }
+
+    private var content: some View {
         VStack(spacing: 0) {
             Spacer()
-                .frame(height: 60)
+                .frame(height: 40)
 
             // Completion card container
             VStack(spacing: AppSpacing.xxl) {
@@ -45,6 +61,8 @@ struct LessonCompletionCard: View {
                 Text(title)
                     .font(AppTypography.titleLarge)
                     .foregroundColor(AppColors.textPrimary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 // Subtitle
                 Text(subtitle)
@@ -52,6 +70,7 @@ struct LessonCompletionCard: View {
                     .foregroundColor(AppColors.textSecondary)
                     .multilineTextAlignment(.center)
                     .lineSpacing(4)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, AppSpacing.lg)
 
                 // Primary action: ask Cay AI about the lesson just finished.
@@ -75,15 +94,29 @@ struct LessonCompletionCard: View {
                     .padding(.top, AppSpacing.md)
                 }
 
-                // Close button
-                Button(action: {
-                    onCloseTapped?()
-                }) {
-                    Text("Close")
-                        .font(AppTypography.body).fontWeight(.medium)
-                        .foregroundColor(AppColors.textSecondary)
+                VStack(spacing: AppSpacing.sm) {
+                    if let nextLessonTitle, let onNextLessonTapped {
+                        Button(action: onNextLessonTapped) {
+                            Text("Next: \(nextLessonTitle)")
+                                .font(AppTypography.bodyEmphasis)
+                                .foregroundColor(AppColors.primaryBlue)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                    }
+
+                    // Close button
+                    Button(action: {
+                        onCloseTapped?()
+                    }) {
+                        Text("Close")
+                            .font(AppTypography.body).fontWeight(.medium)
+                            .foregroundColor(AppColors.textSecondary)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
                 }
-                .padding(.top, AppSpacing.sm)
             }
             .padding(AppSpacing.xxl)
             .background(
@@ -94,11 +127,7 @@ struct LessonCompletionCard: View {
             .opacity(cardOpacity)
             .offset(y: cardOffset)
 
-            Spacer()
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear {
-            animateAppearance()
+            Spacer(minLength: 0)
         }
     }
 
@@ -146,7 +175,9 @@ struct LessonCompletionCard: View {
         LessonCompletionCard(
             title: "You're ready.",
             subtitle: "You've learned the core idea. Practice with a real stock to reinforce it.",
-            onAskAITapped: {}
+            onAskAITapped: {},
+            nextLessonTitle: "Margin of Safety",
+            onNextLessonTapped: {}
         )
     }
 }
